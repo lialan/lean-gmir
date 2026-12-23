@@ -17,7 +17,8 @@ results in the GMIR program model (Phase 2.9, A1 and A2, 29A01 to 29A08).
 | Function | `gmir diff` and strict replay |
 | --- | --- |
 | It has only `G_FCONSTANT`, `G_BITCAST`, `G_FNEG`, `G_FABS`, the comparisons of [arithmetic.md](arithmetic.md) and integer operations | `PROVED` or `REFUTED`, by the function theorem |
-| It has `G_FPEXT`, `G_FPTRUNC`, `G_FCANONICALIZE` or arithmetic | no function verdict: WAITS FOR 2.6 C2 |
+| It has `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` | function verdict in the default environment, by the rules of [Floating point](../families/floats.md) |
+| It has arithmetic | no function verdict: WAITS FOR 2.6 C2 |
 | It has a conversion between an integer and floating point | [Conversions](conversions.md) |
 | It has a form of the section Limits, a flag, or `s16` as an FP type | no function verdict |
 
@@ -98,8 +99,8 @@ flag on an instruction is also a gap. The bit operations need no environment.
 ## Expected results
 
 The table was written from LangRef before the first run.
-[float_cases.py](../../tests/float_cases.py) has the MIR.
-[RegionFloat.lean](../../tests/RegionFloat.lean) has a theorem with the name of
+[float_site_cases.py](../../tests/float_site_cases.py) has the MIR.
+[RegionFloatSites.lean](../../tests/RegionFloatSites.lean) has a theorem with the name of
 each case, about the imported program, for each `FPEnv`.
 
 | ID | Case | Old to new | Result |
@@ -153,8 +154,8 @@ the historical pair.
 
 ## Limits
 
-- Function verdicts and strict replay for `G_FPEXT`, `G_FPTRUNC` and
-  `G_FCANONICALIZE`: WAITS FOR 2.6 C2.
+- Function verdicts for `G_FPEXT`, `G_FPTRUNC` and `G_FCANONICALIZE` in another
+  denormal mode: WAITS FOR 29-A.
 - FP flags: [fast-math.md](fast-math.md).
 - Vectors: WAITS FOR 2.9 D1.
 
@@ -162,6 +163,6 @@ the historical pair.
 
 ```sh
 lake build
-lake env lean tests/RegionFloat.lean
-python3 -S -m unittest discover -s tests -p test_region_float.py
+lake env lean tests/RegionFloatSites.lean
+python3 -S -m unittest discover -s tests -p test_float_sites.py
 ```

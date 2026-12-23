@@ -1,9 +1,10 @@
-"""The floating-point environment of a function, from the text of its snapshot (Phase 2.9, A3).
+"""The floating-point environment of a function, from the text of its snapshot (Phase 2.9).
 
-`read` gives the denormal modes, or it raises `Unsupported` with the reason. It never uses a mode of
-the host, and it has no default for a mode that it cannot read.
+`read` gives the denormal modes, or it raises `Gap` with the reason. It never uses a mode of the host, and it has no default
+for a mode that it cannot read. `gap` is the gate of the production path in integration/region_float.py: an operation that
+rounds, or that can return a NaN, has a function verdict in the default environment only.
 
-Two sources state the modes, and they must agree:
+Two sources state the denormal modes, and they must agree:
 
 * `denormal_fpenv` of the IR function. LangRef.md, "denormal_fpenv": the output mode, then the input
   mode, and a second pair for `f32`. A function without the attribute has `ieee|ieee`.
@@ -12,17 +13,15 @@ Two sources state the modes, and they must agree:
 
 The rounding mode is not in the text. LangRef.md, "Floating-Point Environment": a function without
 `strictfp` runs with round-to-nearest, and exception flags are not observable. A function with
-`strictfp` has no claim, and neither has an instruction that reads or changes the environment.
+`strictfp` has no claim, and neither has an instruction that reads or changes the environment (`limit`).
 
 The model has `ieee`, `preservesign` and `positivezero`. `dynamic` is read, and an operation that
-depends on it has no claim.
+depends on it has no claim. WAITS FOR 29-A: a function verdict in another denormal mode.
 """
 import re
 from typing import NamedTuple
 
-from region_graph import read_functions
-from region_program import Unsupported
-from target import Unknown, describe
+from float_format import Gap
 
 KINDS = ("ieee", "preservesign", "positivezero", "dynamic")
 # Function attributes that give a permission, unless they have the default value.
@@ -85,7 +84,7 @@ def attribute(words):
     pair = rf"{kind}(?: \| {kind})?"
     m = re.match(rf"\( (?:{pair})?(?P<both> , )?(?:float : {pair})? \)(?: |$)", text)
     if len(places) > 1 or not m or not (m[1] or m[4]) or bool(m["both"]) != bool(m[1] and m[4]):
-        raise Unsupported("fp-environment-unknown: denormal_fpenv")
+        raise Gap("fp-environment-unknown: denormal_fpenv")
     base = Mode(m[1], m[2] or m[1]) if m[1] else Mode()
     return Modes(base, Mode(m[4], m[5] or m[4]) if m[4] else base)
 
@@ -96,10 +95,10 @@ def machine(function):
     info = properties.get("machineFunctionInfo", {}) if isinstance(properties, dict) else None
     mode = info.get("mode", {}) if isinstance(info, dict) else None
     if not isinstance(mode, dict) or not mode.keys() <= set(FIELDS):
-        raise Unsupported("fp-environment-unknown: machineFunctionInfo")
+        raise Gap("fp-environment-unknown: machineFunctionInfo")
     found = {k: str(mode.get(k, "true")).lower() for k in FIELDS}
     if not set(found.values()) <= {"true", "false"}:
-        raise Unsupported("fp-environment-unknown: machineFunctionInfo")
+        raise Gap("fp-environment-unknown: machineFunctionInfo")
     return found
 
 
@@ -109,31 +108,49 @@ def read(text, name, conversion=False):
     `conversion` is for an integer conversion. Its result does not depend on the denormal modes and on the IEEE
     mode, so these are not read, and the result is None. Each other test is the same.
     """
+    # These modules read the families, and a family reads this file.
+    from region_graph import read_functions
+    from target import Unknown, describe
     try:
         functions = describe(text)["functions"]
     except Unknown as exc:
-        raise Unsupported(f"fp-environment-unknown: {exc}") from exc
+        raise Gap(f"fp-environment-unknown: {exc}") from exc
     if name not in functions:
-        raise Unsupported("fp-environment-unknown: no IR definition of the function")
+        raise Gap("fp-environment-unknown: no IR definition of the function")
     words = functions[name]["header"].split()
     for k, w in enumerate(words):
         key = w.strip('"')
         if key == "strictfp" or key.startswith("denormal-fp-math") and not conversion:
-            raise Unsupported("fp-environment: " + key)
-        if key in FREE_ATTRIBUTES and not (conversion and key == "amdgpu-ieee") and words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
-            raise Unsupported("fp-environment: " + key)
+            raise Gap("fp-environment: " + key)
+        if key in FREE_ATTRIBUTES and not (conversion and key == "amdgpu-ieee") and \
+                words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
+            raise Gap("fp-environment: " + key)
     fields = machine(read_functions(text)[name])
     if conversion:
         return None
     modes = attribute(words)
     if fields["ieee"] != "true" or SHADERS & set(words) and '"amdgpu-ieee"' not in words:
-        raise Unsupported("fp-environment: ieee")
+        raise Gap("fp-environment: ieee")
     stated = {"fp32-input-denormals": modes.single.input, "fp32-output-denormals": modes.single.output,
               "fp64-fp16-input-denormals": modes.base.input, "fp64-fp16-output-denormals": modes.base.output}
     for key, kind in stated.items():
         if (fields[key] == "false") != (kind == "preservesign"):
-            raise Unsupported(f"fp-environment-mismatch: {key} is {fields[key]}, and denormal_fpenv gives {kind}")
+            raise Gap(f"fp-environment-mismatch: {key} is {fields[key]}, and denormal_fpenv gives {kind}")
     return modes
 
 
-__all__ = ["Mode", "Modes", "limit", "read", "reported"]
+def other_mode(modes):
+    """The gap of an operation that has a meaning in the default modes only, or None in these modes."""
+    return None if modes == Modes() else "fp-environment: a denormal mode that is not the default one"
+
+
+def gap(text, name):
+    """The reason why the function has no default environment, or None."""
+    try:
+        modes = read(text, name)
+    except Gap as exc:
+        return str(exc)
+    return other_mode(modes)
+
+
+__all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported"]

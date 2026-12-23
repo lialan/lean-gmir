@@ -59,16 +59,16 @@ def CR : Flags := { contract := true, reassoc := true }
 
 /-- `%0 * %1 + %2`, with two instructions or with one. -/
 def separate (m a : Flags) : Flagged :=
-  [arg0, arg1, arg2, (.arith .mul S 3 0 1 6, m), (.arith .add S 4 3 2 7, a), write 4]
-def fused (g : Flags) : Flagged := [arg0, arg1, arg2, (.fused .fma S 3 0 1 2 5, g), write 3]
-def left (i o : Flags) : Flagged := [arg0, arg1, arg2, (.arith .add S 3 0 1 6, i), (.arith .add S 4 3 2 7, o), write 4]
-def right (i o : Flags) : Flagged := [arg0, arg1, arg2, (.arith .add S 3 1 2 6, i), (.arith .add S 4 0 3 7, o), write 4]
-def divide (g : Flags) : Flagged := [arg0, arg1, (.arith .div S 2 0 1 4, g), write 2]
+  [arg0, arg1, arg2, (.arith .mul S 3 0 1, m), (.arith .add S 4 3 2, a), write 4]
+def fused (g : Flags) : Flagged := [arg0, arg1, arg2, (.fused .fma S 3 0 1 2, g), write 3]
+def left (i o : Flags) : Flagged := [arg0, arg1, arg2, (.arith .add S 3 0 1, i), (.arith .add S 4 3 2, o), write 4]
+def right (i o : Flags) : Flagged := [arg0, arg1, arg2, (.arith .add S 3 1 2, i), (.arith .add S 4 0 3, o), write 4]
+def divide (g : Flags) : Flagged := [arg0, arg1, (.arith .div S 2 0 1, g), write 2]
 def reciprocal (i o : Flags) : Flagged :=
-  [arg0, arg1, lit 2 ONE, (.arith .div S 3 2 1 6, i), (.arith .mul S 4 0 3 7, o), write 4]
-def third (g : Flags) : Flagged := [arg0, lit 1 0x40400000, (.arith .div S 2 0 1 4, g), write 2]
-def product : Flagged := [arg0, lit 1 0x3eaaaaaa, (.arith .mul S 2 0 1 4, N), write 2]
-def root (g : Flags) : Flagged := [arg0, (.root S 1 0 3, g), write 1]
+  [arg0, arg1, lit 2 ONE, (.arith .div S 3 2 1, i), (.arith .mul S 4 0 3, o), write 4]
+def third (g : Flags) : Flagged := [arg0, lit 1 0x40400000, (.arith .div S 2 0 1, g), write 2]
+def product : Flagged := [arg0, lit 1 0x3eaaaaaa, (.arith .mul S 2 0 1, N), write 2]
+def root (g : Flags) : Flagged := [arg0, (.root S 1 0, g), write 1]
 
 /-! With a value flag. `mask` is 3 for `nnan`, 516 for `ninf` and 519 for both. -/
 
@@ -85,34 +85,34 @@ def tests (mask x y v r : Nat) : Flagged :=
    det ⟨1, r + 4, .bin .or (.input (r + 3)) (.input (r + 2))⟩, det ⟨1, r + 5, guardExpr (.input (r + 4))⟩]
 
 def divideChecked : Flagged :=
-  [arg0, arg1, (.arith .div S 2 0 1 11, A)] ++ (tests 3 0 1 2 3 ++ select 32 9 8 2 :: [write 9])
+  [arg0, arg1, (.arith .div S 2 0 1, A)] ++ (tests 3 0 1 2 3 ++ select 32 9 8 2 :: [write 9])
 /-- `nnan` moved to the new product. -/
 def reciprocalMoved : Flagged :=
-  [arg0, arg1, lit 2 ONE, (.arith .div S 3 2 1 13, N), (.arith .mul S 4 0 3 14, N)] ++
+  [arg0, arg1, lit 2 ONE, (.arith .div S 3 2 1, N), (.arith .mul S 4 0 3, N)] ++
     (tests 3 0 3 4 5 ++ select 32 11 10 4 :: [write 11])
 def leftChecked : Flagged :=
-  [arg0, arg1, arg2, (.arith .add S 3 0 1 13, R), (.arith .add S 4 3 2 14, R)] ++
+  [arg0, arg1, arg2, (.arith .add S 3 0 1, R), (.arith .add S 4 3 2, R)] ++
     (tests 516 3 2 4 5 ++ select 32 11 10 4 :: [write 11])
 /-- `ninf` moved to the new outer sum. -/
 def rightMoved : Flagged :=
-  [arg0, arg1, arg2, (.arith .add S 3 1 2 13, N), (.arith .add S 4 0 3 14, N)] ++
+  [arg0, arg1, arg2, (.arith .add S 3 1 2, N), (.arith .add S 4 0 3, N)] ++
     (tests 516 0 3 4 5 ++ select 32 11 10 4 :: [write 11])
 /-- `((x + y) + y) + x`, with `ninf` on the last sum. -/
 def twice : Flagged :=
-  [arg0, arg1, (.arith .add S 2 0 1 13, R), (.arith .add S 3 2 1 14, R), (.arith .add S 4 3 0 15, R)] ++
+  [arg0, arg1, (.arith .add S 2 0 1, R), (.arith .add S 3 2 1, R), (.arith .add S 4 3 0, R)] ++
     (tests 516 3 0 4 5 ++ select 32 11 10 4 :: [write 11])
 /-- `x + (y + (y + x))`. -/
 def nested : Flagged :=
-  [arg0, arg1, (.arith .add S 2 1 0 6, N), (.arith .add S 3 1 2 7, N), (.arith .add S 4 0 3 8, N), write 4]
+  [arg0, arg1, (.arith .add S 2 1 0, N), (.arith .add S 3 1 2, N), (.arith .add S 4 0 3, N), write 4]
 /-- `(x + (y + y)) + x`, with `ninf` on the last sum. -/
 def twiceMoved : Flagged :=
-  [arg0, arg1, (.arith .add S 2 1 1 13, N), (.arith .add S 3 0 2 14, N), (.arith .add S 4 3 0 15, N)] ++
+  [arg0, arg1, (.arith .add S 2 1 1, N), (.arith .add S 3 0 2, N), (.arith .add S 4 3 0, N)] ++
     (tests 516 3 0 4 5 ++ select 32 11 10 4 :: [write 11])
 /-- `fast` on both instructions. -/
 def separateFast : Flagged :=
-  [arg0, arg1, arg2, (.flip S 3 0 24, N), (.flip S 4 1 25, N), (.arith .mul S 5 3 4 26, FAST)] ++
-    ((tests 519 0 1 5 6 ++ select 32 12 11 5 :: [(.flip S 13 12 27, N), (.flip S 14 2 28, N)]) ++
-      (.arith .add S 15 13 14 29, FAST) :: (tests 519 12 2 15 16 ++ select 32 22 21 15 :: [write 22]))
+  [arg0, arg1, arg2, (.flip S 3 0, N), (.flip S 4 1, N), (.arith .mul S 5 3 4, FAST)] ++
+    ((tests 519 0 1 5 6 ++ select 32 12 11 5 :: [(.flip S 13 12, N), (.flip S 14 2, N)]) ++
+      (.arith .add S 15 13 14, FAST) :: (tests 519 12 2 15 16 ++ select 32 22 21 15 :: [write 22]))
 
 def Claim (expected : Option Bool) (old new : Flagged) : Prop :=
   match expected with
@@ -132,22 +132,21 @@ structure Case where
 def entry (x y z : Nat) : Regs := entryRegs [(32, vgpr0, x), (32, vgpr1, y), (32, vgpr2, z)]
 
 /-- Both functions have one result for the input `z`, and the results differ. -/
-theorem differs {X Y : List FPInst} (z : Regs) (a b : BitVec 32) (sa : X.all FPInst.separate = true)
-    (sb : Y.all FPInst.separate = true)
+theorem differs {X Y : List FPInst} (z : Regs) (a b : BitVec 32)
     (H : ∀ env, (∃ tn, fpRun env Y [] z = some tn ∧ tn 32 vgpr0 = .val b) ∧
       ∀ ns, ∃ to, fpRun env X ns z = some to ∧ to 32 vgpr0 = .val a) (ne : a ≠ b) :
     (oneBlock tag [o] X).Refuted (oneBlock tag [o] Y) :=
-  refuted_of_run z [] sa sb fun env => by
+  refuted_of_run z [] fun env => by
     obtain ⟨⟨tn, run, e⟩, old⟩ := H env
     refine ⟨tn, run, fun ns => ?_⟩
     obtain ⟨to, run', e'⟩ := old ns
     exact ⟨to, run', fun h => not_refines_val e' e ne (h (32, vgpr0) (by decide))⟩
 
 /-- One arithmetic site on constants. -/
-def site (env : FPEnv) (op : FPOp) (n : Nat) (x y : Value 32) : Value 32 :=
+def site (env : FPEnv) (op : FPArithOp) (n : Nat) (x y : Value 32) : Value 32 :=
   siteValue₂ 32 (arithRun env op S) (n % 2 ^ S.coins) x y
 
-theorem site_value (env : FPEnv) (op : FPOp) (n : Nat) {x y : BitVec 32} {r : Nat} (nx : S.isNaN x.toNat = false)
+theorem site_value (env : FPEnv) (op : FPArithOp) (n : Nat) {x y : BitVec 32} {r : Nat} (nx : S.isNaN x.toNat = false)
     (ny : S.isNaN y.toNat = false) (value : S.arith op x.toNat y.toNat = some r) :
     site env op n (.val x) (.val y) = .val (BitVec.ofNat 32 r) := by
   simp only [site, siteValue₂, arithRun, nx, ny, value, Bool.or_self, Bool.false_eq_true, ite_false]
@@ -156,26 +155,25 @@ theorem site_value (env : FPEnv) (op : FPOp) (n : Nat) {x y : BitVec 32} {r : Na
 
 /-- The copy of `separate`. A COPY has no instruction in it. -/
 def productSum (g h : Flags) : Flagged :=
-  [(.arith .mul S K vgpr0 vgpr1 (K + 1), g), (.arith .add S (K + 2) K vgpr2 (K + 3), h)]
+  [(.arith .mul S K vgpr0 vgpr1, g), (.arith .add S (K + 1) K vgpr2, h)]
 def productFused (g h : Flags) : Flagged :=
-  [(.arith .mul S K vgpr0 vgpr1 (K + 1), g), (.fused .fma S (K + 2) vgpr0 vgpr1 vgpr2 (K + 4), g.inter h)]
-theorem fuse_step (X : Flagged) (g h : Flags) (hg : g.contract = true) (hh : h.contract = true)
-    (new : fresh o (32, K + 2) X (productSum g h) (S.coins, K + 4) = true) :
-    Step o (32, K + 2) X (productSum g h) (productFused g h) :=
-  .contract (pre := []) (mid := []) rfl (by decide) ⟨hg, hh⟩ (by kernel_rfl) (.here rfl) (by kernel_rfl) new
+  [(.arith .mul S K vgpr0 vgpr1, g), (.fused .fma S (K + 1) vgpr0 vgpr1 vgpr2, g.inter h)]
+theorem fuse_step (X : Flagged) (g h : Flags) (hg : g.contract = true) (hh : h.contract = true) :
+    Step o (32, K + 1) X (productSum g h) (productFused g h) :=
+  .contract (pre := []) (mid := []) rfl (by decide) ⟨hg, hh⟩ (by kernel_rfl) (.here rfl)
 
 /-- One rewrite, and then the same operation with other register numbers. The product stays for its other uses. -/
 theorem fuse (g h k : Flags) (hg : g.contract = true) (hh : h.contract = true) (hk : idle (fused k) = true) :
     Permitted tag o (separate g h) (fused k) := by
-  refine .of_copy (k := K) (Q := productSum g h) (q := K + 2) hk (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)
-    (fuse_step _ g h hg hh (by kernel_rfl)) (.refl _) rfl rfl fun env s ns => ?_
+  refine .of_copy (k := K) (Q := productSum g h) (q := K + 1) hk (by kernel_rfl) (by kernel_rfl)
+    (fuse_step _ g h hg hh) (.refl _) fun env s ns => ?_
   exact ⟨[0, ns.tail.tail.tail.headD 0], _, _, rfl, rfl,
     siteValue₃_refines (x := s 32 vgpr0) (y := s 32 vgpr1) (z := s 32 vgpr2) _ (.refl _) (.refl _) (.refl _)⟩
 
 /-- 29B10: the separate operations give 0, and the fused one gives -2^-46. -/
 theorem fused_differs (g h k : Flags) :
     (oneBlock tag [o] (erase (separate g h))).Refuted (oneBlock tag [o] (erase (fused k))) :=
-  differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32 rfl rfl
+  differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32
     (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
 theorem no_fuse (g h : Flags) (i : idle (separate g h) = true) : Forbidden tag o (separate g h) (fused N) :=
@@ -183,9 +181,9 @@ theorem no_fuse (g h : Flags) (i : idle (separate g h) = true) : Forbidden tag o
 
 /-- The new flags permit a fusion that the old function does not permit. -/
 theorem contract_added : Forbidden tag o (separate N N) (separate C C) := by
-  refine ⟨by decide, _, .rewritten (k := K) (Q := productSum C C) (q := K + 2) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)
-    (fuse_step _ C C rfl rfl (by kernel_rfl)) (.refl _), ?_⟩
-  exact differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32 rfl rfl
+  refine ⟨by decide, _, .rewritten (k := K) (Q := productSum C C) (q := K + 1) (by kernel_rfl) (by kernel_rfl)
+    (fuse_step _ C C rfl rfl) (.refl _), ?_⟩
+  exact differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32
     (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
 /-! ## 29C12: `reassoc` -/
@@ -193,7 +191,7 @@ theorem contract_added : Forbidden tag o (separate N N) (separate C C) := by
 /-- (2^24 + 1) - 2^24 is 0, and 2^24 + (1 - 2^24) is 1. -/
 theorem order_differs (g h k l : Flags) :
     (oneBlock tag [o] (erase (left g h))).Refuted (oneBlock tag [o] (erase (right k l))) :=
-  differs (entry 0x4b800000 0x3f800000 0xcb800000) 0#32 0x3f800000#32 rfl rfl
+  differs (entry 0x4b800000 0x3f800000 0xcb800000) 0#32 0x3f800000#32
     (fun env => ⟨⟨_, rfl, Eq.trans (b := site env .add 0 (.val 0x4b800000#32) (site env .add 0 (.val 0x3f800000#32)
         (.val 0xcb800000#32))) (by kernel_rfl) (by
           rw [site_value (r := 0xcb7fffff) env .add 0 (by decide +kernel) (by decide +kernel) (by decide +kernel)]
@@ -207,52 +205,46 @@ theorem no_order (g h k l : Flags) (i : idle (left g h) = true) : Forbidden tag 
   ⟨i, _, .same, order_differs g h k l⟩
 
 /-- The copy of `left` and of `leftChecked`. It has no tests. -/
-def sums : Flagged := [(.arith .add S K vgpr0 vgpr1 (K + 1), R), (.arith .add S (K + 2) K vgpr2 (K + 3), R)]
+def sums : Flagged := [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 1) K vgpr2, R)]
 def sums' : Flagged :=
-  [(.arith .add S K vgpr0 vgpr1 (K + 1), R), (.arith .add S (K + 4) vgpr1 vgpr2 (K + 5), R),
-    (.arith .add S (K + 2) vgpr0 (K + 4) (K + 6), R)]
-theorem sums_step (X : Flagged) (new : fresh o (32, K + 2) X sums (32, K + 4) = true ∧
-    fresh o (32, K + 2) X sums (S.coins, K + 5) = true ∧ fresh o (32, K + 2) X sums (S.coins, K + 6) = true) :
-    Step o (32, K + 2) X sums sums' :=
-  .reassoc (pre := []) (mid := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.here rfl) (by kernel_rfl) new
+  [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 2) vgpr1 vgpr2, R), (.arith .add S (K + 1) vgpr0 (K + 2), R)]
+theorem sums_step (X : Flagged) (new : fresh o (32, K + 1) X sums (32, K + 2) = true) : Step o (32, K + 1) X sums sums' :=
+  .reassoc (pre := []) (mid := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.here rfl) new
 
 /-- `a + (b + c)` in the place of `(a + b) + c`. -/
-theorem sums_permitted {X : Flagged} (copied : copy K X o = some (sums, K + 2)) (sep : apart o (K + 2) X sums = true)
-    (new : fresh o (32, K + 2) X sums (32, K + 4) = true ∧
-      fresh o (32, K + 2) X sums (S.coins, K + 5) = true ∧ fresh o (32, K + 2) X sums (S.coins, K + 6) = true)
-    (sa : (erase X).all FPInst.separate = true) : Permitted tag o X (right N N) := by
-  refine .of_copy (by decide) copied sep (by kernel_rfl) (sums_step _ new) (.refl _) sa rfl fun env s ns => ?_
+theorem sums_permitted {X : Flagged} (copied : copy K X o = some (sums, K + 1)) (sep : apart o (K + 1) X sums = true)
+    (new : fresh o (32, K + 1) X sums (32, K + 2) = true) : Permitted tag o X (right N N) := by
+  refine .of_copy (by decide) copied sep (sums_step _ new) (.refl _) fun env s ns => ?_
   exact ⟨[0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl,
     siteValue₂_refines (x := s 32 vgpr0) _ (.refl _)
       (siteValue₂_refines (x := s 32 vgpr1) (y := s 32 vgpr2) _ (.refl _) (.refl _))⟩
 
 theorem reassociate : Permitted tag o (left R R) (right N N) :=
-  sums_permitted (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩ rfl
+  sums_permitted (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)
 
 /-! ## 29C13: `arcp` -/
 
 /-- The copy of `divide` and of `divideChecked`. -/
-def quotients : Flagged := [(.arith .div S K vgpr0 vgpr1 (K + 1), A)]
+def quotients : Flagged := [(.arith .div S K vgpr0 vgpr1, A)]
 def quotients' : Flagged :=
-  [(.base (.det ⟨S.width, K + 2, .lit (BitVec.ofNat S.width S.oneBits)⟩), {}), (.arith .div S (K + 3) (K + 2) vgpr1 (K + 4), A),
-    (.arith .mul S K vgpr0 (K + 3) (K + 5), A)]
+  [(.base (.det ⟨S.width, K + 1, .lit (BitVec.ofNat S.width S.oneBits)⟩), {}), (.arith .div S (K + 2) (K + 1) vgpr1, A),
+    (.arith .mul S K vgpr0 (K + 2), A)]
 
 /-- `a * (1 / b)` in the place of `a / b`. -/
 theorem quotients_permitted {X : Flagged} (copied : copy K X o = some (quotients, K)) (sep : apart o K X quotients = true)
-    (new : fresh o (32, K) X quotients (32, K + 2) = true ∧ fresh o (32, K) X quotients (32, K + 3) = true ∧
-      fresh o (32, K) X quotients (S.coins, K + 4) = true ∧ fresh o (32, K) X quotients (S.coins, K + 5) = true)
-    (sa : (erase X).all FPInst.separate = true) : Permitted tag o X (reciprocal N N) := by
-  refine .of_copy (S := quotients') (by decide) copied sep (by kernel_rfl)
-    (.reciprocal (pre := []) rfl (by decide) rfl (by kernel_rfl) (by decide) new) (.refl _) sa rfl fun env s ns => ?_
+    (new : fresh o (32, K) X quotients (32, K + 1) = true ∧ fresh o (32, K) X quotients (32, K + 2) = true) :
+    Permitted tag o X (reciprocal N N) := by
+  refine .of_copy (S := quotients') (by decide) copied sep
+    (.reciprocal (pre := []) rfl (by decide) rfl (by decide) new) (.refl _) fun env s ns => ?_
   exact ⟨[0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl,
     siteValue₂_refines (x := s 32 vgpr0) _ (.refl _) (siteValue₂_refines (y := s 32 vgpr1) _ (.refl _) (.refl _))⟩
 
 theorem reciprocal_permitted : Permitted tag o (divide A) (reciprocal N N) :=
-  quotients_permitted (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, by kernel_rfl⟩ rfl
+  quotients_permitted (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
 
 /-- 5 / 3 and 5 * (1 / 3) differ in the last bit. -/
 theorem reciprocal_without : Forbidden tag o (divide N) (reciprocal N N) :=
-  ⟨by decide, _, .same, differs (entry 0x40a00000 0x40400000 0) 0x3fd55555#32 0x3fd55556#32 rfl rfl
+  ⟨by decide, _, .same, differs (entry 0x40a00000 0x40400000 0) 0x3fd55555#32 0x3fd55556#32
     (fun env => ⟨⟨_, rfl, Eq.trans (b := site env .mul 0 (.val 0x40a00000#32) (site env .div 0 (.val 0x3f800000#32)
         (.val 0x40400000#32))) (by kernel_rfl) (by
           rw [site_value (r := 0x3eaaaaab) env .div 0 (by decide +kernel) (by decide +kernel) (by decide +kernel)]
@@ -266,10 +258,10 @@ theorem reciprocal_without : Forbidden tag o (divide N) (reciprocal N N) :=
 The original function stays complete, and its tests read original values only. The value of the copy has no test. -/
 
 theorem reciprocal_checked : Permitted tag o divideChecked (reciprocal N N) :=
-  quotients_permitted (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, by kernel_rfl⟩ rfl
+  quotients_permitted (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl⟩
 
 theorem reassociate_checked : Permitted tag o leftChecked (right N N) :=
-  sums_permitted (by kernel_rfl) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩ rfl
+  sums_permitted (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)
 
 def flipped (n : Nat) (x : Value 32) : Value 32 := siteValue 32 (flipRun S) (n % 2 ^ 1) x
 theorem flipped_zero (x : Value 32) : flipped 0 x = x := by
@@ -279,17 +271,16 @@ theorem flipped_zero (x : Value 32) : flipped 0 x = x := by
 
 /-- The copy of `separateFast`. It has the choices of `nsz`, and no test. -/
 def fastCopy : Flagged :=
-  [(.flip S K vgpr0 (K + 1), N), (.flip S (K + 2) vgpr1 (K + 3), N), (.arith .mul S (K + 4) K (K + 2) (K + 5), FAST),
-    (.flip S (K + 6) (K + 4) (K + 7), N), (.flip S (K + 8) vgpr2 (K + 9), N),
-    (.arith .add S (K + 10) (K + 6) (K + 8) (K + 11), FAST)]
+  [(.flip S K vgpr0, N), (.flip S (K + 1) vgpr1, N), (.arith .mul S (K + 2) K (K + 1), FAST),
+    (.flip S (K + 3) (K + 2), N), (.flip S (K + 4) vgpr2, N), (.arith .add S (K + 5) (K + 3) (K + 4), FAST)]
 
 /-- `fast` on a product and a sum permits the fused operation. -/
 theorem fuse_checked : Permitted tag o separateFast (fused N) := by
-  refine .of_copy (k := K) (Q := fastCopy) (q := K + 10) (by decide) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)
-    (.contract (pre := [(.flip S K vgpr0 (K + 1), N), (.flip S (K + 2) vgpr1 (K + 3), N)])
-      (mid := [(.flip S (K + 6) (K + 4) (K + 7), N), (.flip S (K + 8) vgpr2 (K + 9), N)]) (post := []) (v := K + 12) rfl
-      (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.flip (pre := []) (mid := [(.flip S (K + 8) vgpr2 (K + 9), N)]) rfl
-        (.here (by kernel_rfl))) (by kernel_rfl) (by kernel_rfl)) (.refl _) rfl rfl
+  refine .of_copy (k := K) (Q := fastCopy) (q := K + 5) (by decide) (by kernel_rfl) (by kernel_rfl)
+    (.contract (pre := [(.flip S K vgpr0, N), (.flip S (K + 1) vgpr1, N)])
+      (mid := [(.flip S (K + 3) (K + 2), N), (.flip S (K + 4) vgpr2, N)]) (post := []) rfl
+      (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.flip (pre := []) (mid := [(.flip S (K + 4) vgpr2, N)]) rfl
+        (.here (by kernel_rfl)))) (.refl _)
     fun env s ns => ?_
   refine ⟨[0, 0, 0, 0, 0, ns.tail.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
   have value : Refines
@@ -326,7 +317,7 @@ theorem add_same (n : Nat) : site someEnv .add n (.val 0#32) (.val 0x7f7fffff#32
 
 /-- The first counterexample: +0 / 2^-149 is +0, and the product of +0 and the infinite inverse is a NaN. -/
 theorem nnan_not_moved : ¬ Permitted tag o divideChecked reciprocalMoved := by
-  refine not_permitted_of_poison (entry 0 1 0) someEnv [] rfl rfl (fun ns => ⟨_, rfl, defined_value 0#32 ?_⟩)
+  refine not_permitted_of_poison (entry 0 1 0) someEnv [] (fun ns => ⟨_, rfl, defined_value 0#32 ?_⟩)
     ⟨_, rfl, by kernel_rfl⟩
   refine Eq.trans (b := checkedValue 3 (.val 0#32) (.val 1#32) (site someEnv .div (ns.tail.tail.headD 0) (.val 0#32) (.val 1#32)))
     (by kernel_rfl) ?_
@@ -334,7 +325,7 @@ theorem nnan_not_moved : ¬ Permitted tag o divideChecked reciprocalMoved := by
 
 /-- (-M + M) + M is M, and -M + (M + M) is an infinity. -/
 theorem ninf_not_moved : ¬ Permitted tag o leftChecked rightMoved := by
-  refine not_permitted_of_poison (entry 0xff7fffff 0x7f7fffff 0x7f7fffff) someEnv [] rfl rfl
+  refine not_permitted_of_poison (entry 0xff7fffff 0x7f7fffff 0x7f7fffff) someEnv []
     (fun ns => ⟨_, rfl, defined_value 0x7f7fffff#32 ?_⟩) ⟨_, rfl, by kernel_rfl⟩
   refine Eq.trans (b := checkedValue 516 (site someEnv .add (ns.tail.tail.tail.headD 0) (.val 0xff7fffff#32) (.val 0x7f7fffff#32))
     (.val 0x7f7fffff#32) (site someEnv .add (ns.tail.tail.tail.tail.headD 0)
@@ -360,53 +351,50 @@ theorem twice_moved : ∃ b, fpRun someEnv (erase twiceMoved) [] (entry 0xff7fff
 /-- The second counterexample, with two rewrites: first the last sum becomes `s + (y + x)`, then its old operand `t` becomes
     `x + (y + y)`, which is an infinity. -/
 theorem ninf_not_moved_twice : ¬ Permitted tag o twice twiceMoved :=
-  not_permitted_of_poison _ someEnv [] rfl rfl twice_defined twice_moved
+  not_permitted_of_poison _ someEnv [] twice_defined twice_moved
 
 /-! One sequence of three rewrites, with its programs. -/
 
 /-- The copy of `twice`. -/
 def three0 : Flagged :=
-  [(.arith .add S K vgpr0 vgpr1 (K + 1), R), (.arith .add S (K + 2) K vgpr1 (K + 3), R),
-    (.arith .add S (K + 4) (K + 2) vgpr0 (K + 5), R)]
+  [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 1) K vgpr1, R), (.arith .add S (K + 2) (K + 1) vgpr0, R)]
 /-- `t + x` is now `s + (y + x)`. -/
 def three1 : Flagged :=
-  [(.arith .add S K vgpr0 vgpr1 (K + 1), R), (.arith .add S (K + 2) K vgpr1 (K + 3), R),
-    (.arith .add S (K + 6) vgpr1 vgpr0 (K + 7), R), (.arith .add S (K + 4) K (K + 6) (K + 8), R)]
+  [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 1) K vgpr1, R), (.arith .add S (K + 3) vgpr1 vgpr0, R),
+    (.arith .add S (K + 2) K (K + 3), R)]
 /-- `t = s + y` is now `x + (y + y)`. No test reads it. -/
 def three2 : Flagged :=
-  [(.arith .add S K vgpr0 vgpr1 (K + 1), R), (.arith .add S (K + 9) vgpr1 vgpr1 (K + 10), R),
-    (.arith .add S (K + 2) vgpr0 (K + 9) (K + 11), R), (.arith .add S (K + 6) vgpr1 vgpr0 (K + 7), R),
-    (.arith .add S (K + 4) K (K + 6) (K + 8), R)]
+  [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 4) vgpr1 vgpr1, R), (.arith .add S (K + 1) vgpr0 (K + 4), R),
+    (.arith .add S (K + 3) vgpr1 vgpr0, R), (.arith .add S (K + 2) K (K + 3), R)]
 /-- `s + (y + x)` is now `x + (y + (y + x))`. -/
 def three3 : Flagged :=
-  [(.arith .add S K vgpr0 vgpr1 (K + 1), R), (.arith .add S (K + 9) vgpr1 vgpr1 (K + 10), R),
-    (.arith .add S (K + 2) vgpr0 (K + 9) (K + 11), R), (.arith .add S (K + 6) vgpr1 vgpr0 (K + 7), R),
-    (.arith .add S (K + 12) vgpr1 (K + 6) (K + 13), R), (.arith .add S (K + 4) vgpr0 (K + 12) (K + 14), R)]
-theorem step1 : Step o (32, K + 4) twice three0 three1 :=
-  .reassoc (pre := [(.arith .add S K vgpr0 vgpr1 (K + 1), R)]) (mid := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.here rfl)
-    (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
-theorem step2 : Step o (32, K + 4) twice three1 three2 :=
+  [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 4) vgpr1 vgpr1, R), (.arith .add S (K + 1) vgpr0 (K + 4), R),
+    (.arith .add S (K + 3) vgpr1 vgpr0, R), (.arith .add S (K + 5) vgpr1 (K + 3), R),
+    (.arith .add S (K + 2) vgpr0 (K + 5), R)]
+theorem step1 : Step o (32, K + 2) twice three0 three1 :=
+  .reassoc (pre := [(.arith .add S K vgpr0 vgpr1, R)]) (mid := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.here rfl)
+    (by kernel_rfl)
+theorem step2 : Step o (32, K + 2) twice three1 three2 :=
   .reassoc (pre := []) (mid := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl) (.here rfl) (by kernel_rfl)
-    ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
-theorem step3 : Step o (32, K + 4) twice three2 three3 :=
-  .reassoc (pre := []) (mid := [(.arith .add S (K + 9) vgpr1 vgpr1 (K + 10), R),
-      (.arith .add S (K + 2) vgpr0 (K + 9) (K + 11), R), (.arith .add S (K + 6) vgpr1 vgpr0 (K + 7), R)]) (post := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl)
-    (.here (by kernel_rfl)) (by kernel_rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
+theorem step3 : Step o (32, K + 2) twice three2 three3 :=
+  .reassoc (pre := []) (mid := [(.arith .add S (K + 4) vgpr1 vgpr1, R), (.arith .add S (K + 1) vgpr0 (K + 4), R),
+      (.arith .add S (K + 3) vgpr1 vgpr0, R)]) (post := []) rfl (by decide) ⟨rfl, rfl⟩ (by kernel_rfl)
+    (.here (by kernel_rfl)) (by kernel_rfl)
 
-theorem three_allowed : Allowed o twice (joined three3 twice o (K + 4)) :=
-  .rewritten (k := K) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) step1 (.step step2 (.step step3 (.refl _)))
+theorem three_allowed : Allowed o twice (joined three3 twice o (K + 2)) :=
+  .rewritten (k := K) (by kernel_rfl) (by kernel_rfl) step1 (.step step2 (.step step3 (.refl _)))
 
 theorem reassociate_three : Permitted tag o twice nested := by
-  refine .of_copy (k := K) (Q := three0) (q := K + 4) (by decide) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) step1
-    (.step step2 (.step step3 (.refl _))) rfl rfl fun env s ns => ?_
+  refine .of_copy (k := K) (Q := three0) (q := K + 2) (by decide) (by kernel_rfl) (by kernel_rfl) step1
+    (.step step2 (.step step3 (.refl _))) fun env s ns => ?_
   exact ⟨[0, 0, 0, ns.tail.tail.headD 0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl,
     siteValue₂_refines (x := s 32 vgpr0) _ (.refl _) (siteValue₂_refines (x := s 32 vgpr1) _ (.refl _)
       (siteValue₂_refines (x := s 32 vgpr1) (y := s 32 vgpr0) _ (.refl _) (.refl _)))⟩
 
 /-- After the three rewrites the program still does not permit the poison. -/
 theorem three_steps_not_moved :
-    ¬ (oneBlock tag [o] (joined three3 twice o (K + 4))).Refines (oneBlock tag [o] (erase twiceMoved)) :=
-  three_allowed.not_refines_of_poison _ someEnv [] rfl rfl twice_defined twice_moved
+    ¬ (oneBlock tag [o] (joined three3 twice o (K + 2))).Refines (oneBlock tag [o] (erase twiceMoved)) :=
+  three_allowed.not_refines_of_poison _ someEnv [] twice_defined twice_moved
 
 /-! ## Report -/
 

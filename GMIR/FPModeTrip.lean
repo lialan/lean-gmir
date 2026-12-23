@@ -1,3 +1,4 @@
+import GMIR.FPProgram
 import GMIR.FPRoundTrip
 
 /-!
@@ -85,13 +86,12 @@ theorem trip_run_single (o i : Flush) {x : Nat} (lt : x < 65536) :
       simp only [castIn, h, Bool.false_eq_true, ite_false, Flush.input_other away, Flush.output_ieee, e]
 
 /-- The two conversions in a function whose `f32` mode has the output `o` and the input `i`. -/
-def tripInstsSingle (o i : Flush) (x y z t u : Nat) : List FPInst :=
-  [.castIn .ieee o .half .single y x t, .castIn i .ieee .single .half z y u]
+def tripInstsSingle (o i : Flush) (x y z : Nat) : List FPInst :=
+  [.castIn .ieee o .half .single y x, .castIn i .ieee .single .half z y]
 
-theorem trip_valid_single (o i : Flush) (x x' y z t u : Nat) :
-    FPValid (tripInstsSingle o i x y z t u) [] [(16, x, x')] [(16, z, x')] := by
-  refine FPValid.of_coins ?_ rfl ?_
-  · simp [tripInstsSingle, FPInst.separate, FPFormat.coins, FPFormat.half, FPFormat.single]
+theorem trip_valid_single (o i : Flush) (x x' y z : Nat) :
+    FPValid (tripInstsSingle o i x y z) [] [(16, x, x')] [(16, z, x')] := by
+  refine FPValid.of_coins ?_
   · intro env so sn hin ns
     have r : GMIR.Refines (so 16 x) (sn 16 x') := hin (16, x, x') (List.mem_singleton.2 rfl)
     cases e : so 16 x with

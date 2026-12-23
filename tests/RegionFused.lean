@@ -64,15 +64,15 @@ structure Case where
 
 /-! ## Proofs -/
 
-theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') : FPSim D (det A) (det B) D' := by
-  have s := FPSim.base (ChoicesSim.det h)
+theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') : FPSim D [] (det A) (det B) D' [] := by
+  have s := (FPSim.base (F := []) (ChoicesSim.det h)).forget
   rwa [List.map_map, List.map_map] at s
 
 /-- One result register gets related values. -/
 theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o : Nat × Nat × Nat}
     (same : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) []) o.1 o.2.1 =
       symExec B (initSym (ins.map fun x => (x.1, x.2.2)) []) o.1 o.2.2)
-    (ok : regionOK D A B ins [] [] [o] D' = true) : FPSim D (det A) (det B) D' :=
+    (ok : regionOK D A B ins [] [] [o] D' = true) : FPSim D [] (det A) (det B) D' [] :=
   plain (.region (regionRule_refl same) ok)
 
 /-- Registers 0 to 8 have different meanings on the two sides. -/
@@ -81,11 +81,11 @@ def after (pairs : List (Nat × Nat × Nat)) : Rel := { kill := 0x1ff, pairs := 
 theorem refines_at {env : FPEnv} {w n m : Nat} {A B : List FPInst} {O O' : List Inst} {ins outs : List (Nat × Nat × Nat)}
     (first : InstsSim {} (inputs w n) (inputs w n) {})
     (valid : ChoiceValid (compileAll env A) (compileAll env B) ins outs)
-    (ok : fpRegionOK {} A B ins outs (after outs) = true) (last : FPSim (after outs) (det O) (det O') (after []))
+    (ok : fpRegionOK {} A B ins outs (after outs) = true) (last : FPSim (after outs) [] (det O) (det O') (after []) [])
     (term : termOK (fun _ => {}) (after []) (.ret "fixture-end" (seen w m)) (.ret "fixture-end" (seen w m)) = true) :
     ((function w n m A O).at env).Refines ((function w n m B O').at env) := by
   refine FPProgram.refines_at_of_block (D := after []) ?_ term
-  have s := (plain first env).append ((ChoicesSim.fpRegion valid ok).append (last env))
+  have s := ((plain first).choices env).append ((ChoicesSim.fpRegion valid ok).append (last.choices env))
   simpa only [body, compileAll, List.flatMap_append] using s
 
 theorem seen_all {to tn : Regs} : ∀ {os : List (Nat × Nat)},
@@ -99,12 +99,12 @@ theorem seen_all {to tn : Regs} : ∀ {os : List (Nat × Nat)},
 
 /-- `ms` is one target execution. No source execution allows its results. -/
 theorem differs {env : FPEnv} {w n m : Nat} {A B : List FPInst} {O O' : List Inst} (z : Regs) (ms : List Nat) (tn : Regs)
-    (sa : (body w n A O).all FPInst.separate = true) (sb : (body w n B O').all FPInst.separate = true)
+
     (new : fpRun env (body w n B O') ms z = some tn)
     (old : ∀ ns, ∃ to, fpRun env (body w n A O) ns z = some to ∧
       ¬ ∀ o ∈ seen w m, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
     ¬ ((function w n m A O).at env).Refines ((function w n m B O').at env) := by
-  refine FPProgram.not_refines_of_block z sa sb ⟨ms, tn, _, new, rfl, fun ns => ?_⟩
+  refine FPProgram.not_refines_of_block z ⟨ms, tn, _, new, rfl, fun ns => ?_⟩
   obtain ⟨to, run, no⟩ := old ns
   exact ⟨to, _, run, rfl, fun h => no (seen_all h.2)⟩
 
@@ -126,49 +126,49 @@ abbrev SIGNALING : Nat := 0x7f800001
 abbrev MINUS : Nat := 0x80000000
 
 /-- `%0 * %1 + %2`, with one instruction or with two. -/
-def fusedF (k : FPFused) (f : FPFormat) : FPProgram := function f.width 3 1 [.fused k f 3 0 1 2 5] (one f.width 3)
-def separateF (f : FPFormat) : FPProgram := function f.width 3 1 (mulAdd f 4 3 0 1 2 6 7) (one f.width 4)
+def fusedF (k : FPFused) (f : FPFormat) : FPProgram := function f.width 3 1 [.fused k f 3 0 1 2] (one f.width 3)
+def separateF (f : FPFormat) : FPProgram := function f.width 3 1 (mulAdd f 4 3 0 1 2) (one f.width 4)
 def const (x : Nat) : FPProgram := function 32 0 1 [litInst 32 0 x] (one 32 0)
 def const3 (k : FPFused) (x y z : Nat) : List FPInst :=
-  [litInst 32 0 x, litInst 32 1 y, litInst 32 2 z, .fused k .single 3 0 1 2 5]
+  [litInst 32 0 x, litInst 32 1 y, litInst 32 2 z, .fused k .single 3 0 1 2]
 def constF (k : FPFused) (x y z : Nat) : FPProgram := function 32 0 1 (const3 k x y z) (one 32 3)
 /-- `%0 * 1 + z`. -/
 def withOne (k : FPFused) (z : Nat) : FPProgram :=
-  function 32 1 1 [litInst 32 1 ONE, litInst 32 2 z, .fused k .single 3 0 1 2 5] (one 32 3)
+  function 32 1 1 [litInst 32 1 ONE, litInst 32 2 z, .fused k .single 3 0 1 2] (one 32 3)
 def same : FPProgram := function 32 1 1 [] (one 32 0)
 
 /-- The operands of 29B10 for each format. -/
 theorem fuse_to_fma : (separateF .single).Refuted (fusedF .fma .single) := fun _ =>
-  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0#32) (b := 0xa8800000#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 0) (by decide))⟩
 theorem fuse_to_fma_f64 : (separateF .double).Refuted (fusedF .fma .double) := fun _ =>
-  differs (entry 64 [0x3ff0000000000001, 0x3feffffffffffffe, 0xbff0000000000000]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 64 [0x3ff0000000000001, 0x3feffffffffffffe, 0xbff0000000000000]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0#64) (b := 0xb970000000000000#64) (by kernel_rfl) (by kernel_rfl) (by decide)
       (h (64, loc 64 0) (by decide))⟩
 theorem split_fma : (fusedF .fma .single).Refuted (separateF .single) := fun _ =>
-  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0xa8800000#32) (b := 0#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 0) (by decide))⟩
 theorem fmad_to_fma : (fusedF .fmad .single).Refuted (fusedF .fma .single) := fun _ =>
-  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0#32) (b := 0xa8800000#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 0) (by decide))⟩
 theorem fma_to_fmad : (fusedF .fma .single).Refuted (fusedF .fmad .single) := fun _ =>
-  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0xa8800000#32) (b := 0#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 0) (by decide))⟩
 
 theorem fuse_to_fmad : (separateF .single).Refines (fusedF .fmad .single) := fun env =>
-  refines_at (.same (by decide +kernel)) (fmad_fuse_valid single_in (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2) (d := 4)
-    (d' := 3) (m := 3) (t := 6) (u := 7) (v := 5) (by decide) (by decide) env) (by decide +kernel)
+  refines_at (.same (by decide +kernel)) (fmad_fuse_valid (f := .single) (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2) (d := 4)
+    (d' := 3) (m := 3) (by decide) (by decide) env) (by decide +kernel)
     (moved (ins := [(32, 4, 3)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 theorem fuse_to_fmad_f64 : (separateF .double).Refines (fusedF .fmad .double) := fun env =>
-  refines_at (.same (by decide +kernel)) (fmad_fuse_valid double_in (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2)
-    (d := 4) (d' := 3) (m := 3) (t := 6) (u := 7) (v := 5) (by decide) (by decide) env) (by decide +kernel)
+  refines_at (.same (by decide +kernel)) (fmad_fuse_valid (f := .double) (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2)
+    (d := 4) (d' := 3) (m := 3) (by decide) (by decide) env) (by decide +kernel)
     (moved (ins := [(64, 4, 3)]) (o := (64, loc 64 0, loc 64 0)) rfl (by decide +kernel)) (by decide +kernel)
 theorem split_fmad : (fusedF .fmad .single).Refines (separateF .single) := fun env =>
-  refines_at (.same (by decide +kernel)) (fmad_split_valid single_in (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2)
-    (d := 3) (d' := 4) (m' := 3) (t := 5) (u := 6) (v := 7) (by decide) (by decide) env) (by decide +kernel)
+  refines_at (.same (by decide +kernel)) (fmad_split_valid (f := .single) (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2)
+    (d := 3) (d' := 4) (m' := 3) (by decide) (by decide) env) (by decide +kernel)
     (moved (ins := [(32, 3, 4)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 
-theorem arith_value {op : FPOp} {f : FPFormat} {x y r : Nat} (nx : f.isNaN x = false) (ny : f.isNaN y = false)
+theorem arith_value {op : FPArithOp} {f : FPFormat} {x y r : Nat} (nx : f.isNaN x = false) (ny : f.isNaN y = false)
     (value : f.arith op x y = some r) (env : FPEnv) (n : Nat) : arithRun env op f x y n = r := by
   simp only [arithRun, nx, ny, value, Bool.or_self, Bool.false_eq_true, ite_false]
 
@@ -189,42 +189,42 @@ theorem exact_run (k : FPFused) (env : FPEnv) (n : Nat) :
 
 /-- 29B11: `2 * 3 + 4` is exact, so the two operations have one result. -/
 theorem exact (k k' : FPFused) : (constF k TWO 0x40400000 0x40800000).Refines (constF k' TWO 0x40400000 0x40800000) :=
-  fun env => refines_at (.same (by decide +kernel)) (fused_exact_valid (r := 0x41200000) single_in (by decide) (by decide)
-    (by decide) (exact_run k) (exact_run k') 0 1 2 3 5 3 5 (by decide)
+  fun env => refines_at (.same (by decide +kernel)) (fused_exact_valid (r := 0x41200000) (f := .single) (by decide) (by decide)
+    (by decide) (exact_run k) (exact_run k') 0 1 2 3 3 (by decide)
     (by decide) (by decide) env) (by cases k <;> cases k' <;> decide +kernel)
     (moved (ins := [(32, 3, 3)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 
 theorem fold (k : FPFused) {x y z r : Nat} (lx : x < 2 ^ 32) (ly : y < 2 ^ 32) (lz : z < 2 ^ 32)
     (value : ∀ env, fusedRun env k .single x y z 0 = r) : (constF k x y z).Refines (const r) := fun env =>
-  refines_at (.same (by decide +kernel)) (fold_fused_valid single_in lx ly lz value 0 1 2 3 0 5 (by decide) (by decide)
+  refines_at (.same (by decide +kernel)) (fold_fused_valid (f := .single) lx ly lz value 0 1 2 3 0 (by decide) (by decide)
     (by decide) env) (by cases k <;> kernel_rfl)
     (moved (ins := [(32, 3, 0)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 
 /-- 29B11: the constant folder of the pin uses one rounding for G_FMAD too. The result is wrong. -/
 theorem fold_fmad_fused : (constF .fmad 0x3f800001 0x3f7ffffe 0xbf800000).Refuted (const 0xa8800000) := fun _ =>
-  differs (entry 32 []) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 []) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0#32) (b := 0xa8800000#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 0) (by decide))⟩
 
 theorem one_neg_zero (k : FPFused) : (withOne k MINUS).Refines same := fun env =>
-  refines_at (.same (by decide +kernel)) (fused_keep_valid k single_in 0 0 3 1 2 5 (by decide) (by decide) (by decide) env)
+  refines_at (.same (by decide +kernel)) (fused_keep_valid k single_in 0 0 3 1 2 (by decide) (by decide) (by decide) env)
     (by cases k <;> decide +kernel)
     (moved (ins := [(32, 3, 0)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 theorem fma_one_zero : (withOne .fma 0).Refuted same := fun _ =>
-  differs (entry 32 [MINUS]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 [MINUS]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0#32) (b := 0x80000000#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 0) (by decide))⟩
 
 /-! ## 29B13: a product with a second use -/
 
 /-- The product is the first result, and the sum is the second one. -/
-def sharedSum : FPProgram := function 32 3 2 (mulAdd .single 4 3 0 1 2 7 8) (two 32 3 4)
+def sharedSum : FPProgram := function 32 3 2 (mulAdd .single 4 3 0 1 2) (two 32 3 4)
 def sharedFused (k : FPFused) : FPProgram :=
-  function 32 3 2 [.arith .mul .single 3 0 1 7, .fused k .single 4 0 1 2 8] (two 32 3 4)
+  function 32 3 2 [.arith .mul .single 3 0 1, .fused k .single 4 0 1 2] (two 32 3 4)
 /-- The sum is at the place of the product. -/
-def lost : FPProgram := function 32 3 2 [.fused .fmad .single 3 0 1 2 6] (two 32 3 3)
+def lost : FPProgram := function 32 3 2 [.fused .fmad .single 3 0 1 2] (two 32 3 3)
 
 theorem shared_split : (sharedFused .fmad).Refines sharedSum := fun env =>
-  refines_at (.same (by decide +kernel)) (fmad_shared_valid single_in (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2)
-    (m := 3) (m' := 3) (d := 4) (d' := 4) (t := 7) (t' := 8) (u := 7) (v := 8) (by decide) (by decide) (by decide) (by decide)
+  refines_at (.same (by decide +kernel)) (fmad_shared_valid (f := .single) (a := 0) (a' := 0) (b := 1) (b' := 1) (c := 2) (c' := 2)
+    (m := 3) (m' := 3) (d := 4) (d' := 4) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) env) (by decide +kernel)
     (.append (moved (A := one 32 3) (B := one 32 3) (D' := after [(32, 4, 4)]) (ins := [(32, 3, 3)])
       (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel))
@@ -249,7 +249,7 @@ theorem sum_quiet (env : FPEnv) (n : Nat) :
 /-- 29B13: the target has a quiet product and a signaling sum. In the source the sum uses the product, so a
     quiet product gives a quiet sum. The sum alone is correct (`fuse_to_fmad`). -/
 theorem shared_fuse_fmad : sharedSum.Refuted (sharedFused .fmad) := fun env => by
-  refine differs (entry 32 [SIGNALING, ONE, ONE]) [0, 0, 0, 0, 4 + 4 * 2 ^ FPFormat.single.coins] _ rfl rfl rfl fun ns => ⟨_, rfl, fun h => ?_⟩
+  refine differs (entry 32 [SIGNALING, ONE, ONE]) [0, 0, 0, 0, 4 + 4 * 2 ^ FPFormat.single.coins] _ rfl fun ns => ⟨_, rfl, fun h => ?_⟩
   have product := h (32, loc 32 0) (by decide)
   have sum := h (32, loc 32 1) (by decide)
   let p := BitVec.ofNat 32 (arithRun env .mul .single SIGNALING ONE (ns.tail.tail.tail.headD 0 % 2 ^ FPFormat.single.coins))
@@ -268,11 +268,11 @@ theorem shared_fuse_fmad : sharedSum.Refuted (sharedFused .fmad) := fun env => b
   cases low
 
 theorem shared_fuse_fma : sharedSum.Refuted (sharedFused .fma) := fun _ =>
-  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl rfl rfl fun _ => ⟨_, rfl, fun h =>
+  differs (entry 32 [0x3f800001, 0x3f7ffffe, 0xbf800000]) [] _ rfl fun _ => ⟨_, rfl, fun h =>
     ne_val (a := 0#32) (b := 0xa8800000#32) (by kernel_rfl) (by kernel_rfl) (by decide) (h (32, loc 32 1) (by decide))⟩
 /-- The second result is correct. The first one is the sum 10 and not the product 6. -/
 theorem shared_drop : sharedSum.Refuted lost := fun env =>
-  differs (entry 32 [TWO, 0x40400000, 0x40800000]) [] _ rfl rfl rfl fun ns => ⟨_, rfl, fun h =>
+  differs (entry 32 [TWO, 0x40400000, 0x40800000]) [] _ rfl fun ns => ⟨_, rfl, fun h =>
     ne_val (a := BitVec.ofNat 32 (arithRun env .mul .single TWO 0x40400000
         (ns.tail.tail.tail.headD 0 % 2 ^ FPFormat.single.coins)))
       (b := BitVec.ofNat 32 (fusedRun env .fmad .single TWO 0x40400000 0x40800000 (0 % 2 ^ FPFused.fmad.coins .single)))
@@ -295,10 +295,10 @@ def fusion : List Case :=
 
 /-! ## 29B12: minimum and maximum -/
 
-def extremeF (op : FPExtreme) : FPProgram := function 32 2 1 [.extreme op .single 2 0 1 4] (one 32 2)
-def self (op : FPExtreme) : FPProgram := function 32 1 1 [.extreme op .single 1 0 0 3] (one 32 1)
+def extremeF (op : FPExtreme) : FPProgram := function 32 2 1 [.extreme op .single 2 0 1] (one 32 2)
+def self (op : FPExtreme) : FPProgram := function 32 1 1 [.extreme op .single 1 0 0] (one 32 1)
 def constE (op : FPExtreme) (x y : Nat) : FPProgram :=
-  function 32 0 1 [litInst 32 0 x, litInst 32 1 y, .extreme op .single 2 0 1 4] (one 32 2)
+  function 32 0 1 [litInst 32 0 x, litInst 32 1 y, .extreme op .single 2 0 1] (one 32 2)
 
 /-- The four readings of the pin, without an extra payload. -/
 def reading (zeros signaling : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, zeros, signaling⟩
@@ -307,7 +307,7 @@ def reading (zeros signaling : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => 
 theorem pair_differs {env : FPEnv} {op op' : FPExtreme} {x y : Nat} (lx : x < 2 ^ 32) (ly : y < 2 ^ 32) (m : Nat)
     (old : ∀ n, extremeRun env op .single x y n % 2 ^ 32 ≠ extremeRun env op' .single x y m % 2 ^ 32) :
     ¬ ((extremeF op).at env).Refines ((extremeF op').at env) := by
-  refine differs (entry 32 [x, y]) [0, 0, m] _ rfl rfl rfl fun ns => ⟨_, rfl, fun h => ?_⟩
+  refine differs (entry 32 [x, y]) [0, 0, m] _ rfl fun ns => ⟨_, rfl, fun h => ?_⟩
   refine ne_val (a := BitVec.ofNat 32 (extremeRun env op .single (x % 2 ^ 32) (y % 2 ^ 32)
       (ns.tail.tail.headD 0 % 2 ^ FPExtreme.coins .single)))
     (b := BitVec.ofNat 32 (extremeRun env op' .single (x % 2 ^ 32) (y % 2 ^ 32) (m % 2 ^ FPExtreme.coins .single)))
@@ -319,7 +319,7 @@ theorem pair_differs {env : FPEnv} {op op' : FPExtreme} {x y : Nat} (lx : x < 2 
 
 theorem const_differs {env : FPEnv} {op : FPExtreme} {x y r : Nat} (lx : x < 2 ^ 32) (ly : y < 2 ^ 32) (lr : r < 2 ^ 32)
     (old : ∀ n, extremeRun env op .single x y n % 2 ^ 32 ≠ r) : ¬ ((constE op x y).at env).Refines ((const r).at env) := by
-  refine differs (entry 32 []) [] _ rfl rfl rfl fun ns => ⟨_, rfl, fun h => ?_⟩
+  refine differs (entry 32 []) [] _ rfl fun ns => ⟨_, rfl, fun h => ?_⟩
   refine ne_val (a := BitVec.ofNat 32 (extremeRun env op .single (x % 2 ^ 32) (y % 2 ^ 32)
       (ns.tail.tail.headD 0 % 2 ^ FPExtreme.coins .single))) (b := BitVec.ofNat 32 r)
     (by kernel_rfl) (by kernel_rfl) (fun e => ?_) (h (32, loc 32 0) (by decide))
@@ -329,13 +329,13 @@ theorem const_differs {env : FPEnv} {op : FPExtreme} {x y r : Nat} (lx : x < 2 ^
 
 theorem const_refines {env : FPEnv} {op : FPExtreme} {x y r : Nat} (lx : x < 2 ^ 32) (ly : y < 2 ^ 32) (n : Nat)
     (value : extremeRun env op .single x y n = r) : ((constE op x y).at env).Refines ((const r).at env) :=
-  refines_at (.same (by decide +kernel)) (fold_extreme_valid single_in lx ly n value 0 1 2 0 4 (by decide)) (by kernel_rfl)
+  refines_at (.same (by decide +kernel)) (fold_extreme_valid (f := .single) lx ly n value 0 1 2 0 (by decide)) (by kernel_rfl)
     (moved (ins := [(32, 2, 0)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 
 theorem pair_refines {env : FPEnv} {op op' : FPExtreme} (sub : ∀ x y n, ∃ k, k < 2 ^ FPExtreme.coins .single ∧
     extremeRun env op .single x y k = extremeRun env op' .single x y n) :
     ((extremeF op).at env).Refines ((extremeF op').at env) :=
-  refines_at (.same (by decide +kernel)) (extreme_valid single_in sub 0 0 1 1 2 2 4 4) (by kernel_rfl)
+  refines_at (.same (by decide +kernel)) (extreme_valid (f := .single) sub 0 0 1 1 2 2) (by kernel_rfl)
     (moved (ins := [(32, 2, 2)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 
 /-- A NaN is not a number. -/
@@ -454,7 +454,7 @@ theorem self_ok (op : FPExtreme) : Claim (some (op.rule != .ieee)) (self op) sam
   by_cases r : op.rule = .ieee
   · rw [r]
     intro env
-    refine differs (entry 32 [SIGNALING]) [] _ rfl rfl rfl fun ns => ⟨_, rfl, fun h => ?_⟩
+    refine differs (entry 32 [SIGNALING]) [] _ rfl fun ns => ⟨_, rfl, fun h => ?_⟩
     have nan : op.toNaN .single SIGNALING SIGNALING := .inl ⟨by decide +kernel, by decide +kernel⟩
     refine ne_val (a := BitVec.ofNat 32 (extremeRun env op .single SIGNALING SIGNALING
       (ns.tail.headD 0 % 2 ^ FPExtreme.coins .single))) (b := 0x7f800001#32) (by kernel_rfl) (by kernel_rfl) (fun e => ?_)
@@ -466,7 +466,7 @@ theorem self_ok (op : FPExtreme) : Claim (some (op.rule != .ieee)) (self op) sam
     rw [t] at q
     exact absurd q (by decide +kernel)
   · rw [bne_iff_ne.2 r]
-    exact fun env => refines_at (.same (by decide +kernel)) (extreme_self_valid r single_in 0 0 1 3 env) (by kernel_rfl)
+    exact fun env => refines_at (.same (by decide +kernel)) (extreme_self_valid r single_in 0 0 1 env) (by kernel_rfl)
       (moved (ins := [(32, 1, 0)]) (o := (32, loc 32 0, loc 32 0)) rfl (by decide +kernel)) (by decide +kernel)
 
 /-- The zero that is the result, and the other one. The other one is the first operand. -/
@@ -571,7 +571,7 @@ def cases : List Case := fusion ++ FPExtreme.all.flatMap extremeCases
 #print axioms FPFormat.overflow_values
 #print axioms FPFormat.pick_units
 #print axioms FPFormat.pick_zeros
-#print axioms Runs.fpSite₃
+#print axioms FPInst.step_run
 #print axioms FPSim.fused
 #print axioms FPSim.extreme
 

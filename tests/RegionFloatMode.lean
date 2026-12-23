@@ -48,13 +48,13 @@ def results (k : Nat) (r : Option Regs) : Option (List (Value 32)) := r.map fun 
 
 /-- `ms` is one source execution with the results `vs`. Each target execution has these results. -/
 theorem constant {k : Nat} {A B : List FPInst} (ms : List Nat) (vs : List (BitVec 32))
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+
     (old : ∀ env so, results k (fpRun env A ms so) = some (vs.map .val))
     (new : ∀ env sn ns, results k (fpRun env B ns sn) = some (vs.map .val))
     (ok : fpRegionOK {} A B [] ((outs k).map fun o => (32, o, o)) { kill := 2 ^ 32 - 1 } = true)
     (term : termOK (fun _ => {}) { kill := 2 ^ 32 - 1 } (leave k) (leave k) = true) :
     (function k A).Refines (function k B) := by
-  refine FPProgram.refines_of_block (.region (FPValid.of_coins sa sb fun env so sn _ ns => ⟨ms, ?_⟩) ok) term
+  refine FPProgram.refines_of_block (.region (FPValid.of_coins fun env so sn _ ns => ⟨ms, ?_⟩) ok) term
   have a := old env so
   have b := new env sn ns
   cases x : fpRun env A ms so with
@@ -75,7 +75,7 @@ theorem constant {k : Nat} {A B : List FPInst} (ms : List Nat) (vs : List (BitVe
 
 /-- `ms` is one target execution with the result `u`. No source execution has the result `u` or poison. -/
 theorem refuted {A B : List FPInst} (z : Regs) (ms : List Nat) (u : BitVec 32)
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+
     (new : ∀ env, results 1 (fpRun env B ms z) = some [.val u])
     (old : ∀ env ns, ∃ v, results 1 (fpRun env A ns z) = some [.val v] ∧ v ≠ u) :
     (function 1 A).Refuted (function 1 B) := by
@@ -84,7 +84,7 @@ theorem refuted {A B : List FPInst} (z : Regs) (ms : List Nat) (u : BitVec 32)
     cases r with
     | none => cases h
     | some t => exact ⟨t, rfl, (List.cons.inj (Option.some.inj h)).1⟩
-  refine FPProgram.refuted_of_block z sa sb fun env => ?_
+  refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, e⟩ := one (new env)
   refine ⟨ms, tn, _, run, rfl, fun ns => ?_⟩
   obtain ⟨v, h, ne⟩ := old env ns
@@ -102,8 +102,8 @@ def flushed : List Nat := List.replicate 32 1
 
 /-- A step without a choice. -/
 theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') :
-    FPSim D (A.map fun i => .base (.det i)) (B.map fun i => .base (.det i)) D' := by
-  have s := FPSim.base (ChoicesSim.det h)
+    FPSim D [] (A.map fun i => .base (.det i)) (B.map fun i => .base (.det i)) D' [] := by
+  have s := (FPSim.base (F := []) (ChoicesSim.det h)).forget
   rwa [List.map_map, List.map_map] at s
 
 /-- The same expression on both sides, with other register numbers. -/
@@ -111,36 +111,36 @@ theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o
     (same : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) []) o.1 o.2.1 =
       symExec B (initSym (ins.map fun x => (x.1, x.2.2)) []) o.1 o.2.2)
     (ok : regionOK D A B ins [] [] [o] D' = true) :
-    FPSim D (A.map fun i => .base (.det i)) (B.map fun i => .base (.det i)) D' :=
+    FPSim D [] (A.map fun i => .base (.det i)) (B.map fun i => .base (.det i)) D' [] :=
   plain (.region (regionRule_refl same) ok)
 
 def read : List Inst := [⟨32, 0, .input vgpr0⟩, ⟨16, 1, .resize false (.input 0 : Expr 32)⟩]
 def write (r t : Nat) : List Inst := [⟨32, t, .resize false (.input r : Expr 16)⟩, ⟨32, vgpr0, .input t⟩]
 def tail : Rel := { kill := 0xfc, pairs := [(16, 3, 1)] }
 
-theorem read_same : FPSim {} (read.map fun i => .base (.det i)) (read.map fun i => .base (.det i)) {} :=
+theorem read_same : FPSim {} [] (read.map fun i => .base (.det i)) (read.map fun i => .base (.det i)) {} [] :=
   plain (.same (by decide +kernel))
 
 /-! ## Programs -/
 
 def round_half_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x3f801000#32 : Expr 32)⟩),
-   .cast .single .half 1 0 24,
+   .cast .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, 3, (.lit 0xbf801000#32 : Expr 32)⟩),
-   .cast .single .half 4 3 25,
+   .cast .single .half 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨32, 6, (.lit 0x3f803000#32 : Expr 32)⟩),
-   .cast .single .half 7 6 26,
+   .cast .single .half 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨32, 9, (.lit 0xbf803000#32 : Expr 32)⟩),
-   .cast .single .half 10 9 27,
+   .cast .single .half 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨32, 12, (.lit 0x3f800fff#32 : Expr 32)⟩),
-   .cast .single .half 13 12 28,
+   .cast .single .half 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨32, 15, (.lit 0x3f801001#32 : Expr 32)⟩),
-   .cast .single .half 16 15 29,
+   .cast .single .half 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -165,22 +165,22 @@ def round_half_new : List FPInst :=
 
 def round_bfloat_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x3f808000#32 : Expr 32)⟩),
-   .cast .single .bfloat 1 0 24,
+   .cast .single .bfloat 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, 3, (.lit 0xbf808000#32 : Expr 32)⟩),
-   .cast .single .bfloat 4 3 25,
+   .cast .single .bfloat 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨32, 6, (.lit 0x3f818000#32 : Expr 32)⟩),
-   .cast .single .bfloat 7 6 26,
+   .cast .single .bfloat 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨32, 9, (.lit 0xbf818000#32 : Expr 32)⟩),
-   .cast .single .bfloat 10 9 27,
+   .cast .single .bfloat 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨32, 12, (.lit 0x3f807fff#32 : Expr 32)⟩),
-   .cast .single .bfloat 13 12 28,
+   .cast .single .bfloat 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨32, 15, (.lit 0x3f808001#32 : Expr 32)⟩),
-   .cast .single .bfloat 16 15 29,
+   .cast .single .bfloat 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -205,22 +205,22 @@ def round_bfloat_new : List FPInst :=
 
 def round_single_old : List FPInst :=
   [.base (.det ⟨64, 0, (.lit 0x3ff0000010000000#64 : Expr 64)⟩),
-   .cast .double .single 1 0 24,
+   .cast .double .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨64, 3, (.lit 0xbff0000010000000#64 : Expr 64)⟩),
-   .cast .double .single 4 3 25,
+   .cast .double .single 4 3,
    .base (.det ⟨32, 5, (.input 4 : Expr 32)⟩),
    .base (.det ⟨64, 6, (.lit 0x3ff0000030000000#64 : Expr 64)⟩),
-   .cast .double .single 7 6 26,
+   .cast .double .single 7 6,
    .base (.det ⟨32, 8, (.input 7 : Expr 32)⟩),
    .base (.det ⟨64, 9, (.lit 0xbff0000030000000#64 : Expr 64)⟩),
-   .cast .double .single 10 9 27,
+   .cast .double .single 10 9,
    .base (.det ⟨32, 11, (.input 10 : Expr 32)⟩),
    .base (.det ⟨64, 12, (.lit 0x3ff000000fffffff#64 : Expr 64)⟩),
-   .cast .double .single 13 12 28,
+   .cast .double .single 13 12,
    .base (.det ⟨32, 14, (.input 13 : Expr 32)⟩),
    .base (.det ⟨64, 15, (.lit 0x3ff0000010000001#64 : Expr 64)⟩),
-   .cast .double .single 16 15 29,
+   .cast .double .single 16 15,
    .base (.det ⟨32, 17, (.input 16 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -245,7 +245,7 @@ def round_single_new : List FPInst :=
 
 def truncate_positive_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x3f803000#32 : Expr 32)⟩),
-   .cast .single .half 1 0 4,
+   .cast .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
@@ -255,7 +255,7 @@ def truncate_positive_new : List FPInst :=
 
 def truncate_negative_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0xbf803000#32 : Expr 32)⟩),
-   .cast .single .half 1 0 4,
+   .cast .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
@@ -265,13 +265,13 @@ def truncate_negative_new : List FPInst :=
 
 def away_from_even_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x3f801000#32 : Expr 32)⟩),
-   .cast .single .half 1 0 4,
+   .cast .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
 def one_rounding_old : List FPInst :=
   [.base (.det ⟨64, 0, (.lit 0x3ff0100000000001#64 : Expr 64)⟩),
-   .cast .double .bfloat 1 0 4,
+   .cast .double .bfloat 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
@@ -281,35 +281,35 @@ def one_rounding_new : List FPInst :=
 
 def two_roundings_old : List FPInst :=
   [.base (.det ⟨64, 0, (.lit 0x3ff0020000000001#64 : Expr 64)⟩),
-   .cast .double .half 1 0 4,
+   .cast .double .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
 def two_roundings_new : List FPInst :=
   [.base (.det ⟨64, 0, (.lit 0x3ff0020000000001#64 : Expr 64)⟩),
-   .cast .double .single 1 0 5,
-   .cast .single .half 2 1 6,
+   .cast .double .single 1 0,
+   .cast .single .half 2 1,
    .base (.det ⟨32, 3, .resize false (.input 2 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 3 : Expr 32)⟩)]
 
 def input_default_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .cast .half .single 1 0 24,
+   .cast .half .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨16, 3, (.lit 0x8001#16 : Expr 16)⟩),
-   .cast .half .single 4 3 25,
+   .cast .half .single 4 3,
    .base (.det ⟨32, 5, (.input 4 : Expr 32)⟩),
    .base (.det ⟨16, 6, (.lit 0x03ff#16 : Expr 16)⟩),
-   .cast .half .single 7 6 26,
+   .cast .half .single 7 6,
    .base (.det ⟨32, 8, (.input 7 : Expr 32)⟩),
    .base (.det ⟨16, 9, (.lit 0x83ff#16 : Expr 16)⟩),
-   .cast .half .single 10 9 27,
+   .cast .half .single 10 9,
    .base (.det ⟨32, 11, (.input 10 : Expr 32)⟩),
    .base (.det ⟨16, 12, (.lit 0x0400#16 : Expr 16)⟩),
-   .cast .half .single 13 12 28,
+   .cast .half .single 13 12,
    .base (.det ⟨32, 14, (.input 13 : Expr 32)⟩),
    .base (.det ⟨16, 15, (.lit 0x8400#16 : Expr 16)⟩),
-   .cast .half .single 16 15 29,
+   .cast .half .single 16 15,
    .base (.det ⟨32, 17, (.input 16 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -334,22 +334,22 @@ def input_default_new : List FPInst :=
 
 def input_preserve_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 1 0 24,
+   .castIn .preserveSign .ieee .half .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨16, 3, (.lit 0x8001#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 4 3 25,
+   .castIn .preserveSign .ieee .half .single 4 3,
    .base (.det ⟨32, 5, (.input 4 : Expr 32)⟩),
    .base (.det ⟨16, 6, (.lit 0x03ff#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 7 6 26,
+   .castIn .preserveSign .ieee .half .single 7 6,
    .base (.det ⟨32, 8, (.input 7 : Expr 32)⟩),
    .base (.det ⟨16, 9, (.lit 0x83ff#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 10 9 27,
+   .castIn .preserveSign .ieee .half .single 10 9,
    .base (.det ⟨32, 11, (.input 10 : Expr 32)⟩),
    .base (.det ⟨16, 12, (.lit 0x0400#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 13 12 28,
+   .castIn .preserveSign .ieee .half .single 13 12,
    .base (.det ⟨32, 14, (.input 13 : Expr 32)⟩),
    .base (.det ⟨16, 15, (.lit 0x8400#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 16 15 29,
+   .castIn .preserveSign .ieee .half .single 16 15,
    .base (.det ⟨32, 17, (.input 16 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -374,22 +374,22 @@ def input_preserve_new : List FPInst :=
 
 def input_positive_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .castIn .positiveZero .ieee .half .single 1 0 24,
+   .castIn .positiveZero .ieee .half .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨16, 3, (.lit 0x8001#16 : Expr 16)⟩),
-   .castIn .positiveZero .ieee .half .single 4 3 25,
+   .castIn .positiveZero .ieee .half .single 4 3,
    .base (.det ⟨32, 5, (.input 4 : Expr 32)⟩),
    .base (.det ⟨16, 6, (.lit 0x03ff#16 : Expr 16)⟩),
-   .castIn .positiveZero .ieee .half .single 7 6 26,
+   .castIn .positiveZero .ieee .half .single 7 6,
    .base (.det ⟨32, 8, (.input 7 : Expr 32)⟩),
    .base (.det ⟨16, 9, (.lit 0x83ff#16 : Expr 16)⟩),
-   .castIn .positiveZero .ieee .half .single 10 9 27,
+   .castIn .positiveZero .ieee .half .single 10 9,
    .base (.det ⟨32, 11, (.input 10 : Expr 32)⟩),
    .base (.det ⟨16, 12, (.lit 0x0400#16 : Expr 16)⟩),
-   .castIn .positiveZero .ieee .half .single 13 12 28,
+   .castIn .positiveZero .ieee .half .single 13 12,
    .base (.det ⟨32, 14, (.input 13 : Expr 32)⟩),
    .base (.det ⟨16, 15, (.lit 0x8400#16 : Expr 16)⟩),
-   .castIn .positiveZero .ieee .half .single 16 15 29,
+   .castIn .positiveZero .ieee .half .single 16 15,
    .base (.det ⟨32, 17, (.input 16 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -414,7 +414,7 @@ def input_positive_new : List FPInst :=
 
 def input_kept_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 1 0 4,
+   .castIn .preserveSign .ieee .half .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
@@ -424,7 +424,7 @@ def input_kept_new : List FPInst :=
 
 def input_sign_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x8001#16 : Expr 16)⟩),
-   .castIn .preserveSign .ieee .half .single 1 0 4,
+   .castIn .preserveSign .ieee .half .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
@@ -434,28 +434,28 @@ def input_sign_new : List FPInst :=
 
 def output_mode_no_read_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .cast .half .single 1 0 4,
+   .cast .half .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
 def input_mode_writes_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x33800000#32 : Expr 32)⟩),
-   .cast .single .half 1 0 24,
+   .cast .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, 3, (.lit 0xb3800000#32 : Expr 32)⟩),
-   .cast .single .half 4 3 25,
+   .cast .single .half 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨32, 6, (.lit 0x387fc000#32 : Expr 32)⟩),
-   .cast .single .half 7 6 26,
+   .cast .single .half 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨32, 9, (.lit 0xb87fc000#32 : Expr 32)⟩),
-   .cast .single .half 10 9 27,
+   .cast .single .half 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨32, 12, (.lit 0x38800000#32 : Expr 32)⟩),
-   .cast .single .half 13 12 28,
+   .cast .single .half 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨32, 15, (.lit 0xb8800000#32 : Expr 32)⟩),
-   .cast .single .half 16 15 29,
+   .cast .single .half 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -480,28 +480,28 @@ def input_mode_writes_new : List FPInst :=
 
 def input_mode_no_write_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x33800000#32 : Expr 32)⟩),
-   .cast .single .half 1 0 4,
+   .cast .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
 def output_preserve_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x33800000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 1 0 24,
+   .castIn .ieee .preserveSign .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, 3, (.lit 0xb3800000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 4 3 25,
+   .castIn .ieee .preserveSign .single .half 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨32, 6, (.lit 0x387fc000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 7 6 26,
+   .castIn .ieee .preserveSign .single .half 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨32, 9, (.lit 0xb87fc000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 10 9 27,
+   .castIn .ieee .preserveSign .single .half 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨32, 12, (.lit 0x38800000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 13 12 28,
+   .castIn .ieee .preserveSign .single .half 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨32, 15, (.lit 0xb8800000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 16 15 29,
+   .castIn .ieee .preserveSign .single .half 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -526,22 +526,22 @@ def output_preserve_new : List FPInst :=
 
 def output_positive_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x33800000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 1 0 24,
+   .castIn .ieee .positiveZero .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, 3, (.lit 0xb3800000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 4 3 25,
+   .castIn .ieee .positiveZero .single .half 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨32, 6, (.lit 0x387fc000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 7 6 26,
+   .castIn .ieee .positiveZero .single .half 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨32, 9, (.lit 0xb87fc000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 10 9 27,
+   .castIn .ieee .positiveZero .single .half 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨32, 12, (.lit 0x38800000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 13 12 28,
+   .castIn .ieee .positiveZero .single .half 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨32, 15, (.lit 0xb8800000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 16 15 29,
+   .castIn .ieee .positiveZero .single .half 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -566,7 +566,7 @@ def output_positive_new : List FPInst :=
 
 def output_sign_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0xb3800000#32 : Expr 32)⟩),
-   .castIn .ieee .positiveZero .single .half 1 0 4,
+   .castIn .ieee .positiveZero .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
@@ -580,28 +580,28 @@ def output_choice_old : List FPInst :=
 
 def output_choice_new : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x33800000#32 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .single .half 1 0 4,
+   .castIn .ieee .preserveSign .single .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
 def single_input_old : List FPInst :=
   [.base (.det ⟨32, 0, (.lit 0x00010000#32 : Expr 32)⟩),
-   .castIn .preserveSign .ieee .single .bfloat 1 0 24,
+   .castIn .preserveSign .ieee .single .bfloat 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, 3, (.lit 0x80010000#32 : Expr 32)⟩),
-   .castIn .preserveSign .ieee .single .bfloat 4 3 25,
+   .castIn .preserveSign .ieee .single .bfloat 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨32, 6, (.lit 0x007f0000#32 : Expr 32)⟩),
-   .castIn .preserveSign .ieee .single .bfloat 7 6 26,
+   .castIn .preserveSign .ieee .single .bfloat 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨32, 9, (.lit 0x807f0000#32 : Expr 32)⟩),
-   .castIn .preserveSign .ieee .single .bfloat 10 9 27,
+   .castIn .preserveSign .ieee .single .bfloat 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨32, 12, (.lit 0x00800000#32 : Expr 32)⟩),
-   .castIn .preserveSign .ieee .single .bfloat 13 12 28,
+   .castIn .preserveSign .ieee .single .bfloat 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨32, 15, (.lit 0x80800000#32 : Expr 32)⟩),
-   .castIn .preserveSign .ieee .single .bfloat 16 15 29,
+   .castIn .preserveSign .ieee .single .bfloat 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -626,22 +626,22 @@ def single_input_new : List FPInst :=
 
 def single_output_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 1 0 24,
+   .castIn .ieee .preserveSign .bfloat .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨16, 3, (.lit 0x8001#16 : Expr 16)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 4 3 25,
+   .castIn .ieee .preserveSign .bfloat .single 4 3,
    .base (.det ⟨32, 5, (.input 4 : Expr 32)⟩),
    .base (.det ⟨16, 6, (.lit 0x007f#16 : Expr 16)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 7 6 26,
+   .castIn .ieee .preserveSign .bfloat .single 7 6,
    .base (.det ⟨32, 8, (.input 7 : Expr 32)⟩),
    .base (.det ⟨16, 9, (.lit 0x807f#16 : Expr 16)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 10 9 27,
+   .castIn .ieee .preserveSign .bfloat .single 10 9,
    .base (.det ⟨32, 11, (.input 10 : Expr 32)⟩),
    .base (.det ⟨16, 12, (.lit 0x0080#16 : Expr 16)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 13 12 28,
+   .castIn .ieee .preserveSign .bfloat .single 13 12,
    .base (.det ⟨32, 14, (.input 13 : Expr 32)⟩),
    .base (.det ⟨16, 15, (.lit 0x8080#16 : Expr 16)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 16 15 29,
+   .castIn .ieee .preserveSign .bfloat .single 16 15,
    .base (.det ⟨32, 17, (.input 16 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -680,10 +680,10 @@ def single_output_kept_new : List FPInst :=
 
 def double_input_old : List FPInst :=
   [.base (.det ⟨64, 0, (.lit 0x8000000000000001#64 : Expr 64)⟩),
-   .castIn .positiveZero .ieee .double .single 1 0 8,
+   .castIn .positiveZero .ieee .double .single 1 0,
    .base (.det ⟨32, 2, (.input 1 : Expr 32)⟩),
    .base (.det ⟨64, 3, (.lit 0x800fffffffffffff#64 : Expr 64)⟩),
-   .castIn .positiveZero .ieee .double .single 4 3 9,
+   .castIn .positiveZero .ieee .double .single 4 3,
    .base (.det ⟨32, 5, (.input 4 : Expr 32)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩)]
@@ -696,22 +696,22 @@ def double_input_new : List FPInst :=
 
 def canonicalize_flush_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 1 0 24,
+   .canonIn .preserveSign .preserveSign .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨16, 3, (.lit 0x8001#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 4 3 25,
+   .canonIn .preserveSign .preserveSign .half 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨16, 6, (.lit 0x03ff#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 7 6 26,
+   .canonIn .preserveSign .preserveSign .half 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨16, 9, (.lit 0x83ff#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 10 9 27,
+   .canonIn .preserveSign .preserveSign .half 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨16, 12, (.lit 0x0400#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 13 12 28,
+   .canonIn .preserveSign .preserveSign .half 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨16, 15, (.lit 0x8400#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 16 15 29,
+   .canonIn .preserveSign .preserveSign .half 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -722,22 +722,22 @@ def canonicalize_flush_old : List FPInst :=
 
 def canonicalize_default_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .canon .half 1 0 24,
+   .canon .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨16, 3, (.lit 0x8001#16 : Expr 16)⟩),
-   .canon .half 4 3 25,
+   .canon .half 4 3,
    .base (.det ⟨32, 5, .resize false (.input 4 : Expr 16)⟩),
    .base (.det ⟨16, 6, (.lit 0x03ff#16 : Expr 16)⟩),
-   .canon .half 7 6 26,
+   .canon .half 7 6,
    .base (.det ⟨32, 8, .resize false (.input 7 : Expr 16)⟩),
    .base (.det ⟨16, 9, (.lit 0x83ff#16 : Expr 16)⟩),
-   .canon .half 10 9 27,
+   .canon .half 10 9,
    .base (.det ⟨32, 11, .resize false (.input 10 : Expr 16)⟩),
    .base (.det ⟨16, 12, (.lit 0x0400#16 : Expr 16)⟩),
-   .canon .half 13 12 28,
+   .canon .half 13 12,
    .base (.det ⟨32, 14, .resize false (.input 13 : Expr 16)⟩),
    .base (.det ⟨16, 15, (.lit 0x8400#16 : Expr 16)⟩),
-   .canon .half 16 15 29,
+   .canon .half 16 15,
    .base (.det ⟨32, 17, .resize false (.input 16 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩),
    .base (.det ⟨32, vgpr1, (.input 5 : Expr 32)⟩),
@@ -748,15 +748,15 @@ def canonicalize_default_old : List FPInst :=
 
 def canonicalize_kept_old : List FPInst :=
   [.base (.det ⟨16, 0, (.lit 0x0001#16 : Expr 16)⟩),
-   .canonIn .preserveSign .preserveSign .half 1 0 4,
+   .canonIn .preserveSign .preserveSign .half 1 0,
    .base (.det ⟨32, 2, .resize false (.input 1 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 2 : Expr 32)⟩)]
 
 def trip_f16_flush32_old : List FPInst :=
   [.base (.det ⟨32, 0, (.input vgpr0 : Expr 32)⟩),
    .base (.det ⟨16, 1, .resize false (.input 0 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .half .single 2 1 6,
-   .castIn .preserveSign .ieee .single .half 3 2 7,
+   .castIn .ieee .preserveSign .half .single 2 1,
+   .castIn .preserveSign .ieee .single .half 3 2,
    .base (.det ⟨32, 4, .resize false (.input 3 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 4 : Expr 32)⟩)]
 
@@ -769,16 +769,16 @@ def trip_f16_flush32_new : List FPInst :=
 def trip_f16_flush_old : List FPInst :=
   [.base (.det ⟨32, 0, (.input vgpr0 : Expr 32)⟩),
    .base (.det ⟨16, 1, .resize false (.input 0 : Expr 32)⟩),
-   .castIn .preserveSign .preserveSign .half .single 2 1 6,
-   .castIn .preserveSign .preserveSign .single .half 3 2 7,
+   .castIn .preserveSign .preserveSign .half .single 2 1,
+   .castIn .preserveSign .preserveSign .single .half 3 2,
    .base (.det ⟨32, 4, .resize false (.input 3 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 4 : Expr 32)⟩)]
 
 def trip_bf16_flush32_old : List FPInst :=
   [.base (.det ⟨32, 0, (.input vgpr0 : Expr 32)⟩),
    .base (.det ⟨16, 1, .resize false (.input 0 : Expr 32)⟩),
-   .castIn .ieee .preserveSign .bfloat .single 2 1 6,
-   .castIn .preserveSign .ieee .single .bfloat 3 2 7,
+   .castIn .ieee .preserveSign .bfloat .single 2 1,
+   .castIn .preserveSign .ieee .single .bfloat 3 2,
    .base (.det ⟨32, 4, .resize false (.input 3 : Expr 16)⟩),
    .base (.det ⟨32, vgpr0, (.input 4 : Expr 32)⟩)]
 
@@ -821,87 +821,87 @@ def cases : List (String × Nat × List FPInst × List FPInst) :=
 
 theorem round_half : (function 6 round_half_old).Refines (function 6 round_half_new) :=
   constant [] [0x00003c00, 0x0000bc00, 0x00003c02, 0x0000bc02, 0x00003c00, 0x00003c01]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem round_bfloat : (function 6 round_bfloat_old).Refines (function 6 round_bfloat_new) :=
   constant [] [0x00003f80, 0x0000bf80, 0x00003f82, 0x0000bf82, 0x00003f80, 0x00003f81]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem round_single : (function 6 round_single_old).Refines (function 6 round_single_new) :=
   constant [] [0x3f800000, 0xbf800000, 0x3f800002, 0xbf800002, 0x3f800000, 0x3f800001]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem truncate_positive : (function 1 truncate_positive_old).Refuted (function 1 truncate_positive_new) :=
-  refuted (entry 0) [] 0x00003c01 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x00003c01 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0x3c02, by kernel_rfl, by decide⟩
 
 theorem truncate_negative : (function 1 truncate_negative_old).Refuted (function 1 truncate_negative_new) :=
-  refuted (entry 0) [] 0x0000bc01 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x0000bc01 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0xbc02, by kernel_rfl, by decide⟩
 
 theorem away_from_even : (function 1 away_from_even_old).Refuted (function 1 truncate_positive_new) :=
-  refuted (entry 0) [] 0x00003c01 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x00003c01 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0x3c00, by kernel_rfl, by decide⟩
 
 theorem one_rounding : (function 1 one_rounding_old).Refines (function 1 one_rounding_new) :=
   constant [] [0x00003f81]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem two_roundings : (function 1 two_roundings_old).Refuted (function 1 two_roundings_new) :=
-  refuted (entry 0) [] 0x3c00 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x3c00 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0x3c01, by kernel_rfl, by decide⟩
 
 theorem input_default : (function 6 input_default_old).Refines (function 6 input_default_new) :=
   constant [] [0x33800000, 0xb3800000, 0x387fc000, 0xb87fc000, 0x38800000, 0xb8800000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem input_preserve : (function 6 input_preserve_old).Refines (function 6 input_preserve_new) :=
   constant [] [0x00000000, 0x80000000, 0x00000000, 0x80000000, 0x38800000, 0xb8800000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem input_positive : (function 6 input_positive_old).Refines (function 6 input_positive_new) :=
   constant [] [0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x38800000, 0xb8800000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem input_kept : (function 1 input_kept_old).Refuted (function 1 input_kept_new) :=
-  refuted (entry 0) [] 0x33800000 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x33800000 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0, by kernel_rfl, by decide⟩
 
 theorem input_sign : (function 1 input_sign_old).Refuted (function 1 input_sign_new) :=
-  refuted (entry 0) [] 0x00000000 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x00000000 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0x80000000, by kernel_rfl, by decide⟩
 
 theorem output_mode_reads : (function 6 input_default_old).Refines (function 6 input_default_new) :=
   constant [] [0x33800000, 0xb3800000, 0x387fc000, 0xb87fc000, 0x38800000, 0xb8800000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem output_mode_no_read : (function 1 output_mode_no_read_old).Refuted (function 1 input_sign_new) :=
-  refuted (entry 0) [] 0x00000000 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x00000000 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0x33800000, by kernel_rfl, by decide⟩
 
 theorem input_mode_writes : (function 6 input_mode_writes_old).Refines (function 6 input_mode_writes_new) :=
   constant [] [0x00000001, 0x00008001, 0x000003ff, 0x000083ff, 0x00000400, 0x00008400]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem input_mode_no_write : (function 1 input_mode_no_write_old).Refuted (function 1 input_sign_new) :=
-  refuted (entry 0) [] 0x00000000 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x00000000 (fun _ => by kernel_rfl)
     fun _ _ => ⟨1, by kernel_rfl, by decide⟩
 
 theorem output_preserve : (function 6 output_preserve_old).Refines (function 6 output_preserve_new) :=
   constant flushed [0x00000000, 0x00008000, 0x00000000, 0x00008000, 0x00000400, 0x00008400]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem output_kept : (function 6 output_preserve_old).Refines (function 6 input_mode_writes_new) :=
   constant [] [0x00000001, 0x00008001, 0x000003ff, 0x000083ff, 0x00000400, 0x00008400]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem output_positive : (function 6 output_positive_old).Refines (function 6 output_positive_new) :=
   constant flushed [0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000400, 0x00008400]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 /-- Both permitted results of the source, and the target has neither. -/
 theorem output_sign : (function 1 output_sign_old).Refuted (function 1 output_sign_new) :=
-  refuted (entry 0) [] 0x8000 (by decide) (by decide) (fun _ => by kernel_rfl) fun env ns => by
+  refuted (entry 0) [] 0x8000 (fun _ => by kernel_rfl) fun env ns => by
     have two := (castIn_value_iff (env := env) (i := .ieee) (o := .positiveZero) (a := .single) (b := .half)
       (x := 0xb3800000) (by decide)).1 ⟨_, Nat.mod_lt (ns.tail.headD 0) (Nat.two_pow_pos FPFormat.half.coins), rfl⟩
     refine ⟨BitVec.setWidth 32 (BitVec.ofNat 16 (castIn env .ieee .positiveZero .single .half 0xb3800000
@@ -909,46 +909,46 @@ theorem output_sign : (function 1 output_sign_old).Refuted (function 1 output_si
     rcases two with e | ⟨_, _, e⟩ <;> rw [e] <;> decide +kernel
 
 theorem output_choice : (function 1 output_choice_old).Refuted (function 1 output_choice_new) :=
-  refuted (entry 0) [0, 1] 0 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [0, 1] 0 (fun _ => by kernel_rfl)
     fun _ _ => ⟨1, by kernel_rfl, by decide⟩
 
 theorem single_input : (function 6 single_input_old).Refines (function 6 single_input_new) :=
   constant [] [0x00000000, 0x00008000, 0x00000000, 0x00008000, 0x00000080, 0x00008080]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem single_output : (function 6 single_output_old).Refines (function 6 single_output_new) :=
   constant flushed [0x00000000, 0x80000000, 0x00000000, 0x80000000, 0x00800000, 0x80800000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem single_output_kept : (function 6 single_output_old).Refines (function 6 single_output_kept_new) :=
   constant [] [0x00010000, 0x80010000, 0x007f0000, 0x807f0000, 0x00800000, 0x80800000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem double_input : (function 2 double_input_old).Refines (function 2 double_input_new) :=
   constant [] [0x00000000, 0x00000000]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem canonicalize_flush : (function 6 canonicalize_flush_old).Refines (function 6 output_preserve_new) :=
   constant [] [0x00000000, 0x00008000, 0x00000000, 0x00008000, 0x00000400, 0x00008400]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem canonicalize_default : (function 6 canonicalize_default_old).Refines (function 6 input_mode_writes_new) :=
   constant [] [0x00000001, 0x00008001, 0x000003ff, 0x000083ff, 0x00000400, 0x00008400]
-    (by decide) (by decide) (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
+    (fun _ _ => by kernel_rfl) (fun _ _ _ => by kernel_rfl) (by decide +kernel) (by decide +kernel)
 
 theorem canonicalize_kept : (function 1 canonicalize_kept_old).Refuted (function 1 output_choice_old) :=
-  refuted (entry 0) [] 0x00000001 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 0) [] 0x00000001 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0, by kernel_rfl, by decide⟩
 
 theorem trip_f16_flush32 : (function 1 trip_f16_flush32_old).Refines (function 1 trip_f16_flush32_new) :=
   FPProgram.refines_of_block (D := { kill := 0xfc }) (.append read_same (.append
-    (.region (D' := tail) (trip_valid_single .preserveSign .preserveSign 1 1 2 3 6 7) (by decide +kernel))
+    (.region (D' := tail) (trip_valid_single .preserveSign .preserveSign 1 1 2 3) (by decide +kernel))
     (moved (A := write 3 4) (B := write 1 2) (ins := [(16, 3, 1)]) (o := (32, vgpr0, vgpr0)) rfl (by decide +kernel))))
     (by decide +kernel)
 
 /-- The source must read the subnormal operand as zero, and the target keeps it. -/
 theorem trip_f16_flush : (function 1 trip_f16_flush_old).Refuted (function 1 trip_f16_flush32_new) :=
-  refuted (entry 1) [] 1 (by decide) (by decide) (fun _ => by kernel_rfl)
+  refuted (entry 1) [] 1 (fun _ => by kernel_rfl)
     fun _ _ => ⟨0, by kernel_rfl, by decide⟩
 
 /-- The `f32` value of a subnormal `bf16` value is subnormal. The second conversion must read zero, for
@@ -967,7 +967,7 @@ theorem bfloat_flushed (env : FPEnv) (n m : Nat) : castIn env .preserveSign .iee
   rcases first with e | e <;> rw [e] <;> kernel_exact (rfl : (0 : Nat) = 0)
 
 theorem trip_bf16_flush32 : (function 1 trip_bf16_flush32_old).Refuted (function 1 trip_f16_flush32_new) :=
-  refuted (entry 1) [] 1 (by decide) (by decide) (fun _ => by kernel_rfl) fun env ns => ⟨0, by
+  refuted (entry 1) [] 1 (fun _ => by kernel_rfl) fun env ns => ⟨0, by
     kernel_exact congrArg (fun v => some [Value.val (BitVec.setWidth 32 (BitVec.ofNat 16 v))])
       (bfloat_flushed env (ns.tail.tail.headD 0 % 2 ^ FPFormat.single.coins)
         (ns.tail.tail.tail.headD 0 % 2 ^ FPFormat.bfloat.coins)), by decide⟩

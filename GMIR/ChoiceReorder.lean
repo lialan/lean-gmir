@@ -22,6 +22,9 @@ def ChoiceInst.sources : ChoiceInst → List (Nat × Nat)
   | .freeze w _ src => [(w, src)]
   | .anyext v _ _ src => [(v, src)]
   | .use w _ src flag => [(w, src), (1, flag)]
+  | .call _ v _ _ _ _ src => [(v, src)]
+  | .call₂ _ v _ _ _ _ a b => [(v, a), (v, b)]
+  | .call₃ _ v _ _ _ _ a b d => [(v, a), (v, b), (v, d)]
 
 /-- `i` does not read the register `d`. -/
 def ChoiceInst.ignores (i : ChoiceInst) (d : Nat × Nat) : Bool :=
@@ -40,6 +43,9 @@ def ChoiceInst.value (s : Regs) (n : Nat) : (i : ChoiceInst) → Value i.def.1
   | .freeze w _ src => GMIR.freeze (s w src) (BitVec.ofNat w n)
   | .anyext v w _ src => GMIR.anyext (s v src) (BitVec.ofNat w n)
   | .use w _ src flag => useValue (s 1 flag) (s w src) (BitVec.ofNat w n)
+  | .call _ v w c run _ src => siteValue w run (n % 2 ^ c) (s v src)
+  | .call₂ _ v w c run _ a b => siteValue₂ w run (n % 2 ^ c) (s v a) (s v b)
+  | .call₃ _ v w c run _ a b d => siteValue₃ w run (n % 2 ^ c) (s v a) (s v b) (s v d)
 
 def ChoiceInst.stops (s : Regs) : ChoiceInst → Bool
   | .det i => i.e.traps s.env
@@ -88,6 +94,18 @@ theorem ChoiceInst.ignores_set {i : ChoiceInst} {d : Nat × Nat} (h : i.ignores 
     have ne : (w, src) ≠ d ∧ (1, flag) ≠ d := by
       constructor <;> intro e <;> simp [ChoiceInst.ignores, ChoiceInst.sources, e] at h
     exact ⟨by simp only [ChoiceInst.value, other w src ne.1, other 1 flag ne.2], rfl⟩
+  | call _ v w c run a src =>
+    have ne : (v, src) ≠ d := by
+      intro e; simp [ChoiceInst.ignores, ChoiceInst.sources, e] at h
+    exact ⟨by simp only [ChoiceInst.value, other v src ne]; rfl, rfl⟩
+  | call₂ _ v w c run r a b =>
+    have ne : (v, a) ≠ d ∧ (v, b) ≠ d := by
+      constructor <;> intro e <;> simp [ChoiceInst.ignores, ChoiceInst.sources, e] at h
+    exact ⟨by simp only [ChoiceInst.value, other v a ne.1, other v b ne.2]; rfl, rfl⟩
+  | call₃ _ v w c run r a b k =>
+    have ne : (v, a) ≠ d ∧ (v, b) ≠ d ∧ (v, k) ≠ d := by
+      refine ⟨?_, ?_, ?_⟩ <;> intro e <;> simp [ChoiceInst.ignores, ChoiceInst.sources, e] at h
+    exact ⟨by simp only [ChoiceInst.value, other v a ne.1, other v b ne.2.1, other v k ne.2.2]; rfl, rfl⟩
 
 /-- The two orders of independent instructions have the same results, with the same choice numbers. -/
 theorem Runs.swap {i j : ChoiceInst} (h : i.independent j = true) {rest : List ChoiceInst} {s : Regs}

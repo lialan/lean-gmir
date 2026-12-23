@@ -3,10 +3,21 @@
 integration/region_float.py reads the formats and the environment: `project` rewrites the graph of the production path.
 integration/float_ops.py has the three operations with an expression of their own. The reader never writes their keys
 (`derived`), so an operation that region_float.py did not read has no meaning.
+
+* G_FNEG, G_FABS and G_FCONSTANT are bit operations, so they become integer instructions (`neg_xor`, `abs_and` and
+  `sign_masks` in GMIR/FPProgram.lean). They keep each NaN bit except the sign.
+* G_FPEXT, G_FPTRUNC and G_FCANONICALIZE keep a choice, because LangRef permits a set of NaN results. Their key names the
+  formats, as in `G_FPEXT:f16:f32`. region_float.py gives them a site.
+
+A form without a stated meaning keeps an unknown effect, and its reason names the gap. So it blocks each verdict: a type
+without a format, an undef operand, a vector or an environment that is not the default one (float_env.py).
 """
 import float_ops
 import float_proof
-from family import POISON, Family, Immediate, Operation, Site, Strategy
+from family import POISON, Choice, Family, Immediate, Operation, Site, Strategy
+from float_format import FORMATS, fixed
+
+CONVERSIONS = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
 
 
 def project(graph, source):
@@ -35,7 +46,7 @@ def no_text(x):
 
 
 def call(kind, *operands):
-    """`GMIR.fpSite` with one, two or three operands. region_float.py gives the function of the operands and the number."""
+    """`ChoiceInst.call`, `call₂` or `call₃`: one, two or three operands. region_float.py gives the function of the operands and the number."""
     def values(x, read):
         found = [read(x.v, getattr(x, name)) for name in operands]
         return None if POISON in found else found
@@ -48,8 +59,36 @@ def call(kind, *operands):
         found = values(x, read)
         return range(1) if found is None else x.call.numbers(*found)
 
-    return Site(kind, ("v", "w", "coins", "dst", *operands, "tmp", "call"), lambda x: [(x.v, getattr(x, n)) for n in operands],
-                no_text, 0, run, numbers, lambda x, number: {(x.coins, x.tmp): number % (1 << x.coins)})
+    return Site(kind, ("v", "w", "coins", "dst", *operands, "call"), lambda x: [(x.v, getattr(x, n)) for n in operands],
+                no_text, 0, run, numbers)
+
+
+def formats(x):
+    return FORMATS[x.a], FORMATS[x.b] if hasattr(x, "b") else None
+
+
+def run(x, read, number):
+    """One result for a target without extra payloads and without one canonical NaN. Only tests execute a site."""
+    value = read(FORMATS[x.a].width, x.src)
+    if value == POISON:
+        return POISON
+    a, b = formats(x)
+    if b is None and a.is_nan(value):
+        return a.nan(number & 1, 1, a.payload(value))
+    return fixed(a, b, value, number if number >> 1 & 3 != 3 else number & 1)
+
+
+def numbers(x, read):
+    value = read(FORMATS[x.a].width, x.src)
+    if value == POISON or not FORMATS[x.a].is_nan(value):
+        return range(1)
+    return tuple({run(x, read, n): n for n in reversed(range(6 if hasattr(x, "b") else 2))}.values())
+
+
+def lean_value(x):
+    a, b = formats(x)
+    call = f"canonRun env {a.lean}" if b is None else f"castRun env {a.lean} {b.lean}"
+    return f"fun s n => siteValue {x.w} ({call}) (n % 2 ^ {(b or a).coins}) (s {a.width} {x.src})"
 
 
 FAMILY = Family(
@@ -60,11 +99,19 @@ FAMILY = Family(
         operation("G_IS_FPCLASS", 1, Immediate("last", "(0|[1-9][0-9]{0,3})", "0|[1-9][0-9]{0,2}|10[01][0-9]|102[0-3]")),
         operation("G_FCOPYSIGN", 2),
     ),
-    sites=(call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
+    # `project` gives these opcodes a key with the formats. Without it they have no site and thus no meaning.
+    choices=tuple(Choice(name, 1, None) for name in CONVERSIONS),
+    sites=(
+        # A conversion from the format `a` to the format `b` (`FPInst.cast`). `w` is the width of the result.
+        Site("cast", ("a", "b", "w", "dst", "src"), lambda x: [(FORMATS[x.a].width, x.src)], lean_value, 2, run, numbers),
+        # G_FCANONICALIZE (`FPInst.canon`).
+        Site("canon", ("a", "w", "dst", "src"), lambda x: [(x.w, x.src)], lean_value, 2, run, numbers),
+        call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
     strategies=(Strategy("float", 35, float_proof.candidate, float_proof.theorem),),
-    tests=("test_region_float", "test_float_env", "test_region_arith", "test_region_fused", "test_region_fastmath",
-           "tests/RegionFloatMode.lean"),
+    tests=("test_region_float", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
+           "test_region_fastmath", "tests/RegionFloat.lean", "tests/RegionFloatMode.lean"),
     document="docs/families/floats.md",
-    lemmas=("GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPProgram.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean"),
+    lemmas=("GMIR/FPSemantics.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean", "GMIR/FPRefute.lean",
+            "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean"),
     project=project,
 )

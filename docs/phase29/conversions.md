@@ -18,7 +18,7 @@ results and the environment.
 | Function | `gmir diff` and strict replay |
 | --- | --- |
 | It has `G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI`, `G_FPTOSI_SAT` or `G_FPTOUI_SAT` on `f16`, `bf16`, `f32` or `f64`, and integer or bit operations | `PROVED` or `REFUTED`, by the function theorem |
-| It has `G_FPEXT` or `G_FPTRUNC` | no function verdict: WAITS FOR 2.6 C2 |
+| It has `G_FPEXT` or `G_FPTRUNC` | function verdict in the default environment, by the rules of [Floating point](../families/floats.md) |
 | It converts an integer of more than 24 bits to `bf16` | no function verdict: WAITS FOR 2.9 A3 |
 | It has a flag on a conversion, for example `nneg` | [Fast-math flags](fast-math.md) |
 
@@ -120,7 +120,7 @@ is thus proved, and it is not evidence for the value 7.
 
 ## Limits
 
-- A function verdict for `G_FPEXT` and `G_FPTRUNC`: WAITS FOR 2.6 C2.
+- A function verdict for `G_FPEXT` and `G_FPTRUNC` in another denormal mode: WAITS FOR 29-A.
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
 - FP flags and `nneg`: [fast-math.md](fast-math.md).
 - An integer of more than 24 bits to `bf16`: WAITS FOR 2.9 A3.

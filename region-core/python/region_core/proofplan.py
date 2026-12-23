@@ -27,7 +27,7 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     """`theorem` names the kernel-checked theorem about the whole function, and `composition` is its input.
 
     If the composition uses the certificates of the regions, the theorem covers each application, context,
-    boundary and loop, so every node is checked. If it has steps `planned`, it uses only the certificates
+    boundary and loop, so every node is checked. If it has steps `planned` or `float`, it uses only the certificates
     of these steps. Then the root rests on them, and the statements of the regions, which can be refuted,
     are no premise: their nodes keep the status that they have without a theorem. Ids ignore the status.
     The same applies to a memory composition, which has no such step.
@@ -38,7 +38,7 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     """
     used = evidence.planned(composition) if theorem is not None else {}
     given = evidence.contextual(composition) if theorem is not None else {}
-    own = bool(used) or theorem is not None and uses_no_region(composition)
+    own = theorem is not None and (evidence.alone(composition) or uses_no_region(composition))
     by_region = {x["regionId"]: x for x in instances}
     nodes, templates, specs, where = [], {}, {}, {}
     for x in instances:
@@ -136,7 +136,7 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
     """
     used = evidence.planned(composition) if doc["theorem"] is not None else {}
     given = evidence.contextual(composition) if doc["theorem"] is not None else {}
-    own = bool(used) or doc["theorem"] is not None and uses_no_region(composition)
+    own = doc["theorem"] is not None and (evidence.alone(composition) or uses_no_region(composition))
     needed = {given.get(x["regionId"], x["statementKey"]) for x in instances} | of_edges(given)
     proved = {x["statementKey"] for x in instances if x["status"] == "PROVED"} | set(given.values())
     steps, whole, premises = {}, None, set()

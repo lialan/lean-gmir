@@ -44,30 +44,30 @@ def guards (mask v r : Nat) : List FPInst :=
 def lit (k c : Nat) : FPInst := litInst 32 k c
 def const (c : Nat) : List FPInst := [lit 0 c, write 0]
 def same : List FPInst := [arg0, write 0]
-def plain (op : FPOp) (x y : FPInst) : List FPInst := [x, y, .arith op .single 2 0 1 4, write 2]
-def flagged (mask : Nat) (op : FPOp) (x y : FPInst) : List FPInst :=
-  [x, y, .arith op .single 2 0 1 11] ++ guards mask 2 3 ++ [write 9]
-def unsigned (op : FPOp) (x y : FPInst) : List FPInst :=
-  [x, y, .flip .single 2 0 6, .flip .single 3 1 7, .arith op .single 4 2 3 8, write 4]
+def plain (op : FPArithOp) (x y : FPInst) : List FPInst := [x, y, .arith op .single 2 0 1, write 2]
+def flagged (mask : Nat) (op : FPArithOp) (x y : FPInst) : List FPInst :=
+  [x, y, .arith op .single 2 0 1] ++ guards mask 2 3 ++ [write 9]
+def unsigned (op : FPArithOp) (x y : FPInst) : List FPInst :=
+  [x, y, .flip .single 2 0, .flip .single 3 1, .arith op .single 4 2 3, write 4]
 /-- `nnan nsz G_FMUL x, 0`. -/
 def both : List FPInst :=
-  [arg0, lit 1 0, .flip .single 2 0 13, .flip .single 3 1 14, .arith .mul .single 4 2 3 15] ++ guards 3 4 5 ++ [write 11]
+  [arg0, lit 1 0, .flip .single 2 0, .flip .single 3 1, .arith .mul .single 4 2 3] ++ guards 3 4 5 ++ [write 11]
 
 def negate (d r : Nat) : FPInst := det ⟨32, d, .bin .xor (.input r) (.lit 0x80000000#32)⟩
 def scopeOld : List FPInst :=
-  [arg0, lit 1 0, .flip .single 2 0 8, .flip .single 3 1 9, .arith .add .single 4 2 3 10, negate 5 4, write 4,
+  [arg0, lit 1 0, .flip .single 2 0, .flip .single 3 1, .arith .add .single 4 2 3, negate 5 4, write 4,
    det ⟨32, vgpr1, .input 5⟩]
 def scopeNew : List FPInst :=
-  [arg0, lit 1 0, .arith .add .single 2 0 1 6, negate 3 2, write 0, det ⟨32, vgpr1, .input 3⟩]
+  [arg0, lit 1 0, .arith .add .single 2 0 1, negate 3 2, write 0, det ⟨32, vgpr1, .input 3⟩]
 
-/-- `1 / (x + +0)` with `nsz` on the addition. `t` is the first temporary register. -/
-def inverse (t : Nat) (tail : List FPInst) : List FPInst :=
-  [arg0, lit 1 0, .flip .single 2 0 t, .flip .single 3 1 (t + 1), .arith .add .single 4 2 3 (t + 2), lit 5 0x3f800000,
-   .arith .div .single 6 5 4 (t + 3)] ++ tail
+/-- `1 / (x + +0)` with `nsz` on the addition. -/
+def inverse (tail : List FPInst) : List FPInst :=
+  [arg0, lit 1 0, .flip .single 2 0, .flip .single 3 1, .arith .add .single 4 2 3, lit 5 0x3f800000,
+   .arith .div .single 6 5 4] ++ tail
 /-- The same without a flag. -/
-def inversePlain (t : Nat) (tail : List FPInst) : List FPInst :=
-  [arg0, lit 1 0, .arith .add .single 2 0 1 t, lit 3 0x3f800000, .arith .div .single 4 3 2 (t + 1)] ++ tail
-def inverseNew : List FPInst := [arg0, lit 1 0x3f800000, .arith .div .single 2 1 0 4, write 2]
+def inversePlain (tail : List FPInst) : List FPInst :=
+  [arg0, lit 1 0, .arith .add .single 2 0 1, lit 3 0x3f800000, .arith .div .single 4 3 2] ++ tail
+def inverseNew : List FPInst := [arg0, lit 1 0x3f800000, .arith .div .single 2 1 0, write 2]
 
 def out1 : List (Nat × Nat) := [(32, vgpr0)]
 def out2 : List (Nat × Nat) := [(32, vgpr0), (32, vgpr1)]
@@ -86,7 +86,7 @@ structure Case where
 
 abbrev S := FPFormat.single
 /-- One arithmetic site. -/
-def site (env : FPEnv) (op : FPOp) (n : Nat) (x y : Value 32) : Value 32 :=
+def site (env : FPEnv) (op : FPArithOp) (n : Nat) (x y : Value 32) : Value 32 :=
   siteValue₂ 32 (arithRun env op S) (n % 2 ^ S.coins) x y
 def flipped (n : Nat) (x : Value 32) : Value 32 := siteValue 32 (flipRun S) (n % 2 ^ 1) x
 def bad (mask : Nat) (x y v : Value 32) : Value 1 :=
@@ -118,7 +118,7 @@ theorem flipped_zero (x : Value 32) : flipped 0 x = x := by
 theorem single_in : S ∈ FPFormat.all := by decide
 
 /-- The result of an invalid operation is no number. -/
-theorem invalid_ne (env : FPEnv) {op : FPOp} {x y : Nat} (nx : S.isNaN x = false) (ny : S.isNaN y = false)
+theorem invalid_ne (env : FPEnv) {op : FPArithOp} {x y : Nat} (nx : S.isNaN x = false) (ny : S.isNaN y = false)
     (none : S.arith op x y = none) (n : Nat) {u : BitVec 32} (hu : S.isNaN u.toNat = false) :
     BitVec.ofNat 32 (arithRun env op S x y n) ≠ u := by
   obtain ⟨s, hs, p, hp, e⟩ := invalid_arith env nx ny none n
@@ -135,21 +135,20 @@ theorem cast_refines {x x' y y' : Value 32} (h : Refines x y) (p : x = x') (q : 
 def entry (x y : Nat) : Regs := entryRegs [(32, vgpr0, x), (32, vgpr1, y)]
 def ins : List (Nat × Nat) := [(32, vgpr0), (32, vgpr1)]
 
-theorem refines {A B : List FPInst} (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+theorem refines {A B : List FPInst}
     (ok : fpRegionOK {} A B (ins.map fun i => (i.1, i.2, i.2)) (out1.map fun o => (o.1, o.2, o.2)) (afterBlock out1) = true)
     (H : ∀ env (so sn : Regs), Refines (so 32 vgpr0) (sn 32 vgpr0) → Refines (so 32 vgpr1) (sn 32 vgpr1) →
       ∀ ns : List Nat, ∃ ms to tn, fpRun env A ms so = some to ∧ fpRun env B ns sn = some tn ∧
         Refines (to 32 vgpr0) (tn 32 vgpr0)) : (function out1 A).Refines (function out1 B) :=
-  refines_of_runs (ins := ins) sa sb ok (by decide +kernel) fun env so sn h ns => by
+  refines_of_runs (ins := ins) ok (by decide +kernel) fun env so sn h ns => by
     obtain ⟨ms, to, tn, a, b, c⟩ := H env so sn (h (32, vgpr0) (by decide)) (h (32, vgpr1) (by decide)) ns
     exact ⟨ms, to, tn, a, b, fun o m => by cases List.mem_singleton.1 m; exact c⟩
 
 /-- One observed register differs for each choice of the old function. -/
-theorem differs {A B : List FPInst} (z : Regs) (ms : List Nat) (sa : A.all FPInst.separate = true)
-    (sb : B.all FPInst.separate = true)
+theorem differs {A B : List FPInst} (z : Regs) (ms : List Nat)
     (H : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ ∀ ns, ∃ to, fpRun env A ns z = some to ∧
       ¬ Refines (to 32 vgpr0) (tn 32 vgpr0)) : (function out1 A).Refuted (function out1 B) :=
-  refuted_of_run z ms sa sb fun env => by
+  refuted_of_run z ms fun env => by
     obtain ⟨tn, run, old⟩ := H env
     refine ⟨tn, run, fun ns => ?_⟩
     obtain ⟨to, run', no⟩ := old ns
@@ -164,7 +163,7 @@ abbrev MINUS : Nat := 0x80000000
 
 /-- inf - inf: no operand is a NaN, and the result is one. -/
 theorem nnan_result : (function out1 (flagged 3 .add (lit 0 PINF) (lit 1 MINF))).Refines (function out1 (const 0)) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn _ _ ns => by
+  refines (by decide +kernel) fun env so sn _ _ ns => by
     refine ⟨[], _, _, rfl, rfl, of_poison ?_⟩
     let v := BitVec.ofNat 32 (arithRun env .add S PINF MINF 0)
     have nan : S.isNaN v.toNat = true := by
@@ -175,13 +174,13 @@ theorem nnan_result : (function out1 (flagged 3 .add (lit 0 PINF) (lit 1 MINF)))
     exact result_nan _ _ _ (.inr (.inr nan))
 
 theorem nnan_result_without : (function out1 (plain .add (lit 0 PINF) (lit 1 MINF))).Refuted (function out1 (const 0)) :=
-  differs (entry 0 0) [] (by decide) (by decide) fun env => ⟨_, rfl, fun ns => ⟨_, rfl,
+  differs (entry 0 0) [] fun env => ⟨_, rfl, fun ns => ⟨_, rfl,
     not_refines_val (a := BitVec.ofNat 32 (arithRun env .add S PINF MINF (ns.tail.tail.headD 0 % 2 ^ S.coins))) (b := 0)
       (by kernel_rfl) (by kernel_rfl)
       (invalid_ne env (by decide +kernel) (by decide +kernel) (by decide +kernel) _ (by decide +kernel))⟩⟩
 
 theorem nnan_drop_add : (function out1 (flagged 3 .add arg0 arg1)).Refines (function out1 (plain .add arg0 arg1)) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn r0 r1 ns => by
+  refines (by decide +kernel) fun env so sn r0 r1 ns => by
     refine ⟨[0, 0, ns.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
     have a : Refines (result 3 (so 32 vgpr0) (so 32 vgpr1) (site env .add (ns.tail.tail.headD 0) (so 32 vgpr0) (so 32 vgpr1)))
         (site env .add (ns.tail.tail.headD 0) (sn 32 vgpr0) (sn 32 vgpr1)) :=
@@ -190,7 +189,7 @@ theorem nnan_drop_add : (function out1 (flagged 3 .add arg0 arg1)).Refines (func
 
 /-- The old function permits a NaN operand. The flag makes the new result poison there. -/
 theorem nnan_add_add : (function out1 (plain .add arg0 arg1)).Refuted (function out1 (flagged 3 .add arg0 arg1)) :=
-  differs (entry 0x7fc00000 0) [] (by decide) (by decide) fun env => ⟨_, rfl, fun ns => ⟨_, rfl,
+  differs (entry 0x7fc00000 0) [] fun env => ⟨_, rfl, fun ns => ⟨_, rfl,
     not_refines_poison (a := BitVec.ofNat 32 (arithRun env .add S 0x7fc00000 0 (ns.tail.tail.headD 0 % 2 ^ S.coins)))
       (by kernel_rfl) (Eq.trans (b := result 3 (.val 0x7fc00000#32) (.val 0#32)
         (.val (BitVec.ofNat 32 (arithRun env .add S 0x7fc00000 0 0)))) (by kernel_rfl)
@@ -200,16 +199,16 @@ theorem nnan_add_add : (function out1 (plain .add arg0 arg1)).Refuted (function 
 
 /-- The operands are finite, and the rounded sum is an infinity. -/
 theorem ninf_result : (function out1 (flagged 516 .add (lit 0 HUGE) (lit 1 HUGE))).Refines (function out1 (const 0)) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn _ _ ns => by
+  refines (by decide +kernel) fun env so sn _ _ ns => by
     refine ⟨[], _, _, rfl, rfl, of_poison ?_⟩
     kernel_rfl
 
 theorem ninf_result_without : (function out1 (plain .add (lit 0 HUGE) (lit 1 HUGE))).Refuted (function out1 (const 0)) :=
-  differs (entry 0 0) [] (by decide) (by decide) fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
+  differs (entry 0 0) [] fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
     not_refines_val (a := 0x7f800000#32) (b := 0) (by kernel_rfl) (by kernel_rfl) (by decide)⟩⟩
 
 theorem ninf_result_nnan : (function out1 (flagged 3 .add (lit 0 HUGE) (lit 1 HUGE))).Refuted (function out1 (const 0)) :=
-  differs (entry 0 0) [] (by decide) (by decide) fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
+  differs (entry 0 0) [] fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
     not_refines_val (a := 0x7f800000#32) (b := 0) (by kernel_rfl) (by kernel_rfl) (by decide)⟩⟩
 
 /-! ## 29C10: `nsz` -/
@@ -230,16 +229,16 @@ theorem add_minus_zero (env : FPEnv) {a b : Value 32} (r : Refines a b) :
     rw [v]; exact r
 
 theorem nsz_add_zero : (function out1 (unsigned .add arg0 (lit 1 0))).Refines (function out1 same) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn r0 _ ns => by
+  refines (by decide +kernel) fun env so sn r0 _ ns => by
     obtain ⟨n, r⟩ := add_minus_zero env r0
     exact ⟨[0, 0, 0, 1, n], _, _, rfl, rfl, r⟩
 
 theorem nsz_add_zero_without : (function out1 (plain .add arg0 (lit 1 0))).Refuted (function out1 same) :=
-  differs (entry MINUS 0) [] (by decide) (by decide) fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
+  differs (entry MINUS 0) [] fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
     not_refines_val (a := 0) (b := 0x80000000#32) (by kernel_rfl) (by kernel_rfl) (by decide)⟩⟩
 
 theorem nsz_drop : (function out1 (unsigned .add arg0 arg1)).Refines (function out1 (plain .add arg0 arg1)) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn r0 r1 ns => by
+  refines (by decide +kernel) fun env so sn r0 r1 ns => by
     refine ⟨[0, 0, 0, 0, ns.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
     have a : Refines (site env .add (ns.tail.tail.headD 0) (flipped 0 (so 32 vgpr0)) (flipped 0 (so 32 vgpr1)))
         (site env .add (ns.tail.tail.headD 0) (sn 32 vgpr0) (sn 32 vgpr1)) := by
@@ -248,12 +247,12 @@ theorem nsz_drop : (function out1 (unsigned .add arg0 arg1)).Refines (function o
 
 /-- -0 + -0 is -0. The flag of the new function also permits +0 + +0. -/
 theorem nsz_added : (function out1 (plain .add arg0 (lit 1 MINUS))).Refuted (function out1 (unsigned .add arg0 (lit 1 MINUS))) :=
-  differs (entry MINUS 0) [0, 0, 1, 1] (by decide) (by decide) fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
+  differs (entry MINUS 0) [0, 0, 1, 1] fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
     not_refines_val (a := 0x80000000#32) (b := 0) (by kernel_rfl) (by kernel_rfl) (by decide)⟩⟩
 
 /-- The sign of the zero does not change that `inf * 0` is a NaN. -/
 theorem nsz_mul_zero : (function out1 (unsigned .mul arg0 (lit 1 0))).Refuted (function out1 (const 0)) :=
-  differs (entry PINF 0) [] (by decide) (by decide) fun env => ⟨_, rfl, fun ns => ⟨_, rfl, by
+  differs (entry PINF 0) [] fun env => ⟨_, rfl, fun ns => ⟨_, rfl, by
     let k := ns.tail.tail.tail.headD 0 % 2 ^ 1
     let c := (BitVec.ofNat 32 (flipRun S 0 k)).toNat
     have hc : c = 0 ∨ c = MINUS := by
@@ -268,7 +267,7 @@ theorem nsz_mul_zero : (function out1 (unsigned .mul arg0 (lit 1 0))).Refuted (f
 
 /-- One execution has one sign, and each user of the result sees it. So the two results have different signs. -/
 theorem nsz_scope : (function out2 scopeOld).Refuted (function out2 scopeNew) :=
-  refuted_of_run (entry MINUS 0) [] (by decide) (by decide) fun env => ⟨_, rfl, fun ns => ⟨_, rfl, fun h => by
+  refuted_of_run (entry MINUS 0) [] fun env => ⟨_, rfl, fun ns => ⟨_, rfl, fun h => by
     let y := site env .add (ns.tail.tail.tail.tail.headD 0) (flipped (ns.tail.tail.headD 0) (.val 0x80000000#32))
       (flipped (ns.tail.tail.tail.headD 0) (.val 0#32))
     have a : Refines y (.val 0x80000000#32) :=
@@ -284,8 +283,8 @@ theorem nsz_scope : (function out2 scopeOld).Refuted (function out2 scopeNew) :=
     revert b; decide⟩⟩
 
 /-- The free sign of the sum goes through the division. -/
-theorem nsz_divide : (function out1 (inverse 8 [write 6])).Refines (function out1 inverseNew) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn r0 _ ns => by
+theorem nsz_divide : (function out1 (inverse [write 6])).Refines (function out1 inverseNew) :=
+  refines (by decide +kernel) fun env so sn r0 _ ns => by
     obtain ⟨n, r⟩ := add_minus_zero env r0
     refine ⟨[0, 0, 0, 1, n, 0, ns.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
     have a : Refines (site env .div (ns.tail.tail.headD 0) (.val 0x3f800000#32)
@@ -309,17 +308,17 @@ theorem inverse_zero (env : FPEnv) (n : Nat) : site env .div n (.val 0x3f800000#
     simp only [arithRun, one, minus, b, Bool.or_self, Bool.false_eq_true, ite_false]
 
 /-- 1 / (-0 + +0) is +infinity, and 1 / -0 is -infinity. -/
-theorem nsz_divide_without : (function out1 (inversePlain 6 [write 4])).Refuted (function out1 inverseNew) :=
-  differs (entry MINUS 0) [] (by decide) (by decide) fun env => ⟨_, rfl, fun ns => ⟨_, rfl, by
+theorem nsz_divide_without : (function out1 (inversePlain [write 4])).Refuted (function out1 inverseNew) :=
+  differs (entry MINUS 0) [] fun env => ⟨_, rfl, fun ns => ⟨_, rfl, by
     have sum : site env .add (ns.tail.tail.headD 0) (.val 0x80000000#32) (.val 0#32) = .val 0#32 := by kernel_rfl
     have old := congrArg (site env .div (ns.tail.tail.tail.tail.headD 0) (.val 0x3f800000#32)) sum
     exact not_refines_val (a := 0x7f800000#32) (b := 0xff800000#32) (old.trans (inverse_zero env _).1)
       (inverse_zero env 0).2 (by decide)⟩⟩
 
 /-- The division has no flag. The results -0 and +infinity do not come from one execution of the addition. -/
-theorem nsz_divide_scope : (function out2 (inverse 9 [write 4, det ⟨32, vgpr1, .input 6⟩])).Refuted
-    (function out2 (inversePlain 7 [write 0, det ⟨32, vgpr1, .input 4⟩])) :=
-  refuted_of_run (entry MINUS 0) [] (by decide) (by decide) fun env => ⟨_, rfl, fun ns => ⟨_, rfl, fun h => by
+theorem nsz_divide_scope : (function out2 (inverse [write 4, det ⟨32, vgpr1, .input 6⟩])).Refuted
+    (function out2 (inversePlain [write 0, det ⟨32, vgpr1, .input 4⟩])) :=
+  refuted_of_run (entry MINUS 0) [] fun env => ⟨_, rfl, fun ns => ⟨_, rfl, fun h => by
     let y := site env .add (ns.tail.tail.tail.tail.headD 0) (flipped (ns.tail.tail.headD 0) (.val 0x80000000#32))
       (flipped (ns.tail.tail.tail.headD 0) (.val 0#32))
     let m := ns.tail.tail.tail.tail.tail.tail.headD 0
@@ -353,7 +352,7 @@ theorem mul_zero_signs {x : Nat} (nx : S.isNaN x = false) (ix : S.isInf x = fals
 
 /-- `nnan` removes the NaNs, and `nsz` removes the sign. Neither flag is sufficient (`nnan_mul_zero`, `nsz_mul_zero`). -/
 theorem nnan_nsz_mul_zero : (function out1 both).Refines (function out1 (const 0)) :=
-  refines (by decide) (by decide) (by decide +kernel) fun env so sn _ _ ns => by
+  refines (by decide +kernel) fun env so sn _ _ ns => by
     have key : ∃ k, Refines (result 3 (so 32 vgpr0) (.val 0#32)
         (site env .mul 0 (flipped 0 (so 32 vgpr0)) (flipped k (.val 0#32)))) (.val 0#32) := by
       cases h : so 32 vgpr0 with
@@ -396,7 +395,7 @@ theorem nnan_nsz_mul_zero : (function out1 both).Refines (function out1 (const 0
 
 /-- -1 * 0 is -0. -/
 theorem nnan_mul_zero : (function out1 (flagged 3 .mul arg0 (lit 1 0))).Refuted (function out1 (const 0)) :=
-  differs (entry 0xbf800000 0) [] (by decide) (by decide) fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
+  differs (entry 0xbf800000 0) [] fun _ => ⟨_, rfl, fun _ => ⟨_, rfl,
     not_refines_val (a := 0x80000000#32) (b := 0) (by kernel_rfl) (by kernel_rfl) (by decide)⟩⟩
 
 /-! ## Report -/

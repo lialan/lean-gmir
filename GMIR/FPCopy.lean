@@ -39,46 +39,24 @@ def erase (A : Flagged) : List FPInst := A.map Prod.fst
 /-- The registers that a floating-point site reads. -/
 def uses : FPInst → List (Nat × Nat)
   | .base _ => []
-  | .cast a _ _ src _ | .castIn _ _ a _ _ src _ => [(a.width, src)]
-  | .canonIn _ _ f _ src _ => [(f.width, src)]
-  | .canon f _ src _ | .root f _ src _ | .flip f _ src _ => [(f.width, src)]
-  | .arith _ f _ a b _ | .extreme _ f _ a b _ => [(f.width, a), (f.width, b)]
-  | .fused _ f _ a b c _ => [(f.width, a), (f.width, b), (f.width, c)]
-
-/-- The result register. -/
-def out : FPInst → Nat × Nat
-  | .base i => i.def
-  | .cast _ b d _ _ | .castIn _ _ _ b d _ _ => (b.width, d)
-  | .canonIn _ _ f d _ _ => (f.width, d)
-  | .canon f d _ _ | .root f d _ _ | .flip f d _ _ | .arith _ f d _ _ _ | .extreme _ f d _ _ _
-  | .fused _ f d _ _ _ _ => (f.width, d)
-
-/-- The choice register of a site. For another instruction it is the result register. -/
-def coin : FPInst → Nat × Nat
-  | .base i => i.def
-  | .cast _ b _ _ t | .castIn _ _ _ b _ _ t => (b.coins, t)
-  | .canonIn _ _ f _ _ t => (f.coins, t)
-  | .canon f _ _ t | .root f _ _ t | .arith _ f _ _ _ t => (f.coins, t)
-  | .flip _ _ _ t => (1, t)
-  | .extreme _ f _ _ _ t => (FPExtreme.coins f, t)
-  | .fused op f _ _ _ _ t => (op.coins f, t)
-
-theorem mem_defs {i : FPInst} {r : Nat × Nat} : r ∈ i.defs ↔ r = coin i ∨ r = out i := by
-  cases i <;> simp [FPInst.defs, coin, out]
+  | .cast a _ _ src | .castIn _ _ a _ _ src => [(a.width, src)]
+  | .canonIn _ _ f _ src => [(f.width, src)]
+  | .canon f _ src | .root f _ src | .flip f _ src => [(f.width, src)]
+  | .arith _ f _ a b | .extreme _ f _ a b => [(f.width, a), (f.width, b)]
+  | .fused _ f _ a b c => [(f.width, a), (f.width, b), (f.width, c)]
 
 /-- The instruction does not read or write the register. A choice site of 2.6 has no reading here. -/
 def clear (r : Nat × Nat) : FPInst → Bool
   | .base (.det i) => i.clear [r]
   | .base _ => false
-  | i => !decide (r ∈ i.defs) && !decide (r ∈ uses i)
+  | i => !decide (r = i.def) && !decide (r ∈ uses i)
 
-theorem clear_defs {r : Nat × Nat} {i : FPInst} (h : clear r i = true) : r ∉ i.defs := by
+theorem clear_def {r : Nat × Nat} {i : FPInst} (h : clear r i = true) : r ≠ i.def := by
   cases i with
   | base i =>
     cases i with
     | det i =>
       simp only [clear, Inst.clear, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, List.mem_singleton] at h
-      simp only [FPInst.defs, ChoiceInst.def, List.mem_singleton]
       exact fun e => h.1 e.symm
     | _ => cases h
   | _ =>
@@ -93,12 +71,12 @@ theorem clear_uses {r : Nat × Nat} {i : FPInst} (h : clear r i = true) : r ∉ 
     exact h.2
 
 /-- The instructions write none of the registers. -/
-def keeps (A : Flagged) (rs : List (Nat × Nat)) : Bool := A.all fun x => x.1.defs.all fun d => !decide (d ∈ rs)
+def keeps (A : Flagged) (rs : List (Nat × Nat)) : Bool := A.all fun x => !decide (x.1.def ∈ rs)
 
-theorem keeps_defs {A : Flagged} {rs : List (Nat × Nat)} (h : keeps A rs = true) {x : FPInst × Flags} (mem : x ∈ A)
-    {r : Nat × Nat} (m : r ∈ rs) : r ∉ x.1.defs := fun d => by
+theorem keeps_def {A : Flagged} {rs : List (Nat × Nat)} (h : keeps A rs = true) {x : FPInst × Flags} (mem : x ∈ A)
+    {r : Nat × Nat} (m : r ∈ rs) : r ≠ x.1.def := fun d => by
   simp only [keeps, List.all_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at h
-  exact h x mem r d m
+  exact h x mem (d ▸ m)
 
 /-! ## Execution -/
 
@@ -116,27 +94,11 @@ theorem fpRun_append (env : FPEnv) : ∀ (X Y : List FPInst) (ns : List Nat) (s 
       cases ns <;> simp
 
 theorem step_other {env : FPEnv} {i : FPInst} {s t : Regs} {n : Nat} (h : i.step env s n = some t) {w r : Nat}
-    (no : (w, r) ∉ i.defs) : t w r = s w r := by
-  cases i with
-  | base i =>
-    simp only [FPInst.defs, List.mem_singleton] at no
-    cases i with
-    | det i =>
-      simp only [FPInst.step, ChoiceInst.run, Inst.exec] at h
-      split at h
-      · cases h
-      · cases h; exact Regs.set_other _ _ _ _ _ _ fun e => no (by simp [ChoiceInst.def, e.1, e.2])
-    | _ =>
-      cases h
-      exact Regs.set_other _ _ _ _ _ _ fun e => no (by simp [ChoiceInst.def, e.1, e.2])
-  | _ =>
-    cases h
-    simp only [FPInst.defs, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false, not_or] at no
-    simp only [siteRegs, siteRegs₂, siteRegs₃]
-    rw [Regs.set_other _ _ _ _ _ _ no.2, Regs.set_other _ _ _ _ _ _ no.1]
+    (no : (w, r) ≠ i.def) : t w r = s w r :=
+  ChoiceInst.run_keep ((FPInst.step_run env i s n).symm.trans h) (by rw [compile_def]; exact no)
 
 theorem run_other {env : FPEnv} {w r : Nat} : ∀ {A : List FPInst} {ns : List Nat} {s t : Regs},
-    fpRun env A ns s = some t → (∀ i ∈ A, (w, r) ∉ i.defs) → t w r = s w r
+    fpRun env A ns s = some t → (∀ i ∈ A, (w, r) ≠ i.def) → t w r = s w r
   | [], _, _, _, h, _ => by cases h; rfl
   | i :: A, ns, s, t, h, no => by
     simp only [fpRun] at h
@@ -221,11 +183,11 @@ theorem step_same {env : FPEnv} {i : FPInst} {D : List (Nat × Nat)} {s s' : Reg
         exact .inr ⟨_, _, rfl, rfl, fun _ _ _ => rfl⟩
       | cons d D => exact absurd (c d (.head _)) (by simp [clear])
   | cast | castIn | canon | canonIn | root | flip =>
-    exact .inr ⟨_, _, rfl, rfl, put (put h rfl) (congrArg _ (read (.head _)))⟩
+    exact .inr ⟨_, _, rfl, rfl, put h (congrArg _ (read (.head _)))⟩
   | arith | extreme =>
-    exact .inr ⟨_, _, rfl, rfl, put (put h rfl) (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))⟩
+    exact .inr ⟨_, _, rfl, rfl, put h (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))⟩
   | fused =>
-    exact .inr ⟨_, _, rfl, rfl, put (put h rfl) (congr (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))
+    exact .inr ⟨_, _, rfl, rfl, put h (congr (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))
       (read (.tail _ (.tail _ (.head _)))))⟩
 
 theorem run_same {env : FPEnv} {D : List (Nat × Nat)} : ∀ {A : List FPInst} {ns : List Nat} {s s' : Regs}, Same D s s' →
@@ -255,19 +217,18 @@ theorem Taint.put_same (T : Taint) (r : Nat × Nat) (v : Bool) : T.put r v r.1 r
 theorem Taint.put_other (T : Taint) {r : Nat × Nat} (v : Bool) {w' r' : Nat} (ne : (w', r') ≠ r) :
     T.put r v w' r' = T w' r' := ite_eq_right ne
 
-/-- The result is poison exactly if an operand is poison. A choice is never poison. -/
-def taint (T : Taint) (i : FPInst) : Taint := (T.put (coin i) false).put (out i) ((uses i).any fun u => T u.1 u.2)
+/-- The result is poison exactly if an operand is poison. The choice has no effect on that. -/
+def taint (T : Taint) (i : FPInst) : Taint := T.put i.def ((uses i).any fun u => T u.1 u.2)
 
 def taints (T : Taint) (Q : Flagged) : Taint := Q.foldl (fun T x => taint T x.1) T
 
 theorem taints_append (T : Taint) (X Y : Flagged) : taints T (X ++ Y) = taints (taints T X) Y := List.foldl_append ..
 theorem taints_cons (T : Taint) (x : FPInst × Flags) (Y : Flagged) : taints T (x :: Y) = taints (taint T x.1) Y := rfl
 
-theorem taint_other {T : Taint} {i : FPInst} {w r : Nat} (no : (w, r) ∉ i.defs) : taint T i w r = T w r := by
-  rw [mem_defs, not_or] at no
-  rw [taint, Taint.put_other _ _ no.2, Taint.put_other _ _ no.1]
+theorem taint_other {T : Taint} {i : FPInst} {w r : Nat} (no : (w, r) ≠ i.def) : taint T i w r = T w r := by
+  rw [taint, Taint.put_other _ _ no]
 
-theorem taints_other {w r : Nat} : ∀ {Q : Flagged} {T : Taint}, (∀ x ∈ Q, (w, r) ∉ x.1.defs) → taints T Q w r = T w r
+theorem taints_other {w r : Nat} : ∀ {Q : Flagged} {T : Taint}, (∀ x ∈ Q, (w, r) ≠ x.1.def) → taints T Q w r = T w r
   | [], _, _ => rfl
   | x :: Q, T, no => by
     rw [taints_cons, taints_other fun y m => no y (.tail _ m), taint_other (no x (.head _))]
@@ -298,7 +259,6 @@ theorem siteValue₃_poison {v w n : Nat} {run : Nat → Nat → Nat → Nat →
 /-- An instruction of a copy has a result for each choice, and the choice has no effect on poison. -/
 theorem step_tracks {env : FPEnv} {i : FPInst} {T : Taint} {s : Regs} (n : Nat) (p : pure i = true) (h : Tracks T s) :
     ∃ t, i.step env s n = some t ∧ Tracks (taint T i) t := by
-  have number {c x : Nat} : (false = true) ↔ (Value.val (BitVec.ofNat c x) = .poison) := by simp
   cases i with
   | base i =>
     cases i with
@@ -307,24 +267,21 @@ theorem step_tracks {env : FPEnv} {i : FPInst} {T : Taint} {s : Regs} (n : Nat) 
       cases e with
       | lit c =>
         refine ⟨_, rfl, ?_⟩
-        have : taint T (.base (.det ⟨w, d, .lit c⟩)) = T.put (w, d) false := by
-          funext w' r'
-          simp only [taint, coin, out, ChoiceInst.def, uses, Taint.put, List.any_nil]
-          by_cases q : (w', r') = (w, d) <;> simp only [q, ite_true, ite_false]
+        have : taint T (.base (.det ⟨w, d, .lit c⟩)) = T.put (w, d) false := rfl
         rw [this]
         exact h.put (by simp [Expr.eval])
       | _ => cases p
     | _ => cases p
   | cast | castIn | canon | canonIn | root | flip =>
-    refine ⟨_, rfl, (h.put number).put ?_⟩
+    refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false]
     rw [siteValue_poison]; exact h _ _
   | arith | extreme =>
-    refine ⟨_, rfl, (h.put number).put ?_⟩
+    refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true]
     rw [siteValue₂_poison]; exact or_congr (h _ _) (h _ _)
   | fused =>
-    refine ⟨_, rfl, (h.put number).put ?_⟩
+    refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true]
     rw [siteValue₃_poison]; exact or_congr (h _ _) (or_congr (h _ _) (h _ _))
 
@@ -349,22 +306,22 @@ def Names.entry (k : Nat) : Names := fun _ r => if r < k then some r else none
 
 /-- The names after instruction `i`. `v` is the name of its result. -/
 def Names.next (M : Names) (i : FPInst) (v : Option Nat) : Names := fun w r =>
-  if (w, r) = out i then v else if (w, r) = coin i then none else M w r
+  if (w, r) = i.def then v else M w r
 
-/-- The operation with result register `k` and choice register `k + 1`. -/
+/-- The operation with result register `k`. -/
 def copyInst (M : Names) (k : Nat) : FPInst → Option FPInst
   | .base (.det ⟨w, _, .lit c⟩) => some (.base (.det ⟨w, k, .lit c⟩))
   | .base _ => none
-  | .cast a b _ x _ => (M a.width x).map fun x => .cast a b k x (k + 1)
-  | .canon f _ x _ => (M f.width x).map fun x => .canon f k x (k + 1)
-  | .castIn i o a b _ x _ => (M a.width x).map fun x => .castIn i o a b k x (k + 1)
-  | .canonIn i o f _ x _ => (M f.width x).map fun x => .canonIn i o f k x (k + 1)
-  | .root f _ x _ => (M f.width x).map fun x => .root f k x (k + 1)
-  | .flip f _ x _ => (M f.width x).map fun x => .flip f k x (k + 1)
-  | .arith op f _ a b _ => (M f.width a).bind fun a => (M f.width b).map fun b => .arith op f k a b (k + 1)
-  | .extreme op f _ a b _ => (M f.width a).bind fun a => (M f.width b).map fun b => .extreme op f k a b (k + 1)
-  | .fused op f _ a b c _ => (M f.width a).bind fun a => (M f.width b).bind fun b => (M f.width c).map fun c =>
-      .fused op f k a b c (k + 1)
+  | .cast a b _ x => (M a.width x).map fun x => .cast a b k x
+  | .canon f _ x => (M f.width x).map fun x => .canon f k x
+  | .castIn i o a b _ x => (M a.width x).map fun x => .castIn i o a b k x
+  | .canonIn i o f _ x => (M f.width x).map fun x => .canonIn i o f k x
+  | .root f _ x => (M f.width x).map fun x => .root f k x
+  | .flip f _ x => (M f.width x).map fun x => .flip f k x
+  | .arith op f _ a b => (M f.width a).bind fun a => (M f.width b).map fun b => .arith op f k a b
+  | .extreme op f _ a b => (M f.width a).bind fun a => (M f.width b).map fun b => .extreme op f k a b
+  | .fused op f _ a b c => (M f.width a).bind fun a => (M f.width b).bind fun b => (M f.width c).map fun c =>
+      .fused op f k a b c
 
 /-- A COPY, and a G_SELECT with one register at both inputs. The last instruction of a value flag has that form. -/
 def alias (M : Names) : FPInst → Option Nat
@@ -375,7 +332,7 @@ def alias (M : Names) : FPInst → Option Nat
 def copyAll (M : Names) (k : Nat) : Flagged → Flagged × Names
   | [] => ([], M)
   | x :: A => match copyInst M k x.1 with
-    | some i => let r := copyAll (M.next x.1 (some k)) (k + 2) A
+    | some i => let r := copyAll (M.next x.1 (some k)) (k + 1) A
       ((i, x.2) :: r.1, r.2)
     | none => copyAll (M.next x.1 (alias M x.1)) k A
 
@@ -395,44 +352,42 @@ theorem Names.entry_holds (k : Nat) (s : Regs) : (Names.entry k).Holds k s s := 
 
 theorem Names.Holds.next {M : Names} {k k' : Nat} {env : FPEnv} {i : FPInst} {s t s' t' : Regs} {n : Nat} {v : Option Nat}
     (h : M.Holds k s t) (le : k ≤ k') (run : i.step env s n = some s') (old : ∀ w r, r < k → t' w r = t w r)
-    (new : ∀ x, v = some x → x < k' ∧ GMIR.Refines (s' (out i).1 (out i).2) (t' (out i).1 x)) :
+    (new : ∀ x, v = some x → x < k' ∧ GMIR.Refines (s' i.def.1 i.def.2) (t' i.def.1 x)) :
     (M.next i v).Holds k' s' t' := fun w r x e => by
   simp only [Names.next] at e
   split at e
   · next q =>
-    have e1 : w = (out i).1 := congrArg Prod.fst q
-    have e2 : r = (out i).2 := congrArg Prod.snd q
+    have e1 : w = i.def.1 := congrArg Prod.fst q
+    have e2 : r = i.def.2 := congrArg Prod.snd q
     subst e1 e2; exact new x e
   · next no =>
-    split at e
-    · cases e
-    · next no' =>
-      obtain ⟨lt, ok⟩ := h w r x e
-      refine ⟨Nat.lt_of_lt_of_le lt le, ?_⟩
-      rw [step_other run (by rw [mem_defs]; exact fun m => m.elim no' no), old _ _ lt]
-      exact ok
+    obtain ⟨lt, ok⟩ := h w r x e
+    refine ⟨Nat.lt_of_lt_of_le lt le, ?_⟩
+    rw [step_other run no, old _ _ lt]
+    exact ok
 
-theorem copyInst_defs {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i = some j) : ∀ d ∈ j.defs, k ≤ d.2 := by
+theorem copyInst_def {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i = some j) : k ≤ j.def.2 := by
   cases i with
   | base i =>
     cases i with
-    | det i => obtain ⟨w, d, x⟩ := i; cases x <;> cases e; simp [FPInst.defs, ChoiceInst.def]
+    | det i => obtain ⟨w, d, x⟩ := i; cases x <;> cases e; exact Nat.le_refl _
     | _ => cases e
   | _ =>
     simp only [copyInst, Option.bind_eq_some_iff, Option.map_eq_some_iff] at e
     first
-      | (obtain ⟨_, _, rfl⟩ := e; simp [FPInst.defs])
-      | (obtain ⟨_, _, _, _, rfl⟩ := e; simp [FPInst.defs])
-      | (obtain ⟨_, _, _, _, _, _, rfl⟩ := e; simp [FPInst.defs])
+      | (obtain ⟨_, _, rfl⟩ := e; exact Nat.le_refl _)
+      | (obtain ⟨_, _, _, _, rfl⟩ := e; exact Nat.le_refl _)
+      | (obtain ⟨_, _, _, _, _, _, rfl⟩ := e; exact Nat.le_refl _)
 
 /-- The operation and its copy have the same result for the same choice. -/
 theorem copyInst_step {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i = some j) {env : FPEnv} {s t : Regs}
     (h : M.Holds k s t) (n : Nat) : ∃ s' t', i.step env s n = some s' ∧ j.step env t n = some t' ∧
-      (∀ w r, r < k → t' w r = t w r) ∧ GMIR.Refines (s' (out i).1 (out i).2) (t' (out i).1 k) := by
+      (∀ w r, r < k → t' w r = t w r) ∧ GMIR.Refines (s' i.def.1 i.def.2) (t' i.def.1 k) := by
   suffices H : ∃ s' t', i.step env s n = some s' ∧ j.step env t n = some t' ∧
-      GMIR.Refines (s' (out i).1 (out i).2) (t' (out i).1 k) by
+      GMIR.Refines (s' i.def.1 i.def.2) (t' i.def.1 k) by
     obtain ⟨s', t', a, b, ok⟩ := H
-    exact ⟨s', t', a, b, fun w r lt => step_other b fun m => absurd (copyInst_defs e _ m) (Nat.not_le.2 lt), ok⟩
+    exact ⟨s', t', a, b, fun w r lt => step_other b fun m => Nat.not_le.2 lt (Nat.le_trans (copyInst_def e) (Nat.le_of_eq (congrArg Prod.snd m).symm)),
+      ok⟩
   have at_new {s t : Regs} {w d : Nat} {x y : Value w} (r : GMIR.Refines x y) :
       GMIR.Refines (s.set w d x w d) (t.set w k y w k) := by rw [Regs.set_same, Regs.set_same]; exact r
   cases i with
@@ -479,7 +434,7 @@ theorem copyInst_step {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i =
 /-- Another name has the original value, or the original value is poison. -/
 theorem alias_step {M : Names} {k x : Nat} {i : FPInst} (e : alias M i = some x) {env : FPEnv} {s s' t : Regs}
     (h : M.Holds k s t) {n : Nat} (run : i.step env s n = some s') :
-    x < k ∧ GMIR.Refines (s' (out i).1 (out i).2) (t (out i).1 x) := by
+    x < k ∧ GMIR.Refines (s' i.def.1 i.def.2) (t i.def.1 x) := by
   unfold alias at e
   split at e
   · next w d y =>
@@ -519,7 +474,7 @@ theorem copy_of_run {env : FPEnv} : ∀ {A : Flagged} {M : Names} {k : Nat} {s t
       | some j =>
         obtain ⟨m', t₁, a, b, old, ok⟩ := copyInst_step c (env := env) h (ns.headD 0)
         cases e.symm.trans a
-        obtain ⟨ms, t', k', r, h'⟩ := copy_of_run (A := A) (h.next (k' := k + 2) (v := some k) (by omega) e old fun y q => by
+        obtain ⟨ms, t', k', r, h'⟩ := copy_of_run (A := A) (h.next (k' := k + 1) (v := some k) (by omega) e old fun y q => by
           cases q; exact ⟨by omega, ok⟩) run
         simp only [copyAll, c]
         refine ⟨ns.headD 0 :: ms, t', k', ?_, h'⟩
@@ -541,7 +496,7 @@ theorem run_of_copy {env : FPEnv} : ∀ {A : Flagged} {M : Names} {k : Nat} {s t
       simp only [erase, List.map_cons, fpRun] at run
       obtain ⟨m, t₁, a, b, old, ok⟩ := copyInst_step c (env := env) h (ms.headD 0)
       rw [b] at run
-      obtain ⟨ns, r⟩ := run_of_copy (A := A) (h.next (k' := k + 2) (v := some k) (by omega) a old fun y q => by
+      obtain ⟨ns, r⟩ := run_of_copy (A := A) (h.next (k' := k + 1) (v := some k) (by omega) a old fun y q => by
         cases q; exact ⟨by omega, ok⟩) run
       refine ⟨ms.headD 0 :: ns, ?_⟩
       simp only [erase, List.map_cons, fpRun, List.headD_cons, List.tail_cons, a]

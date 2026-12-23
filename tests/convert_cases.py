@@ -3,11 +3,11 @@
 `ROWS` has single conversions: (operation, FP format, integer width, operand, result). A result `None` is poison.
 `PAIRS` has functions with integer conversions and bit operations only: (old body, new body, expected). The
 production path gives them a function verdict. `expected` is True if the new side refines the old side.
-`CASES` has functions with G_FPEXT or G_FPTRUNC: (old body, new body, expected, witness), as in float_cases.py.
+`CASES` has functions with G_FPEXT or G_FPTRUNC: (old body, new body, expected, witness), as in float_site_cases.py.
 tests/RegionConvert.lean has one theorem with the name of each. Their function verdict WAITS FOR 2.6 C2.
 `OPEN` has pairs that must stay without a verdict, with the reason.
 """
-from float_cases import narrow
+from float_site_cases import narrow
 
 KEYWORDS = {"f16": "half", "bf16": "bfloat", "f32": "float", "f64": "double"}
 SIZES = {"f16": 16, "bf16": 16, "f32": 32, "f64": 64}

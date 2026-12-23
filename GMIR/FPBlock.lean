@@ -20,14 +20,13 @@ def afterBlock (obs : List (Nat × Nat)) : Rel := { kill := 0xffffffffffffffff, 
 
 /-- `ins` are the registers that the two functions read before a write. -/
 theorem refines_of_runs {tag : String} {obs ins : List (Nat × Nat)} {A B : List FPInst}
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (ok : fpRegionOK {} A B (ins.map fun i => (i.1, i.2, i.2)) (obs.map fun o => (o.1, o.2, o.2)) (afterBlock obs) = true)
     (term : termOK (fun _ => {}) (afterBlock obs) (.ret tag obs) (.ret tag obs) = true)
     (H : ∀ env (so sn : Regs), (∀ i ∈ ins, GMIR.Refines (so i.1 i.2) (sn i.1 i.2)) → ∀ ns : List Nat,
       ∃ ms to tn, fpRun env A ms so = some to ∧ fpRun env B ns sn = some tn ∧
         ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
     (oneBlock tag obs A).Refines (oneBlock tag obs B) := by
-  refine FPProgram.refines_of_block (.region (.of_coins sa sb fun env so sn hin ns => ?_) ok) term
+  refine FPProgram.refines_of_block (.region (.of_coins fun env so sn hin ns => ?_) ok) term
   obtain ⟨ms, to, tn, ea, eb, out⟩ := H env so sn (fun i m => hin _ (List.mem_map.2 ⟨i, m, rfl⟩)) ns
   refine ⟨ms, ?_⟩
   rw [ea]
@@ -41,8 +40,7 @@ theorem related_seen {to tn : Regs} : ∀ {os : List (Nat × Nat)}, (∀ o ∈ o
   | _ :: _, h => ⟨⟨rfl, rfl, h _ (.head _)⟩, related_seen fun o m => h o (.tail _ m)⟩
 
 /-- Both functions start from one register file `s`. The old function can have undefined behavior there. -/
-theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst} (sa : A.all FPInst.separate = true)
-    (sb : B.all FPInst.separate = true)
+theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
     (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms, fpRun env A ms s = none ∨ ∃ to tn, fpRun env A ms s = some to ∧
       fpRun env B ns s = some tn ∧ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
     (oneBlock tag obs A).Refines (oneBlock tag obs B) := by
@@ -59,10 +57,10 @@ theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FP
     | zero =>
       rw [h] at g
       cases g
-      obtain ⟨ns, e⟩ := (runs_fpRun sb).1 run
+      obtain ⟨ns, e⟩ := (runs_fpRun (env := env) (A := B)).1 run
       obtain ⟨ms, bad | ⟨to, tn, ra, rb, ok⟩⟩ := H env c'.regs ns
-      · exact absurd (.inr ⟨_, none, by rw [h]; rfl, (runs_fpRun sa).2 ⟨ms, bad⟩, rfl⟩) u
-      · refine ⟨_, .inr ⟨_, some to, by rw [h]; rfl, (runs_fpRun sa).2 ⟨ms, ra⟩, rfl⟩, ?_⟩
+      · exact absurd (.inr ⟨_, none, by rw [h]; rfl, (runs_fpRun (env := env) (A := A)).2 ⟨ms, bad⟩, rfl⟩) u
+      · refine ⟨_, .inr ⟨_, some to, by rw [h]; rfl, (runs_fpRun (env := env) (A := A)).2 ⟨ms, ra⟩, rfl⟩, ?_⟩
         rw [← e, rb]
         exact ⟨_, rfl, rfl, related_seen ok⟩
 
@@ -77,11 +75,10 @@ theorem seen_related {to tn : Regs} : ∀ {os : List (Nat × Nat)},
 
 /-- `ms` is one execution of the new function from `z`. No execution of the old function allows its results. -/
 theorem refuted_of_run {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst} (z : Regs) (ms : List Nat)
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (H : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ ∀ ns, ∃ to, fpRun env A ns z = some to ∧
       ¬ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
     (oneBlock tag obs A).Refuted (oneBlock tag obs B) := by
-  refine FPProgram.refuted_of_block z sa sb fun env => ?_
+  refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, old⟩ := H env
   refine ⟨ms, tn, _, run, rfl, fun ns => ?_⟩
   obtain ⟨to, run', no⟩ := old ns

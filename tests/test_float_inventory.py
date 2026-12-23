@@ -129,7 +129,7 @@ class Freeze(unittest.TestCase):
             "wrong theorem line": (lambda d: d.update(assets=d["assets"].replace("RoundTheory.lean:479", "RoundTheory.lean:480")), "does not declare"),
             "theorem without an audit": (lambda d: d["arith-build"]["audit"]["declarations"].pop("RjArith.Float.Format.IsIeee.decode_encode"), "no audit"),
             "missing acceptance ID": (lambda d: d["ledger"]["items"].pop("29B07"), "the IDs differ"),
-            "PASS without evidence": (case("29A01", "f32", status="PASS"), "PASS needs evidence"),
+            "PASS without evidence": (case("29A01", "f32", status="PASS", evidence=[]), "PASS needs evidence"),
             "evidence that does not exist": (case("29A01", "f32", status="PASS", evidence=["test_float_inventory.Freeze.test_nothing"]), "does not exist"),
             "waiting without an owner": (case("29G05", "reuse", closes=None), "needs the stage that closes it"),
             "marker without an owner": (lambda d: d["ledger"]["waits"][0].update(closes=""), "the stage that closes it")}

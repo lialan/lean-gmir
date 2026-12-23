@@ -21,12 +21,12 @@ import dependencies
 import float_ops
 import region_float as rf
 from float_arith_cases import ARITH, COMPARE, PREDICATES, binary, fcmp, fpclass, inverse, swapped, test
-from float_cases import F32, wide
+from float_site_cases import F32, wide
 from region_choice import behaviors, refines
 from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program
 from region_replay import project
-from test_region_float import AXIOMS, CODES, ENVS, ROOT, entry, host, program
+from test_float_sites import AXIOMS, CODES, ENVS, ROOT, entry, host, program
 from test_regions import gmir
 
 OPERATORS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul}

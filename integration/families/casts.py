@@ -52,9 +52,9 @@ UNSIGNED_MAX = (lambda out: (1 << out) - 1)
 FAMILY = Family(
     name="casts",
     operations=(
-        Operation("G_TRUNC", 1, narrower, ".resize false {0}", truncate, True, defined=True, transparent=True,
+        Operation("G_TRUNC", 1, narrower, ".resize false {0}", truncate, True, defined=True, transparent=True, formats=True,
                   flags=dict(nuw=extended("G_ZEXT"), nsw=extended("G_SEXT"))),
-        Operation("G_ZEXT", 1, wider, ".resize false {0}", zero_extend, True, defined=True, transparent=True,
+        Operation("G_ZEXT", 1, wider, ".resize false {0}", zero_extend, True, defined=True, transparent=True, formats=True,
                   flags=dict(nneg=lambda x: node("G_ICMP:sge", 1, x.a, x.zero))),
         Operation("G_SEXT", 1, wider, ".resize true {0}", lambda shape: lambda a, w=shape.ins[0]: signed(a, w), True, defined=True),
         Operation("G_SEXT_INREG", 1, in_register, ".sextInReg {extra} {0}", sign_in_register, True, defined=True,

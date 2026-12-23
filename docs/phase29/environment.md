@@ -123,8 +123,8 @@ subnormal range.
 
 ## Limits
 
-- A conversion or `G_FCANONICALIZE` has theorems and an executor, but no function
-  verdict from `gmir diff`: WAITS FOR 2.6 C2.
+- A conversion or `G_FCANONICALIZE` in a mode that is not the default one has
+  theorems and an executor, but no function verdict from `gmir diff`: WAITS FOR 29-A.
 - The exception flags, a dynamic rounding mode and a dynamic denormal mode have no
   semantics here.
 - FP flags: [fast-math.md](fast-math.md). Vectors: WAITS FOR 2.9 D1.

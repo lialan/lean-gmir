@@ -1,0 +1,507 @@
+"""Search for proofs and counterexamples of functions with floating-point conversions (Phase 2.9, A2). Untrusted.
+
+`FloatComposer` finds the steps of a composition. It pairs the sites of the two sides by the value that they compute, and it
+gives each other site one of the rules of `region_float.RULES`. The windows between them come from region_plan.py.
+
+`find_refutation` runs both programs with symbolic bits, as `FPProgram.refutes` in GMIR/FPRefute.lean does. Its result is a
+candidate: the Lean kernel decides.
+"""
+import bisect
+import itertools
+import random
+
+from float_format import FORMATS, carried, fixed
+from region_choice import Exhausted, entry_states, evaluate, is_site
+from region_compose import fail, literal, reads
+from region_core.exec import POISON
+from region_float import is_fp, trip
+from region_plan import PlannedComposer
+from region_program import LOCATIONS, can_trap, location, target
+
+
+class FloatComposer(PlannedComposer):
+    """A composition with sites of conversions."""
+
+    def __init__(self, graphs, coverage, instances):
+        self.via = set()    # (block, register) of each extension that a later truncation gives back
+        super().__init__(graphs, coverage, instances)
+
+    def site_unit(self, a, b):
+        if not (is_fp(a) or is_fp(b)):
+            return super().site_unit(a, b)
+        if a[:-2] != b[:-2]:
+            fail("need-stronger-fact", "a conversion has another operation or format on the new side")
+        (w, r), = reads(a)
+        return dict(kind="site", old=1, new=1, ins=[(w, r, b[-1])], outs=[(*target(a), target(b)[1])], ca=[], cb=[],
+                    wo=[target(a)], wn=[target(b)])
+
+    def values(self, side, table):
+        """A number for the value of each instruction, one list for each block. Equal numbers mean equal values in most programs.
+
+        Nothing depends on this: a wrong number only gives a pair without a relation.
+        """
+        known, found = self.known[side], []
+
+        def number(*key):
+            return table.setdefault(key, len(table))
+
+        def constant(w, value):
+            return number("literal", w, format(value, f"0{(w + 3) // 4}x"))
+
+        def value(w, r):
+            return known.get((w, r)) or (number("register", w, r), None)
+        for insts, _ in (self.old if side == "old" else self.new).blocks:
+            row = []
+            for inst in insts:
+                w, dst = target(inst)
+                key, before = number("site", w, dst), None
+                if is_fp(inst):
+                    (source, above), = [value(v, r) for v, r in reads(inst)]
+                    key, before = number("conversion", inst[:-2], source), (inst[1:3], (source, above))
+                    a, c = FORMATS[inst[1]], FORMATS[inst[2]] if inst[0] == "cast" else None
+                    given = next((int(k[2], 16) for k in (("literal", a.width, format(x, f"0{a.width // 4}x")) for x in (
+                        self.constant(side, *reads(inst)[0]),) if x is not None) if k in table), None)
+                    if given is not None and not a.is_nan(given):
+                        key = constant(w, fixed(a, c, given, 0))
+                    # The old side can select the operand of the first conversion as the result of the second one.
+                    if side == "old" and above and above[0] == inst[1:3][::-1] and pair_of(inst):
+                        row.append(key)
+                        known[w, dst] = above[1]
+                        continue
+                elif is_site(inst):
+                    pass
+                elif inst[2][0] == "in":
+                    key, before = value(inst[2][2], inst[2][1])
+                elif inst[2][0] == "lit":
+                    key = number("literal", *inst[2][1:])
+                else:
+                    _, name, _, args = inst[2]
+                    key = number("operation", name, w, *(
+                        value(a[2], a[1])[0] if a[0] == "in" else number("literal", *a[1:]) for a in args))
+                row.append(key)
+                known[w, dst] = key, before
+            found.append(row)
+        return found
+
+    def arrange(self):
+        self.known, table = dict(old={}, new={}), {}
+        self.numbers = {side: self.values(side, table) for side in ("old", "new")}
+        return super().arrange()
+
+    @staticmethod
+    def similar(a, c):
+        """The two instructions have one operation, so they can be one step."""
+        (v, x), (w, y) = target(a), target(c)
+        if v != w or max(x, y) >= LOCATIONS and x != y or is_fp(a) != is_fp(c):
+            return False
+        if is_fp(a):
+            return a[:-2] == c[:-2]
+        if is_site(a) or is_site(c):
+            return a[0] == c[0] and x == y
+        a, c = a[2], c[2]
+        return a[0] == c[0] and (a == c if a[0] == "lit" else a[2] == c[2] if a[0] == "in" else (
+            a[1] == c[1] and [reads_as(i) for i in a[3]] == [reads_as(i) for i in c[3]]))
+
+    def rows(self, b):
+        olds, news = self.old.blocks[b][0], self.new.blocks[b][0]
+        left, right = self.numbers["old"][b], self.numbers["new"][b]
+        anchors = []
+
+        def add(a, c):
+            """Keep the order of both sides."""
+            at = bisect.bisect(anchors, (a, c))
+            before, after = anchors[at - 1] if at else (-1, -1), anchors[at] if at < len(anchors) else (len(olds), len(news))
+            if before[0] < a < after[0] and before[1] < c < after[1] and self.similar(olds[a], news[c]):
+                anchors.insert(at, (a, c))
+                return True
+            return False
+        for wanted in (True, False):
+            # The conversions come first: a conversion without a partner has few rules.
+            for c, inst in enumerate(news):
+                if is_fp(inst) == wanted:
+                    any(add(a, c) for a, key in enumerate(left) if key == right[c])
+        if self.guesses:
+            self.follow(b, add, anchors)
+        rows, i, j = [], 0, 0
+        for a, c in [*anchors, (len(olds), len(news))]:
+            # The constants of the new side come first, so that a conversion of a constant can name them.
+            first = j
+            while first < c and literal(news[first]) is not None:
+                first += 1
+            rows += [*((None, y) for y in range(j, first)), *((x, None) for x in range(i, a)),
+                     *((None, y) for y in range(first, c)), (a, c)]
+            i, j = a + 1, c + 1
+        return rows[:-1]
+
+    def follow(self, b, add, anchors):
+        """Pair the definitions of two registers that must be equal, from the end of the block to its start."""
+        (olds, told), (news, tnew) = self.old.blocks[b], self.new.blocks[b]
+        todo = [(len(olds), len(news), x, y) for x, y in zip(used(told), used(tnew))]
+        todo += [(a, c, x, y) for a, c in anchors for x, y in zip(reads(olds[a]), reads(news[c]))]
+        while todo:
+            a, c, x, y = todo.pop()
+            a, c = (next((k for k in range(at - 1, -1, -1) if target(insts[k]) == key), None)
+                    for at, insts, key in ((a, olds, x), (c, news, y)))
+            if None not in (a, c) and add(a, c):
+                todo += [(a, c, x, y) for x, y in zip(reads(olds[a]), reads(news[c]))]
+
+    def relate(self, window):
+        window.guess(lambda side, k: self.known[side].get(k, (None,))[0])
+
+    def recalled(self, side, b, inst):
+        """The operand that a truncation gives back, or the first result of two equal conversions."""
+        if side == "new" or not is_fp(inst):
+            return set()
+        return {(w, a) for u in self.units[b] if u["kind"] == "float" and u["wo"] == [target(inst)] for w, a, _ in u["ins"]}
+
+    def conversion_row(self, b, at):
+        i, j = self.table[b][at]
+        return i is not None and is_fp(self.old.blocks[b][0][i]) or j is not None and is_fp(self.new.blocks[b][0][j])
+
+    def begin(self, b, end):
+        """A conversion without a partner is one window."""
+        start = end - 1
+        while not self.conversion_row(b, end - 1) and start and self.free(b, start - 1) and not self.conversion_row(b, start - 1):
+            start -= 1
+        return start
+
+    def window(self, b, start, end, needs):
+        if not any(self.conversion_row(b, at) for at in range(start, end)):
+            return super().window(b, start, end, needs)
+        if end - start > 1:
+            return None
+        olds, news = self.lists(b, start, end)
+        if olds and news:
+            fail("need-stronger-fact", "two readers need two different partners of one conversion")
+        inst, = olds or news
+        w, dst = target(inst)
+        mates = sorted({n[2] if olds else n[1] for n in needs if (n[0], n[1 if olds else 2]) == (w, dst)})
+        if olds:
+            return [self.old_unit(b, self.table[b][start][0], inst, mates)]
+        if mates:
+            fail("need-stronger-fact", "the new side has a conversion without a partner")
+        return [dict(kind="newOnly", old=0, new=1, inst=inst, wo=[], wn=[(w, dst)], divisor=None)]
+
+    def grow(self, b, start, end, trail):
+        """Add the next instruction on each side, up to the next conversion. No window contains a conversion."""
+        rows = self.table[b]
+        first = start - 1 if start and not self.conversion_row(b, start - 1) else start
+        last = end + 1 if end < len(rows) and not self.conversion_row(b, end) else end
+        if (first, last) == (start, end) or any(self.conversion_row(b, at) for at in range(start, end)):
+            fail("need-stronger-fact", f"no plan for the instructions between two conversions of block {b}")
+        self.forced |= {(b, i) for i, j in rows[first:last] if None not in (i, j)}
+
+    def old_unit(self, b, at, inst, mates):
+        """The step of an old conversion. `mates` are the registers of the new side that must have its result."""
+        (v, x), (w, dst) = reads(inst)[0], target(inst)
+        unit = dict(kind="float", old=1, new=0, ins=[], outs=[(w, dst, y) for y in mates], ca=[], cb=[], wo=[(w, dst)], wn=[])
+        if not mates:
+            if (b, dst) in self.via:
+                return dict(unit, rule="extend", fields={})
+            return dict(kind="oldOnly", old=1, new=0, inst=inst, wo=[(w, dst)], wn=[])
+        if (b, dst) in self.via:
+            fail("need-stronger-fact", "the new side also reads the extended value")
+        above = self.old.blocks[b][0][:at]
+        alone = {i for i, j in self.table[b] if j is None}
+        a, c = FORMATS[inst[1]], FORMATS[inst[2]] if inst[0] == "cast" else None
+        value = self.constant("old", v, x)
+        goals = {self.constant("new", w, y) for y in mates}
+        if value is not None and len(goals) == 1 and None not in goals:
+            goal, = goals
+            choice = next((k for k in range(6) if fixed(a, c, value, k) == goal), None)
+            if choice is not None:
+                return dict(unit, rule="constant", ca=[(v, x, value)], cb=[(w, y, goal) for y in mates], lo=[(w, dst, goal)],
+                            fields=dict(value=value, choice=choice, result=goal, mates=mates))
+        if len(mates) == 1:
+            y, = mates
+            source = next((k for k in range(at - 1, -1, -1) if target(above[k]) == (v, x)), None)
+            if source in alone and is_fp(above[source]) and pair_of(inst) and above[source][1:3] == inst[1:3][::-1]:
+                self.via.add((b, x))
+                operand = above[source][-1]
+                return dict(unit, rule="truncate", ins=[(w, operand, y)], fields=dict(operand=operand, mate=y))
+            first = next((k for k, i in enumerate(above) if is_fp(i) and i[:-2] == inst[:-2] and i[-1] == x), None)
+            if first is not None and first not in alone:
+                e = target(above[first])[1]
+                return dict(unit, rule="twin", ins=[(w, e, y)], fields=dict(first=e, mate=y))
+        fail("need-stronger-fact", f"no rule relates the result of a conversion in block {b}")
+
+
+def reads_as(atom):
+    """The width of a register operand, or the whole literal."""
+    return atom[2] if atom[0] == "in" else atom
+
+
+def used(term):
+    """The registers that the end of a block reads, without the PHIs."""
+    return term[2] if term[0] == "ret" else [(1, term[1])] if term[0] == "brcond" else []
+
+
+def pair_of(inst):
+    """The conversion is one of a pair for which `region_float.trip` has a theorem, and it is the second one."""
+    if inst[0] != "cast" or FORMATS[inst[1]].width < FORMATS[inst[2]].width:
+        return False
+    try:
+        return bool(trip(inst))
+    except ValueError:
+        return False
+
+
+# Symbolic runs. A value is POISON, an integer, a list of literals with the lowest bit first, or None if it is not known.
+# The variable k is the literal 2*k, and its complement is 2*k+1. The variable 0 is false.
+
+
+class Lost(Exception):
+    """The run needs a bit that is not known. This says nothing about the program."""
+
+
+def literals(value, w):
+    return [value >> i & 1 for i in range(w)] if type(value) is int else value
+
+
+def xor(x, y):
+    if x > 1 and y > 1:
+        return 0 if x == y else None
+    a, b = min(x, y), max(x, y)
+    return b ^ a
+
+
+def both(x, y):
+    return 0 if 0 in (x, y) else y if x == 1 else x if y == 1 or x == y else None
+
+
+def either(x, y):
+    return 1 if 1 in (x, y) else y if x == 0 else x if y == 0 or x == y else None
+
+
+BITS = {"G_XOR": xor, "G_AND": both, "G_OR": either}
+
+
+def symbolic(inst, regs):
+    """The value of a deterministic instruction. `None` is a value that the test does not know."""
+    w, _, expr = inst
+    known = {k: v for k, v in regs.items() if v == POISON or type(v) is int}
+    if all(k in known or k not in regs for k in reads(inst)):
+        value = evaluate(inst, known)
+        if value is None:
+            raise Undefined
+        return value
+    if can_trap(inst):
+        raise Lost
+
+    def bits(atom):
+        if atom[0] == "lit":
+            return literals(int(atom[2], 16), atom[1])
+        value = regs.get((atom[2], atom[1]), POISON)
+        return None if value == POISON else literals(value, atom[2])
+    if expr[0] == "in":
+        return bits(expr)
+    _, key, _, args = expr
+    first = bits(args[0])
+    if first is None:
+        return None
+    if key in ("G_ZEXT", "G_TRUNC"):
+        return (first + [0] * w)[:w]
+    if key in ("G_SHL", "G_LSHR"):
+        amount = int(args[1][2], 16) if args[1][0] == "lit" else regs.get((args[1][2], args[1][1]), POISON)
+        if type(amount) is not int or amount >= w:
+            return None
+        return ([0] * amount + first)[:w] if key == "G_SHL" else first[amount:] + [0] * amount
+    second = bits(args[1]) if key in BITS else None
+    found = [BITS[key](x, y) for x, y in zip(first, second)] if second else [None]
+    return None if None in found else found
+
+
+class Undefined(Exception):
+    """The instruction has immediate undefined behavior."""
+
+
+def pattern(fresh, w, rule):
+    """Literals with the bits of `rule`. The others are new variables."""
+    return [2 * (fresh + i) if (bit := rule(i)) is None else bit for i in range(w)]
+
+
+def results(inst, value, fresh, coin):
+    """`FPOp.alts`: the results of a site. With a choice number there is one."""
+    a, b = FORMATS[inst[1]], FORMATS[inst[2]] if inst[0] == "cast" else None
+    f = b or a
+
+    def quiet(i):
+        return 1 if f.frac - 1 <= i < f.width - 1 else None
+    if value == POISON or value is None:
+        return [value]
+    if type(value) is int:
+        if not a.is_nan(value):
+            return [fixed(a, b, value, 0)]
+        if coin is not None:
+            found = fixed(a, b, value, coin)
+            return [found if found is not None else None if b else pattern(fresh, f.width, quiet)]
+        if b is None or a.quiet(value):
+            return [pattern(fresh, f.width, quiet)]
+        payload = carried(a, b, a.payload(value))
+
+        def signaling(i):
+            return payload >> i & 1 if i < f.frac - 1 else 0 if i < f.frac else 1 if i < f.width - 1 else None
+        return [pattern(fresh, f.width, quiet), pattern(fresh, f.width, signaling)]
+    if all(x == 1 for x in value[a.frac - 1:a.width - 1]):
+        if b and coin is not None and coin >> 1 & 3 == 0:
+            return [b.nan(coin & 1, 1, 0)]
+        return [pattern(fresh, f.width, quiet)]
+    return [pattern(fresh, f.width, lambda i: None)]
+
+
+def choices(inst, regs, fresh, coin):
+    """`choiceAlts`: the results of a site of GMIR/Choice.lean."""
+    w = target(inst)[0]
+    anything = [coin % (1 << w)] if coin is not None else [pattern(fresh, w, lambda i: None)]
+    if inst[0] == "pick":
+        return anything
+    if inst[0] == "freeze":
+        value = regs.get((w, inst[3]), POISON)
+        return anything if value == POISON else [pattern(fresh, w, lambda i: None) if value is None else value]
+    if inst[0] == "anyext":
+        v, value = inst[1], regs.get((inst[1], inst[4]), POISON)
+        if value == POISON or value is None:
+            return [value]
+        low = literals(value, v)
+        return [pattern(fresh, w, lambda i: low[i] if i < v else None if coin is None else coin >> i & 1)]
+    flag = regs.get((1, inst[4]), POISON)
+    if type(flag) is not int:
+        return [None]
+    return anything if flag else [regs.get((w, inst[3]), POISON)]
+
+
+def ending(term, regs):
+    """("next", block, registers), ("undefined",) or ("returns", tag, values)."""
+    if term[0] == "ret":
+        return "returns", term[1], [(w, r, regs.get((w, r), POISON)) for w, r in term[2]]
+    if term[0] == "br":
+        to, phis = term[1:]
+    else:
+        condition = regs.get((1, term[1]), POISON)
+        if condition == POISON:
+            return ("undefined",)
+        if type(condition) is not int:
+            raise Lost
+        to, phis = term[2:4] if condition else term[4:6]
+    return "next", to, {**regs, **{target(i): symbolic(i, regs) for i in phis}}
+
+
+def one_run(program, entry, choose, limit):
+    """One execution of the new side: (choice numbers, end, next variable)."""
+    at, regs, fresh, coins = 0, dict(entry), 1, []
+    for _ in range(limit):
+        insts, term = program.blocks[at]
+        coins.append([])
+        for inst in insts:
+            if not is_site(inst):
+                coins[-1].append(0)
+                try:
+                    regs = {**regs, target(inst): symbolic(inst, regs)}
+                except Undefined:
+                    return coins, ("undefined",), fresh
+                continue
+            coin = choose(inst)
+            coins[-1].append(coin)
+            value, = results(inst, regs.get(reads(inst)[0], POISON), fresh, coin) if is_fp(inst) else choices(inst, regs, fresh, coin)
+            regs = {**regs, target(inst): value}
+            fresh += target(inst)[0]
+        end = ending(term, regs)
+        if end[0] != "next":
+            return coins, end, fresh
+        _, at, regs = end
+    raise Lost
+
+
+def excludes(program, entry, end, fresh, limit):
+    """The number of blocks of the longest old execution if none of them permits `end`, else None."""
+    todo, longest, spent = [(0, 0, dict(entry), fresh, 1)], 0, 0
+    while todo:
+        at, k, regs, fresh, depth = todo.pop()
+        spent += 1
+        if spent > limit or depth > limit:
+            return None
+        insts, term = program.blocks[at]
+        if k == len(insts):
+            found = ending(term, regs)
+            if found[0] == "next":
+                todo.append((found[1], 0, found[2], fresh, depth + 1))
+            elif not clash(found, end):
+                return None
+            longest = max(longest, depth)
+            continue
+        inst = insts[k]
+        if not is_site(inst):
+            try:
+                todo.append((at, k + 1, {**regs, target(inst): symbolic(inst, regs)}, fresh, depth))
+            except Undefined:
+                return None
+            continue
+        some = results(inst, regs.get(reads(inst)[0], POISON), fresh, None) if is_fp(inst) else choices(inst, regs, fresh, None)
+        todo += [(at, k + 1, {**regs, target(inst): v}, fresh + target(inst)[0], depth) for v in some]
+    return longest
+
+
+def clash(old, new):
+    """`SEnd.clash`: no values of the variables let the new end refine the old one."""
+    if old[0] == "undefined":
+        return False
+    if new[0] == "undefined" or old[1] != new[1] or len(old[2]) != len(new[2]):
+        return True
+    needs = {0: 0}
+    for (w, r, x), (v, s, y) in zip(old[2], new[2]):
+        # A virtual register is visible only by its position.
+        if w != v or max(r, LOCATIONS - 1) != max(s, LOCATIONS - 1):
+            return True
+        if x == POISON or x is None or y is None:
+            continue
+        if y == POISON:
+            return True
+        for a, b in zip(literals(x, w), literals(y, w)):
+            if min(a, b) > 1:
+                continue
+            constant, other = (b, a) if b < 2 else (a, b)
+            if needs.setdefault(other >> 1, constant ^ other & 1) != constant ^ other & 1:
+                return True
+    return False
+
+
+def special(w, conversions, rng):
+    """Patterns that separate NaN results: the boundary values of the formats, also in the low bits of a wider input."""
+    found = []
+    for name in sorted({f for inst in conversions for f in inst[1:-3]}):
+        f = FORMATS[name]
+        if f.width > w:
+            continue
+        for sign in (0, 1):
+            found += [f.nan(sign, 0, 1), f.nan(sign, 1, 1), f.nan(sign, 1, 0), f.nan(sign, 0, rng.getrandbits(f.frac - 1) | 1),
+                      f.top << f.frac | sign << f.width - 1, 1 | sign << f.width - 1, sign << f.width - 1,
+                      f.bias << f.frac | sign << f.width - 1]
+    return list(dict.fromkeys(found))
+
+
+def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
+    """Search `inputs` and `ends` for `region_program.render_refutation`, or return None. The result is a candidate."""
+    rng, inputs = random.Random(1), sorted(inputs)
+    widths = dict(inputs)
+    sites = [i for p in (source, target_program) for insts, _ in p.blocks for i in insts if is_fp(i)]
+    lists = [special(w, sites, rng) or [0] for _, w in inputs]
+    same = [dict(zip(widths, row)) for row in itertools.islice(itertools.zip_longest(*lists, fillvalue=0), 32)] if inputs else [{}]
+    mixed = [{name: rng.choice(values) for (name, _), values in zip(inputs, lists)} for _ in range(count if len(inputs) > 1 else 0)]
+
+    def corner(inst):
+        if is_fp(inst):
+            return rng.randrange(2 if inst[0] == "canon" else 6)
+        w = target(inst)[0]
+        return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
+    fixed_choices = [lambda inst, k=k: k if is_fp(inst) else 0 for k in (0, 1, 2, 4)]
+    for given in itertools.chain(same, mixed, entry_states(inputs, count, rng)):
+        entry = {(widths[name], location(name)): value for name, value in given.items()}
+        for choose in [*fixed_choices, *[corner] * 12]:
+            try:
+                coins, end, fresh = one_run(target_program, entry, choose, limit)
+                fuel = excludes(source, entry, end, fresh, limit)
+            except (Lost, Exhausted):
+                continue
+            if fuel:
+                return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=end[0], coins=coins))
+    return None

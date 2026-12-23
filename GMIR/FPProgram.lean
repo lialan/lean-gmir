@@ -1,18 +1,29 @@
+import GMIR.ChoiceRegion
+import GMIR.FPRoundTrip
 import GMIR.FPFusedSite
 import GMIR.FPFlip
 
 /-!
-Programs with floating-point sites that Lean can print (Phase 2.9, A2).
+Programs with floating-point conversions (Phase 2.9, A2).
 
-`FPInst` adds conversion and canonicalize sites to `ChoiceInst`. It is syntax
-only: `compile` gives the meaning with `ChoiceInst`, so there is one contract,
-`ChoiceProgram.Refines`. The claim holds for EACH `FPEnv`, because the pin does
-not give the "extra" NaN payloads of a target. A refutation also holds for each.
+An `FPProgram` is a `ChoiceProgram` in which an instruction can also be `G_FPEXT`,
+`G_FPTRUNC` or `G_FCANONICALIZE` with named formats. `compile` gives each of them the
+meaning of one choice site, so there is one contract, `ChoiceProgram.Refines`.
 
-WAITS FOR 2.6 C2: automatic composition, refutation search and strict replay for
-programs with choices. Until then a function with one of the two sites gets no
-verdict. A function with bit operations only is a `Program`, and the production
-path decides it. `Program.Refines` states the same claim: `fpProgram_det`.
+The claim holds for EACH `FPEnv`, because the pin does not give the "extra" NaN
+payloads and the canonical NaN of a target. A refutation holds for each one too.
+
+A proof is a list of steps, as for `ChoiceProgram`. `FPSim` also carries facts about
+the old side: the result of an earlier site, which the old side selected.
+
+| Fact | Use |
+|---|---|
+| `via` | the extension kept each bit of `x`, so the truncation can give `x` back |
+| `result` | the register has a permitted result, so an equal site can select it again |
+
+The operations after `canon` belong to later stages (B2, B3, A3 and C2). They have rules here, and rules for regions in
+GMIR/FPArithRules.lean and GMIR/FPFusedRules.lean. The production path has no proof step for them, so a function with one
+of them gets no verdict.
 -/
 
 namespace GMIR
@@ -22,56 +33,78 @@ open Lean RegionCore
 
 inductive FPInst where
   | base (i : ChoiceInst)
-  /-- G_FPEXT or G_FPTRUNC. Register `tmp` of width `b.coins` holds the choice. -/
-  | cast (a b : FPFormat) (dst src tmp : Nat)
-  /-- G_FCANONICALIZE. -/
-  | canon (f : FPFormat) (dst src tmp : Nat)
+  /-- `G_FPEXT` or `G_FPTRUNC` from format `a` to format `b`. -/
+  | cast (a b : FPFormat) (dst src : Nat)
+  /-- `G_FCANONICALIZE`. -/
+  | canon (f : FPFormat) (dst src : Nat)
   /-- G_FADD, G_FSUB, G_FMUL or G_FDIV on registers `a` and `b`. -/
-  | arith (op : FPOp) (f : FPFormat) (dst a b tmp : Nat)
+  | arith (op : FPArithOp) (f : FPFormat) (dst a b : Nat)
   /-- G_FSQRT. -/
-  | root (f : FPFormat) (dst src tmp : Nat)
+  | root (f : FPFormat) (dst src : Nat)
   /-- `cast` with the input mode `i` and the output mode `o`. The mode is a part of the
       program, so programs of two modes are different and a proof cannot serve both. -/
-  | castIn (i o : Flush) (a b : FPFormat) (dst src tmp : Nat)
+  | castIn (i o : Flush) (a b : FPFormat) (dst src : Nat)
   /-- `canon` with a denormal mode. -/
-  | canonIn (i o : Flush) (f : FPFormat) (dst src tmp : Nat)
+  | canonIn (i o : Flush) (f : FPFormat) (dst src : Nat)
   /-- G_FMA or G_FMAD on registers `a`, `b` and `c`. -/
-  | fused (k : FPFused) (f : FPFormat) (dst a b c tmp : Nat)
+  | fused (k : FPFused) (f : FPFormat) (dst a b c : Nat)
   /-- One of the eight minimum and maximum operations on registers `a` and `b`. -/
-  | extreme (op : FPExtreme) (f : FPFormat) (dst a b tmp : Nat)
+  | extreme (op : FPExtreme) (f : FPFormat) (dst a b : Nat)
   /-- The choice of `nsz` for one operand: a zero can have the other sign (GMIR/FPFlags.lean). -/
-  | flip (f : FPFormat) (dst src tmp : Nat)
+  | flip (f : FPFormat) (dst src : Nat)
 
-def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
-  | .base i => [i]
-  | .cast a b dst src tmp => castSite env a b dst src tmp
-  | .canon f dst src tmp => canonSite env f dst src tmp
-  | .arith op f dst a b tmp => arithSite env op f dst a b tmp
-  | .root f dst src tmp => rootSite env f dst src tmp
-  | .castIn i o a b dst src tmp => castInSite env i o a b dst src tmp
-  | .canonIn i o f dst src tmp => canonInSite env i o f dst src tmp
-  | .fused k f dst a b c tmp => fusedSite env k f dst a b c tmp
-  | .extreme op f dst a b tmp => extremeSite env op f dst a b tmp
-  | .flip f dst src tmp => flipSite f dst src tmp
+def FPInst.compile (env : FPEnv) : FPInst → ChoiceInst
+  | .base i => i
+  | .cast a b dst src => .call (castKey a b) a.width b.width b.coins (castRun env a b) dst src
+  | .canon f dst src => .call ("G_FCANONICALIZE:" ++ f.name) f.width f.width f.coins (canonRun env f) dst src
+  | .arith op f dst a b => .call₂ (arithKey op f) f.width f.width f.coins (arithRun env op f) dst a b
+  | .root f dst src => .call ("G_FSQRT:" ++ f.name) f.width f.width f.coins (rootRun env f) dst src
+  | .castIn i o a b dst src => .call (castKey a b) a.width b.width b.coins (GMIR.castIn env i o a b) dst src
+  | .canonIn i o f dst src =>
+    .call ("G_FCANONICALIZE:" ++ f.name) f.width f.width f.coins (GMIR.canonIn env i o f) dst src
+  | .fused k f dst a b c => .call₃ (k.name ++ ":" ++ f.name) f.width f.width (k.coins f) (fusedRun env k f) dst a b c
+  | .extreme op f dst a b =>
+    .call₂ (op.name ++ ":" ++ f.name) f.width f.width (FPExtreme.coins f) (extremeRun env op f) dst a b
+  | .flip f dst src => .call ("nsz:" ++ f.name) f.width f.width 1 (flipRun f) dst src
 
 /-- The two forms of the default mode have one meaning. The importer writes the short one. -/
-theorem FPInst.compile_ieee (env : FPEnv) (a b : FPFormat) (dst src tmp : Nat) :
-    (FPInst.castIn .ieee .ieee a b dst src tmp).compile env = (FPInst.cast a b dst src tmp).compile env ∧
-    (FPInst.canonIn .ieee .ieee a dst src tmp).compile env = (FPInst.canon a dst src tmp).compile env := by
-  simp only [FPInst.compile, castInSite, castSite, canonInSite, canonSite, castIn_ieee, canonIn_ieee, and_self]
+theorem FPInst.compile_ieee (env : FPEnv) (a b : FPFormat) (dst src : Nat) :
+    (FPInst.castIn .ieee .ieee a b dst src).compile env = (FPInst.cast a b dst src).compile env ∧
+    (FPInst.canonIn .ieee .ieee a dst src).compile env = (FPInst.canon a dst src).compile env := by
+  simp only [FPInst.compile, castIn_ieee, canonIn_ieee, and_self]
 
-def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.flatMap (FPInst.compile env)
+def FPInst.rename (f : Nat → Nat) : FPInst → FPInst
+  | .base i => .base (i.rename f)
+  | .cast a b d s => .cast a b (f d) (f s)
+  | .canon g d s => .canon g (f d) (f s)
+  | .arith op g d a b => .arith op g (f d) (f a) (f b)
+  | .root g d s => .root g (f d) (f s)
+  | .castIn i o a b d s => .castIn i o a b (f d) (f s)
+  | .canonIn i o g d s => .canonIn i o g (f d) (f s)
+  | .fused k g d a b c => .fused k g (f d) (f a) (f b) (f c)
+  | .extreme op g d a b => .extreme op g (f d) (f a) (f b)
+  | .flip g d s => .flip g (f d) (f s)
+
+theorem FPInst.compile_rename (env : FPEnv) (f : Nat → Nat) (i : FPInst) :
+    (i.rename f).compile env = (i.compile env).rename f := by cases i <;> rfl
+
+def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.map (FPInst.compile env)
 
 structure FPBlock where
   insts : List FPInst
   term : Jump
 
+def FPBlock.at (env : FPEnv) (b : FPBlock) : ChoiceBlock := ⟨compileAll env b.insts, b.term⟩
+
 structure FPProgram where
   blocks : List FPBlock
   closed : closedTerms (blocks.map FPBlock.term) = true
 
+theorem ChoiceProgram.ext {p q : ChoiceProgram} (h : p.blocks = q.blocks) : p = q := by
+  cases p; cases q; cases h; rfl
+
 def FPProgram.at (p : FPProgram) (env : FPEnv) : ChoiceProgram where
-  blocks := p.blocks.map fun b => ⟨compileAll env b.insts, b.term⟩
+  blocks := p.blocks.map (FPBlock.at env)
   closed := by
     have h := p.closed
     rw [List.map_map]
@@ -80,230 +113,161 @@ def FPProgram.at (p : FPProgram) (env : FPEnv) : ChoiceProgram where
 /-- The claim about two functions with floating-point sites. -/
 def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refines (new.at env)
 
-/-- No target can make the claim true. This is stronger than `¬ old.Refines new`. -/
+/-- The claim is false for each environment. This is stronger than `¬ old.Refines new`. -/
 def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
 
+/-- An environment, for tests that do not depend on it. -/
+def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false⟩
+
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
-  fun r => h ⟨fun _ _ _ => false, fun _ => none, false, false⟩ (r _)
+  fun r => h .none (r _)
 
-/-! ## Execution with listed choices -/
+theorem FPProgram.Refines.refl (p : FPProgram) : p.Refines p := fun _ => .refl _
 
-/-- The choice register is not the operand. -/
-def FPInst.separate : FPInst → Bool
-  | .base _ => true
-  | .cast a b _ src tmp => !(a.width == b.coins && src == tmp)
-  | .canon f _ src tmp | .root f _ src tmp => !(f.width == f.coins && src == tmp)
-  | .arith _ f _ a b tmp => !(f.width == f.coins && (a == tmp || b == tmp))
-  | .castIn _ _ a b _ src tmp => !(a.width == b.coins && src == tmp)
-  | .canonIn _ _ f _ src tmp => !(f.width == f.coins && src == tmp)
-  | .fused k f _ a b c tmp => !(f.width == k.coins f && (a == tmp || b == tmp || c == tmp))
-  | .extreme _ f _ a b tmp => !(f.width == FPExtreme.coins f && (a == tmp || b == tmp))
-  | .flip f _ src tmp => !(f.width == 1 && src == tmp)
+theorem FPProgram.Refines.trans {a b c : FPProgram} (h : a.Refines b) (g : b.Refines c) : a.Refines c :=
+  fun env => (h env).trans (g env)
 
-def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
-  | .base i => i.run s n
-  | .cast a b dst src tmp =>
-    some (siteRegs a.width b.width b.coins (castRun env a b) dst src tmp s (n % 2 ^ b.coins))
-  | .canon f dst src tmp =>
-    some (siteRegs f.width f.width f.coins (canonRun env f) dst src tmp s (n % 2 ^ f.coins))
-  | .arith op f dst a b tmp =>
-    some (siteRegs₂ f.width f.width f.coins (arithRun env op f) dst a b tmp s (n % 2 ^ f.coins))
-  | .root f dst src tmp =>
-    some (siteRegs f.width f.width f.coins (rootRun env f) dst src tmp s (n % 2 ^ f.coins))
-  | .castIn i o a b dst src tmp =>
-    some (siteRegs a.width b.width b.coins (GMIR.castIn env i o a b) dst src tmp s (n % 2 ^ b.coins))
-  | .canonIn i o f dst src tmp =>
-    some (siteRegs f.width f.width f.coins (GMIR.canonIn env i o f) dst src tmp s (n % 2 ^ f.coins))
-  | .fused k f dst a b c tmp =>
-    some (siteRegs₃ f.width f.width (k.coins f) (fusedRun env k f) dst a b c tmp s (n % 2 ^ k.coins f))
-  | .extreme op f dst a b tmp =>
-    some (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op f) dst a b tmp s (n % 2 ^ FPExtreme.coins f))
-  | .flip f dst src tmp => some (siteRegs f.width f.width 1 (flipRun f) dst src tmp s (n % 2 ^ 1))
+/-! ## Block order and register numbers -/
 
-/-- One choice number for each instruction. A missing number is 0. -/
-def fpRun (env : FPEnv) : List FPInst → List Nat → Regs → Option Regs
-  | [], _, s => some s
-  | i :: rest, ns, s =>
-    match i.step env s (ns.headD 0) with
-    | none => none
-    | some t => fpRun env rest ns.tail t
+def FPBlock.stop : FPBlock := ⟨[], .ret "" []⟩
 
-theorem FPInst.runs_iff {env : FPEnv} {i : FPInst} (sep : i.separate = true) {s : Regs}
-    {r : Option Regs} : Runs (i.compile env) s r ↔ ∃ n, i.step env s n = r := by
-  cases i with
-  | base i =>
-    constructor
-    · exact fun h => h.single
-    · rintro ⟨n, e⟩
-      cases r with
-      | none => exact .trap e
-      | some t => exact Runs.one e
-  | cast a b dst src tmp =>
-    have ne : ¬ (a.width = b.coins ∧ src = tmp) := by
-      rintro ⟨p, q⟩
-      simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ b.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | canon f dst src tmp =>
-    have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
-      rintro ⟨p, q⟩
-      simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | arith op f dst a b tmp =>
-    have ne : ¬ (f.width = f.coins ∧ a = tmp) ∧ ¬ (f.width = f.coins ∧ b = tmp) := by
-      constructor <;> rintro ⟨p, q⟩ <;> simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite₂ ne.1 ne.2).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | root f dst src tmp =>
-    have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
-      rintro ⟨p, q⟩
-      simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | castIn i o a b dst src tmp =>
-    have ne : ¬ (a.width = b.coins ∧ src = tmp) := by
-      rintro ⟨p, q⟩
-      simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ b.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | canonIn i o f dst src tmp =>
-    have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
-      rintro ⟨p, q⟩
-      simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | fused k f dst a b c tmp =>
-    have ne : ¬ (f.width = k.coins f ∧ a = tmp) ∧ ¬ (f.width = k.coins f ∧ b = tmp) ∧
-        ¬ (f.width = k.coins f ∧ c = tmp) := by
-      refine ⟨?_, ?_, ?_⟩ <;> rintro ⟨p, q⟩ <;> simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite₃ ne.1 ne.2.1 ne.2.2).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ k.coins f, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | extreme op f dst a b tmp =>
-    have ne : ¬ (f.width = FPExtreme.coins f ∧ a = tmp) ∧ ¬ (f.width = FPExtreme.coins f ∧ b = tmp) := by
-      constructor <;> rintro ⟨p, q⟩ <;> simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite₂ ne.1 ne.2).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ FPExtreme.coins f, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
-  | flip f dst src tmp =>
-    have ne : ¬ (f.width = 1 ∧ src = tmp) := by
-      rintro ⟨p, q⟩
-      simp [FPInst.separate, p, q] at sep
-    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
-    · rintro ⟨n, lt, e⟩
-      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
-    · rintro ⟨n, e⟩
-      exact ⟨n % 2 ^ 1, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+def relabelFP (bs : List FPBlock) (order inv : List Nat) : List FPBlock :=
+  order.map fun i => let b := (bs[i]?).getD FPBlock.stop; ⟨b.insts, b.term.retarget (fun t => inv.getD t 0)⟩
 
-/-- The lists of choice numbers give all results of the instructions and no others. -/
-theorem runs_fpRun {env : FPEnv} : ∀ {A : List FPInst}, A.all FPInst.separate = true → ∀ {s : Regs}
-    {r : Option Regs}, Runs (compileAll env A) s r ↔ ∃ ns, fpRun env A ns s = r
-  | [], _, s, r => by
-    constructor
-    · intro h; cases h; exact ⟨[], rfl⟩
-    · rintro ⟨_, rfl⟩; exact .nil s
-  | i :: A, sep, s, r => by
-    simp only [List.all_cons, Bool.and_eq_true] at sep
-    have split : compileAll env (i :: A) = i.compile env ++ compileAll env A := rfl
-    rw [split]
-    constructor
-    · intro h
-      rcases h.append_split with ⟨a, rfl⟩ | ⟨t, a, b⟩
-      · obtain ⟨n, e⟩ := (FPInst.runs_iff sep.1).1 a
-        exact ⟨[n], by simp only [fpRun, List.headD_cons, e]⟩
-      · obtain ⟨n, e⟩ := (FPInst.runs_iff sep.1).1 a
-        obtain ⟨ns, e'⟩ := (runs_fpRun sep.2).1 b
-        exact ⟨n :: ns, by simp only [fpRun, List.headD_cons, List.tail_cons, e, e']⟩
-    · rintro ⟨ns, e⟩
-      cases h : i.step env s (ns.headD 0) with
-      | none =>
-        simp only [fpRun, h] at e
-        subst e
-        exact ((FPInst.runs_iff sep.1).2 ⟨_, h⟩).append_none _
-      | some t =>
-        simp only [fpRun, h] at e
-        exact ((FPInst.runs_iff sep.1).2 ⟨_, h⟩).append ((runs_fpRun sep.2).2 ⟨_, e⟩)
+theorem relabelFP_at (env : FPEnv) (bs : List FPBlock) (order inv : List Nat) :
+    (relabelFP bs order inv).map (FPBlock.at env) = relabelChoices (bs.map (FPBlock.at env)) order inv := by
+  simp only [relabelFP, relabelChoices, List.map_map]
+  refine List.map_congr_left fun i _ => ?_
+  simp only [Function.comp, List.getElem?_map]
+  cases bs[i]? <;> rfl
 
-/-! ## Proof rules -/
+/-- The two lists are inverse on the blocks of `p`, and the entry block stays first. -/
+def FPProgram.relabelOK (p : FPProgram) (order inv : List Nat) : Bool :=
+  inv.getD 0 0 == 0 && (List.range p.blocks.length).all fun i => order[inv.getD i 0]? == some i
 
-def FPSim (D : Rel) (A B : List FPInst) (D' : Rel) : Prop :=
-  ∀ env, ChoicesSim D (compileAll env A) (compileAll env B) D'
+theorem FPProgram.relabelOK_at {p : FPProgram} {order inv : List Nat} (ok : p.relabelOK order inv = true)
+    (env : FPEnv) : (p.at env).relabelOK order inv = true := by
+  simpa only [FPProgram.relabelOK, ChoiceProgram.relabelOK, FPProgram.at, List.length_map] using ok
 
-theorem FPSim.nil (D : Rel) : FPSim D [] [] D := fun _ => .nil D
-
-theorem FPSim.append {D D₁ D₂ : Rel} {A B A' B' : List FPInst} (h : FPSim D A B D₁)
-    (g : FPSim D₁ A' B' D₂) : FPSim D (A ++ A') (B ++ B') D₂ := by
-  intro env
-  simp only [compileAll, List.flatMap_append]
-  exact (h env).append (g env)
-
-theorem compileAll_base (env : FPEnv) (A : List ChoiceInst) : compileAll env (A.map .base) = A := by
-  induction A with
-  | nil => rfl
-  | cons i A ih => exact congrArg (i :: ·) ih
-
-/-- Each rule of `GMIR/Choice.lean` holds for instructions without a floating-point site. -/
-theorem FPSim.base {D D' : Rel} {A B : List ChoiceInst} (h : ChoicesSim D A B D') :
-    FPSim D (A.map .base) (B.map .base) D' := by
-  intro env
-  rw [compileAll_base, compileAll_base]
+theorem FPProgram.relabel_closed {p : FPProgram} {order inv : List Nat} (ok : p.relabelOK order inv = true) :
+    closedTerms ((relabelFP p.blocks order inv).map FPBlock.term) = true := by
+  have h := ChoiceProgram.relabel_closed (FPProgram.relabelOK_at ok .none)
+  have e : (relabelFP p.blocks order inv).map FPBlock.term =
+      ((relabelFP p.blocks order inv).map (FPBlock.at .none)).map ChoiceBlock.term := by
+    rw [List.map_map]; rfl
+  rw [e, relabelFP_at]
   exact h
+
+def FPProgram.relabel (p : FPProgram) (order inv : List Nat)
+    (ok : p.relabelOK order inv = true := by decide +kernel) : FPProgram :=
+  ⟨relabelFP p.blocks order inv, FPProgram.relabel_closed ok⟩
+
+/-- The claim does not depend on the block order of the new side. -/
+theorem FPProgram.Refines.relabel {old new : FPProgram} {order inv : List Nat}
+    (h : old.Refines new) (ok : new.relabelOK order inv = true) : old.Refines (new.relabel order inv ok) := by
+  intro env
+  have e : (new.relabel order inv ok).at env = (new.at env).relabel order inv (FPProgram.relabelOK_at ok env) :=
+    ChoiceProgram.ext (relabelFP_at env new.blocks order inv)
+  rw [e]
+  exact (h env).relabel _
+
+def FPBlock.rename (f : Nat → Nat) (b : FPBlock) : FPBlock := ⟨b.insts.map (FPInst.rename f), b.term.rename f⟩
+
+theorem FPBlock.rename_at (env : FPEnv) (f : Nat → Nat) (b : FPBlock) :
+    (b.rename f).at env = (b.at env).rename f := by
+  simp only [FPBlock.at, FPBlock.rename, ChoiceBlock.rename, compileAll, List.map_map]
+  congr 1
+  exact List.map_congr_left fun i _ => i.compile_rename env f
+
+theorem FPProgram.rename_closed (p : FPProgram) (f : Nat → Nat) :
+    closedTerms ((p.blocks.map (FPBlock.rename f)).map FPBlock.term) = true := by
+  have h := (p.at .none).rename_closed f
+  simp only [FPProgram.at, List.map_map] at h ⊢
+  exact h
+
+def FPProgram.rename (p : FPProgram) (f : Nat → Nat) : FPProgram :=
+  ⟨p.blocks.map (FPBlock.rename f), p.rename_closed f⟩
+
+/-- The test of `ChoiceProgram.readsOK`. It reads no environment. -/
+def FPProgram.readsOK (p : FPProgram) (x : Widths) (G : List Nat) : Bool := (p.at .none).readsOK x G
+
+theorem FPProgram.readsOK_at (p : FPProgram) (x : Widths) (G : List Nat) (env : FPEnv) :
+    (p.at env).readsOK x G = p.readsOK x G := by
+  have insts : ∀ (k : Nat → Bool) (A : List FPInst) (M : Nat),
+      readsSites x k (compileAll env A) M = readsSites x k (compileAll .none A) M := by
+    intro k A
+    induction A with
+    | nil => intro M; rfl
+    | cons i A ih =>
+      intro M
+      show readsSites x k (i.compile env :: compileAll env A) M = readsSites x k (i.compile .none :: compileAll .none A) M
+      rw [readsSites_cons, readsSites_cons, ih]
+      cases i <;> rfl
+  have blocks : ∀ (bs : List FPBlock) (n : Nat), readsChoiceBlocks x G n (bs.map (FPBlock.at env)) =
+      readsChoiceBlocks x G n (bs.map (FPBlock.at .none)) := by
+    intro bs
+    induction bs with
+    | nil => intro n; rfl
+    | cons b bs ih =>
+      intro n
+      simp only [List.map_cons, readsChoiceBlocks, ih]
+      exact congrArg (· && _) (insts _ b.insts _)
+  simp only [FPProgram.readsOK, ChoiceProgram.readsOK, FPProgram.at, blocks]
+
+/-- The claim does not depend on the register numbers of the new side. -/
+theorem FPProgram.Refines.rename {old new : FPProgram} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
+    {G : List Nat} (h : old.Refines new) (ok : renamingOK N T = true)
+    (reads : old.readsOK ⟨N, W⟩ G = true) : old.Refines (new.rename (tableMap N T)) := by
+  intro env
+  have e : (new.rename (tableMap N T)).at env = (new.at env).rename (tableMap N T) := by
+    refine ChoiceProgram.ext ?_
+    simp only [FPProgram.at, FPProgram.rename, ChoiceProgram.rename, List.map_map]
+    exact List.map_congr_left fun b _ => b.rename_at env _
+  rw [e]
+  exact (h env).rename ok ((old.readsOK_at _ _ env).trans reads)
+
+/-! ## Sites -/
+
+/-- An operation of one operand whose results are a function of the operand and a choice. -/
+inductive FPOp where
+  | cast (a b : FPFormat)
+  | canon (f : FPFormat)
+  deriving DecidableEq
+
+def FPOp.inst (dst src : Nat) : FPOp → FPInst
+  | .cast a b => .cast a b dst src
+  | .canon f => .canon f dst src
+
+/-- The width of the operand. -/
+def FPOp.src : FPOp → Nat
+  | .cast a _ => a.width
+  | .canon f => f.width
+
+def FPOp.dst : FPOp → Nat
+  | .cast _ b => b.width
+  | .canon f => f.width
+
+def FPOp.coins : FPOp → Nat
+  | .cast _ b => b.coins
+  | .canon f => f.coins
+
+def FPOp.run (env : FPEnv) : FPOp → Nat → Nat → Nat
+  | .cast a b => castRun env a b
+  | .canon f => canonRun env f
+
+theorem FPOp.writes (env : FPEnv) (o : FPOp) (d x : Nat) : ((o.inst d x).compile env).Writes o.dst d
+    fun s n => siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x) := by
+  cases o <;> exact fun _ _ => rfl
+
+theorem FPOp.step (env : FPEnv) (o : FPOp) (d x n : Nat) (s : Regs) : Runs (compileAll env [o.inst d x]) s
+    (some (s.set o.dst d (siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x)))) :=
+  Runs.one (o.writes env d x s n)
 
 theorem siteValue_refines {v w : Nat} {run : Nat → Nat → Nat} (n : Nat) {x y : Value v}
     (r : GMIR.Refines x y) : GMIR.Refines (siteValue w run n x) (siteValue w run n y) := by
   rcases refines_iff.1 r with p | p
   · rw [p]; exact True.intro
   · rw [p]; exact Refines.refl _
-
-/-- One site on both sides with related operands: the old choice is the new one. -/
-theorem ChoicesSim.fpSite {D D' : Rel} {v w c d d' a b t u : Nat} {run : Nat → Nat → Nat}
-    (rel : D.related v a b = true) (sa : ¬ (v = c ∧ a = t)) (sb : ¬ (v = c ∧ b = u))
-    (ok : frameOK D [(c, t), (w, d)] [(c, u), (w, d')] [(w, d, d')] [] [] D' = true) :
-    ChoicesSim D (fpSite v w c run d a t) (fpSite v w c run d' b u) D' := by
-  intro so sn hd rn r
-  obtain ⟨n, lt, e⟩ := (Runs.fpSite sb).1 r
-  have ro : Runs (GMIR.fpSite v w c run d a t) so (some (siteRegs v w c run d a t so n)) :=
-    (Runs.fpSite sa).2 ⟨n, lt, rfl⟩
-  rw [e] at r
-  refine .inr ⟨_, _, ro, e, ?_⟩
-  refine hd.frame ok (fun _ _ no => ro.keep no) (fun _ _ no => r.keep no) ?_ (by simp) (by simp)
-  intro w' x y mem
-  simp only [List.mem_singleton, Prod.mk.injEq] at mem
-  obtain ⟨rfl, rfl, rfl⟩ := mem
-  simp only [siteRegs, Regs.set_same]
-  exact siteValue_refines n (hd.related rel)
-
-theorem FPSim.cast {D D' : Rel} {a b : FPFormat} {d d' x y t u : Nat} (rel : D.related a.width x y = true)
-    (sep : (!(a.width == b.coins && (x == t || y == u))) = true)
-    (ok : frameOK D [(b.coins, t), (b.width, d)] [(b.coins, u), (b.width, d')] [(b.width, d, d')] [] [] D'
-      = true) : FPSim D [.cast a b d x t] [.cast a b d' y u] D' := by
-  intro env
-  simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, Bool.or_eq_false_iff] at sep
-  simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
-  exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
 
 theorem siteValue₂_refines {v w : Nat} {run : Nat → Nat → Nat → Nat} (n : Nat) {x x' y y' : Value v}
     (r : GMIR.Refines x x') (s : GMIR.Refines y y') :
@@ -314,98 +278,441 @@ theorem siteValue₂_refines {v w : Nat} {run : Nat → Nat → Nat → Nat} (n 
     · rw [q]; cases x <;> exact True.intro
     · rw [p, q]; exact Refines.refl _
 
-/-- One arithmetic operation on both sides with related operands. -/
-theorem FPSim.arith {D D' : Rel} {op : FPOp} {f : FPFormat} {d d' a a' b b' t u : Nat}
-    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
-    (sa : (FPInst.arith op f d a b t).separate = true) (sb : (FPInst.arith op f d' a' b' u).separate = true)
-    (ok : frameOK D [(f.coins, t), (f.width, d)] [(f.coins, u), (f.width, d')] [(f.width, d, d')] [] [] D'
-      = true) : FPSim D [.arith op f d a b t] [.arith op f d' a' b' u] D' := by
-  intro env so sn hd rn r
-  have one : ∀ i : FPInst, compileAll env [i] = i.compile env := fun i => List.append_nil _
-  rw [one] at r ⊢
-  obtain ⟨n, e⟩ := (FPInst.runs_iff sb).1 r
-  have ro := (FPInst.runs_iff (env := env) (s := so) sa).2 ⟨n, rfl⟩
-  simp only [FPInst.step] at e ro
-  rw [← e] at r
-  refine .inr ⟨_, _, ro, e.symm, ?_⟩
-  have ro' : Runs (arithSite env op f d a b t) so _ := ro
-  have r' : Runs (arithSite env op f d' a' b' u) sn _ := r
-  refine hd.frame ok (fun _ _ no => ro'.keep no) (fun _ _ no => r'.keep no) ?_ (by simp) (by simp)
-  intro w' x y mem
+/-! ## Execution with listed choices -/
+
+def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
+  | .base i => i.run s n
+  | .cast a b dst src => some (siteRegs a.width b.width (castRun env a b) dst src s (n % 2 ^ b.coins))
+  | .canon f dst src => some (siteRegs f.width f.width (canonRun env f) dst src s (n % 2 ^ f.coins))
+  | .arith op f dst a b => some (siteRegs₂ f.width f.width (arithRun env op f) dst a b s (n % 2 ^ f.coins))
+  | .root f dst src => some (siteRegs f.width f.width (rootRun env f) dst src s (n % 2 ^ f.coins))
+  | .castIn i o a b dst src => some (siteRegs a.width b.width (GMIR.castIn env i o a b) dst src s (n % 2 ^ b.coins))
+  | .canonIn i o f dst src => some (siteRegs f.width f.width (GMIR.canonIn env i o f) dst src s (n % 2 ^ f.coins))
+  | .fused k f dst a b c => some (siteRegs₃ f.width f.width (fusedRun env k f) dst a b c s (n % 2 ^ k.coins f))
+  | .extreme op f dst a b =>
+    some (siteRegs₂ f.width f.width (extremeRun env op f) dst a b s (n % 2 ^ FPExtreme.coins f))
+  | .flip f dst src => some (siteRegs f.width f.width (flipRun f) dst src s (n % 2 ^ 1))
+
+theorem FPInst.step_run (env : FPEnv) (i : FPInst) (s : Regs) (n : Nat) :
+    i.step env s n = (i.compile env).run s n := by cases i <;> rfl
+
+/-- One choice number for each instruction. A missing number is 0. -/
+def fpRun (env : FPEnv) : List FPInst → List Nat → Regs → Option Regs
+  | [], _, s => some s
+  | i :: rest, ns, s =>
+    match i.step env s (ns.headD 0) with
+    | none => none
+    | some t => fpRun env rest ns.tail t
+
+theorem fpRun_eq (env : FPEnv) : ∀ (A : List FPInst) (ns : List Nat) (s : Regs),
+    fpRun env A ns s = runWith (compileAll env A) ns s
+  | [], _, _ => rfl
+  | i :: A, ns, s => by
+    show (match i.step env s (ns.headD 0) with
+        | none => none
+        | some t => fpRun env A ns.tail t) =
+      (match (i.compile env).run s (ns.headD 0) with
+        | none => none
+        | some t => runWith (compileAll env A) ns.tail t)
+    rw [FPInst.step_run]
+    cases (i.compile env).run s (ns.headD 0) with
+    | none => rfl
+    | some t => exact fpRun_eq env A ns.tail t
+
+/-- The lists of choice numbers give all results of the instructions and no others. -/
+theorem runs_fpRun {env : FPEnv} {A : List FPInst} {s : Regs} {r : Option Regs} :
+    Runs (compileAll env A) s r ↔ ∃ ns, fpRun env A ns s = r := by
+  simp only [fpRun_eq]
+  exact runs_iff
+
+/-! ## Facts about the old side -/
+
+inductive OldFact where
+  /-- `e` is the extension of `x` that keeps each bit of a NaN. -/
+  | via (a b : FPFormat) (x e : Nat)
+  /-- `e` is one result of the operation on `x`. -/
+  | result (o : FPOp) (x e : Nat)
+  deriving DecidableEq
+
+def OldFact.Holds (env : FPEnv) (s : Regs) : OldFact → Prop
+  | .via a b x e => s b.width e = siteValue b.width (fun y _ => tripVia a b y) 0 (s a.width x)
+  | .result o x e => ∃ n, s o.dst e = siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x)
+
+def OldFact.regs : OldFact → List (Nat × Nat)
+  | .via a b x e => [(a.width, x), (b.width, e)]
+  | .result o x e => [(o.src, x), (o.dst, e)]
+
+def FPInst.def : FPInst → Nat × Nat
+  | .base i => i.def
+  | .cast _ b dst _ => (b.width, dst)
+  | .canon f dst _ | .root f dst _ | .canonIn _ _ f dst _ | .flip f dst _ => (f.width, dst)
+  | .castIn _ _ _ b dst _ => (b.width, dst)
+  | .arith _ f dst _ _ | .extreme _ f dst _ _ | .fused _ f dst _ _ _ => (f.width, dst)
+
+theorem compile_def (env : FPEnv) (i : FPInst) : (i.compile env).def = i.def := by cases i <;> rfl
+
+theorem compileAll_defs (env : FPEnv) (A : List FPInst) :
+    (compileAll env A).map ChoiceInst.def = A.map FPInst.def := by
+  rw [compileAll, List.map_map]
+  exact List.map_congr_left fun i _ => compile_def env i
+
+/-- The facts that the instructions `A` do not change. -/
+def keepFacts (A : List FPInst) (F : List OldFact) : List OldFact :=
+  F.filter fun f => f.regs.all fun r => decide (r ∉ A.map FPInst.def)
+
+def FactsHold (env : FPEnv) (F : List OldFact) (s : Regs) : Prop := ∀ f ∈ F, f.Holds env s
+
+theorem OldFact.holds_congr {env : FPEnv} {s t : Regs} {f : OldFact} (h : f.Holds env s)
+    (same : ∀ r ∈ f.regs, t r.1 r.2 = s r.1 r.2) : f.Holds env t := by
+  cases f with
+  | via a b x e =>
+    have p := same (a.width, x) (by simp [OldFact.regs])
+    have q := same (b.width, e) (by simp [OldFact.regs])
+    simp only [OldFact.Holds] at h ⊢
+    rw [q, p]; exact h
+  | result o x e =>
+    have p := same (o.src, x) (by simp [OldFact.regs])
+    have q := same (o.dst, e) (by simp [OldFact.regs])
+    simp only [OldFact.Holds] at h ⊢
+    rw [q, p]; exact h
+
+theorem FactsHold.keep {env : FPEnv} {F : List OldFact} {A : List FPInst} {s t : Regs} (h : FactsHold env F s)
+    (run : Runs (compileAll env A) s (some t)) : FactsHold env (keepFacts A F) t := by
+  intro f m
+  simp only [keepFacts, List.mem_filter, List.all_eq_true, decide_eq_true_eq] at m
+  refine OldFact.holds_congr (h f m.1) fun r mr => run.keep ?_
+  rw [compileAll_defs]
+  exact m.2 r mr
+
+/-! ## Simulation -/
+
+def FPSim (D : Rel) (F : List OldFact) (A B : List FPInst) (D' : Rel) (F' : List OldFact) : Prop :=
+  ∀ env so sn, D.Holds so sn → FactsHold env F so → ∀ rn, Runs (compileAll env B) sn rn →
+    Runs (compileAll env A) so none ∨
+      ∃ to tn, Runs (compileAll env A) so (some to) ∧ rn = some tn ∧ D'.Holds to tn ∧ FactsHold env F' to
+
+theorem FPSim.nil (D : Rel) (F : List OldFact) : FPSim D F [] [] D F := by
+  intro env so sn h f rn r
+  cases r
+  exact .inr ⟨so, sn, .nil so, rfl, h, f⟩
+
+theorem FPSim.append {D D₁ D₂ : Rel} {F F₁ F₂ : List OldFact} {A B A' B' : List FPInst}
+    (h : FPSim D F A B D₁ F₁) (g : FPSim D₁ F₁ A' B' D₂ F₂) : FPSim D F (A ++ A') (B ++ B') D₂ F₂ := by
+  intro env so sn hd hf rn run
+  simp only [compileAll, List.map_append] at run ⊢
+  rcases run.append_split with ⟨b, _⟩ | ⟨mn, b, b'⟩
+  · rcases h env so sn hd hf none b with u | ⟨_, _, _, e, _⟩
+    · exact .inl (u.append_none _)
+    · cases e
+  · rcases h env so sn hd hf (some mn) b with u | ⟨mo, tn, a, e, hm, fm⟩
+    · exact .inl (u.append_none _)
+    · cases e
+      rcases g env mo mn hm fm rn b' with u | ⟨to, tn', a', e', ht⟩
+      · exact .inl (a.append u)
+      · exact .inr ⟨to, tn', a.append a', e', ht⟩
+
+/-- The later steps need no fact. -/
+theorem FPSim.forget {D D' : Rel} {F F' : List OldFact} {A B : List FPInst} (h : FPSim D F A B D' F') :
+    FPSim D F A B D' [] := by
+  intro env so sn hd hf rn run
+  rcases h env so sn hd hf rn run with u | ⟨to, tn, a, e, ht, _⟩
+  · exact .inl u
+  · exact .inr ⟨to, tn, a, e, ht, fun _ m => by cases m⟩
+
+theorem compileAll_base (env : FPEnv) (A : List ChoiceInst) : compileAll env (A.map .base) = A := by
+  rw [compileAll, List.map_map]
+  exact List.map_id A
+
+/-- Each rule of `ChoicesSim` holds for instructions without a floating-point site. -/
+theorem FPSim.base {D D' : Rel} {F : List OldFact} {A B : List ChoiceInst} (h : ChoicesSim D A B D') :
+    FPSim D F (A.map .base) (B.map .base) D' (keepFacts (A.map .base) F) := by
+  intro env so sn hd hf rn run
+  rw [compileAll_base] at run
+  have keep := fun t => hf.keep (A := A.map .base) (t := t)
+  rw [compileAll_base] at keep ⊢
+  rcases h so sn hd rn run with u | ⟨to, tn, a, e, ht⟩
+  · exact .inl u
+  · exact .inr ⟨to, tn, a, e, ht, keep to a⟩
+
+/-- One site of the old side only. The fact names the result that the proof selects. -/
+theorem FPSim.old {D D' : Rel} {F : List OldFact} (o : FPOp) {d x : Nat}
+    (ok : frameOK D [(o.dst, d)] [] [] [] [] D' = true) :
+    FPSim D F [o.inst d x] [] D' (keepFacts [o.inst d x] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  have r := o.step env d x 0 so
+  exact .inr ⟨_, sn, r, rfl,
+    hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), hf.keep r⟩
+
+/-- One site of the new side only. -/
+theorem FPSim.new {D D' : Rel} {F : List OldFact} (o : FPOp) {d x : Nat}
+    (ok : frameOK D [] [(o.dst, d)] [] [] [] D' = true) : FPSim D F [] [o.inst d x] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  exact .inr ⟨so, _, .nil so, e.symm.trans (o.writes env d x sn n),
+    hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) (by simp), hf⟩
+
+/-- The facts after a site that writes `d`. The operand must not be `d`. -/
+def siteFacts (o : FPOp) (d x : Nat) (F : List OldFact) : List OldFact :=
+  if o.src = o.dst ∧ x = d then keepFacts [o.inst d x] F else .result o x d :: keepFacts [o.inst d x] F
+
+theorem siteFacts_hold {env : FPEnv} {F : List OldFact} {o : FPOp} {d x n : Nat} {s : Regs}
+    (h : FactsHold env F s) : FactsHold env (siteFacts o d x F)
+      (s.set o.dst d (siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x))) := by
+  have r := o.step env d x n s
+  unfold siteFacts
+  split
+  · exact h.keep r
+  · next ne =>
+    intro f m
+    rcases List.mem_cons.1 m with rfl | m
+    · refine ⟨n, ?_⟩
+      rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ ne]
+    · exact h.keep r f m
+
+/-- One site on both sides with related operands. The old choice is the new one. -/
+theorem FPSim.site {D D' : Rel} {F : List OldFact} (o : FPOp) {d d' x y : Nat}
+    (rel : D.related o.src x y = true)
+    (ok : frameOK D [(o.dst, d)] [(o.dst, d')] [(o.dst, d, d')] [] [] D' = true) :
+    FPSim D F [o.inst d x] [o.inst d' y] D' (siteFacts o d x F) := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  refine .inr ⟨_, _, Runs.one (o.writes env d x so n), e.symm.trans (o.writes env d' y sn n), ?_, siteFacts_hold hf⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w a b mem
   simp only [List.mem_singleton, Prod.mk.injEq] at mem
   obtain ⟨rfl, rfl, rfl⟩ := mem
-  simp only [siteRegs₂, Regs.set_same]
-  exact siteValue₂_refines _ (hd.related ra) (hd.related rb)
+  simp only [Regs.set_same]
+  exact siteValue_refines _ (hd.related rel)
+
+/-- One operation on both sides. For each choice of the new one, the old one gives a related value with the same choice. -/
+theorem FPSim.writes {D D' : Rel} {F : List OldFact} {i j : FPInst} {w d d' : Nat} {g h : FPEnv → Regs → Nat → Value w}
+    (hi : ∀ env, (i.compile env).Writes w d (g env)) (hj : ∀ env, (j.compile env).Writes w d' (h env))
+    (rel : ∀ env so sn n, D.Holds so sn → GMIR.Refines (g env so n) (h env sn n))
+    (ok : frameOK D [(w, d)] [(w, d')] [(w, d, d')] [] [] D' = true) : FPSim D F [i] [j] D' (keepFacts [i] F) := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  have r : Runs (compileAll env [i]) so (some (so.set w d (g env so n))) := Runs.one (hi env so n)
+  refine .inr ⟨_, _, r, e.symm.trans (hj env sn n), ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w' a b mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  simp only [Regs.set_same]
+  exact rel env so sn n hd
+
+/-- One arithmetic operation on both sides with related operands. -/
+theorem FPSim.arith {D D' : Rel} {F : List OldFact} {op : FPArithOp} {f : FPFormat} {d d' a a' b b' : Nat}
+    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.arith op f d a b] [.arith op f d' a' b'] D' (keepFacts [.arith op f d a b] F) :=
+  .writes (g := fun env s n => siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a) (s f.width b))
+    (h := fun env s n => siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a') (s f.width b'))
+    (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (fun _ _ _ _ hd => siteValue₂_refines _ (hd.related ra) (hd.related rb)) ok
 
 /-- One square root on both sides with related operands. -/
-theorem FPSim.root {D D' : Rel} {f : FPFormat} {d d' x y t u : Nat} (rel : D.related f.width x y = true)
-    (sep : (!(f.width == f.coins && (x == t || y == u))) = true)
-    (ok : frameOK D [(f.coins, t), (f.width, d)] [(f.coins, u), (f.width, d')] [(f.width, d, d')] [] [] D'
-      = true) : FPSim D [.root f d x t] [.root f d' y u] D' := by
-  intro env
-  simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, Bool.or_eq_false_iff] at sep
-  simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
-  exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
+theorem FPSim.root {D D' : Rel} {F : List OldFact} {f : FPFormat} {d d' x y : Nat} (rel : D.related f.width x y = true)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.root f d x] [.root f d' y] D' (keepFacts [.root f d x] F) :=
+  .writes (g := fun env s n => siteValue f.width (rootRun env f) (n % 2 ^ f.coins) (s f.width x))
+    (h := fun env s n => siteValue f.width (rootRun env f) (n % 2 ^ f.coins) (s f.width y))
+    (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ _ _ hd => siteValue_refines _ (hd.related rel)) ok
 
-/-- `FPSim.cast` in a denormal mode. The mode of the two sides is one. -/
-theorem FPSim.castIn {D D' : Rel} {i o : Flush} {a b : FPFormat} {d d' x y t u : Nat}
-    (rel : D.related a.width x y = true) (sep : (!(a.width == b.coins && (x == t || y == u))) = true)
-    (ok : frameOK D [(b.coins, t), (b.width, d)] [(b.coins, u), (b.width, d')] [(b.width, d, d')] [] [] D'
-      = true) : FPSim D [.castIn i o a b d x t] [.castIn i o a b d' y u] D' := by
-  intro env
-  simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, Bool.or_eq_false_iff] at sep
-  simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
-  exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
+/-- `FPSim.site` in a denormal mode. The mode of the two sides is one. -/
+theorem FPSim.castIn {D D' : Rel} {F : List OldFact} {i o : Flush} {a b : FPFormat} {d d' x y : Nat}
+    (rel : D.related a.width x y = true)
+    (ok : frameOK D [(b.width, d)] [(b.width, d')] [(b.width, d, d')] [] [] D' = true) :
+    FPSim D F [.castIn i o a b d x] [.castIn i o a b d' y] D' (keepFacts [.castIn i o a b d x] F) :=
+  .writes (g := fun env s n => siteValue b.width (GMIR.castIn env i o a b) (n % 2 ^ b.coins) (s a.width x))
+    (h := fun env s n => siteValue b.width (GMIR.castIn env i o a b) (n % 2 ^ b.coins) (s a.width y))
+    (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ _ _ hd => siteValue_refines _ (hd.related rel)) ok
 
-/-! ## Programs without a choice
+/-- A second old site with the operand of an earlier one repeats its choice. So the new side can
+    read one result two times. -/
+theorem FPSim.twin {D D' : Rel} {F : List OldFact} (o : FPOp) {d x e y : Nat}
+    (mem : decide (OldFact.result o x e ∈ F) = true) (rel : D.related o.dst e y = true)
+    (ok : frameOK D [(o.dst, d)] [] [(o.dst, d, y)] [] [] D' = true) :
+    FPSim D F [o.inst d x] [] D' (keepFacts [o.inst d x] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  obtain ⟨n, e'⟩ := hf _ (of_decide_eq_true mem)
+  have r := o.step env d x n so
+  refine .inr ⟨_, sn, r, rfl, ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) ?_ (by simp) (by simp)
+  intro w a b m
+  simp only [List.mem_singleton, Prod.mk.injEq] at m
+  obtain ⟨rfl, rfl, rfl⟩ := m
+  rw [Regs.set_same, ← e']
+  exact hd.related rel
 
-A function whose floating-point operations are bit operations has no site. The
-import writes it as a `Program`. These theorems state that the claim of the
-production path about that program is the claim of this file. -/
+/-! ## Extend, then truncate -/
 
-def _root_.GMIR.Program.withFP (p : Program) : FPProgram where
-  blocks := p.blocks.map fun b => ⟨b.insts.map fun i => .base (.det i), b.term⟩
-  closed := by
-    have h := p.closed
-    rw [List.map_map]
-    simpa [closedTerms, closedBlocks, Function.comp_def] using h
+/-- Each value of `a` has a conversion to `b` and back that gives the same bits. -/
+def Trip (a b : FPFormat) : Prop :=
+  a.width ≠ b.width ∧ 6 ≤ 2 ^ a.coins ∧ 6 ≤ 2 ^ b.coins ∧ ∀ x, x < 2 ^ a.width → tripOK a b x = true
 
-theorem Program.withFP_at (p : Program) (env : FPEnv) : p.withFP.at env = p.withChoices := by
-  have e : p.withFP.at env = ⟨p.blocks.map Block.withChoices, p.withChoices.closed⟩ := by
-    simp only [FPProgram.at, Program.withFP, List.map_map]
-    congr 1
-    refine List.map_congr_left fun b _ => ?_
-    show (⟨compileAll env (b.insts.map fun i => .base (.det i)), b.term⟩ : ChoiceBlock) = b.withChoices
-    have s := compileAll_base env (b.insts.map ChoiceInst.det)
-    rw [List.map_map] at s
-    exact congrArg (ChoiceBlock.mk · b.term) s
-  exact e
+theorem Trip.half : Trip .half .single := ⟨by decide, by decide, by decide, fun _ lt => trip_half lt⟩
+theorem Trip.bfloat : Trip .bfloat .single := ⟨by decide, by decide, by decide, fun _ lt => trip_bfloat lt⟩
 
-theorem fpProgram_det {old new : Program} : old.withFP.Refines new.withFP ↔ old.Refines new := by
-  constructor
-  · intro h
-    have x := h ⟨fun _ _ _ => false, fun _ => none, false, false⟩
-    rw [Program.withFP_at, Program.withFP_at] at x
-    exact Program.withChoices_refines.1 x
-  · intro h env
-    rw [Program.withFP_at, Program.withFP_at]
-    exact Program.withChoices_refines.2 h
+/-- The first conversion. Its register has no related register in the new side. -/
+theorem FPSim.extend {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {e x : Nat}
+    (ok : frameOK D [(b.width, e)] [] [] [] [] D' = true) :
+    FPSim D F [.cast a b e x] [] D' (.via a b x e :: keepFacts [.cast a b e x] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  have ⟨n, hn⟩ : ∃ n, siteValue b.width (castRun env a b) (n % 2 ^ b.coins) (so a.width x) =
+      siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x) := by
+    cases v : so a.width x with
+    | poison => exact ⟨0, rfl⟩
+    | val y =>
+      have ok := t.2.2.2 y.toNat y.isLt
+      simp only [tripOK, Bool.and_eq_true] at ok
+      obtain ⟨_, n, lt, eq⟩ := stepOK_run ok.1 t.2.2.1
+      exact ⟨n, by simp only [siteValue, Nat.mod_eq_of_lt lt, eq]⟩
+  have r : Runs (compileAll env [.cast a b e x]) so (some (so.set b.width e
+      (siteValue b.width (castRun env a b) (n % 2 ^ b.coins) (so a.width x)))) := (FPOp.cast a b).step env e x n so
+  refine .inr ⟨_, sn, r, rfl,
+    hd.frame ok (Regs.keep_one so _ e _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), ?_⟩
+  intro f m
+  rcases List.mem_cons.1 m with rfl | m
+  · have ne : ¬ (a.width = b.width ∧ x = e) := fun h => t.1 h.1
+    simp only [OldFact.Holds]
+    rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ ne]
+    exact hn
+  · exact hf.keep r f m
 
-/-- A refutation of the `Program` claim holds for each environment. -/
-theorem fpProgram_det_refuted {old new : Program} : old.withFP.Refuted new.withFP ↔ ¬ old.Refines new := by
-  constructor
-  · exact fun h r => h.not_refines (fpProgram_det.2 r)
-  · intro h env r
-    rw [Program.withFP_at, Program.withFP_at] at r
-    exact h (Program.withChoices_refines.1 r)
+/-- The second conversion gives the operand of the first one, and the new side uses that operand. -/
+theorem FPSim.truncate {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {r e x y : Nat}
+    (mem : decide (OldFact.via a b x e ∈ F) = true) (rel : D.related a.width x y = true)
+    (ok : frameOK D [(a.width, r)] [] [(a.width, r, y)] [] [] D' = true) :
+    FPSim D F [.cast b a r e] [] D' (keepFacts [.cast b a r e] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  have h : so b.width e = siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x) :=
+    hf _ (of_decide_eq_true mem)
+  have ⟨n, hn⟩ : ∃ n, siteValue a.width (castRun env b a) (n % 2 ^ a.coins) (so b.width e) = so a.width x := by
+    rw [h]
+    cases v : so a.width x with
+    | poison => exact ⟨0, rfl⟩
+    | val y =>
+      have ok := t.2.2.2 y.toNat y.isLt
+      simp only [tripOK, Bool.and_eq_true] at ok
+      have lt' := (stepOK_run ok.1 t.2.2.1).1
+      obtain ⟨_, n, lt, eq⟩ := stepOK_run ok.2 t.2.1
+      refine ⟨n, ?_⟩
+      simp only [siteValue, Nat.mod_eq_of_lt lt, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt', eq,
+        BitVec.ofNat_toNat, BitVec.setWidth_eq]
+  have run : Runs (compileAll env [.cast b a r e]) so (some (so.set a.width r
+      (siteValue a.width (castRun env b a) (n % 2 ^ a.coins) (so b.width e)))) := (FPOp.cast b a).step env r e n so
+  refine .inr ⟨_, sn, run, rfl, ?_, hf.keep run⟩
+  refine hd.frame ok (Regs.keep_one so _ r _) (fun _ _ _ => rfl) ?_ (by simp) (by simp)
+  intro w p q m
+  simp only [List.mem_singleton, Prod.mk.injEq] at m
+  obtain ⟨rfl, rfl, rfl⟩ := m
+  rw [Regs.set_same, hn]
+  exact hd.related rel
 
-/-- The local claim of a changed region: it holds for each environment. -/
+/-! ## Constants -/
+
+/-- The result for the operand `x` and the choice `n`, if no environment can change it. -/
+def FPOp.fixed (o : FPOp) (x n : Nat) : Option Nat :=
+  match o with
+  | .cast a b => if a.isNaN x then
+      (if n / 2 % 4 = 3 then none
+        else some (nanResult b (fun _ => false) [(a.quietBit x, carry a b (a.payload x))] n))
+    else some (castValue a b x)
+  | .canon f => if f.isNaN x then none else some x
+
+theorem nanResult_fixed (f : FPFormat) (g : Nat → Bool) (ins : List (Nat × Nat)) {n : Nat} (h : n / 2 % 4 ≠ 3) :
+    nanResult f g ins n = nanResult f (fun _ => false) ins n := by
+  have : n / 2 % 4 < 4 := Nat.mod_lt _ (by decide)
+  have d : n / 2 % 4 = 0 ∨ n / 2 % 4 = 1 ∨ n / 2 % 4 = 2 := by omega
+  rcases d with d | d | d <;> simp only [nanResult, d]
+
+theorem FPOp.fixed_run {o : FPOp} {x n c : Nat} (h : o.fixed x n = some c) (env : FPEnv) : o.run env x n = c := by
+  cases o with
+  | cast a b =>
+    simp only [FPOp.fixed] at h
+    split at h
+    · next nan =>
+      split at h
+      · cases h
+      · next k => cases h; simp only [FPOp.run, castRun, nan, ite_true]; exact nanResult_fixed _ _ _ k
+    · next nan => cases h; simp only [FPOp.run, castRun, nan, Bool.false_eq_true, ite_false]
+  | canon f =>
+    simp only [FPOp.fixed] at h
+    split at h
+    · cases h
+    · next nan => cases h; simp only [FPOp.run, canonRun, nan, Bool.false_eq_true, ite_false]
+
+/-- The result does not depend on the choice: the operand is not a NaN. -/
+def FPOp.exact (o : FPOp) (x : Nat) : Option Nat :=
+  match o with
+  | .cast a b => if a.isNaN x then none else some (castValue a b x)
+  | .canon f => if f.isNaN x then none else some x
+
+theorem FPOp.exact_run {o : FPOp} {x c : Nat} (h : o.exact x = some c) (env : FPEnv) (n : Nat) :
+    o.run env x n = c := by
+  cases o <;> simp only [FPOp.exact] at h <;> split at h <;> cases h <;> rename_i nan <;>
+    simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
+
+/-- An old conversion of a constant `n` gives the constant `c` with the choice `k`. The new side has
+    `c` in each register of `ys`. -/
+theorem FPSim.constant {D D' : Rel} {F : List OldFact} (o : FPOp) {d x n k c : Nat} {ys : List Nat}
+    (value : (o.fixed (n % 2 ^ o.src) (k % 2 ^ o.coins) == some c) = true)
+    (known : decide ((o.src, x, n) ∈ D.oldConst) = true)
+    (same : (ys.all fun y => decide ((o.dst, y, c) ∈ D.newConst)) = true)
+    (ok : frameOK D [(o.dst, d)] [] (ys.map fun y => (o.dst, d, y)) [(o.dst, d, c)] [] D' = true) :
+    FPSim D F [o.inst d x] [] D' (keepFacts [o.inst d x] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  have r := o.step env d x k so
+  have v : siteValue o.dst (o.run env) (k % 2 ^ o.coins) (so o.src x) = constVal o.dst c := by
+    rw [hd.oldConst _ _ _ (of_decide_eq_true known)]
+    simp only [siteValue, constVal, BitVec.toNat_ofNat, FPOp.fixed_run (eq_of_beq value) env]
+  refine .inr ⟨_, sn, r, rfl, ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) ?_ ?_ (by simp)
+  · intro w a b m
+    simp only [List.mem_map, Prod.mk.injEq] at m
+    obtain ⟨y, m, rfl, rfl, rfl⟩ := m
+    have g := List.all_eq_true.1 same y m
+    rw [Regs.set_same, v, hd.newConst _ _ _ (of_decide_eq_true g)]
+    exact .refl _
+  · intro w a b m
+    simp only [List.mem_singleton, Prod.mk.injEq] at m
+    obtain ⟨rfl, rfl, rfl⟩ := m
+    rw [Regs.set_same, v]
+
+/-- A new conversion of a constant that is not a NaN has one result. -/
+theorem FPSim.newConstant {D D' : Rel} {F : List OldFact} (o : FPOp) {d y n c : Nat}
+    (value : (o.exact (n % 2 ^ o.src) == some c) = true)
+    (known : decide ((o.src, y, n) ∈ D.newConst) = true)
+    (ok : frameOK D [] [(o.dst, d)] [] [] [(o.dst, d, c)] D' = true) :
+    FPSim D F [] [o.inst d y] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨k, e⟩ := run.single
+  have v : siteValue o.dst (o.run env) (k % 2 ^ o.coins) (sn o.src y) = constVal o.dst c := by
+    rw [hd.newConst _ _ _ (of_decide_eq_true known)]
+    simp only [siteValue, constVal, BitVec.toNat_ofNat, FPOp.exact_run (eq_of_beq value) env]
+  have e : rn = some (sn.set o.dst d (siteValue o.dst (o.run env) (k % 2 ^ o.coins) (sn o.src y))) :=
+    e.symm.trans (o.writes env d y sn k)
+  refine .inr ⟨so, _, .nil so, e, ?_, hf⟩
+  refine hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) ?_
+  intro w a b m
+  simp only [List.mem_singleton, Prod.mk.injEq] at m
+  obtain ⟨rfl, rfl, rfl⟩ := m
+  rw [Regs.set_same, v]
+
+/-! ## Regions
+
+The local claim of a changed region: it holds for each environment. -/
+
 def FPValid (A B : List FPInst) (ins outs : List (Nat × Nat × Nat)) : Prop :=
   ∀ env, ChoiceValid (compileAll env A) (compileAll env B) ins outs
 
 /-- The claim for one environment. `ns` are the new choices. One list `ms` of old choices must serve all outputs. -/
 theorem ChoiceValid.of_fpRun {env : FPEnv} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (H : ∀ so sn : Regs, (∀ x ∈ ins, GMIR.Refines (so x.1 x.2.1) (sn x.1 x.2.2)) → ∀ ns : List Nat,
       ∃ ms : List Nat, match fpRun env A ms so with
         | none => True
@@ -413,48 +720,27 @@ theorem ChoiceValid.of_fpRun {env : FPEnv} {A B : List FPInst} {ins outs : List 
             ∀ o ∈ outs, GMIR.Refines (to o.1 o.2.1) (tn o.1 o.2.2)) :
     ChoiceValid (compileAll env A) (compileAll env B) ins outs := by
   intro so sn hin _ _ rn run
-  obtain ⟨ns, e⟩ := (runs_fpRun sb).1 run
+  obtain ⟨ns, e⟩ := runs_fpRun.1 run
   obtain ⟨ms, h⟩ := H so sn hin ns
   cases o : fpRun env A ms so with
-  | none => exact .inl ((runs_fpRun sa).2 ⟨ms, o⟩)
+  | none => exact .inl (runs_fpRun.2 ⟨ms, o⟩)
   | some to =>
     rw [o] at h
     obtain ⟨tn, en, out⟩ := h
-    exact .inr ⟨to, tn, (runs_fpRun sa).2 ⟨ms, o⟩, e.symm.trans en, out⟩
+    exact .inr ⟨to, tn, runs_fpRun.2 ⟨ms, o⟩, e.symm.trans en, out⟩
 
 theorem FPValid.of_coins {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (H : ∀ env (so sn : Regs), (∀ x ∈ ins, GMIR.Refines (so x.1 x.2.1) (sn x.1 x.2.2)) → ∀ ns : List Nat,
       ∃ ms : List Nat, match fpRun env A ms so with
         | none => True
         | some to => ∃ tn, fpRun env B ns sn = some tn ∧
             ∀ o ∈ outs, GMIR.Refines (to o.1 o.2.1) (tn o.1 o.2.2)) : FPValid A B ins outs :=
-  fun env => ChoiceValid.of_fpRun sa sb (H env)
-
-/-- The registers that an instruction writes. They do not depend on the environment. -/
-def FPInst.defs : FPInst → List (Nat × Nat)
-  | .base i => [i.def]
-  | .cast _ b dst _ tmp => [(b.coins, tmp), (b.width, dst)]
-  | .canon f dst _ tmp | .arith _ f dst _ _ tmp | .root f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
-  | .castIn _ _ _ b dst _ tmp => [(b.coins, tmp), (b.width, dst)]
-  | .canonIn _ _ f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
-  | .fused k f dst _ _ _ tmp => [(k.coins f, tmp), (f.width, dst)]
-  | .extreme _ f dst _ _ tmp => [(FPExtreme.coins f, tmp), (f.width, dst)]
-  | .flip f dst _ tmp => [(1, tmp), (f.width, dst)]
-
-theorem compileAll_defs (env : FPEnv) (A : List FPInst) :
-    (compileAll env A).map ChoiceInst.def = A.flatMap FPInst.defs := by
-  induction A with
-  | nil => rfl
-  | cons i A ih =>
-    have split : compileAll env (i :: A) = i.compile env ++ compileAll env A := rfl
-    rw [split, List.map_append, ih, List.flatMap_cons]
-    cases i <;> rfl
+  fun env => ChoiceValid.of_fpRun (H env)
 
 /-- The side condition of a changed region. The kernel can decide it. -/
 def fpRegionOK (D : Rel) (A B : List FPInst) (ins outs : List (Nat × Nat × Nat)) (D' : Rel) : Bool :=
   ins.all (fun x => D.related x.1 x.2.1 x.2.2) &&
-  frameOK D (A.flatMap FPInst.defs) (B.flatMap FPInst.defs) outs [] [] D'
+  frameOK D (A.map FPInst.def) (B.map FPInst.def) outs [] [] D'
 
 theorem ChoicesSim.fpRegion {env : FPEnv} {D D' : Rel} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
     (valid : ChoiceValid (compileAll env A) (compileAll env B) ins outs) (ok : fpRegionOK D A B ins outs D' = true) :
@@ -463,9 +749,52 @@ theorem ChoicesSim.fpRegion {env : FPEnv} {D D' : Rel} {A B : List FPInst} {ins 
   simp only [fpRegionOK, Bool.and_eq_true] at ok
   simp only [choiceRegionOK, compileAll_defs, ok.1, ok.2, subsetOf, List.all_nil, Bool.and_self]
 
-theorem FPSim.region {D D' : Rel} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
-    (valid : FPValid A B ins outs) (ok : fpRegionOK D A B ins outs D' = true) : FPSim D A B D' :=
-  fun env => .fpRegion (valid env) ok
+theorem FPSim.region {D D' : Rel} {F : List OldFact} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
+    (valid : FPValid A B ins outs) (ok : fpRegionOK D A B ins outs D' = true) : FPSim D F A B D' (keepFacts A F) := by
+  intro env so sn hd hf rn run
+  have sim : ChoicesSim D (compileAll env A) (compileAll env B) D' := .fpRegion (valid env) ok
+  rcases sim so sn hd rn run with u | ⟨to, tn, a, e, ht⟩
+  · exact .inl u
+  · exact .inr ⟨to, tn, a, e, ht, hf.keep a⟩
+
+/-! ## Functions -/
+
+/-- One block. A fact about a result holds in one block only. -/
+def FPBlockSim (Γ : Nat → Rel) (D : Rel) (o n : FPBlock) : Prop :=
+  ∃ D' F, FPSim D [] o.insts n.insts D' F ∧ termOK Γ D' o.term n.term = true
+
+theorem FPBlockSim.mk {Γ : Nat → Rel} {D D' : Rel} {F : List OldFact} {io inw : List FPInst} {xo xn : Jump}
+    (sim : FPSim D [] io inw D' F) (term : termOK Γ D' xo xn = true) : FPBlockSim Γ D ⟨io, xo⟩ ⟨inw, xn⟩ :=
+  ⟨D', F, sim, term⟩
+
+inductive FPBlocksSim (Γ : Nat → Rel) : Nat → List FPBlock → List FPBlock → Prop where
+  | nil (i : Nat) : FPBlocksSim Γ i [] []
+  | cons {i : Nat} {o n : FPBlock} {os ns : List FPBlock} :
+    FPBlockSim Γ (Γ i) o n → FPBlocksSim Γ (i+1) os ns → FPBlocksSim Γ i (o :: os) (n :: ns)
+
+theorem FPBlocksSim.at {Γ : Nat → Rel} (env : FPEnv) {i : Nat} {os ns : List FPBlock} (h : FPBlocksSim Γ i os ns) :
+    ChoiceBlocksSim Γ i (os.map (FPBlock.at env)) (ns.map (FPBlock.at env)) := by
+  induction h with
+  | nil i => exact .nil i
+  | cons block _ ih =>
+    obtain ⟨D', F, sim, term⟩ := block
+    refine .cons (.mk (fun so sn hd rn run => ?_) term) ih
+    rcases sim env so sn hd (fun _ m => by cases m) rn run with u | ⟨to, tn, a, e, ht, _⟩
+    · exact .inl u
+    · exact .inr ⟨to, tn, a, e, ht⟩
+
+/-- The function-level theorem. -/
+theorem FPProgram.refines_of_blocks {old new : FPProgram} (Γ : Nat → Rel) (entry : (Γ 0).entryOK = true)
+    (blocks : FPBlocksSim Γ 0 old.blocks new.blocks) : old.Refines new :=
+  fun env => ChoiceProgram.refines_of_blocks Γ entry (blocks.at env)
+
+/-- A simulation without a fact at the start, for one environment. -/
+theorem FPSim.choices {D D' : Rel} {F : List OldFact} {A B : List FPInst} (h : FPSim D [] A B D' F) (env : FPEnv) :
+    ChoicesSim D (compileAll env A) (compileAll env B) D' := by
+  intro so sn hd rn run
+  rcases h env so sn hd (fun _ m => by cases m) rn run with u | ⟨to, tn, a, e, ht, _⟩
+  · exact .inl u
+  · exact .inr ⟨to, tn, a, e, ht⟩
 
 theorem FPProgram.refines_at_of_block {env : FPEnv} {A B : List FPInst} {D : Rel} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
@@ -474,21 +803,22 @@ theorem FPProgram.refines_at_of_block {env : FPEnv} {A B : List FPInst} {D : Rel
     ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb⟩ : FPProgram).at env) :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide) (.cons (.mk sim term) (.nil _))
 
-theorem FPProgram.refines_of_block {A B : List FPInst} {D : Rel} {ja jb : Jump}
+theorem FPProgram.refines_of_block {A B : List FPInst} {D : Rel} {F : List OldFact} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
-    (sim : FPSim {} A B D) (term : termOK (fun _ => {}) D ja jb = true) :
+    (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D ja jb = true) :
     (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refines ⟨[⟨B, jb⟩], hb⟩ :=
-  fun env => FPProgram.refines_at_of_block (sim env) term
+  fun env => FPProgram.refines_at_of_block (sim.choices env) term
 
-/-! ## Refutation -/
+/-! ## Refutation of one block
+
+GMIR/FPRefute.lean has the test that the production path uses. -/
 
 /-- One target execution from `z`, and a proof that no source execution from `z`
     allows it. `ns` is arbitrary: the proof covers each source choice. -/
 theorem FPProgram.not_refines_of_block {env : FPEnv} {A B : List FPInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true} (z : Regs)
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (H : ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
       ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
     ¬ ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb⟩ : FPProgram).at env) := by
@@ -498,7 +828,7 @@ theorem FPProgram.not_refines_of_block {env : FPEnv} {A B : List FPInst} {ja jb 
     rintro r (⟨g, _⟩ | ⟨b, m, g, rs, e⟩)
     · cases g
     · cases g
-      obtain ⟨ns, x⟩ := (runs_fpRun sa).1 rs
+      obtain ⟨ns, x⟩ := (runs_fpRun (env := env) (A := A)).1 rs
       obtain ⟨to, o, x', d, no⟩ := src ns
       refine ⟨o, ?_, no⟩
       rw [e, ← x]
@@ -510,23 +840,67 @@ theorem FPProgram.not_refines_of_block {env : FPEnv} {A B : List FPInst} {ja jb 
       cases e
       exact no (al : ([] : List Empty) = [] ∧ ObsRefines o o').2
     · obtain ⟨_, e, _⟩ := only _ st; cases e
-  · refine ⟨Program.init z, ⟨0, .refl _⟩, Or.inr ⟨_, some tn, rfl, (runs_fpRun sb).2 ⟨ms, run⟩, ?_⟩, rfl⟩
+  · refine ⟨Program.init z, ⟨0, .refl _⟩,
+      Or.inr ⟨_, some tn, rfl, (runs_fpRun (env := env) (A := B)).2 ⟨ms, run⟩, ?_⟩, rfl⟩
     exact done.symm
 
 theorem FPProgram.refuted_of_block {A B : List FPInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true} (z : Regs)
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (H : ∀ env, ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
       ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
     (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refuted ⟨[⟨B, jb⟩], hb⟩ :=
-  fun env => FPProgram.not_refines_of_block z sa sb (H env)
+  fun env => FPProgram.not_refines_of_block z (H env)
+
+/-! ## Programs without a site
+
+A function with bit operations only is a `Program`, and its claim is the same. -/
+
+def _root_.GMIR.ChoiceProgram.withFP (p : ChoiceProgram) : FPProgram where
+  blocks := p.blocks.map fun b => ⟨b.insts.map .base, b.term⟩
+  closed := by
+    have h := p.closed
+    rw [List.map_map]
+    exact h
+
+theorem ChoiceProgram.withFP_at (p : ChoiceProgram) (env : FPEnv) : p.withFP.at env = p := by
+  refine ChoiceProgram.ext ?_
+  simp only [FPProgram.at, ChoiceProgram.withFP, List.map_map]
+  conv => rhs; rw [← List.map_id p.blocks]
+  refine List.map_congr_left fun b _ => ?_
+  exact congrArg (ChoiceBlock.mk · b.term) (compileAll_base env b.insts)
+
+theorem fpProgram_choice {old new : ChoiceProgram} : old.withFP.Refines new.withFP ↔ old.Refines new := by
+  constructor
+  · intro h
+    have x := h .none
+    rwa [ChoiceProgram.withFP_at, ChoiceProgram.withFP_at] at x
+  · intro h env
+    rw [ChoiceProgram.withFP_at, ChoiceProgram.withFP_at]
+    exact h
+
+/-- A function without a choice is a `Program`. -/
+def _root_.GMIR.Program.withFP (p : Program) : FPProgram := p.withChoices.withFP
+
+theorem Program.withFP_at (p : Program) (env : FPEnv) : p.withFP.at env = p.withChoices :=
+  ChoiceProgram.withFP_at p.withChoices env
+
+theorem fpProgram_det {old new : Program} : old.withFP.Refines new.withFP ↔ old.Refines new :=
+  fpProgram_choice.trans Program.withChoices_refines
+
+/-- A refutation of the `Program` claim holds for each environment. -/
+theorem fpProgram_det_refuted {old new : Program} : old.withFP.Refuted new.withFP ↔ ¬ old.Refines new := by
+  constructor
+  · exact fun h r => h.not_refines (fpProgram_det.2 r)
+  · intro h env r
+    rw [Program.withFP_at, Program.withFP_at] at r
+    exact h (Program.withChoices_refines.1 r)
 
 /-! ## Bit operations
 
-The importer writes G_FNEG and G_FABS as integer instructions. These theorems
-state that the instructions have the meaning of `FPBits.signOp`. The sign
-operations change no other bit, so a signaling NaN stays signaling. -/
+The importer writes `G_FNEG` and `G_FABS` as integer instructions. These theorems state that the
+instructions have the meaning of `FPBits.signOp`. A sign operation changes no other bit, so a
+signaling NaN stays signaling (29A07). -/
 
 theorem neg_xor {w : Nat} (e : Env) (a : Expr w) :
     (Expr.bin .xor a (.lit (BitVec.intMin w))).eval e = FPBits.signOp true (a.eval e) := by
@@ -538,7 +912,7 @@ theorem abs_and {w : Nat} (e : Env) (a : Expr w) :
   simp only [Expr.eval]
   cases a.eval e <;> rfl
 
-/-- The masks that `integration/region_float.py` writes. -/
+/-- The masks that `integration/families/floats.py` writes. -/
 theorem sign_masks : ∀ f ∈ FPFormat.all, (BitVec.intMin f.width).toNat = 2 ^ (f.width - 1) ∧
     (~~~(BitVec.intMin f.width)).toNat = 2 ^ (f.width - 1) - 1 := by decide +kernel
 
@@ -546,22 +920,18 @@ theorem sign_masks : ∀ f ∈ FPFormat.all, (BitVec.intMin f.width).toNat = 2 ^
 
 def FPInst.json : FPInst → Json
   | .base i => i.json
-  | .cast a b dst src tmp =>
-    toJson [toJson "cast", toJson a.name, toJson b.name, toJson dst, toJson src, toJson tmp]
-  | .canon f dst src tmp => toJson [toJson "canon", toJson f.name, toJson dst, toJson src, toJson tmp]
-  | .arith op f dst a b tmp =>
-    toJson [toJson "arith", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson tmp]
-  | .root f dst src tmp => toJson [toJson "root", toJson f.name, toJson dst, toJson src, toJson tmp]
-  | .castIn i o a b dst src tmp =>
-    toJson [toJson "castIn", toJson i.name, toJson o.name, toJson a.name, toJson b.name, toJson dst, toJson src,
-      toJson tmp]
-  | .canonIn i o f dst src tmp =>
-    toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src, toJson tmp]
-  | .fused k f dst a b c tmp =>
-    toJson [toJson "fused", toJson k.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c, toJson tmp]
-  | .extreme op f dst a b tmp =>
-    toJson [toJson "extreme", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson tmp]
-  | .flip f dst src tmp => toJson [toJson "flip", toJson f.name, toJson dst, toJson src, toJson tmp]
+  | .cast a b dst src => toJson [toJson "cast", toJson a.name, toJson b.name, toJson dst, toJson src]
+  | .canon f dst src => toJson [toJson "canon", toJson f.name, toJson dst, toJson src]
+  | .arith op f dst a b => toJson [toJson "arith", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b]
+  | .root f dst src => toJson [toJson "root", toJson f.name, toJson dst, toJson src]
+  | .castIn i o a b dst src =>
+    toJson [toJson "castIn", toJson i.name, toJson o.name, toJson a.name, toJson b.name, toJson dst, toJson src]
+  | .canonIn i o f dst src =>
+    toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src]
+  | .fused k f dst a b c =>
+    toJson [toJson "fused", toJson k.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
+  | .extreme op f dst a b => toJson [toJson "extreme", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b]
+  | .flip f dst src => toJson [toJson "flip", toJson f.name, toJson dst, toJson src]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

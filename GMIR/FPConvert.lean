@@ -1,3 +1,4 @@
+import GMIR.FPProgram
 import GMIR.FPRound
 
 /-!
@@ -109,19 +110,15 @@ theorem trip_pairs {a b : FPFormat} (h : (a, b) ∈ tripPairs) {x : Nat} (lt : x
   · exact trip_single_double lt
 
 /-- 29C01: the region of the fold `G_FPTRUNC (G_FPEXT x) => x` for each pair of `tripPairs`. -/
-theorem trip_region {a b : FPFormat} (h : (a, b) ∈ tripPairs) (x x' y z t u : Nat) :
-    FPValid [.cast a b y x t, .cast b a z y u] [] [(a.width, x, x')] [(a.width, z, x')] := by
-  have wide : a.width ≠ b.width ∧ a.width ≠ b.coins ∧ b.width ≠ a.coins ∧ b.coins ≠ b.width ∧ a.coins ≠ a.width ∧
-      6 ≤ 2 ^ a.coins ∧ 6 ≤ 2 ^ b.coins := by
+theorem trip_region {a b : FPFormat} (h : (a, b) ∈ tripPairs) (x x' y z : Nat) :
+    FPValid [.cast a b y x, .cast b a z y] [] [(a.width, x, x')] [(a.width, z, x')] := by
+  have wide : 6 ≤ 2 ^ a.coins ∧ 6 ≤ 2 ^ b.coins := by
     simp only [tripPairs, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at h
     rcases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> decide
-  obtain ⟨_, s1, s2, n1, n2, c1, c2⟩ := wide
-  refine FPValid.of_coins ?_ rfl ?_
-  · simp [FPInst.separate, s1, s2]
+  obtain ⟨c1, c2⟩ := wide
+  refine FPValid.of_coins ?_
   · intro env so sn hin ns
     have r : GMIR.Refines (so a.width x) (sn a.width x') := hin (a.width, x, x') (List.mem_singleton.2 rfl)
-    have first : ∀ n, siteRegs a.width b.width b.coins (castRun env a b) y x t so n b.width y =
-        siteValue b.width (castRun env a b) n (so a.width x) := fun n => by simp [siteRegs]
     cases e : so a.width x with
     | poison =>
       refine ⟨[], ?_⟩

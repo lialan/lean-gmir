@@ -30,7 +30,7 @@ from region_choice import behaviors, refines
 from region_float import SINGLE, Env, Unsupported
 from region_program import Program, location
 from region_replay import project
-from test_region_float import AXIOMS, ENVS, host
+from test_float_sites import AXIOMS, ENVS, host
 from test_regions import gmir
 
 if __package__:

@@ -265,6 +265,7 @@ def echo_term(term):
 class Program:
     """One side as Lean sees it. `names` gives the number of each definition."""
     CHOICES = False     # `region_choice.ChoiceProgram` can have choice sites.
+    FLOATS = False      # `region_float.FPProgram` can have floating-point sites too.
 
     def __init__(self, graph, names=None, order=None):
         """`order` lists the blocks of the graph in another order. The entry block stays first."""
@@ -435,6 +436,9 @@ program = Program
 def model(graphs):
     """The class of both sides. A pair without a nondeterministic value has the deterministic one."""
     from region_choice import ChoiceProgram, nondeterministic
+    from region_float import FPProgram, floating
+    if any(floating(graphs[s]) for s in ("old", "new")):
+        return FPProgram
     return ChoiceProgram if any(nondeterministic(graphs[s]) for s in ("old", "new")) else Program
 
 
@@ -466,7 +470,7 @@ def target(inst):
     return fields.w, fields.dst
 
 
-STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "planned")
+STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "planned", "float")
 CERTIFIED = ("region", "planned")      # These steps name a local certificate.
 
 
@@ -578,10 +582,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     total = doc["conclusion"] == TOTAL
     require(total == ("termination" in doc), "composition.termination")
     require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
+    from region_float import is_fp, lean_steps
     real = programs(graphs)
     # With a choice site on one side, both sides are a `ChoiceProgram`. A step without a site has the same
     # theorem as before, and `ChoicesSim.det` carries it over.
-    choices = real["old"].CHOICES
+    choices, floats = real["old"].CHOICES, real["old"].FLOATS
+    prefix = "FP" if floats else "Choice" * choices
     if choices and total:
         raise Unsupported("nondeterministic-value: total correctness")
     # Each contextual step has its certificate, and a document without facts has no such step.
@@ -604,6 +610,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if each and choices and "schedule" in doc:
         # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
         raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
+    if floats and (each or "facts" in doc or "schedule" in doc):
+        # The theorems of GMIR/FPProgram.lean are about one reading and one order of the instructions, without facts.
+        raise Unsupported("nondeterministic-value: a conversion with facts, in each reading or in another order")
     aligned = doc["names"]["new"]
     require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
             "composition.names range")
@@ -639,6 +648,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
     out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines"
                + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices
+               + " FPBlockSim FPSim FPProgram.Refines" * floats
                + " EachChoiceBlock EachChoices ChoiceProgram.RefinesInEach" * (choices and each)
                + " EachBlock EachSim Program.RefinesInEach" * each
                + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else "")
@@ -675,7 +685,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     bodies, proofs = dict(old=[], new=[]), []
     for b, block in enumerate(doc["blocks"]):
         at, current = dict(old=0, new=0), doc["gamma"][b]
-        parts, chain = dict(old=[], new=[]), []
+        parts, chain, sites_of = dict(old=[], new=[]), [], []
         known = facts.start[b] if facts else None
         for k, step in enumerate(block["steps"]):
             kind = step["kind"]
@@ -688,6 +698,15 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 require(len(insts) == take[side], "composition step range")
                 at[side] += take[side]
                 lists[side] = insts
+            sites_of.append((step, rel(current), rel(step["to"]), lists["old"], lists["new"]))
+            if floats and any(is_fp(i) for insts in lists.values() for i in insts):
+                # `region_float.lean_steps` writes this step.
+                for side in ("old", "new"):
+                    parts[side].append(None)
+                chain.append(None)
+                current = step["to"]
+                continue
+            require(kind != "float", "composition float step")
             if kind == "planned":
                 # A changed region that can have choices. Its certificate is about `planRule`, which has none.
                 require(choices and facts is None, "composition planned step without a choice or with facts")
@@ -884,16 +903,21 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             name = f"{'f' if facts else 's'}_{b}_{k}"
             chain.append(f"({'ChoicesSimOn' if facts else 'ChoicesSim'}.det {name})" if choices and not each else name)
             current = step["to"]
+        if floats:
+            lines, parts, chain = lean_steps(b, [(*row, None if proof is None else texts, proof) for row, *texts, proof in zip(
+                sites_of, parts["old"], parts["new"], chain, strict=True)])
+            out.extend(lines)
         for side in ("old", "new"):
             require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
             body = "[]"
             for name in reversed(parts[side]):
                 body = f"({name} ++ {body})"
             bodies[side].append(f"⟨{body}, {lean_term(sides[side].blocks[b][1])}⟩")
-        term = "(.nil _ _)" if facts else "(.nil _)"
+        term = "(.nil _ _)" if facts or floats else "(.nil _)"
         for name in reversed(chain):
             term = f"({name}.append {term})"
-        claim, jump = (("EachChoiceBlock" if each else "ChoiceBlockSim") if choices else "EachBlock" if each else "BlockSim") + " G", ""
+        claim, jump = ("FPBlockSim" if floats else ("EachChoiceBlock" if each else "ChoiceBlockSim") if choices else
+                       "EachBlock" if each else "BlockSim") + " G", ""
         if facts:
             lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
             proofs.extend(lemmas)
@@ -904,7 +928,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if facts:
         facts.joins.finish()
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
-    kind = "ChoiceProgram" if choices else "Program"
+    kind = prefix + "Program"
     first = "Steps" if schedule is not None else ""
     out.append(f"def old{first} : {kind} := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
     # Each stage has a name for its program and for its theorem. The last one is the claim.
@@ -1086,6 +1110,7 @@ def render_refutation(graphs, inputs, ends, contract):
         if contract["conclusion"] == TOTAL:
             raise Unsupported("nondeterministic-value: total correctness")
         fuel, coins = lean_choice_ends(ends)
+        floats = sides["old"].FLOATS
     else:
         evidence = {s: lean_ending(ends[s]) for s in ("old", "new")}
     entry, state = [], {}
@@ -1098,6 +1123,9 @@ def render_refutation(graphs, inputs, ends, contract):
     each = region_partial.needs_check(*sides.values())
     if above and each:
         raise Unsupported("unspecified-result: a refutation for each value of a register")
+    if each and choices and floats:
+        # `FPProgram.Refuted` is about one reading of the program.
+        raise Unsupported("unspecified-result: a conversion in each reading")
     if each and choices:
         try:
             region_partial.require_fields(sides["new"], state, ends["new"]["coins"])
@@ -1111,21 +1139,30 @@ def render_refutation(graphs, inputs, ends, contract):
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES,
            "namespace Refutation"]
     if choices:
-        out += [f"def {side} : ChoiceProgram := {sides[side].lean()}" for side in ("old", "new")]
-        # The same execution refutes the claim for each answer to an open question of the pin.
-        given, claim, lemma = ("fun _ _ => ", "RefinesInSome", "not_refinesInSome") if each else (
-            "", "Refines", "not_refines_of_refutes")
-        out.append(f"theorem top : ¬ old.{claim} new := ChoiceProgram.{lemma} (z := entryRegs {lean_list(entry)}) "
-                   f"(fuel := {given}{fuel}) (coins := {given}{coins}) (by decide +kernel)")
+        kind = "FPProgram" if floats else "ChoiceProgram"
+        out += [f"def {side} : {kind} := {sides[side].lean()}" for side in ("old", "new")]
+        if floats:
+            # The pin leaves a part of the NaN results to the target. The refutation holds for each target.
+            negation, claim = "", "Refuted"
+            out.append(f"theorem top : old.Refuted new := FPProgram.refuted_of_refutes (z := {lean_list(entry)}) "
+                       f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+        else:
+            # The same execution refutes the claim for each answer to an open question of the pin.
+            given, claim, lemma = ("fun _ _ => ", "RefinesInSome", "not_refinesInSome") if each else (
+                "", "Refines", "not_refines_of_refutes")
+            negation = "¬ "
+            out.append(f"theorem top : ¬ old.{claim} new := ChoiceProgram.{lemma} (z := entryRegs {lean_list(entry)}) "
+                       f"(fuel := {given}{fuel}) (coins := {given}{coins}) (by decide +kernel)")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
-        out.append(f"theorem ends : (match new.follow {coins} (Program.init (entryRegs {lean_list(entry)})) with "
+        run = "(new.at .none)" if floats else "new"
+        out.append(f"theorem ends : (match {run}.follow {coins} (Program.init (entryRegs {lean_list(entry)})) with "
                    f"| {ending} => true | _ => false) = true := by decide +kernel")
         out.append("end Refutation")
-        statement = f"ChoiceProgram.{claim} Refutation.old Refutation.new"
+        statement = f"{kind}.{claim} Refutation.old Refutation.new"
         out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
-                                   f"¬ _root_.GMIR.{statement} := Refutation.top").replace("Composition.", "Refutation."))
-        return "\n".join(out) + "\n", sides, "¬ GMIR." + statement
+                                   f"{negation}_root_.GMIR.{statement} := Refutation.top").replace("Composition.", "Refutation."))
+        return "\n".join(out) + "\n", sides, f"{negation}GMIR.{statement}"
     for side in ("old", "new"):
         blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
         out.append(f"def {side} : Program := ⟨{lean_list(blocks)}, by decide +kernel⟩")

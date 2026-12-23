@@ -201,12 +201,12 @@ def prepare(directory, adapter):
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
             check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
     # Without a changed region the sides differ in dead code or order only, and Lean checks each step.
-    # With planned steps the composition has its own statement for each change, and Lean checks that the steps
+    # With steps `planned` or `float` the composition has its own rule for each change, and Lean checks that the steps
     # cover both functions. The region records are then no premise of the theorem.
     # A region without its own proof needs a contextual statement. Lean ties it to its step.
     # A row `edge-N` belongs to a fact about a PHI (`composition.joins`), and Lean ties it to its edge.
     contextual = {x["region"] for x in contexts if not x["region"].startswith("edge-")}
-    complete = contextual <= seen and (planned or len(seen) == len(regions) and all(
+    complete = contextual <= seen and (evidence.alone(composition) or len(seen) == len(regions) and all(
         x["status"] == "PROVED" or x["regionId"] in contextual for x in records))
     # The proof plan names the contextual statements, so they are checked before it.
     demand(complete or not contexts, "function.json", "a region is not proved")

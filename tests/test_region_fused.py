@@ -29,7 +29,7 @@ from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program, location
 from region_replay import project
 from test_region_arith import host_bits, patterns
-from test_region_float import AXIOMS, ROOT, host, program
+from test_float_sites import AXIOMS, ROOT, host, program
 from test_regions import gmir
 
 READINGS = [Env(zeros=z, signaling=s) for z in (False, True) for s in (False, True)]
@@ -376,7 +376,7 @@ class Ledger(unittest.TestCase):
                 self.assertTrue(row["references"])
 
     def test_each_case_has_one_row(self):
-        from float_cases import BITS, CASES as FORMAT_CASES
+        from float_site_cases import BITS, CASES as FORMAT_CASES
         found = [n for row in LEDGER.values() for n in (*row["production"], *row["functions"])]
         self.assertEqual(len(found), len(set(found)))
         self.assertLessEqual({*COMPARE, *ARITH, *CASES}, set(found))

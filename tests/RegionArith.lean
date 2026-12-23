@@ -7,7 +7,7 @@ Arithmetic, division and square root in complete functions (Phase 2.9, 29B05 to 
 
 Each program is the import of one side of a pair of ARITH in tests/float_arith_cases.py.
 tests/test_region_arith.py compares the lists. Each theorem holds for EACH `FPEnv`, and a
-refutation covers each choice of the source. The form is that of tests/RegionFloat.lean.
+refutation covers each choice of the source. The form is that of tests/RegionFloatSites.lean.
 -/
 
 namespace RegionArithTest
@@ -32,23 +32,23 @@ def write (r t : Nat) : List Inst := [⟨32, t, .resize false (.input r : Expr 1
 def det (A : List Inst) : List FPInst := A.map fun i => .base (.det i)
 
 /-- An operation on the 16-bit input and a constant. -/
-def binary16 (op : FPOp) (f : FPFormat) (c : Nat) : List FPInst :=
-  det read ++ ([litInst 16 2 c, .arith op f 3 1 2 6] ++ det (write 3 4))
+def binary16 (op : FPArithOp) (f : FPFormat) (c : Nat) : List FPInst :=
+  det read ++ ([litInst 16 2 c, .arith op f 3 1 2] ++ det (write 3 4))
 def same16 : List FPInst := det read ++ ([] ++ det (write 1 2))
 /-- The 16-bit constant `c`. -/
 def const16 (c : Nat) : List FPInst := det read ++ ([litInst 16 2 c] ++ det (write 2 3))
 /-- An operation with two equal operands. -/
-def twice16 (op : FPOp) : List FPInst := det read ++ ([.arith op .half 2 1 1 5] ++ det (write 2 3))
+def twice16 (op : FPArithOp) : List FPInst := det read ++ ([.arith op .half 2 1 1] ++ det (write 2 3))
 /-- An operation on two constants, and the square root of one. -/
-def fold16 (op : FPOp) (x y : Nat) : List FPInst :=
-  det read ++ ([litInst 16 2 x, litInst 16 3 y, .arith op .half 4 2 3 7] ++ det (write 4 5))
-def foldRoot (x : Nat) : List FPInst := det read ++ ([litInst 16 2 x, .root .half 3 2 6] ++ det (write 3 4))
-def root16 : List FPInst := det read ++ ([.root .half 2 1 5] ++ det (write 2 3))
+def fold16 (op : FPArithOp) (x y : Nat) : List FPInst :=
+  det read ++ ([litInst 16 2 x, litInst 16 3 y, .arith op .half 4 2 3] ++ det (write 4 5))
+def foldRoot (x : Nat) : List FPInst := det read ++ ([litInst 16 2 x, .root .half 3 2] ++ det (write 3 4))
+def root16 : List FPInst := det read ++ ([.root .half 2 1] ++ det (write 2 3))
 def rootAbs : List FPInst :=
-  det read ++ ([.base (.det ⟨16, 2, .bin .and (.input 1) (.lit 0x7fff#16)⟩), .root .half 3 2 6] ++ det (write 3 4))
+  det read ++ ([.base (.det ⟨16, 2, .bin .and (.input 1) (.lit 0x7fff#16)⟩), .root .half 3 2] ++ det (write 3 4))
 
-def binary32 (op : FPOp) (c : Nat) : List FPInst :=
-  det [⟨32, 0, .input vgpr0⟩] ++ ([litInst 32 1 c, .arith op .single 2 0 1 4] ++ det [⟨32, vgpr0, .input 2⟩])
+def binary32 (op : FPArithOp) (c : Nat) : List FPInst :=
+  det [⟨32, 0, .input vgpr0⟩] ++ ([litInst 32 1 c, .arith op .single 2 0 1] ++ det [⟨32, vgpr0, .input 2⟩])
 def same32 : List FPInst := det [⟨32, 0, .input vgpr0⟩] ++ ([] ++ det [⟨32, vgpr0, .input 0⟩])
 
 /-- tests/test_region_arith.py compares this table with the import of tests/float_arith_cases.py. -/
@@ -85,11 +85,11 @@ def function (A : List FPInst) : FPProgram := ⟨[⟨A, leave⟩], rfl⟩
 
 /-- `ms` is one target execution with the result `u`. No source execution has the result `u` or poison. -/
 theorem refuted {A B : List FPInst} (z : Regs) (ms : List Nat) (u : BitVec 32)
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+
     (new : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ tn 32 vgpr0 = .val u)
     (old : ∀ env ns, ∃ to v, fpRun env A ns z = some to ∧ to 32 vgpr0 = .val v ∧ v ≠ u) :
     (function A).Refuted (function B) := by
-  refine FPProgram.refuted_of_block z sa sb fun env => ?_
+  refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, e⟩ := new env
   refine ⟨ms, tn, _, run, rfl, fun ns => ?_⟩
   obtain ⟨to, v, run', e', ne⟩ := old env ns
@@ -101,15 +101,15 @@ theorem refuted {A B : List FPInst} (z : Regs) (ms : List Nat) (u : BitVec 32)
 
 def entry (x : Nat) : Regs := entryRegs [(32, vgpr0, x)]
 
-theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') : FPSim D (det A) (det B) D' := by
-  have s := FPSim.base (ChoicesSim.det h)
+theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') : FPSim D [] (det A) (det B) D' [] := by
+  have s := (FPSim.base (F := []) (ChoicesSim.det h)).forget
   rwa [List.map_map, List.map_map] at s
 
 /-- The same expression on both sides, with other register numbers. -/
 theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o : Nat × Nat × Nat}
     (same : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) []) o.1 o.2.1 =
       symExec B (initSym (ins.map fun x => (x.1, x.2.2)) []) o.1 o.2.2)
-    (ok : regionOK D A B ins [] [] [o] D' = true) : FPSim D (det A) (det B) D' :=
+    (ok : regionOK D A B ins [] [] [o] D' = true) : FPSim D [] (det A) (det B) D' [] :=
   plain (.region (regionRule_refl same) ok)
 
 /-! ## Proofs -/
@@ -118,16 +118,16 @@ theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o
 theorem in16 {A B : List FPInst} {r s t u : Nat} {ins : List (Nat × Nat × Nat)}
     (valid : FPValid A B ins [(16, r, s)])
     (ok : fpRegionOK {} A B ins [(16, r, s)] { kill := 0xfc, pairs := [(16, r, s)] } = true)
-    (last : FPSim { kill := 0xfc, pairs := [(16, r, s)] } (det (write r t)) (det (write s u)) { kill := 0xfc }) :
+    (last : FPSim { kill := 0xfc, pairs := [(16, r, s)] } [] (det (write r t)) (det (write s u)) { kill := 0xfc } []) :
     (function (det read ++ (A ++ det (write r t)))).Refines (function (det read ++ (B ++ det (write s u)))) :=
   FPProgram.refines_of_block (D := { kill := 0xfc })
     (.append (plain (.same (by decide +kernel))) (.append (.region valid ok) last)) (by decide +kernel)
 
-theorem last_same : FPSim { kill := 0xfc, pairs := [(16, 3, 1)] } (det (write 3 4)) (det (write 1 2)) { kill := 0xfc } :=
+theorem last_same : FPSim { kill := 0xfc, pairs := [(16, 3, 1)] } [] (det (write 3 4)) (det (write 1 2)) { kill := 0xfc } [] :=
   moved (ins := [(16, 3, 1)]) (o := (32, vgpr0, vgpr0)) rfl (by decide +kernel)
-theorem last_fold : FPSim { kill := 0xfc, pairs := [(16, 4, 2)] } (det (write 4 5)) (det (write 2 3)) { kill := 0xfc } :=
+theorem last_fold : FPSim { kill := 0xfc, pairs := [(16, 4, 2)] } [] (det (write 4 5)) (det (write 2 3)) { kill := 0xfc } [] :=
   moved (ins := [(16, 4, 2)]) (o := (32, vgpr0, vgpr0)) rfl (by decide +kernel)
-theorem last_root : FPSim { kill := 0xfc, pairs := [(16, 3, 2)] } (det (write 3 4)) (det (write 2 3)) { kill := 0xfc } :=
+theorem last_root : FPSim { kill := 0xfc, pairs := [(16, 3, 2)] } [] (det (write 3 4)) (det (write 2 3)) { kill := 0xfc } [] :=
   moved (ins := [(16, 3, 2)]) (o := (32, vgpr0, vgpr0)) rfl (by decide +kernel)
 
 theorem in32 {A : List FPInst} (valid : FPValid A [] [(32, 0, 0)] [(32, 2, 0)])
@@ -142,29 +142,29 @@ theorem bfloat_in : FPFormat.bfloat ∈ FPFormat.all := by decide
 theorem single_in : FPFormat.single ∈ FPFormat.all := by decide
 
 theorem add_neg_zero_f16 : (function (binary16 .add .half 0x8000)).Refines (function same16) :=
-  in16 (add_zero_valid half_in 1 1 3 2 6 (by decide)) (by decide +kernel) last_same
+  in16 (add_zero_valid half_in 1 1 3 2 (by decide)) (by decide +kernel) last_same
 theorem add_neg_zero_bf16 : (function (binary16 .add .bfloat 0x8000)).Refines (function same16) :=
-  in16 (add_zero_valid bfloat_in 1 1 3 2 6 (by decide)) (by decide +kernel) last_same
+  in16 (add_zero_valid bfloat_in 1 1 3 2 (by decide)) (by decide +kernel) last_same
 theorem add_neg_zero_f32 : (function (binary32 .add 0x80000000)).Refines (function same32) :=
-  in32 (add_zero_valid single_in 0 0 2 1 4 (by decide)) (by decide +kernel)
+  in32 (add_zero_valid single_in 0 0 2 1 (by decide)) (by decide +kernel)
 theorem sub_zero_f16 : (function (binary16 .sub .half 0)).Refines (function same16) :=
-  in16 (sub_zero_valid half_in 1 1 3 2 6 (by decide)) (by decide +kernel) last_same
+  in16 (sub_zero_valid half_in 1 1 3 2 (by decide)) (by decide +kernel) last_same
 theorem mul_one_f16 : (function (binary16 .mul .half 0x3c00)).Refines (function same16) :=
-  in16 (mul_one_valid half_in 1 1 3 2 6 (by decide)) (by decide +kernel) last_same
+  in16 (mul_one_valid half_in 1 1 3 2 (by decide)) (by decide +kernel) last_same
 theorem mul_one_bf16 : (function (binary16 .mul .bfloat 0x3f80)).Refines (function same16) :=
-  in16 (mul_one_valid bfloat_in 1 1 3 2 6 (by decide)) (by decide +kernel) last_same
+  in16 (mul_one_valid bfloat_in 1 1 3 2 (by decide)) (by decide +kernel) last_same
 theorem div_one_f16 : (function (binary16 .div .half 0x3c00)).Refines (function same16) :=
-  in16 (div_one_valid half_in 1 1 3 2 6 (by decide)) (by decide +kernel) last_same
+  in16 (div_one_valid half_in 1 1 3 2 (by decide)) (by decide +kernel) last_same
 theorem div_one_f32 : (function (binary32 .div 0x3f800000)).Refines (function same32) :=
-  in32 (div_one_valid single_in 0 0 2 1 4 (by decide)) (by decide +kernel)
+  in32 (div_one_valid single_in 0 0 2 1 (by decide)) (by decide +kernel)
 
-theorem folded {op : FPOp} {x y z : Nat} (lx : x < 65536) (ly : y < 65536) (nx : FPFormat.half.isNaN x = false)
+theorem folded {op : FPArithOp} {x y z : Nat} (lx : x < 65536) (ly : y < 65536) (nx : FPFormat.half.isNaN x = false)
     (ny : FPFormat.half.isNaN y = false) (value : FPFormat.half.arith op x y = some z) :
     (function (fold16 op x y)).Refines (function (const16 z)) :=
-  in16 (fold_valid half_in lx ly nx ny value 2 3 4 2 7 (by decide)) (by kernel_rfl) last_fold
+  in16 (fold_valid (f := .half) lx ly nx ny value 2 3 4 2 (by decide)) (by kernel_rfl) last_fold
 theorem folded_root {x z : Nat} (lx : x < 65536) (nx : FPFormat.half.isNaN x = false)
     (value : FPFormat.half.root x = some z) : (function (foldRoot x)).Refines (function (const16 z)) :=
-  in16 (fold_root_valid half_in lx nx value 2 3 2 6) (by kernel_rfl) last_root
+  in16 (fold_root_valid (f := .half) lx nx value 2 3 2) (by kernel_rfl) last_root
 
 theorem fold_mul_overflow : (function (fold16 .mul 0x7bff 0x4000)).Refines (function (const16 0x7c00)) :=
   folded (by decide) (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
@@ -184,21 +184,21 @@ theorem fold_sqrt_neg_zero : (function (foldRoot 0x8000)).Refines (function (con
 /-! ## Refutations -/
 
 theorem add_zero_f16 : (function (binary16 .add .half 0)).Refuted (function same16) :=
-  refuted (entry 0x8000) [] 0x8000 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
+  refuted (entry 0x8000) [] 0x8000 (fun _ => ⟨_, rfl, by kernel_rfl⟩)
     fun _ _ => ⟨_, 0, rfl, by kernel_rfl, by decide⟩
 theorem add_zero_f32 : (function (binary32 .add 0)).Refuted (function same32) :=
-  refuted (entry 0x80000000) [] 0x80000000 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
+  refuted (entry 0x80000000) [] 0x80000000 (fun _ => ⟨_, rfl, by kernel_rfl⟩)
     fun _ _ => ⟨_, 0, rfl, by kernel_rfl, by decide⟩
 /-- `-1 * 0` is -0. -/
 theorem mul_zero_sign_f16 : (function (binary16 .mul .half 0)).Refuted (function (const16 0)) :=
-  refuted (entry 0xbc00) [] 0 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
+  refuted (entry 0xbc00) [] 0 (fun _ => ⟨_, rfl, by kernel_rfl⟩)
     fun _ _ => ⟨_, 0x8000, rfl, by kernel_rfl, by decide⟩
 /-- A division by zero has the result +inf, so it does not permit each target. -/
 theorem div_zero_is_not_ub : (function (fold16 .div 0x3c00 0)).Refuted (function (const16 0)) :=
-  refuted (entry 0) [] 0 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
+  refuted (entry 0) [] 0 (fun _ => ⟨_, rfl, by kernel_rfl⟩)
     fun _ _ => ⟨_, 0x7c00, rfl, by kernel_rfl, by decide⟩
 theorem reciprocal_f16 : (function (binary16 .div .half 0x4200)).Refuted (function (binary16 .mul .half 0x3555)) :=
-  refuted (entry 0x3c01) [] 0x3556 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
+  refuted (entry 0x3c01) [] 0x3556 (fun _ => ⟨_, rfl, by kernel_rfl⟩)
     fun _ _ => ⟨_, 0x3557, rfl, by kernel_rfl, by decide⟩
 
 /-- The word that G_ZEXT makes from an invalid result has the bits of a quiet NaN. -/
@@ -217,25 +217,25 @@ theorem nan_word {y : Nat} (h : ∃ s < 2, ∃ p < 2 ^ (FPFormat.half.frac - 1),
 
 /-- 29B05: inf - inf is a NaN. -/
 theorem cancel_f16 : (function (twice16 .sub)).Refuted (function (const16 0)) :=
-  refuted (entry 0x7c00) [] 0 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
+  refuted (entry 0x7c00) [] 0 (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
     ⟨_, BitVec.setWidth 32 (BitVec.ofNat 16 (arithRun env .sub .half 0x7c00 0x7c00
       (ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins))), rfl, by kernel_rfl,
       nan_word (invalid_arith env (by decide +kernel) (by decide +kernel) (by decide +kernel) _) (by decide)⟩
 /-- 29B06: inf * 0 is a NaN. -/
 theorem mul_zero_f16 : (function (binary16 .mul .half 0)).Refuted (function (const16 0)) :=
-  refuted (entry 0x7c00) [] 0 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
+  refuted (entry 0x7c00) [] 0 (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
     ⟨_, BitVec.setWidth 32 (BitVec.ofNat 16 (arithRun env .mul .half 0x7c00 0
       (ns.tail.tail.tail.headD 0 % 2 ^ FPFormat.half.coins))), rfl, by kernel_rfl,
       nan_word (invalid_arith env (by decide +kernel) (by decide +kernel) (by decide +kernel) _) (by decide)⟩
 /-- 29B07: 0 / 0 is a NaN. -/
 theorem div_self_f16 : (function (twice16 .div)).Refuted (function (const16 0x3c00)) :=
-  refuted (entry 0) [] 0x3c00 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
+  refuted (entry 0) [] 0x3c00 (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
     ⟨_, BitVec.setWidth 32 (BitVec.ofNat 16 (arithRun env .div .half 0 0
       (ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins))), rfl, by kernel_rfl,
       nan_word (invalid_arith env (by decide +kernel) (by decide +kernel) (by decide +kernel) _) (by decide)⟩
 /-- 29B08: the root of -4 is a NaN, and the target has 2. -/
 theorem sqrt_of_abs : (function root16).Refuted (function rootAbs) :=
-  refuted (entry 0xc400) [] 0x4000 (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
+  refuted (entry 0xc400) [] 0x4000 (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
     ⟨_, BitVec.setWidth 32 (BitVec.ofNat 16 (rootRun env .half 0xc400
       (ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins))), rfl, by kernel_rfl,
       nan_word (invalid_root env (by decide +kernel) (by decide +kernel) _) (by decide)⟩
@@ -284,7 +284,7 @@ theorem sqrt_of_abs : (function root16).Refuted (function rootAbs) :=
 #print axioms mul_values
 #print axioms div_values
 #print axioms root_values
-#print axioms Runs.fpSite₂
+#print axioms FPInst.step_run
 #print axioms FPSim.arith
 #print axioms FPSim.root
 #print axioms FPBits.order_key

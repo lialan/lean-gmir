@@ -23,8 +23,9 @@ import region_float as rf
 import region_replay
 import target
 from float_arith_cases import binary, fcmp, test
-from float_cases import CASES, trip, wide
+from float_site_cases import CASES, trip, wide
 from float_env import Mode, Modes
+from float_format import Gap
 from mode_cases import LIMITS, MODE_CASES, limited, machine_mode, moded
 from region_choice import behaviors, refines
 from region_core.canon import loads
@@ -49,7 +50,7 @@ def program(lines, attribute=None):
 
 class Environment(unittest.TestCase):
     def gap(self, text, reason, name="f"):
-        with self.assertRaisesRegex(Unsupported, reason):
+        with self.assertRaisesRegex(Gap, reason):
             float_env.read(text, name)
 
     def test_the_forms_of_the_attribute(self):
@@ -73,7 +74,7 @@ class Environment(unittest.TestCase):
                       "denormal_fpenv ( , float : ieee )", "denormal_fpenv ( ieee float : ieee )",
                       "denormal_fpenv ( double : ieee )", "denormal_fpenv ( ieee | ieee | ieee )",
                       "denormal_fpenv ( ieee ) denormal_fpenv ( ieee )"):
-            with self.subTest(words=words), self.assertRaisesRegex(Unsupported, "fp-environment-unknown"):
+            with self.subTest(words=words), self.assertRaisesRegex(Gap, "fp-environment-unknown"):
                 float_env.attribute(words.split())
 
     def test_the_two_sources_must_agree(self):
@@ -262,8 +263,8 @@ class Execution(unittest.TestCase):
         self.assertEqual(len(seen), 6)
         self.assertEqual(program(lines).echo(), program(lines, "ieee|ieee, float: ieee|ieee").echo())
         self.assertEqual(program(lines, "float: preservesign").echo()["blocks"][0]["insts"][2:4],
-                         [["castIn", "ieee", "preservesign", "f16", "f32", 2, 1, 6],
-                          ["castIn", "preservesign", "ieee", "f32", "f16", 3, 2, 7]])
+                         [["castIn", "ieee", "preservesign", "f16", "f32", 2, 1],
+                          ["castIn", "preservesign", "ieee", "f32", "f16", 3, 2]])
         # The bit operations have one program in all modes.
         bits = CASES["double_neg"][0]
         self.assertEqual(program(bits).echo(), program(bits, "preservesign").echo())
@@ -382,11 +383,20 @@ class Production(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertEqual((*self.found(name), row["reason"]), ("UNSUPPORTED", None, LIMITS[limit][0]))
 
-    def test_a_conversion_has_no_verdict(self):
-        """WAITS FOR 2.6 C2: the proof of a program with choices is not in the production path."""
-        for name in MODE_CASES:
-            self.assertNotIn("PROVED", self.found("case_" + name), name)
-            self.assertNotIn("REFUTED", self.found("case_" + name), name)
+    def test_a_conversion_in_another_mode_has_no_verdict(self):
+        """WAITS FOR 29-A: a function verdict in a denormal mode that is not the default one."""
+        for name, (mode, *_) in MODE_CASES.items():
+            if mode is not None:
+                self.assertNotIn("PROVED", self.found("case_" + name), name)
+                self.assertNotIn("REFUTED", self.found("case_" + name), name)
+
+    def test_a_conversion_in_the_default_mode_has_no_wrong_verdict(self):
+        """A wrong pair is refuted. A correct pair can be without a proof, because the search has no step for each constant."""
+        for name, (mode, _, _, expected, _) in MODE_CASES.items():
+            if mode is None and expected:
+                self.assertNotIn("REFUTED", self.found("case_" + name), name)
+            elif mode is None:
+                self.assertEqual(self.found("case_" + name), ("REFUTED",) * 2, name)
 
     def test_strict_replay(self):
         run = gmir("replay", "--evidence", self.out, "--strict")

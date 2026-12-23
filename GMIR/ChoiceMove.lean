@@ -116,6 +116,9 @@ def ChoiceInst.rename (f : Nat → Nat) : ChoiceInst → ChoiceInst
   | .freeze w d s => .freeze w (f d) (f s)
   | .anyext v w d s => .anyext v w (f d) (f s)
   | .use w d s g => .use w (f d) (f s) (f g)
+  | .call k v w c run d s => .call k v w c run (f d) (f s)
+  | .call₂ k v w c run d a b => .call₂ k v w c run (f d) (f a) (f b)
+  | .call₃ k v w c run d a b e => .call₃ k v w c run (f d) (f a) (f b) (f e)
 
 def ChoiceBlock.rename (f : Nat → Nat) (b : ChoiceBlock) : ChoiceBlock :=
   ⟨b.insts.map (ChoiceInst.rename f), b.term.rename f⟩
@@ -151,6 +154,8 @@ theorem ChoiceInst.run_rename (i : ChoiceInst) (t : Regs) (n : Nat) :
   | anyext v w d s =>
     simp only [ChoiceInst.rename, ChoiceInst.run, Option.map_some, Regs.pull_set inj]; rfl
   | use w d s g =>
+    simp only [ChoiceInst.rename, ChoiceInst.run, Option.map_some, Regs.pull_set inj]; rfl
+  | call | call₂ | call₃ =>
     simp only [ChoiceInst.rename, ChoiceInst.run, Option.map_some, Regs.pull_set inj]; rfl
 
 theorem Runs.of_rename : ∀ {A : List ChoiceInst} {t : Regs} {r : Option Regs},
@@ -207,6 +212,9 @@ def ChoiceInst.readsOK (x : Widths) (M : Nat) : ChoiceInst → Bool
   | .freeze w d s => x.known M w s && x.only w d
   | .anyext v w d s => x.known M v s && x.only w d
   | .use w d s f => x.known M w s && x.known M 1 f && x.only w d
+  | .call _ v w _ _ d s => x.known M v s && x.only w d
+  | .call₂ _ v w _ _ d a b => x.known M v a && x.known M v b && x.only w d
+  | .call₃ _ v w _ _ d a b e => x.known M v a && x.known M v b && x.known M v e && x.only w d
 
 /-- As `readsInsts`: the `match` makes the kernel compute the new bit set first. -/
 def readsSites (x : Widths) (k : Nat → Bool) : List ChoiceInst → Nat → Bool
@@ -247,6 +255,18 @@ theorem Agree.site {x : Widths} {M : Nat} {s t : Regs} (h : Agree (x.known M) s 
   | use w d a g =>
     simp only [ChoiceInst.readsOK, Bool.and_eq_true] at ok
     simp only [ChoiceInst.run, ← h w a ok.1.1, ← h 1 g ok.1.2]
+    exact ⟨_, rfl, h.set ok.2 _⟩
+  | call k v w c run d a =>
+    simp only [ChoiceInst.readsOK, Bool.and_eq_true] at ok
+    simp only [ChoiceInst.run, ← h v a ok.1]
+    exact ⟨_, rfl, h.set ok.2 _⟩
+  | call₂ k v w c run d a b =>
+    simp only [ChoiceInst.readsOK, Bool.and_eq_true] at ok
+    simp only [ChoiceInst.run, ← h v a ok.1.1, ← h v b ok.1.2]
+    exact ⟨_, rfl, h.set ok.2 _⟩
+  | call₃ k v w c run d a b e =>
+    simp only [ChoiceInst.readsOK, Bool.and_eq_true] at ok
+    simp only [ChoiceInst.run, ← h v a ok.1.1.1, ← h v b ok.1.1.2, ← h v e ok.1.2]
     exact ⟨_, rfl, h.set ok.2 _⟩
 
 theorem Agree.runs {x : Widths} {k : Nat → Bool} : ∀ {xs : List ChoiceInst} {M : Nat} {s t : Regs}

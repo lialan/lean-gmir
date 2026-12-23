@@ -52,41 +52,35 @@ open RegionCore
 def fresh (o q : Nat × Nat) (A Q : Flagged) (r : Nat × Nat) : Bool :=
   decide (r ≠ o) && decide (r ≠ q) && A.all (fun x => clear r x.1) && Q.all fun x => clear r x.1
 
-/-- Nothing after the rewritten instruction reads its choice register. -/
-def unread (q : Nat × Nat) (post : Flagged) (r : Nat × Nat) : Bool := decide (r ≠ q) && post.all fun x => clear r x.1
-
 /-- After `mid`, register `x` has the value that `m` had before it, or the choice of `nsz` for that value. -/
 inductive Link (f : FPFormat) : Nat → Flagged → Nat → Prop where
   | here {m : Nat} {mid : Flagged} (same : keeps mid [(f.width, m)] = true) : Link f m mid m
-  | flip {m y t x : Nat} {pre mid : Flagged} {F : Flags} (same : keeps pre [(f.width, m)] = true) (rest : Link f y mid x) :
-    Link f m (pre ++ (.flip f y m t, F) :: mid) x
+  | flip {m y x : Nat} {pre mid : Flagged} {F : Flags} (same : keeps pre [(f.width, m)] = true) (rest : Link f y mid x) :
+    Link f m (pre ++ (.flip f y m, F) :: mid) x
 
 /-- One permitted rewrite of the copy. The first instruction stays, because it can have other uses. -/
 inductive Step (o q : Nat × Nat) (A : Flagged) : Flagged → Flagged → Prop where
   /-- `a * b + c` with one rounding. The pin does not name the rounding of a fused operation in bf16. -/
-  | contract {pre mid post Q : Flagged} {f : FPFormat} {m a b c d x t u v : Nat} {F G : Flags}
-    (at_ : Q = pre ++ (.arith .mul f m a b t, F) :: (mid ++ (.arith .add f d x c u, G) :: post))
+  | contract {pre mid post Q : Flagged} {f : FPFormat} {m a b c d x : Nat} {F G : Flags}
+    (at_ : Q = pre ++ (.arith .mul f m a b, F) :: (mid ++ (.arith .add f d x c, G) :: post))
     (format : f ∈ [FPFormat.half, .single, .double]) (all : F.contract = true ∧ G.contract = true)
-    (same : keeps ((.arith .mul f m a b t, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f m mid x)
-    (last : unread q post (f.coins, u) = true) (new : fresh o q A Q (FPFused.fma.coins f, v) = true) :
-    Step o q A Q (pre ++ (.arith .mul f m a b t, F) :: (mid ++ (.fused .fma f d a b c v, F.inter G) :: post))
+    (same : keeps ((.arith .mul f m a b, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f m mid x) :
+    Step o q A Q (pre ++ (.arith .mul f m a b, F) :: (mid ++ (.fused .fma f d a b c, F.inter G) :: post))
   /-- `(a + b) + c` to `a + (b + c)`. -/
-  | reassoc {pre mid post Q : Flagged} {f : FPFormat} {s a b c d x s' t u v v' : Nat} {F G : Flags}
-    (at_ : Q = pre ++ (.arith .add f s a b t, F) :: (mid ++ (.arith .add f d x c u, G) :: post))
+  | reassoc {pre mid post Q : Flagged} {f : FPFormat} {s a b c d x s' : Nat} {F G : Flags}
+    (at_ : Q = pre ++ (.arith .add f s a b, F) :: (mid ++ (.arith .add f d x c, G) :: post))
     (format : f ∈ FPFormat.all) (all : F.reassoc = true ∧ G.reassoc = true)
-    (same : keeps ((.arith .add f s a b t, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f s mid x)
-    (last : unread q post (f.coins, u) = true)
-    (new : fresh o q A Q (f.width, s') = true ∧ fresh o q A Q (f.coins, v) = true ∧ fresh o q A Q (f.coins, v') = true) :
-    Step o q A Q (pre ++ (.arith .add f s a b t, F) ::
-      (mid ++ (.arith .add f s' b c v, F.inter G) :: (.arith .add f d a s' v', F.inter G) :: post))
+    (same : keeps ((.arith .add f s a b, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f s mid x)
+    (new : fresh o q A Q (f.width, s') = true) :
+    Step o q A Q (pre ++ (.arith .add f s a b, F) ::
+      (mid ++ (.arith .add f s' b c, F.inter G) :: (.arith .add f d a s', F.inter G) :: post))
   /-- `a / b` to `a * (1 / b)`. -/
-  | reciprocal {pre post Q : Flagged} {f : FPFormat} {a b d k p u v v' : Nat} {F : Flags}
-    (at_ : Q = pre ++ (.arith .div f d a b u, F) :: post)
-    (format : f ∈ FPFormat.all) (all : F.arcp = true) (last : unread q post (f.coins, u) = true) (ne : k ≠ p)
-    (new : fresh o q A Q (f.width, k) = true ∧ fresh o q A Q (f.width, p) = true ∧ fresh o q A Q (f.coins, v) = true ∧
-      fresh o q A Q (f.coins, v') = true) :
+  | reciprocal {pre post Q : Flagged} {f : FPFormat} {a b d k p : Nat} {F : Flags}
+    (at_ : Q = pre ++ (.arith .div f d a b, F) :: post)
+    (format : f ∈ FPFormat.all) (all : F.arcp = true) (ne : k ≠ p)
+    (new : fresh o q A Q (f.width, k) = true ∧ fresh o q A Q (f.width, p) = true) :
     Step o q A Q (pre ++ (.base (.det ⟨f.width, k, .lit (BitVec.ofNat f.width f.oneBits)⟩), {}) ::
-      (.arith .div f p k b v, F) :: (.arith .mul f d a p v', F) :: post)
+      (.arith .div f p k b, F) :: (.arith .mul f d a p, F) :: post)
 
 inductive Steps (o q : Nat × Nat) (A : Flagged) : Flagged → Flagged → Prop where
   | refl (Q : Flagged) : Steps o q A Q Q
@@ -103,15 +97,14 @@ def joined (Q A : Flagged) (o : Nat × Nat) (q : Nat) : List FPInst := erase Q +
 
 /-- The original function reads and writes no register of the copy, and it does not write the result of the copy. -/
 def apart (o : Nat × Nat) (q : Nat) (A Q : Flagged) : Bool :=
-  Q.all (fun x => x.1.defs.all fun d => decide (d ≠ o) && A.all fun y => clear d y.1) &&
+  Q.all (fun x => decide (x.1.def ≠ o) && A.all fun y => clear x.1.def y.1) &&
     (decide ((o.1, q) ≠ o) && keeps A [(o.1, q)])
 
 /-- The programs that the flags of `A` permit. -/
 inductive Allowed (o : Nat × Nat) (A : Flagged) : List FPInst → Prop where
   | same : Allowed o A (erase A)
-  /-- `sites`: no operation of the copy has its choice register as an operand. -/
   | rewritten {k q : Nat} {Q R S : Flagged} (copied : copy k A o = some (Q, q)) (sep : apart o q A Q = true)
-    (sites : (erase S).all FPInst.separate = true) (first : Step o (o.1, q) A Q R) (rest : Steps o (o.1, q) A R S) :
+    (first : Step o (o.1, q) A Q R) (rest : Steps o (o.1, q) A R S) :
     Allowed o A (joined S A o q)
 
 /-! ## The rewrites do not reach the original function -/
@@ -122,64 +115,46 @@ theorem fresh_apart {o q r : Nat × Nat} {A Q : Flagged} (h : fresh o q A Q r = 
 
 /-- Each register that a rewrite writes is a register of the copy or a new one. -/
 theorem Step.defs {o q : Nat × Nat} {A Q R : Flagged} (h : Step o q A Q R) :
-    ∀ x ∈ R, ∀ d ∈ x.1.defs, (∃ y ∈ Q, d ∈ y.1.defs) ∨ fresh o q A Q d = true := by
+    ∀ x ∈ R, (∃ y ∈ Q, x.1.def = y.1.def) ∨ fresh o q A Q x.1.def = true := by
   cases h with
-  | contract at_ _ _ _ _ _ new =>
-    intro x m d e
-    rw [at_]
+  | contract at_ =>
+    subst at_
+    intro x m
     simp only [List.mem_append, List.mem_cons] at m
     rcases m with m | rfl | m | rfl | m
-    · exact .inl ⟨x, by simp [m], e⟩
-    · exact .inl ⟨_, by simp, e⟩
-    · exact .inl ⟨x, by simp [m], e⟩
-    · simp only [FPInst.defs, List.mem_cons, List.not_mem_nil, or_false] at e
-      rcases e with rfl | rfl
-      · exact .inr (at_ ▸ new)
-      · exact .inl ⟨(.arith .add _ _ _ _ _, _), List.mem_append_right _ (.tail _ (List.mem_append_right _ (.head _))),
-          .tail _ (.head _)⟩
-    · exact .inl ⟨x, by simp [m], e⟩
-  | reassoc at_ _ _ _ _ _ new =>
-    intro x m d e
-    rw [at_]
+    · exact .inl ⟨x, by simp [m], rfl⟩
+    · exact .inl ⟨_, List.mem_append_right _ (.head _), rfl⟩
+    · exact .inl ⟨x, by simp [m], rfl⟩
+    · exact .inl ⟨_, List.mem_append_right _ (.tail _ (List.mem_append_right _ (.head _))), rfl⟩
+    · exact .inl ⟨x, by simp [m], rfl⟩
+  | reassoc at_ _ _ _ _ new =>
+    subst at_
+    intro x m
     simp only [List.mem_append, List.mem_cons] at m
     rcases m with m | rfl | m | rfl | rfl | m
-    · exact .inl ⟨x, by simp [m], e⟩
-    · exact .inl ⟨_, by simp, e⟩
-    · exact .inl ⟨x, by simp [m], e⟩
-    · simp only [FPInst.defs, List.mem_cons, List.not_mem_nil, or_false] at e
-      rcases e with rfl | rfl
-      · exact .inr (at_ ▸ new.2.1)
-      · exact .inr (at_ ▸ new.1)
-    · simp only [FPInst.defs, List.mem_cons, List.not_mem_nil, or_false] at e
-      rcases e with rfl | rfl
-      · exact .inr (at_ ▸ new.2.2)
-      · exact .inl ⟨(.arith .add _ _ _ _ _, _), List.mem_append_right _ (.tail _ (List.mem_append_right _ (.head _))),
-          .tail _ (.head _)⟩
-    · exact .inl ⟨x, by simp [m], e⟩
-  | reciprocal at_ _ _ _ _ new =>
-    intro x m d e
-    rw [at_]
+    · exact .inl ⟨x, by simp [m], rfl⟩
+    · exact .inl ⟨_, List.mem_append_right _ (.head _), rfl⟩
+    · exact .inl ⟨x, by simp [m], rfl⟩
+    · exact .inr new
+    · exact .inl ⟨_, List.mem_append_right _ (.tail _ (List.mem_append_right _ (.head _))), rfl⟩
+    · exact .inl ⟨x, by simp [m], rfl⟩
+  | reciprocal at_ _ _ _ new =>
+    subst at_
+    intro x m
     simp only [List.mem_append, List.mem_cons] at m
     rcases m with m | rfl | rfl | rfl | m
-    · exact .inl ⟨x, by simp [m], e⟩
-    · simp only [FPInst.defs, ChoiceInst.def, List.mem_singleton] at e
-      subst e; exact .inr (at_ ▸ new.1)
-    · simp only [FPInst.defs, List.mem_cons, List.not_mem_nil, or_false] at e
-      rcases e with rfl | rfl
-      · exact .inr (at_ ▸ new.2.2.1)
-      · exact .inr (at_ ▸ new.2.1)
-    · simp only [FPInst.defs, List.mem_cons, List.not_mem_nil, or_false] at e
-      rcases e with rfl | rfl
-      · exact .inr (at_ ▸ new.2.2.2)
-      · exact .inl ⟨(.arith .div _ _ _ _ _, _), List.mem_append_right _ (.head _), .tail _ (.head _)⟩
-    · exact .inl ⟨x, by simp [m], e⟩
+    · exact .inl ⟨x, by simp [m], rfl⟩
+    · exact .inr new.1
+    · exact .inr new.2
+    · exact .inl ⟨_, List.mem_append_right _ (.head _), rfl⟩
+    · exact .inl ⟨x, by simp [m], rfl⟩
 
 theorem Step.apart {o : Nat × Nat} {q : Nat} {A Q R : Flagged} (h : Step o (o.1, q) A Q R)
     (sep : Licence.apart o q A Q = true) : Licence.apart o q A R = true := by
   simp only [Licence.apart, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at sep ⊢
-  refine ⟨fun x m d e => ?_, sep.2⟩
-  rcases h.defs x m d e with ⟨y, my, ey⟩ | new
-  · exact sep.1 y my d ey
+  refine ⟨fun x m => ?_, sep.2⟩
+  rcases h.defs x m with ⟨y, my, e⟩ | new
+  · rw [e]; exact sep.1 y my
   · have := fresh_apart new; exact ⟨this.1, this.2.2.1⟩
 
 /-- No sequence of rewrites writes a register of the original function. -/
@@ -220,9 +195,9 @@ theorem taints_same {D : List (Nat × Nat)} : ∀ {Q : Flagged} {T T' : Taint}, 
     simp only [taint, Taint.put, read, h w r no]
 
 theorem taints_keeps {A : Flagged} {rs : List (Nat × Nat)} (h : keeps A rs = true) (T : Taint) {w r : Nat}
-    (m : (w, r) ∈ rs) : taints T A w r = T w r := taints_other fun _ mem => keeps_defs h mem m
+    (m : (w, r) ∈ rs) : taints T A w r = T w r := taints_other fun _ mem => keeps_def h mem m
 
-theorem taint_out (T : Taint) (i : FPInst) : taint T i (out i).1 (out i).2 = (uses i).any fun u => T u.1 u.2 :=
+theorem taint_out (T : Taint) (i : FPInst) : taint T i i.def.1 i.def.2 = (uses i).any fun u => T u.1 u.2 :=
   Taint.put_same ..
 
 theorem Link.taints {f : FPFormat} {m x : Nat} {mid : Flagged} (h : Link f m mid x) :
@@ -232,23 +207,19 @@ theorem Link.taints {f : FPFormat} {m x : Nat} {mid : Flagged} (h : Link f m mid
   | flip same _ ih =>
     intro T
     rw [taints_append, taints_cons, ih, ← taints_keeps same T (.head _)]
-    exact (taint_out _ (.flip f _ _ _)).trans (by simp only [uses, List.any_cons, List.any_nil, Bool.or_false])
+    exact (taint_out _ (.flip f _ _)).trans (by simp only [uses, List.any_cons, List.any_nil, Bool.or_false])
 
 /-- After the first instruction and `mid`, `x` is poison exactly if `a` or `b` is poison. -/
-theorem pair_taints {op : FPOp} {f : FPFormat} {m a b t x : Nat} {F : Flags} {mid : Flagged}
-    (same : keeps ((.arith op f m a b t, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f m mid x) (T : Taint) :
-    let U := taints (taint T (.arith op f m a b t)) mid
+theorem pair_taints {op : FPArithOp} {f : FPFormat} {m a b x : Nat} {F : Flags} {mid : Flagged}
+    (same : keeps ((.arith op f m a b, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f m mid x) (T : Taint) :
+    let U := taints (taint T (.arith op f m a b)) mid
     U f.width x = (U f.width a || U f.width b) := by
   have ha := taints_keeps same T (w := f.width) (r := a) (.head _)
   have hb := taints_keeps same T (w := f.width) (r := b) (.tail _ (.head _))
   rw [taints_cons] at ha hb
   show taints _ mid f.width x = (taints _ mid f.width a || taints _ mid f.width b)
   rw [link.taints, ha, hb]
-  exact (taint_out T (.arith op f m a b t)).trans (by simp only [uses, List.any_cons, List.any_nil, Bool.or_false])
-
-theorem unread_apart {q r : Nat × Nat} {post : Flagged} (h : unread q post r = true) :
-    r ≠ q ∧ ∀ x ∈ post, clear r x.1 = true := by
-  simpa only [unread, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] using h
+  exact (taint_out T (.arith op f m a b)).trans (by simp only [uses, List.any_cons, List.any_nil, Bool.or_false])
 
 /-- Two states before `post` that differ only on registers which `post` does not name. -/
 theorem post_taints {q : Nat × Nat} {post : Flagged} {T T' : Taint} {D : List (Nat × Nat)}
@@ -260,64 +231,49 @@ theorem post_taints {q : Nat × Nat} {post : Flagged} {T T' : Taint} {D : List (
 theorem Step.taints {o q : Nat × Nat} {A Q R : Flagged} (h : Step o q A Q R) (T : Taint) :
     Licence.taints T R q.1 q.2 = Licence.taints T Q q.1 q.2 := by
   cases h with
-  | @contract pre mid post _ f m a b c d x t u v F G at_ _ _ same link last new =>
-    have fv := fresh_apart new
+  | @contract pre mid post _ f m a b c d x F G at_ _ _ same link =>
     subst at_
     simp only [taints_append, taints_cons]
     have val := pair_taints same link (Licence.taints T pre)
     revert val
-    generalize Licence.taints (taint (Licence.taints T pre) (.arith .mul f m a b t)) mid = U
+    generalize Licence.taints (taint (Licence.taints T pre) (.arith .mul f m a b)) mid = U
     intro val
-    refine post_taints (D := [(f.coins, u), (FPFused.fma.coins f, v)]) (fun w r no => ?_) ?_
-    · simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at no
-      simp only [taint, Taint.put, out, coin, uses, List.any_cons, List.any_nil, Bool.or_false, no.1, no.2, ite_false, val,
-        Bool.or_assoc]
-    · simp only [List.forall_mem_cons]
-      exact ⟨unread_apart last, ⟨fv.2.1, fun y my => fv.2.2.2 y (by simp [my])⟩, by simp⟩
-  | @reassoc pre mid post _ f s a b c d x s' t u v v' F G at_ _ _ same link last new =>
-    have fs := fresh_apart new.1
-    have fv := fresh_apart new.2.1
-    have fw := fresh_apart new.2.2
+    refine post_taints (D := []) (fun w r _ => ?_) (by simp)
+    simp only [taint, Taint.put, FPInst.def, uses, List.any_cons, List.any_nil, Bool.or_false, val, Bool.or_assoc]
+  | @reassoc pre mid post _ f s a b c d x s' F G at_ _ _ same link new =>
+    have fs := fresh_apart new
     subst at_
     simp only [taints_append, taints_cons]
     have val := pair_taints same link (Licence.taints T pre)
     revert val
-    generalize Licence.taints (taint (Licence.taints T pre) (.arith .add f s a b t)) mid = U
+    generalize Licence.taints (taint (Licence.taints T pre) (.arith .add f s a b)) mid = U
     intro val
-    have na : (f.width, a) ≠ (f.width, s') ∧ (f.width, a) ≠ (f.coins, v) := by
-      constructor <;> intro e
-      · exact clear_uses (fs.2.2.2 (.arith .add f s a b t, F) (by simp)) (by simp [uses, e.symm])
-      · exact clear_uses (fv.2.2.2 (.arith .add f s a b t, F) (by simp)) (by simp [uses, e.symm])
-    refine post_taints (D := [(f.coins, u), (f.width, s'), (f.coins, v), (f.coins, v')]) (fun w r no => ?_) ?_
-    · simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at no
-      simp only [taint, Taint.put, out, coin, uses, List.any_cons, List.any_nil, Bool.or_false, no.1, no.2.1, no.2.2.1,
-        no.2.2.2, na.1, na.2, ite_false, ite_true, val, Bool.or_assoc]
-    · simp only [List.forall_mem_cons]
-      exact ⟨unread_apart last, ⟨fs.2.1, fun y my => fs.2.2.2 y (by simp [my])⟩, ⟨fv.2.1, fun y my => fv.2.2.2 y (by simp [my])⟩,
-        ⟨fw.2.1, fun y my => fw.2.2.2 y (by simp [my])⟩, by simp⟩
-  | @reciprocal pre post _ f a b d k p u v v' F at_ _ _ last ne new =>
+    have na : (f.width, a) ≠ (f.width, s') := fun e =>
+      clear_uses (fs.2.2.2 (.arith .add f s a b, F) (by simp)) (by simp [uses, e.symm])
+    refine post_taints (D := [(f.width, s')]) (fun w r no => ?_) fun d m => ?_
+    · simp only [List.mem_cons, List.not_mem_nil, or_false] at no
+      simp only [taint, Taint.put, FPInst.def, uses, List.any_cons, List.any_nil, Bool.or_false, no, na, ite_false, ite_true,
+        val, Bool.or_assoc]
+    · obtain rfl := List.mem_singleton.1 m
+      exact ⟨fs.2.1, fun y my => fs.2.2.2 y (by simp [my])⟩
+  | @reciprocal pre post _ f a b d k p F at_ _ _ _ new =>
     have fk := fresh_apart new.1
-    have fp := fresh_apart new.2.1
-    have fv := fresh_apart new.2.2.1
-    have fw := fresh_apart new.2.2.2
+    have fp := fresh_apart new.2
     subst at_
     simp only [taints_append, taints_cons]
     generalize Licence.taints T pre = U
-    have read {r y : Nat × Nat} (c : clear r (.arith .div f d a b u) = true) (m : y ∈ [(f.width, a), (f.width, b)]) : y ≠ r :=
+    have read {r y : Nat × Nat} (c : clear r (.arith .div f d a b) = true) (m : y ∈ [(f.width, a), (f.width, b)]) : y ≠ r :=
       fun e => clear_uses c (e ▸ m)
-    have ck := fk.2.2.2 (.arith .div f d a b u, F) (by simp)
-    have cp := fp.2.2.2 (.arith .div f d a b u, F) (by simp)
-    have cv := fv.2.2.2 (.arith .div f d a b u, F) (by simp)
+    have ck := fk.2.2.2 (.arith .div f d a b, F) (by simp)
+    have cp := fp.2.2.2 (.arith .div f d a b, F) (by simp)
     have ak := read ck (.head _); have bk := read ck (.tail _ (.head _))
-    have ap := read cp (.head _); have av := read cv (.head _)
-    have kp : (f.width, k) ≠ (f.width, p) := fun e => ne (Prod.mk.inj e).2
-    refine post_taints (D := [(f.coins, u), (f.width, k), (f.width, p), (f.coins, v), (f.coins, v')]) (fun w r no => ?_) ?_
+    have ap := read cp (.head _)
+    refine post_taints (D := [(f.width, k), (f.width, p)]) (fun w r no => ?_) ?_
     · simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at no
-      simp only [taint, Taint.put, out, coin, uses, ChoiceInst.def, List.any_cons, List.any_nil, Bool.or_false, Bool.false_or,
-        no.1, no.2.1, no.2.2.1, no.2.2.2.1, no.2.2.2.2, ak, bk, ap, av, ite_false, ite_true]
+      simp only [taint, Taint.put, FPInst.def, uses, ChoiceInst.def, List.any_cons, List.any_nil, Bool.or_false,
+        Bool.false_or, no.1, no.2, ak, bk, ap, ite_false, ite_true]
     · simp only [List.forall_mem_cons]
-      exact ⟨unread_apart last, ⟨fk.2.1, fun y my => fk.2.2.2 y (by simp [my])⟩, ⟨fp.2.1, fun y my => fp.2.2.2 y (by simp [my])⟩,
-        ⟨fv.2.1, fun y my => fv.2.2.2 y (by simp [my])⟩, ⟨fw.2.1, fun y my => fw.2.2.2 y (by simp [my])⟩, by simp⟩
+      exact ⟨⟨fk.2.1, fun y my => fk.2.2.2 y (by simp [my])⟩, ⟨fp.2.1, fun y my => fp.2.2.2 y (by simp [my])⟩, by simp⟩
 
 /-- No sequence of rewrites changes the poison of the result. -/
 theorem Steps.taints {o q : Nat × Nat} {A Q R : Flagged} (h : Steps o q A Q R) (T : Taint) :
@@ -356,26 +312,27 @@ theorem joined_run {env : FPEnv} {A Q : Flagged} {o : Nat × Nat} {q : Nat} (p :
   obtain ⟨m, run, _⟩ := run_tracks (env := env) ms p tr
   refine ⟨m, run, ?_⟩
   simp only [apart, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at sep
-  let D := (erase Q).flatMap FPInst.defs
-  have mem {d : Nat × Nat} (h : d ∈ D) : ∃ x ∈ Q, d ∈ x.1.defs := by
-    obtain ⟨i, mi, e⟩ := List.mem_flatMap.1 h
+  let D := (erase Q).map FPInst.def
+  have mem {d : Nat × Nat} (h : d ∈ D) : ∃ x ∈ Q, d = x.1.def := by
+    obtain ⟨i, mi, e⟩ := List.mem_map.1 h
     obtain ⟨x, mx, rfl⟩ := List.mem_map.1 mi
-    exact ⟨x, mx, e⟩
-  have same : Same D s m := fun w r no => run_other run fun i mi e => no (List.mem_flatMap.2 ⟨i, mi, e⟩)
+    exact ⟨x, mx, e.symm⟩
+  have same : Same D s m := fun w r no => run_other run fun i mi e => no (List.mem_map.2 ⟨i, mi, e.symm⟩)
   have c : ∀ i ∈ erase A, ∀ d ∈ D, clear d i = true := fun i mi d md => by
     obtain ⟨y, my, rfl⟩ := List.mem_map.1 mi
     obtain ⟨x, mx, e⟩ := mem md
-    exact (sep.1 x mx d e).2 y my
+    rw [e]
+    exact (sep.1 x mx).2 y my
   rw [fpRun_append]
   rcases run_same (env := env) (ns := ns) same c with ⟨a, b⟩ | ⟨a, b, ra, rb, same'⟩
   · rw [b]; exact .inl ⟨a, rfl⟩
   · rw [rb]
     refine .inr ⟨a, _, ra, rfl, ?_⟩
     show Regs.set b o.1 o.2 (joinValue (b o.1 o.2) (b o.1 q)) o.1 o.2 = _
-    rw [Regs.set_same, same' _ _ fun h => by obtain ⟨x, mx, e⟩ := mem h; exact (sep.1 x mx _ e).1 rfl]
+    rw [Regs.set_same, same' _ _ fun h => by obtain ⟨x, mx, e⟩ := mem h; exact (sep.1 x mx).1 e.symm]
     rw [run_other (w := o.1) (r := q) rb fun i mi => by
       obtain ⟨y, my, rfl⟩ := List.mem_map.1 mi
-      exact keeps_defs sep.2.2 my (.head _)]
+      exact keeps_def sep.2.2 my (.head _)]
 
 /-- If the copy is poison before the rewrites, each execution of the original function gives poison. -/
 theorem copy_poison {env : FPEnv} {A Q : Flagged} {o : Nat × Nat} {k q : Nat} (copied : copy k A o = some (Q, q)) {T : Taint}
@@ -431,7 +388,7 @@ theorem Allowed.result {o : Nat × Nat} {A : Flagged} {P : List FPInst} (h : All
     cases fpRun env (erase A) ns s with
     | none => exact .inl ⟨rfl, rfl⟩
     | some a => exact .inr ⟨a, a, rfl, rfl, .rfl⟩
-  | @rewritten k q Q R S copied sep _ first rest =>
+  | @rewritten k q Q R S copied sep first rest =>
     obtain ⟨m, rm, h⟩ := rewritten_poison (env := env) copied sep (.step first rest) ns (ns.drop (erase S).length) s
     refine ⟨ns.drop (erase S).length, ?_⟩
     rw [joined, fpRun_append, rm]
@@ -451,7 +408,7 @@ theorem Allowed.keeps_poison {o : Nat × Nat} {A : Flagged} {P : List FPInst} (h
     ∃ ns' t, fpRun env P ns' s = some t ∧ (t o.1 o.2 = .poison ↔ a o.1 o.2 = .poison) := by
   cases h with
   | same => exact ⟨ns, a, run, .rfl⟩
-  | @rewritten k q Q R S copied sep _ first rest =>
+  | @rewritten k q Q R S copied sep first rest =>
     obtain ⟨m, rm, h⟩ := rewritten_poison (env := env) copied sep (.step first rest)
       (List.replicate (erase S).length 0 ++ ns) ns s
     rcases h with ⟨b, _⟩ | ⟨a', t, ra, rt, e⟩
@@ -547,7 +504,7 @@ theorem copyAll_marks : ∀ {A : Flagged} {M : Names} {k : Nat}, let Q := (copyA
   | x :: A, M, k => by
     cases c : copyInst M k x.1 with
     | some j =>
-      obtain ⟨h1, h2, h3, h4⟩ := copyAll_marks (A := A) (M := M.next x.1 (some k)) (k := k + 2)
+      obtain ⟨h1, h2, h3, h4⟩ := copyAll_marks (A := A) (M := M.next x.1 (some k)) (k := k + 1)
       obtain ⟨kp, ks, kq⟩ := copyInst_kind c
       simp only [copyAll, c, marked, List.filter_cons, List.any_cons, Bool.or_eq_true]
       refine ⟨fun h => h.imp (fun h => by simpa only [active, kq] using h) h1, ?_⟩
@@ -578,7 +535,7 @@ theorem Allowed.of_idle {o : Nat × Nat} {A : Flagged} {P : List FPInst} (h : Al
     P = erase A := by
   cases h with
   | same => rfl
-  | rewritten copied _ _ first _ => cases (copy_idle copied i).symm.trans first.not_idle
+  | rewritten copied _ first _ => cases (copy_idle copied i).symm.trans first.not_idle
 
 /-! ## Claims -/
 
@@ -607,12 +564,10 @@ theorem Permitted.ignore (tag : String) (o : Nat × Nat) {A B : Flagged} (same :
     only adds poison to it. -/
 theorem Permitted.of_copy {tag : String} {o : Nat × Nat} {A B Q R S : Flagged} {k q : Nat}
     (i : idle B = true) (copied : copy k A o = some (Q, q)) (sep : apart o q A Q = true)
-    (sites : (erase S).all FPInst.separate = true) (first : Step o (o.1, q) A Q R) (rest : Steps o (o.1, q) A R S)
-    (sa : (erase A).all FPInst.separate = true) (sb : (erase B).all FPInst.separate = true)
+    (first : Step o (o.1, q) A Q R) (rest : Steps o (o.1, q) A R S)
     (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms m t, fpRun env (erase S) ms s = some m ∧ fpRun env (erase B) ns s = some t ∧
       GMIR.Refines (m o.1 q) (t o.1 o.2)) : Permitted tag o A B := by
-  refine ⟨i, _, .rewritten copied sep sites first rest, refines_of_entry ?_ sb fun env s ns => ?_⟩
-  · simp only [joined, List.all_append, sites, sa]; rfl
+  refine ⟨i, _, .rewritten copied sep first rest, refines_of_entry fun env s ns => ?_⟩
   · obtain ⟨ms, m, tn, rm, rn, r⟩ := H env s ns
     have steps := Steps.step first rest
     obtain ⟨m', rm', j⟩ := joined_run (env := env) (steps.pure (copy_pures copied)) (steps.apart sep) ms
@@ -630,17 +585,12 @@ theorem Permitted.of_copy {tag : String} {o : Nat × Nat} {A B Q R S : Flagged} 
     This holds for each sequence of rewrites. -/
 theorem Allowed.not_refines_of_poison {tag : String} {o : Nat × Nat} {A : Flagged} {P B : List FPInst}
     (allowed : Allowed o A P) (z : Regs) (env : FPEnv) (ms : List Nat)
-    (sa : (erase A).all FPInst.separate = true) (sb : B.all FPInst.separate = true)
     (old : ∀ ns, ∃ a, fpRun env (erase A) ns z = some a ∧ a o.1 o.2 ≠ .poison)
     (new : ∃ b, fpRun env B ms z = some b ∧ b o.1 o.2 = .poison) :
     ¬ (oneBlock tag [o] P).Refines (oneBlock tag [o] B) := by
   intro yes
-  have sp : P.all FPInst.separate = true := by
-    cases allowed with
-    | same => exact sa
-    | rewritten _ _ sites => simp only [joined, List.all_append, sites, sa]; rfl
   obtain ⟨b, rb, eb⟩ := new
-  refine FPProgram.not_refines_of_block z sp sb ⟨ms, b, _, rb, rfl, fun ns => ?_⟩ (yes env)
+  refine FPProgram.not_refines_of_block z ⟨ms, b, _, rb, rfl, fun ns => ?_⟩ (yes env)
   obtain ⟨ns', ⟨a, _⟩ | ⟨a, t, ra, rt, e⟩⟩ := allowed.result env ns z
   · obtain ⟨_, r, _⟩ := old ns'
     cases a.symm.trans r
@@ -654,9 +604,8 @@ theorem Allowed.not_refines_of_poison {tag : String} {o : Nat × Nat} {A : Flagg
     | val x => rw [v] at ok; exact ok
 
 theorem not_permitted_of_poison {tag : String} {o : Nat × Nat} {A B : Flagged} (z : Regs) (env : FPEnv) (ms : List Nat)
-    (sa : (erase A).all FPInst.separate = true) (sb : (erase B).all FPInst.separate = true)
     (old : ∀ ns, ∃ a, fpRun env (erase A) ns z = some a ∧ a o.1 o.2 ≠ .poison)
     (new : ∃ b, fpRun env (erase B) ms z = some b ∧ b o.1 o.2 = .poison) : ¬ Permitted tag o A B :=
-  fun ⟨_, _, allowed, yes⟩ => allowed.not_refines_of_poison z env ms sa sb old new yes
+  fun ⟨_, _, allowed, yes⟩ => allowed.not_refines_of_poison z env ms old new yes
 
 end GMIR.Licence

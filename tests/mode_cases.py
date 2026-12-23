@@ -11,7 +11,7 @@ flushed input "must" be zero. A flushed output "may" be zero. The entry `float:`
 import re
 
 import region_fixtures as fx
-from float_cases import keep, narrow, trip
+from float_site_cases import keep, narrow, trip
 
 KEYWORD = {"f16": "half", "bf16": "bfloat", "f32": "float", "f64": "double"}
 WIDTH = {"f16": 16, "bf16": 16, "f32": 32, "f64": 64}

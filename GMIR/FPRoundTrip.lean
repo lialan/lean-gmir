@@ -82,39 +82,4 @@ theorem trip_run {a : FPFormat} (h : a = .half ∨ a = .bfloat) {x : Nat} (lt : 
   obtain ⟨_, d⟩ := stepOK_run t.2 (by rcases h with rfl | rfl <;> decide)
   exact ⟨_, b, c, d⟩
 
-/-! ## The region of the fold -/
-
-/-- `%y = G_FPEXT %x`, `%z = G_FPTRUNC %y`. The two choices have the registers `t` and `u`. -/
-def tripInsts (a : FPFormat) (x y z t u : Nat) : List FPInst :=
-  [.cast a .single y x t, .cast .single a z y u]
-
-/-- The old side is the two conversions. The new side has no instruction, and `%x` replaces `%z`. -/
-theorem trip_valid {a : FPFormat} (h : a = .half ∨ a = .bfloat) (x x' y z t u : Nat) :
-    FPValid (tripInsts a x y z t u) [] [(16, x, x')] [(16, z, x')] := by
-  refine FPValid.of_coins ?_ rfl ?_
-  · rcases h with rfl | rfl <;> simp [tripInsts, FPInst.separate, FPFormat.coins, FPFormat.half,
-      FPFormat.bfloat, FPFormat.single]
-  · intro env so sn hin ns
-    have r : GMIR.Refines (so 16 x) (sn 16 x') := hin (16, x, x') (List.mem_singleton.2 rfl)
-    cases e : so 16 x with
-    | poison =>
-      refine ⟨[], ?_⟩
-      show ∃ tn, _ ∧ _
-      refine ⟨sn, rfl, fun o ho => ?_⟩
-      obtain rfl := List.mem_singleton.1 ho
-      rcases h with rfl | rfl <;>
-        simp [siteRegs, Regs.set, siteValue, FPFormat.half, FPFormat.bfloat, FPFormat.single, e, GMIR.Refines]
-    | val v =>
-      obtain ⟨k, hk, ⟨n, hn, en⟩, m, hm, em⟩ := trip_run h (x := v.toNat) v.isLt
-      refine ⟨[n, m], ?_⟩
-      show ∃ tn, _ ∧ _
-      refine ⟨sn, rfl, fun o ho => ?_⟩
-      obtain rfl := List.mem_singleton.1 ho
-      rw [e] at r
-      have en := en env
-      have em := em env
-      rcases h with rfl | rfl <;>
-        simp_all [siteRegs, Regs.set, siteValue, FPFormat.half, FPFormat.bfloat, FPFormat.single,
-          Nat.mod_eq_of_lt, GMIR.Refines]
-
 end GMIR

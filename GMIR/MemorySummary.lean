@@ -52,6 +52,9 @@ def ChoiceInst.names (x : Nat × Nat) : ChoiceInst → Bool
   | .freeze w _ s => (w, s) == x
   | .anyext v _ _ s => (v, s) == x
   | .use w _ s g => (w, s) == x || (1, g) == x
+  | .call _ v _ _ _ _ s => (v, s) == x
+  | .call₂ _ v _ _ _ _ a b => (v, a) == x || (v, b) == x
+  | .call₃ _ v _ _ _ _ a b d => (v, a) == x || (v, b) == x || (v, d) == x
 
 def MemoryEffect.names (e : MemoryEffect) (x : Nat × Nat) : Bool :=
   (e.aw, e.addr) == x || (e.kind == .store && (e.w, e.reg) == x) ||
@@ -267,7 +270,7 @@ theorem scan_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect �
       · cases e
       · cases e
         exact k.push fun a ea => Expr.root_value k.root ea
-    | pick w d | freeze w d q | anyext v w d q | use w d q g => cases e; exact k.push fun a ea => nomatch ea
+    | pick | freeze | anyext | use | call | call₂ | call₃ => cases e; exact k.push fun a ea => nomatch ea
   | @access e B x y z a t r c _ ih =>
     intro n E T s k
     rw [scan]
@@ -313,7 +316,7 @@ theorem scanEnd_rooted {A : List MemoryInst} {x z : World} {t : List (MemoryEffe
       · cases e
       · cases e
         exact k.push fun a ea => Expr.root_value k.root ea
-    | pick w d | freeze w d q | anyext v w d q | use w d q g => cases e; exact k.push fun a ea => nomatch ea
+    | pick | freeze | anyext | use | call | call₂ | call₃ => cases e; exact k.push fun a ea => nomatch ea
   | @access e B x y z a t r c _ ih =>
     intro n E T s k
     rw [scanEnd]
@@ -379,7 +382,7 @@ theorem traced_frame {A : List MemoryInst} {x z : World} {t : List (MemoryEffect
       split at e
       · cases e
       · cases e; exact Regs.set_other _ _ _ _ _ _ ne
-    | pick | freeze | anyext | use => cases e; exact Regs.set_other _ _ _ _ _ _ ne
+    | pick | freeze | anyext | use | call | call₂ | call₃ => cases e; exact Regs.set_other _ _ _ _ _ _ ne
   | @access e B x y z a t r c _ ih =>
     obtain ⟨p, q, f⟩ := ih
     obtain ⟨wr, st', a', n', foot, acc, hr, hb⟩ := e.run_frame r

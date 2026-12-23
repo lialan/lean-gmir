@@ -34,24 +34,24 @@ def read32 : List Inst := [⟨32, 0, .input vgpr0⟩]
 def keep16 : List FPInst := det (read16 ++ write 1 2)
 def keep32 : List FPInst := det (read32 ++ [⟨32, vgpr4, .input 0⟩])
 
-def trip16 : List FPInst := det read16 ++ [.cast .half .double 2 1 6, .cast .double .half 3 2 7] ++ det (write 3 4)
+def trip16 : List FPInst := det read16 ++ [.cast .half .double 2 1, .cast .double .half 3 2] ++ det (write 3 4)
 /-- `f32` through the format `b`. -/
 def trip32 (b : FPFormat) : List FPInst :=
-  det read32 ++ [.cast .single b 1 0 4, .cast b .single 2 1 5] ++ det [⟨32, vgpr4, .input 2⟩]
+  det read32 ++ [.cast .single b 1 0, .cast b .single 2 1] ++ det [⟨32, vgpr4, .input 2⟩]
 
 /-- G_FPTRUNC of the `f32` constant `x`, and the constant `y`. -/
 def truncated (b : FPFormat) (x : BitVec 32) : List FPInst :=
-  [.base (.det ⟨32, 0, .lit x⟩), .cast .single b 1 0 4] ++ det (write 1 2)
+  [.base (.det ⟨32, 0, .lit x⟩), .cast .single b 1 0] ++ det (write 1 2)
 def word (y : BitVec 16) : List FPInst := det [⟨16, 0, .lit y⟩] ++ det (write 0 1)
 
-def direct : List FPInst := det [⟨64, 0, .input vgpr0_vgpr1⟩] ++ [.cast .double .half 1 0 4] ++ det (write 1 2)
+def direct : List FPInst := det [⟨64, 0, .input vgpr0_vgpr1⟩] ++ [.cast .double .half 1 0] ++ det (write 1 2)
 def twice : List FPInst := det [⟨64, 0, .input vgpr0_vgpr1⟩] ++
-  [.cast .double .single 1 0 5, .cast .single .half 2 1 6] ++ det (write 2 3)
+  [.cast .double .single 1 0, .cast .single .half 2 1] ++ det (write 2 3)
 
 /-- G_FPTOSI of the `f32` input, and of the same value in `f16`. -/
 def whole : List FPInst := det (read32 ++ [⟨32, 1, .fromFP true (.input 0 : Expr 32)⟩, ⟨32, vgpr4, .input 1⟩])
 def narrowed : List FPInst :=
-  det read32 ++ [.cast .single .half 1 0 4] ++ det [⟨32, 2, .fromFP true (.input 1 : Expr 16)⟩, ⟨32, vgpr4, .input 2⟩]
+  det read32 ++ [.cast .single .half 1 0] ++ det [⟨32, 2, .fromFP true (.input 1 : Expr 16)⟩, ⟨32, vgpr4, .input 2⟩]
 
 /-- tests/test_region_convert.py compares this table with the import of `CASES`. -/
 def cases : List (String × List FPInst × List FPInst) :=
@@ -71,16 +71,16 @@ def cases : List (String × List FPInst × List FPInst) :=
 def leave : Jump := .ret "fixture-end" [(32, vgpr4)]
 def function (A : List FPInst) : FPProgram := ⟨[⟨A, leave⟩], rfl⟩
 
-theorem proved {A B : List FPInst} {D : Rel} (sim : FPSim {} A B D) (term : termOK (fun _ => {}) D leave leave = true) :
+theorem proved {A B : List FPInst} {D : Rel} {F : List OldFact} (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D leave leave = true) :
     (function A).Refines (function B) := FPProgram.refines_of_block sim term
 
 /-- The target has one result `u` with the choices 0. Each source execution has the result `v`. -/
 theorem refuted {A B : List FPInst} (z : Regs) (u v : BitVec 32) (ne : v ≠ u)
-    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+
     (new : ∀ env, ∃ tn, fpRun env B [] z = some tn ∧ tn 32 vgpr4 = .val u)
     (old : ∀ env ns, ∃ to, fpRun env A ns z = some to ∧ to 32 vgpr4 = .val v) :
     (function A).Refuted (function B) := by
-  refine FPProgram.refuted_of_block z sa sb fun env => ?_
+  refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, e⟩ := new env
   refine ⟨[], tn, _, run, rfl, fun ns => ?_⟩
   obtain ⟨to, run', e'⟩ := old env ns
@@ -90,15 +90,15 @@ theorem refuted {A B : List FPInst} (z : Regs) (u v : BitVec 32) (ne : v ≠ u)
   rw [e, e'] at r'
   exact ne r'
 
-theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') : FPSim D (det A) (det B) D' := by
-  have s := FPSim.base (ChoicesSim.det h)
+theorem plain {D D' : Rel} {A B : List Inst} (h : InstsSim D A B D') : FPSim D [] (det A) (det B) D' [] := by
+  have s := (FPSim.base (F := []) (ChoicesSim.det h)).forget
   rwa [List.map_map, List.map_map] at s
 
 /-- The same expression on both sides, with other register numbers. -/
 theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o : Nat × Nat × Nat}
     (same : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) []) o.1 o.2.1 =
       symExec B (initSym (ins.map fun x => (x.1, x.2.2)) []) o.1 o.2.2)
-    (ok : regionOK D A B ins [] [] [o] D' = true) : FPSim D (det A) (det B) D' :=
+    (ok : regionOK D A B ins [] [] [o] D' = true) : FPSim D [] (det A) (det B) D' [] :=
   plain (.region (regionRule_refl same) ok)
 
 /-! ## 29C01 -/
@@ -106,14 +106,14 @@ theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o
 theorem trip_f16_f64 : (function trip16).Refines (function keep16) :=
   proved (D := { kill := 0xfc }) (.append (.append (plain (.same (D := {}) (by decide +kernel)))
     (.region (D' := { kill := 0xfc, pairs := [(16, 3, 1)] })
-      (trip_region (a := .half) (b := .double) (by decide) 1 1 2 3 6 7) (by decide +kernel)))
+      (trip_region (a := .half) (b := .double) (by decide) 1 1 2 3) (by decide +kernel)))
     (moved (A := write 3 4) (B := write 1 2) (ins := [(16, 3, 1)]) (o := (32, vgpr4, vgpr4)) rfl (by decide +kernel)))
     (by decide +kernel)
 
 theorem trip_f32_f64 : (function (trip32 .double)).Refines (function keep32) :=
   proved (D := { kill := 0xfe }) (.append (.append (plain (.same (D := {}) (by decide +kernel)))
     (.region (D' := { kill := 0xfe, pairs := [(32, 2, 0)] })
-      (trip_region (a := .single) (b := .double) (by decide) 0 0 1 2 4 5) (by decide +kernel)))
+      (trip_region (a := .single) (b := .double) (by decide) 0 0 1 2) (by decide +kernel)))
     (moved (A := [⟨32, vgpr4, .input 2⟩]) (B := [⟨32, vgpr4, .input 0⟩]) (ins := [(32, 2, 0)])
       (o := (32, vgpr4, vgpr4)) rfl (by decide +kernel)))
     (by decide +kernel)
@@ -127,7 +127,7 @@ theorem step {a b : FPFormat} (env : FPEnv) (n : Nat) {x : BitVec a.width} {y : 
 
 /-- 1 + 2⁻²³ becomes 1. -/
 theorem narrow_f32_f16 : (function (trip32 .half)).Refuted (function keep32) :=
-  refuted (entryRegs [(32, vgpr0, 0x3f800001)]) 0x3f800001 0x3f800000 (by decide) (by decide) (by decide)
+  refuted (entryRegs [(32, vgpr0, 0x3f800001)]) 0x3f800001 0x3f800000 (by decide)
     (fun _ => ⟨_, rfl, rfl⟩) fun env ns => ⟨_, rfl, by
       have s := step (a := .single) (b := .half) (x := 0x3f800001) (y := 0x3c00) env
         (ns.tail.headD 0 % 2 ^ FPFormat.half.coins) (by decide +kernel)
@@ -137,7 +137,7 @@ theorem narrow_f32_f16 : (function (trip32 .half)).Refuted (function keep32) :=
       kernel_exact t⟩
 
 theorem narrow_f32_bf16 : (function (trip32 .bfloat)).Refuted (function keep32) :=
-  refuted (entryRegs [(32, vgpr0, 0x3f800001)]) 0x3f800001 0x3f800000 (by decide) (by decide) (by decide)
+  refuted (entryRegs [(32, vgpr0, 0x3f800001)]) 0x3f800001 0x3f800000 (by decide)
     (fun _ => ⟨_, rfl, rfl⟩) fun env ns => ⟨_, rfl, by
       have s := step (a := .single) (b := .bfloat) (x := 0x3f800001) (y := 0x3f80) env
         (ns.tail.headD 0 % 2 ^ FPFormat.bfloat.coins) (by decide +kernel)
@@ -152,7 +152,7 @@ theorem truncated_half {x : BitVec 32} {y : BitVec 16}
     (h : (FPFormat.single.isNaN x.toNat == false && castValue .single .half x.toNat == y.toNat) = true) :
     (function (truncated .half x)).Refines (function (word y)) := by
   refine proved (D := { kill := 0x1f }) (.append (.region (D' := { kill := 0x1f, pairs := [(16, 1, 0)] }) (ins := [])
-    (outs := [(16, 1, 0)]) (.of_coins rfl rfl fun env so sn _ ns => ⟨[], ?_⟩)
+    (outs := [(16, 1, 0)]) (.of_coins fun env so sn _ ns => ⟨[], ?_⟩)
     (by kernel_exact Eq.refl true))
     (moved (ins := [(16, 1, 0)]) (o := (32, vgpr4, vgpr4)) rfl (by decide +kernel))) (by decide +kernel)
   show ∃ tn, _ ∧ _
@@ -166,7 +166,7 @@ theorem truncated_bfloat {x : BitVec 32} {y : BitVec 16}
     (h : (FPFormat.single.isNaN x.toNat == false && castValue .single .bfloat x.toNat == y.toNat) = true) :
     (function (truncated .bfloat x)).Refines (function (word y)) := by
   refine proved (D := { kill := 0x1f }) (.append (.region (D' := { kill := 0x1f, pairs := [(16, 1, 0)] }) (ins := [])
-    (outs := [(16, 1, 0)]) (.of_coins rfl rfl fun env so sn _ ns => ⟨[], ?_⟩)
+    (outs := [(16, 1, 0)]) (.of_coins fun env so sn _ ns => ⟨[], ?_⟩)
     (by kernel_exact Eq.refl true))
     (moved (ins := [(16, 1, 0)]) (o := (32, vgpr4, vgpr4)) rfl (by decide +kernel))) (by decide +kernel)
   show ∃ tn, _ ∧ _
@@ -193,21 +193,21 @@ theorem zext {v : Value 16} {y : BitVec 16} (h : v = .val y) :
     resizeVal (w := 32) false v = .val (y.setWidth 32) := h ▸ rfl
 
 theorem tie_f16_up : (function (truncated .half 0x3f801000)).Refuted (function (word 0x3c01)) :=
-  refuted (entryRegs []) 0x3c01 0x3c00 (by decide) (by decide) (by decide) (fun _ => ⟨_, rfl, rfl⟩)
+  refuted (entryRegs []) 0x3c01 0x3c00 (by decide) (fun _ => ⟨_, rfl, rfl⟩)
     fun env ns => ⟨_, rfl, by
       have s := zext (step (a := .single) (b := .half) (x := 0x3f801000) (y := 0x3c00) env
         (ns.tail.headD 0 % 2 ^ FPFormat.half.coins) (by decide +kernel))
       kernel_exact s⟩
 
 theorem tie_bf16_up : (function (truncated .bfloat 0x3f808000)).Refuted (function (word 0x3f81)) :=
-  refuted (entryRegs []) 0x3f81 0x3f80 (by decide) (by decide) (by decide) (fun _ => ⟨_, rfl, rfl⟩)
+  refuted (entryRegs []) 0x3f81 0x3f80 (by decide) (fun _ => ⟨_, rfl, rfl⟩)
     fun env ns => ⟨_, rfl, by
       have s := zext (step (a := .single) (b := .bfloat) (x := 0x3f808000) (y := 0x3f80) env
         (ns.tail.headD 0 % 2 ^ FPFormat.bfloat.coins) (by decide +kernel))
       kernel_exact s⟩
 
 theorem f16_midpoint_bf16 : (function (truncated .bfloat 0x3f801001)).Refuted (function (word 0x3f81)) :=
-  refuted (entryRegs []) 0x3f81 0x3f80 (by decide) (by decide) (by decide) (fun _ => ⟨_, rfl, rfl⟩)
+  refuted (entryRegs []) 0x3f81 0x3f80 (by decide) (fun _ => ⟨_, rfl, rfl⟩)
     fun env ns => ⟨_, rfl, by
       have s := zext (step (a := .single) (b := .bfloat) (x := 0x3f801001) (y := 0x3f80) env
         (ns.tail.headD 0 % 2 ^ FPFormat.bfloat.coins) (by decide +kernel))
@@ -230,12 +230,12 @@ theorem twice_value (env : FPEnv) (n m : Nat) :
 def witness : Regs := entryRegs [(64, vgpr0_vgpr1, 0x3ff0020000008000)]
 
 theorem round_twice : (function direct).Refuted (function twice) :=
-  refuted witness 0x3c00 0x3c01 (by decide) (by decide) (by decide)
+  refuted witness 0x3c00 0x3c01 (by decide)
     (fun env => ⟨_, rfl, by kernel_exact twice_value env 0 0⟩)
     fun env ns => ⟨_, rfl, by kernel_exact once_value env (ns.tail.headD 0 % 2 ^ FPFormat.half.coins)⟩
 
 theorem round_once : (function twice).Refuted (function direct) :=
-  refuted witness 0x3c01 0x3c00 (by decide) (by decide) (by decide)
+  refuted witness 0x3c01 0x3c00 (by decide)
     (fun env => ⟨_, rfl, by kernel_exact once_value env 0⟩)
     fun env ns => ⟨_, rfl, by
       kernel_exact twice_value env (ns.tail.headD 0 % 2 ^ FPFormat.single.coins)
@@ -249,7 +249,7 @@ theorem narrowed_value (env : FPEnv) (n : Nat) :
 
 /-- The value directly below 2: the integer is 1. The nearest `f16` value is 2. -/
 theorem narrow_then_integer : (function whole).Refuted (function narrowed) :=
-  refuted (entryRegs [(32, vgpr0, 0x3fffffff)]) 2 1 (by decide) (by decide) (by decide)
+  refuted (entryRegs [(32, vgpr0, 0x3fffffff)]) 2 1 (by decide)
     (fun env => ⟨_, rfl, by kernel_exact narrowed_value env 0⟩)
     fun _ _ => ⟨_, rfl, by
       have s : truncateFP (w := 32) true (.val 0x3fffffff#32) = .val 1 := by decide +kernel

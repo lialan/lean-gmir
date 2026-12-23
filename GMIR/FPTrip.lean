@@ -1,5 +1,4 @@
 import GMIR.FPExact
-import GMIR.FPProgram
 
 /-!
 A test of one pattern for `G_FPTRUNC (G_FPEXT x)` (Phase 2.9, 29A08).

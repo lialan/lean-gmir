@@ -7,14 +7,14 @@
     references   tests against a reference that shares no code with the executor
     open         the missing part, with the stage that supplies it
 
-A name in `production` or `functions` is a name of tests/float_cases.py, tests/float_arith_cases.py or
+A name in `production` or `functions` is a name of tests/float_site_cases.py, tests/float_arith_cases.py or
 tests/fused_cases.py. `Ledger` in tests/test_region_fused.py tests that each name exists, that each pair has one row,
 and that each theorem has an audit of its axioms.
 """
 from float_arith_cases import ARITH, CLASSES, RELATIONS, SIGNS
 from fused_cases import EXTREME_CASES, FUSION_CASES
 
-AXIOM_LISTS = ("tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionFused.lean")
+AXIOM_LISTS = ("tests/RegionFloatSites.lean", "tests/RegionArith.lean", "tests/RegionFused.lean")
 C2 = "2.6 C2: production verdict and strict replay for a function with a choice"
 SELF = ("self_equal", "self_ordered", "self_not_nan")
 

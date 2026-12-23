@@ -15,6 +15,7 @@ import region_choice
 import region_chunks
 import float_env
 import region_compose
+import region_float_search
 import region_cycle
 import region_facts
 import region_memory
@@ -452,7 +453,9 @@ class Case:
         try:
             sides = region_program.programs({"old": self.old.doc, "new": self.new.doc})
             inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
-            found = region_choice.find_refutation(sides["old"], sides["new"], inputs)
+            # A conversion has too many NaN results for a list, so its search has symbolic bits.
+            search = region_float_search if sides["old"].FLOATS else region_choice
+            found = search.find_refutation(sides["old"], sides["new"], inputs)
         except (region_program.Unsupported, RegionError) as exc:
             self.function = dict(status="UNSUPPORTED", reason=str(exc)[:400])
             return
@@ -489,8 +492,8 @@ class Case:
                 names = [(x["certificate"], x["rewrite"]) for x in [*records, *doc.get("contexts", ())] if x["certificate"]]
             else:
                 names = [(name, evidence.statement_name(name)) for name in evidence.planned(doc)]
-                if not names and not self.ready():
-                    # Without a planned step, strict replay needs a certificate of each region.
+                if not evidence.alone(doc) and not self.ready():
+                    # Without a step that has its own rule, strict replay needs a certificate of each region.
                     raise region_compose.Failure("a region has no certificate")
             if self.contract["conclusion"] == contract.TOTAL:
                 # The total conclusion also needs old-side termination. Without a rank the row stays as it is.

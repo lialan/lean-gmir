@@ -17,6 +17,8 @@ result to a register. The consequences are the choice rules of the model:
 | `freeze` | `G_FREEZE` | the operand, or any defined value for poison |
 | `anyext` | `G_ANYEXT` | the operand in the low bits, any high bits, poison for poison |
 | `use` | one use of a register that `IMPLICIT_DEF` defines on some paths only | the register, or any defined value if its flag is 1 |
+| `call` | an operation whose result set is a function of the operand and a choice number, for example a conversion (GMIR/FPProgram.lean) | one of the results, poison for poison |
+| `call₂`, `call₃` | the same for two and three operands, for example G_FADD and G_FMA | one of the results, poison for a poison operand |
 
 `IMPLICIT_DEF` defines a register without a value, and "each use may observe a
 different value" (TargetOpcodes.def). So its site is not at the definition: the
@@ -50,6 +52,25 @@ def useValue {w : Nat} (flag : Value 1) (x : Value w) (choice : BitVec w) : Valu
   | .poison => .poison
   | .val b => if b = 1#1 then .val choice else x
 
+/-- The value of a `call`. A poison operand gives poison. -/
+def siteValue {v : Nat} (w : Nat) (run : Nat → Nat → Nat) (n : Nat) : Value v → Value w
+  | .poison => .poison
+  | .val x => .val (BitVec.ofNat w (run x.toNat n))
+
+/-- The value of a `call₂`. Each poison operand gives poison. -/
+def siteValue₂ {v : Nat} (w : Nat) (run : Nat → Nat → Nat → Nat) (n : Nat) : Value v → Value v → Value w
+  | .val x, .val y => .val (BitVec.ofNat w (run x.toNat y.toNat n))
+  | .val _, .poison => .poison
+  | .poison, _ => .poison
+
+/-- The value of a `call₃`. Each poison operand gives poison. -/
+def siteValue₃ {v : Nat} (w : Nat) (run : Nat → Nat → Nat → Nat → Nat) (n : Nat) :
+    Value v → Value v → Value v → Value w
+  | .val x, .val y, .val z => .val (BitVec.ofNat w (run x.toNat y.toNat z.toNat n))
+  | .val _, .val _, .poison => .poison
+  | .val _, .poison, _ => .poison
+  | .poison, _, _ => .poison
+
 inductive ChoiceInst where
   | det (i : Inst)
   | pick (w dst : Nat)
@@ -58,6 +79,11 @@ inductive ChoiceInst where
   | anyext (v w dst src : Nat)
   /-- `flag` is a register of width 1. -/
   | use (w dst src flag : Nat)
+  /-- `run x n` is the result for the operand `x` and the choice number `n`, and `n` has `c` bits.
+      The name identifies the function in a report only. -/
+  | call (name : String) (v w c : Nat) (run : Nat → Nat → Nat) (dst src : Nat)
+  | call₂ (name : String) (v w c : Nat) (run : Nat → Nat → Nat → Nat) (dst a b : Nat)
+  | call₃ (name : String) (v w c : Nat) (run : Nat → Nat → Nat → Nat → Nat) (dst a b d : Nat)
 
 /-- One execution with the choice number `n`. Each value of width `w` is
     `BitVec.ofNat w n` for some `n`. A deterministic instruction ignores `n`. -/
@@ -67,6 +93,9 @@ def ChoiceInst.run (s : Regs) (n : Nat) : ChoiceInst → Option Regs
   | .freeze w dst src => some (s.set w dst (GMIR.freeze (s w src) (BitVec.ofNat w n)))
   | .anyext v w dst src => some (s.set w dst (GMIR.anyext (s v src) (BitVec.ofNat w n)))
   | .use w dst src flag => some (s.set w dst (useValue (s 1 flag) (s w src) (BitVec.ofNat w n)))
+  | .call _ v w c run dst src => some (s.set w dst (siteValue w run (n % 2 ^ c) (s v src)))
+  | .call₂ _ v w c run dst a b => some (s.set w dst (siteValue₂ w run (n % 2 ^ c) (s v a) (s v b)))
+  | .call₃ _ v w c run dst a b d => some (s.set w dst (siteValue₃ w run (n % 2 ^ c) (s v a) (s v b) (s v d)))
 
 def ChoiceInst.def : ChoiceInst → Nat × Nat
   | .det i => (i.w, i.dst)
@@ -74,6 +103,9 @@ def ChoiceInst.def : ChoiceInst → Nat × Nat
   | .freeze w dst _ => (w, dst)
   | .anyext _ w dst _ => (w, dst)
   | .use w dst _ _ => (w, dst)
+  | .call _ _ w _ _ dst _ => (w, dst)
+  | .call₂ _ _ w _ _ dst _ _ => (w, dst)
+  | .call₃ _ _ w _ _ dst _ _ _ => (w, dst)
 
 /-- The possible results of an instruction list. `none` is undefined behavior.
     Each instruction has its own choice number. -/
@@ -246,6 +278,10 @@ theorem ChoiceInst.run_keep {i : ChoiceInst} {s t : Regs} {n : Nat} (e : i.run s
     subst e
     exact Regs.set_other _ _ _ _ _ _ fun ⟨a, b⟩ => h (by simp [ChoiceInst.def, a, b])
   | use w' d x f =>
+    simp only [ChoiceInst.run, Option.some.injEq] at e
+    subst e
+    exact Regs.set_other _ _ _ _ _ _ fun ⟨a, b⟩ => h (by simp [ChoiceInst.def, a, b])
+  | call | call₂ | call₃ =>
     simp only [ChoiceInst.run, Option.some.injEq] at e
     subst e
     exact Regs.set_other _ _ _ _ _ _ fun ⟨a, b⟩ => h (by simp [ChoiceInst.def, a, b])
@@ -963,6 +999,10 @@ def ChoiceInst.numbers (s : Regs) : ChoiceInst → List Nat
   | .use w _ _ flag => match s 1 flag with
     | .poison => [0]
     | .val b => if b = 1#1 then List.range (2 ^ w) else [0]
+  | .call _ v _ c _ _ src => match s v src with
+    | .poison => [0]
+    | .val _ => List.range (2 ^ c)
+  | .call₂ _ _ _ c _ _ _ _ | .call₃ _ _ _ c _ _ _ _ _ => List.range (2 ^ c)
 
 /-- Every result of one instruction. -/
 def ChoiceInst.outcomes (s : Regs) (i : ChoiceInst) : List (Option Regs) :=
@@ -1025,6 +1065,12 @@ theorem ChoiceInst.run_mem (i : ChoiceInst) (s : Regs) (n : Nat) : i.run s n ∈
       · exact ⟨_, by simpa only [ChoiceInst.numbers, e, h, ite_true] using mod_mem_range w n,
           by simp only [ChoiceInst.run, ofNat_mod]⟩
       · exact ⟨0, by simp [ChoiceInst.numbers, e, h], by simp [ChoiceInst.run, e, useValue, h]⟩
+  | call _ v w c run d x =>
+    cases e : s v x with
+    | poison => exact ⟨0, by simp [ChoiceInst.numbers, e], by simp only [ChoiceInst.run, e, siteValue]⟩
+    | val b => exact ⟨n % 2 ^ c, by simpa only [ChoiceInst.numbers, e] using mod_mem_range c n,
+        by simp only [ChoiceInst.run, Nat.mod_mod]⟩
+  | call₂ _ _ _ c | call₃ _ _ _ c => exact ⟨_, mod_mem_range c n, by simp only [ChoiceInst.run, Nat.mod_mod]⟩
 
 /-- Every result of an instruction list. The size is exponential in the choice
     bits of the source, so this evidence is only for small sites of the source. -/
@@ -1135,6 +1181,12 @@ def ChoiceInst.json : ChoiceInst → Json
   | .freeze w dst src => toJson [toJson "freeze", toJson w, toJson dst, toJson src]
   | .anyext v w dst src => toJson [toJson "anyext", toJson v, toJson w, toJson dst, toJson src]
   | .use w dst src flag => toJson [toJson "use", toJson w, toJson dst, toJson src, toJson flag]
+  | .call name v w c _ dst src =>
+    toJson [toJson "call", toJson name, toJson v, toJson w, toJson c, toJson dst, toJson src]
+  | .call₂ name v w c _ dst a b =>
+    toJson [toJson "call2", toJson name, toJson v, toJson w, toJson c, toJson dst, toJson a, toJson b]
+  | .call₃ name v w c _ dst a b d =>
+    toJson [toJson "call3", toJson name, toJson v, toJson w, toJson c, toJson dst, toJson a, toJson b, toJson d]
 
 def ChoiceProgram.json (p : ChoiceProgram) : Json :=
   Json.mkObj [("schema", "LeanChoiceProgram/v1"), ("blocks", toJson (p.blocks.map fun b =>

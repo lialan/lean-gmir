@@ -256,26 +256,42 @@
     "f32": {
      "kind": "T I",
      "expected": "The 13 patterns +0, -0, 1, 0x007fffff, 0x00800000, 0x7f7fffff, both infinities, a quiet and a signaling NaN of each sign, and 1.0 have different classes or values, and no import changes a bit",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a01",
+      "test_region_float.Import.test_a_constant_keeps_its_bits",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "f16": {
      "kind": "T I",
      "expected": "The same boundaries: 0x0001, 0x03ff, 0x0400, 0x7bff, 0x7c00, 0x7c01, 0x7e00 and their negative forms",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a01",
+      "test_region_float.Import.test_a_constant_keeps_its_bits",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "bf16": {
      "kind": "T I",
      "expected": "The same boundaries: 0x0001, 0x007f, 0x0080, 0x7f7f, 0x7f80, 0x7f81, 0x7fc0 and their negative forms",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a01",
+      "test_region_float.Import.test_a_constant_keeps_its_bits",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "f64": {
      "kind": "T I",
      "expected": "The same boundaries with 52 fraction bits",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a01",
+      "test_region_float.Import.test_a_constant_keeps_its_bits",
+      "test_region_float.Lean.test_theorems"
+     ]
     }
    }
   },
@@ -285,14 +301,20 @@
     "typed": {
      "kind": "P",
      "expected": "0x3c00 extends to 1.0 from f16 and to 2^-7 from bf16",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a02",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "untyped": {
      "kind": "G",
      "expected": "The same bits with the type s16 or i16 get no verdict, with a reason that names the format",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a02",
+      "test_region_float.Import.test_a_type_without_a_format_names_the_gap"
+     ]
     }
    }
   },
@@ -302,14 +324,19 @@
     "bitcast": {
      "kind": "P",
      "expected": "Two bitcasts to the value",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a03"
+     ]
     },
     "zero": {
      "kind": "R",
      "expected": "+0 to -0 in the bits of the result, although G_FCMP oeq is true for them",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a03",
+      "test_region_float.Lean.test_theorems"
+     ]
     }
    }
   },
@@ -319,14 +346,21 @@
     "bridge": {
      "kind": "T",
      "expected": "Each primitive that a verdict uses has a theorem that connects it with the named format",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Lean.test_theorems",
+      "test_region_float.Lean.test_the_python_results_are_the_lean_results",
+      "test_region_float.Semantics.test_finite_results"
+     ]
     },
     "target": {
      "kind": "G",
      "expected": "No flush or NaN rule of an AMDGPU instruction mode is in the general rule of an opcode",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Environments.test_29a04",
+      "test_region_float.Import.test_environments"
+     ]
     }
    }
   },
@@ -336,20 +370,27 @@
     "narrow": {
      "kind": "P",
      "expected": "extend and truncate, to the value, in f16 and bf16",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a05"
+     ]
     },
     "widen": {
      "kind": "R",
      "expected": "The value, to extend and truncate, for a signaling NaN and for a quiet NaN with a payload",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a05"
+     ]
     },
     "set": {
      "kind": "T",
      "expected": "The set of permitted NaN results is exactly the set of LangRef.md, for each set of extra payloads",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Lean.test_theorems",
+      "test_region_float.Semantics.test_nan_results"
+     ]
     }
    }
   },
@@ -359,14 +400,19 @@
     "split": {
      "kind": "R",
      "expected": "Two reads of one conversion, to two conversions. The refutation excludes each choice of the source",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a06",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "merge": {
      "kind": "P",
      "expected": "Two conversions, to two reads of one",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a06"
+     ]
     }
    }
   },
@@ -376,20 +422,29 @@
     "sign": {
      "kind": "P",
      "expected": "G_FNEG and G_FABS keep the quiet bit and the payload",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a07",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "canonicalize": {
      "kind": "R",
      "expected": "Removal and addition of G_FCANONICALIZE at a signaling NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a07",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "math": {
      "kind": "T",
      "expected": "G_FPEXT and G_FPTRUNC have the four results of LangRef.md: preferred, quieted, unchanged, extra",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Lean.test_theorems",
+      "test_region_float.Semantics.test_nan_results"
+     ]
     }
    }
   },
@@ -399,20 +454,28 @@
     "format": {
      "kind": "G",
      "expected": "The historical pair has lanes of the type s16. This is no format, so there is no verdict",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a08",
+      "test_region_float.Import.test_a_type_without_a_format_names_the_gap"
+     ]
     },
     "f16": {
      "kind": "T",
      "expected": "With f16 lanes the combine is permitted. The opposite direction is not, at 0x7c01 and 0x7e01",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Production.test_29a08",
+      "test_region_float.Lean.test_theorems"
+     ]
     },
     "bf16": {
      "kind": "T",
      "expected": "With bf16 lanes 0x7c01 and 0x7e01 are finite, so each conversion has one result",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_float.Lean.test_theorems"
+     ]
     }
    }
   },

@@ -480,6 +480,8 @@ def coined : ChoiceInst × Nat → Inst
   | (.anyext v w d s, k) => ⟨w, d, .bin .or (.resize false (.input s : Expr v))
       (.bin .and (.input k) (.lit (~~~((BitVec.allOnes v).setWidth w))))⟩
   | (.use w d s f, k) => ⟨w, d, .select (.input f) (.input k) (.input s)⟩
+  -- `freshFor` refuses a `call`, because it has no expression.
+  | (.call _ _ w _ _ d _, k) | (.call₂ _ _ w _ _ d _ _, k) | (.call₃ _ _ w _ _ d _ _ _, k) => ⟨w, d, .input k⟩
 
 def coinOf : ChoiceInst × Nat → List (Nat × Nat)
   | (.det _, _) => []
@@ -487,6 +489,7 @@ def coinOf : ChoiceInst × Nat → List (Nat × Nat)
   | (.freeze w _ _, k) => [(w, k)]
   | (.anyext _ w _ _, k) => [(w, k)]
   | (.use w _ _ _, k) => [(w, k)]
+  | (.call _ _ w _ _ _ _, k) | (.call₂ _ _ w _ _ _ _ _, k) | (.call₃ _ _ w _ _ _ _ _ _, k) => [(w, k)]
 
 def notCoin (C : List (Nat × Nat)) : Nat → Nat → Bool := fun w r => !decide ((w, r) ∈ C)
 
@@ -501,6 +504,7 @@ def freshFor (C : List (Nat × Nat)) (i : ChoiceInst) : Bool :=
     | .freeze w _ s => notCoin C w s
     | .anyext v _ _ s => notCoin C v s
     | .use w _ s f => notCoin C w s && notCoin C 1 f
+    | .call .. | .call₂ .. | .call₃ .. => false
 
 theorem over_set {C : List (Nat × Nat)} {c : (w : Nat) → Nat → BitVec w} {s : Regs} {w d : Nat}
     {x : Value w} (h : (w, d) ∉ C) : over C c (s.set w d x) = (over C c s).set w d x := by
@@ -607,6 +611,7 @@ theorem coined_run {C : List (Nat × Nat)} {i : ChoiceInst} {k n : Nat} {s : Reg
     | poison => rfl
     | val b =>
       rcases BitVec.eq_zero_or_eq_one b with q | q <;> subst q <;> simp [choose, useValue]
+  | call | call₂ | call₃ => cases reads
 
 /-- Each coin of a `freeze` is refined from the operand, along the run from `s`. -/
 def Tracked (c : (w : Nat) → Nat → BitVec w) : List (ChoiceInst × Nat) → Regs → Prop

@@ -42,7 +42,7 @@ FAMILY = Family(
                     limits=lambda outs, ins, extra, args: outs[0] >= 2)
           for name, lean, less in (("G_UCMP", ".cmp3 false {0} {1}", "ult"), ("G_SCMP", ".cmp3 true {0} {1}", "slt"))),
         Operation("G_SELECT", 3, lambda outs, ins, extra: ins[1] == ins[2] == outs[0], ".select {0} {1} {2}", select, True,
-                  defined=True, raw=True, transparent=True, limits=lambda outs, ins, extra, args: ins[0] == 1),
+                  defined=True, raw=True, transparent=True, formats=True, limits=lambda outs, ins, extra, args: ins[0] == 1),
     ),
     tests=("test_control", "test_region_alignment"),
     document="docs/families/compare.md",

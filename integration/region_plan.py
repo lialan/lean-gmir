@@ -19,6 +19,7 @@ compares it with the certificate. Nothing here is trusted.
 """
 import random
 
+from region_core import evidence
 from region_core.canon import sha256
 from region_core.exec import POISON
 from region_core.exec import Unsupported as NotExecutable
@@ -29,6 +30,7 @@ import region_compose
 import region_traps
 from region_choice import high_bits, is_site, plannable
 from region_compose import Failure, fail, literal, reads
+from region_float import floating
 from region_graph import Syntax
 from region_program import LOCATIONS, UP, can_trap, opcode, signature, target
 from region_semantics import function, traps
@@ -151,17 +153,23 @@ class Window:
         found += [k for k in observed if k not in own]
         return [k for k in dict.fromkeys(found) if self.constant(side, *k) is None]
 
-    def guess(self):
-        """Pair the outside registers that only one side has. The code before the window must give the relation."""
+    def guess(self, value=None):
+        """Pair the outside registers that only one side has. The code before the window must give the relation.
+
+        `value` gives a number for the value of a register, if the caller knows one. Equal values are the first choice.
+        """
         old = self.outer("old", self.olds, [(w, a) for w, a, _ in self.outs])
         new = self.outer("new", self.news, [(w, b) for w, _, b in self.outs])
         left = [k for k in old if not (k in new and self.paired(*k))]
         right = [k for k in new if not (k in old and self.paired(*k))]
-        for w, a in left:
-            mates = [b for v, b in right if v == w and not (self.paired(w, a) and self.paired(w, b))]
-            if mates:
-                right.remove((w, mates[0]))
-                self.alias["old", w, a] = self.alias["new", w, mates[0]] = a, mates[0]
+        for exact in (True, False) if value else (False,):
+            for w, a in list(left):
+                mates = [b for v, b in right if v == w and not (self.paired(w, a) and self.paired(w, b)) and (
+                    not exact or value("old", (w, a)) == value("new", (w, b)) is not None)]
+                if mates:
+                    left.remove((w, a))
+                    right.remove((w, mates[0]))
+                    self.alias["old", w, a] = self.alias["new", w, mates[0]] = a, mates[0]
 
     def new_side(self):
         """`coined` for each new instruction. Return the registers, the coins and the followed coins."""
@@ -527,9 +535,7 @@ class PlannedComposer(region_compose.Composer):
                 units.append(unit)
                 end -= 1
                 continue
-            start = end - 1
-            while start and self.free(b, start - 1):
-                start -= 1
+            start = self.begin(b, end)
             made = self.window(b, start, end, needs)
             if made is None:
                 self.grow(b, start, end, trail)
@@ -537,10 +543,17 @@ class PlannedComposer(region_compose.Composer):
             written = {side: set(unit_w) for side, unit_w in (
                 ("old", [w for u in made for w in u["wo"]]), ("new", [w for u in made for w in u["wn"]]))}
             needs = {n for n in needs if (n[0], n[1]) not in written["old"] and (n[0], n[2]) not in written["new"]}
-            needs |= {n for u in made if u["kind"] == "planned" for n in u["ins"]}
+            needs |= {n for u in made if u["kind"] in ("planned", "float") for n in u["ins"]}
             units.extend(reversed(made))
             end = start
         return units[::-1], needs
+
+    def begin(self, b, end):
+        """The first row of the window that ends at `end`."""
+        start = end - 1
+        while start and self.free(b, start - 1):
+            start -= 1
+        return start
 
     def free(self, b, at):
         """The row belongs to a window: it has no partner, or a window took it."""
@@ -566,13 +579,16 @@ class PlannedComposer(region_compose.Composer):
             numbers = [n for p in (self.old, self.new) for n in p.names.values() if n < LOCATIONS]
             window = Window(olds, news, outs, self.constant, self.paired, max(numbers, default=0) + 1)
             if self.guesses:
-                window.guess()
+                self.relate(window)
             self.solved[key] = window.solve()
         found = self.solved[key]
         if found is None:
             return None
         lits = [[(*target(i), literal(i)) for i in insts if literal(i) is not None] for insts in (olds, news)]
         return [dict(found, kind="planned", old=len(olds), new=len(news), wo=wo, wn=wn, lo=lits[0], ln=lits[1])]
+
+    def relate(self, window):
+        window.guess()
 
     def grow(self, b, start, end, trail):
         """Add unchanged instructions to a window without a plan.
@@ -612,8 +628,8 @@ class PlannedComposer(region_compose.Composer):
         self.facts()
 
 
-def proposal(graphs, coverage, instances, guesses, forced=()):
-    composer = PlannedComposer(graphs, coverage, instances)
+def proposal(kind, graphs, coverage, instances, guesses, forced=()):
+    composer = kind(graphs, coverage, instances)
     composer.guesses = guesses
     composer.forced |= set(forced)
     composer.finish(composer.arrange())
@@ -633,7 +649,7 @@ def anchored(graphs, coverage, instances, guesses, first):
              and plannable(insts[at][2][1])]
     for at in plain[:ANCHORS]:
         try:
-            composer, doc = proposal(graphs, coverage, instances, guesses, [at])
+            composer, doc = proposal(type(first), graphs, coverage, instances, guesses, [at])
         except Failure:
             continue
         if any(u["kind"] == "planned" for part in composer.units for u in part):
@@ -643,15 +659,18 @@ def anchored(graphs, coverage, instances, guesses, first):
 
 def compose(graphs, coverage, instances):
     """Return the document and the statements that it needs, or raise `Failure` or `Unsupported`."""
+    kind = PlannedComposer
+    if any(floating(graphs[s]) for s in ("old", "new")):
+        from region_float_search import FloatComposer as kind
     for guesses in (True, False):
         try:
-            composer, doc = proposal(graphs, coverage, instances, guesses)
+            composer, doc = proposal(kind, graphs, coverage, instances, guesses)
         except Failure:
             # A guessed pair of registers can have no relation. Then the windows must grow.
             if guesses:
                 continue
             raise
-        if not any(u["kind"] == "planned" for part in composer.units for u in part):
+        if not evidence.alone(doc):
             composer, doc = anchored(graphs, coverage, instances, guesses, composer) or (composer, doc)
         texts = [u["text"] for part in composer.units for u in part if u["kind"] == "planned"]
         return doc, list(dict.fromkeys(texts))

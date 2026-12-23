@@ -755,7 +755,7 @@ theorem ChoiceInst.fact_sound {i : ChoiceInst} {look : Nat → Nat → Option Fa
     obtain ⟨g, eg, rfl⟩ := e
     simp only [ChoiceInst.def, Regs.set_same]
     exact (ok v a g eg).widen _
-  | pick | freeze | use => cases e
+  | pick | freeze | use | call | call₂ | call₃ => cases e
 
 /-- The facts after a list of instructions. A register that has no rule has no fact. -/
 def factsAfter : List ChoiceInst → (Nat → Nat → Option Fact) → Nat → Nat → Option Fact
@@ -796,7 +796,7 @@ theorem totalList_runs {B : List ChoiceInst} (h : totalList B = true) : ∀ {s :
       | det i =>
         have safe := Expr.traps_of_not_canTrap i.e s.env (by simpa using h.1)
         simp [ChoiceInst.run, Inst.exec, safe] at e
-      | pick | freeze | anyext | use => cases e
+      | pick | freeze | anyext | use | call | call₂ | call₃ => cases e
     | cons _ rest => exact ih h.2 rest
 
 /-- The low `n` bits of both facts are the same known bits, and `g` holds whenever `f` has a root that is not poison. -/

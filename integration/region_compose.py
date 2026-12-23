@@ -91,7 +91,7 @@ def matching(block, graphs, plans=False):
 
     A side can load one constant several times. A constant without a partner of its own stays on its side
     alone (`spare`), and so does an instruction that nothing reads. Another instruction without a partner has no
-    rule, but `region_plan` can put it into a window (`plans`).
+    rule, but `region_plan` can put it into a window, and `region_float_search` has a step for a conversion (`plans`).
     """
     pairs, used = [], dict(old=set(), new=set())
     for a, b in sorted(map(tuple, block["map"])):
@@ -231,7 +231,8 @@ class Composer:
         self.kill = set()
         for units in self.units:
             for unit in units:
-                if unit["kind"] in ("oldOnly", "newOnly", "region", "planned"):
+                if unit["kind"] in ("oldOnly", "newOnly", "region", "planned", "float") or \
+                        unit["kind"] in ("site", "congruent") and unit["wo"] != unit["wn"]:
                     self.kill.update(unit["wo"] + unit["wn"])
         for b in range(len(old.blocks)):
             for xs, ys in self.edges(b):
@@ -240,7 +241,7 @@ class Composer:
         self.needed = dict(old=set(), new=set())
         for units in self.units:
             for unit in units:
-                if unit["kind"] in ("region", "congruent", "planned"):
+                if unit["kind"] in ("region", "congruent", "planned", "float"):
                     self.needed["old"].update((w, i) for w, i, _ in unit["ca"])
                     self.needed["new"].update((w, i) for w, i, _ in unit["cb"])
                 elif unit.get("divisor"):
@@ -305,13 +306,17 @@ class Composer:
                 live = set(ends[b]).union(*(entry[t] for t in targets if 0 <= t < count))
                 row = [live]
                 for inst in reversed(insts):
-                    live = (live - {target(inst)}) | set(reads(inst))
+                    live = (live - {target(inst)}) | set(reads(inst)) | self.recalled(side, b, inst)
                     row.append(live)
                 rows.append(row[::-1])
                 if live != entry[b]:
                     entry[b], changed = live, True
             self.after[side] = rows[::-1]
         return entry
+
+    def recalled(self, side, b, inst):
+        """The registers that the rule of this instruction reads and the instruction does not."""
+        return set()
 
     def prune(self, facts, old, new):
         pairs, co, cn, flips = facts
@@ -427,7 +432,7 @@ class Composer:
     def site_unit(self, a, b):
         """One choice on each side. The old choice follows the new one (`ChoicesSim.freeze` and the other lemmas)."""
         same = is_site(a) and is_site(b) and (a[0] == b[0] or (a[0], b[0]) == ("pick", "freeze"))
-        if not same or target(a) != target(b) or a[0] == b[0] == "anyext" and a[1:3] != b[1:3]:
+        if not same or target(a) != target(b) or a[0] == b[0] in ("anyext", "cast", "canon") and a[:-2] != b[:-2]:
             fail("need-stronger-fact", "a nondeterministic value has another form on the new side")
         ins = [(w, r, n) for (w, r), (_, n) in zip(reads(a), reads(b))] if a[0] == b[0] else []
         return dict(kind="site", old=1, new=1, ins=ins, outs=[(*target(a), target(b)[1])], ca=[], cb=[],
@@ -773,6 +778,7 @@ class Composer:
 
     def document(self):
         gamma = self.solve()
+        from region_float import is_fp
         table, relations = {}, []
 
         def rel(facts):
@@ -800,9 +806,12 @@ class Composer:
                     else:
                         steps.append(dict(kind="same" if after == facts else "step", old=1, new=1, to=rel(after)))
                 elif kind in ("oldOnly", "newOnly"):
-                    steps.append(dict(kind=kind, old=unit["old"], new=unit["new"], to=rel(after)))
+                    rule = dict(kind="float", rule=kind[:3]) if is_fp(unit["inst"]) else dict(kind=kind)
+                    steps.append(dict(rule, old=unit["old"], new=unit["new"], to=rel(after)))
                 elif kind == "site":
                     steps.append(dict(kind=kind, old=1, new=1, to=rel(after)))
+                elif kind == "float":
+                    steps.append(dict(kind=kind, old=1, new=0, to=rel(after), rule=unit["rule"], **unit["fields"]))
                 elif kind == "planned":
                     steps.append(dict(
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after), ins=unit["slots"],

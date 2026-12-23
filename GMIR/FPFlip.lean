@@ -1,5 +1,4 @@
 import GMIR.FPArith
-import GMIR.FPSite
 
 /-!
 The choice of `nsz` for one operand (Phase 2.9, C2).
@@ -20,8 +19,5 @@ theorem flipRun_other {f : FPFormat} {x : Nat} (h : f.isZero x = false) (n : Nat
 
 theorem flipRun_even (f : FPFormat) (x : Nat) : flipRun f x 0 = x := by
   simp only [flipRun, Nat.zero_mod, Nat.reduceBEq, Bool.and_false, Bool.false_eq_true, ite_false]
-
-def flipSite (f : FPFormat) (dst src tmp : Nat) : List ChoiceInst :=
-  fpSite f.width f.width 1 (flipRun f) dst src tmp
 
 end GMIR

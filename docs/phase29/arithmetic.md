@@ -92,7 +92,7 @@ always the bits of the result, not a comparison of values.
 
 | ID | Pairs | Proved | Refuted |
 | --- | --- | --- | --- |
-| 29B01 | `copysign_*`; the pairs of `float_cases.py` for `G_FNEG` and `G_FABS` | the lowering to masks for equal and different widths, `copysign x, x` | a removed or inverted sign, the wrong half of an `f64` sign |
+| 29B01 | `copysign_*`; the pairs of `float_site_cases.py` for `G_FNEG` and `G_FABS` | the lowering to masks for equal and different widths, `copysign x, x` | a removed or inverted sign, the wrong half of an `f64` sign |
 | 29B02 | `swap_*`, `not_*`, `unordered_*`, `negated_operands`, `zero_operand` | exchanged operands and the inverse for each predicate, −0 as +0 | an ordered predicate as an unordered one, one changed relation, an integer test for zero |
 | 29B03 | `self_*` | `oeq x, x` as `ord x, x`, and as true if `x` is not a NaN | `oeq x, x` as true |
 | 29B04 | `class_*` | NaN and zero tests, a union, an inverse, a negated operand | each of the ten masks without one class |

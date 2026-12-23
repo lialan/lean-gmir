@@ -235,13 +235,13 @@ theorem rootProxy_order (n c : Nat) :
 
 /-! ## Operations -/
 
-inductive FPOp where
+inductive FPArithOp where
   | add | sub | mul | div
   deriving DecidableEq, Repr
 
-def FPOp.name : FPOp → String
+def FPArithOp.name : FPArithOp → String
   | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div"
-def FPOp.key : FPOp → String
+def FPArithOp.key : FPArithOp → String
   | .add => "G_FADD" | .sub => "G_FSUB" | .mul => "G_FMUL" | .div => "G_FDIV"
 
 namespace FPFormat
@@ -257,7 +257,7 @@ def sum (x t y : Nat) : Option Nat :=
   else some (f.roundSign t (f.units y - f.units x) 1)
 
 /-- The result for two operands that are not NaNs, or `none` for an invalid operation. -/
-def arith (op : FPOp) (x y : Nat) : Option Nat :=
+def arith (op : FPArithOp) (x y : Nat) : Option Nat :=
   let s := (f.sign x + f.sign y) % 2
   match op with
   | .add => f.sum x (f.sign y) y
@@ -285,10 +285,10 @@ def nans (xs : List Nat) : List (Nat × Nat) := (xs.filter f.isNaN).map fun x =>
 
 end FPFormat
 
-def arithKey (op : FPOp) (f : FPFormat) : String := op.key ++ ":" ++ f.name
+def arithKey (op : FPArithOp) (f : FPFormat) : String := op.key ++ ":" ++ f.name
 
 /-- G_FADD, G_FSUB, G_FMUL and G_FDIV. -/
-def arithRun (env : FPEnv) (op : FPOp) (f : FPFormat) (x y n : Nat) : Nat :=
+def arithRun (env : FPEnv) (op : FPArithOp) (f : FPFormat) (x y n : Nat) : Nat :=
   match if f.isNaN x || f.isNaN y then none else f.arith op x y with
   | some r => r
   | none => nanResult f (env.extra (arithKey op f) [x, y]) (f.nans [x, y]) n
@@ -305,7 +305,7 @@ private theorem coins_size {f : FPFormat} (h : f ∈ FPFormat.all) :
   rcases h with rfl | rfl | rfl | rfl <;> decide
 
 /-- The results of an operation with a NaN operand, or of an invalid one, are the set of LangRef. -/
-theorem arithRun_nan_iff {env : FPEnv} {op : FPOp} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z : Nat}
+theorem arithRun_nan_iff {env : FPEnv} {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z : Nat}
     (n : (if f.isNaN x || f.isNaN y then none else f.arith op x y) = none) :
     (∃ k, k < 2 ^ f.coins ∧ arithRun env op f x y k = z) ↔
       NaNAllowed f (env.extra (arithKey op f) [x, y]) (f.nans [x, y]) z := by
@@ -423,7 +423,7 @@ theorem arith_div_one (h : f ∈ all) {x : Nat} (lt : x < 2 ^ f.width) (n : f.is
 end FPFormat
 
 /-- An operation that keeps each operand that is not a NaN has a choice that keeps each operand. -/
-theorem arithRun_keep (env : FPEnv) {op : FPOp} {f : FPFormat} (h : f ∈ FPFormat.all) {c x : Nat}
+theorem arithRun_keep (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {c x : Nat}
     (nc : f.isNaN c = false) (lt : x < 2 ^ f.width) (keep : f.isNaN x = false → f.arith op x c = some x) :
     ∃ n, n < 2 ^ f.coins ∧ arithRun env op f x c n = x := by
   cases n : f.isNaN x with

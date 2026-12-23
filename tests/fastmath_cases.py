@@ -12,7 +12,7 @@ GAPS     name -> (lines, reason). The import stops, so no path can give a verdic
 tests/RegionFastMath.lean has one theorem for each name of CHOICES and for each decided name of LICENCES.
 """
 from float_arith_cases import TRUE, fcmp, fpclass, half_sign, sign, test
-from float_cases import F32, narrow, wide
+from float_site_cases import F32, narrow, wide
 
 FALSE = test("f32", "%9:_(i1) = G_CONSTANT i1 false")
 INF = "%4:_(f32) = G_FCONSTANT float 0x7FF0000000000000"

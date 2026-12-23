@@ -54,6 +54,9 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
         **{k: hashed(name) for k, name in FILES.items()})
 
 
+OWN = {"planned", "float"}     # Steps that do not use the certificate of a region.
+
+
 def planned(composition):
     """The certificates of the steps `planned`, each with its places `[block, step]`.
 
@@ -69,8 +72,17 @@ def planned(composition):
                 require(type(name) is str and re.fullmatch("[0-9a-f]{64}\\.gmir", name),
                         "composition planned certificate name")
                 places.setdefault(name, []).append([b, k])
-    require(not {"planned", "region"} <= kinds, "composition mixes planned steps and region certificates")
+    require("region" not in kinds or not kinds & OWN, "composition mixes planned steps and region certificates")
     return dict(sorted(places.items()))
+
+
+def alone(composition):
+    """The composition has a step with its own rule or statement, so its theorem rests on no region record.
+
+    Lean checks that the steps cover both functions. `planned` refuses such a step beside the certificate of a region.
+    """
+    return any(type(s) is dict and s.get("kind") in OWN
+               for block in (composition or {}).get("blocks", ()) for s in block["steps"])
 
 
 def contextual(composition):
@@ -79,7 +91,7 @@ def contextual(composition):
     The theorem uses its certificate in the place of the certificate of the region.
     """
     found = {x["region"]: x["rewrite"].removesuffix(".mir") for x in (composition or {}).get("contexts", ())}
-    require(not (found and planned(composition)), "composition mixes planned steps and contextual certificates")
+    require(not (found and alone(composition)), "composition mixes planned steps and contextual certificates")
     return found
 
 

@@ -18,18 +18,6 @@ Each rule holds for each `FPEnv`.
 namespace GMIR
 open RegionCore
 
-private theorem formats {f : FPFormat} (h : f ∈ FPFormat.all) : f.width ≠ f.coins ∧ (∀ k : FPFused, f.width ≠ k.coins f) ∧
-    f.width ≠ FPExtreme.coins f := by
-  simp only [FPFormat.all, List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl <;> refine ⟨by decide, fun k => ?_, by decide⟩ <;> cases k <;> decide
-
-private theorem separate_arith {f : FPFormat} (h : f ∈ FPFormat.all) (op : FPOp) (d a b t : Nat) :
-    (FPInst.arith op f d a b t).separate = true := by simp [FPInst.separate, (formats h).1]
-private theorem separate_fused {f : FPFormat} (h : f ∈ FPFormat.all) (k : FPFused) (d a b c t : Nat) :
-    (FPInst.fused k f d a b c t).separate = true := by simp [FPInst.separate, (formats h).2.1 k]
-private theorem separate_extreme {f : FPFormat} (h : f ∈ FPFormat.all) (op : FPExtreme) (d a b t : Nat) :
-    (FPInst.extreme op f d a b t).separate = true := by simp [FPInst.separate, (formats h).2.2]
-
 /-! ## One operation on both sides -/
 
 theorem siteValue₃_refines {v w : Nat} {run : Nat → Nat → Nat → Nat → Nat} (n : Nat) {x x' y y' z z' : Value v}
@@ -43,51 +31,27 @@ theorem siteValue₃_refines {v w : Nat} {run : Nat → Nat → Nat → Nat → 
       · rw [u]; cases x <;> cases y <;> exact True.intro
       · rw [p, q, u]; exact Refines.refl _
 
-private theorem one (env : FPEnv) (i : FPInst) : compileAll env [i] = i.compile env := List.append_nil _
-
 /-- G_FMA or G_FMAD with related operands. -/
-theorem FPSim.fused {D D' : Rel} {k : FPFused} {f : FPFormat} {d d' a a' b b' c c' t u : Nat}
+theorem FPSim.fused {D D' : Rel} {F : List OldFact} {k : FPFused} {f : FPFormat} {d d' a a' b b' c c' : Nat}
     (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true) (rc : D.related f.width c c' = true)
-    (sa : (FPInst.fused k f d a b c t).separate = true) (sb : (FPInst.fused k f d' a' b' c' u).separate = true)
-    (ok : frameOK D [(k.coins f, t), (f.width, d)] [(k.coins f, u), (f.width, d')] [(f.width, d, d')] [] [] D'
-      = true) : FPSim D [.fused k f d a b c t] [.fused k f d' a' b' c' u] D' := by
-  intro env so sn hd rn r
-  rw [one] at r ⊢
-  obtain ⟨n, e⟩ := (FPInst.runs_iff sb).1 r
-  have ro := (FPInst.runs_iff (env := env) (s := so) sa).2 ⟨n, rfl⟩
-  simp only [FPInst.step] at e ro
-  rw [← e] at r
-  refine .inr ⟨_, _, ro, e.symm, ?_⟩
-  have ro' : Runs (fusedSite env k f d a b c t) so _ := ro
-  have r' : Runs (fusedSite env k f d' a' b' c' u) sn _ := r
-  refine hd.frame ok (fun _ _ no => ro'.keep no) (fun _ _ no => r'.keep no) ?_ (by simp) (by simp)
-  intro w' x y mem
-  simp only [List.mem_singleton, Prod.mk.injEq] at mem
-  obtain ⟨rfl, rfl, rfl⟩ := mem
-  simp only [siteRegs₃, Regs.set_same]
-  exact siteValue₃_refines _ (hd.related ra) (hd.related rb) (hd.related rc)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.fused k f d a b c] [.fused k f d' a' b' c'] D' (keepFacts [.fused k f d a b c] F) :=
+  .writes
+    (g := fun env s n => siteValue₃ f.width (fusedRun env k f) (n % 2 ^ k.coins f) (s f.width a) (s f.width b) (s f.width c))
+    (h := fun env s n => siteValue₃ f.width (fusedRun env k f) (n % 2 ^ k.coins f) (s f.width a') (s f.width b') (s f.width c'))
+    (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (fun _ _ _ _ hd => siteValue₃_refines _ (hd.related ra) (hd.related rb) (hd.related rc)) ok
 
 /-- One minimum or maximum operation with related operands. -/
-theorem FPSim.extreme {D D' : Rel} {op : FPExtreme} {f : FPFormat} {d d' a a' b b' t u : Nat}
+theorem FPSim.extreme {D D' : Rel} {F : List OldFact} {op : FPExtreme} {f : FPFormat} {d d' a a' b b' : Nat}
     (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
-    (sa : (FPInst.extreme op f d a b t).separate = true) (sb : (FPInst.extreme op f d' a' b' u).separate = true)
-    (ok : frameOK D [(FPExtreme.coins f, t), (f.width, d)] [(FPExtreme.coins f, u), (f.width, d')] [(f.width, d, d')] [] []
-      D' = true) : FPSim D [.extreme op f d a b t] [.extreme op f d' a' b' u] D' := by
-  intro env so sn hd rn r
-  rw [one] at r ⊢
-  obtain ⟨n, e⟩ := (FPInst.runs_iff sb).1 r
-  have ro := (FPInst.runs_iff (env := env) (s := so) sa).2 ⟨n, rfl⟩
-  simp only [FPInst.step] at e ro
-  rw [← e] at r
-  refine .inr ⟨_, _, ro, e.symm, ?_⟩
-  have ro' : Runs (extremeSite env op f d a b t) so _ := ro
-  have r' : Runs (extremeSite env op f d' a' b' u) sn _ := r
-  refine hd.frame ok (fun _ _ no => ro'.keep no) (fun _ _ no => r'.keep no) ?_ (by simp) (by simp)
-  intro w' x y mem
-  simp only [List.mem_singleton, Prod.mk.injEq] at mem
-  obtain ⟨rfl, rfl, rfl⟩ := mem
-  simp only [siteRegs₂, Regs.set_same]
-  exact siteValue₂_refines _ (hd.related ra) (hd.related rb)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.extreme op f d a b] [.extreme op f d' a' b'] D' (keepFacts [.extreme op f d a b] F) :=
+  .writes
+    (g := fun env s n => siteValue₂ f.width (extremeRun env op f) (n % 2 ^ FPExtreme.coins f) (s f.width a) (s f.width b))
+    (h := fun env s n => siteValue₂ f.width (extremeRun env op f) (n % 2 ^ FPExtreme.coins f) (s f.width a') (s f.width b'))
+    (fun _ _ _ => rfl) (fun _ _ _ => rfl)
+    (fun _ _ _ _ hd => siteValue₂_refines _ (hd.related ra) (hd.related rb)) ok
 
 /-! ## G_FMAD, and G_FMUL then G_FADD -/
 
@@ -124,25 +88,22 @@ private theorem split_number (f : FPFormat) (i j : Nat) :
   exact ⟨rfl, Nat.add_zero _⟩
 
 /-- G_FMUL to `m`, then G_FADD of `m` and `c` to `d`. -/
-def mulAdd (f : FPFormat) (d m a b c t u : Nat) : List FPInst := [.arith .mul f m a b t, .arith .add f d m c u]
+def mulAdd (f : FPFormat) (d m a b c : Nat) : List FPInst := [.arith .mul f m a b, .arith .add f d m c]
 
-private theorem mulAdd_run {env : FPEnv} {f : FPFormat} (h : f ∈ FPFormat.all) {d m a b c t u : Nat} (cm : c ≠ m) (md : m ≠ d)
-    (s : Regs) (ns : List Nat) : ∃ r, fpRun env (mulAdd f d m a b c t u) ns s = some r ∧
+private theorem mulAdd_run {env : FPEnv} {f : FPFormat} {d m a b c : Nat} (cm : c ≠ m) (md : m ≠ d)
+    (s : Regs) (ns : List Nat) : ∃ r, fpRun env (mulAdd f d m a b c) ns s = some r ∧
       r f.width m = siteValue₂ f.width (arithRun env .mul f) (ns.headD 0 % 2 ^ f.coins) (s f.width a) (s f.width b) ∧
       r f.width d = pair env f (ns.headD 0 % 2 ^ f.coins) (ns.tail.headD 0 % 2 ^ f.coins) (s f.width a) (s f.width b)
         (s f.width c) := by
-  have w := (formats h).1
   refine ⟨_, rfl, ?_, ?_⟩
-  · show siteRegs₂ f.width f.width f.coins _ d m c u (siteRegs₂ f.width f.width f.coins _ m a b t s _) _ f.width m = _
-    rw [siteRegs₂, Regs.set_other _ _ _ _ _ _ (fun e => md e.2), Regs.set_other _ _ _ _ _ _ (fun e => w e.1), siteRegs₂,
-      Regs.set_same]
-  · show siteRegs₂ f.width f.width f.coins _ d m c u (siteRegs₂ f.width f.width f.coins _ m a b t s _) _ f.width d = _
-    rw [siteRegs₂, Regs.set_same, siteRegs₂, Regs.set_same, Regs.set_other _ _ _ _ _ _ (fun e => cm e.2),
-      Regs.set_other _ _ _ _ _ _ (fun e => w e.1)]
+  · show siteRegs₂ f.width f.width _ d m c (siteRegs₂ f.width f.width _ m a b s _) _ f.width m = _
+    rw [siteRegs₂, Regs.set_other _ _ _ _ _ _ (fun e => md e.2), siteRegs₂, Regs.set_same]
+  · show siteRegs₂ f.width f.width _ d m c (siteRegs₂ f.width f.width _ m a b s _) _ f.width d = _
+    rw [siteRegs₂, Regs.set_same, siteRegs₂, Regs.set_same, Regs.set_other _ _ _ _ _ _ (fun e => cm e.2)]
     rfl
 
 section
-variable {f : FPFormat} {a a' b b' c c' d d' m m' t t' u v : Nat}
+variable {f : FPFormat} {a a' b b' c c' d d' m m' : Nat}
 
 /-- The inputs of the rules for three operands. -/
 def three (f : FPFormat) (a a' b b' c c' : Nat) : List (Nat × Nat × Nat) :=
@@ -155,67 +116,65 @@ private theorem three_in {so sn : Regs}
   ⟨h (f.width, a, a') (by simp [three]), h (f.width, b, b') (by simp [three]), h (f.width, c, c') (by simp [three])⟩
 
 /-- 29B11, `LegalizerHelper::lowerFMad`: G_FMAD becomes G_FMUL, then G_FADD. -/
-theorem fmad_split_valid (h : f ∈ FPFormat.all) (cm : c' ≠ m') (md : m' ≠ d') :
-    FPValid [.fused .fmad f d a b c t] (mulAdd f d' m' a' b' c' u v) (three f a a' b b' c c') [(f.width, d, d')] := by
-  refine FPValid.of_coins (by simp [separate_fused h]) (by simp [mulAdd, separate_arith h]) fun env so sn hin ns => ?_
+theorem fmad_split_valid (cm : c' ≠ m') (md : m' ≠ d') :
+    FPValid [.fused .fmad f d a b c] (mulAdd f d' m' a' b' c') (three f a a' b b' c c') [(f.width, d, d')] := by
+  refine FPValid.of_coins fun env so sn hin ns => ?_
   obtain ⟨ra, rb, rc⟩ := three_in hin
   obtain ⟨n, lo, hi⟩ := split_number f (ns.headD 0) (ns.tail.headD 0)
-  obtain ⟨tn, en, _, vn⟩ := mulAdd_run (env := env) h (a := a') (b := b') (t := u) (u := v) cm md sn ns
+  obtain ⟨tn, en, _, vn⟩ := mulAdd_run (env := env) (f := f) (a := a') (b := b') cm md sn ns
   refine ⟨[n], ?_⟩
   show ∃ tn, _ ∧ _
   refine ⟨tn, en, fun o ho => ?_⟩
   obtain rfl := List.mem_singleton.1 ho
-  show GMIR.Refines (siteRegs₃ f.width f.width (FPFused.fmad.coins f) (fusedRun env .fmad f) d a b c t so
+  show GMIR.Refines (siteRegs₃ f.width f.width (fusedRun env .fmad f) d a b c so
     (n % 2 ^ FPFused.fmad.coins f) f.width d) (tn f.width d')
   rw [siteRegs₃, Regs.set_same, vn, fmad_pair, lo, hi]
   exact pair_refines env f _ _ ra rb rc
 
 /-- 29B11: G_FMUL, then G_FADD, becomes G_FMAD, if the product has no other use. -/
-theorem fmad_fuse_valid (h : f ∈ FPFormat.all) (cm : c ≠ m) (md : m ≠ d) :
-    FPValid (mulAdd f d m a b c t u) [.fused .fmad f d' a' b' c' v] (three f a a' b b' c c') [(f.width, d, d')] := by
-  refine FPValid.of_coins (by simp [mulAdd, separate_arith h]) (by simp [separate_fused h]) fun env so sn hin ns => ?_
+theorem fmad_fuse_valid (cm : c ≠ m) (md : m ≠ d) :
+    FPValid (mulAdd f d m a b c) [.fused .fmad f d' a' b' c'] (three f a a' b b' c c') [(f.width, d, d')] := by
+  refine FPValid.of_coins fun env so sn hin ns => ?_
   obtain ⟨ra, rb, rc⟩ := three_in hin
   have lt : ns.headD 0 % 2 ^ FPFused.fmad.coins f / 2 ^ f.coins < 2 ^ f.coins :=
     Nat.div_lt_of_lt_mul (by rw [← two_coins]; exact Nat.mod_lt _ (Nat.two_pow_pos _))
-  obtain ⟨to, eo, _, vo⟩ := mulAdd_run (env := env) h (a := a) (b := b) (t := t) (u := u) cm md so
+  obtain ⟨to, eo, _, vo⟩ := mulAdd_run (env := env) (f := f) (a := a) (b := b) cm md so
     [ns.headD 0 % 2 ^ FPFused.fmad.coins f, ns.headD 0 % 2 ^ FPFused.fmad.coins f / 2 ^ f.coins]
   refine ⟨[ns.headD 0 % 2 ^ FPFused.fmad.coins f, ns.headD 0 % 2 ^ FPFused.fmad.coins f / 2 ^ f.coins], ?_⟩
   rw [eo]
   refine ⟨_, rfl, fun o ho => ?_⟩
   obtain rfl := List.mem_singleton.1 ho
-  show GMIR.Refines (to f.width d) (siteRegs₃ f.width f.width (FPFused.fmad.coins f) (fusedRun env .fmad f) d' a' b' c' v sn
+  show GMIR.Refines (to f.width d) (siteRegs₃ f.width f.width (fusedRun env .fmad f) d' a' b' c' sn
     (ns.headD 0 % 2 ^ FPFused.fmad.coins f) f.width d')
   simp only [List.headD_cons, List.tail_cons, Nat.mod_eq_of_lt lt] at vo
   rw [siteRegs₃, Regs.set_same, vo, fmad_pair]
   exact pair_refines env f _ _ ra rb rc
 
 /-- 29B13: the product has a second use. A G_FMAD next to it becomes a G_FADD of the product. -/
-theorem fmad_shared_valid (h : f ∈ FPFormat.all) (am : a ≠ m) (bm : b ≠ m) (cm : c ≠ m) (md : m ≠ d) (cm' : c' ≠ m')
+theorem fmad_shared_valid (am : a ≠ m) (bm : b ≠ m) (cm : c ≠ m) (md : m ≠ d) (cm' : c' ≠ m')
     (md' : m' ≠ d') :
-    FPValid [.arith .mul f m a b t, .fused .fmad f d a b c t'] (mulAdd f d' m' a' b' c' u v) (three f a a' b b' c c')
+    FPValid [.arith .mul f m a b, .fused .fmad f d a b c] (mulAdd f d' m' a' b' c') (three f a a' b b' c c')
       [(f.width, m, m'), (f.width, d, d')] := by
-  refine FPValid.of_coins (by simp [separate_arith h, separate_fused h]) (by simp [mulAdd, separate_arith h])
-    fun env so sn hin ns => ?_
+  refine FPValid.of_coins fun env so sn hin ns => ?_
   obtain ⟨ra, rb, rc⟩ := three_in hin
   obtain ⟨n, lo, hi⟩ := split_number f (ns.headD 0) (ns.tail.headD 0)
-  obtain ⟨tn, en, wn, vn⟩ := mulAdd_run (env := env) h (a := a') (b := b') (t := u) (u := v) cm' md' sn ns
-  let s := siteRegs₂ f.width f.width f.coins (arithRun env .mul f) m a b t so (ns.headD 0 % 2 ^ f.coins)
+  obtain ⟨tn, en, wn, vn⟩ := mulAdd_run (env := env) (f := f) (a := a') (b := b') cm' md' sn ns
+  let s := siteRegs₂ f.width f.width (arithRun env .mul f) m a b so (ns.headD 0 % 2 ^ f.coins)
   have other : ∀ r, r ≠ m → s f.width r = so f.width r := fun r ne => by
-    show siteRegs₂ f.width f.width f.coins _ m a b t so _ f.width r = _
-    rw [siteRegs₂, Regs.set_other _ _ _ _ _ _ (fun e => ne e.2), Regs.set_other _ _ _ _ _ _ (fun e => (formats h).1 e.1)]
+    show siteRegs₂ f.width f.width _ m a b so _ f.width r = _
+    rw [siteRegs₂, Regs.set_other _ _ _ _ _ _ (fun e => ne e.2)]
   refine ⟨[ns.headD 0, n], ?_⟩
   show ∃ tn, _ ∧ _
   refine ⟨tn, en, fun o ho => ?_⟩
   simp only [List.mem_cons, List.not_mem_nil, or_false] at ho
   rcases ho with rfl | rfl
-  · show GMIR.Refines (siteRegs₃ f.width f.width (FPFused.fmad.coins f) (fusedRun env .fmad f) d a b c t' s
+  · show GMIR.Refines (siteRegs₃ f.width f.width (fusedRun env .fmad f) d a b c s
       (n % 2 ^ FPFused.fmad.coins f) f.width m) (tn f.width m')
-    rw [siteRegs₃, Regs.set_other _ _ _ _ _ _ (fun e => md e.2),
-      Regs.set_other _ _ _ _ _ _ (fun e => (formats h).2.1 .fmad e.1), wn]
-    show GMIR.Refines (siteRegs₂ f.width f.width f.coins _ m a b t so _ f.width m) _
+    rw [siteRegs₃, Regs.set_other _ _ _ _ _ _ (fun e => md e.2), wn]
+    show GMIR.Refines (siteRegs₂ f.width f.width _ m a b so _ f.width m) _
     rw [siteRegs₂, Regs.set_same]
     exact siteValue₂_refines _ ra rb
-  · show GMIR.Refines (siteRegs₃ f.width f.width (FPFused.fmad.coins f) (fusedRun env .fmad f) d a b c t' s
+  · show GMIR.Refines (siteRegs₃ f.width f.width (fusedRun env .fmad f) d a b c s
       (n % 2 ^ FPFused.fmad.coins f) f.width d) (tn f.width d')
     rw [siteRegs₃, Regs.set_same, vn, fmad_pair, lo, hi, other a am, other b bm, other c cm]
     exact pair_refines env f _ _ ra rb rc
@@ -225,12 +184,12 @@ end
 /-! ## Constants -/
 
 /-- A fold of three constants. `r` is a permitted result for each target. -/
-theorem fold_fused_valid {k : FPFused} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z r : Nat} (lx : x < 2 ^ f.width)
+theorem fold_fused_valid {k : FPFused} {f : FPFormat} {x y z r : Nat} (lx : x < 2 ^ f.width)
     (ly : y < 2 ^ f.width) (lz : z < 2 ^ f.width) (value : ∀ env, fusedRun env k f x y z 0 = r)
-    (a b c d e t : Nat) (ab : a ≠ b) (ac : a ≠ c) (bc : b ≠ c) :
-    FPValid [litInst f.width a x, litInst f.width b y, litInst f.width c z, .fused k f d a b c t] [litInst f.width e r] []
+    (a b c d e : Nat) (ab : a ≠ b) (ac : a ≠ c) (bc : b ≠ c) :
+    FPValid [litInst f.width a x, litInst f.width b y, litInst f.width c z, .fused k f d a b c] [litInst f.width e r] []
       [(f.width, d, e)] := by
-  refine FPValid.of_coins (by simp [litInst, FPInst.separate, (formats h).2.1 k]) rfl fun env so sn _ ns => ⟨[], ?_⟩
+  refine FPValid.of_coins fun env so sn _ ns => ⟨[], ?_⟩
   let s := ((so.set f.width a (.val (BitVec.ofNat f.width x))).set f.width b (.val (BitVec.ofNat f.width y))).set f.width c
     (.val (BitVec.ofNat f.width z))
   have at_a : s f.width a = .val (BitVec.ofNat f.width x) :=
@@ -242,7 +201,7 @@ theorem fold_fused_valid {k : FPFused} {f : FPFormat} (h : f ∈ FPFormat.all) {
   show ∃ tn, _ ∧ _
   refine ⟨_, rfl, fun o ho => ?_⟩
   obtain rfl := List.mem_singleton.1 ho
-  show GMIR.Refines (siteRegs₃ f.width f.width (k.coins f) (fusedRun env k f) d a b c t s (0 % 2 ^ k.coins f) f.width d)
+  show GMIR.Refines (siteRegs₃ f.width f.width (fusedRun env k f) d a b c s (0 % 2 ^ k.coins f) f.width d)
     ((sn.set f.width e (.val (BitVec.ofNat f.width r))) f.width e)
   rw [siteRegs₃, Regs.set_same, Regs.set_same, at_a, at_b, at_c]
   simp only [siteValue₃, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lx, Nat.mod_eq_of_lt ly, Nat.mod_eq_of_lt lz, Nat.zero_mod, value]
@@ -259,33 +218,32 @@ private theorem three_lits {w a b c x y z : Nat} (s : Regs) (ab : a ≠ b) (ac :
     (Regs.set_other _ _ _ _ _ _ fun e => bc e.2).trans (Regs.set_same _ _ _ _), Regs.set_same _ _ _ _⟩
 
 /-- 29B11: one operation instead of the other on constants for which each choice of the two gives `r`. -/
-theorem fused_exact_valid {k k' : FPFused} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z r : Nat} (lx : x < 2 ^ f.width)
+theorem fused_exact_valid {k k' : FPFused} {f : FPFormat} {x y z r : Nat} (lx : x < 2 ^ f.width)
     (ly : y < 2 ^ f.width) (lz : z < 2 ^ f.width) (old : ∀ env n, fusedRun env k f x y z n = r)
-    (new : ∀ env n, fusedRun env k' f x y z n = r) (a b c d t d' t' : Nat) (ab : a ≠ b) (ac : a ≠ c) (bc : b ≠ c) :
-    FPValid [litInst f.width a x, litInst f.width b y, litInst f.width c z, .fused k f d a b c t]
-      [litInst f.width a x, litInst f.width b y, litInst f.width c z, .fused k' f d' a b c t'] [] [(f.width, d, d')] := by
-  refine FPValid.of_coins (by simp [litInst, FPInst.separate, (formats h).2.1 k])
-    (by simp [litInst, FPInst.separate, (formats h).2.1 k']) fun env so sn _ ns => ⟨[], ?_⟩
+    (new : ∀ env n, fusedRun env k' f x y z n = r) (a b c d d' : Nat) (ab : a ≠ b) (ac : a ≠ c) (bc : b ≠ c) :
+    FPValid [litInst f.width a x, litInst f.width b y, litInst f.width c z, .fused k f d a b c]
+      [litInst f.width a x, litInst f.width b y, litInst f.width c z, .fused k' f d' a b c] [] [(f.width, d, d')] := by
+  refine FPValid.of_coins fun env so sn _ ns => ⟨[], ?_⟩
   obtain ⟨oa, ob, oc⟩ := three_lits (w := f.width) (x := x) (y := y) (z := z) so ab ac bc
   obtain ⟨na, nb, nc⟩ := three_lits (w := f.width) (x := x) (y := y) (z := z) sn ab ac bc
   show ∃ tn, _ ∧ _
   refine ⟨_, rfl, fun o ho => ?_⟩
   obtain rfl := List.mem_singleton.1 ho
-  show GMIR.Refines (siteRegs₃ f.width f.width (k.coins f) (fusedRun env k f) d a b c t (threeLits f.width a b c x y z so)
+  show GMIR.Refines (siteRegs₃ f.width f.width (fusedRun env k f) d a b c (threeLits f.width a b c x y z so)
       (0 % 2 ^ k.coins f) f.width d)
-    (siteRegs₃ f.width f.width (k'.coins f) (fusedRun env k' f) d' a b c t' (threeLits f.width a b c x y z sn)
+    (siteRegs₃ f.width f.width (fusedRun env k' f) d' a b c (threeLits f.width a b c x y z sn)
       (ns.tail.tail.tail.headD 0 % 2 ^ k'.coins f) f.width d')
   rw [siteRegs₃, siteRegs₃, Regs.set_same, Regs.set_same, oa, ob, oc, na, nb, nc]
   simp only [siteValue₃, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lx, Nat.mod_eq_of_lt ly, Nat.mod_eq_of_lt lz, old, new]
   exact .refl _
 
 /-- A fold of two constants. The choice `n` gives `r`. -/
-theorem fold_extreme_valid {env : FPEnv} {op : FPExtreme} {f : FPFormat} (h : f ∈ FPFormat.all) {x y r : Nat}
-    (lx : x < 2 ^ f.width) (ly : y < 2 ^ f.width) (n : Nat) (value : extremeRun env op f x y n = r) (a b d e t : Nat)
+theorem fold_extreme_valid {env : FPEnv} {op : FPExtreme} {f : FPFormat} {x y r : Nat}
+    (lx : x < 2 ^ f.width) (ly : y < 2 ^ f.width) (n : Nat) (value : extremeRun env op f x y n = r) (a b d e : Nat)
     (ab : a ≠ b) :
-    ChoiceValid (compileAll env [litInst f.width a x, litInst f.width b y, .extreme op f d a b t])
+    ChoiceValid (compileAll env [litInst f.width a x, litInst f.width b y, .extreme op f d a b])
       (compileAll env [litInst f.width e r]) [] [(f.width, d, e)] := by
-  refine ChoiceValid.of_fpRun (by simp [litInst, FPInst.separate, (formats h).2.2]) rfl fun so sn _ ns => ⟨[0, 0, n], ?_⟩
+  refine ChoiceValid.of_fpRun fun so sn _ ns => ⟨[0, 0, n], ?_⟩
   let s := (so.set f.width a (.val (BitVec.ofNat f.width x))).set f.width b (.val (BitVec.ofNat f.width y))
   have at_a : s f.width a = .val (BitVec.ofNat f.width x) :=
     (Regs.set_other _ _ _ _ _ _ fun e => ab e.2).trans (Regs.set_same _ _ _ _)
@@ -293,7 +251,7 @@ theorem fold_extreme_valid {env : FPEnv} {op : FPExtreme} {f : FPFormat} (h : f 
   show ∃ tn, _ ∧ _
   refine ⟨_, rfl, fun o ho => ?_⟩
   obtain rfl := List.mem_singleton.1 ho
-  show GMIR.Refines (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op f) d a b t s
+  show GMIR.Refines (siteRegs₂ f.width f.width (extremeRun env op f) d a b s
     (n % 2 ^ FPExtreme.coins f) f.width d) ((sn.set f.width e (.val (BitVec.ofNat f.width r))) f.width e)
   rw [siteRegs₂, Regs.set_same, Regs.set_same, at_a, at_b]
   simp only [siteValue₂, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lx, Nat.mod_eq_of_lt ly, extremeRun_mod, value]
@@ -338,11 +296,11 @@ theorem fusedRun_keep (env : FPEnv) (k : FPFused) {f : FPFormat} (h : f ∈ FPFo
         FPFormat.arith_add_zero h lt n]
     | true => exact (fmaRun_nan_iff h (by simp only [n, Bool.true_or, ite_true])).2 (unchanged h lt n (by simp))
 
-theorem fused_keep_valid (k : FPFused) {f : FPFormat} (h : f ∈ FPFormat.all) (a a' d o z t : Nat) (ao : a ≠ o) (az : a ≠ z)
+theorem fused_keep_valid (k : FPFused) {f : FPFormat} (h : f ∈ FPFormat.all) (a a' d o z : Nat) (ao : a ≠ o) (az : a ≠ z)
     (oz : o ≠ z) :
-    FPValid [litInst f.width o f.oneBits, litInst f.width z (f.zero 1), .fused k f d a o z t] [] [(f.width, a, a')]
+    FPValid [litInst f.width o f.oneBits, litInst f.width z (f.zero 1), .fused k f d a o z] [] [(f.width, a, a')]
       [(f.width, d, a')] := by
-  refine FPValid.of_coins (by simp [litInst, FPInst.separate, (formats h).2.1 k]) rfl fun env so sn hin ns => ?_
+  refine FPValid.of_coins fun env so sn hin ns => ?_
   have r : GMIR.Refines (so f.width a) (sn f.width a') := hin (f.width, a, a') (List.mem_singleton.2 rfl)
   obtain ⟨lo, lz⟩ := limits f h
   let s := (so.set f.width o (.val (BitVec.ofNat f.width f.oneBits))).set f.width z (.val (BitVec.ofNat f.width (f.zero 1)))
@@ -366,7 +324,7 @@ theorem fused_keep_valid (k : FPFused) {f : FPFormat} (h : f ∈ FPFormat.all) (
   show ∃ tn, _ ∧ _
   refine ⟨sn, rfl, fun q hq => ?_⟩
   obtain rfl := List.mem_singleton.1 hq
-  show GMIR.Refines (siteRegs₃ f.width f.width (k.coins f) (fusedRun env k f) d a o z t s (n % 2 ^ k.coins f) f.width d)
+  show GMIR.Refines (siteRegs₃ f.width f.width (fusedRun env k f) d a o z s (n % 2 ^ k.coins f) f.width d)
     (sn f.width a')
   rw [siteRegs₃, Regs.set_same, at_a, at_o, at_z]
   exact res
@@ -374,12 +332,12 @@ theorem fused_keep_valid (k : FPFused) {f : FPFormat} (h : f ∈ FPFormat.all) (
 /-! ## Minimum and maximum operations -/
 
 /-- One operation instead of another, if each result of the new one is a result of the old one. -/
-theorem extreme_valid {env : FPEnv} {op op' : FPExtreme} {f : FPFormat} (h : f ∈ FPFormat.all)
+theorem extreme_valid {env : FPEnv} {op op' : FPExtreme} {f : FPFormat}
     (sub : ∀ x y n, ∃ k, k < 2 ^ FPExtreme.coins f ∧ extremeRun env op f x y k = extremeRun env op' f x y n)
-    (a a' b b' d d' t u : Nat) :
-    ChoiceValid (compileAll env [.extreme op f d a b t]) (compileAll env [.extreme op' f d' a' b' u])
+    (a a' b b' d d' : Nat) :
+    ChoiceValid (compileAll env [.extreme op f d a b]) (compileAll env [.extreme op' f d' a' b'])
       [(f.width, a, a'), (f.width, b, b')] [(f.width, d, d')] := by
-  refine ChoiceValid.of_fpRun (by simp [separate_extreme h]) (by simp [separate_extreme h]) fun so sn hin ns => ?_
+  refine ChoiceValid.of_fpRun fun so sn hin ns => ?_
   have ra : GMIR.Refines (so f.width a) (sn f.width a') := hin (f.width, a, a') (by simp)
   have rb : GMIR.Refines (so f.width b) (sn f.width b') := hin (f.width, b, b') (by simp)
   have result : ∃ k, GMIR.Refines (siteValue₂ f.width (extremeRun env op f) (k % 2 ^ FPExtreme.coins f) (so f.width a)
@@ -404,8 +362,8 @@ theorem extreme_valid {env : FPEnv} {op op' : FPExtreme} {f : FPFormat} (h : f �
   show ∃ tn, _ ∧ _
   refine ⟨_, rfl, fun o ho => ?_⟩
   obtain rfl := List.mem_singleton.1 ho
-  show GMIR.Refines (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op f) d a b t so
-    (k % 2 ^ FPExtreme.coins f) f.width d) (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op' f) d' a' b' u sn
+  show GMIR.Refines (siteRegs₂ f.width f.width (extremeRun env op f) d a b so
+    (k % 2 ^ FPExtreme.coins f) f.width d) (siteRegs₂ f.width f.width (extremeRun env op' f) d' a' b' sn
       (ns.headD 0 % 2 ^ FPExtreme.coins f) f.width d')
   rw [siteRegs₂, siteRegs₂, Regs.set_same, Regs.set_same]
   exact res
@@ -510,9 +468,9 @@ theorem ieee_results {op op' : FPExtreme} (pair : op = .minnum ∧ op' = .minnum
     · exact absurd ny (both nx)
 
 theorem number_valid {op op' : FPExtreme} (pair : op = .minnum ∧ op' = .minimumnum ∨ op = .maxnum ∧ op' = .maximumnum)
-    {f : FPFormat} (h : f ∈ FPFormat.all) (a a' b b' d d' t u : Nat) :
-    FPValid [.extreme op f d a b t] [.extreme op' f d' a' b' u] [(f.width, a, a'), (f.width, b, b')] [(f.width, d, d')] :=
-  fun env => extreme_valid h (number_results pair h env) a a' b b' d d' t u
+    {f : FPFormat} (h : f ∈ FPFormat.all) (a a' b b' d d' : Nat) :
+    FPValid [.extreme op f d a b] [.extreme op' f d' a' b'] [(f.width, a, a'), (f.width, b, b')] [(f.width, d, d')] :=
+  fun env => extreme_valid (number_results pair h env) a a' b b' d d'
 
 /-- The minimum and the maximum of `x` and `x`. An IEEE operation must return a quiet NaN for a signaling one. -/
 theorem extremeRun_self (env : FPEnv) {op : FPExtreme} (r : op.rule ≠ .ieee) {f : FPFormat} (h : f ∈ FPFormat.all) {x : Nat}
@@ -526,9 +484,9 @@ theorem extremeRun_self (env : FPEnv) {op : FPExtreme} (r : op.rule ≠ .ieee) {
     rw [ite_eq_right r]
     exact unchanged h lt n (by simp)
 
-theorem extreme_self_valid {op : FPExtreme} (r : op.rule ≠ .ieee) {f : FPFormat} (h : f ∈ FPFormat.all) (a a' d t : Nat) :
-    FPValid [.extreme op f d a a t] [] [(f.width, a, a')] [(f.width, d, a')] := by
-  refine FPValid.of_coins (by simp [separate_extreme h]) rfl fun env so sn hin ns => ?_
+theorem extreme_self_valid {op : FPExtreme} (r : op.rule ≠ .ieee) {f : FPFormat} (h : f ∈ FPFormat.all) (a a' d : Nat) :
+    FPValid [.extreme op f d a a] [] [(f.width, a, a')] [(f.width, d, a')] := by
+  refine FPValid.of_coins fun env so sn hin ns => ?_
   have ra : GMIR.Refines (so f.width a) (sn f.width a') := hin (f.width, a, a') (List.mem_singleton.2 rfl)
   have result : ∃ n, GMIR.Refines (siteValue₂ f.width (extremeRun env op f) (n % 2 ^ FPExtreme.coins f) (so f.width a)
       (so f.width a)) (sn f.width a') := by
@@ -544,7 +502,7 @@ theorem extreme_self_valid {op : FPExtreme} (r : op.rule ≠ .ieee) {f : FPForma
   show ∃ tn, _ ∧ _
   refine ⟨sn, rfl, fun q hq => ?_⟩
   obtain rfl := List.mem_singleton.1 hq
-  show GMIR.Refines (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op f) d a a t so
+  show GMIR.Refines (siteRegs₂ f.width f.width (extremeRun env op f) d a a so
     (n % 2 ^ FPExtreme.coins f) f.width d) (sn f.width a')
   rw [siteRegs₂, Regs.set_same]
   exact res

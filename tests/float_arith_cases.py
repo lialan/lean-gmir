@@ -2,9 +2,9 @@
 
 COMPARE has functions without a choice: name -> (old body, new body, expected). The production path decides
 them. ARITH has functions with an arithmetic operation: name -> (old, new, expected, witness), as CASES in
-float_cases.py. tests/RegionArith.lean has one theorem with the name of each case of ARITH.
+float_site_cases.py. tests/RegionArith.lean has one theorem with the name of each case of ARITH.
 """
-from float_cases import F32, F64, keep, narrow, wide
+from float_site_cases import F32, F64, keep, narrow, wide
 
 PREDICATES = ("false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "uno", "ueq", "ugt", "uge", "ult", "ule",
               "une", "true")
