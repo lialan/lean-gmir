@@ -90,12 +90,13 @@ class Semantics(unittest.TestCase):
                     for wide, mid in itertools.product(("ieee",) if integral else KINDS if {a, b} == {"bf16", "f64"} else (given,),
                                                        KINDS if via else ("ieee",)):
                         for out in KINDS:
-                            for widened in (False, True):
-                                target = float_model.Target(widened=widened)
+                            for widened, stepped in ((False, False), (True, False), (True, True))[:3 if via else 2]:
+                                target = float_model.Target(widened=widened, stepped=stepped)
                                 # `float: ` gives the input mode of f32. The format of the result has the output mode.
                                 target = target._replace(base=(out, given), single=(mid if via else out, wide if {a, b} == {
                                     "bf16", "f64"} else given))
-                                self.assertEqual(permitted(FORMATS[a], FORMATS[b], x, (), (given, wide, mid, out), (widened, False, False)),
+                                self.assertEqual(permitted(FORMATS[a], FORMATS[b], x, (), (given, wide, mid, out),
+                                                           (widened, False, False, stepped)),
                                                  set(float_model.convert(a, b, x, target)), (a, b, given, wide, mid, out, hex(x)))
 
     def test_each_mode_of_canonicalize(self):
@@ -137,10 +138,10 @@ class Semantics(unittest.TestCase):
                 self.assertLessEqual({(f"pair_{a}_{b}_{key}", PROVED), (f"pair_{a}_{b}_{key}_wrong", REFUTED)}, found)
         # The answer depends on `flush-widened` only for these conversions. Between bf16 and f32 the mode of the operand decides, from
         # bf16 to f64 the difference between the modes of bf16 and f32, and from f64 to bf16 an output flush of f32 without one of
-        # bf16. The cases `via_*` have an input flush of f32. From f64 to f16 only the sign of a zero is open.
+        # bf16 or an input flush of f32. The cases `via_*` have each other mode. From f64 to f16 only the sign of a zero is open.
         self.assertEqual({n for n, want in found if want is None}, {f"pair_{pair}_{key}_open" for pair, keys in (
             ("bf16_f32", ("all", "base", "plus")), ("f32_bf16", ("all", "single", "plus")), ("bf16_f64", ("base", "single")),
-            ("f64_bf16", ("single",)), ("f64_f16", ("plus",)))
+            ("f64_bf16", ("all", "single", "plus")), ("f64_f16", ("plus",)))
             for key in keys})
         rows = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
         want = {f"{i}.{k}" for i in ("29A09", "29A10") for k in rows[i]["cases"]} | {"29A11.changed", "29A12.dynamic"}
@@ -285,6 +286,10 @@ define i32 @rounding(i32 %x) {
                 ("f16", "f64"): ["G_FPEXT f16 f32", "G_FPEXT f32 f64"], ("f16", "f32"): ["G_FPEXT f16 f32"],
                 ("f32", "f16"): ["G_FPTRUNC f32 f16"], ("f32", "f64"): ["G_FPEXT f32 f64"], ("f64", "f32"): ["G_FPTRUNC f64 f32"]}
         self.assertEqual(set(want), set(mode_cases.PAIRS))
+        # The table of the paths in the document has the same rows.
+        rows = re.findall(r"^\| `(\w+)` to `(\w+)` \| (None|`G_[^|]*`) \|", (fx.ROOT / "docs/families/floats.md").read_text(), re.M)
+        self.assertEqual({(a, b): re.findall("`(.*?)`", ops) for a, b, ops in rows}, want)
+        self.assertEqual(len(rows), len(want))
         ir = 'target triple = "amdgcn-amd-amdhsa"\n'
         for a, b in want:
             op = "fpext" if float_cases.WIDTH[a] < float_cases.WIDTH[b] else "fptrunc"
@@ -369,13 +374,13 @@ class Search(unittest.TestCase):
         rng = random.Random(4)
         for a, b in [*mode_cases.PAIRS, *((f, None) for f in FORMATS)]:
             f, g = FORMATS[a], FORMATS[b] if b else None
-            for x in mode_cases.edges(a, b or a):
+            for x in [*mode_cases.edges(a, b or a), *mode_cases.between(a, b, 20)]:
                 modes = tuple(rng.choice(KINDS) for _ in range(4 if b else 2))
                 if set(modes) == {"ieee"}:
                     continue
                 inst = ("castIn", *modes, a, b, g.width, 1, 0) if b else ("canonIn", *modes, a, f.width, 1, 0)
                 for reading in READINGS:
-                    for n in (0, 1):
+                    for n in range(6):
                         value = value_at(f, g, x, n, modes, reading)
                         self.assertIn(value, search.results(inst, [x], 1, None))
                         self.assertIn(value, search.results(inst, [x], 1, n))
@@ -404,7 +409,7 @@ class Lean(unittest.TestCase):
 
     def test_theorems(self):
         """29A09, 29A10 and 29A11: the theorems, and their axioms."""
-        self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "8 theorems here, 22 in the library")
+        self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "9 theorems here, 25 in the library")
 
     def test_the_python_results_are_the_lean_results(self):
         """`fixed` and the results of each choice, for each reading, in random modes."""
@@ -416,7 +421,7 @@ class Lean(unittest.TestCase):
                 modes = tuple(rng.choice(KINDS) for _ in range(4 if b else 2))
                 given, formats = " ".join(names[m] for m in modes), " ".join(y.lean for y in (f, g) if y)
                 kind = "castIn" if b else "canonIn"
-                for n in (0, 1):
+                for n in range(4 if (a, b) == ("f64", "bf16") else 2):
                     value = fixed(f, g, x, n, modes)
                     rows.append(f"(FPOp.fixed (.{kind} {given} {formats}) {x} {n} == {f'some {value}' if value is not None else 'none'})")
                     if not f.is_nan(x):

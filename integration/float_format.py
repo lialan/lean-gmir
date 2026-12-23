@@ -201,8 +201,10 @@ def nan_result(f, extra, ins, n):
     return f.nan(s, 1, 0)
 
 
-# The readings of the open points of docs/phase29/forms.json, as the fields of `GMIR.FPEnv`: (widened, mandated, sameSign).
-READINGS = [(w, m, s) for w in (False, True) for m in (False, True) for s in (False, True)]
+# The readings of the open points of docs/phase29/forms.json, as the fields of `GMIR.FPEnv`: (widened, mandated, sameSign, stepped).
+# `stepped` has an effect only with `widened` (`castAt_direct` in GMIR/FPMode.lean).
+READINGS = [(w, m, s, t) for w, t in ((False, False), (True, False), (True, True)) for m in (False, True) for s in (False, True)]
+CHOICES = range(4)      # The choice numbers that give each result of a pattern that is not a NaN (`GMIR.castAt_mod`).
 
 
 def flushed(mode, f, x):
@@ -212,20 +214,29 @@ def flushed(mode, f, x):
     return x & f.signbit if mode == "preservesign" else 0
 
 
-def via_single(wide, mid, x, n):
-    """`GMIR.viaSingle`: `f64` to `bf16` through `f32`, in the input mode `wide` and the output mode `mid` of `f32`."""
+def odd_single(x, r):
+    """`GMIR.oddSingle`: the `f32` result of `lowerRoundInexactToOdd` if no mode changes the nearest value `r`."""
+    again, low = cast_value(FORMATS["f32"], FORMATS["f64"], r), (1 << 63) - 1
+    return r if r & 1 or again == x else r + 1 if again & low < x & low else r - 1
+
+
+def via_single(stepped, wide, mid, x, flush):
+    """`GMIR.viaSingle`: `f64` to `bf16` through `f32`, in the input mode `wide` and the output mode `mid` of `f32`. `flush` is the
+    choice for the `f32` result only."""
     single, narrow = FORMATS["f32"], FORMATS["bf16"]
     exact = cast_value(FORMATS["f64"], single, x)
-    value = flushed(mid, single, exact) if n & 1 else exact
-    if flushed(wide, single, value) == exact:
-        return cast_value(FORMATS["f64"], narrow, x)
-    return cast_value(single, narrow, value | 1)
+    value = flushed(mid, single, exact) if flush else exact
+    kept = flushed(wide, single, value) == exact
+    odd = odd_single(x, exact) if kept else value | 1
+    if stepped and flushed(wide, single, odd) != odd:
+        return cast_value(single, narrow, flushed(wide, single, odd))
+    return cast_value(FORMATS["f64"], narrow, x) if kept else cast_value(single, narrow, odd)
 
 
 def value_at(a, b, x, n, modes, reading):
     """`GMIR.castAt` or `GMIR.canonAt`: the result for a pattern that is not a NaN, in one reading. Without `modes` each one is
-    `ieee`."""
-    widened, mandated, same = reading
+    `ieee`. The last bit of `n` is the choice for the result, and the next bit is the choice for the `f32` value of `via_single`."""
+    widened, mandated, same, stepped = reading
     if b is None:
         given, out = modes or ("ieee", "ieee")
         if same:
@@ -234,7 +245,7 @@ def value_at(a, b, x, n, modes, reading):
         return flushed(out, a, value) if mandated or n & 1 else value
     given, wide, mid, out = modes or ("ieee",) * 4
     if widened and (a.name, b.name) == ("f64", "bf16"):
-        value = via_single(wide, mid, flushed(given, a, x), n)
+        value = via_single(stepped, wide, mid, flushed(given, a, x), n >> 1 & 1)
     else:
         value = cast_value(a, b, flushed(wide if widened else given, a, x))
     return flushed(out, b, value) if n & 1 else value
@@ -251,7 +262,7 @@ def permitted(a, b, x, extra=(), modes=(), reading=READINGS[0]):
     A target with one canonical NaN has only one result of G_FCANONICALIZE. This is the set without such a NaN.
     """
     if not a.is_nan(x):
-        return {value_at(a, b, x, n, modes, reading) for n in (0, 1)}
+        return {value_at(a, b, x, n, modes, reading) for n in CHOICES}
     if b is None:
         return {a.nan(s, 1, a.payload(x)) for s in (0, 1)}
     ins = [(a.quiet(x), carried(a, b, a.payload(x)))]

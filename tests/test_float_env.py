@@ -37,7 +37,7 @@ MODE_CASES = {name: case for name, case in mode_cases.build().items() if case[4]
 KINDS = ("ieee", "preservesign", "positivezero")
 SAMPLE = [0, 0x8000, 1, 0x8001, 0x3FF, 0x400, 0x3C00, 0x7C00, 0x7C01, 0x7E01, 0x7F81]
 # The targets that differ in the open points of the modes only.
-TARGETS = [Env(widened=w, mandated=m, same_sign=s) for w, m, s in READINGS]
+TARGETS = [Env(widened=w, mandated=m, same_sign=s, stepped=t) for w, m, s, t in READINGS]
 
 
 def snapshot(lines, attribute=None):
@@ -168,17 +168,17 @@ def patterns(rng, a, b, count):
 
 class Execution(unittest.TestCase):
     def test_each_mode_of_each_conversion(self):
-        """29A09, 29A10: each pair of formats, each input mode and each output mode, in both readings of `flush-widened`."""
+        """29A09, 29A10: each pair of formats, each input mode and each output mode, in each reading of `flush-widened`."""
         rng, pairs = random.Random(10), [(a, b) for a in FORMATS.values() for b in FORMATS.values() if a.width != b.width]
         self.assertEqual(len(pairs), 10)
         for a, b in pairs:
             for i, w, u, o in itertools.product(KINDS, KINDS, KINDS, KINDS):
                 for x in patterns(rng, a, b, 20):
-                    for env, given in ((Env(), i), (Env(widened=True), w)):
+                    for env, given in ((Env(), i), (Env(widened=True), w), (Env(widened=True, stepped=True), w)):
                         want = Reference.results(a.name, b.name, o, given, x)
                         if env.widened and (a, b) == (DOUBLE, BFLOAT):
                             # The lowering has an f32 value, in the modes `w` and `u`. float_model.py calculates each step.
-                            steps = float_model.Target(widened=True, base=(o, i), single=(u, w))
+                            steps = float_model.Target(widened=True, stepped=env.stepped, base=(o, i), single=(u, w))
                             want = set(float_model.convert(a.name, b.name, x, steps))
                         self.assertEqual(rf.permitted(a, b, x, env, (i, w, u, o)), want, (a.name, b.name, i, w, u, o, hex(x)))
 
@@ -257,7 +257,7 @@ class Lean(unittest.TestCase):
                         add("canonIn", rf.Canon, (a,), modes, x, n)
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]
         text = ("import GMIR.FPMode\nopen GMIR Lean\nset_option maxRecDepth 100000\n"
-                "def env (w m s : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, false, false, w, m, s⟩\n"
+                "def env (w m s t : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, false, false, w, m, s, t⟩\n"
                 + "".join(f"#eval IO.println (toJson ([{', '.join(p)}] : List Nat)).compress\n" for p in parts))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

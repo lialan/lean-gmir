@@ -123,7 +123,7 @@ def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refi
 def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
 
 /-- An environment, for tests that do not depend on it. -/
-def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false⟩
+def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false⟩
 
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
   fun r => h .none (r _)
@@ -651,7 +651,7 @@ def FPOp.values (o : FPOp) (x n : Nat) : List Nat :=
   match o with
   | .cast a b => [castValue a b x]
   | .canon _ => [x]
-  | .castIn i w u o a b => [castAt false i w u o a b x n, castAt true i w u o a b x n]
+  | .castIn i w u o a b => [castAt false false i w u o a b x n, castAt true false i w u o a b x n, castAt true true i w u o a b x n]
   | .canonIn i o f => [canonAt false false i o f x n, canonAt false true i o f x n, canonAt true false i o f x n,
       canonAt true true i o f x n]
   | .root _ => []
@@ -665,7 +665,7 @@ theorem FPOp.values_run {o : FPOp} (conv : ∀ f, o ≠ .root f) {x : Nat} (nan 
   | castIn i w u o a b =>
     have nan : a.isNaN x = false := nan
     simp only [FPOp.run, FPOp.values, GMIR.castIn, nan, Bool.false_eq_true, ite_false]
-    cases env.widened <;> simp
+    cases env.widened <;> cases env.stepped <;> simp [castAt_direct true]
   | canonIn i o f =>
     have nan : f.isNaN x = false := nan
     simp only [FPOp.run, FPOp.values, GMIR.canonIn, nan, Bool.false_eq_true, ite_false]
@@ -673,19 +673,26 @@ theorem FPOp.values_run {o : FPOp} (conv : ∀ f, o ≠ .root f) {x : Nat} (nan 
   | root f => exact absurd rfl (conv f)
   | int s v f => simp [FPOp.run, FPOp.values]
 
-/-- A choice has two sides for a value that is not a NaN: keep a subnormal result, or flush it. -/
-theorem FPOp.values_mod (o : FPOp) (x n : Nat) : o.values x n = o.values x (n % 2) := by
+/-- A choice has two sides for a value that is not a NaN: keep a subnormal result, or flush it. `f64` to `bf16` can have two
+    choices (`castAt`), so four numbers give each result. -/
+theorem FPOp.values_mod (o : FPOp) (x n : Nat) : o.values x n = o.values x (n % 4) := by
   cases o with
   | cast | canon | root | int => rfl
-  | castIn i w u o a b => simp only [FPOp.values, castAt_mod _ _ _ _ _ _ _ _ n]
-  | canonIn i o f => simp only [FPOp.values, canonAt, Bool.false_eq_true, ite_false, ite_true, Flush.output_mod _ _ _ n]
+  | castIn i w u o a b => simp only [FPOp.values, castAt_mod _ _ _ _ _ _ _ _ _ n]
+  | canonIn i o f =>
+    have same : ∀ (m : Flush) (y : Nat), m.output f y n = m.output f y (n % 4) := fun m y => by
+      rw [m.output_mod _ _ n, m.output_mod _ _ (n % 4), show n % 4 % 2 = n % 2 by omega]
+    simp only [FPOp.values, canonAt, Bool.false_eq_true, ite_false, ite_true, same]
+
+/-- The results for each choice. -/
+def FPOp.every (o : FPOp) (x : Nat) : List Nat := o.values x 0 ++ o.values x 1 ++ o.values x 2 ++ o.values x 3
 
 theorem FPOp.values_all {o : FPOp} (conv : ∀ f, o ≠ .root f) {x : Nat} (nan : o.from.isNaN x = false) (env : FPEnv) (n : Nat) :
-    o.run env x n ∈ o.values x 0 ++ o.values x 1 := by
+    o.run env x n ∈ o.every x := by
   have m := values_run conv nan env n
   rw [FPOp.values_mod] at m
-  have d : n % 2 = 0 ∨ n % 2 = 1 := by omega
-  rcases d with d | d <;> rw [d] at m <;> simp [m]
+  have d : n % 4 = 0 ∨ n % 4 = 1 ∨ n % 4 = 2 ∨ n % 4 = 3 := by omega
+  rcases d with d | d | d | d <;> rw [d] at m <;> simp [FPOp.every, m]
 
 theorem FPOp.base_run {o : FPOp} {x : Nat} (nan : o.from.isNaN x = true) (env : FPEnv) (n : Nat) :
     o.run env x n = o.base.run env x n := by
@@ -785,7 +792,7 @@ def FPOp.exact (o : FPOp) (x : Nat) : Option Nat :=
   | .canon f => if f.isNaN x then none else some x
   | .root f => f.rootExact x
   | .int s v f => some (intValue s v f x)
-  | o => if o.from.isNaN x then none else single? (o.values x 0 ++ o.values x 1)
+  | o => if o.from.isNaN x then none else single? (o.every x)
 
 theorem FPOp.exact_run {o : FPOp} {x c : Nat} (h : o.exact x = some c) (env : FPEnv) (n : Nat) :
     o.run env x n = c := by

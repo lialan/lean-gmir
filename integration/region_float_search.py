@@ -13,7 +13,7 @@ import itertools
 import random
 
 import float_arith
-from float_format import FORMATS, cast_value, fixed, values as readings
+from float_format import CHOICES, FORMATS, cast_value, fixed, values as readings
 from region_choice import Exhausted, entry_states, evaluate, is_site
 from region_compose import fail, literal, reads
 from region_core.exec import POISON
@@ -431,7 +431,7 @@ def results(inst, values, fresh, coin):
     if inst[0] in MODED:
         modes, _, b = parts(inst)
         if type(values[0]) is int and not a.is_nan(values[0]):
-            return list(dict.fromkeys(y for n in ((0, 1) if coin is None else (coin,)) for y in readings(a, b, values[0], n, modes)))
+            return list(dict.fromkeys(y for n in (CHOICES if coin is None else (coin,)) for y in readings(a, b, values[0], n, modes)))
         # A NaN has the results of the default mode.
         inst = (inst[0].removesuffix("In"), *inst[1 + len(modes):])
     if inst[0] == "int" and type(values[0]) is not int:
@@ -638,7 +638,7 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
             return rng.randrange(dict(int=1, canon=2, canonIn=2).get(inst[0], 6))
         w = target(inst)[0]
         return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4)]
+    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4, 3)]
     for given in itertools.chain(same, mixed, entry_states(inputs, count, rng)):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         for choose in [*fixed_choices, *[corner] * 12]:

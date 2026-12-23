@@ -80,8 +80,11 @@ def site_modes(modes, a, b=None):
       truncation without `nnan` also has an `FCMP_UNO`. It only finds a NaN, and a flush makes no NaN.
     * From `bf16` to `f64`: the same shift, and then a conversion from `f32` in the input mode of `f32`.
     * From `f64` to `bf16`: a conversion to `f32`, a conversion back to `f64` for a comparison, and integer operations
-      (`lowerFPTRUNC_F64_TO_BF16`). So the output mode and the input mode of `f32` apply to the value between them.
+      (`lowerFPTRUNC_F64_TO_BF16`). So the output mode and the input mode of `f32` apply to the value between them. The two
+      results, in `f32` and in `bf16`, have independent choices. The reading `stepped` is for the last conversion from `f32`.
     * From `f16` to `f64` through `f32`: no value of `f16` is subnormal in `f32`, so the modes of `f32` change nothing.
+
+    docs/families/floats.md has each step with its modes and its source line.
     """
     if b is None:
         if a == "bf16" and modes.base != modes.single:

@@ -669,7 +669,7 @@ def FPOp.alts (o : FPOp) (next : Nat) (coin : Option Nat) (v : SVal) : List SVal
     if o.from.isNaN y then o.base.plainAlts next coin v
     else (distinct (match coin with
       | some n => o.values y (n % 2 ^ o.coins)
-      | none => o.values y 0 ++ o.values y 1)).map .known
+      | none => o.every y)).map .known
   | v => o.base.plainAlts next coin v
 
 /-- One result `v` of the list describes the value `x`, for some values of the new variables. -/

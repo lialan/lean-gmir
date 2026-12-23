@@ -69,7 +69,7 @@ import float_ops
 from families.floats import CONVERSIONS, MODES
 from family import atom_width
 from float_arith import BINARY, arithmetic, square_root
-from float_format import (BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Format, Gap, carried, cast_value, constant as constant_bits,
+from float_format import (BFLOAT, CHOICES, DOUBLE, FORMATS, HALF, SINGLE, Format, Gap, carried, cast_value, constant as constant_bits,
                           format_of, nan_result, rounded, value_at)
 from float_fused import EXTREMA, FUSED
 from mir import Invalid
@@ -972,7 +972,7 @@ def program_of(text, name, side="old"):
 class Env(NamedTuple):
     """`GMIR.FPEnv` with finite tables: (operation key, operand) to its extra payloads, and the name of a
     format to the (sign, payload) of its only canonical NaN. `zeros` and `signaling` are the open points of
-    G_FMINNUM and G_FMAXNUM. The last three are the open points of the denormal modes (`float_format.READINGS`)."""
+    G_FMINNUM and G_FMAXNUM. The last four are the open points of the denormal modes (`float_format.READINGS`)."""
     extra: dict = {}
     canonical: dict = {}
     zeros: bool = False
@@ -980,10 +980,11 @@ class Env(NamedTuple):
     widened: bool = False
     mandated: bool = False
     same_sign: bool = False
+    stepped: bool = False
 
     @property
     def reading(self):
-        return self.widened, self.mandated, self.same_sign
+        return self.widened, self.mandated, self.same_sign, self.stepped
 
 
 def cast_key(a, b):
@@ -1007,7 +1008,7 @@ class Cast(NamedTuple):
 
     def numbers(self, x):
         if not self.a.is_nan(x):
-            return (0,) if self(x, 0) == self(x, 1) else (0, 1)
+            return tuple({self(x, n): n for n in reversed(CHOICES)}.values())
         every = [2 * case + s for s in (0, 1) for case in (0, 1, 2)]
         every += [8 * p + 6 + s for s in (0, 1) for p in self.extra(x)]
         return tuple({self(x, n): n for n in reversed(every)}.values())

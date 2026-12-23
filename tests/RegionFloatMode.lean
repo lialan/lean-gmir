@@ -78,17 +78,28 @@ theorem no_reading : extended.Refuted (constant 0x00020000) :=
   FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
 
 /-- `flush-widened`: `f64` to `bf16` at the middle between the values 2 and 3, with an input flush of `f32`. One reading gives 2,
-    and the lowering gives 3. So neither value is a counterexample, and each other value is one. -/
+    and the lowering gives 3, or a zero if its last step obeys that mode. So these values are no counterexample, and each other
+    value is one. -/
 def middle (w u : Flush) : FPProgram :=
   one [.base (.det ⟨64, 0, .lit 0x37b4000000000000⟩), .castIn .ieee w u .ieee .double .bfloat 1 0] [(16, 1)]
 def short (x : Nat) : FPProgram := one [.base (.det ⟨16, 1, .lit x⟩)] [(16, 1)]
 example : (middle .preserveSign .ieee).refutes (short 2) [] 1 [[0]] = false := by decide +kernel
 example : (middle .preserveSign .ieee).refutes (short 3) [] 1 [[0]] = false := by decide +kernel
+example : (middle .preserveSign .ieee).refutes (short 0) [] 1 [[0]] = false := by decide +kernel
 theorem no_middle : (middle .preserveSign .ieee).Refuted (short 4) :=
   FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
 /-- With an output flush of `f32` the lowering can give a zero, and no reading gives 3. -/
 example : (middle .ieee .preserveSign).refutes (short 0) [] 1 [[0]] = false := by decide +kernel
 theorem no_odd : (middle .ieee .preserveSign).Refuted (short 3) :=
+  FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
+
+/-- The two results of the lowering have independent choices. The operand is the middle between -0 and the least negative value, and
+    the environment is `denormal_fpenv(positivezero|ieee, float: preservesign)`. The lowering can keep the `f32` value and flush the
+    `bf16` value to +0. So 0 is no counterexample, and also none of the other results is one. -/
+def twice : FPProgram :=
+  one [.base (.det ⟨64, 0, .lit 0xb790000000000000⟩), .castIn .ieee .preserveSign .preserveSign .positiveZero .double .bfloat 1 0] [(16, 1)]
+example : [0x0000, 0x8000, 0x8001].map (fun y => twice.refutes (short y) [] 1 [[0]]) = [false, false, false] := by decide +kernel
+theorem no_choice : twice.Refuted (short 0x8002) :=
   FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
 
 /-- `flush-canonicalize`: with an output flush only, the least value stays or becomes a zero. -/
@@ -101,7 +112,9 @@ def library : List (String × Lean.Name) := [
   ("29A09", ``castValue_round), ("29A09", ``FPFormat.round_nearest), ("29A09", ``FPFormat.round_even),
   ("29A09", ``half_ties), ("29A09", ``bfloat_ties), ("29A09", ``single_ties), ("29A09", ``GMIR.two_roundings),
   -- The results of a conversion in each mode are exactly the permitted ones.
-  ("29A10", ``castIn_value_iff), ("29A10", ``castIn_via_iff), ("29A10.format_pairs", ``viaSingle_tie), ("29A10", ``castIn_nan), ("29A10", ``canonIn_nan), ("29A10", ``castAt_shift),
+  ("29A10", ``castIn_value_iff), ("29A10", ``castIn_via_iff), ("29A10.format_pairs", ``viaSingle_tie),
+  ("29A10.format_pairs", ``viaSingle_two_choices), ("29A10.format_pairs", ``oddSingle_side), ("29A10", ``castAt_direct),
+  ("29A10", ``castIn_nan), ("29A10", ``canonIn_nan), ("29A10", ``castAt_shift),
   ("29A10.input", ``input_boundary), ("29A10.output", ``output_boundary), ("29A10.format_pairs", ``bfloat_widened),
   -- With `ieee` modes the operations are the operations of the default environment.
   ("29A11", ``castIn_ieee), ("29A11", ``canonIn_ieee),

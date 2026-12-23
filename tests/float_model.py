@@ -34,6 +34,7 @@ class Target(NamedTuple):
     widened: bool = False       # The conversions are the steps of LegalizerHelper.cpp (`read_mode`, `through_single`).
     mandated: bool = False      # G_FCANONICALIZE must flush its result.
     same_sign: bool = False     # G_FCANONICALIZE flushes to a zero of the same sign.
+    stepped: bool = False       # With `widened`: the last G_FPTRUNC of `through_single` obeys the input mode of f32.
 
     def modes(self, fmt):
         return self.single if fmt == "f32" else self.base
@@ -51,8 +52,8 @@ def targets(attribute):
     parts = dict(p.rsplit(": ", 1) if ": " in p else ("base", p) for p in attribute.split(", "))
     pairs = {k: tuple((p.split("|") * 2)[:2]) for k, p in parts.items()}
     base = pairs.get("base", ("ieee", "ieee"))
-    return [t._replace(base=base, single=pairs.get("float", base), widened=w, mandated=m, same_sign=s)
-            for t in TARGETS for w in (False, True) for m in (False, True) for s in (False, True)]
+    return [t._replace(base=base, single=pairs.get("float", base), widened=w, mandated=m, same_sign=s, stepped=e)
+            for t in TARGETS for w, e in ((False, False), (True, False), (True, True)) for m in (False, True) for s in (False, True)]
 
 
 def flush(mode, fmt, x):
@@ -87,25 +88,29 @@ def read_mode(src, dst, target):
 
 def through_single(x, target, flushes):
     """lowerFPTRUNC_F64_TO_BF16, with each instruction of lowerRoundInexactToOdd and lowerFPTRUNC_F32_TO_BF16. An instruction of
-    f64 has the base modes. `flushes`: this execution flushes each subnormal result."""
+    f64 has the base modes. `flushes` has one choice for each floating-point result: G_FPTRUNC to f32, G_FPEXT to f64, and
+    G_FPTRUNC to bf16. No text says that two instructions make the same choice."""
+    narrowed, extended, last = flushes
+
     def given(fmt, y):
         return flush(target.modes(fmt)[1], fmt, y)
 
-    def made(fmt, y):
-        return flush(target.modes(fmt)[0], fmt, y) if flushes else y
+    def made(fmt, y, choice):
+        return flush(target.modes(fmt)[0], fmt, y) if choice else y
     magnitude = (1 << 63) - 1
-    narrow = made("f32", ref.convert("f64", "f32", given("f64", x)))
-    again = made("f64", ref.convert("f32", "f64", given("f32", narrow)))
+    narrow = made("f32", ref.convert("f64", "f32", given("f64", x)), narrowed)
+    again = made("f64", ref.convert("f32", "f64", given("f32", narrow)), extended)
     keep = ref.compare("f64", "ueq", given("f64", x), given("f64", again)) or narrow & 1
     down = ref.compare("f64", "ogt", given("f64", x & magnitude), given("f64", again & magnitude))
     odd = narrow if keep else (narrow + (1 if down else -1)) % (1 << 32)
-    return (odd + (odd >> 16 & 1) + 0x7fff) % (1 << 32) >> 16
+    # The integer operations of lowerFPTRUNC_F32_TO_BF16 read the bits. LangRef.md states a zero for the operand of that G_FPTRUNC.
+    odd = given("f32", odd) if target.stepped else odd
+    return made("bf16", (odd + (odd >> 16 & 1) + 0x7fff) % (1 << 32) >> 16, last)
 
 
 def convert(src, dst, x, target):
     if not nan(src, x) and target.widened and (src, dst) == ("f64", "bf16"):
-        # The result has the permission of LangRef.md for a bf16 result, as each other conversion.
-        return list(dict.fromkeys([through_single(x, target, False), flush(target.modes(dst)[0], dst, through_single(x, target, True))]))
+        return list(dict.fromkeys(through_single(x, target, c) for c in itertools.product((False, True), repeat=3)))
     if not nan(src, x):
         y = ref.convert(src, dst, flush(read_mode(src, dst, target), src, x))
         return list(dict.fromkeys([y, flush(target.modes(dst)[0], dst, y)]))

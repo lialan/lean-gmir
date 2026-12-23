@@ -84,7 +84,7 @@ after `float:` is for `f32` only. A function without the attribute has `ieee|iee
 | Part | Rule | Lean |
 | --- | --- | --- |
 | Input | A subnormal operand must be read as zero. The mode of the operand format applies | `Flush.input`, no choice |
-| Output | A subnormal result may be zero, and this is not mandatory. The mode of the result format applies | `Flush.output`, one choice for each execution |
+| Output | A subnormal result may be zero, and this is not mandatory. The mode of the result format applies | `Flush.output`, one choice for each result of an execution |
 
 `preservesign` keeps the sign of the zero, and `positivezero` gives +0. A NaN is not a subnormal value. `castIn_value_iff` and
 `castIn_via_iff` prove that the executable results are exactly the permitted ones. With `ieee` modes, `castIn_ieee` and `canonIn_ieee` give the
@@ -113,26 +113,72 @@ and a refutation hold in each reading. These pairs get no verdict:
 - `G_FCANONICALIZE` in the mode `positivezero`: the sign of the zero for a negative subnormal value.
 - `G_FCANONICALIZE` of `bf16`, if `bf16` and `f32` have different modes: the reason is `fp-environment-open`.
 
+### The path of each conversion
+
+LangRef.md gives one rounding, the input mode of the source format and the output mode of the result format. This table has the path in the
+pin for each pair of formats. A rule is a line of `AMDGPULegalizerInfo.cpp`, and a step is a line of `LegalizerHelper.cpp`. The
+rules 1186, 1188 and 1191 to 1193 have the same numbers in [forms.json](../phase29/forms.json), which cites the pin. The subtarget
+changes no scalar row. `in(F)` and `out(F)` are the input mode and the output mode of the format F. The second column has the
+floating-point instructions after the legalizer, in their order. `Compiler.test_the_lowering` compares this column with the
+output of `llc` for four subtargets.
+
+| Conversion | Instructions | Rule | Modes of each step | Different from LangRef.md |
+| --- | --- | --- | --- | --- |
+| `f16` to `f32` | `G_FPEXT f16 f32` | 1191 | in(f16), out(f32) | No |
+| `f32` to `f64` | `G_FPEXT f32 f64` | 1191 | in(f32), out(f64) | No |
+| `f64` to `f32` | `G_FPTRUNC f64 f32` | 1183, 1186 | in(f64), out(f32) | No |
+| `f32` to `f16` | `G_FPTRUNC f32 f16` | 1183, 1186 | in(f32), out(f16) | No |
+| `f16` to `f64` | `G_FPEXT f16 f32`, `G_FPEXT f32 f64` | 1192 | 2177: in(f16), out(f32), then in(f32), out(f64) | No. The `f32` value is never subnormal (`half_not_subnormal`) |
+| `bf16` to `f32` | None | 1193 | 9010 to 9016: a shift of the bits. No mode applies | in(bf16) flushes, and the operand is subnormal |
+| `bf16` to `f64` | `G_FPEXT f32 f64` | 1193 | 9010 to 9013: a shift. 9018: in(f32), out(f64) | in(bf16) and in(f32) are different, and the operand is subnormal |
+| `f32` to `bf16` | `G_FCMP` | 1188 | 9160 to 9187: integer operations. The comparison only finds a NaN (9178). No mode applies | in(f32) flushes, and the operand is subnormal |
+| `f64` to `f16` | None | 1188 | 9058 to 9144: integer operations. No mode applies | in(f64) is `positivezero`, and the operand is negative and subnormal: the sign of the zero |
+| `f64` to `bf16` | `G_FPTRUNC f64 f32`, `G_FPEXT f32 f64`, `G_FCMP`, `G_FABS`, `G_FABS`, `G_FCMP`, `G_FCMP` | 1188 | 9206: in(f64), out(f32). 9207: in(f32), out(f64). 9220 and 9225: in(f64). 9246: in(f32), out(bf16), and its lowering has integer operations | A mode of `f32` flushes, and the `f32` value is subnormal |
+
+A result with an output mode is a permission in each row: the integer operations keep a subnormal result, and LangRef.md permits
+this. No `f32` value is subnormal in `f64`, so out(f64) has no effect in row 7 and row 10.
+
+`G_FCANONICALIZE` of `bf16` goes through `f32` (rule 1005), except with packed `bf16` instructions (rule 997). With equal modes of `bf16`
+and `f32` the path has the results of the direct operation, because the two formats have the same subnormal range. With different modes
+there is no verdict. `G_FCANONICALIZE` of `f16` without 16-bit instructions goes through `f32` (rule 1097), and that value is never
+subnormal.
+
+| Rows | Product | Lean | Reference model | Cases |
+| --- | --- | --- | --- | --- |
+| Each row | `float_env.site_modes`, `float_format.value_at` | `castAt` | `float_model.convert` | `pair_*` |
+| `bf16` to `f32`, `f32` to `bf16` | `wide` is `ieee` | `castAt_widened`, `castAt_shift` | `read_mode` | `shift_*`, `trip_bf16_*` |
+| `bf16` to `f64` | `wide` is in(f32) | `castAt` | `read_mode` | `pair_bf16_f64_*_open` |
+| `f64` to `f16` | `wide` is `ieee` | `castAt_widened` | `read_mode` | `pair_f64_f16_plus_open` |
+| `f64` to `bf16` | `via_single` | `viaSingle`, `castIn_via_iff` | `through_single` | `via_*` |
+
 ### `f64` to `bf16`
 
-LangRef.md gives one rounding, the input mode of `f64` and the output mode of `bf16`. The lowering of the pin
-(`lowerFPTRUNC_F64_TO_BF16`, for each subtarget) has these steps:
+The lowering (`lowerFPTRUNC_F64_TO_BF16`, for each subtarget) has these steps:
 
 1. `G_FPTRUNC` to `f32`. The output mode of `f32` applies.
 2. `G_FPEXT` back to `f64`, and a comparison with the operand. The input mode of `f32` applies.
-3. If the two values differ, the last bit of the `f32` result becomes odd. Then integer operations round it to `bf16`.
+3. If the two values differ, the last bit of the `f32` result becomes odd.
+4. `G_FPTRUNC` from `f32` to `bf16`. The output mode of `bf16` applies.
 
 If no mode changes the `f32` value, this is one rounding. If a mode changes it, the comparison reads a zero, so step 3 also
-changes an exact result. `viaSingle` in [FPMode.lean](../../GMIR/FPMode.lean) is the result of these steps. It is the reading
-`flush-widened` of this conversion, so a proof and a refutation hold for it and for LangRef.md. The operand
-`0x37b4000000000000` is the middle between the `bf16` values 2 and 3 (`viaSingle_tie`):
+changes an exact result. `viaSingle` in [FPMode.lean](../../GMIR/FPMode.lean) is the rounded result of these steps, and `castAt`
+adds the output mode of step 4. This is the reading `flush-widened` of this conversion, so a proof and a refutation hold for it and for LangRef.md.
 
-| Environment | LangRef.md | Lowering | A new side that returns the constant |
-| --- | --- | --- | --- |
-| `float: ieee\|preservesign` | `0x0002` | `0x0003` | 2 and 3: no verdict. 4: `REFUTED` |
-| `float: preservesign\|ieee` | `0x0002` | `0x0002` or `0x0000` | 2: `PROVED`. 0: no verdict. 3: `REFUTED` |
+Steps 1 and 4 have two results, so an execution has two independent choices: the numbers 0 to 3 give the four combinations
+(`castIn_via_iff`, `viaSingle_two_choices`).
 
-`Compiler.test_the_lowering` compares the floating-point instructions of each conversion with the output of the legalizer.
+Step 4 has two readings, with the field `stepped` of `FPEnv`. LangRef.md demands that it reads a subnormal `f32` value as zero in the
+input mode of `f32`. Its own lowering (`lowerFPTRUNC_F32_TO_BF16`) reads the bits. A claim holds for both.
+
+The operand `0x37b4000000000000` is the middle between the `bf16` values 2 and 3 (`viaSingle_tie`). The operand `0xb790000000000000` is the
+middle between -0 and the least negative value.
+
+| Environment | Operand | LangRef.md | Lowering | A new side that returns the constant |
+| --- | --- | --- | --- | --- |
+| `float: ieee\|preservesign` | `0x37b4000000000000` | `0x0002` | `0x0003`, or `0x0000` with `stepped` | 0, 2 and 3: no verdict. 4: `REFUTED` |
+| `float: preservesign\|ieee` | `0x37b4000000000000` | `0x0002` | `0x0002` or `0x0000` | 2: `PROVED`. 0: no verdict. 3: `REFUTED` |
+| `positivezero\|ieee, float: preservesign` | `0xb790000000000000` | `0x8000` | `0x8001`, `0x8000` or `0x0000` | `0x8000`: `PROVED`. 0 and `0x8001`: no verdict. `0x8002`: `REFUTED` |
+
 [float_model.py](../../tests/float_model.py) calculates each step, without code of the product.
 
 ## The environment

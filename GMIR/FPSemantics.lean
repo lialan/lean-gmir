@@ -208,6 +208,10 @@ structure FPEnv where
   mandated : Bool
   /-- `G_FCANONICALIZE` flushes to a zero of the same sign, also in the mode `positivezero`. -/
   sameSign : Bool
+  /-- Only with `widened`, and only for `f64` to `bf16`. The last step of that lowering is a `G_FPTRUNC` from `f32` to
+      `bf16`. It reads a subnormal `f32` value as zero in the input mode of `f32`, as LangRef.md states. Without this
+      field it reads the bits, as its own lowering does. -/
+  stepped : Bool
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

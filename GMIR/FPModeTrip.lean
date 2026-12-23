@@ -101,7 +101,7 @@ theorem FPSim.extendIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Tri
       | false =>
         refine ⟨0, ?_⟩
         simp only [siteValue, castIn, nan, Nat.zero_mod, tripVia, Bool.false_eq_true, ite_false,
-          castAt_even env.widened .ieee o a b _ (n := 0) rfl]
+          castAt_even env.widened env.stepped .ieee o a b _ (n := 0) rfl]
   have r : Runs (compileAll env [.castIn .ieee .ieee .ieee o a b e x]) so (some (so.set b.width e
       (siteValue b.width (castIn env .ieee .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x)))) :=
     (FPOp.castIn .ieee .ieee .ieee o a b).step env e x n so
@@ -147,10 +147,10 @@ theorem FPSim.truncateIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : T
         have eq := eq env
         simp only [castRun, nan, Bool.false_eq_true, ite_false] at eq
         refine ⟨0, ?_⟩
-        have value : castAt env.widened i i u o b a z 0 = castValue b a z := by
+        have value : castAt env.widened env.stepped i i u o b a z 0 = castValue b a z := by
           by_cases h : ViaSingle env.widened b a
           · rw [of_decide_eq_true mid h.2]
-            exact castAt_even _ _ _ _ _ _ rfl
+            exact castAt_even _ _ _ _ _ _ _ rfl
           · simp only [castAt, h, ite_false, ite_self, away, Flush.output_even o a _ (n := 0) rfl]
         simp only [Nat.mod_eq_of_lt lt', castIn, nan, Bool.false_eq_true, ite_false, Nat.zero_mod, value, eq,
           BitVec.ofNat_toNat, BitVec.setWidth_eq]

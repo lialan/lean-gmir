@@ -55,7 +55,7 @@ results. The bit operations do not depend on the mode.
 flushed. The text of `llvm.canonicalize` (line 20196) says that some values "will"
 be flushed. The two texts give different results only for `G_FCANONICALIZE` with
 an output flush and an input mode `ieee`. `FPEnv` has a field for each open point
-(`widened`, `mandated`, `sameSign`), and a claim holds for each value of them. See
+(`widened`, `mandated`, `sameSign`, `stepped`), and a claim holds for each value of them. See
 [floats.md](../families/floats.md).
 
 ## The environment is a part of the claim (29A11)

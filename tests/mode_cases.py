@@ -63,6 +63,8 @@ BFLOAT_EDGE = [0x0001, 0x8001, 0x007F, 0x807F, 0x0080, 0x8080]
 BFLOAT_ZERO = [0x0000, 0x8000, 0x0000, 0x8000, 0x0080, 0x8080]
 # The f64 value in the middle between the subnormal bf16 values 2 and 3.
 MIDDLE, MINUS = 0x37B4000000000000, 1 << 63
+# The f64 value in the middle between -0 and the least negative bf16 value.
+LEAST = 0xB790000000000000
 
 IN, IN_PLUS = "ieee|preservesign, float: ieee", "ieee|positivezero, float: ieee"
 OUT, OUT_PLUS = "preservesign|ieee, float: ieee", "positivezero|ieee, float: ieee"
@@ -205,21 +207,34 @@ def build():
                ("narrow_wrong", "f32", "bf16", 0x00010000, 0x0002, REFUTED))},
         # `flush-widened`: the lowering of f64 to bf16 has an f32 value, and it is subnormal here. The first operand is the middle
         # between the bf16 values 2 and 3. An input flush of f32 makes the comparison of the lowering wrong, so it returns the odd
-        # value. An output flush of f32 gives a zero.
+        # value, or a zero if its last step also reads f32 in that mode. An output flush of f32 gives a zero.
         **{f"via_{key}_{name}": (("29A10.format_pairs",), attribute, converted("f64", "bf16", [x]), words([y]), want)
            for key, attribute, rows in (
                ("input", "float: ieee|preservesign", (
                    ("even", MIDDLE, 0x0002, None), ("odd", MIDDLE, 0x0003, None), ("wrong", MIDDLE, 0x0004, REFUTED),
-                   ("zero", MIDDLE, 0x0000, REFUTED), ("minus_even", MIDDLE | MINUS, 0x8002, None),
+                   ("zero", MIDDLE, 0x0000, None), ("minus_even", MIDDLE | MINUS, 0x8002, None),
                    ("minus_odd", MIDDLE | MINUS, 0x8003, None), ("minus_wrong", MIDDLE | MINUS, 0x0003, REFUTED),
                    # The f32 result of a value directly below the middle is the middle itself.
-                   ("below", MIDDLE - 1, 0x0002, None), ("above", MIDDLE + 1, 0x0003, PROVED), ("above_wrong", MIDDLE + 1, 0x0002, REFUTED),
-                   ("exact", 0x37B0000000000000, 0x0002, PROVED), ("normal", 0x3FF0100000000000, 0x3F80, PROVED))),
+                   ("below", MIDDLE - 1, 0x0002, None), ("above", MIDDLE + 1, 0x0003, None), ("above_wrong", MIDDLE + 1, 0x0002, REFUTED),
+                   ("exact", 0x37B0000000000000, 0x0002, None), ("exact_wrong", 0x37B0000000000000, 0x0003, REFUTED),
+                   # The f32 value is a zero or normal, so each step is the exact one.
+                   ("normal", 0x3FF0100000000000, 0x3F80, PROVED), ("least", 0x3810000000000000, 0x0080, PROVED))),
                ("output", "float: preservesign|ieee", (
                    ("even", MIDDLE, 0x0002, PROVED), ("odd", MIDDLE, 0x0003, REFUTED), ("zero", MIDDLE, 0x0000, None),
                    ("normal", 0x3FF0100000000000, 0x3F80, PROVED))),
                ("both", "float: preservesign", (
-                   ("even", MIDDLE, 0x0002, None), ("odd", MIDDLE, 0x0003, None), ("wrong", MIDDLE, 0x0004, REFUTED))),
+                   ("even", MIDDLE, 0x0002, None), ("odd", MIDDLE, 0x0003, None), ("zero", MIDDLE, 0x0000, None),
+                   ("wrong", MIDDLE, 0x0004, REFUTED))),
+               # Two choices: the f32 result and the bf16 result. LangRef.md rounds LEAST to -0. The lowering has 0x8001, and it
+               # can keep the f32 value and flush the bf16 value to +0.
+               ("two", "positivezero|ieee, float: preservesign", (
+                   ("kept", LEAST, 0x8001, None), ("last", LEAST, 0x0000, None), ("first", LEAST, 0x8000, PROVED),
+                   ("wrong", LEAST, 0x8002, REFUTED), ("sign", LEAST, 0x0001, REFUTED), ("middle_even", MIDDLE | MINUS, 0x8002, None),
+                   ("middle_odd", MIDDLE | MINUS, 0x8003, None), ("middle_last", MIDDLE | MINUS, 0x0000, None),
+                   ("middle_first", MIDDLE | MINUS, 0x8000, None), ("middle_wrong", MIDDLE | MINUS, 0x8001, REFUTED))),
+               ("swapped", "preservesign|ieee, float: positivezero", (
+                   ("kept", LEAST, 0x8001, None), ("last", LEAST, 0x8000, None), ("first", LEAST, 0x0000, None),
+                   ("wrong", LEAST, 0x0001, REFUTED))),
                ("base", "preservesign, float: ieee", (
                    ("even", MIDDLE, 0x0002, PROVED), ("zero", MIDDLE, 0x0000, PROVED), ("odd", MIDDLE, 0x0003, REFUTED))))
            for name, x, y, want in rows},
