@@ -45,8 +45,8 @@ def lines(text, result="%r", ty="i32", framed=False):
             line = f"{m[1]}:_({m[3]}) = {OPS[m[2]]} {args}"
         elif m := re.fullmatch(r"(%\w+) = (?:load (\w+) |(%\w+) \+ |-?\d+(?: (i\d+))?$).*", line):
             types[m[1]] = m[2] or types.get(m[3]) or m[4] or "i32"
-        elif m := re.match(r"(%\w+):_\((\w+)\) = ", line):
-            types[m[1]] = m[2]
+        else:
+            types.update(re.findall(r"(%\w+):_\((\w+)\)(?=.* = )", line))
         out.append(line)
     return memory_cases.lines("\n".join(out), result, ty, framed)
 

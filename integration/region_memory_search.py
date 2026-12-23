@@ -10,13 +10,15 @@ runs its pure instructions first. The new side then finds each of its values amo
 the planner tries the rules in a fixed order and goes back if the rest of the block has no proof.
 
 The first search starts each block without facts about memory. If it finds no proof, a second search gives each block
-the facts that all its incoming edges give (`MemRel.passes` in GMIR/MemoryFlow.lean). An edge from a block that changes a
-fact removes it, so a loop needs more than one round. region_alias_search.py finds the alias facts.
+the facts that all its incoming edges give (`MemRel.crosses` in GMIR/MemoryFlow.lean). An edge from a block that changes a
+fact removes it, so a loop needs more than one round. region_alias_search.py finds the alias facts, and
+region_flow_search.py the facts that go through a PHI and the facts of a value from two sources.
 """
 from itertools import islice
 import random
 
 import region_alias_search as alias
+import region_flow_search as flow
 import region_load_search as loads
 import region_memory
 import region_pointer
@@ -200,6 +202,17 @@ class Planner:
             raise Failure("the block counts differ")
         self.kill = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
         self.spent = 0
+        # What each block reads, and the blocks that can run after it.
+        self.reads = [[terminal(t).union(*map(used, insts)) for insts, t in p.blocks] for p in (self.old, self.new)]
+        self.after = []
+        for b in range(len(self.old.blocks)):
+            seen, work = set(), [b]
+            while work:
+                for p in (self.old, self.new):
+                    work += [t for t in targets(p.blocks[work[0]][1]) if t not in seen]
+                    seen.update(work[1:])
+                work.pop(0)
+            self.after.append(seen)
 
     def related(self, pairs, w, a, b):
         return (w, a, b) in pairs or a == b and a >= self.kill
@@ -245,15 +258,11 @@ class Planner:
         """The steps of one block and the relations at its end."""
         olds, news = self.old.blocks[b][0], self.new.blocks[b][0]
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
-        later = set().union(*(used(i) for c, (insts, _) in enumerate(self.new.blocks)
-                              if c != b or len(self.new.blocks) > 1 for i in insts),
-                            *(terminal(t) for _, t in self.new.blocks))
-        live = [later]
+        live = [terminal(tnew).union(*(self.reads[1][c] for c in self.after[b]))]
         for inst in reversed(news):
             live.append(live[-1] | used(inst))
         live.reverse()
-        needed = [set().union(*(used(i) for c, (insts, _) in enumerate(self.old.blocks) if len(self.old.blocks) > 1
-                                for i in insts), *(terminal(t) for _, t in self.old.blocks))]
+        needed = [terminal(told).union(*(self.reads[0][c] for c in self.after[b]))]
         for inst in reversed(olds):
             needed.append(needed[-1] | used(inst))
         needed.reverse()
@@ -272,6 +281,11 @@ class Planner:
                 # The rules of the stores keep the relation of the registers.
                 after = after if after is found else prune(after, j + dj)
                 return dict(rule=rule, old=di, new=dj, **fields), (i + di, j + dj, after, memory)
+            # A value from two sources is its own root. The rule needs the operands, so it comes before anything else.
+            fact = flow.merged(olds[i - 1], lambda w, q: loads.row_fact(mem.bits, w, q)) if (b, i - 1) in mem.defs else None
+            if fact and not any((w, q) == fact[0] for w, q, _ in mem.bits):
+                yield step("merge", 0, 0, found, mem.but(bits=[(*fact[0], fact), *mem.bits]), of=[b, i - 1])
+                return
             more = alias.learn(mem, old, a[1] if a is not None and a[0] == "access" else None)
             if more:
                 yield step("learn", 0, 0, found, more)
@@ -431,7 +445,13 @@ class Planner:
         while path:
             _, state, rest = path[-1]
             if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
-                return [(row, s) for row, s, _ in path[1:]], state[2], state[3]
+                # The next blocks can need an old register that has no partner yet. The steps here take no instruction.
+                more = None if told[0] == "ret" else next(rest, None)
+                if more is None or (*more[1][:3], more[1][3].key()) in tried:
+                    return [(row, s) for row, s, _ in path[1:]], state[2], state[3]
+                tried.add((*more[1][:3], more[1][3].key()))
+                path.append((*more, options(*more[1])))
+                continue
             self.spent += 1
             if self.spent > STEPS:
                 raise Failure("the search has a limit")
@@ -480,7 +500,6 @@ class Planner:
                               and (t[1] - j0 - k) % 2 ** w == 0 and (p is not None or a in known)), None)
                     if a is not None:
                         outs.append((w, a, v, q))
-                        break
             # Take the shortest part whose last value has a partner. The other values can have none.
             if any(o[3] == chunk[-1][1] for o in outs):
                 return size, outs
@@ -526,18 +545,20 @@ class Planner:
             plans[b] = self.block(b, gamma[b], entry[b])
             _, pairs, mem = plans[b]
             for target, xs, ys, condition in self.edges(b):
-                after = self.cross(pairs, xs, ys)
+                # The rules of the stores keep a relation as it is, so a pair that no later block reads goes away here.
+                live = self.reads[1][target].union(*(self.reads[1][c] for c in self.after[target]))
+                after = frozenset(p for p in self.cross(pairs, xs, ys) if (p[0], p[2]) in live)
                 if target == 0 or not carry:
-                    # Nothing is known at the entry of the function.
+                    # Nothing is known at the entry of the function, also if an edge leads there.
                     facts = Memory(lost=mem.coarse(lambda d: True).lost)
                 else:
-                    facts = (mem.taken(*condition) if condition else mem).leave({x[:2] for x in xs}, old)
+                    facts = flow.cross(mem.taken(*condition) if condition else mem, xs, old, root)
                     # A range needs its root. After some rounds, take the complete stores: then the rounds have an end.
                     facts = facts.coarse(lambda d: d[1] in again[target] or rounds[target] > 3)
                 if target == 0:
                     after = frozenset()
                 merged = after if gamma[target] is None else gamma[target] & after
-                known = facts if entry[target] is None else entry[target].meet(facts)
+                known = facts if entry[target] is None else flow.meet(entry[target], facts, {x[:2] for x in xs})
                 if merged != gamma[target] or entry[target] is None or known.key() != entry[target].key():
                     gamma[target], entry[target] = merged, known
                     if target not in work:
@@ -553,7 +574,8 @@ class Planner:
         gamma, entry, plans = self.solve(carry)
         if not any(row["rule"] in ("known", "narrow", "choose", "learn") for steps, *_ in plans for row, _ in steps):
             # No step needs a fact about bits, and a relation can always say less.
-            plans = [([(row, (*s[:3], s[3].but(bits=()))) for row, s in steps], *rest) for steps, *rest in plans]
+            plans = [([(row, (*s[:3], s[3].but(bits=()))) for row, s in steps if row["rule"] != "merge"], *rest)
+                     for steps, *rest in plans]
             entry = [m.but(bits=()) for m in entry]
         relations, memories = {}, {}
 
@@ -568,6 +590,10 @@ class Planner:
                      relations=[[list(p) for p in sorted(r)] for r in relations],
                      memories=[Memory(*k).document() for k in memories],
                      gamma=starts, entry=facts, blocks=blocks)
+
+
+def targets(term):
+    return {"br": term[1:2], "brcond": term[2:5:2]}.get(term[0], ())
 
 
 def terminal(term):

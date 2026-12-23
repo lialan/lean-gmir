@@ -82,11 +82,12 @@ gets its known bits from them.
 
 ## Facts of another block
 
-`MemRel.passes` in [MemoryFlow.lean](../../GMIR/MemoryFlow.lean) checks each edge. The
+`MemRel.crosses` in [MemoryFlow.lean](../../GMIR/MemoryFlow.lean) checks each edge. The
 facts at the entry of a block must follow from the facts at the end of each block before
 it, the back edge of a loop too. A branch adds the value of its condition. A PHI removes
-each fact that names the register that it writes. Nothing is known at the entry of the
-function.
+each fact that names the register that it writes, and gets the known bits, the address and
+the held value of its incoming value ([forms.md](forms.md)). Nothing is known at the entry
+of the function.
 
 A store removes facts about memory. It does not change a register that an earlier load
 wrote.

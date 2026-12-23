@@ -480,7 +480,8 @@ This text reader is separate from the theorem about a whole function.
 and alignment in that theorem. [Memory](phase28/memory.md) defines loads, stores and
 the memory that a function claim observes. [Loads](phase28/loads.md) defines memory
 operands, extensions and the known bits of loaded values. [Stores](phase28/stores.md) defines
-partial stores, alias facts and facts of several blocks.
+partial stores, alias facts and facts of several blocks. [Forms](phase28/forms.md) defines
+indexed and vector loads, and what is known after a branch or in a loop.
 
 ### AMDGPU buffer descriptors
 

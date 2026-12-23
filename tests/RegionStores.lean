@@ -137,6 +137,6 @@ def store (addr : Nat) : MemoryEffect :=
 example : (held.stored (store 1) [] []).held.length = 1 := by decide +kernel
 example : (held.stored (store 1) [] []).implies held = false := by decide +kernel
 -- An edge must give each fact of its target.
-example : held.passes [] held = true ∧ ({} : MemRel).passes [] held = false := by decide +kernel
+example : held.crosses [] held = true ∧ ({} : MemRel).crosses [] held = false := by decide +kernel
 -- A PHI that writes the root of the address removes the fact.
-example : held.passes [⟨64, 0, .input 9⟩] held = false := by decide +kernel
+example : held.crosses [⟨64, 0, .input 9⟩] held = false := by decide +kernel

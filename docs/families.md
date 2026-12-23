@@ -48,6 +48,7 @@ a Lean constructor or a proof strategy.
 | [floats](families/floats.md) | Formats, the environment and NaN choices |
 | [vectors](families/vectors.md) | One scalar operation for each lane |
 | [pointers](families/pointers.md) | Addresses of AMDGPU as integers |
+| [loads](families/loads.md) | Indexed and vector loads as ordinary loads |
 
 A new family does not need a line in this table. Its page in `docs/families` is its entry.
 

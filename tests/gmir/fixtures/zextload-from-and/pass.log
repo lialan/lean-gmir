@@ -1,0 +1,222 @@
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zextload_from_inreg: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s64) = G_LOAD %0:_(p1) :: (load (s64), addrspace 1)
+  %k:_(s64) = G_CONSTANT i64 4294967295
+  %3:_(s64) = G_AND %1:_, %k:_
+  $vgpr0_vgpr1 = COPY %3:_(s64)
+
+# End machine code for function zextload_from_inreg.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zextload_from_inreg: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s64) = G_LOAD %0:_(p1) :: (load (s64), addrspace 1)
+  %9:_(i32) = G_TRUNC %1:_(s64)
+  %3:_(s64) = G_ZEXT %9:_(i32)
+  $vgpr0_vgpr1 = COPY %3:_(s64)
+
+# End machine code for function zextload_from_inreg.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_8_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s32), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 255
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_8_zextload_s32.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_8_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %3:_(s32) = G_ZEXTLOAD %0:_(p1) :: (load (s8), align 4, addrspace 1)
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_8_zextload_s32.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_7_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s32), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 127
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_7_zextload_s32.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_7_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s32), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 127
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_7_zextload_s32.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_9_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s32), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 511
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_9_zextload_s32.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_9_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s32), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 511
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_9_zextload_s32.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_16_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s32), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 65535
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_16_zextload_s32.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_16_zextload_s32: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %3:_(s32) = G_ZEXTLOAD %0:_(p1) :: (load (s16), align 4, addrspace 1)
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_16_zextload_s32.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_8_zextload_s8: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s8), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 255
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_8_zextload_s8.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_8_zextload_s8: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %3:_(s32) = G_ZEXTLOAD %0:_(p1) :: (load (s8), addrspace 1)
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_8_zextload_s8.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_8_zextload_s8_volatile: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (volatile load (s8), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 255
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_8_zextload_s8_volatile.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_8_zextload_s8_volatile: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %3:_(s32) = G_ZEXTLOAD %0:_(p1) :: (volatile load (s8), addrspace 1)
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_8_zextload_s8_volatile.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_16_zextload_s16: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (load (s16), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 65535
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_16_zextload_s16.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_16_zextload_s16: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %3:_(s32) = G_ZEXTLOAD %0:_(p1) :: (load (s16), addrspace 1)
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_16_zextload_s16.
+
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_16_zextload_s16_volatile: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %1:_(s32) = G_LOAD %0:_(p1) :: (volatile load (s16), addrspace 1)
+  %k:_(s32) = G_CONSTANT i32 65535
+  %3:_(s32) = G_AND %1:_, %k:_
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_16_zextload_s16_volatile.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function zext_inreg_16_zextload_s16_volatile: IsSSA, NoPHIs, TracksLiveness, Legalized
+
+bb.0:
+  liveins: $vgpr0_vgpr1
+  %0:_(p1) = COPY $vgpr0_vgpr1
+  %3:_(s32) = G_ZEXTLOAD %0:_(p1) :: (volatile load (s16), addrspace 1)
+  $vgpr0 = COPY %3:_(s32)
+
+# End machine code for function zext_inreg_16_zextload_s16_volatile.
+

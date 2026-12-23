@@ -1,24 +1,33 @@
-import GMIR.MemorySim
+import GMIR.MemoryMerge
+import GMIR.Total
 
 /-!
-Composition of blocks for programs with sequential memory (Phase 2.8, C2: memory facts of several regions).
+Composition of blocks for programs with sequential memory (Phase 2.8, A4, B3 and C2: control flow, and memory facts of
+several blocks).
 
 `Γ` gives the relation of the registers at the entry of each block, and `Λ` the relation of the memories. So a fact
-about memory can hold in a later block: a stored value, a range that can differ, a known address, a range without a
-common byte. An edge must give each fact of its target (`MemRel.passes`):
+about memory can hold in a later block and in each execution of a loop: a stored value, the known bits of a loaded value,
+an access that ran, a range that can differ, a known address, a range without a common byte. An edge must give each fact
+of its target:
 
-* A PHI writes registers. Each fact about such a register is removed (`MemRel.leave`).
 * A conditional branch gives the value of its condition on each of its two edges (`MemRel.taken`).
+* An edge assigns its PHIs at the same time. Each fact about a register of a PHI is removed (`MemRel.leave`).
+* A PHI has the known bits, the address and the held value that its incoming value has on this edge. `MemRel.crosses`
+  adds these statements, and the kernel decides each of them. The other facts (accesses that ran, definitions, parts of
+  stored values, ranges without a common byte) do not go through a PHI.
 * A block with several incoming edges, for example the head of a loop, has only the facts that each edge gives. A
   store on one path or in the loop thus removes the fact.
 
 A fact about a register that a load has written says nothing about the memory. A later store does not change it.
+
+An access runs only if its block runs. Nothing here moves an access to another path: a new access needs an old access
+that ran before on the same path (`MemRel.done`).
 -/
 
 namespace GMIR
 open RegionCore
 
-/-! ## Edges, returns and blocks -/
+/-! ## Edges: the registers -/
 
 /-- The PHIs of one edge whose operands are related, by their two registers. -/
 def crossPhis (D : Rel) (po pn : List Inst) : List (Nat × Nat × Nat) :=
@@ -27,6 +36,11 @@ def crossPhis (D : Rel) (po pn : List Inst) : List (Nat × Nat × Nat) :=
 def crossEdgeOK (D : Rel) (po pn : List Inst) (D' : Rel) : Bool :=
   decide (po.map Inst.def).Nodup && decide (pn.map Inst.def).Nodup &&
   frameOK D (po.map Inst.def) (pn.map Inst.def) (crossPhis D po pn) [] [] D'
+
+theorem crossEdgeOK_once {D D' : Rel} {po pn : List Inst} (ok : crossEdgeOK D po pn D' = true) :
+    (po.map Inst.def).Nodup := by
+  simp only [crossEdgeOK, Bool.and_eq_true, decide_eq_true_eq] at ok
+  exact ok.1.1
 
 theorem crossEdge_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.Holds so sn)
     (ok : crossEdgeOK D po pn D' = true) : D'.Holds (transfer po so) (transfer pn sn) := by
@@ -43,16 +57,13 @@ theorem crossEdge_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.H
   rw [x, y]
   exact phiValue_spec h v
 
-/-! ## Facts about memory along an edge -/
+/-! ## Edges: the memories -/
 
 /-- Ranges with a register of `xs` as root become complete stores. Then the facts that name a register of `xs` go. -/
 def MemRel.leave (J : MemRel) (xs : List (Nat × Nat)) : MemRel :=
   xs.foldl MemRel.forget { J with
     dirty := J.dirty.filter fun d => !xs.any d.uses
     lost := (J.dirty.filter fun d => xs.any d.uses).map Span.store ++ J.lost }
-
-/-- The edge writes the registers of `phis` and gives each fact of `J'`. -/
-def MemRel.passes (J : MemRel) (phis : List Inst) (J' : MemRel) : Bool := (J.leave (phis.map Inst.def)).implies J'
 
 /-- The facts on the edge where the condition `c` has the value `b`. -/
 def MemRel.taken (J : MemRel) (c : Nat) (b : Bool) : MemRel :=
@@ -105,10 +116,6 @@ theorem MemRel.Holds.leave {J : MemRel} {s t : Regs} {mo mn : MemoryState} (h : 
     intro d ⟨_, u⟩
     simpa using u x m
 
-theorem MemRel.Holds.passes {J J' : MemRel} {s : Regs} {mo mn : MemoryState} {phis : List Inst} (h : J.Holds s mo mn)
-    (ok : J.passes phis J' = true) : J'.Holds (transfer phis s) mo mn :=
-  (h.leave (phis.map Inst.def) (transfer_keep phis s)).weaken ok
-
 theorem MemRel.Holds.taken {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds s mo mn) {c : Nat} {v : BitVec 1}
     {b : Bool} (e : s 1 c = .val v) (vb : (v = 1) ↔ b = true) : (J.taken c b).Holds s mo mn := by
   refine ⟨h.access, h.facts, h.held, h.bytes, h.done, h.defs, fun r m => ?_, h.parts, h.aparts⟩
@@ -136,16 +143,132 @@ theorem MemRel.Holds.taken {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.
       rfl
   · exact h.bits r m
 
+theorem Fact.Of.other {f : Fact} {s t : Regs} {w : Nat} {y : Value w} (same : ∀ v x, f.root = some (v, x) → t v x = s v x)
+    (h : f.Of s y) : f.Of t y := by
+  have e : f.source t = f.source s := by
+    unfold Fact.source
+    cases r : f.root with
+    | none => rfl
+    | some p => obtain ⟨v, x⟩ := p; simp only [same v x r]
+  unfold Fact.Of at h ⊢
+  rw [e]; exact h
+
+/-- No PHI of the edge writes the register. -/
+def spared (po : List Inst) (r : Option (Nat × Nat)) : Bool := po.all fun j => r != some j.def
+
+theorem spared_spec {po : List Inst} {w r : Nat} (h : spared po (some (w, r)) = true) : (w, r) ∉ po.map Inst.def := by
+  intro m
+  obtain ⟨j, mj, e⟩ := List.mem_map.1 m
+  have := List.all_eq_true.1 h j mj
+  simp [e] at this
+
+/-- The known bits of the incoming value, with its root or with the PHI as its own root. -/
+def phiRow (J : MemRel) (po : List Inst) (r : Row) : Bool :=
+  po.any fun i => i.w == r.w && i.dst == r.q && match i.e.fact fun w q => some (rowFact J.bits w q) with
+    | some f => f.own r.f (i.w, i.dst) || (f == r.f && spared po f.root)
+    | none => false
+
+/-- The incoming value is a constant, or a register that stays plus a constant. -/
+def phiFact (J : MemRel) (po : List Inst) (f : RegFact) : Bool :=
+  po.any fun i => i.w == f.w && i.dst == f.q && i.root J.facts == some (f.p, f.k) && spared po (f.p.map fun p => (f.w, p))
+
+/-- The old memory holds the incoming value. -/
+def phiHeld (J : MemRel) (po : List Inst) (h : Held) : Bool :=
+  po.any fun i => i.w == h.w && i.dst == h.v && spared po h.span.root && match i.e.asInput with
+    | some v => decide ({ h with v := v } ∈ J.held)
+    | none => false
+
+/-- After the edge with the PHIs `po`, the relation `J'` holds. Each fact of `J'` is one of `J.leave`, or it is a statement
+    about a PHI that follows from the incoming value. -/
+def MemRel.crosses (J : MemRel) (po : List Inst) (J' : MemRel) : Bool :=
+  let K := J.leave (po.map Inst.def)
+  J'.bits.all (fun r => decide (r ∈ K.bits) || phiRow J po r) && J'.facts.all (fun f => decide (f ∈ K.facts) || phiFact J po f) &&
+    J'.held.all (fun h => decide (h ∈ K.held) || phiHeld J po h) &&
+    ({ K with bits := J'.bits, facts := J'.facts, held := J'.held } : MemRel).implies J'
+
+/-- **An edge keeps the relation of the memories.** -/
+theorem MemRel.Holds.crosses {J J' : MemRel} {so : Regs} {mo mn : MemoryState} {po : List Inst} (h : J.Holds so mo mn)
+    (once : (po.map Inst.def).Nodup) (ok : J.crosses po J' = true) : J'.Holds (transfer po so) mo mn := by
+  simp only [MemRel.crosses, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨bits, facts⟩, held⟩, im⟩ := ok
+  have base := h.leave (t := transfer po so) (po.map Inst.def) (transfer_keep po so)
+  have rows : ∀ w q f, (fun w q => some (rowFact J.bits w q)) w q = some f → f.Of so (so w q) :=
+    fun w q f e => by cases e; exact rowFact_spec h.bits w q
+  refine MemRel.Holds.weaken (J := { J.leave (po.map Inst.def) with bits := J'.bits, facts := J'.facts, held := J'.held })
+    ⟨base.access, fun f m => ?_, fun l m => ?_, base.bytes, base.done, base.defs, fun r m => ?_, base.parts, base.aparts⟩ im
+  · rcases facts f m with old | new
+    · exact base.facts f old
+    · obtain ⟨i, mi, e⟩ := List.any_eq_true.1 new
+      simp only [Bool.and_eq_true, beq_iff_eq] at e
+      obtain ⟨⟨⟨ew, eq⟩, er⟩, sp⟩ := e
+      obtain ⟨w, q, p, k⟩ := f
+      dsimp only at ew eq er sp
+      subst ew eq
+      unfold RegFact.Holds
+      dsimp only
+      rw [transfer_get so once mi, Inst.root_spec er h.facts]
+      cases p with
+      | none => rfl
+      | some p =>
+        simp only [rootValue]
+        rw [transfer_keep po so _ _ (spared_spec sp)]
+  · rcases held l m with old | new
+    · exact base.held l old
+    · obtain ⟨i, mi, e⟩ := List.any_eq_true.1 new
+      simp only [Bool.and_eq_true, beq_iff_eq] at e
+      obtain ⟨⟨⟨ew, eq⟩, sp⟩, ei⟩ := e
+      obtain ⟨sp', b, w, v, x⟩ := l
+      obtain ⟨iw, id, ie⟩ := i
+      dsimp only at ew eq sp ei
+      subst ew eq
+      split at ei
+      · rename_i u eu
+        rw [Expr.asInput_eq eu] at mi
+        have old := h.held _ (of_decide_eq_true ei)
+        have val := transfer_get so once mi
+        have at' : sp'.at (transfer po so) = sp'.at so := by
+          unfold Span.at
+          cases r : sp'.root with
+          | none => rfl
+          | some p =>
+            obtain ⟨pw, pr⟩ := p
+            rw [r] at sp
+            simp only [transfer_keep po so _ _ (spared_spec sp)]
+        unfold Held.Holds at old ⊢
+        dsimp only at old val ⊢
+        rw [at', val]
+        exact old
+      · cases ei
+  · rcases bits r m with old | new
+    · exact base.bits r old
+    · obtain ⟨i, mi, e⟩ := List.any_eq_true.1 new
+      simp only [Bool.and_eq_true, beq_iff_eq] at e
+      obtain ⟨⟨ew, eq⟩, e⟩ := e
+      obtain ⟨w, q, g⟩ := r
+      dsimp only at ew eq e
+      subst ew eq
+      split at e
+      · rename_i f ef
+        have hf := Expr.fact_sound rows i.e f ef
+        rw [← transfer_get so once mi] at hf
+        simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at e
+        rcases e with own | ⟨rfl, sp⟩
+        · exact Fact.own_spec own hf
+        · exact hf.other fun v x r => transfer_keep po so _ _ (spared_spec (by rw [r] at sp; exact sp))
+      · cases e
+
+/-! ## Returns and blocks -/
+
 /-- At a return, no observed byte can differ. -/
 def MemRel.closed (J : MemRel) (C : MemoryContract) : Bool :=
   J.lost.all (fun l => !C.observes l) && J.dirty.all fun d => !C.observes d.store
 
 /-- `Γ` and `Λ` give the relations at the entry of each block. -/
 def memoryTermOK (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → MemRel) (D : Rel) (J : MemRel) : Jump → Jump → Bool
-  | .br t po, .br t' pn => t == t' && crossEdgeOK D po pn (Γ t) && J.passes po (Λ t)
+  | .br t po, .br t' pn => t == t' && crossEdgeOK D po pn (Γ t) && J.crosses po (Λ t)
   | .brcond c t tp f fp, .brcond c' t' tp' f' fp' =>
     D.related 1 c c' && t == t' && f == f' && crossEdgeOK D tp tp' (Γ t) && crossEdgeOK D fp fp' (Γ f) &&
-      (J.taken c true).passes tp (Λ t) && (J.taken c false).passes fp (Λ f)
+      (J.taken c true).crosses tp (Λ t) && (J.taken c false).crosses fp (Λ f)
   | .ret tag obs, .ret tag' obs' => tag == tag' && seenOK D obs obs' && J.closed C
   | _, _ => false
 
@@ -165,7 +288,7 @@ theorem memoryTerm_sound {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → M
   cases xo <;> cases xn <;> simp only [memoryTermOK, Bool.false_eq_true] at ok
   · simp only [Bool.and_eq_true, beq_iff_eq] at ok
     obtain ⟨⟨rfl, e⟩, l⟩ := ok
-    exact ⟨_, rfl, rfl, crossEdge_sound h e, j.passes l⟩
+    exact ⟨_, rfl, rfl, crossEdge_sound h e, j.crosses (crossEdgeOK_once e) l⟩
   · rename_i c t tp f fp c' t' tp' f' fp'
     simp only [Bool.and_eq_true, beq_iff_eq] at ok
     obtain ⟨⟨⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩, lt⟩, lf⟩ := ok
@@ -179,9 +302,9 @@ theorem memoryTerm_sound {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → M
       dsimp only
       by_cases one : b = 1
       · simp only [one, ite_true]
-        exact ⟨_, rfl, rfl, crossEdge_sound h et, (j.taken v ⟨fun _ => rfl, fun _ => one⟩).passes lt⟩
+        exact ⟨_, rfl, rfl, crossEdge_sound h et, (j.taken v ⟨fun _ => rfl, fun _ => one⟩).crosses (crossEdgeOK_once et) lt⟩
       · simp only [one, ite_false]
-        exact ⟨_, rfl, rfl, crossEdge_sound h ef, (j.taken v ⟨fun g => absurd g one, fun g => by cases g⟩).passes lf⟩
+        exact ⟨_, rfl, rfl, crossEdge_sound h ef, (j.taken v ⟨fun g => absurd g one, fun g => by cases g⟩).crosses (crossEdgeOK_once ef) lf⟩
   · simp only [Bool.and_eq_true, beq_iff_eq] at ok
     obtain ⟨⟨rfl, s⟩, cl⟩ := ok
     simp only [MemRel.closed, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at cl
@@ -234,7 +357,8 @@ theorem MemoryBlocksSim.get {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat �
 
 /-- **The composition theorem.** The registers and the memory of one execution are related at each block, so the
     observation at the return is joint. A loop needs no more: each execution of a block runs its accesses again. A fact
-    of `Λ` at the head of a loop is one that the entry and each repetition give. -/
+    of `Λ` at the head of a loop is one that the entry and each repetition give. At the entry of the function, the two
+    sides have the same registers and bytes, and nothing else is known. -/
 theorem MemoryProgram.refines_of_blocks {C : MemoryContract} {old new : MemoryProgram} (Γ : Nat → Rel)
     (Λ : Nat → MemRel) (entry : ((Γ 0).entryOK && (Λ 0).start) = true) (blocks : MemoryBlocksSim C Γ Λ 0 old.blocks new.blocks) :
     old.Refines C new := by

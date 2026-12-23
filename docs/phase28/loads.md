@@ -2,7 +2,8 @@
 
 This document gives the meaning of scalar loads in the theorem about a whole function
 (Phase 2.8, B1 and B2). [memory.md](memory.md) defines the effect, the state and the
-claim. A load has no second semantics here. The tests are
+claim. [forms.md](forms.md) adds indexed loads, vector loads, values from two loads and
+control flow (B3). A load has no second semantics here. The tests are
 [test_loads.py](../../tests/test_loads.py), [load_cases.py](../../tests/load_cases.py)
 and [RegionLoads.lean](../../tests/RegionLoads.lean).
 
@@ -131,9 +132,7 @@ with `G_ZEXTLOAD (s8)`. The pair `shared_zero` has the same form.
 
 | Item | Owner |
 | --- | --- |
-| Indexed loads, facts on several paths, a comparison or a minimum of two loads (28B09 to 28B12) | Batch B |
-| Vector loads | Batch B, after Phase 2.7 C |
-| Metadata and flags as facts | Batch B |
+| Metadata and flags as facts | None. They stay a gap (28B04). |
 
 ## Commands
 

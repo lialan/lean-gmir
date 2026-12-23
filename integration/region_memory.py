@@ -425,7 +425,9 @@ RULES = {
     # GMIR/MemoryAlias.lean
     "learn": (0, 0),
     # GMIR/MemoryLoad.lean
-    "known": (0, None), "narrow": (0, None), "choose": (1, None), "forgetSite": (1, 0)}
+    "known": (0, None), "narrow": (0, None), "choose": (1, None), "forgetSite": (1, 0),
+    # GMIR/MemoryMerge.lean
+    "merge": (0, 0)}
 DECIDE = "(by decide +kernel)"
 
 
@@ -517,6 +519,8 @@ def lean_step(rule, step, old, new, at):
         a, outs = step["of"], triples(step["outs"], 3, "outs")
         return (f"MemorySim.again {known} (D := {before}) (D' := {target}) (a := {a}) (b := {new[0]}) (D₁ := ⟨K, {outs}, [], [], []⟩) "
                 f"({same(a, new[0], f'⟨K, {outs}, [], [], []⟩')}) {DECIDE}")
+    if rule == "merge":
+        return f"MemorySim.merge (D := {before}) {known} (i := {step['of']}) {DECIDE}"
     if rule == "sums":
         return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {DECIDE}"
     if rule == "oldLoad":
@@ -652,7 +656,7 @@ def render(doc, graphs, request):
                                                            for i, (_, kind) in enumerate(lists["new"])), "memory step kind")
                 row["insts"] = lean_list(n if kind == "site" else f".det {n}" for n, kind in lists["new"][first:])
             if "of" in step:
-                row["of"] = instruction(step["of"], "pure" if rule == "again" else "access")
+                row["of"] = instruction(step["of"], "pure" if rule in ("again", "merge") else "access")
             to = named("R", doc["relations"], step["to"]), named("J", doc["memories"], step["memory"])
             written = {s: lean_list({"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind]
                                     for n, kind in lists[s]) for s in lists}
