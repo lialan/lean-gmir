@@ -39,17 +39,17 @@ instructions, so a function without another FP operation gets a normal function 
 about that `Program` is the claim of GMIR/FPProgram.lean (`fpProgram_det`). G_FCMP, G_IS_FPCLASS and
 G_FCOPYSIGN are deterministic and have an expression of their own (float_ops.py), so they get a verdict too.
 The same applies to the integer conversions of region_convert.py: `expanded` writes one with a bf16 side as
-a sequence.
+a sequence. An `i32` result of G_FCMP is the zero extension of the `i1` result, for AMDGPU and scalar f16 and f32 only.
 
-G_FPEXT, G_FPTRUNC and G_FCANONICALIZE keep a choice, because LangRef permits a set of NaN results. In the default
+The operations of `DECIDED` keep a choice, because LangRef permits a set of NaN results. In the default
 environment they have the effect `nondeterministic-value`, and `region_program.programs` selects `FPProgram` for both
 sides. The claim is `GMIR.FPProgram.Refines`: it holds for each `FPEnv`, because the model pin does not name the extra NaN
 payloads and the canonical NaN of a target. A refutation is `GMIR.FPProgram.Refuted`: the claim is false for each `FPEnv`.
 A composition can have steps of the kind `float`. `RULES` gives their fields and their Lean text. The other steps have the
-theorem of GMIR/Choice.lean, and `FPSim.base` carries it over.
+theorem of GMIR/Choice.lean, and `FPSim.base` carries it over. GMIR/FPArithRules.lean has the rules for two operands.
 
-WAITS FOR 2.6 C2: production proof, refutation and strict replay for another operation of ARITHMETIC, for a flag on a
-conversion and for another denormal mode. Such an operation stays an unmodeled operation there, and it blocks each function
+WAITS FOR 2.6 C2: production proof, refutation and strict replay for another operation of ARITHMETIC, for a flag on an
+operation of `DECIDED` and for another denormal mode. Such an operation stays an unmodeled operation there, and it blocks each function
 verdict. WAITS FOR 2.9 A3: denormal modes of arithmetic and G_FCMP, and a wide integer to
 bf16. region_float_lanes.py divides vectors into lanes, and region_float_access.py writes the loads and stores, before this
 module reads the graph. `projected` gives no choice to a function with floating-point lanes. WAITS FOR 29G: a source for the
@@ -57,8 +57,6 @@ rounding of G_FMA and G_FMAD in bf16.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
 """
-from fractions import Fraction
-from math import isqrt
 import re
 from typing import NamedTuple
 
@@ -68,12 +66,13 @@ import float_flags
 import float_fused
 import float_ops
 from family import atom_width
+from float_arith import BINARY, arithmetic, square_root
 from float_format import (BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Format, Gap, carried, cast_value, constant as constant_bits,
                           format_of, nan_result, rounded)
 from float_fused import EXTREMA, FUSED
 from mir import Invalid
 # region_graph puts region_core on the path, so it comes before region_choice.
-from region_graph import check_operands, effects as effects_of, flags_of, integer, opcode_table, read_functions
+from region_graph import architecture, check_operands, effects as effects_of, flags_of, integer, opcode_table, read_functions
 from region_graph import graph_of as integer_graph
 import float_env
 import region_choice
@@ -85,11 +84,11 @@ from region_core.canon import require
 from region_core.storage import view
 from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, width
 
-# G_FADD and the others: the name in `GMIR.FPArithOp`.
-BINARY = {"G_FADD": "add", "G_FSUB": "sub", "G_FMUL": "mul", "G_FDIV": "div"}
 CONVERSIONS = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
 # The operations that have a choice: a NaN result, or the sign of a zero.
 ARITHMETIC = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, float_flags.FLIP)
+# The operations with a choice for which GMIR/FPProgram.lean and GMIR/FPArithRules.lean have the rules of a composition.
+DECIDED = (*CONVERSIONS, *BINARY, "G_FSQRT")
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
 # These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
 DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, *EXTREMA, "G_FCMP", float_flags.FLIP)
@@ -98,7 +97,7 @@ OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_F
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
 TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_SELECT", "phi")
 # If the production path cannot read a function, the effect of each of these operations names its own gap.
-NAMED = (*CONVERSIONS, "G_FNEG", "G_FABS", "G_FCONSTANT", "G_SELECT")
+NAMED = (*DECIDED, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_SELECT")
 NO_EFFECTS = effects_of()
 # The kinds of sites, with the number of operands.
 OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, fused=3, extreme=2, flip=1)
@@ -143,9 +142,9 @@ def erased(value):
 
 
 def plain_form(ins):
-    """An instruction whose only gap is an FP type, and which this module can read. The reader marks a conversion as a choice."""
+    """An instruction whose only gap is an FP type, and which this module can read. The reader marks one of `DECIDED` as a choice."""
     effects = ins["effects"] or {}
-    allowed = {"unmodeled-type", "unmodeled-opcode", *([REASON] if ins["opKey"].split(" ")[0] in CONVERSIONS else [])}
+    allowed = {"unmodeled-type", "unmodeled-opcode", *([REASON] if ins["opKey"].split(" ")[0] in DECIDED else [])}
     return not any(v for k, v in effects.items() if k != "unknowns") and set(effects.get("unknowns", ())) <= allowed
 
 
@@ -194,10 +193,15 @@ def without_flags(graph):
         raise Unsupported(str(exc)) from exc
 
 
-def imported(graph):
+def wide_result(ins):
+    """A scalar G_FCMP with an `i32` result."""
+    return ins["opKey"].split(" ")[0] == "G_FCMP" and ins["defs"] == ["i32"] and ins["origin"]["types"][:1] in (["i32"], ["s32"])
+
+
+def imported(graph, amdgpu=False):
     """The graph with integer types, and (operation, formats, constant) for each FP instruction.
 
-    `graph` is a result of `without_flags`, so it has the declared formats."""
+    `graph` is a result of `without_flags`, so it has the declared formats. `amdgpu` permits an `i32` result of G_FCMP."""
     found, instrs, views, helpers = {}, [], {}, {}
     order = {ins["id"]: k for k, ins in enumerate(graph["instrs"])}
     for ins in graph["instrs"]:
@@ -230,9 +234,19 @@ def imported(graph):
                 raise Unsupported("unmodeled-opcode")
             if not plain_form(ins) or len(ins["defs"]) != 1 or ins["writes"]:
                 raise Unsupported("unmodeled-opcode")
-            found[name] = operation(key, extra, ins["defs"][0], [r["type"] for r in reads], ins["origin"]["types"])
+            wide = amdgpu and wide_result(ins)
+            found[name] = operation(key, extra, "i1" if wide else ins["defs"][0], [r["type"] for r in reads], ins["origin"]["types"])
             new.update(opKey="fp", effects=None, valueIdentity="structural")
-            if key in COMPARISONS and found[name][1] == (BFLOAT,):
+            if wide:
+                # SIISelLowering.cpp: setBooleanContents(ZeroOrOneBooleanContent). AMDGPULegalizerInfo.cpp has an i32 result
+                # for these formats.
+                if found[name][1][0] not in (HALF, SINGLE):
+                    raise Unsupported("fp-comparison-result: i32")
+                test = dict(new, id=name + ".i1", defs=["i1"])
+                found[test["id"]], helpers[name] = found.pop(name), [test]
+                instrs.append(test)
+                new.update(opKey="G_ZEXT", reads=[{"def": test["id"] + "#0", "type": "i1"}])
+            elif key in COMPARISONS and found[name][1] == (BFLOAT,):
                 helpers[name] = upper_half(new, order)
                 instrs += helpers[name]
         elif any(t in FORMATS for t in types) or any(
@@ -344,41 +358,41 @@ def with_choice(ins, key):
     return dict(ins, opKey=key, valueIdentity="unique", effects=effects_of(unknowns=[REASON]))
 
 
-def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
+def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment, amdgpu=False):
     """The graph of the production path.
 
-    A conversion between two formats and G_FCANONICALIZE get a key with their formats and the effect of a choice.
+    An operation of `DECIDED` gets a key with its formats and the effect of a choice.
     Another operation of ARITHMETIC keeps the effect `unmodeled-opcode`. Its key names the formats, because the
     types do not. The same applies to an integer conversion if `conversion_gap()` is a reason (`environment`
     with `conversion`). Without a reason, `expanded` gives the instructions of a conversion with a bf16 side.
-    `gap()` is the result of `environment` with `default`. Only a function with G_FCMP or a conversion needs it here.
+    `gap()` is the result of `environment` with `default`. Only a function with G_FCMP or an operation of `DECIDED` needs it here.
     An instruction that reads or changes the environment has the effect of `float_env.limit`, so it is never
     removed and the report names it.
     A graph with an FP form that this module cannot read has no projection: see `refused`.
-    A conversion in a function with floating-point lanes keeps a gap too. Such pairs have theorems (tests/RegionFloatVector.lean),
+    An operation of `DECIDED` in a function with floating-point lanes keeps a gap too. Such pairs have theorems (tests/RegionFloatVector.lean),
     and stage 2.9 D has not accepted a production verdict for them.
     """
     if not any(map(has_float, declared(doc)["instrs"])):
         return doc
     try:
         source, licence = without_flags(doc)
-        whole, found = imported(source)
+        whole, found = imported(source, amdgpu)
         kinds = {op for op, *_ in found.values()}
         if licence or float_flags.FLIP in kinds or any(
-                ins["flags"] and ins["opKey"].split(" ")[0] in CONVERSIONS for ins in doc["instrs"]):
+                ins["flags"] and ins["opKey"].split(" ")[0] in DECIDED for ins in doc["instrs"]):
             # The claim of GMIR/FPLicence.lean is not the claim about two programs, and the production path has no step for
-            # the choice of `nsz` or for a flag on a conversion.
+            # the choice of `nsz` or for a flag on an operation with a choice.
             raise Unsupported("fp-flags")
-        if not kinds.isdisjoint(("G_FCMP", *CONVERSIONS)) and (reason := gap()):
+        if not kinds.isdisjoint(("G_FCMP", *DECIDED)) and (reason := gap()):
             raise Unsupported(reason)
     except (Unsupported, Invalid):
-        return refused(doc, gap)
+        return refused(doc, gap, amdgpu)
     blocked = not kinds.isdisjoint(region_convert.KEYS) and conversion_gap()
     effects = {i["id"]: i["effects"] or NO_EFFECTS for i in source["instrs"]}
     lanes = region_float_lanes.divided(doc)
 
     def site(ins, op, formats):
-        if op in CONVERSIONS and not lanes:
+        if op in DECIDED and not lanes:
             return with_choice(ins, site_key(op, formats))
         return dict(ins, opKey=site_key(op, formats), valueIdentity="unique",
                     effects=dict(effects[ins["id"]], unknowns=["unmodeled-type" if op in CONVERSIONS else "unmodeled-opcode"]))
@@ -408,7 +422,7 @@ def named_literals(graph):
                 blocks=[dict(b, instrs=[x["id"] for i in b["instrs"] for x in made[i]]) for b in graph["blocks"]])
 
 
-def refused(doc, gap):
+def refused(doc, gap, amdgpu=False):
     """The graph of a function that `projected` cannot read. Its operations stay, and each one of NAMED names its own gap.
 
     The result is `doc` itself if no operation has a gap to name. An FP operation without a name is unmodeled in `doc`.
@@ -418,8 +432,8 @@ def refused(doc, gap):
         key, reason = ins["opKey"].split(" ")[0], None
         if key in NAMED and (key != "G_SELECT" or ins["effects"] is None):
             try:
-                imported(dict(instrs=[typed], blocks=[], unknowns=[]))
-                reason = gap() if key in CONVERSIONS else None
+                imported(dict(instrs=[typed], blocks=[], unknowns=[]), amdgpu)
+                reason = gap() if key == "G_FCMP" or key in DECIDED else None
             except (Unsupported, Invalid) as exc:
                 reason = str(exc)
         if reason:
@@ -655,6 +669,16 @@ def fields(inst):
     return inst[0], inst[1:-registers - 1], inst[-registers:]
 
 
+def shape(inst):
+    """The operation, the formats and the width of a site, without its registers. Equal shapes have one Lean function."""
+    return inst[:-OPERANDS[inst[0]] - 1]
+
+
+def formats(inst):
+    """The formats of the operands and of the result."""
+    return [FORMATS[x] for x in fields(inst)[1] if x in FORMATS]
+
+
 def echo_fp(inst):
     if is_fp(inst):
         kind, names, registers = fields(inst)
@@ -667,10 +691,16 @@ def lean_name(name):
 
 
 def lean_op(inst):
-    """The operation of a site as `GMIR.FPOp`."""
+    """The operation of a site: a `GMIR.FPOp`, or a `GMIR.FPArithOp` and a format."""
     kind, names, _ = fields(inst)
-    require(kind in ("cast", "canon"), "composition float step operation")
-    return f"(.{kind} {' '.join(map(lean_name, names))} : FPOp)"
+    require(kind in ("cast", "canon", "root", "arith"), "composition float step operation")
+    text = " ".join(map(lean_name, names))
+    return text if kind == "arith" else f"(.{kind} {text} : FPOp)"
+
+
+def rule_of(name, inst):
+    """The name of a rule that exists for one operand and for two."""
+    return name + "₂" * (inst[0] == "arith")
 
 
 def lean_fp(inst):
@@ -697,8 +727,9 @@ def trip(inst):
 
 
 def extend(step, inst, facts):
+    theorem = trip(inst)
     _, a, b, _, dst, src = inst
-    return f".extend {trip(inst)} {TEST}", \
+    return f".extend {theorem} {TEST}", \
         f".via {FORMATS[a].lean} {FORMATS[b].lean} {src} {dst} :: {kept(inst, facts)}"
 
 
@@ -709,10 +740,11 @@ def truncate(step, inst, facts):
 
 def twin(step, inst, facts):
     e, y = number(step, "first"), number(step, "mate")
-    return f".twin (e := {e}) (y := {y}) {lean_op(inst)} {TEST} {TEST} {TEST}", kept(inst, facts)
+    return f"{rule_of('.twin', inst)} (e := {e}) (y := {y}) {lean_op(inst)} {TEST} {TEST} {TEST}", kept(inst, facts)
 
 
 def constant(step, inst, facts):
+    require(inst[0] != "arith", "composition float step operation")
     n, k, c = (number(step, x) for x in ("value", "choice", "result"))
     mates = step["mates"]
     require(type(mates) is list and all(type(y) is int and y >= 0 for y in mates), "composition float step mates")
@@ -720,12 +752,29 @@ def constant(step, inst, facts):
             f"{TEST} {TEST} {TEST} {TEST}"), kept(inst, facts)
 
 
+def fold(step, inst, facts):
+    require(inst[0] == "arith", "composition float step operation")
+    x, y, k, c = (number(step, n) for n in ("left", "right", "choice", "result"))
+    mates = step["mates"]
+    require(type(mates) is list and all(type(y) is int and y >= 0 for y in mates), "composition float step mates")
+    return (f".constant₂ (x := {x}) (y := {y}) (k := {k}) (c := {c}) (ys := {lean_list(map(str, mates))}) {lean_op(inst)} "
+            f"{TEST} {TEST} {TEST} {TEST} {TEST}"), kept(inst, facts)
+
+
+def neutral(name):
+    def rule(step, inst, facts):
+        require(inst[0] == "arith", "composition float step operation")
+        c, y = number(step, "value"), number(step, "mate")
+        return f".{name} (y := {y}) (c := {c}) .{inst[1]} {TEST} {TEST} {TEST} {TEST} {TEST}", kept(inst, facts)
+    return rule
+
+
 def old(step, inst, facts):
-    return f".old {lean_op(inst)} {TEST}", kept(inst, facts)
+    return f"{rule_of('.old', inst)} {lean_op(inst)} {TEST}", kept(inst, facts)
 
 
 def new(step, inst, facts):
-    return f".new {lean_op(inst)} {TEST}", facts
+    return f"{rule_of('.new', inst)} {lean_op(inst)} {TEST}", facts
 
 
 # The rules for one site without a partner: the fields and the Lean proof with the facts after the step. `new` is for a site
@@ -742,6 +791,12 @@ RULES = {
     "twin": (("first", "mate"), twin),
     # A conversion of the constant `value`. `result` is a permitted result, and each of `mates` has it.
     "constant": (("value", "choice", "result", "mates"), constant),
+    # An operation of the constants `left` and `right`.
+    "fold": (("left", "right", "choice", "result", "mates"), fold),
+    # An operation of a register and the neutral constant `value` gives the register back. `mate` has its value on the new
+    # side. In `keepLeft` the constant is the first operand.
+    "keep": (("value", "mate"), neutral("keep")),
+    "keepLeft": (("value", "mate"), neutral("keepLeft")),
 }
 # These rules read a fact of an earlier step.
 READERS = ("truncate", "twin")
@@ -761,10 +816,13 @@ def fp_step(step, olds, news, facts):
         fields, rule = RULES[step["rule"]]
         require(step.keys() == FIELDS | set(fields), "composition float step fields")
         return rule(step, (olds or news)[0], facts)
-    require(kind == "site" and sizes == (1, 1) and is_fp(olds[0]) and is_fp(news[0]) and olds[0][:-2] == news[0][:-2],
+    require(kind == "site" and sizes == (1, 1) and is_fp(olds[0]) and is_fp(news[0]) and shape(olds[0]) == shape(news[0]),
             "composition float site")
     inst = olds[0]
-    return f".site {lean_op(inst)} {TEST} {TEST}", f"siteFacts {lean_op(inst)} {inst[-2]} {inst[-1]} {facts}"
+    registers = inst[len(shape(inst)):]
+    tests = " ".join([TEST] * len(registers))       # One for each operand, and one for the relation after the step.
+    return f"{rule_of('.site', inst)} {lean_op(inst)} {tests}", \
+        f"{rule_of('siteFacts', inst)} {lean_op(inst)} {' '.join(map(str, registers))} {facts}"
 
 
 def lean_steps(b, rows):
@@ -800,14 +858,14 @@ def graph_of(text, name, side):
     return integer_graph(text, name, side).doc
 
 
-def with_sites(graph, modes, conversion_gap):
+def with_sites(graph, modes, conversion_gap, amdgpu=False):
     """(graph, licence) for `FPProgram`, with a site for each operation of ARITHMETIC.
 
     `modes` is the result of `float_env.read`, or the reason of a gap. `conversion_gap` is the result of `environment` with
     `conversion`. A form without a meaning raises `Unsupported`.
     """
     graph, licence = without_flags(graph)
-    graph, found = imported(graph)
+    graph, found = imported(graph, amdgpu)
     for op, _, reason in found.values():
         if op == "limit":
             raise Unsupported(reason)
@@ -835,7 +893,8 @@ def program_of(text, name, side="old"):
         modes = float_env.read(text, name)
     except Gap as exc:
         modes = str(exc)
-    graph, licence = with_sites(graph_of(text, name, side), modes, environment(text, name, conversion=True))
+    graph, licence = with_sites(graph_of(text, name, side), modes, environment(text, name, conversion=True),
+                                architecture(text) == "amdgcn")
     program = FPProgram(graph)
     program.licence = licence
     return program
@@ -902,43 +961,6 @@ class Canon(NamedTuple):
 
     def numbers(self, x):
         return (0,) if self(x, 0) == self(x, 1) else (0, 1)
-
-
-def arithmetic(op, f, x, y):
-    """`GMIR.FPFormat.arith` for two patterns that are not NaNs, from exact fractions. None is an invalid operation."""
-    if op == "sub":
-        op, y = "add", y ^ f.signbit
-    a, b, sign = f.exponent(x) == f.top, f.exponent(y) == f.top, f.sign(x) ^ f.sign(y)
-    infinity, zero = sign << (f.width - 1) | f.top << f.frac, sign << (f.width - 1)
-    if op == "add":
-        if a or b:
-            return None if a and b and sign else x if a else y
-        total = f.value(x) + f.value(y)
-        return rounded(f, total, int(total < 0) if total or sign else f.sign(x))
-    empty = [not v & ~f.signbit for v in (x, y)]
-    if op == "mul":
-        if a or b:
-            return None if any(empty) else infinity
-        return rounded(f, f.value(x) * f.value(y), sign)
-    if a or b:
-        return None if a and b else infinity if a else zero
-    if empty[1]:
-        return None if empty[0] else infinity
-    return rounded(f, f.value(x) / f.value(y), sign)
-
-
-def square_root(f, x):
-    """`GMIR.FPFormat.root` for a pattern that is not a NaN."""
-    if not x & ~f.signbit or x == f.top << f.frac:
-        return x
-    if f.sign(x):
-        return None
-    # The root in units of 2**-k. The last bit says that the root is not exact.
-    k = f.bias + 2 * f.frac + 8
-    scaled = f.value(x) * (1 << 2 * k)
-    n = scaled.numerator // scaled.denominator
-    r = isqrt(n)
-    return rounded(f, Fraction(2 * r + (r * r != scaled), 1 << k + 1), 0)
 
 
 class Choice:

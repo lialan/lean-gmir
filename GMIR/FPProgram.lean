@@ -4,10 +4,11 @@ import GMIR.FPFusedSite
 import GMIR.FPFlip
 
 /-!
-Programs with floating-point conversions (Phase 2.9, A2).
+Programs with floating-point conversions and arithmetic (Phase 2.9, A2 and B2).
 
 An `FPProgram` is a `ChoiceProgram` in which an instruction can also be `G_FPEXT`,
-`G_FPTRUNC` or `G_FCANONICALIZE` with named formats. `compile` gives each of them the
+`G_FPTRUNC`, `G_FCANONICALIZE`, `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` or `G_FSQRT` with
+named formats. GMIR/FPArithRules.lean has the rules for two operands. `compile` gives each of them the
 meaning of one choice site, so there is one contract, `ChoiceProgram.Refines`.
 
 The claim holds for EACH `FPEnv`, because the pin does not give the "extra" NaN
@@ -19,11 +20,10 @@ the old side: the result of an earlier site, which the old side selected.
 | Fact | Use |
 |---|---|
 | `via` | the extension kept each bit of `x`, so the truncation can give `x` back |
-| `result` | the register has a permitted result, so an equal site can select it again |
+| `result`, `result₂` | the register has a permitted result, so an equal site can select it again |
 
-The operations after `canon` belong to later stages (B2, B3, A3 and C2). They have rules here, and rules for regions in
-GMIR/FPArithRules.lean and GMIR/FPFusedRules.lean. The production path has no proof step for them, so a function with one
-of them gets no verdict.
+The operations after `root` belong to later stages (B3, A3 and C2). They have rules here, and rules for regions in
+GMIR/FPFusedRules.lean. The production path has no proof step for them, so a function with one of them gets no verdict.
 -/
 
 namespace GMIR
@@ -232,28 +232,31 @@ theorem FPProgram.Refines.rename {old new : FPProgram} {N : Nat} {T : Shifts} {W
 inductive FPOp where
   | cast (a b : FPFormat)
   | canon (f : FPFormat)
+  | root (f : FPFormat)
   deriving DecidableEq
 
 def FPOp.inst (dst src : Nat) : FPOp → FPInst
   | .cast a b => .cast a b dst src
   | .canon f => .canon f dst src
+  | .root f => .root f dst src
 
 /-- The width of the operand. -/
 def FPOp.src : FPOp → Nat
   | .cast a _ => a.width
-  | .canon f => f.width
+  | .canon f | .root f => f.width
 
 def FPOp.dst : FPOp → Nat
   | .cast _ b => b.width
-  | .canon f => f.width
+  | .canon f | .root f => f.width
 
 def FPOp.coins : FPOp → Nat
   | .cast _ b => b.coins
-  | .canon f => f.coins
+  | .canon f | .root f => f.coins
 
 def FPOp.run (env : FPEnv) : FPOp → Nat → Nat → Nat
   | .cast a b => castRun env a b
   | .canon f => canonRun env f
+  | .root f => rootRun env f
 
 theorem FPOp.writes (env : FPEnv) (o : FPOp) (d x : Nat) : ((o.inst d x).compile env).Writes o.dst d
     fun s n => siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x) := by
@@ -332,15 +335,20 @@ inductive OldFact where
   | via (a b : FPFormat) (x e : Nat)
   /-- `e` is one result of the operation on `x`. -/
   | result (o : FPOp) (x e : Nat)
+  /-- `e` is one result of the operation on `a` and `b`. -/
+  | result₂ (op : FPArithOp) (f : FPFormat) (a b e : Nat)
   deriving DecidableEq
 
 def OldFact.Holds (env : FPEnv) (s : Regs) : OldFact → Prop
   | .via a b x e => s b.width e = siteValue b.width (fun y _ => tripVia a b y) 0 (s a.width x)
   | .result o x e => ∃ n, s o.dst e = siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x)
+  | .result₂ op f a b e =>
+    ∃ n, s f.width e = siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a) (s f.width b)
 
 def OldFact.regs : OldFact → List (Nat × Nat)
   | .via a b x e => [(a.width, x), (b.width, e)]
   | .result o x e => [(o.src, x), (o.dst, e)]
+  | .result₂ _ f a b e => [(f.width, a), (f.width, b), (f.width, e)]
 
 def FPInst.def : FPInst → Nat × Nat
   | .base i => i.def
@@ -375,6 +383,12 @@ theorem OldFact.holds_congr {env : FPEnv} {s t : Regs} {f : OldFact} (h : f.Hold
     have q := same (o.dst, e) (by simp [OldFact.regs])
     simp only [OldFact.Holds] at h ⊢
     rw [q, p]; exact h
+  | result₂ op g a b e =>
+    have p := same (g.width, a) (by simp [OldFact.regs])
+    have p' := same (g.width, b) (by simp [OldFact.regs])
+    have q := same (g.width, e) (by simp [OldFact.regs])
+    simp only [OldFact.Holds] at h ⊢
+    rw [q, p, p']; exact h
 
 theorem FactsHold.keep {env : FPEnv} {F : List OldFact} {A : List FPInst} {s t : Regs} (h : FactsHold env F s)
     (run : Runs (compileAll env A) s (some t)) : FactsHold env (keepFacts A F) t := by
@@ -501,24 +515,6 @@ theorem FPSim.writes {D D' : Rel} {F : List OldFact} {i j : FPInst} {w d d' : Na
   simp only [Regs.set_same]
   exact rel env so sn n hd
 
-/-- One arithmetic operation on both sides with related operands. -/
-theorem FPSim.arith {D D' : Rel} {F : List OldFact} {op : FPArithOp} {f : FPFormat} {d d' a a' b b' : Nat}
-    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
-    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
-    FPSim D F [.arith op f d a b] [.arith op f d' a' b'] D' (keepFacts [.arith op f d a b] F) :=
-  .writes (g := fun env s n => siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a) (s f.width b))
-    (h := fun env s n => siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a') (s f.width b'))
-    (fun _ _ _ => rfl) (fun _ _ _ => rfl)
-    (fun _ _ _ _ hd => siteValue₂_refines _ (hd.related ra) (hd.related rb)) ok
-
-/-- One square root on both sides with related operands. -/
-theorem FPSim.root {D D' : Rel} {F : List OldFact} {f : FPFormat} {d d' x y : Nat} (rel : D.related f.width x y = true)
-    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
-    FPSim D F [.root f d x] [.root f d' y] D' (keepFacts [.root f d x] F) :=
-  .writes (g := fun env s n => siteValue f.width (rootRun env f) (n % 2 ^ f.coins) (s f.width x))
-    (h := fun env s n => siteValue f.width (rootRun env f) (n % 2 ^ f.coins) (s f.width y))
-    (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ _ _ hd => siteValue_refines _ (hd.related rel)) ok
-
 /-- `FPSim.site` in a denormal mode. The mode of the two sides is one. -/
 theorem FPSim.castIn {D D' : Rel} {F : List OldFact} {i o : Flush} {a b : FPFormat} {d d' x y : Nat}
     (rel : D.related a.width x y = true)
@@ -615,6 +611,15 @@ theorem FPSim.truncate {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Tri
 
 /-! ## Constants -/
 
+/-- The result of a square root that is not a NaN. -/
+def FPFormat.rootExact (f : FPFormat) (x : Nat) : Option Nat := if f.isNaN x then none else f.root x
+
+/-- `value`, or the NaN of the operands `xs` for the choice `n`, if no environment can change it. -/
+def nanFixed (f : FPFormat) (value : Option Nat) (xs : List Nat) (n : Nat) : Option Nat :=
+  match value with
+  | some r => some r
+  | none => if n / 2 % 4 = 3 then none else some (nanResult f (fun _ => false) (f.nans xs) n)
+
 /-- The result for the operand `x` and the choice `n`, if no environment can change it. -/
 def FPOp.fixed (o : FPOp) (x n : Nat) : Option Nat :=
   match o with
@@ -623,12 +628,23 @@ def FPOp.fixed (o : FPOp) (x n : Nat) : Option Nat :=
         else some (nanResult b (fun _ => false) [(a.quietBit x, carry a b (a.payload x))] n))
     else some (castValue a b x)
   | .canon f => if f.isNaN x then none else some x
+  | .root f => nanFixed f (f.rootExact x) [x] n
 
 theorem nanResult_fixed (f : FPFormat) (g : Nat → Bool) (ins : List (Nat × Nat)) {n : Nat} (h : n / 2 % 4 ≠ 3) :
     nanResult f g ins n = nanResult f (fun _ => false) ins n := by
   have : n / 2 % 4 < 4 := Nat.mod_lt _ (by decide)
   have d : n / 2 % 4 = 0 ∨ n / 2 % 4 = 1 ∨ n / 2 % 4 = 2 := by omega
   rcases d with d | d | d <;> simp only [nanResult, d]
+
+theorem nanFixed_run {f : FPFormat} {value : Option Nat} {xs : List Nat} {n c : Nat} (h : nanFixed f value xs n = some c)
+    (g : Nat → Bool) : (match (generalizing := false) value with | some r => r | none => nanResult f g (f.nans xs) n) = c := by
+  cases value with
+  | some r => simpa only [nanFixed, Option.some.injEq] using h
+  | none =>
+    simp only [nanFixed] at h
+    split at h
+    · cases h
+    · next k => cases h; exact nanResult_fixed _ _ _ k
 
 theorem FPOp.fixed_run {o : FPOp} {x n c : Nat} (h : o.fixed x n = some c) (env : FPEnv) : o.run env x n = c := by
   cases o with
@@ -645,17 +661,25 @@ theorem FPOp.fixed_run {o : FPOp} {x n c : Nat} (h : o.fixed x n = some c) (env 
     split at h
     · cases h
     · next nan => cases h; simp only [FPOp.run, canonRun, nan, Bool.false_eq_true, ite_false]
+  | root f => exact nanFixed_run h _
 
-/-- The result does not depend on the choice: the operand is not a NaN. -/
+/-- The result does not depend on the choice: it is not a NaN. -/
 def FPOp.exact (o : FPOp) (x : Nat) : Option Nat :=
   match o with
   | .cast a b => if a.isNaN x then none else some (castValue a b x)
   | .canon f => if f.isNaN x then none else some x
+  | .root f => f.rootExact x
 
 theorem FPOp.exact_run {o : FPOp} {x c : Nat} (h : o.exact x = some c) (env : FPEnv) (n : Nat) :
     o.run env x n = c := by
-  cases o <;> simp only [FPOp.exact] at h <;> split at h <;> cases h <;> rename_i nan <;>
-    simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
+  cases o with
+  | root f =>
+    simp only [FPOp.exact, FPFormat.rootExact] at h
+    simp only [FPOp.run, rootRun, h]
+  | _ =>
+    simp only [FPOp.exact] at h
+    split at h <;> cases h <;> rename_i nan <;>
+      simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
 
 /-- An old conversion of a constant `n` gives the constant `c` with the choice `k`. The new side has
     `c` in each register of `ys`. -/

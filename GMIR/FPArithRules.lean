@@ -1,18 +1,307 @@
 import GMIR.FPProgram
 
 /-!
-Rules for arithmetic operations in a function (Phase 2.9, B2).
+Rules for an operation with two operands in a function (Phase 2.9, B2, 29B05 to 29B07).
+
+They are steps of `FPSim`, as the rules for one operand in GMIR/FPProgram.lean. Each rule holds for each `FPEnv`.
+
+| Rule | Use |
+|---|---|
+| `site₂` | the same operation on both sides with related operands |
+| `old₂`, `new₂` | an operation whose result the other side does not have |
+| `twin₂` | two equal operations of the old side become one |
+| `constant₂` | an old operation on constants |
+| `keep`, `keepLeft` | `x + -0`, `x - +0`, `x * 1`, `x / 1`, `-0 + x` and `1 * x` become `x` |
+
+The section "Regions" has the same facts as `FPValid`, for a region of a function:
 
 * `keep_valid`: the operation on `x` and a constant can return `x` for EACH `x`, also for a NaN.
-  `x + -0`, `x - +0`, `x * 1` and `x / 1` have this property. `x + +0` does not.
 * `fold_valid` and `fold_root_valid`: an operation on constants with a result that is not a NaN.
-* `invalid_arith` and `invalid_root`: each result of an invalid operation is a quiet NaN.
 
-Each rule holds for each `FPEnv`.
+There is no rule that exchanges the operands of `G_FADD` or `G_FMUL`. The set of extra NaN payloads can depend on the
+operands in their order, and the pin does not say that it is symmetric.
 -/
 
 namespace GMIR
 open RegionCore
+
+/-! ## Neutral operands -/
+
+namespace FPFormat
+variable {f : FPFormat}
+
+theorem arith_zero_add (h : f ∈ all) {x : Nat} (lt : x < 2 ^ f.width) (n : f.isNaN x = false) :
+    f.arith .add (f.zero 1) x = some x := by
+  obtain ⟨u, s, i, _⟩ := constants f h
+  simp only [arith, sum, s, i, u, Bool.false_eq_true, ite_false, Nat.zero_add, Nat.not_lt_zero, Nat.sub_zero]
+  cases j : f.isInf x with
+  | true => rw [ite_eq_left rfl, inf_fields h lt j]
+  | false =>
+    have r := round_units h lt (finite_of n j) Nat.one_pos
+    rw [Nat.mul_one] at r
+    have t : f.sign x < 2 := Nat.mod_lt _ (by decide)
+    rw [ite_eq_right (by decide)]
+    split
+    · rw [r]
+    · next e =>
+      split
+      · next v =>
+        have z : f.sign x = 0 := by omega
+        rw [z, ← v] at r
+        have small := round_small (f := f) 0 (m := 0) Nat.one_pos (Nat.two_pow_pos _) (top_pos h)
+        rw [Nat.zero_mul] at small
+        rw [← r, small, Nat.zero_mul]
+      · rw [r]
+
+theorem arith_one_mul (h : f ∈ all) {x : Nat} (lt : x < 2 ^ f.width) (n : f.isNaN x = false) :
+    f.arith .mul f.oneBits x = some x := by
+  have m := arith_mul_one h lt n
+  obtain ⟨_, _, _, _, _, _, _, _, u, s, i, z, _⟩ := constants f h
+  simp only [arith, s, i, z, u, Bool.and_false, Bool.false_and, Bool.or_self, Bool.or_false, Bool.false_or,
+    Bool.false_eq_true, ite_false, Nat.add_zero, Nat.zero_add, Nat.mul_comm f.one] at m ⊢
+  exact m
+
+/-- With the operand `c` the operation can return its other operand. `left` is the side of `c`. -/
+def neutral (f : FPFormat) (op : FPArithOp) (left : Bool) (c : Nat) : Bool :=
+  match op with
+  | .add => c == f.zero 1
+  | .sub => !left && c == 0
+  | .mul => c == f.oneBits
+  | .div => !left && c == f.oneBits
+
+/-- The result of an operation that is not a NaN. -/
+def arithExact (f : FPFormat) (op : FPArithOp) (x y : Nat) : Option Nat :=
+  if f.isNaN x || f.isNaN y then none else f.arith op x y
+
+end FPFormat
+
+theorem arithExact_run {f : FPFormat} {op : FPArithOp} {x y c : Nat} (h : f.arithExact op x y = some c) (env : FPEnv)
+    (n : Nat) : arithRun env op f x y n = c := by
+  unfold FPFormat.arithExact at h
+  simp only [arithRun, h]
+
+/-- An operation with a NaN operand has a choice that returns this operand: "unchanged NaN propagation". -/
+theorem arithRun_nan (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z : Nat}
+    (lt : z < 2 ^ f.width) (n : f.isNaN z = true) (mem : z ∈ [x, y]) :
+    ∃ k, k < 2 ^ f.coins ∧ arithRun env op f x y k = z := by
+  have any : (f.isNaN x || f.isNaN y) = true := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
+    rcases mem with rfl | rfl <;> simp [n]
+  refine (arithRun_nan_iff h (by rw [any]; rfl)).2 ?_
+  have e := FPFormat.nan_fields h lt n
+  have mem' : (f.quietBit z, f.payload z) ∈ f.nans [x, y] :=
+    List.mem_map.2 ⟨z, List.mem_filter.2 ⟨mem, n⟩, rfl⟩
+  have s : f.sign z < 2 := Nat.mod_lt _ (by decide)
+  have a := NaNAllowed.unchanged (f := f) (extra := env.extra (arithKey op f) [x, y]) s mem' fun q p => by
+    have d := Nat.div_add_mod (f.fraction z) (2 ^ (f.frac - 1))
+    have w : f.fraction z = 0 := by
+      rw [← d]
+      show 2 ^ (f.frac - 1) * f.quietBit z + f.payload z = 0
+      rw [q, p, Nat.mul_zero]
+    simp [FPFormat.isNaN, w] at n
+  rwa [e] at a
+
+/-- 29B05 to 29B07: with a neutral operand `c`, some choice returns the other operand, for each value of it. -/
+theorem neutral_keeps (env : FPEnv) {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {left : Bool} {c x : Nat}
+    (value : f.neutral op left c = true) (lt : x < 2 ^ f.width) :
+    ∃ n, n < 2 ^ f.coins ∧ (if left then arithRun env op f c x n else arithRun env op f x c n) = x := by
+  have con := FPFormat.constants f h
+  have nz : f.isNaN (f.zero 1) = false := con.2.2.2.1
+  have n0 : f.isNaN 0 = false := con.2.2.2.2.2.2.2.1
+  have n1 : f.isNaN f.oneBits = false := con.2.2.2.2.2.2.2.2.2.2.2.2
+  cases n : f.isNaN x with
+  | true =>
+    cases left with
+    | false => exact arithRun_nan env h lt n (by simp)
+    | true => exact arithRun_nan env h lt n (by simp)
+  | false =>
+    refine ⟨0, Nat.two_pow_pos _, ?_⟩
+    cases op <;> cases left <;>
+      simp only [FPFormat.neutral, Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, beq_iff_eq,
+        Bool.false_eq_true] at value <;> subst value <;>
+      simp only [ite_true, ite_false, Bool.false_eq_true, arithRun, n, nz, n0, n1, Bool.or_self,
+        FPFormat.arith_add_zero h lt n, FPFormat.arith_zero_add h lt n, FPFormat.arith_sub_zero h lt n,
+        FPFormat.arith_mul_one h lt n, FPFormat.arith_one_mul h lt n, FPFormat.arith_div_one h lt n]
+
+theorem neutral_mod {op : FPArithOp} {f : FPFormat} (h : f ∈ FPFormat.all) {left : Bool} {c : Nat}
+    (value : f.neutral op left c = true) : c % 2 ^ f.width = c := by
+  have small : ∀ f ∈ FPFormat.all, f.zero 1 < 2 ^ f.width ∧ f.oneBits < 2 ^ f.width := by decide +kernel
+  have s := small f h
+  have z := Nat.two_pow_pos f.width
+  apply Nat.mod_eq_of_lt
+  cases op <;> cases left <;>
+    simp only [FPFormat.neutral, Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, beq_iff_eq,
+      Bool.false_eq_true] at value <;> subst value <;> omega
+
+/-! ## Steps -/
+
+/-- The value that the operation writes with the choice number `n`. -/
+def arithValue (env : FPEnv) (op : FPArithOp) (f : FPFormat) (a b : Nat) (s : Regs) (n : Nat) : Value f.width :=
+  siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a) (s f.width b)
+
+theorem arith_writes (env : FPEnv) (op : FPArithOp) (f : FPFormat) (d a b : Nat) :
+    ((FPInst.arith op f d a b).compile env).Writes f.width d (arithValue env op f a b) := fun _ _ => rfl
+
+theorem arith_step (env : FPEnv) (op : FPArithOp) (f : FPFormat) (d a b n : Nat) (s : Regs) :
+    Runs (compileAll env [.arith op f d a b]) s (some (s.set f.width d (arithValue env op f a b s n))) :=
+  Runs.one (arith_writes env op f d a b s n)
+
+/-- An old operation without a partner. The proof selects the choice `n`. Then the result is related to each register
+    of `ys`, and it is each constant of `cs`. -/
+theorem FPSim.select₂ {D D' : Rel} {F : List OldFact} {op : FPArithOp} {f : FPFormat} {d a b : Nat} {ys cs : List Nat}
+    (H : ∀ env so sn, D.Holds so sn → FactsHold env F so → ∃ n,
+      (∀ y ∈ ys, GMIR.Refines (arithValue env op f a b so n) (sn f.width y)) ∧
+      ∀ c ∈ cs, arithValue env op f a b so n = constVal f.width c)
+    (ok : frameOK D [(f.width, d)] [] (ys.map fun y => (f.width, d, y)) (cs.map fun c => (f.width, d, c)) [] D' = true) :
+    FPSim D F [.arith op f d a b] [] D' (keepFacts [.arith op f d a b] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  obtain ⟨n, rel, con⟩ := H env so sn hd hf
+  have r := arith_step env op f d a b n so
+  refine .inr ⟨_, sn, r, rfl, ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) ?_ ?_ (by simp)
+  · intro w p q m
+    simp only [List.mem_map, Prod.mk.injEq] at m
+    obtain ⟨y, m, rfl, rfl, rfl⟩ := m
+    rw [Regs.set_same]; exact rel y m
+  · intro w p q m
+    simp only [List.mem_map, Prod.mk.injEq] at m
+    obtain ⟨c, m, rfl, rfl, rfl⟩ := m
+    rw [Regs.set_same]; exact con c m
+
+/-- One operation of the old side only. -/
+theorem FPSim.old₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b : Nat}
+    (ok : frameOK D [(f.width, d)] [] [] [] [] D' = true) :
+    FPSim D F [.arith op f d a b] [] D' (keepFacts [.arith op f d a b] F) :=
+  .select₂ (ys := []) (cs := []) (fun _ _ _ _ _ => ⟨0, by simp, by simp⟩) ok
+
+/-- One operation of the new side only. -/
+theorem FPSim.new₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b : Nat}
+    (ok : frameOK D [] [(f.width, d)] [] [] [] D' = true) : FPSim D F [] [.arith op f d a b] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  exact .inr ⟨so, _, .nil so, e.symm.trans (arith_writes env op f d a b sn n),
+    hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) (by simp), hf⟩
+
+/-- The facts after an operation that writes `d`. No operand can be `d`. -/
+def siteFacts₂ (op : FPArithOp) (f : FPFormat) (d a b : Nat) (F : List OldFact) : List OldFact :=
+  if a = d ∨ b = d then keepFacts [.arith op f d a b] F
+  else .result₂ op f a b d :: keepFacts [.arith op f d a b] F
+
+theorem siteFacts₂_hold {env : FPEnv} {F : List OldFact} {op : FPArithOp} {f : FPFormat} {d a b n : Nat} {s : Regs}
+    (h : FactsHold env F s) :
+    FactsHold env (siteFacts₂ op f d a b F) (s.set f.width d (arithValue env op f a b s n)) := by
+  have r := arith_step env op f d a b n s
+  unfold siteFacts₂
+  split
+  · exact h.keep r
+  · next ne =>
+    rw [not_or] at ne
+    intro g m
+    rcases List.mem_cons.1 m with rfl | m
+    · refine ⟨n, ?_⟩
+      rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ fun e => ne.1 e.2, Regs.set_other _ _ _ _ _ _ fun e => ne.2 e.2]
+      rfl
+    · exact h.keep r g m
+
+/-- One operation on both sides with related operands. The old choice is the new one. -/
+theorem FPSim.site₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d d' a a' b b' : Nat}
+    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.arith op f d a b] [.arith op f d' a' b'] D' (siteFacts₂ op f d a b F) := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  refine .inr ⟨_, _, arith_step env op f d a b n so, e.symm.trans (arith_writes env op f d' a' b' sn n), ?_,
+    siteFacts₂_hold hf⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w p q mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  simp only [Regs.set_same]
+  exact siteValue₂_refines _ (hd.related ra) (hd.related rb)
+
+/-- A second old operation on the operands of an earlier one repeats its choice. -/
+theorem FPSim.twin₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b e y : Nat}
+    (mem : decide (OldFact.result₂ op f a b e ∈ F) = true) (rel : D.related f.width e y = true)
+    (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
+    FPSim D F [.arith op f d a b] [] D' (keepFacts [.arith op f d a b] F) := by
+  refine .select₂ (ys := [y]) (cs := []) (fun env so sn hd hf => ?_) ok
+  obtain ⟨n, h⟩ := hf _ (of_decide_eq_true mem)
+  refine ⟨n, fun z m => ?_, by simp⟩
+  cases List.mem_singleton.1 m
+  have h : so f.width e = arithValue env op f a b so n := h
+  rw [← h]
+  exact hd.related rel
+
+/-- An old operation on the constants `x` and `y` gives the constant `c` with the choice `k`. The new side has `c` in
+    each register of `ys`. If `c` is a NaN, each target permits it. -/
+theorem FPSim.constant₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b x y k c : Nat}
+    {ys : List Nat}
+    (value : (nanFixed f (f.arithExact op (x % 2 ^ f.width) (y % 2 ^ f.width)) [x % 2 ^ f.width, y % 2 ^ f.width]
+      (k % 2 ^ f.coins) == some c) = true)
+    (ka : decide ((f.width, a, x) ∈ D.oldConst) = true) (kb : decide ((f.width, b, y) ∈ D.oldConst) = true)
+    (same : (ys.all fun z => decide ((f.width, z, c) ∈ D.newConst)) = true)
+    (ok : frameOK D [(f.width, d)] [] (ys.map fun z => (f.width, d, z)) [(f.width, d, c)] [] D' = true) :
+    FPSim D F [.arith op f d a b] [] D' (keepFacts [.arith op f d a b] F) := by
+  refine .select₂ (ys := ys) (cs := [c]) (fun env so sn hd _ => ⟨k, ?_⟩) ok
+  have v : arithValue env op f a b so k = constVal f.width c := by
+    unfold arithValue
+    rw [hd.oldConst _ _ _ (of_decide_eq_true ka), hd.oldConst _ _ _ (of_decide_eq_true kb)]
+    simp only [siteValue₂, constVal, BitVec.toNat_ofNat]
+    exact congrArg (fun z => Value.val (BitVec.ofNat f.width z)) (nanFixed_run (eq_of_beq value) _)
+  refine ⟨fun z m => ?_, fun z m => by cases List.mem_singleton.1 m; exact v⟩
+  rw [v, hd.newConst _ _ _ (of_decide_eq_true (List.all_eq_true.1 same z m))]
+  exact .refl _
+
+/-- The result `x` as a value of the register. -/
+private theorem kept_value {w : Nat} {b : BitVec w} {m : Nat} (e : m = b.toNat) :
+    Value.val (BitVec.ofNat w m) = Value.val b := by
+  rw [e, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+/-- `x op c` with a neutral constant `c` in register `k`: the new side uses `x`. This holds for EACH `x`, also for a
+    NaN. `x + +0` has no such rule. -/
+theorem FPSim.keep {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPFormat} {d x k y c : Nat}
+    (format : decide (f ∈ FPFormat.all) = true) (value : f.neutral op false c = true)
+    (known : decide ((f.width, k, c) ∈ D.oldConst) = true) (rel : D.related f.width x y = true)
+    (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
+    FPSim D F [.arith op f d x k] [] D' (keepFacts [.arith op f d x k] F) := by
+  have h := of_decide_eq_true format
+  refine .select₂ (ys := [y]) (cs := []) (fun env so sn hd _ => ?_) ok
+  have r := hd.related rel
+  simp only [arithValue, hd.oldConst _ _ _ (of_decide_eq_true known)]
+  cases e : so f.width x with
+  | poison => exact ⟨0, fun _ _ => True.intro, by simp⟩
+  | val b =>
+    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
+    refine ⟨n, fun z m => ?_, by simp⟩
+    cases List.mem_singleton.1 m
+    simp only [Bool.false_eq_true, ite_false] at keep
+    simp only [siteValue₂, constVal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt, neutral_mod h value]
+    rw [kept_value keep, ← e]
+    exact r
+
+/-- The same for `c op x`: `-0 + x` and `1 * x`. -/
+theorem FPSim.keepLeft {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPFormat} {d x k y c : Nat}
+    (format : decide (f ∈ FPFormat.all) = true) (value : f.neutral op true c = true)
+    (known : decide ((f.width, k, c) ∈ D.oldConst) = true) (rel : D.related f.width x y = true)
+    (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
+    FPSim D F [.arith op f d k x] [] D' (keepFacts [.arith op f d k x] F) := by
+  have h := of_decide_eq_true format
+  refine .select₂ (ys := [y]) (cs := []) (fun env so sn hd _ => ?_) ok
+  have r := hd.related rel
+  simp only [arithValue, hd.oldConst _ _ _ (of_decide_eq_true known)]
+  cases e : so f.width x with
+  | poison => exact ⟨0, fun _ _ => True.intro, by simp⟩
+  | val b =>
+    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
+    refine ⟨n, fun z m => ?_, by simp⟩
+    cases List.mem_singleton.1 m
+    simp only [ite_true] at keep
+    simp only [siteValue₂, constVal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt, neutral_mod h value]
+    rw [kept_value keep, ← e]
+    exact r
+
+/-! ## Regions -/
 
 /-- The constant `c` in register `k`. -/
 def litInst (w k c : Nat) : FPInst := .base (.det ⟨w, k, .lit (BitVec.ofNat w c)⟩)
@@ -103,6 +392,9 @@ theorem fold_root_valid {f : FPFormat} {x z : Nat} (lx : x < 2 ^ f.width)
   simp only [siteValue, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lx, rootRun, nx, Bool.false_eq_true, ite_false, value]
   exact .refl _
 
+/-! ## Invalid operations -/
+
+/-- An invalid operation on operands that are not NaNs gives a quiet NaN, for each target. -/
 theorem invalid_arith (env : FPEnv) {op : FPArithOp} {f : FPFormat} {x y : Nat} (nx : f.isNaN x = false)
     (ny : f.isNaN y = false) (bad : f.arith op x y = none) (n : Nat) :
     ∃ s < 2, ∃ p < 2 ^ (f.frac - 1), arithRun env op f x y n = f.nan s 1 p := by

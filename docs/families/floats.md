@@ -1,7 +1,7 @@
-# Floating point
+# Floating-point formats, NaN results, comparison and basic arithmetic
 
 Declaration: [floats.py](../../integration/families/floats.py). Manual: [Instruction families](../families.md).
-Scope of the acceptance cases here: Phase 2.9, items 29A01 to 29A08. The expected results are in [ledger.json](../phase29/ledger.json).
+Scope: Phase 2.9, items 29A01 to 29A08 and 29B01 to 29B09. The expected results are in [ledger.json](../phase29/ledger.json).
 The sources and the limits of the other items are in [Formats](../phase29/formats.md), [Environment](../phase29/environment.md),
 [Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fast-math.md).
 
@@ -11,9 +11,13 @@ The sources and the limits of the other items are in [Formats](../phase29/format
 | `G_FNEG`, `G_FABS` | A change of the sign bit | `neg_xor`, `abs_and`, `sign_masks` |
 | `G_FPEXT`, `G_FPTRUNC` | One rounding, or one of a set of NaN results | `castRun`, `castRun_nan_iff`, `castValue_round` |
 | `G_FCANONICALIZE` | The operand, or a quiet NaN | `canonRun`, `canon_quiet` |
-| `G_FCMP` | The comparison with one of the 16 predicates | GMIR/FPCompare.lean |
-| `G_IS_FPCLASS` | One bit: the value is in a class of the mask | GMIR/FPCompare.lean |
-| `G_FCOPYSIGN` | The first operand with the sign of the second one | GMIR/FPCompare.lean |
+| `G_FCMP` | A function of the bits: the comparison with one of the 16 predicates | `FPBits.orderBit` |
+| `G_IS_FPCLASS` | A function of the bits: the value is in a class of the mask | `FPBits.classBit` |
+| `G_FCOPYSIGN` | A function of the bits: the first operand with the sign of the second one | `copy_same` |
+| `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FSQRT` | One rounding, or one of a set of NaN results | `arithRun`, `rootRun`, `arithRun_nan_iff` |
+
+[arithmetic.md](../phase29/arithmetic.md) has the meaning, the rules, the evidence and the limits of the last four rows. This page
+is about the other opcodes.
 
 `G_BITCAST`, `COPY`, `G_TRUNC`, `G_ZEXT` and `G_SELECT` also accept registers with a floating-point type. They move bits.
 
@@ -22,8 +26,8 @@ them, after `region_float.py` read the formats and the environment. `project` al
 `G_BITCAST` as integer operations, and it gives a conversion its key. The strategy `float` uses `float_proof.py`.
 
 `G_FPEXT`, `G_FPTRUNC` and `G_FCANONICALIZE` have the sites `cast` and `canon`. The sites `call`, `call2` and `call3` execute each
-operation of `FPProgram` with one, two or three operands. `FPProgram` also has arithmetic, fused operations, minimum and maximum
-operations and other denormal modes. The production path gives no verdict for these.
+operation of `FPProgram` with one, two or three operands. The basic arithmetic has the sites `arith` and `root`. `FPProgram` also
+has fused operations, minimum and maximum operations and other denormal modes. The production path gives no verdict for these.
 
 ## Formats
 
@@ -92,9 +96,9 @@ a replay of the vector function (29D04).
 
 These forms give no verdict, with a reason:
 
-- A fast-math flag on a conversion, a rewrite flag or `nsz` (`fp-flags`), an undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
-- For a conversion, `G_FCANONICALIZE` or `G_FCMP`, an environment that is not the default one (`fp-environment`). The default one
-  has `ieee|ieee` denormal modes, no `strictfp`, and the IEEE bit. Sign operations and constants have no environment.
+- A fast-math flag on a conversion or on an arithmetic operation, a rewrite flag or `nsz` (`fp-flags`), an undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
+- For a conversion, `G_FCANONICALIZE`, `G_FCMP` or an arithmetic operation, an environment that is not the default one
+  (`fp-environment`). The default one has `ieee|ieee` denormal modes, no `strictfp`, and the IEEE bit. Sign operations and constants have no environment.
 - An operation of `FPProgram` without a production rule, and each other floating-point operation (`unmodeled-opcode`).
 - The new side adds a conversion that no old conversion covers, also if the operand is a constant number. `gmir diff` finds
   a counterexample if there is one.

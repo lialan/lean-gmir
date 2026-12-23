@@ -599,20 +599,29 @@
     "neg": {
      "kind": "P R",
      "expected": "Two G_FNEG to the value. One removed sign change is wrong for each class, also a NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b01",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "abs": {
      "kind": "P R",
      "expected": "G_FABS of G_FNEG to G_FABS. A removed G_FABS is wrong",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b01",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "copysign": {
      "kind": "P R",
      "expected": "The lowering to masks, for equal and different formats. The sign of the other operand is wrong",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b01",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -622,26 +631,39 @@
     "all": {
      "kind": "P",
      "expected": "Each of the 16 predicates: exchanged operands with the swapped predicate (olt and ogt, oeq and oeq), and the negated result with the inverse predicate (oeq and une) on the same operands",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b02",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "ordered": {
      "kind": "R",
      "expected": "Each ordered predicate to its unordered form, at a NaN on the left, on the right and on both sides",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b02",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "relation": {
      "kind": "R",
      "expected": "One changed relation for less, equal, greater, the two zeros and infinities",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b02",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "i32": {
      "kind": "P",
      "expected": "The i32 result of a subtarget with scalar FP instructions, scalar and vector",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "WAITS FOR 29-Dcore",
+     "evidence": [
+      "test_region_arith.Production.test_29b02",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ],
+     "closes": "29-Dcore"
     }
    }
   },
@@ -651,20 +673,29 @@
     "self": {
      "kind": "R",
      "expected": "oeq x, x to true, at a NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b03",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "guarded": {
      "kind": "P",
      "expected": "oeq x, x to true on a path where x is not a NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b03",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "select": {
      "kind": "P",
      "expected": "The same with a select instead of a branch",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b03",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -674,20 +705,29 @@
     "single": {
      "kind": "P R",
      "expected": "Each of the ten classes, and each mask without one class",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b04",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "union": {
      "kind": "P",
      "expected": "A union of two masks, and an inverse mask",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b04",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "negated": {
      "kind": "P",
      "expected": "The class of a negated operand",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b04",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -697,32 +737,47 @@
     "exact": {
      "kind": "P",
      "expected": "1.5 + 2.25 is 3.75, and 3.75 - 2.25 is 1.5",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b05",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "minus_zero": {
      "kind": "P",
      "expected": "x + -0 to x, and x - +0 to x",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b05",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "plus_zero": {
      "kind": "R",
      "expected": "x + +0 to x, at -0",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b05",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "cancel": {
      "kind": "R",
      "expected": "x - x to 0, at infinity",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b05",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "finite_cancel": {
      "kind": "P R",
      "expected": "Finite operands that are not zero: 1.5 - 1.5 is +0 and not -0, and (1 + 2^-23) - 1 is exactly 2^-23",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b05",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -732,38 +787,57 @@
     "one": {
      "kind": "P",
      "expected": "x * 1 to x",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b06",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "exact": {
      "kind": "P",
      "expected": "1.5 * 1.5 is 2.25",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b06",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "rounded": {
      "kind": "P R",
      "expected": "(1 + 2^-23)^2 and (2 - 2^-23)^2 need more bits than the format has. The nearest value, and not a neighbor",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b06",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "zero": {
      "kind": "R",
      "expected": "x * 0 to 0, at infinity and at a negative number",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b06",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "nan_set": {
      "kind": "P R",
      "expected": "0 * infinity, and a NaN operand, to one permitted NaN. A NaN outside the set is wrong",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b06",
+      "test_region_arith.Semantics.test_the_expected_verdicts",
+      "test_region_arith.Semantics.test_nan_results"
+     ]
     },
     "limits": {
      "kind": "P",
      "expected": "The constants of an overflow and of an underflow",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b06",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -773,32 +847,47 @@
     "special": {
      "kind": "P",
      "expected": "1 / +0, 1 / -0, 0 / 0, infinity / infinity and 1 / infinity",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b07",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "exact": {
      "kind": "P",
      "expected": "6 / 3 is 2, and 1 / 4 is 0.25",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b07",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "self": {
      "kind": "R",
      "expected": "x / x to 1, at 0",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b07",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "defined": {
      "kind": "R",
      "expected": "1 / 0 is not undefined behavior: a new trap is wrong",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b07",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "third": {
      "kind": "P R",
      "expected": "1 / 3 to its nearest value, and to the truncated value",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b07",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -808,26 +897,39 @@
     "values": {
      "kind": "P",
      "expected": "The roots of +0, -0, 4, 2, infinity and the subnormal limits",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b08",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "nan": {
      "kind": "P R",
      "expected": "The root of a quiet and of a signaling NaN is a permitted NaN. A number is wrong",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b08",
+      "test_region_arith.Semantics.test_the_expected_verdicts",
+      "test_region_arith.Semantics.test_nan_results"
+     ]
     },
     "normal": {
      "kind": "P",
      "expected": "The roots of the least normal number and of the largest subnormal number: 2^-63 and the value below it, in f32",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b08",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     },
     "negative": {
      "kind": "R",
      "expected": "The root of an absolute value, at -4",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Production.test_29b08",
+      "test_region_arith.Semantics.test_the_expected_verdicts"
+     ]
     }
    }
   },
@@ -837,8 +939,14 @@
     "reference": {
      "kind": "T I",
      "expected": "One exact and one rounded result in each format, equal to tests/float_reference.py",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_arith.Lean.test_theorems",
+      "test_region_arith.Lean.test_the_python_results_are_the_lean_results",
+      "test_region_arith.Semantics.test_arithmetic",
+      "test_region_arith.Semantics.test_square_root",
+      "test_region_arith.Production.test_29b09"
+     ]
     }
    }
   },

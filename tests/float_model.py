@@ -1,14 +1,15 @@
-"""An independent executor for the MIR pairs of float_cases.py (Phase 2.9, 29A01 to 29A08).
+"""An independent executor for the MIR pairs of float_cases.py and float_arith_cases.py (Phase 2.9, 29A01 to 29B09).
 
 It reads MIR text and uses no reader, graph, format table or semantics of the product. The numeric results come from
 float_reference.py, which rounds exact fractions. The NaN results are the text of LangRef.md at the model pin, "Behavior of
 Floating-Point NaN values": the sign is free, and the rest is the preferred NaN, the quieted operand, the unchanged operand
 or an extra payload of the target.
 
-`Target` has the two things that LangRef leaves to a target. A verdict must be correct for each target.
+`Target` has the things that LangRef leaves to a target. A verdict must be correct for each target.
 """
 from fractions import Fraction
 import itertools
+import random
 import re
 from typing import NamedTuple
 
@@ -19,11 +20,13 @@ WORDS = dict(half="f16", bfloat="bf16", float="f32", double="f64")
 
 
 class Target(NamedTuple):
-    extra: tuple = ()           # Extra quiet payloads of a conversion.
+    extra: tuple = ()           # Extra quiet payloads of a conversion and of arithmetic.
+    ordered: tuple = ()         # Extra quiet payloads of arithmetic if the first operand is the smaller pattern.
     canonical: int | None = None    # The fraction of the only canonical NaN, or None if the payload stays.
 
 
-TARGETS = Target(), Target(extra=(1, 5)), Target(canonical=0)
+TARGETS = Target(), Target(extra=(1, 5)), Target(canonical=0), Target(ordered=(9,))
+ARITHMETIC = {"G_FADD": ref.add, "G_FSUB": ref.sub, "G_FMUL": ref.mul, "G_FDIV": ref.div, "G_FSQRT": ref.sqrt}
 
 
 def nan(fmt, x):
@@ -48,6 +51,20 @@ def convert(src, dst, x, target):
     if moved:   # A zero fraction is an infinity and no NaN.
         some.append(moved)
     return [y for f in dict.fromkeys(some) for y in both_signs(dst, f)]
+
+
+def arithmetic(op, fmt, xs, target):
+    """The result of one operation, or each permitted NaN."""
+    found = ARITHMETIC[op](fmt, *xs)
+    if found != ref.NAN:
+        return [found]
+    quiet = 1 << FORMATS[fmt][1] - 1
+    some = [quiet, *(quiet | p for p in target.extra), *(quiet | p for p in target.ordered if len(xs) > 1 and xs[0] < xs[1])]
+    for x in xs:
+        if nan(fmt, x):
+            fraction = x % (1 << FORMATS[fmt][1])
+            some += [fraction | quiet, fraction]
+    return [y for f in dict.fromkeys(some) for y in both_signs(fmt, f)]
 
 
 def canonicalize(fmt, x, target):
@@ -116,7 +133,8 @@ def outcomes(lines, entry, target):
         if op == "G_PHI":
             values = [regs[args[args.index("%" + came) - 1]]]
         elif op == "G_CONSTANT":
-            values = [int(code.split()[-1]) % (1 << width(ty))]
+            text = code.split()[-1]
+            values = [int(text == "true") if text in ("true", "false") else int(text) % (1 << width(ty))]
         elif op == "G_FCONSTANT":
             values = [constant(*code.split()[1:])]
         else:
@@ -129,8 +147,30 @@ def outcomes(lines, entry, target):
                 values = [x, x | (1 << width(ty)) - (1 << width(src))]
             elif op == "G_TRUNC":
                 values = [x % (1 << width(ty))]
-            elif op in ("G_AND", "G_XOR"):
-                values = [x & regs[args[1]] if op == "G_AND" else x ^ regs[args[1]]]
+            elif op in ("G_AND", "G_XOR", "G_OR"):
+                values = [dict(G_AND=x & regs[args[1]], G_XOR=x ^ regs[args[1]], G_OR=x | regs[args[1]])[op]]
+            elif op == "G_SEXT":
+                values = [x | (1 << width(ty)) - (1 << width(src)) if x >> width(src) - 1 else x]
+            elif op == "G_LSHR":
+                values = [x >> regs[args[1]]]
+            elif op == "G_ICMP":
+                values = [int(x == regs[args[1]])]      # The cases have the predicate eq only.
+            elif op == "G_SELECT":
+                values = [regs[args[1 if x else 2]]]
+            elif op == "G_UDIV":
+                if not regs[args[1]]:
+                    found.add("undefined")
+                    continue
+                values = [x // regs[args[1]]]
+            elif op in ARITHMETIC:
+                values = arithmetic(op, ty, [regs[a] for a in args], target)
+            elif op == "G_FCMP":
+                values = [int(ref.compare(src, re.search(r"floatpred\((\w+)\)", code)[1], x, regs[args[1]]))]
+            elif op == "G_IS_FPCLASS":
+                values = [int(code.split(", ")[1]) >> ref.class_bit(src, x) & 1]
+            elif op == "G_FCOPYSIGN":
+                sign = 1 << width(ty) - 1
+                values = [x & sign - 1 | (sign if regs[args[1]] >> width(types[args[1]]) - 1 else 0)]
             elif op in ("G_FNEG", "G_FABS"):
                 sign = 1 << FORMATS[ty][0] - 1
                 values = [x ^ sign if op == "G_FNEG" else x & sign - 1]
@@ -155,12 +195,16 @@ def entries(old):
         magnitudes = [0, 1, (1 << m) - 1, 1 << m, (top << m) - 1, top << m, top << m | 1, top << m | 1 << m - 1,
                       top << m | 1 << m - 1 | 1, top << m | (1 << m) - 1, 0x3c01, 0x7c01, 0x7e01]
         special += [s << w - 1 | x for x in magnitudes for s in (0, 1)]
+        # Numbers with many significand bits, for the rounding of an operation.
+        rng = random.Random(1)
+        special += [rng.getrandbits(m) | (top // 2 + k % 3 - 1) << m for k in range(16)]
     special = list(dict.fromkeys(special)) or [0, 1, 0xffffffff]
     if not inputs:
         return [{}]
     first, *others = sorted(inputs)
-    return [{first: x % (1 << inputs[first]), **dict.fromkeys(others, y)} for x in special for y in (0, 1, 0xffffffff)[
-        :3 if others else 1]]
+    # The other inputs also have the same value, the value with the other sign, and the next value of the list.
+    return [{first: x % (1 << inputs[first]), **{o: y % (1 << inputs[o]) for o in others}} for x, after in zip(
+        special, special[1:] + special[:1]) for y in (0, 1, 0xffffffff, x, x ^ 1 << inputs[first] - 1, after)[:6 if others else 1]]
 
 
 def verdict(old, new):

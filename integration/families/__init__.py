@@ -66,6 +66,8 @@ for helper in HELPERS:
     if f"{__name__}.{helper}" not in sys.modules:
         raise Invalid(f"no family imports the helper {helper}")
 TABLES = collect(FAMILIES)
+if any(op.derived for op in TABLES["operations"].values()) and not any(family.lower or family.project for family in FAMILIES):
+    raise Invalid("a derived operation needs the hook `lower` or `project` of a family")
 OPERATIONS, CHOICES, SITES, STEPS = (TABLES[k] for k in ("operations", "choices", "sites", "steps"))
 STRATEGIES = {x.name: x for x in sorted(TABLES["strategies"].values(), key=lambda x: (x.order, x.name))}
 

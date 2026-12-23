@@ -156,7 +156,8 @@ class Strategy:
 
     `candidate(dag, layout)` decides if the strategy applies, `theorem(dag)` gives the Lean text of `verified`. Strict replay calls
     both again. The strategies run in the order of `order`: those below 50 before the general bitwise tactic, those from 50
-    to 99 after the value facts and before the case split, and the others after the case split. The tactics for premises
+    to 99 after the value facts and before the case split, and the others after the case split, so a statement that a general
+    tactic proves keeps its certificate. The tactics for premises
     (`enumerate`, `premises`) come last, but a statement with premises gets them before the general bitwise tactic. Two
     strategies with one number run in the order of their names.
     """

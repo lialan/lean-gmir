@@ -1,8 +1,8 @@
-# Floating-point comparison, classes and basic arithmetic
+# Comparison, classes and basic arithmetic (29B01 to 29B09)
 
-This document gives the meaning of the sign operations, the comparisons, the class
-test and the basic arithmetic in the GMIR program model (Phase 2.9, B1 and B2,
-29B01 to 29B09). The formats and the NaN rules are in [formats.md](formats.md).
+Declaration: [floats.py](../../integration/families/floats.py). Family page: [floats.md](../families/floats.md).
+Expected results and status: [ledger.json](ledger.json). Cases: [float_arith_cases.py](../../tests/float_arith_cases.py).
+The formats and the NaN rules are in [formats.md](formats.md).
 
 | Part | File |
 | --- | --- |
@@ -11,135 +11,137 @@ test and the basic arithmetic in the GMIR program model (Phase 2.9, B1 and B2,
 | Rounding, arithmetic, square root | [FPArith.lean](../../GMIR/FPArith.lean) |
 | An operation with two operands as a choice site | [FPArithSite.lean](../../GMIR/FPArithSite.lean) |
 | Proof rules for a function | [FPArithRules.lean](../../GMIR/FPArithRules.lean) |
-| Import and executor | [region_float.py](../../integration/region_float.py), [float_ops.py](../../integration/float_ops.py) |
+| Import and executor | [region_float.py](../../integration/region_float.py), [float_ops.py](../../integration/float_ops.py), [float_arith.py](../../integration/float_arith.py) |
 
-## Status
-
-| Function | `gmir diff` and strict replay |
-| --- | --- |
-| It has only `G_FCMP`, `G_IS_FPCLASS`, `G_FCOPYSIGN`, the other bit operations and integer operations | `PROVED` or `REFUTED`, by the function theorem |
-| It has `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` or `G_FSQRT` | no function verdict: WAITS FOR 2.6 C2 |
-
-An arithmetic operation has a choice, because it can return a NaN. The function
-theorems for these operations are in [RegionArith.lean](../../tests/RegionArith.lean).
-They are about the imported programs, for each `FPEnv`.
-
-## Operations without a choice
+## Meaning
 
 The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 
-`G_FCMP` has a relation of two values: EQ 1, GT 2, LT 4 or UNORDERED 8. The number of
-a predicate is the set of relations that give true. For example `oge` is 3 and `ult`
-is 12. The relation is UNORDERED if one operand is a NaN, and the two zeros have the
-relation EQ. `order_units` proves that the relation of two finite values is the
-relation of their exact values.
+| Opcodes | Meaning | Lean |
+| --- | --- | --- |
+| `G_FCMP` | A function of the bits. Exactly one of equal, greater, less and unordered is true. The predicate is a set of these | `FPBits.orderBit`, `order_units` |
+| `G_IS_FPCLASS` | A function of the bits. The mask is a set of ten classes | `FPBits.classBit` |
+| `G_FCOPYSIGN` | The magnitude bits of the first operand and the sign bit of the second one. The two formats can differ | `copy_same`, `copy_narrow`, `copy_wide` |
+| `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` | One rounding of the exact result, to nearest with ties to even. A NaN operand or an invalid operation gives one of the NaN results of LangRef.md | `FPFormat.arith`, `arithRun` |
+| `G_FSQRT` | The same for the square root. The root of −0 is −0. The root of a negative number is invalid | `FPFormat.root`, `rootRun` |
 
-`G_IS_FPCLASS` tests the class bits of `llvm.is.fpclass`, from bit 0 for a signaling
-NaN to bit 9 for positive infinity. `G_FCOPYSIGN` changes the sign bit only. Its
-operands can have different formats.
-
-| Operation | Environment that it needs |
-| --- | --- |
-| `G_FCMP` | the default one. A mode that flushes inputs compares a subnormal value as zero |
-| `G_IS_FPCLASS` | none. `LangRef.md` line 26843: it does not flush its operand |
-| `G_FCOPYSIGN` | none. It is not a "floating-point math operation" |
-
-The primitives of `FPBits` select a format by its width, so they have no `bf16`. The
-import writes a `bf16` operand of `G_FCMP` or `G_IS_FPCLASS` as the upper half of an
-`i32` value. `class_bfloat` and `units_bfloat` prove that the class and the value stay
-the same.
-
-The result of `G_FCMP` and `G_IS_FPCLASS` must be `i1`. For another result type the
-value for true depends on the target, and the import stops with
-`fp-comparison-result`.
-
-## Arithmetic
-
-The environment is the default one: round to nearest even, subnormals preserved. The
-result is the exact result with one rounding.
+- The relations have the numbers EQ 1, GT 2, LT 4 and UNORDERED 8. The number of a predicate is the set of relations that give
+  true. For example `oge` is 3 and `ult` is 12.
+- The class bits are those of `llvm.is.fpclass`, from bit 0 for a signaling NaN to bit 9 for positive infinity.
+- `order_units` proves that the relation of the bits is the order of the exact values. The two zeros are equal.
+- `roundQuotient_nearest` and `rootProxy_order` prove that the selected value is a nearest one. `round_pack_half`,
+  `round_pack_single` and `round_pack_double` prove that the rounding is the one of `FloatingFold`.
+- `FPFormat.round_units` proves that each finite pattern is the rounding of its own value.
+- `arithRun_nan_iff` and `rootRun_nan_iff` prove that the NaN results are exactly the set of LangRef.md, for each set of
+  extra payloads.
+- `add_zero_valid`, `sub_zero_valid`, `mul_one_valid` and `div_one_valid` prove that `x + -0`, `x - +0`, `x * 1` and `x / 1` can
+  become `x`, for each format and each `x`.
+- A division by zero has a result. It is no undefined behavior.
+- A `bf16` operand of a comparison or of a class test becomes the upper half of an `i32` value. `class_bfloat` and
+  `units_bfloat` prove that the class and the value stay the same.
+- An `i32` result of `G_FCMP` is the zero extension of the `i1` result. LangRef does not give this value. It comes from
+  `ZeroOrOneBooleanContent` in `SIISelLowering.cpp`, so it is valid for AMDGPU only, and for scalar `f16` and `f32` only.
+  Each other result type that is not `i1` stops with `fp-comparison-result`.
 
 | Operation | Special operands |
 | --- | --- |
 | `G_FADD`, `G_FSUB` | inf − inf is invalid. An exact zero from different signs is +0 |
 | `G_FMUL` | 0 × inf is invalid |
-| `G_FDIV` | 0/0 and inf/inf are invalid. x/0 is an infinity. No division is undefined behavior |
-| `G_FSQRT` | the root of −0 is −0. The root of another negative value is invalid |
+| `G_FDIV` | 0/0 and inf/inf are invalid. x/0 is an infinity |
+| `G_FSQRT` | The root of −0 is −0. The root of another negative value is invalid |
 
-An invalid operation, and an operation on a NaN, returns a NaN. `arithRun_nan_iff` and
-`rootRun_nan_iff` prove that the possible results are the set of `LangRef.md`, "Behavior
-of Floating-Point NaN values": the preferred NaN, each NaN operand, its quiet form, and
-an extra payload of the target. The sign is free.
-
-| Theorem | Statement |
+| Operation | Environment that it needs |
 | --- | --- |
-| `roundQuotient_nearest` | the selected integer is nearest, and an equal distance gives an even one |
-| `FPFormat.round_units` | each finite pattern is the rounding of its own value |
-| `rootProxy_order` | the integer proxy of a square root has the order of the real root at each limit |
-| `round_pack_half`, `round_pack_single`, `round_pack_double` | the rounding is that of `FloatingFold.pack` |
-| `add_zero_valid`, `sub_zero_valid`, `mul_one_valid`, `div_one_valid` | `x + -0`, `x - +0`, `x * 1` and `x / 1` can become `x`, for each format and each `x` |
+| Arithmetic and `G_FSQRT` | The default one: round to nearest even, subnormals preserved |
+| `G_FCMP` | The default one. A mode that flushes inputs compares a subnormal value as zero |
+| `G_IS_FPCLASS` | None. LangRef.md: it does not flush its operand |
+| `G_FCOPYSIGN` | None. It is not a "floating-point math operation" |
 
-`FPFormat.roundSign` uses `FloatingFold.roundQuotient`. `roundSign_eq` states that it is the rounding
-`FPFormat.round` of the conversions. It adds the format as an argument,
-because `FloatingFold.pack` has no `bf16`. This checkout has no dependency on
-lean-rj-arith. `isqrt` has the algorithm of `RjArith.Float.Exact.isqrt`. If a later stage
-adds the dependency, replace `isqrt` with that definition.
+An arithmetic operation is a choice site, as a conversion is. All readers of one result see the same bits, and two equal
+operations can have two different NaN results. A comparison, a class test and a copied sign have no choice. A function that has
+only these operations keeps the claim `GMIR.Program.Refines`.
 
-## Expected results
+`FPFormat.roundSign` uses `FloatingFold.roundQuotient`. `roundSign_eq` states that it is the rounding `FPFormat.round` of the
+conversions. It adds the format as an argument, because `FloatingFold.pack` has no `bf16`. This checkout has no dependency on
+lean-rj-arith. `isqrt` has the algorithm of `RjArith.Float.Exact.isqrt`. If a later stage adds the dependency, replace `isqrt`
+with that definition.
 
-The tables were written from `LangRef.md` before the first run.
-[float_arith_cases.py](../../tests/float_arith_cases.py) has the MIR. The observation is
-always the bits of the result, not a comparison of values.
+## Rules
 
-| ID | Pairs | Proved | Refuted |
+| Rule of a step `float` | Use |
+| --- | --- |
+| `fold` | An operation on two constants. The proof names one choice that each target has |
+| `constant` | The same for `G_FSQRT` |
+| `keep`, `keepLeft` | `x + -0`, `-0 + x`, `x - +0`, `x * 1`, `1 * x` and `x / 1` give `x`. For a NaN operand, LangRef permits the unchanged NaN |
+| `twin` | A second equal operation repeats the choice of the first one |
+| `old`, `new` | No later instruction needs the result |
+
+Two operations with a partner are a step `site`. The strategy `float` ([float_proof.py](../../integration/float_proof.py))
+proves the regions of the operations on bits. It runs after the general tactics, so a statement that one of them proves keeps
+its certificate. No rule reads the name of a case.
+
+A refutation excludes each result of the source. The kernel runs the source with a variable for each free bit of a NaN
+(`FPProgram.refutes`), so the answer holds for each set of extra payloads.
+
+## Evidence
+
+| ID | Proofs | Refutations | Examples of refutations |
 | --- | --- | --- | --- |
-| 29B01 | `copysign_*`; the pairs of `float_site_cases.py` for `G_FNEG` and `G_FABS` | the lowering to masks for equal and different widths, `copysign x, x` | a removed or inverted sign, the wrong half of an `f64` sign |
-| 29B02 | `swap_*`, `not_*`, `unordered_*`, `negated_operands`, `zero_operand` | exchanged operands and the inverse for each predicate, −0 as +0 | an ordered predicate as an unordered one, one changed relation, an integer test for zero |
-| 29B03 | `self_*` | `oeq x, x` as `ord x, x`, and as true if `x` is not a NaN | `oeq x, x` as true |
-| 29B04 | `class_*` | NaN and zero tests, a union, an inverse, a negated operand | each of the ten masks without one class |
-| 29B05 | `add_*`, `sub_*`, `cancel_f16` | `x + -0`, `x - +0` | `x + +0` at −0, `x - x` as 0 at infinity |
-| 29B06 | `mul_*`, `fold_mul_*` | `x * 1`, an overflow, an underflow to −0 | `x * 0` as 0 at infinity and at −1 |
-| 29B07 | `div_*`, `fold_div_neg_zero`, `fold_third`, `truncated_two_thirds`, `reciprocal_f16` | `x / 1`, 1/−0 as −inf, 1/3 | `x / x` as 1 at 0, 1/0 as undefined, `x / 3` as a product |
-| 29B08 | `sqrt_of_abs`, `fold_sqrt_*` | the root of 2 and of −0 | the root of an absolute value at −4 |
-| 29B09 | `add_values`, `mul_values`, `div_values`, `root_values` | exact and rounded results in each format | |
+| 29B01 | 10 | 18 | A removed `G_FNEG` for each class, the sign of the wrong operand |
+| 29B02 | 41 | 38 | An ordered predicate for its unordered form, with a NaN on the left, on the right and on both sides |
+| 29B03 | 3 | 2 | `x == x` as true, at a NaN |
+| 29B04 | 19 | 24 | A mask without one of the ten classes |
+| 29B05 | 14 | 10 | `x + +0` as `x`, at −0. `x - x` as 0, at infinity |
+| 29B06 | 20 | 8 | `x * 0` as 0. A NaN outside the permitted set |
+| 29B07 | 8 | 5 | `x / x` as 1. 1/3 with the truncated value. A trap after 1/0 |
+| 29B08 | 12 | 5 | The root of an absolute value, at −4 |
+| 29B09 | 9 | 3 | 1/3 with the pattern below the nearest one, in `f16`, `bf16` and `f64` |
 
-For 29B03 the test for a NaN is a `G_ORDERED` comparison with a `G_SELECT`. A test in a
-branch needs the path facts of 2.7.
+A pair can belong to one ID only. Other pairs test arithmetic in larger functions: a chain, two readers, equal and dead
+operations, and other code that also changes. Strict replay repeats each verdict.
 
-## Independent references
+[arith_site_cases.py](../../tests/arith_site_cases.py) has a second set of pairs.
+[RegionArithSites.lean](../../tests/RegionArithSites.lean) has a function theorem for each arithmetic pair of it, about the
+imported programs and for each `FPEnv`. [test_arith_sites.py](../../tests/test_arith_sites.py) compares the lists.
 
-`HostArithmetic`, `HostRoot` and `HostCompare` in
-[test_region_arith.py](../../tests/test_region_arith.py) compare the executor with the
-arithmetic of the host processor. The executor uses exact fractions, so the two have no
-common rounding code. A second test compares the Lean functions with the executor, and
-`FloatingFold.binary` with both.
-
-| Test | Operands |
+| Reference | Compared with |
 | --- | --- |
-| Square root of `f16` | each of the 65536 patterns |
-| Square root of `bf16` | each nonnegative pattern, and four negative ones |
-| Square root of `f32` and `f64` | boundary patterns and random ones |
-| Add, subtract, multiply, divide in each format | each pair of boundary patterns, and 2500 random pairs |
+| [float_reference.py](../../tests/float_reference.py), exact fractions | The arithmetic, the comparisons and the classes of the product. The square root for each pattern of `f16` and `bf16` |
+| [float_model.py](../../tests/float_model.py), an executor of the MIR text | The expected verdict of each pair, for four targets |
+| The Lean definitions, in the kernel | The Python functions, for boundary patterns and random ones, with each choice number |
+| The arithmetic of the host processor: `HostArithmetic`, `HostRoot` and `HostCompare` in [test_arith_sites.py](../../tests/test_arith_sites.py) | The executor. It uses exact fractions, so the two have no common rounding code |
 
-The host has no `bf16` and no `f16` arithmetic. The reference calculates in binary64 and
-rounds once more. The significand of binary64 has more than twice the bits of `f16`,
-`bf16` and `f32`, so the second rounding does not change a result. The NaN bits of the host
-are not a reference. `test_nan_results` has the permitted sets from `LangRef.md`.
+The host has no `bf16` and no `f16` arithmetic. The host reference calculates in binary64 and rounds once more. The significand
+of binary64 has more than twice the bits of `f16`, `bf16` and `f32`, so the second rounding does not change a result. The NaN bits
+of the host are not a reference. `test_nan_results` has the permitted sets from LangRef.md.
 
 ## Limits
 
-- Function verdicts and strict replay for arithmetic: WAITS FOR 2.6 C2.
-- A NaN test in a branch as a fact for another block: WAITS FOR 2.7.
-- Other denormal modes for arithmetic and `G_FCMP`: WAITS FOR 2.9 A3. FP flags: [fast-math.md](fast-math.md).
-  Vectors: [vectors-memory.md](vectors-memory.md). `G_FMA`, `G_FMAD` and the minimum and maximum operations: [fused.md](fused.md).
-- `x + y` and `y + x` have no verdict. The set of extra NaN payloads can depend on the
-  operands in their order, and the pin does not say that it is symmetric.
-- `!fpmath` metadata has no form in MIR. A pass that uses it before the instruction
-  selection is not visible here.
+These forms get no verdict.
+
+- `x + y` and `y + x`. The set of extra NaN payloads can depend on the order of the operands, and the pin does not say more.
+- An invalid operation with another quiet payload than zero. Only some targets have it.
+- Another environment than the default one, for a comparison and for arithmetic (`fp-environment`). `G_IS_FPCLASS` and
+  `G_FCOPYSIGN` do not need the environment.
+- A flag on an arithmetic operation, a rewrite flag or `nsz` (`fp-flags`). [fast-math.md](fast-math.md) has the value flags of a
+  comparison.
+- An undef operand (`fp-undef-operand`), a type without a format (`fp-format-unknown`).
+- `G_FMA`, `G_FMAD`, the minimum and maximum operations and the other operations of batch B (`unmodeled-opcode`).
+  [fused.md](fused.md) has the theorems for them.
+- Arithmetic in a function with floating-point lanes. [vectors-memory.md](vectors-memory.md) has the vector forms.
+- The new side adds an operation that no old operation covers, and `gmir diff` finds no counterexample.
+- `gmir verify FILE` does not use this family.
+- `!fpmath` metadata has no form in MIR. A pass that uses it before the instruction selection is not visible here.
+
+`WAITS FOR 29-Dcore`: the vector form of the case 29B02.i32, and the vector forms of each arithmetic opcode here (29D01).
+`WAITS FOR 29-A`: other denormal modes. `WAITS FOR 29-C`: flags on arithmetic. `WAITS FOR 2.7`: a NaN test in a branch as a fact
+for another block.
 
 ## Commands
 
 ```sh
 lake build
 lake env lean tests/RegionArith.lean
-python3 -S -m unittest discover -s tests -p test_region_arith.py
+lake env lean tests/RegionArithSites.lean
+PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_region_arith test_arith_sites
 ```

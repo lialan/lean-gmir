@@ -8,8 +8,6 @@ import json
 from pathlib import Path
 import random
 import re
-import shutil
-import subprocess
 import tempfile
 import unittest
 
@@ -26,15 +24,13 @@ import region_replay
 from float_format import FORMATS, cast_value, fixed, permitted
 from region_core import evidence
 from region_core.canon import RegionError
-from slots import each, slot
-from test_choice_production import run_pairs, run_texts
+from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, run_lean
+from slots import slot
+from test_choice_production import run_texts
 from test_flags import AXIOMS
-from test_region_replay import edit, reseal
 
-PROVED, REFUTED = "PROVED", "REFUTED"
 CASES = float_cases.build()
 PAIRS = [(a, b) for a in FORMATS for b in FORMATS if FORMATS[a].width != FORMATS[b].width]
-TOP = "GMIR.{0}.Refines Composition.old Composition.new"
 # 29A01: the frozen patterns of docs/phase29/ledger.json as numbers. The two signs of 0, the least and the largest subnormal, the
 # least and the largest normal number, infinity, the quiet and the signaling NaN, then 1.0.
 BOUNDARY = {ty: [int(x, 16) for x in text.split()] for ty, text in dict(
@@ -196,7 +192,7 @@ class Search(unittest.TestCase):
             inst = ("cast", a, b, FORMATS[b].width, 1, 0) if b else ("canon", a, FORMATS[a].width, 1, 0)
             f, g = FORMATS[a], FORMATS[b] if b else None
             for x in [*float_cases.boundary(a), *(f.nan(k & 1, k >> 1 & 1, rng.getrandbits(f.frac - 1) | 1) for k in range(8))]:
-                patterns = [search.literals(v, (g or f).width) for v in search.results(inst, x, 1, None)]
+                patterns = [search.literals(v, (g or f).width) for v in search.results(inst, (x,), 1, None)]
                 values = [f.nan(s, 1, f.payload(x)) for s in (0, 1)] if b is None and f.is_nan(x) else [
                     fixed(f, g, x, k) for k in range(6)]
                 for value in values:
@@ -215,18 +211,9 @@ class Search(unittest.TestCase):
 
 
 class Lean(unittest.TestCase):
-    def lean(self, *paths, text=None):
-        with tempfile.TemporaryDirectory() as tmp, slot():
-            if text is not None:
-                paths = Path(tmp) / "Test.lean",
-                paths[0].write_text(text)
-            run = subprocess.run(["lake", "env", "lean", *map(str, paths)], cwd=fx.ROOT, capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0, (run.stdout + run.stderr)[:3000])
-        return run.stdout
-
     def test_theorems(self):
         """29A01, 29A04, 29A05, 29A07 and 29A08: the theorems, and their axioms."""
-        self.assertEqual(self.lean("tests/RegionFloat.lean").strip(), "5 theorems here, 20 in the library")
+        self.assertEqual(run_lean(self, "tests/RegionFloat.lean").strip(), "5 theorems here, 20 in the library")
 
     def test_the_python_results_are_the_lean_results(self):
         rows = []
@@ -250,56 +237,12 @@ class Lean(unittest.TestCase):
         # 29A01: `boundary_classes` is about the frozen patterns.
         text += "".join(f"example : (FPFormat.boundary {f.lean}).map Prod.fst = {BOUNDARY[f.name]} := by decide +kernel\n"
                         for f in FORMATS.values())
-        self.lean(text=text)
+        run_lean(self, text=text)
 
 
 @fx.real_library_check
-class Production(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
-        cls.root = Path(cls.tmp.name)
-
-        def job(k):
-            # Each replay checks the library, so two groups are faster than many. The AMDGPU legalizer replaces the `bf16`
-            # conversions, so the snapshots come from before it, as in the historical pair.
-            return run_pairs(cls.root / str(k), {n: CASES[n][1:3] for n in list(CASES)[k::2]}, legalized=False)
-        first, second = each(job, range(2))
-        cls.enterClassContext(slot())
-        cls.rows = {**first[0], **second[0]}
-        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in (*first[1], *second[1])}
-
-    def evidence(self, name):
-        path, = self.root.glob(f"[01]/out/evidence/*-{name}")
-        return path
-
-    def decided(self, want, *names):
-        """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
-        for name in names:
-            with self.subTest(name):
-                row, again = self.rows[name], self.replays[name]
-                self.assertEqual(CASES[name][3], want)
-                self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
-                self.assertEqual(row["function"]["axioms"], AXIOMS)
-                if region_program.model(graphs(name)) is region_float.FPProgram:
-                    claim = "GMIR.FPProgram.Refuted Refutation.old Refutation.new" if want == REFUTED else TOP.format("FPProgram")
-                else:
-                    claim = "¬ GMIR.Program.Refines Refutation.old Refutation.new" if want == REFUTED else TOP.format("Program")
-                self.assertEqual(row["function"]["theorem"], claim)
-
-    def refused(self, *names):
-        for name in names:
-            with self.subTest(name):
-                self.assertEqual((self.rows[name]["status"], self.replays[name]["claim"]["status"]), ("UNSUPPORTED",) * 2)
-                self.assertFalse(self.replays[name].get("function"))
-                self.assertTrue((self.rows[name]["reason"] or "").startswith(CASES[name][3] or ""), self.rows[name]["reason"])
-
-    def of(self, case, want):
-        found = [n for n, (ids, _, _, w) in CASES.items() if case in ids and w == want]
-        self.assertTrue(found, case)
-        return found
+class Production(Verdicts, unittest.TestCase):
+    cases = CASES
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
@@ -354,10 +297,6 @@ class Production(unittest.TestCase):
         self.decided(PROVED, "trip_and_masks", "trip_in_branch", "context_only", "dead_removed", "dead_added")
         self.decided(REFUTED, "trip_and_wrong_mask", "reverse_in_branch", "trip_with_reader")
 
-    def steps(self, name):
-        doc = json.loads((self.evidence(name) / "composition.json").read_text())
-        return [s.get("rule", s["kind"]) for b in doc["blocks"] for s in b["steps"]]
-
     def test_the_rules(self):
         """Each rule for a conversion has a production case."""
         for name, rules in dict(trip_f16={"extend", "truncate"}, merge={"site", "twin"}, one_f16={"constant"},
@@ -365,7 +304,7 @@ class Production(unittest.TestCase):
             with self.subTest(name):
                 self.assertLessEqual(rules, set(self.steps(name)))
         self.assertEqual(set().union(*(self.steps(n) for n in ("trip_f16", "merge", "one_f16", "dead_removed", "dead_added"))) & set(
-            region_float.RULES), set(region_float.RULES))
+            region_float.RULES), set(region_float.RULES) - {"fold", "keep", "keepLeft"})
 
     def test_the_root_rests_on_no_region(self):
         """The theorem of a fold uses no region certificate, and the proof plan says so."""
@@ -400,38 +339,10 @@ class Environments(unittest.TestCase):
 
 
 @fx.real_library_check
-class Forgery(unittest.TestCase):
+class Forgery(Forged, unittest.TestCase):
     """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
 
-    def forged(self, name, file, *changes, lean=()):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        run_pairs(root / "0", {name: CASES[name][1:3]})
-        out = root / "0/out"
-        source, = out.glob(f"evidence/*-{name}")
-
-        def attempt(change):
-            copy = Path(tempfile.mkdtemp(dir=root)) / "out"
-            shutil.copytree(out, copy)
-            path = copy / source.relative_to(out)
-            if change:
-                edit(path, file, change)
-            reseal(path)
-            try:
-                return region_replay.strict(path)["status"]
-            except (RegionError, region_replay.proof.Rejected) as exc:
-                return f"REJECTED: {exc}"
-        results = each(attempt, (None, *changes))
-        for change, result in zip((None, *changes), results, strict=True):
-            with self.subTest(change.__name__ if change else "unchanged"):
-                self.assertRegex(result, "^REJECTED: " if change else "^ACCEPTED$")
-                self.assertNotRegex(result, "digest|stale|hash")
-                self.assertEqual(bool(re.search(r"\berror: ", result)), change in lean, result)
-
-    @staticmethod
-    def step(doc, rule):
-        return next(s for b in doc["blocks"] for s in b["steps"] if s.get("rule") == rule)
+    cases = CASES
 
     def test_forged_fold(self):
         def other_operand(doc):

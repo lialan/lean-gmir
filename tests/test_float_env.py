@@ -22,7 +22,7 @@ import region_capture
 import region_float as rf
 import region_replay
 import target
-from float_arith_cases import binary, fcmp, test
+from arith_site_cases import binary, fcmp, test
 from float_site_cases import CASES, trip, wide
 from float_env import Mode, Modes
 from float_format import Gap

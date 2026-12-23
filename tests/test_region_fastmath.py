@@ -25,7 +25,7 @@ import region_float as rf
 from convert_cases import CASES as ROUNDINGS, OPEN, PAIRS as CONVERSIONS
 from fastmath_cases import CHOICES, FAST_WORDS, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, separate, three
 from flag_ledger import AXIOM_LISTS, LEDGER, MINIMUM
-from float_arith_cases import test as compare
+from arith_site_cases import test as compare
 from region_choice import behaviors, refines
 from region_float import SINGLE, Env, Unsupported
 from region_program import Program, location
@@ -41,6 +41,10 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 ZERO, MINUS, ONE, PINF, MINF, QUIET, SIGNALING = 0, 1 << 31, 0x3F800000, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001
 VALUES = (ZERO, MINUS, 1, ONE, 0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, PINF, MINF, QUIET, 0xFFC00001, SIGNALING)
+
+
+# The pairs of CHOICES with G_FADD, G_FMUL or G_FDIV and no flag on both sides.
+PLAIN = ("nnan_result_without", "ninf_result_without", "nsz_add_zero_without", "nsz_divide_without")
 
 
 def program(lines):
@@ -466,7 +470,9 @@ class Production(unittest.TestCase):
         self.share(5)
 
     def test_no_verdict_for_a_choice_a_licence_or_a_gap(self):
-        """WAITS FOR 2.6 C2. A result such as PROVED or NO_GMIR_CHANGE for one of these pairs is wrong."""
+        """WAITS FOR 2.6 C2. A result such as PROVED or NO_GMIR_CHANGE for one of these pairs is wrong.
+
+        A pair of PLAIN is a control without a flag, so it has the verdict of basic arithmetic."""
         gaps = {"gap_" + n: (lines, binary("G_FADD", literal(0), literal(0))) for n, (lines, _) in GAPS.items()}
         pairs = {**CHOICES, **LICENCES, **gaps}
         with tempfile.TemporaryDirectory() as tmp:
@@ -474,6 +480,10 @@ class Production(unittest.TestCase):
         self.assertEqual(rows.keys(), pairs.keys())
         for name, row in rows.items():
             with self.subTest(name=name):
+                if name in PLAIN:
+                    want = "PROVED" if pairs[name][2] else "REFUTED"
+                    self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
+                    continue
                 self.assertNotIn((row["function"] or {}).get("status"), ("PROVED", "REFUTED"), row)
                 self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"), row)
         # The report names the class of an operation of section E.

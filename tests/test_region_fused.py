@@ -20,7 +20,7 @@ import region_fixtures as fx
 import dependencies
 import float_fused
 import region_float as rf
-from float_arith_cases import ARITH, COMPARE
+from arith_site_cases import ARITH, COMPARE
 from float_fused import EXTREMA, FUSED
 from float_ledger import AXIOM_LISTS, LEDGER
 from fused_cases import (CASES, EXTREME_CASES, FUSION, MINUS_ZERO, ONE, QUIET, SIGNALING, function, fused, mul_add)
@@ -28,7 +28,7 @@ from region_choice import behaviors, paths, refines
 from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program, location
 from region_replay import project
-from test_region_arith import host_bits, patterns
+from test_arith_sites import host_bits, patterns
 from test_float_sites import AXIOMS, ROOT, host, program
 from test_regions import gmir
 
@@ -381,9 +381,9 @@ class Ledger(unittest.TestCase):
         self.assertEqual(len(found), len(set(found)))
         self.assertLessEqual({*COMPARE, *ARITH, *CASES}, set(found))
         self.assertLessEqual(set(found), {*COMPARE, *ARITH, *CASES, *BITS, *FORMAT_CASES})
-        # A function with a choice has no verdict, so its evidence is a theorem.
+        # A function with one of these operations has no verdict, so its evidence is a theorem.
         for row in LEDGER.values():
-            self.assertFalse({*ARITH, *CASES} & set(row["production"]))
+            self.assertFalse({*CASES} & set(row["production"]))
         self.assertEqual({n for n in EXTREME_CASES}, set(LEDGER["29B12"]["functions"]))
         self.assertEqual(CASES["fuse_to_fma"][3], FUSION)
         self.assertEqual(mul_add()[0], "%3:_(f32) = G_FMUL %0, %1")

@@ -82,6 +82,7 @@ inductive ChoiceInst where
   /-- `run x n` is the result for the operand `x` and the choice number `n`, and `n` has `c` bits.
       The name identifies the function in a report only. -/
   | call (name : String) (v w c : Nat) (run : Nat → Nat → Nat) (dst src : Nat)
+  /-- The same for two and three operands of width `v`, for example G_FADD and G_FMA. -/
   | call₂ (name : String) (v w c : Nat) (run : Nat → Nat → Nat → Nat) (dst a b : Nat)
   | call₃ (name : String) (v w c : Nat) (run : Nat → Nat → Nat → Nat → Nat) (dst a b d : Nat)
 

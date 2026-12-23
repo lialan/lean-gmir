@@ -11,7 +11,7 @@ GAPS     name -> (lines, reason). The import stops, so no path can give a verdic
 
 tests/RegionFastMath.lean has one theorem for each name of CHOICES and for each decided name of LICENCES.
 """
-from float_arith_cases import TRUE, fcmp, fpclass, half_sign, sign, test
+from arith_site_cases import TRUE, fcmp, fpclass, half_sign, sign, test
 from float_site_cases import F32, narrow, wide
 
 FALSE = test("f32", "%9:_(i1) = G_CONSTANT i1 false")
@@ -160,7 +160,7 @@ CHOICES = {
     "ninf_result": (binary("ninf G_FADD", literal(HUGE), literal(HUGE)), value(ZERO), True, None),
     "ninf_result_without": (binary("G_FADD", literal(HUGE), literal(HUGE)), value(ZERO), False, 0),
     "ninf_result_nnan": (binary("nnan G_FADD", literal(HUGE), literal(HUGE)), value(ZERO), False, 0),
-    # 29C10. The control without the flag is `add_zero_f32` of float_arith_cases.py.
+    # 29C10. The control without the flag is `add_zero_f32` of arith_site_cases.py.
     "nsz_add_zero": (binary("nsz G_FADD", ARG0, literal(ZERO)), SAME, True, None),
     "nsz_add_zero_without": (binary("G_FADD", ARG0, literal(ZERO)), SAME, False, 0x80000000),
     "nsz_drop": (binary("nsz G_FADD", ARG0, ARG1), binary("G_FADD", ARG0, ARG1), True, None),

@@ -1,4 +1,5 @@
-"""Floating-point formats, the environment, comparisons and the operations with a NaN choice.
+"""Floating-point formats, the environment, comparisons, classes, basic arithmetic and the other operations with a NaN choice
+(Phase 2.9).
 
 integration/region_float.py reads the formats and the environment: `project` rewrites the graph of the production path.
 integration/float_ops.py has the three operations with an expression of their own. The reader never writes their keys
@@ -8,19 +9,27 @@ integration/float_ops.py has the three operations with an expression of their ow
   `sign_masks` in GMIR/FPProgram.lean). They keep each NaN bit except the sign.
 * G_FPEXT, G_FPTRUNC and G_FCANONICALIZE keep a choice, because LangRef permits a set of NaN results. Their key names the
   formats, as in `G_FPEXT:f16:f32`. region_float.py gives them a site.
+* G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT also have a site, with a key such as `G_FADD:f32`. They never trap: a division
+  by zero has a result.
+* G_FCMP, G_IS_FPCLASS and G_FCOPYSIGN are functions of the bits of their operands (float_ops.py). An operand of `bf16` in
+  the first two becomes the upper half of an `i32` value with the same number (`class_bfloat` and `units_bfloat` in
+  GMIR/FPCompare.lean). An `i32` result of G_FCMP is the zero extension of the `i1` result (AMDGPU only).
 * A vector operation is one operation for each lane (region_float_lanes.py). A load or a store of a floating-point value is an
   access of bits (region_float_access.py). So neither one has a meaning of its own.
 
 A form without a stated meaning keeps an unknown effect, and its reason names the gap. So it blocks each verdict: a type
-without a format, an undef operand, a conversion in a function with floating-point lanes, or an environment that is not the default
+without a format, an undef operand, an operation with a choice in a function with floating-point lanes, or an environment that is not the default
 one (float_env.py).
 """
+import float_arith
 import float_ops
 import float_proof
 from family import POISON, Choice, Family, Immediate, Operation, Site, Strategy
-from float_format import FORMATS, fixed
+from float_format import FORMATS, fixed, nan_result
 
 CONVERSIONS = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
+# Their operands and their result have one format.
+ARITHMETIC = {**dict.fromkeys(float_arith.BINARY, 2), "G_FSQRT": 1}
 
 
 def lower(graph, source):
@@ -35,7 +44,8 @@ def project(graph, source):
         return region_float.projected(graph)
     return region_float.projected(
         graph, lambda: region_float.environment(source.text, source.function, default=True),
-        lambda: region_float.environment(source.text, source.function, conversion=True))
+        lambda: region_float.environment(source.text, source.function, conversion=True),
+        region_float.architecture(source.text) == "amdgcn")
 
 
 def operation(name, operands, immediate=None):
@@ -101,6 +111,38 @@ def lean_value(x):
     return f"fun s n => siteValue {x.w} ({call}) (n % 2 ^ {(b or a).coins}) (s {a.width} {x.src})"
 
 
+def operands(x):
+    return [(FORMATS[x.a].width, r) for r in ((x.x, x.y) if hasattr(x, "op") else (x.src,))]
+
+
+def arith_run(x, read, number):
+    """One result for a target without extra payloads. Only tests execute a site."""
+    values = [read(w, r) for w, r in operands(x)]
+    if POISON in values:
+        return POISON
+    f, inst = FORMATS[x.a], site(x)
+    value = float_arith.exact(inst, (f,), values)
+    return nan_result(f, (), float_arith.nans(f, values), number % (1 << f.coins)) if value is None else value
+
+
+def site(x):
+    """The first fields of the site tuple, as float_arith.py reads them."""
+    return ("arith", x.op) if hasattr(x, "op") else ("root",)
+
+
+def arith_numbers(x, read):
+    values = [read(w, r) for w, r in operands(x)]
+    if POISON in values:
+        return range(1)
+    return tuple({arith_run(x, read, n): n for n in reversed(float_arith.choices(site(x), (FORMATS[x.a],), values))}.values())
+
+
+def arith_lean(x):
+    f, regs = FORMATS[x.a], " ".join(f"(s {w} {r})" for w, r in operands(x))
+    call = f"siteValue₂ {x.w} (arithRun env .{x.op} {f.lean})" if hasattr(x, "op") else f"siteValue {x.w} (rootRun env {f.lean})"
+    return f"fun s n => {call} (n % 2 ^ {f.coins}) {regs}"
+
+
 FAMILY = Family(
     name="floats",
     operations=(
@@ -110,22 +152,27 @@ FAMILY = Family(
         operation("G_FCOPYSIGN", 2),
     ),
     # `project` gives these opcodes a key with the formats. Without it they have no site and thus no meaning.
-    choices=tuple(Choice(name, 1, None) for name in CONVERSIONS),
+    choices=tuple(Choice(name, count, None) for name, count in (*dict.fromkeys(CONVERSIONS, 1).items(), *ARITHMETIC.items())),
     sites=(
         # A conversion from the format `a` to the format `b` (`FPInst.cast`). `w` is the width of the result.
         Site("cast", ("a", "b", "w", "dst", "src"), lambda x: [(FORMATS[x.a].width, x.src)], lean_value, 2, run, numbers),
         # G_FCANONICALIZE (`FPInst.canon`).
         Site("canon", ("a", "w", "dst", "src"), lambda x: [(x.w, x.src)], lean_value, 2, run, numbers),
+        # An operation of float_arith.BINARY on the format `a` (`FPInst.arith`).
+        Site("arith", ("op", "a", "w", "dst", "x", "y"), operands, arith_lean, 3, arith_run, arith_numbers),
+        # G_FSQRT (`FPInst.root`).
+        Site("root", ("a", "w", "dst", "src"), operands, arith_lean, 2, arith_run, arith_numbers),
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
-    strategies=(Strategy("float", 35, float_proof.candidate, float_proof.theorem),),
+    strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
-           "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory", "tests/RegionFloat.lean",
+           "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory", "test_arith_sites",
+           "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
            "tests/RegionFloatMemory.lean"),
     document="docs/families/floats.md",
     lemmas=("GMIR/FPSemantics.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean", "GMIR/FPRefute.lean",
-            "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean", "GMIR/FPLane.lean",
-            "GMIR/FPMemory.lean"),
+            "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean", "GMIR/FPArithRules.lean", "GMIR/FPFlags.lean",
+            "GMIR/FPLicence.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
     lower=lower,
     project=project,
 )

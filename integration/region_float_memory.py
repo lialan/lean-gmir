@@ -16,7 +16,7 @@ from float_format import Gap
 import region_float
 import region_memory
 from region_float import FPProgram, Unsupported, echo_fp, lean_fp
-from region_graph import graph_of
+from region_graph import architecture, graph_of
 from region_memory import MemoryProgram, echo_effect, lean_effect
 from region_program import echo_term, lean_list, lean_term
 
@@ -53,7 +53,7 @@ def sites_of(text, name, side, other):
     except Gap as exc:
         modes = str(exc)
     graph, licence = region_float.with_sites(graph_of(text, name, side, other=lambda: other).doc, modes,
-                                             region_float.environment(text, name, conversion=True))
+                                             region_float.environment(text, name, conversion=True), architecture(text) == "amdgcn")
     if licence:
         raise Unsupported("fp-flags")  # The claim has no rule for a rewrite flag.
     return graph

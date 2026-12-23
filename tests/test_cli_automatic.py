@@ -308,11 +308,12 @@ ret %v, %v
             with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
                 proof.prove_many([item])
 
-        # Run Lean with a real, deliberately tiny budget for the speculative tactic.
+        # Run Lean with a real, deliberately tiny budget for the speculative tactic. The strategy `float` also proves this
+        # statement, so no strategy of a family runs here.
         tiny = proof.semantic_theorem(item[2]).replace("maxHeartbeats 400000", "maxHeartbeats 1")
         simple = (EX/"add-zero.mir").read_text()
         traces = [[], []]
-        with patch("proof.semantic_theorem", return_value=tiny):
+        with patch("proof.semantic_theorem", return_value=tiny), patch("proof.family_tactics", return_value=()):
             gap, ok = proof.prove_many([item, (simple, *proof.read_rewrite(simple))], traces)
         self.assertIsNone(gap[1])
         self.assertEqual(traces[0][-1]["outcome"], "budget")

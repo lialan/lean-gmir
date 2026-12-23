@@ -184,8 +184,8 @@ theorem round_pack_double {s : Nat} (hs : s < 2) (a b : Nat) :
 
 /-! ## Square root of an integer
 
-`RjArith.Float.Exact.isqrt` in lean-rj-arith has the same algorithm. This checkout does not
-have that dependency. -/
+`RjArith.Float.Exact.isqrt` in lean-rj-arith has the same algorithm, and docs/phase29/assets.md finds no theorem
+about it. This checkout does not have that dependency, so the definition is here with its proof (`isqrt_spec`). -/
 
 def isqrtFrom (n : Nat) : Nat → Nat → Nat
   | 0, r => r

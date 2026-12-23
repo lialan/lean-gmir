@@ -87,7 +87,9 @@ import GMIR.VectorPairs
 import GMIR.Reorder
 import GMIR.ChoiceReorder
 import GMIR.Indexed
+import GMIR.FPCompare
 import GMIR.FPFold
+import GMIR.FPArith
 import GMIR.FPArithRules
 import GMIR.FPInteger
 import GMIR.ChoiceFacts

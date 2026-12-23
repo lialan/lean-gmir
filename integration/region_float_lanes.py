@@ -19,6 +19,7 @@ Consequences, and their sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa
 
 A reduction (`G_VECREDUCE_F*`), an operand with `undef` and each other operation stay opaque: there is no claim.
 """
+from float_arith import BINARY
 from float_fused import EXTREMA, FUSED
 from mir import Invalid, Unsupported
 import region_convert
@@ -29,7 +30,7 @@ SAME = frozenset(("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", "G_FADD", "G
 # The verifier has a rule for the number of lanes of these.
 COUNTED = frozenset(("G_FPEXT", "G_FPTRUNC", "G_FCMP", "G_IS_FPCLASS", *region_convert.KEYS))
 LANEWISE = SAME | COUNTED | {"G_FCOPYSIGN"}
-CHOICES = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
+CHOICES = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT")
 OPERANDS = {**dict.fromkeys(SAME, 2), **dict.fromkeys(COUNTED, 1), **dict.fromkeys(FUSED, 3), "G_FCMP": 2, "G_FCOPYSIGN": 2,
             **dict.fromkeys(("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT"), 1)}
 
@@ -50,7 +51,7 @@ def real(ins):
 def accepts(ins):
     """The operation belongs to this file, and its import found no other gap than an opcode or a type."""
     op, unknowns = ins["opKey"].partition(" ")[0], (ins["effects"] or {}).get("unknowns")
-    # The reader marks a conversion as a choice, and a G_BITCAST of a scalar floating-point register with two gaps.
+    # The reader marks an operation of CHOICES as a choice, and a G_BITCAST of a scalar floating-point register with two gaps.
     allowed = [["unmodeled-opcode"], ["unmodeled-type"], *([[rv.NONDETERMINISTIC]] if op in CHOICES else []),
                *([["unmodeled-type", "unmodeled-opcode"]] if op == "G_BITCAST" else [])]
     if "undef" in ins["opKey"] or unknowns not in allowed or ins["effects"]["events"]:

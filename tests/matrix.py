@@ -77,6 +77,7 @@ MODULES = dict(
     test_multi_result=(12, 1),
     test_bits=(12, 1),
     test_region_float=(12, 3),
+    test_region_arith=(12, 3),
     test_coverage=(12, 1),
     test_memory_registry=(12, 1),
     test_phase26_fixes=(12, 12),

@@ -8,6 +8,7 @@ It adds no operation to the product and no verdict.
 | [ledger.json](ledger.json) | The one ledger of the phase: 58 IDs with 216 cases, their expected results, their status, the numeric vectors, the draft markers and the known defects of the base |
 | [forms.json](forms.json) | The legal forms: opcode, format, lanes, subtarget condition, flags, environment, format evidence and open points |
 | [captures.json](captures.json) | The answers of a real AMDGPU legalizer for each concrete form |
+| [arithmetic.md](arithmetic.md) | Comparison, classes and basic arithmetic in production (29B01 to 29B09) |
 | [assets.md](assets.md), [arith-build.json](arith-build.json) | The arithmetic assets of the two projects, their owners, the build and the axioms |
 | [freeze.py](freeze.py), [arith_build.py](arith_build.py) | The check of these files, and the build of the arithmetic library |
 | [float_captures.py](../../tests/float_captures.py), [float_reference.py](../../tests/float_reference.py), [float_reject_cases.py](../../tests/float_reject_cases.py), [test_float_inventory.py](../../tests/test_float_inventory.py) | Captures, independent reference, rejection cases, tests |

@@ -250,8 +250,8 @@ def build():
     c["undef_operand"] = (), narrow("f16", "%2:_(f32) = G_FPEXT undef %7:_(f16)", code[1], result="%3"), keep(
         "f16"), "fp-undef-operand"
     c["vector_f16"] = (), *[[s.replace("s16", "f16").replace("s32", "f32") for s in part] for part in HISTORY], "unmodeled-type"
-    c["addition"] = (), whole("f32", "%1:_(f32) = G_FADD %0, %0", result="%1"), whole(
-        "f32", "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FNEG %1", "%3:_(f32) = G_FADD %2, %2", result="%3"), "unmodeled-opcode"
+    c["fused"] = (), whole("f32", "%1:_(f32) = G_FMA %0, %0, %0", result="%1"), whole(
+        "f32", "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FNEG %1", "%3:_(f32) = G_FMA %2, %2, %2", result="%3"), "unmodeled-opcode"
     return c
 
 
