@@ -65,7 +65,7 @@ inductive Step (o q : Nat × Nat) (A : Flagged) : Flagged → Flagged → Prop w
     (at_ : Q = pre ++ (.arith .mul f m a b, F) :: (mid ++ (.arith .add f d x c, G) :: post))
     (format : f ∈ [FPFormat.half, .single, .double]) (all : F.contract = true ∧ G.contract = true)
     (same : keeps ((.arith .mul f m a b, F) :: mid) [(f.width, a), (f.width, b)] = true) (link : Link f m mid x) :
-    Step o q A Q (pre ++ (.arith .mul f m a b, F) :: (mid ++ (.fused .fma f d a b c, F.inter G) :: post))
+    Step o q A Q (pre ++ (.arith .mul f m a b, F) :: (mid ++ (.wide (.fma f) d a b c, F.inter G) :: post))
   /-- `(a + b) + c` to `a + (b + c)`. -/
   | reassoc {pre mid post Q : Flagged} {f : FPFormat} {s a b c d x s' : Nat} {F G : Flags}
     (at_ : Q = pre ++ (.arith .add f s a b, F) :: (mid ++ (.arith .add f d x c, G) :: post))
@@ -239,7 +239,7 @@ theorem Step.taints {o q : Nat × Nat} {A Q R : Flagged} (h : Step o q A Q R) (T
     generalize Licence.taints (taint (Licence.taints T pre) (.arith .mul f m a b)) mid = U
     intro val
     refine post_taints (D := []) (fun w r _ => ?_) (by simp)
-    simp only [taint, Taint.put, FPInst.def, uses, List.any_cons, List.any_nil, Bool.or_false, val, Bool.or_assoc]
+    simp only [taint, Taint.put, FPInst.def, uses, FPWide.format, List.any_cons, List.any_nil, Bool.or_false, val, Bool.or_assoc]
   | @reassoc pre mid post _ f s a b c d x s' F G at_ _ _ same link new =>
     have fs := fresh_apart new
     subst at_
@@ -484,10 +484,10 @@ theorem copy_allowed {env : FPEnv} {A Q : Flagged} {o : Nat × Nat} {k q : Nat} 
 /-! ## Functions without a permission -/
 
 def product : FPInst → Bool
-  | .arith .mul .. | .fused .. => true
+  | .arith .mul .. | .wide (.fma _) .. => true
   | _ => false
 def sum : FPInst → Bool
-  | .arith .add .. | .arith .sub .. | .fused .. => true
+  | .arith .add .. | .arith .sub .. | .wide (.fma _) .. => true
   | _ => false
 def quotient : FPInst → Bool
   | .arith .div .. => true
@@ -532,12 +532,12 @@ theorem copyInst_kind {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i =
   | arith op =>
     simp only [copyInst, Option.bind_eq_some_iff, Option.map_eq_some_iff] at e
     obtain ⟨_, _, _, _, rfl⟩ := e; cases op <;> exact ⟨rfl, rfl, rfl⟩
-  | _ =>
+  | wide o =>
     simp only [copyInst, Option.bind_eq_some_iff, Option.map_eq_some_iff] at e
-    first
-      | (obtain ⟨_, _, rfl⟩ := e; exact ⟨rfl, rfl, rfl⟩)
-      | (obtain ⟨_, _, _, _, rfl⟩ := e; exact ⟨rfl, rfl, rfl⟩)
-      | (obtain ⟨_, _, _, _, _, _, rfl⟩ := e; exact ⟨rfl, rfl, rfl⟩)
+    obtain ⟨_, _, _, _, _, _, rfl⟩ := e; cases o <;> exact ⟨rfl, rfl, rfl⟩
+  | _ =>
+    simp only [copyInst, Option.map_eq_some_iff] at e
+    obtain ⟨_, _, rfl⟩ := e; exact ⟨rfl, rfl, rfl⟩
 
 /-- A copy has no permission that the function does not have. -/
 theorem copyAll_marks : ∀ {A : Flagged} {M : Names} {k : Nat}, let Q := (copyAll M k A).1

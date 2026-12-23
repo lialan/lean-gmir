@@ -626,7 +626,8 @@ theorem MemRel.Holds.after {J : MemRel} {s t : Regs} {mo mn : MemoryState} {i : 
           rw [v, j.e.eval_keep keep own]
         · cases m
       · exact base.defs j m
-  | pick | freeze | anyext | use | call | call₂ | call₃ => exact ⟨base.access, base.facts, base.held, base.bytes, base.done, base.defs, bits, base.parts, base.aparts⟩
+  | pick | freeze | anyext | use | call | call₂ | call₃ =>
+    exact ⟨base.access, base.facts, base.held, base.bytes, base.done, base.defs, bits, base.parts, base.aparts⟩
 
 theorem MemRel.Holds.afterAll {A : List ChoiceInst} : ∀ {J : MemRel} {s t : Regs} {mo mn : MemoryState},
     J.Holds s mo mn → GMIR.Runs A s (some t) → J.freeAll A = true → (MemRel.afterAll A J).Holds t mo mn := by

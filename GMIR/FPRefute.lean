@@ -1172,6 +1172,246 @@ theorem FPOp.alts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z 
       · exact FPOp.values_all conv nan env _
       · exact FPOp.values_run conv nan env _
 
+/-! ### G_FMA and the minimum and maximum operations -/
+
+/-- One result for each outcome in `vs`. -/
+def outcomeAlts (f : FPFormat) (vs : List (Option Nat)) (next : Nat) (coin : Option Nat) (xs : List Nat) : List SVal :=
+  vs.flatMap fun v => resultAlts f v next coin xs
+
+/-- The known number, for an operation with two operands. The other operand is a quiet NaN. -/
+def numberOperand (f : FPFormat) : SVal → Option Nat
+  | .known x => if f.isNaN (x % 2 ^ f.width) then none else some (x % 2 ^ f.width)
+  | _ => none
+
+/-- The results for operands with a value that are not signaling NaNs. One of them is a symbolic quiet NaN. -/
+def FPWide.silentAlts (next : Nat) (coin : Option Nat) (a b : SVal) : FPWide → List SVal
+  | .fma f => quietAlts f next coin
+  | .extreme op f => match numberOperand f a, numberOperand f b with
+    | none, none => quietAlts f next coin
+    | some x, none | none, some x => if op.rule = .propagate then quietAlts f next coin else [.known x]
+    | some _, some _ => [.bits (pattern next f.width fun _ => none)]
+
+/-- The outcomes for the choice `coin`, or for each choice. -/
+def FPWide.selected (o : FPWide) (coin : Option Nat) (x y z : Nat) : List (Option Nat) :=
+  match coin with
+  | some n => o.outcomes (n % 2 == 1) (n / 2 ^ o.format.coins % 2 == 1) x y z
+  | none => o.outcomes true true x y z
+
+/-- The results of an operation of GMIR/FPWide.lean. An operation with two operands reads the first two. -/
+def wideAlts (o : FPWide) (next : Nat) (coin : Option Nat) (a b c : SVal) : List SVal :=
+  match a, b, c with
+  | .poison, _, _ | _, .poison, _ | _, _, .poison => [.poison]
+  | .known x, .known y, .known z =>
+    let f := o.format
+    let x := x % 2 ^ f.width
+    let y := y % 2 ^ f.width
+    let z := z % 2 ^ f.width
+    outcomeAlts f (o.selected coin x y z) next coin (o.ins x y z)
+  | .unknown, _, _ | _, .unknown, _ | _, _, .unknown => [.unknown]
+  | a, b, c =>
+    if quietOperand o.format a && quietOperand o.format b && quietOperand o.format c then o.silentAlts next coin a b
+    else [.bits (pattern next o.format.width fun _ => none)]
+
+theorem Described.mono {ρ : List Bool} {next w : Nat} {x : Value w} {vs ws : List SVal} (h : Described ρ next x vs)
+    (le : ∀ v ∈ vs, v ∈ ws) : Described ρ next x ws := by
+  obtain ⟨v, m, r⟩ := h; exact ⟨v, le v m, r⟩
+
+/-- The operands are numbers with a known pattern. -/
+theorem wide_known {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z : ρ[0]? = some false) {o : FPWide}
+    (h : o.format ∈ FPFormat.all) (env : FPEnv) (a b c n : Nat) {coin : Option Nat} (hc : coin = none ∨ coin = some n) :
+    Described ρ next (Value.val (BitVec.ofNat o.format.width (o.run env a b c (n % 2 ^ o.coins))))
+      (outcomeAlts o.format (o.selected coin a b c) next coin (o.ins a b c)) := by
+  obtain ⟨v, mem, e⟩ := o.run_outcome env h a b c n
+  rw [e]
+  refine (resultAlts_ok size z h v (o.extra env a b c) (o.ins a b c) n hc).mono fun r m => List.mem_flatMap.2 ⟨v, ?_, m⟩
+  rcases hc with rfl | rfl
+  · exact o.outcomes_every _ _ _ _ _ mem
+  · exact mem
+
+private theorem number_none {ρ : List Bool} {f : FPFormat} {v : SVal} {b : BitVec f.width} (g : v.Holds ρ (.val b))
+    (q : quietOperand f v = true) (nan : (∃ ls, v = .bits ls) → f.isNaN b.toNat = true) (e : numberOperand f v = none) :
+    f.isNaN b.toNat = true := by
+  cases v with
+  | known y =>
+    have g : Value.val b = .val (BitVec.ofNat f.width y) := g
+    cases g
+    rw [BitVec.toNat_ofNat]
+    simp only [numberOperand] at e
+    split at e
+    · assumption
+    · cases e
+  | bits ls => exact nan ⟨ls, rfl⟩
+  | _ => cases q
+
+private theorem number_some {ρ : List Bool} {f : FPFormat} {v : SVal} {b : BitVec f.width} {x : Nat}
+    (g : v.Holds ρ (.val b)) (e : numberOperand f v = some x) : f.isNaN b.toNat = false ∧ b.toNat = x := by
+  cases v with
+  | known y =>
+    have g : Value.val b = .val (BitVec.ofNat f.width y) := g
+    cases g
+    rw [BitVec.toNat_ofNat]
+    simp only [numberOperand] at e
+    split at e
+    · cases e
+    · next n => cases e; exact ⟨by simpa using n, rfl⟩
+  | _ => cases e
+
+/-- The operands have a value, and one of them is symbolic. -/
+private theorem wide_mixed {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z : ρ[0]? = some false) {o : FPWide}
+    (h : o.format ∈ FPFormat.all) (env : FPEnv) {u v w : SVal} {x y t : Value o.format.width} (hu : u.Holds ρ x)
+    (hv : v.Holds ρ y) (hw : w.Holds ρ t) (du : (∃ n, u = .known n) ∨ ∃ ls, u = .bits ls)
+    (dv : (∃ n, v = .known n) ∨ ∃ ls, v = .bits ls) (dw : (∃ n, w = .known n) ∨ ∃ ls, w = .bits ls)
+    (sym : (∃ ls, u = .bits ls) ∨ (∃ ls, v = .bits ls) ∨ ∃ ls, w = .bits ls) (n : Nat) {coin : Option Nat}
+    (hc : coin = none ∨ coin = some n) :
+    Described ρ next (siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) x y t)
+      (if quietOperand o.format u && quietOperand o.format v && quietOperand o.format w then o.silentAlts next coin u v
+        else [.bits (pattern next o.format.width fun _ => none)]) := by
+  split
+  · next q =>
+    simp only [Bool.and_eq_true] at q
+    obtain ⟨⟨qu, qv⟩, qw⟩ := q
+    obtain ⟨a, rfl, qa, na⟩ := quietOperand_ok z h hu qu
+    obtain ⟨b, rfl, qb, nb⟩ := quietOperand_ok z h hv qv
+    obtain ⟨c, rfl, qc, nc⟩ := quietOperand_ok z h hw qw
+    simp only [siteValue₃]
+    obtain ⟨r, mem, e⟩ := o.run_outcome env h a.toNat b.toNat c.toNat n
+    rw [e]
+    -- The numbers have no width, so the format of the operation can become `f`.
+    obtain ⟨x, hx⟩ : ∃ x, x = a.toNat := ⟨_, rfl⟩
+    obtain ⟨y, hy⟩ : ∃ y, y = b.toNat := ⟨_, rfl⟩
+    obtain ⟨t, ht⟩ : ∃ t, t = c.toNat := ⟨_, rfl⟩
+    rw [← hx, ← hy, ← ht] at mem ⊢
+    have ka : numberOperand o.format u = none → o.format.isNaN x = true := fun e => hx ▸ number_none hu qu na e
+    have kb : numberOperand o.format v = none → o.format.isNaN y = true := fun e => hy ▸ number_none hv qv nb e
+    have la : ∀ k, numberOperand o.format u = some k → o.format.isNaN x = false ∧ x = k := fun _ e => hx ▸ number_some hu e
+    have lb : ∀ k, numberOperand o.format v = some k → o.format.isNaN y = false ∧ y = k := fun _ e => hy ▸ number_some hv e
+    rw [← hx] at qa na
+    rw [← hy] at qb nb
+    rw [← ht] at qc nc
+    clear hx hy ht hu hv hw qu qv qw
+    cases o with
+    | fma f =>
+      have nan : (f.isNaN x || f.isNaN y || f.isNaN t) = true := by
+        rcases sym with s | s | s
+        · have q : f.isNaN x = true := na s; rw [q]; rfl
+        · have q : f.isNaN y = true := nb s; rw [q, Bool.or_true]; rfl
+        · have q : f.isNaN t = true := nc s; rw [q, Bool.or_true]
+      simp only [FPWide.outcomes, nan, ite_true] at mem
+      cases List.mem_singleton.1 mem
+      refine quietAlts_ok (f := f) size z h _ (fun x m => ?_) n hc
+      simp only [FPWide.ins, List.mem_cons, List.not_mem_nil, or_false] at m
+      rcases m with rfl | rfl | rfl
+      · exact qa
+      · exact qb
+      · exact qc
+    | extreme op f =>
+      have h : f ∈ FPFormat.all := h
+      have quiet : ∀ w ∈ (FPWide.extreme op f).ins x y t, f.isNaN w = true → f.quietBit w = 1 := by
+        intro w m nx
+        simp only [FPWide.ins] at m
+        split at m
+        · have go : ∀ y, f.isNaN (f.quieten y) = true → f.quietBit (f.quieten y) = 1 := by
+            intro y k
+            cases s : f.isNaN y with
+            | true => exact (FPFormat.quieten_fields h s).2.1
+            | false => rw [FPFormat.quieten, s] at k; rw [ite_eq_right (by decide), s] at k; cases k
+          simp only [List.mem_cons, List.not_mem_nil, or_false] at m
+          rcases m with rfl | rfl <;> exact go _ nx
+        · simp only [List.mem_cons, List.not_mem_nil, or_false] at m
+          rcases m with rfl | rfl
+          · exact qa nx
+          · exact qb nx
+      have full := quietAlts_ok (f := f) size z h ((FPWide.extreme op f).extra env x y t) quiet n hc
+      -- One quiet NaN `m` and the number `k`.
+      have one : ∀ {m k : Nat} {high : Bool}, f.quietBit m = 1 → r ∈ op.single f high m k →
+          Described ρ next (Value.val (BitVec.ofNat f.width (outcomeResult f
+            ((FPWide.extreme op f).extra env x y t) ((FPWide.extreme op f).ins x y t)
+            (n % 2 ^ f.coins) r))) (if op.rule = .propagate then quietAlts f next coin else [.known k]) := by
+        intro m k high qm mem
+        unfold FPExtreme.single at mem
+        cases s : op.rule <;> simp only [s, qm, ite_true] at mem <;> cases List.mem_singleton.1 mem <;>
+          simp only [ite_true, ite_false, reduceCtorEq] <;>
+          first | exact full | exact .plain size (List.mem_singleton.2 rfl) rfl
+      simp only [FPWide.outcomes] at mem
+      simp only [FPWide.silentAlts]
+      cases ea : numberOperand f u with
+      | none =>
+        have a1 : f.isNaN x = true := ka ea
+        cases eb : numberOperand f v with
+        | none =>
+          have b1 : f.isNaN y = true := kb eb
+          simp only [a1, b1, ite_true] at mem
+          cases List.mem_singleton.1 mem
+          exact full
+        | some k =>
+          obtain ⟨b0, rfl⟩ : f.isNaN y = false ∧ y = k := lb k eb
+          simp only [a1, b0, ite_true, ite_false, Bool.false_eq_true] at mem
+          exact one (qa a1) mem
+      | some k =>
+        obtain ⟨a0, rfl⟩ : f.isNaN x = false ∧ x = k := la k ea
+        cases eb : numberOperand f v with
+        | none =>
+          have b1 : f.isNaN y = true := kb eb
+          simp only [a0, b1, ite_true, ite_false, Bool.false_eq_true] at mem
+          exact one (qb b1) mem
+        | some _ => exact .free size _
+  · obtain ⟨a, rfl⟩ := hu.defined du
+    obtain ⟨b, rfl⟩ := hv.defined dv
+    obtain ⟨c, rfl⟩ := hw.defined dw
+    exact .free size _
+
+theorem wideAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z : ρ[0]? = some false) {o : FPWide}
+    (h : o.format ∈ FPFormat.all) (env : FPEnv) {u v w : SVal} {x y t : Value o.format.width} (hu : u.Holds ρ x)
+    (hv : v.Holds ρ y) (hw : w.Holds ρ t) (n : Nat) {coin : Option Nat} (hc : coin = none ∨ coin = some n) :
+    Described ρ next (siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) x y t) (wideAlts o next coin u v w) := by
+  have poison : u = .poison ∨ v = .poison ∨ w = .poison →
+      siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) x y t = .poison := by
+    rintro (rfl | rfl | rfl)
+    · cases hu; rfl
+    · cases hv; cases x <;> rfl
+    · cases hw; cases x <;> cases y <;> rfl
+  cases u with
+  | poison => rw [poison (.inl rfl)]; exact .plain size (List.mem_singleton.2 rfl) rfl
+  | unknown =>
+    cases v with
+    | poison => rw [poison (.inr (.inl rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+    | _ => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | _ => exact .plain size (List.mem_singleton.2 rfl) trivial
+  | known a => cases v with
+    | poison => rw [poison (.inr (.inl rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+    | unknown => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | _ => exact .plain size (List.mem_singleton.2 rfl) trivial
+    | known b => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | unknown => exact .plain size (List.mem_singleton.2 rfl) trivial
+      | known c =>
+        cases hu; cases hv; cases hw
+        simp only [siteValue₃, BitVec.toNat_ofNat, wideAlts]
+        exact wide_known size z h env _ _ _ n hc
+      | bits ls => exact wide_mixed size z h env hu hv hw (.inl ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inr (.inr ⟨_, rfl⟩)) n hc
+    | bits ms => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | unknown => exact .plain size (List.mem_singleton.2 rfl) trivial
+      | known c => exact wide_mixed size z h env hu hv hw (.inl ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inr (.inl ⟨_, rfl⟩)) n hc
+      | bits ls => exact wide_mixed size z h env hu hv hw (.inl ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inr (.inl ⟨_, rfl⟩)) n hc
+  | bits ks => cases v with
+    | poison => rw [poison (.inr (.inl rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+    | unknown => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | _ => exact .plain size (List.mem_singleton.2 rfl) trivial
+    | known b => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | unknown => exact .plain size (List.mem_singleton.2 rfl) trivial
+      | known c => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
+      | bits ls => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
+    | bits ms => cases w with
+      | poison => rw [poison (.inr (.inr rfl))]; exact .plain size (List.mem_singleton.2 rfl) rfl
+      | unknown => exact .plain size (List.mem_singleton.2 rfl) trivial
+      | known c => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
+      | bits ls => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
+
 /-- An arbitrary value. -/
 def anyAlts (next w : Nat) : Option Nat → List SVal
   | none => [.bits (pattern next w fun _ => none)]
@@ -1310,7 +1550,8 @@ def FPInst.alts (σ : SRegs) (next : Nat) (coin : Option Nat) (i : FPInst) : Lis
   | .root f _ s => rootAlts f next coin (σ f.width s)
   | .castIn i w u o a b _ s => (FPOp.castIn i w u o a b).alts next coin (σ a.width s)
   | .canonIn i o f _ s => (FPOp.canonIn i o f).alts next coin (σ f.width s)
-  | _ => [.unknown]
+  | .wide o _ a b c => wideAlts o next coin (σ o.format.width a) (σ o.format.width b) (σ o.format.width c)
+  | .flip .. => [.unknown]
 
 def FPInst.modeled : FPInst → Bool
   | .cast a b _ _ => (FPOp.cast a b).modeled
@@ -1319,7 +1560,8 @@ def FPInst.modeled : FPInst → Bool
   | .castIn i w u o a b _ _ => (FPOp.castIn i w u o a b).modeled
   | .canonIn i o f _ _ => (FPOp.canonIn i o f).modeled
   | .arith _ f _ _ _ | .root f _ _ => decide (f ∈ FPFormat.all)
-  | _ => true
+  | .wide o _ _ _ _ => decide (o.format ∈ FPFormat.all)
+  | .base _ | .flip .. => true
 
 /-- `k` holds for each result of the instructions, and `u` for undefined behavior. The list `coins`
     fixes the choices. Without it, `k` holds for all choices. -/
@@ -1398,6 +1640,10 @@ theorem symInsts_ok {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ 
     | canonIn i o f d x =>
       simp only [symInsts, Bool.and_eq_true] at e
       exact site rfl (FPOp.alts_ok (o := .canonIn i o f) h.size h.zero e.1 env (h.holds f.width x) _ heads) e.2
+    | wide o d a b c =>
+      simp only [symInsts, Bool.and_eq_true] at e
+      exact site rfl (wideAlts_ok h.size h.zero (of_decide_eq_true e.1) env (h.holds o.format.width a)
+        (h.holds o.format.width b) (h.holds o.format.width c) _ heads) e.2
     | base c =>
       by_cases det : ∃ j, c = .det j
       · obtain ⟨j, rfl⟩ := det

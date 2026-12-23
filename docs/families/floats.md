@@ -1,13 +1,10 @@
-# Floating-point formats, NaN results, denormal modes, comparison and basic arithmetic
+# Floating-point formats, NaN results, denormal modes, comparison and arithmetic
 
 Declaration: [floats.py](../../integration/families/floats.py). Manual: [Instruction families](../families.md).
-Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B09 and 29C01 to 29C03. The expected results are in [ledger.json](../phase29/ledger.json).
+Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B13 and 29C01 to 29C03. The expected results are in [ledger.json](../phase29/ledger.json).
 The sources and the limits of the other items are in [Formats](../phase29/formats.md), [Environment](../phase29/environment.md),
 [Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fast-math.md).
 The conversions from and to an integer are in the family [conversions](conversions.md). This family reads their formats.
-Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B09 and 29C01 to 29C03. The expected results are in
-[ledger.json](../phase29/ledger.json). The conversions from and to an integer are in the family [conversions](conversions.md).
-This family reads their formats.
 
 | Opcodes | Meaning | Lean |
 | --- | --- | --- |
@@ -19,9 +16,12 @@ This family reads their formats.
 | `G_IS_FPCLASS` | A function of the bits: the value is in a class of the mask | `FPBits.classBit` |
 | `G_FCOPYSIGN` | A function of the bits: the first operand with the sign of the second one | `copy_same` |
 | `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FSQRT` | One rounding, or one of a set of NaN results | `arithRun`, `rootRun`, `arithRun_nan_iff` |
+| `G_FMA` | One rounding of `x * y + z`, or one of a set of NaN results | `fmaRun`, `fmaRun_nan_iff` |
+| `G_FMAD` | `G_FMUL` and then `G_FADD` | `fmadRun`, `fmad_steps` |
+| `G_FMINNUM`, `G_FMAXNUM`, `G_FMINNUM_IEEE`, `G_FMAXNUM_IEEE`, `G_FMINIMUM`, `G_FMAXIMUM`, `G_FMINIMUMNUM`, `G_FMAXIMUMNUM` | An operand, or one of a set of NaN results | `extremeRun`, `extremeRun_nan_iff` |
 
-[arithmetic.md](../phase29/arithmetic.md) has the meaning, the rules, the evidence and the limits of the last four rows. This page
-is about the other opcodes.
+[arithmetic.md](../phase29/arithmetic.md) has the meaning, the rules, the evidence and the limits of the comparisons and the basic
+arithmetic, and [fused.md](../phase29/fused.md) those of the last three rows. This page is about the other opcodes.
 
 `G_BITCAST`, `COPY`, `G_TRUNC`, `G_ZEXT` and `G_SELECT` also accept registers with a floating-point type. They move bits.
 
@@ -31,7 +31,8 @@ them, after `region_float.py` read the formats and the environment. `project` al
 
 `G_FPEXT`, `G_FPTRUNC` and `G_FCANONICALIZE` have the sites `cast` and `canon`, and `castIn` and `canonIn` in another denormal mode.
 The sites `call`, `call2` and `call3` execute each operation of `FPProgram` with one, two or three operands. The basic arithmetic
-has the sites `arith` and `root`. `FPProgram` also has fused operations and minimum and maximum operations. The production path gives no verdict for these.
+has the sites `arith` and `root`. `G_FMA` and the minimum and maximum operations have the site `wide`, and `G_FMAD` has the sites of its
+two operations.
 
 ## Formats
 

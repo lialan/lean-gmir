@@ -198,9 +198,12 @@ class ChoiceProgram(Program):
         flag = ("in", self.flag(value), 1) if value in self.sometimes else ("lit", 1, str(int(value in self.always)))
         return [(w, number, atom), (1, self.flag(name), flag)]
 
-    def uses(self, owner, reads):
-        """The sites before one instruction, and its operands. Each register without a value has one site."""
-        sites, taken, result = [], {}, []
+    def uses(self, owner, reads, taken=None):
+        """The sites before one instruction, and its operands. Each register without a value has one site.
+
+        `taken` has the sites that an earlier part of the same MIR instruction made. This function adds its own.
+        """
+        sites, taken, result = [], {} if taken is None else taken, []
         for r in reads:
             value = source(r)
             if value in self.always or value in self.sometimes:

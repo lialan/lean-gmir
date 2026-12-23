@@ -1,5 +1,5 @@
 import GMIR.FPFlags
-import GMIR.FPFusedRules
+import GMIR.FPWideRules
 import GMIR.FPLicence
 import Lean.Elab.Tactic.ElabTerm
 
@@ -60,7 +60,7 @@ def CR : Flags := { contract := true, reassoc := true }
 /-- `%0 * %1 + %2`, with two instructions or with one. -/
 def separate (m a : Flags) : Flagged :=
   [arg0, arg1, arg2, (.arith .mul S 3 0 1, m), (.arith .add S 4 3 2, a), write 4]
-def fused (g : Flags) : Flagged := [arg0, arg1, arg2, (.fused .fma S 3 0 1 2, g), write 3]
+def fused (g : Flags) : Flagged := [arg0, arg1, arg2, (.wide (.fma S) 3 0 1 2, g), write 3]
 def left (i o : Flags) : Flagged := [arg0, arg1, arg2, (.arith .add S 3 0 1, i), (.arith .add S 4 3 2, o), write 4]
 def right (i o : Flags) : Flagged := [arg0, arg1, arg2, (.arith .add S 3 1 2, i), (.arith .add S 4 0 3, o), write 4]
 def divide (g : Flags) : Flagged := [arg0, arg1, (.arith .div S 2 0 1, g), write 2]
@@ -151,13 +151,35 @@ theorem site_value (env : FPEnv) (op : FPArithOp) (n : Nat) {x y : BitVec 32} {r
     site env op n (.val x) (.val y) = .val (BitVec.ofNat 32 r) := by
   simp only [site, siteValue₂, arithRun, nx, ny, value, Bool.or_self, Bool.false_eq_true, ite_false]
 
+/-- Only `bf16` has two readings of G_FMA. -/
+theorem fmaValue_single (twice : Bool) (x y z : Nat) : fmaValue twice S x y z = S.fused x y z := by
+  unfold fmaValue
+  split
+  · next h => exact absurd h.2 (by decide)
+  · rfl
+
+/-- One G_FMA on constants. -/
+def fusedSite (env : FPEnv) (n : Nat) (x y z : Value 32) : Value 32 :=
+  siteValue₃ 32 ((FPWide.fma S).run env) (n % 2 ^ (FPWide.fma S).coins) x y z
+
+theorem fusedSite_value (env : FPEnv) (n : Nat) {x y z : BitVec 32} {r : Nat} (nx : S.isNaN x.toNat = false)
+    (ny : S.isNaN y.toNat = false) (nz : S.isNaN z.toNat = false) (value : S.fused x.toNat y.toNat z.toNat = some r) :
+    fusedSite env n (.val x) (.val y) (.val z) = .val (BitVec.ofNat 32 r) := by
+  simp only [fusedSite, siteValue₃, FPWide.run, fmaRun, fmaValue_single, nx, ny, nz, value, Bool.or_self, Bool.false_eq_true,
+    ite_false]
+
+/-- The fused operation on the operands of 29B10. -/
+theorem fused_number (env : FPEnv) :
+    fusedSite env 0 (.val 0x3f800001#32) (.val 0x3f7ffffe#32) (.val 0xbf800000#32) = .val 0xa8800000#32 :=
+  fusedSite_value (r := 0xa8800000) env 0 (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
 /-! ## 29C11: `contract` -/
 
 /-- The copy of `separate`. A COPY has no instruction in it. -/
 def productSum (g h : Flags) : Flagged :=
   [(.arith .mul S K vgpr0 vgpr1, g), (.arith .add S (K + 1) K vgpr2, h)]
 def productFused (g h : Flags) : Flagged :=
-  [(.arith .mul S K vgpr0 vgpr1, g), (.fused .fma S (K + 1) vgpr0 vgpr1 vgpr2, g.inter h)]
+  [(.arith .mul S K vgpr0 vgpr1, g), (.wide (.fma S) (K + 1) vgpr0 vgpr1 vgpr2, g.inter h)]
 theorem fuse_step (X : Flagged) (g h : Flags) (hg : g.contract = true) (hh : h.contract = true) :
     Step o (32, K + 1) X (productSum g h) (productFused g h) :=
   .contract (pre := []) (mid := []) rfl (by decide) ⟨hg, hh⟩ (by kernel_rfl) (.here rfl)
@@ -174,7 +196,8 @@ theorem fuse (g h k : Flags) (hg : g.contract = true) (hh : h.contract = true) (
 theorem fused_differs (g h k : Flags) :
     (oneBlock tag [o] (erase (separate g h))).Refuted (oneBlock tag [o] (erase (fused k))) :=
   differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32
-    (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
+    (fun env => ⟨⟨_, rfl, Eq.trans (b := fusedSite env 0 (.val 0x3f800001#32) (.val 0x3f7ffffe#32) (.val 0xbf800000#32))
+        (by kernel_rfl) (fused_number env)⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
 theorem no_fuse (g h : Flags) (i : idle (separate g h) = true) : Forbidden tag o (separate g h) (fused N) :=
   ⟨i, _, .same, by fp_direct, by fp_direct, fused_differs g h N⟩
@@ -184,7 +207,8 @@ theorem contract_added : Forbidden tag o (separate N N) (separate C C) := by
   refine ⟨by decide, _, .rewritten (k := K) (Q := productSum C C) (q := K + 1) (by kernel_rfl) (by kernel_rfl)
     (fuse_step _ C C rfl rfl) (.refl _), by fp_direct, by fp_direct, ?_⟩
   exact differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32
-    (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
+    (fun env => ⟨⟨_, rfl, Eq.trans (b := fusedSite env 0 (.val 0x3f800001#32) (.val 0x3f7ffffe#32) (.val 0xbf800000#32))
+        (by kernel_rfl) (fused_number env)⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
 /-! ## 29C12: `reassoc` -/
 
@@ -286,9 +310,9 @@ theorem fuse_checked : Permitted tag o separateFast (fused N) := by
     fun env s ns => ?_
   refine ⟨[0, 0, 0, 0, 0, ns.tail.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
   have value : Refines
-      (siteValue₃ 32 (fusedRun env .fma S) (ns.tail.tail.tail.headD 0 % 2 ^ FPFused.fma.coins S) (flipped 0 (s 32 vgpr0))
+      (siteValue₃ 32 ((FPWide.fma S).run env) (ns.tail.tail.tail.headD 0 % 2 ^ (FPWide.fma S).coins) (flipped 0 (s 32 vgpr0))
         (flipped 0 (s 32 vgpr1)) (flipped 0 (s 32 vgpr2)))
-      (siteValue₃ 32 (fusedRun env .fma S) (ns.tail.tail.tail.headD 0 % 2 ^ FPFused.fma.coins S) (s 32 vgpr0) (s 32 vgpr1)
+      (siteValue₃ 32 ((FPWide.fma S).run env) (ns.tail.tail.tail.headD 0 % 2 ^ (FPWide.fma S).coins) (s 32 vgpr0) (s 32 vgpr1)
         (s 32 vgpr2)) := by
     simp only [flipped_zero]; exact .refl _
   exact value
@@ -304,7 +328,7 @@ def checkedValue (mask : Nat) (x y v : Value 32) : Value 32 :=
   choose (GMIR.requireBit (compareVal .eq (Overflow.uadd.eval bad bad).2 (.val 0#1)) (Op.add.eval bad bad)) v v
 
 /-- A claim holds for each environment, so one environment is sufficient against it. -/
-def someEnv : FPEnv := ⟨fun _ _ _ => false, fun _ => none, false, false, false, false, false, false⟩
+def someEnv : FPEnv := FPEnv.none
 
 theorem defined_value {x : Value 32} (b : BitVec 32) (e : x = .val b) : x ≠ .poison := by rw [e]; simp
 

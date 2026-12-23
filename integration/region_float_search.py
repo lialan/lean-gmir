@@ -1,5 +1,5 @@
-"""Search for proofs and counterexamples of functions with floating-point conversions and arithmetic (Phase 2.9, A2, A3, B2
-and C1).
+"""Search for proofs and counterexamples of functions with floating-point conversions and arithmetic (Phase 2.9, A2, A3, B2,
+B3 and C1).
 Untrusted.
 
 `FloatComposer` finds the steps of a composition. It pairs the sites of the two sides by the value that they compute, and it
@@ -13,11 +13,12 @@ import itertools
 import random
 
 import float_arith
+import float_wide
 from float_format import CHOICES, FORMATS, cast_value, fixed, values as readings
 from region_choice import Exhausted, entry_states, evaluate, is_site
 from region_compose import fail, literal, reads
 from region_core.exec import POISON
-from region_float import formats, is_conversion, is_fp, parts, shape, trip
+from region_float import formats, is_conversion, is_fp, parts, relaxes, shape, trip
 from region_plan import PlannedComposer
 from region_program import LOCATIONS, can_trap, location, target
 
@@ -33,14 +34,17 @@ class FloatComposer(PlannedComposer):
         self.via = set()    # (block, register) of each extension that a later truncation gives back
         self.folded = {}    # (width, register): the result of an old conversion of a constant
         self.single = set()     # The registers of the old conversions that have no partner
+        self.fresh = {}     # (width, register): the operands and the only result of a new operation on constants
+        self.lone, self.asked = set(), set()    # The new operations without a partner, and those with a result that a step needs
         super().__init__(graphs, coverage, instances)
 
     def site_unit(self, a, b):
         if not (is_fp(a) or is_fp(b)):
             return super().site_unit(a, b)
-        if shape(a) != shape(b):
+        if shape(a) != shape(b) and not relaxes(a, b):
             fail("need-stronger-fact", "a floating-point operation has another opcode or format on the new side")
-        return dict(kind="site", old=1, new=1, ins=[(w, r, s) for (w, r), (_, s) in zip(reads(a), reads(b))], outs=[(*target(a), target(b)[1])], ca=[], cb=[],
+        kind = dict(kind="site") if shape(a) == shape(b) else dict(kind="float", rule="relax", fields={})
+        return dict(kind, old=1, new=1, ins=[(w, r, s) for (w, r), (_, s) in zip(reads(a), reads(b))], outs=[(*target(a), target(b)[1])], ca=[], cb=[],
                     wo=[target(a)], wn=[target(b)])
 
     def values(self, side, table):
@@ -65,7 +69,7 @@ class FloatComposer(PlannedComposer):
                 key, before = number("site", w, dst), None
                 if is_fp(inst):
                     sources = [value(v, r) for v, r in reads(inst)]
-                    key = number("floating", shape(inst), *(x for x, _ in sources))
+                    key = number("floating", general(inst), *(x for x, _ in sources))
                     given = [self.constant(side, *x) for x in reads(inst)]
                     if None not in given and (exact := number_of(inst, given)) is not None:
                         key = constant(w, exact)
@@ -74,6 +78,8 @@ class FloatComposer(PlannedComposer):
                     # other operand of a neutral constant.
                     kept = above[1] if above and folds(above[0], inst) else next(
                         (sources[1 - at] for at, c in enumerate(given) if c is not None and neutral(inst, at, c)), None)
+                    if inst[0] == "wide" and (back := returned(inst, given)):
+                        kept = sources[back[1]]
                     if side == "old" and kept:
                         row.append(key)
                         known[w, dst] = kept
@@ -96,6 +102,12 @@ class FloatComposer(PlannedComposer):
     def constant(self, side, w, number):
         """Also the result of an old conversion that the step `constant` gives. A conversion with a partner has no such step."""
         value = super().constant(side, w, number)
+        if value is None and side == "new" and (w, number) in self.fresh and (w, number) in self.lone:
+            operands, value = self.fresh[w, number]
+            if any(self.constant("new", *x) is None for x in operands):
+                return None
+            self.asked.add((w, number))
+            return value
         return self.folded.get((w, number)) if value is None and side == "old" and (w, number) in self.single else value
 
     def run_constants(self, prog, chosen):
@@ -135,10 +147,27 @@ class FloatComposer(PlannedComposer):
                 chosen[key] = max(options[key], key=lambda v: score({**chosen, key: v}, key))
         self.folded = {k: v for k, v in chosen.items() if k[1] < LOCATIONS}
 
+    def exacts(self, prog):
+        """The operations on constants with one number as their result: register -> (operands, result)."""
+        known, found = {}, {}
+        for insts, _ in prog.blocks:
+            for inst in insts:
+                key, value = target(inst), literal(inst)
+                if is_fp(inst) and inst[0] in ("arith", "wide") and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
+                    value = number_of(inst, [known[x] for x in reads(inst)])
+                    if value is not None:
+                        found[key] = reads(inst), value
+                known.pop(key, None)
+                if value is not None:
+                    known[key] = value
+        return found
+
     def arrange(self):
-        self.folded, self.single = {}, set()
+        self.folded, self.single, self.lone, self.asked = {}, set(), set(), set()
+        self.fresh = self.exacts(self.new)
         if self.guesses:
             self.fold()
+        self.folded |= {key: value for key, (_, value) in self.exacts(self.old).items()}
         self.known, table = dict(old={}, new={}), {}
         self.numbers = {side: self.values(side, table) for side in ("old", "new")}
         return super().arrange()
@@ -150,7 +179,7 @@ class FloatComposer(PlannedComposer):
         if v != w or max(x, y) >= LOCATIONS and x != y or is_fp(a) != is_fp(c):
             return False
         if is_fp(a):
-            return shape(a) == shape(c)
+            return shape(a) == shape(c) or relaxes(a, c)
         if is_site(a) or is_site(c):
             return a[0] == c[0] and x == y
         a, c = a[2], c[2]
@@ -174,19 +203,22 @@ class FloatComposer(PlannedComposer):
             # The conversions come first: a conversion without a partner has few rules.
             for c, inst in enumerate(news):
                 if is_fp(inst) == wanted:
-                    any(add(a, c) for a, key in enumerate(left) if key == right[c])
+                    some = [a for a, key in enumerate(left) if key == right[c]]
+                    # The same operation is better than one that `relax` can replace.
+                    any(add(a, c) for a in sorted(some, key=lambda a: wanted and is_fp(olds[a]) and shape(olds[a]) != shape(inst)))
         if self.guesses:
             self.follow(b, add, anchors)
         rows, i, j = [], 0, 0
         for a, c in [*anchors, (len(olds), len(news))]:
             # The constants of the new side come first, so that a conversion of a constant can name them.
             first = j
-            while first < c and literal(news[first]) is not None:
+            while first < c and (literal(news[first]) is not None or target(news[first]) in self.fresh):
                 first += 1
             rows += [*((None, y) for y in range(j, first)), *((x, None) for x in range(i, a)),
                      *((None, y) for y in range(first, c)), (a, c)]
             i, j = a + 1, c + 1
         self.single |= {target(olds[i]) for i, j in rows[:-1] if j is None and is_fp(olds[i])}
+        self.lone |= {target(news[j]) for i, j in rows[:-1] if i is None and is_fp(news[j])}
         return rows[:-1]
 
     def follow(self, b, add, anchors):
@@ -236,6 +268,12 @@ class FloatComposer(PlannedComposer):
             return [self.old_unit(b, self.table[b][start][0], inst, mates)]
         if mates:
             fail("need-stronger-fact", "the new side has a conversion without a partner")
+        if (w, dst) in self.asked:
+            operands, value = self.fresh[w, dst]
+            values = [self.constant("new", *x) for x in operands]
+            return [dict(kind="float", rule="newFold", old=0, new=1, ins=[], outs=[], ca=[], wo=[], wn=[(w, dst)],
+                         cb=list(dict.fromkeys((*x, c) for x, c in zip(operands, values))), ln=[(w, dst, value)],
+                         fields=dict(values=values, result=value))]
         return [dict(kind="newOnly", old=0, new=1, inst=inst, wo=[], wn=[(w, dst)], divisor=None)]
 
     def grow(self, b, start, end, trail):
@@ -266,7 +304,8 @@ class FloatComposer(PlannedComposer):
             goal, = goals
             choice = next((k for k in choice_numbers(inst, values) if permitted(inst, values, k) == goal), None)
             if choice is not None:
-                rule, names = ("fold", ("left", "right")) if inst[0] == "arith" else ("constant", ("value",))
+                rule, names = dict(arith=("fold", ("left", "right")), wide=("foldWide", ("left", "right", "third"))).get(
+                    inst[0], ("constant", ("value",)))
                 return dict(unit, rule=rule, ca=list(dict.fromkeys((w, x, c) for (w, x), c in zip(operands, values))),
                             cb=[(w, y, goal) for y in mates], lo=[(w, dst, goal)],
                             fields=dict(zip(names, values), choice=choice, result=goal, mates=mates))
@@ -276,6 +315,11 @@ class FloatComposer(PlannedComposer):
             if place is not None:
                 return dict(unit, rule="keep" if place else "keepLeft", ins=[(*operands[1 - place], y)],
                             ca=[(*operands[place], values[place])], fields=dict(value=values[place], mate=y))
+            if inst[0] == "wide" and (back := returned(inst, values)):
+                rule, place = back
+                others = zip(operands, values) if rule != "sameOperands" else ()
+                return dict(unit, rule=rule, ins=[(*operands[place], y)], fields=dict(mate=y),
+                            ca=[(*r, c) for k, (r, c) in enumerate(others) if k != place])
             source = next((k for k in range(at - 1, -1, -1) if target(above[k]) == (v, x)), None)
             if source in alone and is_fp(above[source]) and folds(above[source], inst):
                 self.via.add((b, x))
@@ -298,8 +342,20 @@ def used(term):
     return term[2] if term[0] == "ret" else [(1, term[1])] if term[0] == "brcond" else []
 
 
+def general(inst):
+    """`shape`, with one name for two operations if the new side can replace the first one by the second one."""
+    return ("wide", float_wide.RELAXED.get(inst[1], inst[1]), *inst[2:4]) if inst[0] == "wide" else shape(inst)
+
+
+def returned(inst, values):
+    """The rule by which a site `wide` gives one of its operands back, and the position of the operand."""
+    return float_wide.returned(*float_wide.format_of(inst), inst[-3:], values)
+
+
 def number_of(inst, values):
     """The result of a site for the constant operands if it is not a NaN and no environment can change it, else None."""
+    if inst[0] == "wide":
+        return float_wide.exact(*float_wide.format_of(inst), values)
     if inst[0] in MODED:
         modes, a, b = parts(inst)
         return None if a.is_nan(values[0]) else fixed(a, b, values[0], 0, modes)
@@ -311,11 +367,15 @@ def permitted(inst, values, k):
     if is_conversion(inst):
         modes, a, b = parts(inst)
         return fixed(a, b, values[0], k, modes)
+    if inst[0] == "wide":
+        return float_wide.permitted(*float_wide.format_of(inst), values, k)
     return float_arith.permitted(inst, formats(inst), values, k)
 
 
 def choice_numbers(inst, values):
     """Choice numbers that give each result of `permitted`."""
+    if inst[0] == "wide":
+        return float_wide.choices(*float_wide.format_of(inst), values)
     return range(6) if is_conversion(inst) else float_arith.choices(inst, formats(inst), values)
 
 
@@ -436,6 +496,20 @@ def results(inst, values, fresh, coin):
         inst = (inst[0].removesuffix("In"), *inst[1 + len(modes):])
     if inst[0] == "int" and type(values[0]) is not int:
         return [pattern(fresh, f.width, lambda i: None)]
+    if inst[0] == "wide" and all(type(v) is int for v in values):
+        # `outcomeAlts`: the results of each outcome.
+        op, _ = float_wide.format_of(inst)
+        found = []
+        for value in float_wide.selected(op, f, values, coin):
+            if value is not None:
+                found.append(value)
+            elif coin is not None:
+                value = float_wide.nan_fixed(op, f, values, coin)
+                found.append(pattern(fresh, f.width, quiet) if value is None else value)
+            else:
+                found += [pattern(fresh, f.width, quiet), *(pattern(fresh, f.width, signaling(p)) for q, p in float_arith.nans(
+                    f, float_wide.nan_operands(op, f, values)) if not q)]
+        return [v for k, v in enumerate(found) if v not in found[:k]]
     if all(type(v) is int for v in values):
         exact = float_arith.exact(inst, kinds, values)
         if exact is not None:
@@ -451,6 +525,13 @@ def results(inst, values, fresh, coin):
     def silent(v):
         """`quietOperand`: no signaling NaN. A symbolic operand is a quiet NaN."""
         return (not a.is_nan(v) or a.quiet(v) == 1) if type(v) is int else all(x == 1 for x in v[a.frac - 1:a.width - 1])
+    if inst[0] == "wide" and inst[1] != "fma" and all(map(silent, values)):
+        # `FPWide.silentAlts`: a symbolic operand is a quiet NaN, so at most one operand is a number.
+        numbers = [v for v in values[:2] if type(v) is int and not a.is_nan(v)]
+        if len(numbers) == 1 and float_wide.RULES[inst[1]] != "propagate":
+            return numbers
+        if len(numbers) == 2:
+            return [pattern(fresh, f.width, lambda i: None)]
     if all(map(silent, values)):
         if inst[0] != "canon" and coin is not None and coin >> 1 & 3 == 0:
             return [f.nan(coin & 1, 1, 0)]
@@ -624,22 +705,40 @@ def special(w, conversions, rng):
     return list(dict.fromkeys(found + late))
 
 
+def fusion_entries(sites, inputs):
+    """Entry states that separate one rounding from two, if a function has G_FMA and three inputs of its width.
+
+    `(1 + u) * (1 - u) - 1` is `-u * u`, and the product rounds to 1. With `1 + u` two times the product is above its rounded value.
+    """
+    found = []
+    for f in sorted({FORMATS[i[2]] for i in sites if i[:2] == ("wide", "fma")}):
+        one = f.bias << f.frac
+        rows = [(one + 1, one - 2, one | f.signbit), (one + 1, one + 1, one + 2 | f.signbit), (one + 1, one - 1, one | f.signbit)]
+        names = [name for name, w in inputs if w >= f.width]
+        if len(names) == 3:
+            found += [dict(zip(names, order)) for row in rows for order in dict.fromkeys(itertools.permutations(row))]
+    return found
+
+
 def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
     """Search `inputs` and `ends` for `region_program.render_refutation`, or return None. The result is a candidate."""
     rng, inputs = random.Random(1), sorted(inputs)
     widths = dict(inputs)
     sites = [i for p in (source, target_program) for insts, _ in p.blocks for i in insts if is_fp(i)]
     lists = [special(w, sites, rng) or [0] for _, w in inputs]
+    fusions = fusion_entries(sites, inputs)
     same = [dict(zip(widths, row)) for row in itertools.islice(itertools.zip_longest(*lists, fillvalue=0), 128)] if inputs else [{}]
     mixed = [{name: rng.choice(values) for (name, _), values in zip(inputs, lists)} for _ in range(count if len(inputs) > 1 else 0)]
 
     def corner(inst):
         if is_fp(inst):
-            return rng.randrange(dict(int=1, canon=2, canonIn=2).get(inst[0], 6))
+            # The highest bit of a choice of the minimum or the maximum selects a NaN or a number.
+            high = rng.getrandbits(1) << formats(inst)[0].coins if inst[0] == "wide" and inst[1] != "fma" else 0
+            return high | rng.randrange(dict(int=1, canon=2, canonIn=2).get(inst[0], 6))
         w = target(inst)[0]
         return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
     fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4, 3)]
-    for given in itertools.chain(same, mixed, entry_states(inputs, count, rng)):
+    for given in itertools.chain(fusions, same, mixed, entry_states(inputs, count, rng)):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         for choose in [*fixed_choices, *[corner] * 12]:
             try:

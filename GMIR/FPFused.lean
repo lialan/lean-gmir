@@ -1,4 +1,4 @@
-import GMIR.FPArith
+import GMIR.FPRound
 
 /-!
 G_FMA and G_FMAD (Phase 2.9, B3, 29B10 and 29B11).
@@ -17,32 +17,14 @@ operands of 29B10, where the two operations differ, and operands where they are 
 
 namespace GMIR
 
-/-! ## Rounding of a quotient with a common factor -/
-
--- Private: GMIR/FPRound.lean has a theorem with this name for one rounding mode.
-private theorem roundQuotient_scale (rm : Nat) (neg : Bool) (a b : Nat) {c : Nat} (pos : 0 < c) :
-    FloatingFold.roundQuotient rm neg (a * c) (b * c) = FloatingFold.roundQuotient rm neg a b := by
-  have q : a * c / (b * c) = a / b := Nat.mul_div_mul_right a b pos
-  have r : a * c % (b * c) = a % b * c := Nat.mul_mod_mul_right c a b
-  have t : ∀ m, 2 * (m * c) = 2 * m * c := fun m => (Nat.mul_assoc 2 m c).symm
-  have z : (a % b * c != 0) = (a % b != 0) := by
-    rw [Bool.eq_iff_iff, bne_iff_ne, bne_iff_ne, ne_eq, ne_eq, Nat.mul_eq_zero]
-    omega
-  have g : (2 * (a % b * c) > b * c) = (2 * (a % b) > b) := by
-    rw [t]; exact propext (Nat.mul_lt_mul_right pos)
-  have e : (2 * (a % b * c) == b * c) = (2 * (a % b) == b) := by
-    rw [t, Bool.eq_iff_iff, beq_iff_eq, beq_iff_eq]
-    exact Nat.mul_left_inj (Nat.ne_of_gt pos)
-  simp only [FloatingFold.roundQuotient, q, r, z, g, e]
-
 namespace FPFormat
 variable (f : FPFormat)
 
-theorem round_scale (s a b : Nat) {c : Nat} (pos : 0 < c) : f.roundSign s (a * c) (b * c) = f.roundSign s a b := by
+theorem roundSign_scale (s a b : Nat) {c : Nat} (pos : 0 < c) : f.roundSign s (a * c) (b * c) = f.roundSign s a b := by
   have q : a * c / (b * c) = a / b := Nat.mul_div_mul_right a b pos
   have d : ∀ k, (b * c) <<< k = b <<< k * c := fun k => by
     rw [Nat.shiftLeft_eq, Nat.shiftLeft_eq]; ac_rfl
-  simp only [roundSign, q, d, roundQuotient_scale _ _ _ _ pos]
+  simp only [roundSign, q, d, roundQuotient_scale _ _ _ pos]
 
 /-! ## Fused multiply and add -/
 
@@ -93,7 +75,7 @@ theorem fused_add (h : f ∈ all) {x : Nat} (lt : x < 2 ^ f.width) {z : Nat} (lz
   obtain ⟨_, _, _, _, _, _, _, _, u, s, i, e, _⟩ := constants f h
   have m : f.sign x % 2 = f.sign x := Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))
   have r : ∀ t a, f.roundSign t (a * f.one) f.one = f.roundSign t a 1 := fun t a => by
-    have := round_scale f t a 1 (one_pos f)
+    have := roundSign_scale f t a 1 (one_pos f)
     rwa [Nat.one_mul] at this
   have add : f.units x * f.one + f.units z * f.one = (f.units x + f.units z) * f.one := (Nat.add_mul _ _ _).symm
   have sub : ∀ a b, a * f.one - b * f.one = (a - b) * f.one := fun a b => (Nat.sub_mul _ _ _).symm
@@ -142,9 +124,18 @@ def coins (f : FPFormat) : FPFused → Nat
 
 end FPFused
 
+/-- The value of G_FMA. The pin has two texts for `bf16`, the open point `bf16-fused` of docs/phase29/forms.json:
+
+    * `APFloat::fusedMultiplyAdd` and the packed instructions have one rounding (`twice = false`).
+    * AMDGPULegalizerInfo.cpp, `widenScalarFor({BF16}, F32)`: G_FPEXT, G_FMA of `f32` and G_FPTRUNC, so two roundings. -/
+def fmaValue (twice : Bool) (f : FPFormat) (x y z : Nat) : Option Nat :=
+  if twice = true ∧ f = .bfloat then
+    (FPFormat.single.fused (x * 65536) (y * 65536) (z * 65536)).map (castValue .single .bfloat)
+  else f.fused x y z
+
 /-- G_FMA. -/
 def fmaRun (env : FPEnv) (f : FPFormat) (x y z n : Nat) : Nat :=
-  match if f.isNaN x || f.isNaN y || f.isNaN z then none else f.fused x y z with
+  match if f.isNaN x || f.isNaN y || f.isNaN z then none else fmaValue env.doubled f x y z with
   | some r => r
   | none => nanResult f (env.extra ("G_FMA:" ++ f.name) [x, y, z]) (f.nans [x, y, z]) n
 
@@ -159,7 +150,7 @@ def fusedRun (env : FPEnv) : FPFused → FPFormat → Nat → Nat → Nat → Na
 
 /-- The results of a G_FMA with a NaN operand, or of an invalid one, are the set of LangRef. -/
 theorem fmaRun_nan_iff {env : FPEnv} {f : FPFormat} (h : f ∈ FPFormat.all) {x y z r : Nat}
-    (n : (if f.isNaN x || f.isNaN y || f.isNaN z then none else f.fused x y z) = none) :
+    (n : (if f.isNaN x || f.isNaN y || f.isNaN z then none else fmaValue env.doubled f x y z) = none) :
     (∃ k, k < 2 ^ f.coins ∧ fmaRun env f x y z k = r) ↔
       NaNAllowed f (env.extra ("G_FMA:" ++ f.name) [x, y, z]) (f.nans [x, y, z]) r := by
   have size : 2 ^ f.coins = 2 ^ (f.frac - 1) * 8 ∧ 3 ≤ 2 ^ (f.frac - 1) := by
@@ -217,6 +208,12 @@ theorem equal_values : ∀ t ∈ [(0x40000000, 0x40400000, 0x40800000, some 0x41
       (0x7f800000, 0x3f800000, 0x3f800000, some 0x7f800000), (0x80000000, 0x3f800000, 0x80000000, some 0x80000000),
       (0x80000000, 0x3f800000, 0, some 0), (0x7f800000, 0, 0x3f800000, none), (0x7f800000, 0x3f800000, 0xff800000, none)],
     single.fused t.1 t.2.1 t.2.2.1 = t.2.2.2 ∧ single.separate t.1 t.2.1 t.2.2.1 = t.2.2.2 := by decide +kernel
+
+/-- 29B11: the two readings of `bf16`. They differ for the first operands, and they agree for `2 * 3 + 4`. -/
+theorem bfloat_values :
+    fmaValue false .bfloat 0x3f88 0x3f88 0x2180 = some 0x3f91 ∧ fmaValue true .bfloat 0x3f88 0x3f88 0x2180 = some 0x3f90 ∧
+    fmaValue false .bfloat 0x4000 0x4040 0x4080 = some 0x4120 ∧ fmaValue true .bfloat 0x4000 0x4040 0x4080 = some 0x4120 := by
+  decide +kernel
 
 /-- 29B11: an intermediate overflow. The fused result is finite. -/
 theorem overflow_values :

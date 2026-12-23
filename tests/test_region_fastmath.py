@@ -236,7 +236,8 @@ class Import(unittest.TestCase):
                     if flag in float_flags.WITHOUT_EFFECT.get(key, ()):
                         self.assertEqual((p.echo(), p.licences()), (plain, []))
                     elif flag in float_flags.REWRITE:
-                        self.assertEqual((p.echo(), [x[2] for x in p.licences()]), (plain, [[flag]]))
+                        # G_FMAD is a product and a sum, and both have the flag.
+                        self.assertEqual((p.echo(), [x[2] for x in p.licences()]), (plain, [[flag]] * (2 if key == "G_FMAD" else 1)))
                         with self.assertRaises(Unsupported):
                             production(lines)
                     else:
@@ -258,6 +259,17 @@ class Import(unittest.TestCase):
         p = program(separate("nnan contract ", "nsz arcp "))
         kinds = {tuple(flags): p.blocks[b][0][k][0:2] for b, k, flags in p.licences()}
         self.assertEqual(kinds, {("contract",): ("arith", "mul"), ("arcp",): ("arith", "add")})
+
+    def test_a_licence_of_fmad_is_on_the_product_and_on_the_sum(self):
+        """`LegalizerHelper::lowerFMad` gives the flags to both. Without the product, `Licence.idle` is wrong for the two
+        instructions with `contract`: one operation could replace the product and a sum."""
+        for flags, total in (("contract ", "contract "), ("contract ", ""), ("", "contract ")):
+            p = program(["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = COPY $vgpr2",
+                         f"%3:_(f32) = {flags}G_FMAD %0, %1, %2", f"%4:_(f32) = {total}G_FADD %3, %2", "$vgpr0 = COPY %4(f32)"])
+            found = [(p.blocks[b][0][k][1], names) for b, k, names in p.licences()]
+            want = [("mul", flags), ("add", flags), ("add", total)]
+            with self.subTest(flags=flags, total=total):
+                self.assertEqual(found, [(op, x.split()) for op, x in want if x])
 
     def test_the_environment(self):
         """29C15: a flag does not replace the evidence for the environment."""

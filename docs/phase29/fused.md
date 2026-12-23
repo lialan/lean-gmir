@@ -1,149 +1,111 @@
-# Fused operations, minimum and maximum
+# Fused operations, minimum and maximum, and products with two uses (29B10 to 29B13)
 
-This document gives the meaning of `G_FMA`, `G_FMAD` and the eight minimum and maximum
-operations in the GMIR program model (Phase 2.9, B3, 29B10 to 29B13). The formats and
-the NaN rules are in [formats.md](formats.md), and the basic arithmetic is in
-[arithmetic.md](arithmetic.md).
+Declaration: [floats.py](../../integration/families/floats.py). Family page: [floats.md](../families/floats.md).
+Expected results and status: [ledger.json](ledger.json). Evidence for 29B01 to 29B13:
+[float_ledger.py](../../tests/float_ledger.py). Cases: [float_wide_cases.py](../../tests/float_wide_cases.py).
+The first part of batch B is in [arithmetic.md](arithmetic.md).
 
-| Part | File |
-| --- | --- |
-| `G_FMA` and `G_FMAD` | [FPFused.lean](../../GMIR/FPFused.lean) |
-| Minimum and maximum | [FPExtreme.lean](../../GMIR/FPExtreme.lean) |
-| The operations as choice sites | [FPFusedSite.lean](../../GMIR/FPFusedSite.lean) |
-| Proof rules for a function | [FPFusedRules.lean](../../GMIR/FPFusedRules.lean) |
-| Import and executor | [region_float.py](../../integration/region_float.py), [float_fused.py](../../integration/float_fused.py) |
-| Evidence for 29B01 to 29B13 | [float_ledger.py](../../tests/float_ledger.py) |
+## Meaning
 
-## Status
-
-Each of these operations can return a NaN, so it has a choice. A function with one of
-them gets no verdict from `gmir diff`: WAITS FOR 2.6 C2. The theorems about complete
-functions are in [RegionFused.lean](../../tests/RegionFused.lean).
-
-## Fused operations
-
-The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
-
-| Operation | Source | Meaning |
+| Opcodes | Meaning | Lean |
 | --- | --- | --- |
-| `G_FMA` | `GenericOpcodes.td` line 1021, `llvm.fma` in `LangRef.md` | the exact `x * y + z` with one rounding |
-| `G_FMAD` | `GenericOpcodes.td` line 1030: "the same result as the separately rounded operations, unlike G_FMA" | `G_FMUL`, then `G_FADD` |
+| `G_FMA` | The exact `x * y + z` with one rounding | `FPFormat.fused`, `fmaRun` |
+| `G_FMAD` | `G_FMUL` and then `G_FADD`: two roundings, and two NaN choices | `fmadRun`, `fmad_steps` |
+| `G_FMINNUM`, `G_FMAXNUM` | One quiet NaN and a number give the number. A signaling NaN and two different zeros are open points | `extremeRun`, rule `num` |
+| `G_FMINNUM_IEEE`, `G_FMAXNUM_IEEE` | One quiet NaN and a number give the number. A signaling NaN gives a quiet NaN | rule `ieee` |
+| `G_FMINIMUM`, `G_FMAXIMUM` | Each NaN gives a NaN | rule `propagate` |
+| `G_FMINIMUMNUM`, `G_FMAXIMUMNUM` | One NaN and a number give the number, also for a signaling NaN | rule `number` |
 
-`G_FMAD` has the NaN choices of its two operations. `fmadRun_iff` proves that its
-results are exactly the results of the two instructions.
+- The meaning of `G_FMAD` comes from GenericOpcodes.td ("the same result as the separately rounded operations") and from
+  `LegalizerHelper::lowerFMad`, not from its name. The importer writes the two sites, and the product has a register of its own.
+  `fmad_steps` proves that these two sites have exactly the results of `fmadRun`.
+  The two sites stay one MIR instruction: a register without a value has one value for all three operands, and a rewrite flag
+  of the `G_FMAD` is on both sites, as in `lowerFMad`.
+- Two NaN operands give a NaN, for each of the eight operations (`extremeRun_both_iff`, `extremeRun_isNaN`).
+- −0 is less than +0, except for the open point (`FPFormat.pick_zeros`).
 
-`G_FMA` and `G_FMAD` in `bf16` are a gap (`fp-rounding-unknown`). The text about the
-default environment in `LangRef.md` names the IEEE formats, and `bf16` is not one of them.
+### Open points of the pin
 
-`CombinerHelper::matchConstantFoldFMA` folds the two opcodes with one rounding. For
-`G_FMAD` this result is different from the definition. The case `fold_fmad_fused` is
-the refutation.
+[forms.json](forms.json) has the sources. `FPEnv` has one parameter for each point, so a proof and a refutation hold in each
+reading. If the answer depends on the reading, there is no verdict.
 
-## Minimum and maximum
+| Point | Readings | `FPEnv` | A pair without a verdict |
+| --- | --- | --- | --- |
+| `bf16-fused` | `G_FMA` in `bf16` has one rounding, or two through `f32` | `doubled` | `0x3f88 * 0x3f88 + 0x2180` as `0x3f91`, and the same as `0x3f90` |
+| `minnum-zero` | `G_FMINNUM` of −0 and +0 gives −0, or each zero | `zeros` | The same as +0 |
+| `minnum-snan` | A signaling NaN and a number give the number, or also a NaN | `signaling` | The same as a NaN |
+| `flush-minmax` | A minimum or maximum operation obeys a denormal mode, or not | None | Each function in a mode that is not the default one |
 
-A number is an operand that is not a NaN.
-
-| Operation | One quiet NaN | One signaling NaN | Two NaNs | −0 and +0 |
-| --- | --- | --- | --- | --- |
-| `G_FMINNUM`, `G_FMAXNUM` | the number | open | a NaN | open |
-| `G_FMINNUM_IEEE`, `G_FMAXNUM_IEEE` | the number | a quiet NaN | a quiet NaN | −0 is less |
-| `G_FMINIMUM`, `G_FMAXIMUM` | a NaN | a NaN | a NaN | −0 is less |
-| `G_FMINIMUMNUM`, `G_FMAXIMUMNUM` | the number | the number | a NaN | −0 is less |
-
-The position of the NaN has no effect on the kind of the result.
-
-### Open points of `G_FMINNUM` and `G_FMAXNUM`
-
-The sources of the pin do not agree.
-
-| Source | Signaling NaN and a number | −0 and +0 |
-| --- | --- | --- |
-| `GenericOpcodes.td` line 915 | the number | either one |
-| `llvm.minnum` in `LangRef.md` | a NaN or the number | −0 is less |
-| `APFloat::minnum`, the constant folder | a quiet NaN | −0 is less |
-
-The model selects none of them. `FPEnv.signaling` and `FPEnv.zeros` are the two open
-points. A claim must hold for each value of the two. A refutation must also hold for
-each value. If the answer depends on the value, there is no verdict. The case has the
-expected result `None`, and Lean proves the two sides of the difference.
+`FPWide.outcomes` lists the results for all readings together, and `FPWide.run_outcome` proves that each environment has one of
+them. The rules and the refutation test use only this list.
 
 ## Rules
 
-| Theorem | Statement |
-| --- | --- |
-| `fmad_split_valid` | `G_FMAD` can become `G_FMUL`, then `G_FADD` |
-| `fmad_fuse_valid` | the other direction, if the product has no other use |
-| `fmad_shared_valid` | `G_FMAD` next to the same `G_FMUL` can become `G_FADD` of the product |
-| `fused_keep_valid` | `x * 1 + -0` can become `x`, for each `x` |
-| `fused_exact_valid`, `fold_fused_valid`, `fold_extreme_valid` | constants |
-| `number_valid` | `minimumnum` can take the place of `minnum`. `LangRef.md` names this refinement |
-| `extreme_self_valid` | the minimum of `x` and `x` is `x`. This is wrong for the IEEE operations |
-
-Each rule holds for each format in which the import accepts the operation, for each
-operand and for each `FPEnv`.
-
-## A product with a second use
-
-The observation is the pair (product, sum). `G_FMUL` with `G_FADD` cannot become
-`G_FMUL` with `G_FMAD`, although the sum alone is correct. For a signaling NaN the new
-function can return a quiet product and a signaling sum. In the old function the sum
-uses the product, so a quiet product gives a quiet sum.
-
-| Case | Sum alone | Pair |
+| Rule of a step `float` | Use | Lean |
 | --- | --- | --- |
-| `shared_split` | correct | proved |
-| `shared_fuse_fmad` | correct | refuted, with a signaling NaN |
-| `shared_fuse_fma` | wrong | refuted, with the operands of 29B10 |
-| `shared_drop` | correct | refuted: the sum is at the place of the product |
+| `foldWide` | An old operation on constants. The proof names one choice that each target and each reading has | `constant₃` |
+| `newFold` | A new operation on constants, if it has one number as its result for each target, choice and reading | `newConstant₂`, `newConstant₃` |
+| `relax` | `G_FMINNUM` becomes `G_FMINIMUMNUM`, and `G_FMAXNUM` becomes `G_FMAXIMUMNUM` | `relax₃` |
+| `sameOperands` | The minimum or maximum of `x` and `x` becomes `x`, except for the IEEE operations | `same₃` |
+| `fusedKeep`, `fusedKeepLeft` | `fma x, 1, -0` and `fma 1, x, -0` become `x` | `keep₃` |
+| `twin`, `old`, `new` | As for the other arithmetic | `twin₃`, `old₃`, `new₃` |
 
-## Expected results
-
-[fused_cases.py](../../tests/fused_cases.py) has the MIR. The expected results were written
-from the texts of the pin before the first run. The first run of the executor agreed
-with each of them. The observation is always the bits of the results. No conclusion uses a comparison
-of values.
-
-| ID | Pairs | Result |
-| --- | --- | --- |
-| 29B10 | `fuse_to_fma`, `fuse_to_fma_f64`, `split_fma` | refuted. The `f32` operands are 1 + 2⁻²³, 1 − 2⁻²³ and −1. The results are +0 and −2⁻⁴⁶ |
-| 29B11 | 13 pairs | `G_FMAD` and the two instructions: proved in each direction. `G_FMA` and `G_FMAD`: refuted in each direction, and proved for the exact operands 2, 3 and 4 |
-| 29B12 | 104 pairs | each ordered pair of different operations (56), and six pairs for each operation |
-| 29B13 | 4 pairs | see the table above |
-
-Of the 56 replacements, 2 are proved and 4 depend on the open points. The other 50 are
-refuted, each with a pair of operands: (1, 2) for a changed direction, and (quiet NaN, 1)
-or (signaling NaN, 1) for a changed NaN rule.
+An operation with a partner is a step `site` (`site₃`). `G_FMAD` uses the rules of its two sites. No rule reads the name of a case.
 
 ## Evidence
 
-[float_ledger.py](../../tests/float_ledger.py) has one row for each ID. It keeps four kinds
-of evidence apart: production verdicts, theorems about imported functions, theorems
-about mathematics, and tests against an independent reference. `Ledger` in
-[test_region_fused.py](../../tests/test_region_fused.py) tests that each name exists.
+Function evidence is a verdict of `gmir diff` for a complete function, and strict replay repeats each verdict. A theorem or a
+comparison with a reference is mathematical evidence. It is never counted as a function.
 
-| Reference | Operands |
+| ID | Functions: proofs | Functions: refutations | Functions: no verdict | Mathematical evidence |
+| --- | --- | --- | --- | --- |
+| 29B01 to 29B09 | See [arithmetic.md](arithmetic.md) | | | See there |
+| 29B10 | 0 | 16 | 0 | `fused_values`: +0 and −2⁻⁴⁶. `overflow_values`, `fused_mul`, `fused_add` |
+| 29B11 | 18 | 10 | 2 | `fmadRun_iff`, `fmad_steps`, `equal_values`, `bfloat_values`, `fmaRun_nan_iff` |
+| 29B12 | 106 | 133 | 16 | `pick_units`, `pick_zeros`, `extremeRun_one`, `extremeRun_nan_iff`, `relax_results` |
+| 29B13 | 2 | 4 | 0 | None. The two sites of `fmad_steps` |
+
+- 29B10 has each pair in `f16`, `bf16`, `f32` and `f64`, with free operands and with the constants of the ledger. In `f32` they
+  are 1 + 2⁻²³, 1 − 2⁻²³ and −1.
+- 29B12.pairs: 56 ordered pairs of different operations. 50 are refuted, and 2 are the refinements. The other 4 depend on an open
+  point: `G_FMINNUM` to `G_FMINNUM_IEEE`, `G_FMINIMUMNUM` to `G_FMINNUM`, and the same for the maximum. `ieee_differs` and
+  `num_differs` give a distinguishing input in one reading. `ieee_replaces` and `num_replaces` prove that the replacement is
+  correct in another reading, for all operands. These theorems are in [RegionFused.lean](../../tests/RegionFused.lean).
+- 29B13: with `G_FMA` in place of the sum, the product stays the same and the sum is another number (`second_use`). If the sum is
+  correct and the product is lost, the pair is also refuted (`second_use_lost`). A `G_FMAD` next to an equal `G_FMUL` can read the
+  shared product (`both`). The opposite is wrong: two products can have two different NaN results (`both_opposite`).
+
+Other pairs test special values, equal and dead operations, chains and forms without a meaning. The table has 417 pairs.
+
+| Reference | Compared with |
 | --- | --- |
-| `fmaf` of the C library for `f32`, `math.fma` for `f64` | boundary patterns, random operands, and sums that cancel |
-| Exact product, sum rounded to odd, then `f16` | the same |
-| Two operations of the host processor for `G_FMAD` | the same |
-| Host comparison of values and signs for minimum and maximum | pairs of boundary patterns and random patterns, in each format |
-| A table from the texts of the pin for NaN operands | a quiet and a signaling NaN in the two positions, and two NaNs in the two orders |
-
-A second test compares the Lean functions with the executor.
+| [float_reference.py](../../tests/float_reference.py), exact fractions | `G_FMA` with one rounding, for each format |
+| [float_model.py](../../tests/float_model.py), an executor of the MIR text | Each result in each reading, and the expected verdict of each pair |
+| `fmaf` of the C library for `f32`, `math.fma` for `f64`, and an exact product with a sum rounded to odd for `f16` | `G_FMA`, and two operations of the host processor for `G_FMAD` |
+| Host comparison of values and signs, and a table from the texts of the pin for NaN operands | The minimum and maximum operations of the executor, in each format and each reading |
+| The executor of [region_float.py](../../integration/region_float.py), also with extra NaN payloads | The expected verdict of each pair |
+| The Lean definitions, in the kernel | The Python functions, with random choice numbers and readings |
+| The MachineVerifier of `llc` | Both sides of each pair |
 
 ## Limits
 
-- Function verdicts and strict replay for these operations: WAITS FOR 2.6 C2.
-- Other denormal modes: WAITS FOR 2.9 A3. FP flags, also `contract`: [fast-math.md](fast-math.md).
-  Vectors: [vectors-memory.md](vectors-memory.md).
-- `G_FMA` and `G_FMAD` in `bf16`: WAITS FOR a source, 29G.
-- `min(x, y)` and `min(y, x)` have no verdict, for the reason that arithmetic.md gives
-  for `x + y`.
+These forms get no verdict.
+
+- `WAITS FOR 29-Dcore`: another denormal mode than the default one, for each operation of this page (`fp-environment`). The open
+  point `flush-minmax` belongs to it (`openForms` in the ledger). The vector forms also wait for 29-Dcore, and flags wait for 29-C.
+- `fma x, 1, z` and `x + z`, and operands in another order. The set of extra NaN payloads can depend on the opcode and on the order.
+- An undef operand (`fp-undef-operand`), and a type without a format (`fp-format-unknown`).
+- An operation of this page in a function with a memory access, because a memory program has no floating-point site.
+- `gmir verify FILE` does not use this family.
+
+`CombinerHelper::matchConstantFoldFMA` folds `G_FMA` and `G_FMAD` with one rounding. For `G_FMAD` this result is different from the
+definition. The case `fmad_folded_as_fma` is the refutation.
+
+A claim is about one execution context, as in [verification-scope.md](../verification-scope.md).
 
 ## Commands
 
 ```sh
-lake build
 lake env lean tests/RegionFused.lean
-python3 -B -S -m unittest discover -s tests -p test_region_fused.py
+PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_region_fused
 ```

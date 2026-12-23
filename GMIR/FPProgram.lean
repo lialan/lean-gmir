@@ -3,14 +3,15 @@ import GMIR.FPRoundTrip
 import GMIR.FPFusedSite
 import GMIR.FPFlip
 import GMIR.FPMode
+import GMIR.FPWide
 
 /-!
-Programs with floating-point conversions and arithmetic (Phase 2.9, A2, A3, B2 and C1).
+Programs with floating-point conversions and arithmetic (Phase 2.9, A2, A3, B2, B3 and C1).
 
 An `FPProgram` is a `ChoiceProgram` in which an instruction can also be `G_FPEXT`,
 `G_FPTRUNC`, `G_FCANONICALIZE`, `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` or `G_FSQRT` with
-named formats, or a conversion of an integer to a named format. The last one has one result.
-GMIR/FPArithRules.lean has the rules for two operands. `compile` gives each of them the
+named formats, or a conversion of an integer to a named format. The last one has one result. An `FPWide` is `G_FMA`, or
+a minimum or maximum operation. GMIR/FPArithRules.lean and GMIR/FPWideRules.lean have the rules for more operands. `compile` gives each of them the
 meaning of one choice site, so there is one contract, `ChoiceProgram.Refines`.
 
 The claim holds for EACH `FPEnv`, because the pin does not give the "extra" NaN
@@ -26,10 +27,10 @@ the old side: the result of an earlier site, which the old side selected.
 | Fact | Use |
 |---|---|
 | `via` | the extension kept each bit of `x`, so the truncation can give `x` back |
-| `result`, `result₂` | the register has a permitted result, so an equal site can select it again |
+| `result`, `result₂`, `wide` | the register has a permitted result, so an equal site can select it again |
 
-The operations after `root` belong to later stages (B3, A3 and C2). They have rules here, and rules for regions in
-GMIR/FPFusedRules.lean. The production path has no proof step for them, so a function with one of them gets no verdict.
+The operation `flip` belongs to a later stage (C2). The production path has no proof step for it, so a function with it gets
+no verdict.
 -/
 
 namespace GMIR
@@ -47,10 +48,6 @@ inductive FPInst where
   | arith (op : FPArithOp) (f : FPFormat) (dst a b : Nat)
   /-- G_FSQRT. -/
   | root (f : FPFormat) (dst src : Nat)
-  /-- G_FMA or G_FMAD on registers `a`, `b` and `c`. -/
-  | fused (k : FPFused) (f : FPFormat) (dst a b c : Nat)
-  /-- One of the eight minimum and maximum operations on registers `a` and `b`. -/
-  | extreme (op : FPExtreme) (f : FPFormat) (dst a b : Nat)
   /-- The choice of `nsz` for one operand: a zero can have the other sign (GMIR/FPFlags.lean). -/
   | flip (f : FPFormat) (dst src : Nat)
   /-- `G_SITOFP` or `G_UITOFP` from `v` bits to format `f`. -/
@@ -60,6 +57,9 @@ inductive FPInst where
   | castIn (i w u o : Flush) (a b : FPFormat) (dst src : Nat)
   /-- `canon` with an input mode and an output mode. -/
   | canonIn (i o : Flush) (f : FPFormat) (dst src : Nat)
+  /-- `G_FMA` on the registers `a`, `b` and `c`, or one of the eight minimum and maximum operations on `a` and `b`. Then `c`
+      is `b`. -/
+  | wide (o : FPWide) (dst a b c : Nat)
 
 def modeKey (ms : List Flush) : String := String.join (ms.map fun m => ":" ++ m.name)
 
@@ -70,14 +70,12 @@ def FPInst.compile (env : FPEnv) : FPInst → ChoiceInst
   | .int s v f dst src => .call (intKey s v f) v f.width 0 (fun x _ => intValue s v f x) dst src
   | .arith op f dst a b => .call₂ (arithKey op f) f.width f.width f.coins (arithRun env op f) dst a b
   | .root f dst src => .call ("G_FSQRT:" ++ f.name) f.width f.width f.coins (rootRun env f) dst src
-  | .fused k f dst a b c => .call₃ (k.name ++ ":" ++ f.name) f.width f.width (k.coins f) (fusedRun env k f) dst a b c
-  | .extreme op f dst a b =>
-    .call₂ (op.name ++ ":" ++ f.name) f.width f.width (FPExtreme.coins f) (extremeRun env op f) dst a b
   | .flip f dst src => .call ("nsz:" ++ f.name) f.width f.width 1 (flipRun f) dst src
   | .castIn i w u o a b dst src =>
     .call (castKey a b ++ modeKey [i, w, u, o]) a.width b.width b.coins (GMIR.castIn env i w u o a b) dst src
   | .canonIn i o f dst src =>
     .call ("G_FCANONICALIZE:" ++ f.name ++ modeKey [i, o]) f.width f.width f.coins (GMIR.canonIn env i o f) dst src
+  | .wide o dst a b c => .call₃ o.key o.format.width o.format.width o.coins (o.run env) dst a b c
 
 def FPInst.rename (f : Nat → Nat) : FPInst → FPInst
   | .base i => .base (i.rename f)
@@ -85,12 +83,11 @@ def FPInst.rename (f : Nat → Nat) : FPInst → FPInst
   | .canon g d s => .canon g (f d) (f s)
   | .arith op g d a b => .arith op g (f d) (f a) (f b)
   | .root g d s => .root g (f d) (f s)
-  | .fused k g d a b c => .fused k g (f d) (f a) (f b) (f c)
-  | .extreme op g d a b => .extreme op g (f d) (f a) (f b)
   | .flip g d s => .flip g (f d) (f s)
   | .int g v h d s => .int g v h (f d) (f s)
   | .castIn i w u o a b d s => .castIn i w u o a b (f d) (f s)
   | .canonIn i o g d s => .canonIn i o g (f d) (f s)
+  | .wide o d a b c => .wide o (f d) (f a) (f b) (f c)
 
 theorem FPInst.compile_rename (env : FPEnv) (f : Nat → Nat) (i : FPInst) :
     (i.rename f).compile env = (i.compile env).rename f := by cases i <;> rfl
@@ -155,7 +152,7 @@ def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refi
 def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
 
 /-- An environment, for tests that do not depend on it. -/
-def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false⟩
+def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false, false⟩
 
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
   fun r => h .none (r _)
@@ -373,9 +370,7 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .root f dst src => some (siteRegs f.width f.width (rootRun env f) dst src s (n % 2 ^ f.coins))
   | .castIn i w u o a b dst src => some (siteRegs a.width b.width (GMIR.castIn env i w u o a b) dst src s (n % 2 ^ b.coins))
   | .canonIn i o f dst src => some (siteRegs f.width f.width (GMIR.canonIn env i o f) dst src s (n % 2 ^ f.coins))
-  | .fused k f dst a b c => some (siteRegs₃ f.width f.width (fusedRun env k f) dst a b c s (n % 2 ^ k.coins f))
-  | .extreme op f dst a b =>
-    some (siteRegs₂ f.width f.width (extremeRun env op f) dst a b s (n % 2 ^ FPExtreme.coins f))
+  | .wide o dst a b c => some (siteRegs₃ o.format.width o.format.width (o.run env) dst a b c s (n % 2 ^ o.coins))
   | .flip f dst src => some (siteRegs f.width f.width (flipRun f) dst src s (n % 2 ^ 1))
   | .int g v f dst src => some (siteRegs v f.width (fun x _ => intValue g v f x) dst src s (n % 2 ^ 0))
 
@@ -420,6 +415,8 @@ inductive OldFact where
   | result (o : FPOp) (x e : Nat)
   /-- `e` is one result of the operation on `a` and `b`. -/
   | result₂ (op : FPArithOp) (f : FPFormat) (a b e : Nat)
+  /-- `e` is one result of the operation on `a`, `b` and `c`. -/
+  | wide (o : FPWide) (a b c e : Nat)
   deriving DecidableEq
 
 def OldFact.Holds (env : FPEnv) (s : Regs) : OldFact → Prop
@@ -427,18 +424,22 @@ def OldFact.Holds (env : FPEnv) (s : Regs) : OldFact → Prop
   | .result o x e => ∃ n, s o.dst e = siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x)
   | .result₂ op f a b e =>
     ∃ n, s f.width e = siteValue₂ f.width (arithRun env op f) (n % 2 ^ f.coins) (s f.width a) (s f.width b)
+  | .wide o a b c e => ∃ n, s o.format.width e =
+      siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) (s o.format.width a) (s o.format.width b) (s o.format.width c)
 
 def OldFact.regs : OldFact → List (Nat × Nat)
   | .via a b x e => [(a.width, x), (b.width, e)]
   | .result o x e => [(o.src, x), (o.dst, e)]
   | .result₂ _ f a b e => [(f.width, a), (f.width, b), (f.width, e)]
+  | .wide o a b c e => [(o.format.width, a), (o.format.width, b), (o.format.width, c), (o.format.width, e)]
 
 def FPInst.def : FPInst → Nat × Nat
   | .base i => i.def
   | .cast _ b dst _ => (b.width, dst)
   | .canon f dst _ | .canonIn _ _ f dst _ | .root f dst _ | .flip f dst _ | .int _ _ f dst _ => (f.width, dst)
   | .castIn _ _ _ _ _ b dst _ => (b.width, dst)
-  | .arith _ f dst _ _ | .extreme _ f dst _ _ | .fused _ f dst _ _ _ => (f.width, dst)
+  | .arith _ f dst _ _ => (f.width, dst)
+  | .wide o dst _ _ _ => (o.format.width, dst)
 
 theorem compile_def (env : FPEnv) (i : FPInst) : (i.compile env).def = i.def := by cases i <;> rfl
 
@@ -472,6 +473,13 @@ theorem OldFact.holds_congr {env : FPEnv} {s t : Regs} {f : OldFact} (h : f.Hold
     have q := same (g.width, e) (by simp [OldFact.regs])
     simp only [OldFact.Holds] at h ⊢
     rw [q, p, p']; exact h
+  | wide o a b c e =>
+    have p := same (o.format.width, a) (by simp [OldFact.regs])
+    have p' := same (o.format.width, b) (by simp [OldFact.regs])
+    have p'' := same (o.format.width, c) (by simp [OldFact.regs])
+    have q := same (o.format.width, e) (by simp [OldFact.regs])
+    simp only [OldFact.Holds] at h ⊢
+    rw [q, p, p', p'']; exact h
 
 theorem FactsHold.keep {env : FPEnv} {F : List OldFact} {A : List FPInst} {s t : Regs} (h : FactsHold env F s)
     (run : Runs (compileAll env A) s (some t)) : FactsHold env (keepFacts A F) t := by
@@ -1133,14 +1141,13 @@ def FPInst.json : FPInst → Json
   | .canon f dst src => toJson [toJson "canon", toJson f.name, toJson dst, toJson src]
   | .arith op f dst a b => toJson [toJson "arith", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b]
   | .root f dst src => toJson [toJson "root", toJson f.name, toJson dst, toJson src]
-  | .fused k f dst a b c =>
-    toJson [toJson "fused", toJson k.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
-  | .extreme op f dst a b => toJson [toJson "extreme", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b]
   | .flip f dst src => toJson [toJson "flip", toJson f.name, toJson dst, toJson src]
   | .int s v f dst src => toJson [toJson "int", toJson s, toJson v, toJson f.name, toJson dst, toJson src]
   | .castIn i w u o a b dst src => toJson [toJson "castIn", toJson i.name, toJson w.name, toJson u.name, toJson o.name,
       toJson a.name, toJson b.name, toJson dst, toJson src]
   | .canonIn i o f dst src => toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src]
+  | .wide o dst a b c =>
+    toJson [toJson "wide", toJson o.name, toJson o.format.name, toJson dst, toJson a, toJson b, toJson c]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

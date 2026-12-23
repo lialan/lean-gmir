@@ -91,10 +91,13 @@ import GMIR.FPCompare
 import GMIR.FPFold
 import GMIR.FPArith
 import GMIR.FPArithRules
+import GMIR.FPExtreme
+import GMIR.FPFused
+import GMIR.FPWide
+import GMIR.FPWideRules
 import GMIR.FPInteger
 import GMIR.ChoiceFacts
 import GMIR.ChoiceReading
-import GMIR.FPFusedRules
 import GMIR.FPFlags
 import GMIR.FPLicence
 import GMIR.MemoryEffect

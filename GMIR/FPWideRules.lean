@@ -1,0 +1,521 @@
+import GMIR.FPArithRules
+import GMIR.FPRoundTrip
+
+/-!
+Rules for G_FMA and the minimum and maximum operations in a function (Phase 2.9, B3, 29B10 to 29B13).
+
+They are steps of `FPSim`, as the rules in GMIR/FPArithRules.lean. Each rule holds for each `FPEnv`, so for each reading of
+the open points of the pin.
+
+| Rule | Use |
+|---|---|
+| `site₃` | the same operation on both sides with related operands |
+| `relax₃` | `G_FMINNUM` becomes `G_FMINIMUMNUM`, and the same for the maximum |
+| `old₃`, `new₃` | an operation whose result the other side does not have |
+| `twin₃` | two equal operations of the old side become one |
+| `constant₃` | an old operation on constants |
+| `newConstant₂`, `newConstant₃` | a new operation on constants that has one number as its result |
+| `same₃` | the minimum or the maximum of `x` and `x` becomes `x`. This is wrong for the IEEE operations |
+| `keep₃` | `fma x, 1, -0` and `fma 1, x, -0` become `x` |
+
+`fmad_steps` proves that G_FMUL and then G_FADD have exactly the results of `fmadRun`. The importer writes G_FMAD in this
+form, so each rule for two operands applies to it.
+
+There is no rule from `fma x, 1, z` to `x + z`. The pin gives no set of extra NaN payloads, and two opcodes can have
+different ones.
+-/
+
+namespace GMIR
+open RegionCore
+
+/-! ## G_FMAD -/
+
+/-- 29B11: the two sites of the importer. The register `t` is new, and `d` has a result `r` exactly if `fmadRun` has it. -/
+theorem fmad_steps (env : FPEnv) (f : FPFormat) {d a b c t : Nat} (ne : c ≠ t) (s : Regs) (r : Value f.width) :
+    (∃ u, Runs (compileAll env [.arith .mul f t a b, .arith .add f d t c]) s (some u) ∧ u f.width d = r) ↔
+      ∃ k, siteValue₃ f.width (fmadRun env f) (k % 2 ^ FPFused.fmad.coins f) (s f.width a) (s f.width b) (s f.width c) = r := by
+  have two : 2 ^ FPFused.fmad.coins f = 2 ^ f.coins * 2 ^ f.coins := by
+    rw [← Nat.pow_add, FPFused.coins, Nat.two_mul]
+  have pos : 0 < 2 ^ f.coins := Nat.two_pow_pos _
+  -- The value of the two sites for the choices `i` and `j`.
+  have value : ∀ i j, (((s.set f.width t (arithValue env .mul f a b s i)).set f.width d
+      (arithValue env .add f t c (s.set f.width t (arithValue env .mul f a b s i)) j)) f.width d) =
+      siteValue₃ f.width (fmadRun env f) (2 ^ f.coins * (j % 2 ^ f.coins) + i % 2 ^ f.coins) (s f.width a) (s f.width b)
+        (s f.width c) := by
+    intro i j
+    have hi := Nat.mod_lt i pos
+    rw [Regs.set_same]
+    simp only [arithValue, Regs.set_same, Regs.set_other _ _ _ _ _ _ fun e => ne e.2]
+    cases s f.width a <;> cases s f.width b <;> cases s f.width c <;>
+      simp only [siteValue₂, siteValue₃, fmadRun, Nat.mul_add_mod, Nat.mod_eq_of_lt hi, Nat.mul_add_div pos,
+        Nat.div_eq_of_lt hi, Nat.add_zero, BitVec.toNat_ofNat]
+  constructor
+  · rintro ⟨u, run, rfl⟩
+    cases run with
+    | cons e rest =>
+      rename_i m i
+      obtain ⟨j, g⟩ := rest.single
+      have e : some (s.set f.width t (arithValue env .mul f a b s i)) = some m := e
+      cases e
+      have g : some ((s.set f.width t (arithValue env .mul f a b s i)).set f.width d
+        (arithValue env .add f t c (s.set f.width t (arithValue env .mul f a b s i)) j)) = some u := g
+      cases g
+      refine ⟨2 ^ f.coins * (j % 2 ^ f.coins) + i % 2 ^ f.coins, ?_⟩
+      have lt : 2 ^ f.coins * (j % 2 ^ f.coins) + i % 2 ^ f.coins < 2 ^ FPFused.fmad.coins f := by
+        have hi := Nat.mod_lt i pos
+        have hj := Nat.mod_lt j pos
+        calc 2 ^ f.coins * (j % 2 ^ f.coins) + i % 2 ^ f.coins < 2 ^ f.coins * (j % 2 ^ f.coins) + 2 ^ f.coins := by omega
+          _ = 2 ^ f.coins * (j % 2 ^ f.coins + 1) := (Nat.mul_succ _ _).symm
+          _ ≤ 2 ^ f.coins * 2 ^ f.coins := Nat.mul_le_mul_left _ hj
+          _ = 2 ^ FPFused.fmad.coins f := two.symm
+      rw [Nat.mod_eq_of_lt lt]
+      exact (value i j).symm
+  · rintro ⟨k, rfl⟩
+    have lt := Nat.mod_lt k (Nat.two_pow_pos (FPFused.fmad.coins f))
+    generalize k % 2 ^ FPFused.fmad.coins f = m at lt
+    have hi := Nat.mod_lt m pos
+    have hj : m / 2 ^ f.coins < 2 ^ f.coins := Nat.div_lt_of_lt_mul (two ▸ lt)
+    refine ⟨_, .cons (n := m % 2 ^ f.coins) rfl (arith_step env .add f d t c (m / 2 ^ f.coins) _), ?_⟩
+    have v := value (m % 2 ^ f.coins) (m / 2 ^ f.coins)
+    rw [Nat.mod_mod, Nat.mod_eq_of_lt hj, Nat.div_add_mod] at v
+    exact v
+
+/-! ## Values -/
+
+/-- The value that the operation writes with the choice number `n`. -/
+def wideValue (env : FPEnv) (o : FPWide) (a b c : Nat) (s : Regs) (n : Nat) : Value o.format.width :=
+  siteValue₃ o.format.width (o.run env) (n % 2 ^ o.coins) (s o.format.width a) (s o.format.width b) (s o.format.width c)
+
+theorem wide_writes (env : FPEnv) (o : FPWide) (d a b c : Nat) :
+    ((FPInst.wide o d a b c).compile env).Writes o.format.width d (wideValue env o a b c) := fun _ _ => rfl
+
+theorem wide_step (env : FPEnv) (o : FPWide) (d a b c n : Nat) (s : Regs) :
+    Runs (compileAll env [.wide o d a b c]) s (some (s.set o.format.width d (wideValue env o a b c s n))) :=
+  Runs.one (wide_writes env o d a b c s n)
+
+theorem siteValue₃_refines {v w : Nat} {run : Nat → Nat → Nat → Nat → Nat} (n : Nat) {x x' y y' z z' : Value v}
+    (r : GMIR.Refines x x') (s : GMIR.Refines y y') (t : GMIR.Refines z z') :
+    GMIR.Refines (siteValue₃ w run n x y z) (siteValue₃ w run n x' y' z') := by
+  rcases refines_iff.1 r with p | p
+  · rw [p]; exact True.intro
+  · rcases refines_iff.1 s with q | q
+    · rw [q]; cases x <;> exact True.intro
+    · rcases refines_iff.1 t with u | u
+      · rw [u]; cases x <;> cases y <;> exact True.intro
+      · rw [p, q, u]; exact Refines.refl _
+
+/-- The result for the choice `k` that each environment has: all outcomes are one, and the NaN is no extra one. -/
+def FPWide.fixed (o : FPWide) (x y z k : Nat) : Option Nat :=
+  if o.format ∈ FPFormat.all then
+    match o.outcomes (k % 2 == 1) (k / 2 ^ o.format.coins % 2 == 1) x y z with
+    | [] => none
+    | v :: vs => if vs.all (· == v) then nanFixed o.format v (o.ins x y z) (k % 2 ^ o.format.coins) else none
+  else none
+
+theorem FPWide.fixed_run {o : FPWide} {x y z k c : Nat} (h : o.fixed x y z k = some c) (env : FPEnv) :
+    o.run env x y z (k % 2 ^ o.coins) = c := by
+  unfold FPWide.fixed at h
+  split at h
+  · next mem =>
+    obtain ⟨v, m, e⟩ := o.run_outcome env mem x y z k
+    rw [e]
+    split at h
+    · cases h
+    · next w ws list =>
+      split at h
+      · next all =>
+        rw [list] at m
+        have same : v = w := by
+          rcases List.mem_cons.1 m with rfl | m
+          · rfl
+          · exact eq_of_beq (List.all_eq_true.1 all v m)
+        subst same
+        exact nanFixed_run h _
+      · cases h
+  · cases h
+
+/-! ## Steps -/
+
+/-- An old operation without a partner. The proof selects the choice `n`. -/
+theorem FPSim.select₃ {D D' : Rel} {F : List OldFact} {o : FPWide} {d a b c : Nat} {ys cs : List Nat}
+    (H : ∀ env so sn, D.Holds so sn → FactsHold env F so → ∃ n,
+      (∀ y ∈ ys, GMIR.Refines (wideValue env o a b c so n) (sn o.format.width y)) ∧
+      ∀ k ∈ cs, wideValue env o a b c so n = constVal o.format.width k)
+    (ok : frameOK D [(o.format.width, d)] [] (ys.map fun y => (o.format.width, d, y))
+      (cs.map fun k => (o.format.width, d, k)) [] D' = true) :
+    FPSim D F [.wide o d a b c] [] D' (keepFacts [.wide o d a b c] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  obtain ⟨n, rel, con⟩ := H env so sn hd hf
+  have r := wide_step env o d a b c n so
+  refine .inr ⟨_, sn, r, rfl, ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) ?_ ?_ (by simp)
+  · intro w p q m
+    simp only [List.mem_map, Prod.mk.injEq] at m
+    obtain ⟨y, m, rfl, rfl, rfl⟩ := m
+    rw [Regs.set_same]; exact rel y m
+  · intro w p q m
+    simp only [List.mem_map, Prod.mk.injEq] at m
+    obtain ⟨k, m, rfl, rfl, rfl⟩ := m
+    rw [Regs.set_same]; exact con k m
+
+/-- One operation of the old side only. -/
+theorem FPSim.old₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c : Nat}
+    (ok : frameOK D [(o.format.width, d)] [] [] [] [] D' = true) :
+    FPSim D F [.wide o d a b c] [] D' (keepFacts [.wide o d a b c] F) :=
+  .select₃ (ys := []) (cs := []) (fun _ _ _ _ _ => ⟨0, by simp, by simp⟩) ok
+
+/-- One operation of the new side only. -/
+theorem FPSim.new₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c : Nat}
+    (ok : frameOK D [] [(o.format.width, d)] [] [] [] D' = true) : FPSim D F [] [.wide o d a b c] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  exact .inr ⟨so, _, .nil so, e.symm.trans (wide_writes env o d a b c sn n),
+    hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) (by simp), hf⟩
+
+/-- The facts after an operation that writes `d`. No operand can be `d`. -/
+def siteFacts₃ (o : FPWide) (d a b c : Nat) (F : List OldFact) : List OldFact :=
+  if a = d ∨ b = d ∨ c = d then keepFacts [.wide o d a b c] F
+  else .wide o a b c d :: keepFacts [.wide o d a b c] F
+
+theorem siteFacts₃_hold {env : FPEnv} {F : List OldFact} {o : FPWide} {d a b c n : Nat} {s : Regs}
+    (h : FactsHold env F s) :
+    FactsHold env (siteFacts₃ o d a b c F) (s.set o.format.width d (wideValue env o a b c s n)) := by
+  have r := wide_step env o d a b c n s
+  unfold siteFacts₃
+  split
+  · exact h.keep r
+  · next ne =>
+    rw [not_or, not_or] at ne
+    intro g m
+    rcases List.mem_cons.1 m with rfl | m
+    · refine ⟨n, ?_⟩
+      rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ fun e => ne.1 e.2, Regs.set_other _ _ _ _ _ _ fun e => ne.2.1 e.2,
+        Regs.set_other _ _ _ _ _ _ fun e => ne.2.2 e.2]
+      rfl
+    · exact h.keep r g m
+
+/-- One operation on both sides with related operands. The old choice is the new one. -/
+theorem FPSim.site₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d d' a a' b b' c c' : Nat}
+    (ra : D.related o.format.width a a' = true) (rb : D.related o.format.width b b' = true)
+    (rc : D.related o.format.width c c' = true)
+    (ok : frameOK D [(o.format.width, d)] [(o.format.width, d')] [(o.format.width, d, d')] [] [] D' = true) :
+    FPSim D F [.wide o d a b c] [.wide o d' a' b' c'] D' (siteFacts₃ o d a b c F) := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  refine .inr ⟨_, _, wide_step env o d a b c n so, e.symm.trans (wide_writes env o d' a' b' c' sn n), ?_, siteFacts₃_hold hf⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w p q mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  simp only [Regs.set_same]
+  exact siteValue₃_refines _ (hd.related ra) (hd.related rb) (hd.related rc)
+
+/-- A second old operation on the operands of an earlier one repeats its choice. -/
+theorem FPSim.twin₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c e y : Nat}
+    (mem : decide (OldFact.wide o a b c e ∈ F) = true) (rel : D.related o.format.width e y = true)
+    (ok : frameOK D [(o.format.width, d)] [] [(o.format.width, d, y)] [] [] D' = true) :
+    FPSim D F [.wide o d a b c] [] D' (keepFacts [.wide o d a b c] F) := by
+  refine .select₃ (ys := [y]) (cs := []) (fun env so sn hd hf => ?_) ok
+  obtain ⟨n, h⟩ := hf _ (of_decide_eq_true mem)
+  refine ⟨n, fun z m => ?_, by simp⟩
+  cases List.mem_singleton.1 m
+  have h : so o.format.width e = wideValue env o a b c so n := h
+  rw [← h]
+  exact hd.related rel
+
+/-- An old operation on the constants `x`, `y` and `z` gives the constant `r` with the choice `k`, in each environment. The
+    new side has `r` in each register of `ys`. -/
+theorem FPSim.constant₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c x y z k r : Nat} {ys : List Nat}
+    (value : (o.fixed (x % 2 ^ o.format.width) (y % 2 ^ o.format.width) (z % 2 ^ o.format.width) k == some r) = true)
+    (ka : decide ((o.format.width, a, x) ∈ D.oldConst) = true) (kb : decide ((o.format.width, b, y) ∈ D.oldConst) = true)
+    (kc : decide ((o.format.width, c, z) ∈ D.oldConst) = true)
+    (same : (ys.all fun t => decide ((o.format.width, t, r) ∈ D.newConst)) = true)
+    (ok : frameOK D [(o.format.width, d)] [] (ys.map fun t => (o.format.width, d, t)) [(o.format.width, d, r)] [] D' = true) :
+    FPSim D F [.wide o d a b c] [] D' (keepFacts [.wide o d a b c] F) := by
+  refine .select₃ (ys := ys) (cs := [r]) (fun env so sn hd _ => ⟨k, ?_⟩) ok
+  have v : wideValue env o a b c so k = constVal o.format.width r := by
+    unfold wideValue
+    rw [hd.oldConst _ _ _ (of_decide_eq_true ka), hd.oldConst _ _ _ (of_decide_eq_true kb),
+      hd.oldConst _ _ _ (of_decide_eq_true kc)]
+    simp only [siteValue₃, constVal, BitVec.toNat_ofNat, FPWide.fixed_run (eq_of_beq value) env]
+  refine ⟨fun t m => ?_, fun t m => by cases List.mem_singleton.1 m; exact v⟩
+  rw [v, hd.newConst _ _ _ (of_decide_eq_true (List.all_eq_true.1 same t m))]
+  exact .refl _
+
+/-- The one number that the operation gives for each choice and for each reading. -/
+def FPWide.exact (o : FPWide) (x y z : Nat) : Option Nat :=
+  match o.outcomes true true x y z with
+  | some v :: vs => if vs.all (· == some v) then some v else none
+  | _ => none
+
+theorem FPWide.exact_run {o : FPWide} (mem : o.format ∈ FPFormat.all) {x y z c : Nat} (h : o.exact x y z = some c)
+    (env : FPEnv) (n : Nat) : o.run env x y z (n % 2 ^ o.coins) = c := by
+  obtain ⟨v, m, e⟩ := o.run_outcome env mem x y z n
+  have m := o.outcomes_every _ _ _ _ _ m
+  rw [e]
+  unfold FPWide.exact at h
+  split at h
+  · next w ws list =>
+    split at h
+    · next all =>
+      cases h
+      rw [list] at m
+      rcases List.mem_cons.1 m with rfl | m
+      · rfl
+      · cases eq_of_beq (List.all_eq_true.1 all v m); rfl
+    · cases h
+  · cases h
+
+/-- A new operation on constants with one number as its result. -/
+theorem FPSim.newConstant₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c x y z r : Nat}
+    (format : decide (o.format ∈ FPFormat.all) = true)
+    (value : (o.exact (x % 2 ^ o.format.width) (y % 2 ^ o.format.width) (z % 2 ^ o.format.width) == some r) = true)
+    (ka : decide ((o.format.width, a, x) ∈ D.newConst) = true) (kb : decide ((o.format.width, b, y) ∈ D.newConst) = true)
+    (kc : decide ((o.format.width, c, z) ∈ D.newConst) = true)
+    (ok : frameOK D [] [(o.format.width, d)] [] [] [(o.format.width, d, r)] D' = true) :
+    FPSim D F [] [.wide o d a b c] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  have v : wideValue env o a b c sn n = constVal o.format.width r := by
+    unfold wideValue
+    rw [hd.newConst _ _ _ (of_decide_eq_true ka), hd.newConst _ _ _ (of_decide_eq_true kb),
+      hd.newConst _ _ _ (of_decide_eq_true kc)]
+    simp only [siteValue₃, constVal, BitVec.toNat_ofNat, FPWide.exact_run (of_decide_eq_true format) (eq_of_beq value) env]
+  refine .inr ⟨so, _, .nil so, e.symm.trans (wide_writes env o d a b c sn n), ?_, hf⟩
+  refine hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) ?_
+  intro w p q m
+  simp only [List.mem_singleton, Prod.mk.injEq] at m
+  obtain ⟨rfl, rfl, rfl⟩ := m
+  rw [Regs.set_same, v]
+
+/-- The same for G_FADD, G_FSUB, G_FMUL and G_FDIV. -/
+theorem FPSim.newConstant₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b x y r : Nat}
+    (value : (f.arithExact op (x % 2 ^ f.width) (y % 2 ^ f.width) == some r) = true)
+    (ka : decide ((f.width, a, x) ∈ D.newConst) = true) (kb : decide ((f.width, b, y) ∈ D.newConst) = true)
+    (ok : frameOK D [] [(f.width, d)] [] [] [(f.width, d, r)] D' = true) : FPSim D F [] [.arith op f d a b] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  have v : arithValue env op f a b sn n = constVal f.width r := by
+    unfold arithValue
+    rw [hd.newConst _ _ _ (of_decide_eq_true ka), hd.newConst _ _ _ (of_decide_eq_true kb)]
+    simp only [siteValue₂, constVal, BitVec.toNat_ofNat, arithExact_run (eq_of_beq value) env]
+  refine .inr ⟨so, _, .nil so, e.symm.trans (arith_writes env op f d a b sn n), ?_, hf⟩
+  refine hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) ?_
+  intro w p q m
+  simp only [List.mem_singleton, Prod.mk.injEq] at m
+  obtain ⟨rfl, rfl, rfl⟩ := m
+  rw [Regs.set_same, v]
+
+/-! ## 29B12: replacements and equal operands -/
+
+private theorem NaNAllowed.wider {f : FPFormat} {e e' : Nat → Bool} {ins : List (Nat × Nat)} {y : Nat}
+    (le : ∀ p, e p = true → e' p = true) (a : NaNAllowed f e ins y) : NaNAllowed f e' ins y := by
+  cases a with
+  | preferred s => exact .preferred s
+  | quieting s m => exact .quieting s m
+  | unchanged s m n => exact .unchanged s m n
+  | extra s l t => exact .extra s l (le _ t)
+
+/-- LangRef.md, `llvm.minnum`: it "can be refined into `llvm.minimumnum`, as the latter exhibits a subset of behaviors of the
+    former". This holds for each reading of `minnum`, and the same is true for the maximum. -/
+def FPExtreme.relaxes (op op' : FPExtreme) : Bool := op == .minnum && op' == .minimumnum || op == .maxnum && op' == .maximumnum
+
+theorem relax_results {op op' : FPExtreme} (pair : op.relaxes op' = true) {f : FPFormat} (h : f ∈ FPFormat.all) (env : FPEnv)
+    (x y n : Nat) : ∃ k, k < 2 ^ FPExtreme.coins f ∧ extremeRun env op f x y k = extremeRun env op' f x y n := by
+  have pair : op = .minnum ∧ op' = .minimumnum ∨ op = .maxnum ∧ op' = .maximumnum := by
+    simpa [FPExtreme.relaxes] using pair
+  have rules : op.rule = .num ∧ op'.rule = .number ∧ op.isMax = op'.isMax := by
+    rcases pair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact ⟨rfl, rfl, rfl⟩
+  have pos : 0 < 2 ^ FPExtreme.coins f := Nat.two_pow_pos _
+  have zero : (0 % 2 == 1) = false := rfl
+  cases nx : f.isNaN x <;> cases ny : f.isNaN y
+  · refine ⟨0, pos, ?_⟩
+    simp only [extremeRun, nx, ny, rules, zero, Bool.and_false, Bool.false_eq_true, ite_false, ite_true, reduceCtorEq]
+  · refine ⟨0, pos, ?_⟩
+    simp only [extremeRun, nx, ny, rules, zero, Nat.zero_div, Bool.and_false, Bool.false_eq_true, ite_false, ite_true, ite_self]
+  · refine ⟨0, pos, ?_⟩
+    simp only [extremeRun, nx, ny, rules, zero, Nat.zero_div, Bool.and_false, Bool.false_eq_true, ite_false, ite_true, ite_self]
+  · refine (extremeRun_both_iff h nx ny).2 ?_
+    have e : extremeRun env op' f x y n = nanResult f (op'.extra env f [x, y]) (f.nans [x, y]) (n % 2 ^ f.coins) := by
+      simp only [extremeRun, nx, ny, rules, ite_true, ite_false, reduceCtorEq]
+    rw [e, ite_eq_right (by rw [rules.1]; decide)]
+    refine (nanResult_allowed _ _ _ _).wider fun p t => ?_
+    rcases pair with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+      simp only [FPExtreme.extra, FPExtreme.wider, Bool.and_self, Bool.and_eq_true] at t ⊢ <;> exact t.2
+
+private theorem set_refines {w p q : Nat} {s t : Regs} {x y : Value w} (r : GMIR.Refines x y) :
+    GMIR.Refines ((s.set w p x) w p) ((t.set w q y) w q) := by
+  rw [Regs.set_same, Regs.set_same]; exact r
+
+/-- `G_FMINNUM` on the old side, `G_FMINIMUMNUM` on the new side. -/
+theorem FPSim.relax₃ {D D' : Rel} {F : List OldFact} (op op' : FPExtreme) {f : FPFormat} {d d' a a' b b' : Nat}
+    (format : decide (f ∈ FPFormat.all) = true) (pair : op.relaxes op' = true)
+    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.wide (.extreme op f) d a b b] [.wide (.extreme op' f) d' a' b' b'] D'
+      (keepFacts [.wide (.extreme op f) d a b b] F) := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  have rel : ∃ k, GMIR.Refines (wideValue env (.extreme op f) a b b so k) (wideValue env (.extreme op' f) a' b' b' sn n) := by
+    have ha := hd.related ra
+    have hb := hd.related rb
+    show ∃ k, GMIR.Refines (siteValue₃ f.width _ (k % 2 ^ FPExtreme.coins f) (so f.width a) (so f.width b) (so f.width b))
+      (siteValue₃ f.width _ (n % 2 ^ FPExtreme.coins f) (sn f.width a') (sn f.width b') (sn f.width b'))
+    cases va : so f.width a with
+    | poison => exact ⟨0, True.intro⟩
+    | val x =>
+      cases vb : so f.width b with
+      | poison => exact ⟨0, True.intro⟩
+      | val y =>
+        rw [va] at ha; rw [vb] at hb
+        rw [← (refines_iff.1 ha).resolve_left (by simp), ← (refines_iff.1 hb).resolve_left (by simp)]
+        obtain ⟨k, lt, e⟩ := relax_results pair (of_decide_eq_true format) env x.toNat y.toNat (n % 2 ^ FPExtreme.coins f)
+        refine ⟨k, ?_⟩
+        simp only [siteValue₃, Nat.mod_eq_of_lt lt, FPWide.run, e]
+        exact .refl _
+  obtain ⟨k, rel⟩ := rel
+  have r := wide_step env (.extreme op f) d a b b k so
+  refine .inr ⟨_, _, r, e.symm.trans (wide_writes env (.extreme op' f) d' a' b' b' sn n), ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w p q mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  exact set_refines (w := f.width) rel
+
+/-- "Unchanged NaN propagation" for the operand `x`. -/
+theorem unchanged_nan {f : FPFormat} (h : f ∈ FPFormat.all) {extra : Nat → Bool} {xs : List Nat} {x : Nat}
+    (lt : x < 2 ^ f.width) (n : f.isNaN x = true) (mem : x ∈ xs) : NaNAllowed f extra (f.nans xs) x := by
+  have e := FPFormat.nan_fields h lt n
+  have mem' : (f.quietBit x, f.payload x) ∈ f.nans xs := List.mem_map.2 ⟨x, List.mem_filter.2 ⟨mem, n⟩, rfl⟩
+  have s : f.sign x < 2 := Nat.mod_lt _ (by decide)
+  have a := NaNAllowed.unchanged (f := f) (extra := extra) s mem' fun q p => by
+    have d := Nat.div_add_mod (f.fraction x) (2 ^ (f.frac - 1))
+    have w : f.fraction x = 0 := by
+      rw [← d]
+      show 2 ^ (f.frac - 1) * f.quietBit x + f.payload x = 0
+      rw [q, p, Nat.mul_zero]
+    simp [FPFormat.isNaN, w] at n
+  rwa [e] at a
+
+/-- The minimum and the maximum of `x` and `x`. An IEEE operation must return a quiet NaN for a signaling one. -/
+theorem extremeRun_self (env : FPEnv) {op : FPExtreme} (r : op.rule ≠ .ieee) {f : FPFormat} (h : f ∈ FPFormat.all) {x : Nat}
+    (lt : x < 2 ^ f.width) : ∃ n, n < 2 ^ FPExtreme.coins f ∧ extremeRun env op f x x n = x := by
+  cases n : f.isNaN x with
+  | false =>
+    refine ⟨0, Nat.two_pow_pos _, ?_⟩
+    simp only [extremeRun, n, FPFormat.pick_self, Bool.false_eq_true, ite_false, ite_self]
+  | true =>
+    refine (extremeRun_both_iff h n n).2 ?_
+    rw [ite_eq_right r]
+    exact unchanged_nan h lt n (by simp)
+
+/-- An operation that returns its operand `x`, if the other operands are the constants `cs` or `x` too. -/
+private theorem kept_wide {D : Rel} {so sn : Regs} {env : FPEnv} {o : FPWide} {a b c x y : Nat} (hd : D.Holds so sn)
+    (rel : D.related o.format.width x y = true) (poison : so o.format.width x = .poison → wideValue env o a b c so 0 = .poison)
+    (value : ∀ v : BitVec o.format.width, so o.format.width x = .val v → ∃ n, wideValue env o a b c so n = .val v) :
+    ∃ n, (∀ t ∈ [y], GMIR.Refines (wideValue env o a b c so n) (sn o.format.width t)) ∧
+      ∀ k ∈ ([] : List Nat), wideValue env o a b c so n = constVal o.format.width k := by
+  have r := hd.related rel
+  cases e : so o.format.width x with
+  | poison => exact ⟨0, fun t m => by rw [poison e]; exact True.intro, by simp⟩
+  | val v =>
+    obtain ⟨n, h⟩ := value v e
+    refine ⟨n, fun t m => ?_, by simp⟩
+    cases List.mem_singleton.1 m
+    rw [h, ← e]; exact r
+
+theorem FPSim.same₃ {D D' : Rel} {F : List OldFact} (op : FPExtreme) {f : FPFormat} {d x y : Nat}
+    (format : decide (f ∈ FPFormat.all) = true) (rule : decide (op.rule ≠ .ieee) = true) (rel : D.related f.width x y = true)
+    (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
+    FPSim D F [.wide (.extreme op f) d x x x] [] D' (keepFacts [.wide (.extreme op f) d x x x] F) := by
+  refine .select₃ (o := .extreme op f) (ys := [y]) (cs := []) (fun env so sn hd _ => kept_wide hd rel ?_ ?_) ok
+  · intro p
+    have p : so f.width x = .poison := p
+    show siteValue₃ f.width _ _ (so f.width x) _ _ = _
+    rw [p]; rfl
+  · intro (v : BitVec f.width) e
+    have e : so f.width x = .val v := e
+    obtain ⟨n, lt, h⟩ := extremeRun_self env (of_decide_eq_true rule) (of_decide_eq_true format) v.isLt
+    refine ⟨n, ?_⟩
+    show siteValue₃ f.width _ (n % 2 ^ FPExtreme.coins f) (so f.width x) (so f.width x) (so f.width x) = _
+    rw [e]
+    simp only [siteValue₃, Nat.mod_eq_of_lt lt, FPWide.run, h, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    rfl
+
+/-! ## G_FMA with 1 and -0 -/
+
+/-- `x * 1 + -0` and `1 * x + -0`, for both readings of `bf16`. -/
+theorem fmaValue_one {f : FPFormat} (h : f ∈ FPFormat.all) (twice : Bool) {x : Nat} (lt : x < 2 ^ f.width)
+    (n : f.isNaN x = false) :
+    fmaValue twice f x f.oneBits (f.zero 1) = some x ∧ fmaValue twice f f.oneBits x (f.zero 1) = some x := by
+  unfold fmaValue
+  split
+  · next c =>
+    obtain ⟨_, rfl⟩ := c
+    have lx : x * 65536 < 2 ^ FPFormat.single.width := by
+      have : x < 65536 := lt
+      show _ < 4294967296; omega
+    have nx : FPFormat.single.isNaN (x * 65536) = false := by
+      have l : x < 65536 := lt
+      simp only [FPFormat.isNaN, FPFormat.exponent, FPFormat.fraction, FPFormat.bfloat, FPFormat.single, FPFormat.top, Nat.reducePow,
+        Nat.reduceSub, Bool.and_eq_false_iff, beq_eq_false_iff_ne, bne_eq_false_iff_eq] at n ⊢
+      omega
+    have one : FPFormat.bfloat.oneBits * 65536 = FPFormat.single.oneBits := by decide +kernel
+    have zero : FPFormat.bfloat.zero 1 * 65536 = FPFormat.single.zero 1 := by decide +kernel
+    have mem : FPFormat.single ∈ FPFormat.all := by decide
+    rw [one, zero, FPFormat.fused_mul mem, FPFormat.fused_mul mem, FPFormat.arith_mul_one mem lx nx,
+      FPFormat.arith_one_mul mem lx nx]
+    simp only [Option.map_some, bfloat_round (show x < 65536 from lt), and_self]
+  · rw [FPFormat.fused_mul h, FPFormat.fused_mul h]
+    exact ⟨FPFormat.arith_mul_one h lt n, FPFormat.arith_one_mul h lt n⟩
+
+theorem fmaRun_one (env : FPEnv) {f : FPFormat} (h : f ∈ FPFormat.all) (left : Bool) {x : Nat} (lt : x < 2 ^ f.width) :
+    ∃ n, n < 2 ^ f.coins ∧
+      (if left then fmaRun env f f.oneBits x (f.zero 1) n else fmaRun env f x f.oneBits (f.zero 1) n) = x := by
+  have con := FPFormat.constants f h
+  have nz : f.isNaN (f.zero 1) = false := con.2.2.2.1
+  have n1 : f.isNaN f.oneBits = false := con.2.2.2.2.2.2.2.2.2.2.2.2
+  cases n : f.isNaN x with
+  | false =>
+    refine ⟨0, Nat.two_pow_pos _, ?_⟩
+    obtain ⟨p, q⟩ := fmaValue_one h env.doubled lt n
+    cases left <;> simp only [fmaRun, n, nz, n1, p, q, Bool.or_self, Bool.false_eq_true, ite_true, ite_false]
+  | true =>
+    cases left with
+    | true =>
+      simp only [ite_true]
+      exact (fmaRun_nan_iff h (by simp only [n, Bool.or_true, Bool.true_or, ite_true])).2 (unchanged_nan h lt n (by simp))
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      exact (fmaRun_nan_iff h (by simp only [n, Bool.true_or, ite_true])).2 (unchanged_nan h lt n (by simp))
+
+/-- `fma x, 1, -0` or, with `left`, `fma 1, x, -0`: the new side uses `x`. This holds for each `x`, also for a NaN. -/
+theorem FPSim.keep₃ {D D' : Rel} {F : List OldFact} (left : Bool) {f : FPFormat} {d x k z y : Nat}
+    (format : decide (f ∈ FPFormat.all) = true) (one : decide ((f.width, k, f.oneBits) ∈ D.oldConst) = true)
+    (zero : decide ((f.width, z, f.zero 1) ∈ D.oldConst) = true) (rel : D.related f.width x y = true)
+    (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
+    FPSim D F [.wide (.fma f) d (if left then k else x) (if left then x else k) z] [] D'
+      (keepFacts [.wide (.fma f) d (if left then k else x) (if left then x else k) z] F) := by
+  have h := of_decide_eq_true format
+  have small : ∀ f ∈ FPFormat.all, f.zero 1 < 2 ^ f.width ∧ f.oneBits < 2 ^ f.width := by decide +kernel
+  have s := small f h
+  refine .select₃ (o := .fma f) (ys := [y]) (cs := []) (fun env so sn hd _ => kept_wide hd rel ?_ ?_) ok
+  · intro p
+    have p : so f.width x = .poison := p
+    have k1 := hd.oldConst _ _ _ (of_decide_eq_true one)
+    show siteValue₃ f.width _ _ (so f.width _) (so f.width _) (so f.width z) = _
+    cases left <;> simp only [Bool.false_eq_true, ite_true, ite_false, p, k1] <;> rfl
+  · intro (v : BitVec f.width) e
+    have e : so f.width x = .val v := e
+    have k1 := hd.oldConst _ _ _ (of_decide_eq_true one)
+    have k0 := hd.oldConst _ _ _ (of_decide_eq_true zero)
+    obtain ⟨n, lt, r⟩ := fmaRun_one env h left v.isLt
+    refine ⟨n, ?_⟩
+    show siteValue₃ f.width _ (n % 2 ^ f.coins) (so f.width _) (so f.width _) (so f.width z) = _
+    cases left <;> simp only [Bool.false_eq_true, ite_true, ite_false] at r ⊢ <;>
+      rw [e, k1, k0] <;>
+      simp only [siteValue₃, constVal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt s.1, Nat.mod_eq_of_lt s.2, Nat.mod_eq_of_lt lt,
+        FPWide.run, r, BitVec.ofNat_toNat, BitVec.setWidth_eq] <;> rfl
+
+end GMIR

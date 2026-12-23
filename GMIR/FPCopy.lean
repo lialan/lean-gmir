@@ -43,8 +43,8 @@ def uses : FPInst → List (Nat × Nat)
   | .canonIn _ _ f _ src => [(f.width, src)]
   | .int _ v _ _ src => [(v, src)]
   | .canon f _ src | .root f _ src | .flip f _ src => [(f.width, src)]
-  | .arith _ f _ a b | .extreme _ f _ a b => [(f.width, a), (f.width, b)]
-  | .fused _ f _ a b c => [(f.width, a), (f.width, b), (f.width, c)]
+  | .arith _ f _ a b => [(f.width, a), (f.width, b)]
+  | .wide o _ a b c => [(o.format.width, a), (o.format.width, b), (o.format.width, c)]
 
 /-- The instruction does not read or write the register. A choice site of 2.6 has no reading here. -/
 def clear (r : Nat × Nat) : FPInst → Bool
@@ -185,9 +185,9 @@ theorem step_same {env : FPEnv} {i : FPInst} {D : List (Nat × Nat)} {s s' : Reg
       | cons d D => exact absurd (c d (.head _)) (by simp [clear])
   | cast | castIn | canon | canonIn | root | flip | int =>
     exact .inr ⟨_, _, rfl, rfl, put h (congrArg _ (read (.head _)))⟩
-  | arith | extreme =>
+  | arith =>
     exact .inr ⟨_, _, rfl, rfl, put h (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))⟩
-  | fused =>
+  | wide =>
     exact .inr ⟨_, _, rfl, rfl, put h (congr (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))
       (read (.tail _ (.tail _ (.head _)))))⟩
 
@@ -277,11 +277,11 @@ theorem step_tracks {env : FPEnv} {i : FPInst} {T : Taint} {s : Regs} (n : Nat) 
     refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false]
     rw [siteValue_poison]; exact h _ _
-  | arith | extreme =>
+  | arith =>
     refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true]
     rw [siteValue₂_poison]; exact or_congr (h _ _) (h _ _)
-  | fused =>
+  | wide =>
     refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true]
     rw [siteValue₃_poison]; exact or_congr (h _ _) (or_congr (h _ _) (h _ _))
@@ -321,9 +321,8 @@ def copyInst (M : Names) (k : Nat) : FPInst → Option FPInst
   | .flip f _ x => (M f.width x).map fun x => .flip f k x
   | .int s v f _ x => (M v x).map fun x => .int s v f k x
   | .arith op f _ a b => (M f.width a).bind fun a => (M f.width b).map fun b => .arith op f k a b
-  | .extreme op f _ a b => (M f.width a).bind fun a => (M f.width b).map fun b => .extreme op f k a b
-  | .fused op f _ a b c => (M f.width a).bind fun a => (M f.width b).bind fun b => (M f.width c).map fun c =>
-      .fused op f k a b c
+  | .wide o _ a b c => (M o.format.width a).bind fun a => (M o.format.width b).bind fun b => (M o.format.width c).map fun c =>
+      .wide o k a b c
 
 /-- A COPY, and a G_SELECT with one register at both inputs. The last instruction of a value flag has that form. -/
 def alias (M : Names) : FPInst → Option Nat
@@ -408,12 +407,12 @@ theorem copyInst_step {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i =
     obtain ⟨x, ex, rfl⟩ := e
     refine ⟨_, _, rfl, rfl, ?_⟩
     exact at_new (siteValue_refines _ (h _ _ _ ex).2)
-  | arith | extreme =>
+  | arith =>
     simp only [copyInst, Option.bind_eq_some_iff, Option.map_eq_some_iff] at e
     obtain ⟨x, ex, y, ey, rfl⟩ := e
     refine ⟨_, _, rfl, rfl, ?_⟩
     exact at_new (siteValue₂_refines _ (h _ _ _ ex).2 (h _ _ _ ey).2)
-  | fused =>
+  | wide =>
     simp only [copyInst, Option.bind_eq_some_iff, Option.map_eq_some_iff] at e
     obtain ⟨x, ex, y, ey, z, ez, rfl⟩ := e
     refine ⟨_, _, rfl, rfl, ?_⟩

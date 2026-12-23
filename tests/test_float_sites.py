@@ -428,8 +428,8 @@ class Lean(unittest.TestCase):
                 rows += [f"canonRun env {names[a]} {x} {n}", f"canonRun one {names[a]} {x} {n}", f"{names[a]}.classBit {x}"]
                 want += [rf.Canon(Env(), a)(x, n), rf.Canon(Env(canonical={a.name: (1, 5)}), a)(x, n), a.class_bit(x)]
         text = ("import GMIR.FPSemantics\nopen GMIR Lean\n"
-                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, false, false, false, false, false, false⟩\n"
-                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5), false, false, false, false, false, false⟩\n"
+                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, false, false, false, false, false, false, false⟩\n"
+                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5), false, false, false, false, false, false, false⟩\n"
                 f"#eval IO.println (toJson ([{', '.join(rows)}] : List Nat)).compress\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

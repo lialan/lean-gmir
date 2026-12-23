@@ -13,6 +13,8 @@ The formats and the NaN rules are in [formats.md](formats.md).
 | Proof rules for a function | [FPArithRules.lean](../../GMIR/FPArithRules.lean) |
 | Import and executor | [region_float.py](../../integration/region_float.py), [float_ops.py](../../integration/float_ops.py), [float_arith.py](../../integration/float_arith.py) |
 
+The other part of batch B is in [fused.md](fused.md).
+
 ## Meaning
 
 The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
@@ -73,6 +75,7 @@ with that definition.
 | `fold` | An operation on two constants. The proof names one choice that each target has |
 | `constant` | The same for `G_FSQRT` |
 | `keep`, `keepLeft` | `x + -0`, `-0 + x`, `x - +0`, `x * 1`, `1 * x` and `x / 1` give `x`. For a NaN operand, LangRef permits the unchanged NaN |
+| `newFold` | A new operation on two constants that has one number as its result |
 | `twin` | A second equal operation repeats the choice of the first one |
 | `old`, `new` | No later instruction needs the result |
 

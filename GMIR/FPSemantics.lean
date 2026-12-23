@@ -194,12 +194,7 @@ structure FPEnv where
       target keeps payloads. The encoding is one constant of the target, so two
       executions of `canonicalize` cannot give two NaNs. The pin does not name it. -/
   canonical : FPFormat → Option (Nat × Nat)
-  /-- The two points of `G_FMINNUM` and `G_FMAXNUM` on which the sources of the pin do not agree:
-      the result for -0 and +0 can be either one, and a signaling NaN with a number can give a NaN.
-      GMIR/FPExtreme.lean has the texts. -/
-  zeros : Bool
-  signaling : Bool
-  /-- GMIR/FPMode.lean uses the other fields. The sources of the pin do not agree on them.
+  /-- GMIR/FPMode.lean uses this field and the next three. The sources of the pin do not agree on them.
       A conversion with `bf16` reads its operand as the lowering of the pin does: a direct conversion from or to `f32`
       reads the bits, and an extension to `f64` reads the widened value in the mode of `f32`. A conversion from `f64` has an
       `f32` value between the two formats, in the modes of `f32` (`viaSingle`). -/
@@ -212,6 +207,12 @@ structure FPEnv where
       `bf16`. It reads a subnormal `f32` value as zero in the input mode of `f32`, as LangRef.md states. Without this
       field it reads the bits, as its own lowering does. -/
   stepped : Bool
+  /-- `G_FMINNUM` and `G_FMAXNUM` can return either zero for -0 and +0 (GMIR/FPExtreme.lean has the texts). -/
+  zeros : Bool
+  /-- `G_FMINNUM` and `G_FMAXNUM` can return a NaN for a signaling NaN and a number. -/
+  signaling : Bool
+  /-- `G_FMA` of `bf16` has two roundings: the one of `f32`, then the one of `bf16` (GMIR/FPFused.lean). -/
+  doubled : Bool
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

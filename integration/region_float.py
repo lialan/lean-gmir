@@ -8,11 +8,11 @@
     ("canonIn", given, out, f, w, dst, src)             `canon` in such a mode
     ("arith", op, f, w, dst, a, b)        G_FADD, G_FSUB, G_FMUL or G_FDIV
     ("root", f, w, dst, src)              G_FSQRT
-    ("fused", k, f, w, dst, a, b, c)      G_FMA or G_FMAD
-    ("extreme", op, f, w, dst, a, b)      one of the eight minimum and maximum operations
+    ("wide", op, f, w, dst, a, b, c)      G_FMA, or a minimum or maximum operation, which has its second operand two times
     ("flip", f, w, dst, src)              the choice of `nsz`: a zero can have the other sign
     ("int", op, v, f, w, dst, src)        G_SITOFP or G_UITOFP from v bits to format f. It has one result
 
+G_FMAD has no site of its own. It is G_FMUL and then G_FADD (`fmad_steps` in GMIR/FPWideRules.lean), so `expanded` writes these two.
 The sign operations, the constants and G_BITCAST are bit operations: they have the instructions of region_program.py.
 
 Rules of this module:
@@ -47,14 +47,13 @@ have a meaning they have the effect `nondeterministic-value`, and `region_progra
 sides. The claim is `GMIR.FPProgram.Refines`: it holds for each `FPEnv`, because the model pin does not name the extra NaN
 payloads and the canonical NaN of a target. A refutation is `GMIR.FPProgram.Refuted`: the claim is false for each `FPEnv`.
 A composition can have steps of the kind `float`. `RULES` gives their fields and their Lean text. The other steps have the
-theorem of GMIR/Choice.lean, and `FPSim.base` carries it over. GMIR/FPArithRules.lean has the rules for two operands.
+theorem of GMIR/Choice.lean, and `FPSim.base` carries it over. GMIR/FPArithRules.lean has the rules for two operands, and
+GMIR/FPWideRules.lean those for the sites `wide`.
 
-WAITS FOR 2.6 C2: production proof, refutation and strict replay for another operation of ARITHMETIC and for a flag on an
-operation of `DECIDED`. Such an operation stays an unmodeled operation there, and it blocks each function
-verdict. Arithmetic and G_FCMP have no meaning in another denormal mode.
+WAITS FOR 2.6 C2: production proof, refutation and strict replay for a flag on an operation of `DECIDED`. Such an operation
+blocks each function verdict. Arithmetic and G_FCMP have no meaning in another denormal mode.
 region_float_lanes.py divides vectors into lanes, and region_float_access.py writes the loads and stores, before this
-module reads the graph. `projected` gives no choice to a function with floating-point lanes. WAITS FOR 29G: a source for the
-rounding of G_FMA and G_FMAD in bf16.
+module reads the graph. `projected` gives no choice to a function with floating-point lanes.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
 """
@@ -64,14 +63,14 @@ from typing import NamedTuple
 import families
 import float_boundary
 import float_flags
-import float_fused
 import float_ops
+import float_wide
 from families.floats import CONVERSIONS, MODES
 from family import atom_width
 from float_arith import BINARY, arithmetic, square_root
 from float_format import (BFLOAT, CHOICES, DOUBLE, FORMATS, HALF, SINGLE, Format, Gap, carried, cast_value, constant as constant_bits,
                           format_of, nan_result, rounded, value_at)
-from float_fused import EXTREMA, FUSED
+from float_wide import EXTREMA, FUSED, RELAXED, WIDE
 from mir import Invalid
 # region_graph puts region_core on the path, so it comes before region_choice.
 from region_graph import architecture, check_operands, effects as effects_of, flags_of, integer, opcode_table, read_functions
@@ -89,8 +88,8 @@ from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_te
 
 # The operations that have a choice: a NaN result, or the sign of a zero.
 ARITHMETIC = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, float_flags.FLIP)
-# The operations with a choice for which GMIR/FPProgram.lean and GMIR/FPArithRules.lean have the rules of a composition.
-DECIDED = (*CONVERSIONS, *BINARY, "G_FSQRT")
+# The operations with a choice for which GMIR/FPArithRules.lean and GMIR/FPWideRules.lean have the rules of a composition.
+DECIDED = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
 # These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
 DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, *EXTREMA, "G_FCMP", float_flags.FLIP)
@@ -101,10 +100,10 @@ TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLI
 # If the production path cannot read a function, the effect of each of these operations names its own gap.
 NAMED = (*DECIDED, *COMPARISONS, *region_convert.KEYS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_SELECT")
 # The operations of the production path that need the default environment.
-NEEDS_DEFAULT = ("G_FCMP", *BINARY, "G_FSQRT")
+NEEDS_DEFAULT = ("G_FCMP", *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
 NO_EFFECTS = effects_of()
 # The kinds of sites, with the number of operands.
-OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, fused=3, extreme=2, flip=1, int=1)
+OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, wide=3, flip=1, int=1)
 # The Lean text of a mode or of a format.
 LEAN = {**MODES, **{name: f.lean for name, f in FORMATS.items()}}
 TEST = "(by decide +kernel)"
@@ -501,11 +500,36 @@ def through_single(op, formats, value):
 
 
 def expanded(graph, found):
-    """The graph with a sequence for each conversion with a bf16 side. The production path and `program_of` use it."""
-    steps = {ins["id"]: region_convert.bfloat_steps(ins, found[ins["id"]][0])
-             if ins["id"] in found and through_single(*found[ins["id"]]) else [ins] for ins in graph["instrs"]}
+    """The graph with a sequence for each conversion with a bf16 side and for each G_FMAD. The production path and `program_of`
+    use it."""
+    def sequence(ins):
+        op, formats, value = found.get(ins["id"], (None, (), None))
+        if op == "G_FMAD":
+            return separate(ins, formats)
+        return region_convert.bfloat_steps(ins, op) if op and through_single(op, formats, value) else [ins]
+    steps = {ins["id"]: sequence(ins) for ins in graph["instrs"]}
     return dict(graph, instrs=[x for ins in graph["instrs"] for x in steps[ins["id"]]],
                 blocks=[dict(b, instrs=[x["id"] for i in b["instrs"] for x in steps[i]]) for b in graph["blocks"]])
+
+
+PRODUCT = ".product"     # The name of the G_FMUL of a G_FMAD is the name of the G_FMAD and this text.
+
+
+def separate(ins, formats):
+    """G_FMAD as G_FMUL and then G_FADD (GenericOpcodes.td, `LegalizerHelper::lowerFMad`).
+
+    The product has a register of its own, so another G_FMUL of the function keeps its own NaN. The two are one MIR
+    instruction: see `FPProgram.sequence` for its undefined operands and `both_parts` for its rewrite flags.
+    """
+    product = ins["id"] + PRODUCT
+    return [dict(ins, id=product, opKey=site_key("G_FMUL", formats), reads=ins["reads"][:2]),
+            dict(ins, opKey=site_key("G_FADD", formats), reads=[{"def": product + "#0", "type": ins["defs"][0]}, ins["reads"][2]])]
+
+
+def both_parts(graph, licence):
+    """The licence with the rewrite flags of each G_FMAD on its G_FMUL too. `lowerFMad` gives its flags to both instructions."""
+    names = {ins["id"] for ins in graph["instrs"]}
+    return {part: flags for name, flags in licence.items() for part in (name + PRODUCT, name) if part in names}
 
 
 def operation(key, extra, out, types, printed=()):
@@ -571,9 +595,6 @@ def numeric(key, extra, out, types):
         f, *others = map(format_of, (out, *types))
         if any(g != f for g in others):
             raise Unsupported("fp-format-mismatch: " + key)
-        # LangRef.md, "Floating-Point Semantics", names the IEEE formats. bf16 is not one of them.
-        if key in FUSED and f is BFLOAT:
-            raise Unsupported("fp-rounding-unknown: bf16")
         return key, (f,), None
     first, last = format_of(types[0]), format_of(types[-1])
     if key == "G_FCOPYSIGN" or key in BINARY:
@@ -618,7 +639,8 @@ def conversion(ins):
     names, modes = words[:count], words[count:]
     if modes and (op not in CONVERSIONS or len(modes) != 2 * count or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
         raise Unsupported("unmodeled-opcode")
-    if ins["flags"] or ins["writes"] or len(ins["defs"]) != 1 or not set(names) <= FORMATS.keys() \
+    # `expanded` replaces each G_FMAD, so one that is left has no site.
+    if op == "G_FMAD" or ins["flags"] or ins["writes"] or len(ins["defs"]) != 1 or not set(names) <= FORMATS.keys() \
             or (len(names), len(ins["reads"])) != (count, operands):
         raise Unsupported("unmodeled-opcode")
     a, b = FORMATS[names[0]], FORMATS[names[-1]]
@@ -628,8 +650,7 @@ def conversion(ins):
     if any(width(r["type"]) != a.width for r in ins["reads"]) or width(ins["defs"][0]) != b.width or \
             op == "G_FPEXT" and a.width >= b.width or op == "G_FPTRUNC" and a.width <= b.width:
         raise Unsupported("operand-type")
-    kind = (("arith", BINARY[op]) if op in BINARY else ("fused", FUSED[op]) if op in FUSED else
-            ("extreme", EXTREMA[op]) if op in EXTREMA else ("root",) if op == "G_FSQRT" else
+    kind = (("arith", BINARY[op]) if op in BINARY else ("wide", WIDE[op]) if op in WIDE else ("root",) if op == "G_FSQRT" else
             ("flip",) if op == float_flags.FLIP else
             (("canon" if op == "G_FCANONICALIZE" else "cast") + "In" * bool(modes),))
     return (*kind, *modes, *names, b.width), a.width
@@ -650,7 +671,7 @@ class FPProgram(ChoiceProgram):
     FLOATS = True
 
     def __init__(self, *args, **options):
-        self.sizes, self.licence = {}, {}
+        self.sizes, self.licence, self.shared = {}, {}, {}
         super().__init__(*args, **options)
 
     def instructions(self, ins):
@@ -659,16 +680,24 @@ class FPProgram(ChoiceProgram):
         return found
 
     def sequence(self, ins):
-        """The sites of undefined operands, then the operation."""
+        """The sites of undefined operands, then the operation.
+
+        All operands of one MIR instruction with the same register share its value. So the G_FADD of a G_FMAD reads the
+        sites of the G_FMUL, which is directly before it.
+        """
         found = conversion(ins)
         if found is None:
             return super().instructions(ins)
         head, operand = found
-        sites, reads = self.uses(ins["id"], ins["reads"])
+        taken = self.shared.setdefault(ins["id"].removesuffix(PRODUCT), {})
+        sites, reads = self.uses(ins["id"], ins["reads"], taken)
         dst, atoms = self.names[ins["id"] + "#0"], [self.atom(r) for r in reads]
         if any(a[0] != "in" or atom_width(a) != operand for a in atoms):
             raise Unsupported("unmodeled-opcode")
-        return [*sites, (*head, dst, *(a[1] for a in atoms))]
+        registers = [a[1] for a in atoms]
+        if head[0] == "wide" and len(registers) == 2:
+            registers.append(registers[1])      # `FPWide.extreme` has its second operand two times.
+        return [*sites, (*head, dst, *registers)]
 
     def echo(self):
         """The value that `FPProgram.json` prints."""
@@ -742,23 +771,26 @@ def lean_name(name):
 
 
 def lean_op(inst):
-    """The operation of a site: a `GMIR.FPOp`, or a `GMIR.FPArithOp` and a format."""
+    """The operation of a site: a `GMIR.FPOp`, a `GMIR.FPArithOp` and a format, or a `GMIR.FPWide`."""
     kind, names, _ = fields(inst)
-    require(kind in ("cast", "canon", "castIn", "canonIn", "root", "arith", "int"), "composition float step operation")
+    require(kind in ("cast", "canon", "castIn", "canonIn", "root", "arith", "int", "wide"), "composition float step operation")
+    if kind == "wide":
+        return f"({'.fma' if names[0] == 'fma' else '.extreme .' + names[0]} {FORMATS[names[1]].lean})"
     text = " ".join(map(lean_name, names))
     return text if kind == "arith" else f"(.{kind} {text} : FPOp)"
 
 
 def rule_of(name, inst):
-    """The name of a rule that exists for one operand and for two."""
-    return name + "₂" * (inst[0] == "arith")
+    """The name of a rule that exists for one, two and three operands."""
+    return name + {"arith": "₂", "wide": "₃"}.get(inst[0], "")
 
 
 def lean_fp(inst):
     if not is_fp(inst):
         return f".base ({lean_site(inst)})"
     kind, names, registers = fields(inst)
-    return f".{kind} {' '.join([*map(lean_name, names), *map(str, registers)])}"
+    head = lean_op(inst) if kind == "wide" else " ".join(map(lean_name, names))
+    return " ".join([f".{kind}", head, *map(str, registers)])
 
 
 # Steps of a composition
@@ -811,7 +843,7 @@ def twin(step, inst, facts):
 
 
 def constant(step, inst, facts):
-    require(inst[0] != "arith", "composition float step operation")
+    require(OPERANDS[inst[0]] == 1, "composition float step operation")
     n, k, c = (number(step, x) for x in ("value", "choice", "result"))
     mates = step["mates"]
     require(type(mates) is list and all(type(y) is int and y >= 0 for y in mates), "composition float step mates")
@@ -821,11 +853,23 @@ def constant(step, inst, facts):
 
 def fold(step, inst, facts):
     require(inst[0] == "arith", "composition float step operation")
-    x, y, k, c = (number(step, n) for n in ("left", "right", "choice", "result"))
+    return folded(step, inst, facts, dict(x="left", y="right"))
+
+
+def fold_wide(step, inst, facts):
+    require(inst[0] == "wide", "composition float step operation")
+    return folded(step, inst, facts, dict(x="left", y="right", z="third"))
+
+
+def folded(step, inst, facts, operands):
+    given = "".join(f" ({name} := {number(step, key)})" for name, key in operands.items())
+    k, c = number(step, "choice"), number(step, "result")
     mates = step["mates"]
     require(type(mates) is list and all(type(y) is int and y >= 0 for y in mates), "composition float step mates")
-    return (f".constant₂ (x := {x}) (y := {y}) (k := {k}) (c := {c}) (ys := {lean_list(map(str, mates))}) {lean_op(inst)} "
-            f"{TEST} {TEST} {TEST} {TEST} {TEST}"), kept(inst, facts)
+    tests = " ".join([TEST] * (3 + len(operands)))
+    result = "r" if inst[0] == "wide" else "c"
+    return (f"{rule_of('.constant', inst)}{given} (k := {k}) ({result} := {c}) (ys := {lean_list(map(str, mates))}) {lean_op(inst)} "
+            f"{tests}"), kept(inst, facts)
 
 
 def neutral(name):
@@ -836,6 +880,45 @@ def neutral(name):
     return rule
 
 
+def same(step, inst, facts):
+    """The minimum or the maximum of one register and itself."""
+    require(inst[0] == "wide" and inst[1] != "fma" and inst[-3] == inst[-2] == inst[-1], "composition float step operation")
+    return (f".same₃ (y := {number(step, 'mate')}) .{inst[1]} (f := {FORMATS[inst[2]].lean}) {TEST} {TEST} {TEST} {TEST}",
+            kept(inst, facts))
+
+
+def fused_keep(left):
+    """G_FMA with the constants 1 and -0. With `left` the constant 1 is the first operand."""
+    def rule(step, inst, facts):
+        require(inst[:2] == ("wide", "fma"), "composition float step operation")
+        x, k, z = (inst[-2], inst[-3], inst[-1]) if left else inst[-3:]
+        return (f".keep₃ (x := {x}) (k := {k}) (z := {z}) (y := {number(step, 'mate')}) {flag(left)} (f := {FORMATS[inst[2]].lean}) "
+                f"{TEST} {TEST} {TEST} {TEST} {TEST}"), kept(inst, facts)
+    return rule
+
+
+def relax(olds, news, facts):
+    """G_FMINNUM on the old side and G_FMINIMUMNUM on the new side, or the same for the maximum."""
+    (a,), (b,) = olds, news
+    require(relaxes(a, b), "composition float step operation")
+    return f".relax₃ .{a[1]} .{b[1]} (f := {FORMATS[a[2]].lean}) {TEST} {TEST} {TEST} {TEST} {TEST}", kept(a, facts)
+
+
+def relaxes(a, b):
+    """The operation of the new side has a subset of the results of the one of the old side (`relax_results`)."""
+    return a[0] == b[0] == "wide" and RELAXED.get(a[1]) == b[1] and a[2:4] == b[2:4]
+
+
+def new_fold(step, inst, facts):
+    """An operation of the new side on constants. Its result is one number, so each execution has it."""
+    values, count = step["values"], {"arith": 2, "wide": 3}.get(inst[0])
+    require(type(values) is list and len(values) == count and all(type(v) is int and v >= 0 for v in values),
+            "composition float step values")
+    given = " ".join(f"({name} := {v})" for name, v in zip("xyz", values))
+    tests = " ".join([TEST] * (2 * count))      # The result, each constant and the relation, and the format of a site `wide`.
+    return f"{rule_of('.newConstant', inst)} {given} (r := {number(step, 'result')}) {lean_op(inst)} {tests}", facts
+
+
 def old(step, inst, facts):
     return f"{rule_of('.old', inst)} {lean_op(inst)} {TEST}", kept(inst, facts)
 
@@ -844,12 +927,14 @@ def new(step, inst, facts):
     return f"{rule_of('.new', inst)} {lean_op(inst)} {TEST}", facts
 
 
-# The rules for one site without a partner: the fields and the Lean proof with the facts after the step. `new` is for a site
-# of the new side, and the others are for a site of the old side.
+# The rules for one site without a partner: the fields and the Lean proof with the facts after the step. `new` and `newFold` are
+# for a site of the new side, and the others are for a site of the old side.
 RULES = {
     # The new side has nothing that depends on this result, or the old side has nothing like it.
     "old": ((), old),
     "new": ((), new),
+    # The new side has an operation on the constants `values`, and `result` is its only result.
+    "newFold": (("values", "result"), new_fold),
     # The first conversion of a pair that gives its operand back. The step `truncate` needs its fact.
     "extend": ((), extend),
     # The second one. `operand` is the operand of the first one, and `mate` has its value on the new side.
@@ -860,6 +945,12 @@ RULES = {
     "constant": (("value", "choice", "result", "mates"), constant),
     # An operation of the constants `left` and `right`.
     "fold": (("left", "right", "choice", "result", "mates"), fold),
+    # An operation of a site `wide` on three constants. A minimum or maximum operation has the second one two times.
+    "foldWide": (("left", "right", "third", "choice", "result", "mates"), fold_wide),
+    # The minimum or maximum of a register and itself, and G_FMA with 1 and -0. `mate` has the value of the register.
+    "sameOperands": (("mate",), same),
+    "fusedKeep": (("mate",), fused_keep(False)),
+    "fusedKeepLeft": (("mate",), fused_keep(True)),
     # An operation of a register and the neutral constant `value` gives the register back. `mate` has its value on the new
     # side. In `keepLeft` the constant is the first operand.
     "keep": (("value", "mate"), neutral("keep")),
@@ -877,9 +968,12 @@ def kept(inst, facts):
 def fp_step(step, olds, news, facts):
     """The proof of a step with an FP site, and the facts after it."""
     kind, sizes = step["kind"], (len(olds), len(news))
+    if kind == "float" and step.get("rule") == "relax":
+        require(sizes == (1, 1) and step.keys() == FIELDS, "composition float step fields")
+        return relax(olds, news, facts)
     if kind == "float":
         require(type(step.get("rule")) is str and step["rule"] in RULES and
-                sizes == ((0, 1) if step["rule"] == "new" else (1, 0)), "composition float step")
+                sizes == ((0, 1) if step["rule"] in ("new", "newFold") else (1, 0)), "composition float step")
         fields, rule = RULES[step["rule"]]
         require(step.keys() == FIELDS | set(fields), "composition float step fields")
         return rule(step, (olds or news)[0], facts)
@@ -948,7 +1042,8 @@ def with_sites(graph, modes, conversion_gap, amdgpu=False):
         if op in region_convert.KEYS:
             return with_choice(ins, integer_key(op, formats, value))
         return with_choice(ins, site_key(op, formats, modes_of(op, formats, lambda: modes) if op in CONVERSIONS else ()))
-    return written(graph, found, site), licence
+    graph = written(graph, found, site)
+    return graph, both_parts(graph, licence)
 
 
 def program_of(text, name, side="old"):
@@ -975,7 +1070,8 @@ def program_of(text, name, side="old"):
 class Env(NamedTuple):
     """`GMIR.FPEnv` with finite tables: (operation key, operand) to its extra payloads, and the name of a
     format to the (sign, payload) of its only canonical NaN. `zeros` and `signaling` are the open points of
-    G_FMINNUM and G_FMAXNUM. The last four are the open points of the denormal modes (`float_format.READINGS`)."""
+    G_FMINNUM and G_FMAXNUM, and `doubled` is the one of G_FMA in bf16. The other four are the open points of the denormal
+    modes (`float_format.READINGS`)."""
     extra: dict = {}
     canonical: dict = {}
     zeros: bool = False
@@ -984,6 +1080,7 @@ class Env(NamedTuple):
     mandated: bool = False
     same_sign: bool = False
     stepped: bool = False
+    doubled: bool = False
 
     @property
     def reading(self):
@@ -1087,56 +1184,48 @@ class Fma(Choice):
         self.env, self.f, self.key = env, f, "G_FMA:" + f.name
 
     def result(self, x, y, z):
-        return float_fused.fused(self.f, x, y, z, rounded)
-
-
-class Fmad:
-    """`GMIR.fmadRun`: G_FMUL with the low half of the choice, then G_FADD with the high half."""
-
-    def __init__(self, env, f):
-        self.f, self.mul, self.add = f, Arith(env, "mul", f), Arith(env, "add", f)
-
-    def __call__(self, x, y, z, n):
-        return self.add(self.mul(x, y, n % (1 << self.f.coins)), z, n >> self.f.coins)
-
-    def numbers(self, x, y, z):
-        every = [i | j << self.f.coins for i in self.mul.numbers(x, y) for j in self.add.numbers(self.mul(x, y, i), z)]
-        return tuple({self(x, y, z, n): n for n in reversed(every)}.values())
+        """`GMIR.fmaValue`."""
+        if self.env.doubled and self.f is BFLOAT:
+            return float_wide.fused_twice(x, y, z)
+        return float_wide.fused(self.f, x, y, z)
 
 
 class Extreme(Choice):
-    """`GMIR.extremeRun`. The top bit of a choice selects the NaN if G_FMINNUM or G_FMAXNUM permits the number too."""
+    """`GMIR.extremeRun` as `FPWide.run` calls it: the third operand has no effect. The top bit of a choice selects the NaN if
+    G_FMINNUM or G_FMAXNUM permits the number too."""
 
     def __init__(self, env, op, f):
-        self.env, self.op, self.f, self.rule = env, op, f, float_fused.rule(op)
+        self.env, self.op, self.f, self.rule = env, op, f, float_wide.RULES[op]
 
     def extra(self, xs):
-        sets = [self.env.extra.get((f"{float_fused.OPCODES[op]}:{self.f.name}", *xs), ())
-                for op in (self.op, float_fused.WIDER.get(self.op, self.op))]
+        # `FPExtreme.wider`: LangRef.md, "`llvm.minnum` can be refined into `llvm.minimumnum`".
+        wider = next((a for a, b in RELAXED.items() if b == self.op), self.op)
+        sets = [self.env.extra.get((f"{next(k for k, v in EXTREMA.items() if v == op)}:{self.f.name}", *xs), ())
+                for op in (self.op, wider)]
         return tuple(p for p in sets[0] if p in sets[1])
 
     def inputs(self, xs):
         found = super().inputs(xs)
-        return [(1, p) for _, p in found] if self.rule == float_fused.IEEE else found
+        return [(1, p) for _, p in found] if self.rule == "ieee" else found
 
-    def __call__(self, x, y, n):
+    def __call__(self, x, y, z, n):
         f, high = self.f, n >> self.f.coins & 1
         nans = [v for v in (x, y) if f.is_nan(v)]
         if not nans:
-            free = self.rule == float_fused.EITHER and self.env.zeros and not (x | y) & ~f.signbit and n & 1
-            return float_fused.pick(f, float_fused.is_max(self.op) != bool(free), x, y)
+            free = self.rule == "num" and self.env.zeros and not (x | y) & ~f.signbit and n & 1
+            return float_wide.pick(f, self.op.startswith("max") != bool(free), x, y)
         if len(nans) == 1:
             number, quiet = y if f.is_nan(x) else x, f.quiet(nans[0])
-            if (self.rule == float_fused.NUMBER or self.rule == float_fused.IEEE and quiet
-                    or self.rule == float_fused.EITHER and (quiet or not (self.env.signaling and high))):
+            if (self.rule == "number" or self.rule == "ieee" and quiet
+                    or self.rule == "num" and (quiet or not (self.env.signaling and high))):
                 return number
         return nan_result(f, self.extra((x, y)), self.inputs((x, y)), n % (1 << f.coins))
 
-    def numbers(self, x, y):
+    def numbers(self, x, y, z):
         every = [0, 1, *(8 * k + 2 * case + s for s in (0, 1) for case in (1, 2) for k in (0, 1))]
         every += [8 * p + 6 + s for s in (0, 1) for p in self.extra((x, y))]
         every += [n | 1 << self.f.coins for n in every]
-        return tuple({self(x, y, n): n for n in reversed(every)}.values())
+        return tuple({self(x, y, z, n): n for n in reversed(every)}.values())
 
 
 class Flip(NamedTuple):
@@ -1170,10 +1259,9 @@ def compiled(inst, env):
     kind, names, registers = fields(inst)
     head, f = f"call{len(registers) - 1}".replace("call1", "call"), FORMATS[names[-1]]
     v, coins = f.width, f.coins
-    if kind == "fused":
-        coins, run = float_fused.fused_coins(f, names[0]), Fma(env, f) if names[0] == "fma" else Fmad(env, f)
-    elif kind == "extreme":
-        coins, run = float_fused.extreme_coins(f), Extreme(env, names[0], f)
+    if kind == "wide":
+        # `FPWide.coins`
+        coins, run = (coins, Fma(env, f)) if names[0] == "fma" else (coins + 1, Extreme(env, names[0], f))
     elif kind == "arith":
         run = Arith(env, names[0], f)
     elif kind == "flip":

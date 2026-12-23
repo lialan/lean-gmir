@@ -9,6 +9,7 @@ It adds no operation to the product and no verdict.
 | [forms.json](forms.json) | The legal forms: opcode, format, lanes, subtarget condition, flags, environment, format evidence and open points |
 | [captures.json](captures.json) | The answers of a real AMDGPU legalizer for each concrete form |
 | [arithmetic.md](arithmetic.md) | Comparison, classes and basic arithmetic in production (29B01 to 29B09) |
+| [fused.md](fused.md) | `G_FMA`, `G_FMAD`, minimum and maximum in production (29B10 to 29B13), and the evidence of batch B |
 | [assets.md](assets.md), [arith-build.json](arith-build.json) | The arithmetic assets of the two projects, their owners, the build and the axioms |
 | [freeze.py](freeze.py), [arith_build.py](arith_build.py) | The check of these files, and the build of the arithmetic library |
 | [float_captures.py](../../tests/float_captures.py), [float_reference.py](../../tests/float_reference.py), [float_reject_cases.py](../../tests/float_reject_cases.py), [test_float_inventory.py](../../tests/test_float_inventory.py) | Captures, independent reference, rejection cases, tests |
@@ -86,7 +87,7 @@ The `f32` pair of `denormal_fpenv` applies to `f32` only. `f16`, `f64` and `bf16
 | Input mode of a `bf16` operand that is extended to `f32` | Open. The documents give the base pair, and the lowering uses integer operations that flush nothing. With `preservesign` for the input, `0x0001` gives `0x00000000` or `0x00010000`. The same point covers a conversion from `f64` to `bf16`, because its lowering has an `f32` value ([floats.md](../families/floats.md)) |
 | Output flush of `G_FCANONICALIZE` with the input mode `ieee` | Open. Two texts of the pin differ |
 | `G_FCANONICALIZE` of `bf16` in a denormal mode of `bf16` or `f32` | Refused. The path through `f32` has three flushes of a result ([floats.md](../families/floats.md)). Stage 29-D owns it |
-| Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not |
+| Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not. No verdict in such a mode until stage 29-Dcore ([fused.md](fused.md)) |
 | One rounding for the basic `bf16` operations | Closed. The `f32` path gives the same result for operands in `bf16`. This is not valid for a conversion |
 | Conversion to `bf16` through `f32` | Closed: one rounding. Two ordinary roundings are wrong. The `f64` value `0x3ff0100008000000` gives `0x3f81`, and through `f32` it gives `0x3f80` |
 | `G_FMA` in `f16` through `f32` | Closed: one rounding. The path of `gfx600` rounds two times, so it is a candidate for a refutation |

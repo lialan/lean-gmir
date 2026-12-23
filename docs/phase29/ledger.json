@@ -35,6 +35,11 @@
    "case": "29G02.flags_lost",
    "stage": "29-G",
    "reason": "A permitted change of a flag was in the place of a lost flag. It is 29G02.flag_change now."
+  },
+  {
+   "case": "29B12.pairs",
+   "stage": "29-B",
+   "reason": "No expectation changed. 50 of the 56 pairs are refuted, and 2 are the refinements. The other 4 pairs (G_FMINNUM to G_FMINNUM_IEEE, G_FMINIMUMNUM to G_FMINNUM, and the same for the maximum) depend on minnum-snan or minnum-zero. They have a distinguishing input in one reading and are correct in another one (ieee_differs, ieee_replaces, num_differs and num_replaces in tests/RegionFused.lean), so the decision of the open point gives no verdict."
   }
  ],
  "items": {
@@ -1020,14 +1025,23 @@
     "fuse": {
      "kind": "R",
      "expected": "G_FMUL and G_FADD without a flag to G_FMA, in the bits: +0 and -2^-46",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b10",
+      "test_region_fused.Import.test_the_constants_of_the_ledger",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "split": {
      "kind": "R",
      "expected": "G_FMA to G_FMUL and G_FADD",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b10",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     }
    }
   },
@@ -1037,26 +1051,43 @@
     "fmad": {
      "kind": "P",
      "expected": "G_FMAD to G_FMUL and G_FADD, and the opposite",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b11",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "equal": {
      "kind": "P",
      "expected": "All three forms for 2, 3 and 4",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b11",
+      "test_region_fused.Production.test_the_rules",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "different": {
      "kind": "R",
      "expected": "G_FMA to G_FMAD, and the opposite",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b11",
+      "test_region_fused.Semantics.test_the_expected_verdicts"
+     ]
     },
     "bf16": {
      "kind": "G",
      "expected": "A bf16 G_FMA pair whose answer depends on the open point bf16-fused gets no verdict. A pair with one answer for both readings gets it",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b11",
+      "test_region_fused.Semantics.test_fused_values",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     }
    }
   },
@@ -1066,44 +1097,76 @@
     "equal": {
      "kind": "P R",
      "expected": "Two equal numbers that are not zero, for each of the eight operations: the result is this number. Another number is wrong",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "one_nan": {
      "kind": "P R",
      "expected": "One NaN on each side, for each of the eight operations",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "two_nans": {
      "kind": "T",
      "expected": "Two NaNs give a NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "snan": {
      "kind": "P R",
      "expected": "A signaling NaN: a number for *NUM, a quiet NaN for *_IEEE, a NaN for G_FMINIMUM and G_FMAXIMUM, open for G_FMINNUM and G_FMAXNUM",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Forgery.test_forged_signaling_number",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "zeros": {
      "kind": "P R",
      "expected": "-0 and +0 in both orders. -0 is less, except for the open point minnum-zero",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Forgery.test_forged_open_points",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "pairs": {
      "kind": "R",
      "expected": "Each of the 56 ordered pairs of different operations that is not a refinement has a distinguishing input",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Import.test_all_ordered_pairs",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     },
     "refinement": {
      "kind": "P",
      "expected": "G_FMINNUM to G_FMINIMUMNUM, and the same for the maximum",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b12",
+      "test_region_fused.Forgery.test_forged_relaxation",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     }
    }
   },
@@ -1113,14 +1176,21 @@
     "both": {
      "kind": "P",
      "expected": "G_FMAD next to the same G_FMUL, to G_FADD of the product, with both results observed",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b13",
+      "test_region_fused.Semantics.test_the_expected_verdicts"
+     ]
     },
     "second_use": {
      "kind": "R",
      "expected": "A fused sum next to the product, with both results observed",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_fused.Production.test_29b13",
+      "test_region_fused.Semantics.test_the_expected_verdicts",
+      "tests/RegionFused.lean"
+     ]
     }
    }
   },
@@ -3664,6 +3734,18 @@
    "places": [
     "docs/families/floats.md",
     "integration/float_env.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-Dcore",
+   "form": "G_FMA, G_FMAD and the eight minimum and maximum operations in a denormal mode that is not the default one, with the open point flush-minmax",
+   "answer": "No verdict, reason fp-environment",
+   "reason": "These operations have the default environment only, as the arithmetic of stage 29-Bcore. A mode of G_FMAD is a mode of its G_FMUL and G_FADD, and forms without 16-bit instructions go through f32 with the modes of the conversions. So flush-minmax needs the same interface as the first entry",
+   "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), FPWide.outcomes (GMIR/FPWide.lean), Context.modes (integration/families/floats.py)",
+   "closes": "29-Dcore",
+   "places": [
+    "docs/phase29/fused.md",
+    "integration/families/floats.py"
    ]
   }
  ]

@@ -102,10 +102,10 @@ theorem ChoiceInst.ignores_set {i : ChoiceInst} {d : Nat × Nat} (h : i.ignores 
     have ne : (v, a) ≠ d ∧ (v, b) ≠ d := by
       constructor <;> intro e <;> simp [ChoiceInst.ignores, ChoiceInst.sources, e] at h
     exact ⟨by simp only [ChoiceInst.value, other v a ne.1, other v b ne.2]; rfl, rfl⟩
-  | call₃ _ v w c run r a b k =>
-    have ne : (v, a) ≠ d ∧ (v, b) ≠ d ∧ (v, k) ≠ d := by
-      refine ⟨?_, ?_, ?_⟩ <;> intro e <;> simp [ChoiceInst.ignores, ChoiceInst.sources, e] at h
-    exact ⟨by simp only [ChoiceInst.value, other v a ne.1, other v b ne.2.1, other v k ne.2.2]; rfl, rfl⟩
+  | call₃ k v w c run dst a b e =>
+    have ne : (v, a) ≠ d ∧ (v, b) ≠ d ∧ (v, e) ≠ d := by
+      refine ⟨?_, ?_, ?_⟩ <;> intro q <;> simp [ChoiceInst.ignores, ChoiceInst.sources, q] at h
+    exact ⟨by simp only [ChoiceInst.value, other v a ne.1, other v b ne.2.1, other v e ne.2.2]; rfl, rfl⟩
 
 /-- The two orders of independent instructions have the same results, with the same choice numbers. -/
 theorem Runs.swap {i j : ChoiceInst} (h : i.independent j = true) {rest : List ChoiceInst} {s : Regs}

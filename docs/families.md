@@ -179,7 +179,7 @@ For each draft in `../../lookahead`:
 | 27-Bcore, 27-B (scalar forms, fixed point) | `fixed_point.py`: a new family. Bit fields: `fields.py` | `Expr` constructors. The claim over several readings (`region_partial.py`) in `region_program.py` |
 | 27-Ccore, 27-Clanes, 27-C (vectors) | `region_vector.py`, `region_vector_ops.py`: `lower` and `pair`. `indexed.py`: a `Strategy` | The schedule in `region_compose.py` |
 | 28-Acore (pointers) | `region_pointer.py`: `lower` and `refutation` | `Semantics.place` in `region_semantics.py`, the aperture registers in `region_graph.units` |
-| 29-Acore, 29-A, 29-B (formats, environment, fused) | `region_float.py`, `float_env.py`, `float_fused.py`: `lower`, `Choice` and `Site` | None |
+| 29-Acore, 29-A, 29-B (formats, environment, fused) | `region_float.py`, `float_env.py`, `float_wide.py`: `lower`, `Choice` and `Site` | None |
 | 29-Bcore, 29-C, 29-Ccore (arithmetic, conversions) | `float_ops.py`, `region_convert.py`: `Operation` and `Strategy` | `Expr` constructors |
 
 The drafts 26-Cache, 26-Cache2, 26-Skip, B1, B3, B4, C1, D1, D1-a2, Integration and Integration-b3 are earlier forms of Phase 2.6

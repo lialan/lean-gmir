@@ -306,13 +306,13 @@ class Production(Verdicts, unittest.TestCase):
         self.decided(REFUTED, "trip_and_wrong_mask", "reverse_in_branch", "trip_with_reader")
 
     def test_the_rules(self):
-        """Each rule for a conversion has a production case."""
+        """Each rule for a conversion has a production case. The other rules are in test_region_arith and test_region_fused."""
         for name, rules in dict(trip_f16={"extend", "truncate"}, merge={"site", "twin"}, one_f16={"constant"},
                                 dead_removed={"old"}, dead_added={"new"}).items():
             with self.subTest(name):
                 self.assertLessEqual(rules, set(self.steps(name)))
         self.assertEqual(set().union(*(self.steps(n) for n in ("trip_f16", "merge", "one_f16", "dead_removed", "dead_added"))) & set(
-            region_float.RULES), set(region_float.RULES) - {"fold", "keep", "keepLeft"})
+            region_float.RULES), {"extend", "truncate", "twin", "constant", "old", "new"})
 
     def test_the_root_rests_on_no_region(self):
         """The theorem of a fold uses no region certificate, and the proof plan says so."""

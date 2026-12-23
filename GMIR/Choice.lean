@@ -18,7 +18,7 @@ result to a register. The consequences are the choice rules of the model:
 | `anyext` | `G_ANYEXT` | the operand in the low bits, any high bits, poison for poison |
 | `use` | one use of a register that `IMPLICIT_DEF` defines on some paths only | the register, or any defined value if its flag is 1 |
 | `call` | an operation whose result set is a function of the operand and a choice number, for example a conversion (GMIR/FPProgram.lean) | one of the results, poison for poison |
-| `call₂`, `call₃` | the same for two and three operands, for example G_FADD and G_FMA | one of the results, poison for a poison operand |
+| `call₂`, `call₃` | the same for two and three operands, for example G_FADD and G_FMA | one of the results, poison if an operand is poison |
 
 `IMPLICIT_DEF` defines a register without a value, and "each use may observe a
 different value" (TargetOpcodes.def). So its site is not at the definition: the
@@ -64,8 +64,7 @@ def siteValue₂ {v : Nat} (w : Nat) (run : Nat → Nat → Nat → Nat) (n : Na
   | .poison, _ => .poison
 
 /-- The value of a `call₃`. Each poison operand gives poison. -/
-def siteValue₃ {v : Nat} (w : Nat) (run : Nat → Nat → Nat → Nat → Nat) (n : Nat) :
-    Value v → Value v → Value v → Value w
+def siteValue₃ {v : Nat} (w : Nat) (run : Nat → Nat → Nat → Nat → Nat) (n : Nat) : Value v → Value v → Value v → Value w
   | .val x, .val y, .val z => .val (BitVec.ofNat w (run x.toNat y.toNat z.toNat n))
   | .val _, .val _, .poison => .poison
   | .val _, .poison, _ => .poison
@@ -84,6 +83,7 @@ inductive ChoiceInst where
   | call (name : String) (v w c : Nat) (run : Nat → Nat → Nat) (dst src : Nat)
   /-- The same for two and three operands of width `v`, for example G_FADD and G_FMA. -/
   | call₂ (name : String) (v w c : Nat) (run : Nat → Nat → Nat → Nat) (dst a b : Nat)
+  /-- The same for three operands of width `v`, for example G_FMA. -/
   | call₃ (name : String) (v w c : Nat) (run : Nat → Nat → Nat → Nat → Nat) (dst a b d : Nat)
 
 /-- One execution with the choice number `n`. Each value of width `w` is

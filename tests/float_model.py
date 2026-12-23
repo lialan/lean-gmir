@@ -1,5 +1,5 @@
-"""An independent executor for the MIR pairs of float_cases.py, mode_cases.py, float_arith_cases.py and convert_cases.py
-(Phase 2.9, batches A and B, and 29C01 to 29C07).
+"""An independent executor for the MIR pairs of float_cases.py, mode_cases.py, float_arith_cases.py, float_wide_cases.py and
+convert_cases.py (Phase 2.9, batches A and B, and 29C01 to 29C07).
 
 It reads MIR text and uses no reader, graph, format table or semantics of the product. The numeric results come from
 float_reference.py, which rounds exact fractions. The NaN results are the text of LangRef.md at the model pin, "Behavior of
@@ -35,20 +35,28 @@ class Target(NamedTuple):
     mandated: bool = False      # G_FCANONICALIZE must flush its result.
     same_sign: bool = False     # G_FCANONICALIZE flushes to a zero of the same sign.
     stepped: bool = False       # With `widened`: the last G_FPTRUNC of `through_single` obeys the input mode of f32.
+    fused: tuple = ()           # Extra quiet payloads of G_FMA only.
+    zeros: bool = False         # G_FMINNUM and G_FMAXNUM can return each of two zeros with different signs.
+    signaling: bool = False     # They can return a NaN for a signaling NaN and a number.
+    doubled: bool = False       # G_FMA of bf16 is the one of f32 and G_FPTRUNC.
 
     def modes(self, fmt):
         return self.single if fmt == "f32" else self.base
 
 
 TARGETS = Target(), Target(extra=(1, 5)), Target(canonical=0), Target(ordered=(9,))
+# For the functions with G_FMA or a minimum or maximum operation: each reading of the open points too.
+WIDE_TARGETS = (*TARGETS, Target(fused=(9,)), *(Target(zeros=z, signaling=s, doubled=d) for z, s, d in itertools.product(
+    (False, True), repeat=3) if z or s or d))
+WIDE = re.compile(r"G_FMAD?\b|G_F(?:MIN|MAX)\w+")
 ARITHMETIC = {"G_FADD": ref.add, "G_FSUB": ref.sub, "G_FMUL": ref.mul, "G_FDIV": ref.div, "G_FSQRT": ref.sqrt}
 
 
-def targets(attribute):
+def targets(attribute, wide=False):
     """Each target and each reading in the environment `denormal_fpenv(attribute)`. LangRef.md: a missing input mode is the output
     mode, a missing `float:` part is the base part, and a missing base part is ieee|ieee."""
     if attribute is None:
-        return list(TARGETS)
+        return list(WIDE_TARGETS if wide else TARGETS)
     parts = dict(p.rsplit(": ", 1) if ": " in p else ("base", p) for p in attribute.split(", "))
     pairs = {k: tuple((p.split("|") * 2)[:2]) for k, p in parts.items()}
     base = pairs.get("base", ("ieee", "ieee"))
@@ -126,8 +134,11 @@ def convert(src, dst, x, target):
 def arithmetic(op, fmt, xs, target):
     """The result of one operation, or each permitted NaN."""
     found = ARITHMETIC[op](fmt, *xs)
-    if found != ref.NAN:
-        return [found]
+    return [found] if found != ref.NAN else nans(fmt, xs, target)
+
+
+def nans(fmt, xs, target):
+    """Each permitted NaN result for the operands `xs`."""
     quiet = 1 << FORMATS[fmt][1] - 1
     some = [quiet, *(quiet | p for p in target.extra), *(quiet | p for p in target.ordered if len(xs) > 1 and xs[0] < xs[1])]
     for x in xs:
@@ -135,6 +146,37 @@ def arithmetic(op, fmt, xs, target):
             fraction = x % (1 << FORMATS[fmt][1])
             some += [fraction | quiet, fraction]
     return [y for f in dict.fromkeys(some) for y in both_signs(fmt, f)]
+
+
+def wide(op, fmt, xs, target):
+    """The results of G_FMA, G_FMAD and the minimum and maximum operations, from the texts of GenericOpcodes.td and LangRef.md."""
+    if op == "G_FMAD":
+        return list(dict.fromkeys(y for p in arithmetic("G_FMUL", fmt, xs[:2], target) for y in arithmetic("G_FADD", fmt, [p, xs[2]], target)))
+    if op == "G_FMA":
+        if any(nan(fmt, x) for x in xs):
+            found = ref.NAN
+        elif fmt == "bf16" and target.doubled:
+            found = ref.fma("f32", *(ref.convert("bf16", "f32", x) for x in xs))
+            found = found if found == ref.NAN else ref.convert("f32", "bf16", found)
+        else:
+            found = ref.fma(fmt, *xs)
+        return [found] if found != ref.NAN else nans(fmt, xs, target._replace(extra=target.extra + target.fused))
+    minimum, kind = op.startswith("G_FMIN"), op.replace("MAX", "MIN").removeprefix("G_FMIN")
+    bad, good = [x for x in xs if nan(fmt, x)], [x for x in xs if not nan(fmt, x)]
+    if not bad:
+        # The host compares the exact values, and the sign bit separates the two zeros.
+        a, b = sorted(xs, key=lambda x: (ref.compare(fmt, "ogt", x, xs[0]) - ref.compare(fmt, "olt", x, xs[0]), not x >> FORMATS[fmt][0] - 1))
+        zeros = target.zeros and kind == "NUM" and ref.compare(fmt, "oeq", a, b)
+        return [a, b] if zeros else [a if minimum else b]
+    signaling = any(not x >> FORMATS[fmt][1] - 1 & 1 for x in bad)
+    some = nans(fmt, xs, target)
+    if kind == "NUM_IEEE":
+        # IEEE 754-2008, minNum: a signaling NaN gives a quiet NaN.
+        some = [y for y in some if y >> FORMATS[fmt][1] - 1 & 1]
+        return some if signaling or not good else good
+    if not good or kind == "IMUM":
+        return some
+    return good + (some if kind == "NUM" and signaling and target.signaling else [])
 
 
 def canonical_path(x, target):
@@ -270,6 +312,8 @@ def outcomes(lines, entry, target):
                 values = [x // regs[args[1]]]
             elif op in ARITHMETIC:
                 values = arithmetic(op, ty, [regs[a] for a in args], target)
+            elif WIDE.fullmatch(op):
+                values = wide(op, ty, [regs[a] for a in args], target)
             elif op == "G_FCMP":
                 values = [int(ref.compare(src, re.search(r"floatpred\((\w+)\)", code)[1], x, regs[args[1]]))]
             elif op == "G_IS_FPCLASS":
@@ -317,9 +361,18 @@ def entries(old):
     special = list(dict.fromkeys(special)) or [0, 1, 0xffffffff]
     if not inputs:
         return [{}]
+    triples = []
+    if len(inputs) == 3 and "G_FMA" in text:
+        # `(1 + u) * (1 - v) - 1` for small u and v: the rounding of the product shows. Also a NaN next to numbers.
+        for fmt in (f for f in FORMATS if re.search(rf"\({f}\)", text)):
+            w, m = FORMATS[fmt]
+            top = (1 << w - 1 - m) - 1
+            x, sign, inf = top // 2 << m, 1 << w - 1, top << m
+            triples += [(x + 1, x - 2, x | sign), (x + 1, x + 1, x + 2 | sign), (inf | 1, x, x), (x, inf | 5, x), (x, x, inf | 1), (inf, 0, x),
+                        (inf, x, inf | sign), (x, 0, sign), (x | sign, 0, sign)]
     first, *others = sorted(inputs)
     # The other inputs also have the same value, the value with the other sign, and the next value of the list.
-    return [{first: x % (1 << inputs[first]), **{o: y % (1 << inputs[o]) for o in others}} for x, after in zip(
+    return [dict(zip(sorted(inputs), row)) for row in triples] + [{first: x % (1 << inputs[first]), **{o: y % (1 << inputs[o]) for o in others}} for x, after in zip(
         special, special[1:] + special[:1]) for y in (0, 1, 0xffffffff, x, x ^ 1 << inputs[first] - 1, after)[:6 if others else 1]]
 
 
@@ -334,6 +387,7 @@ def verdict(old, new, attribute=None):
     """PROVED if each result of the new side is a result of the old side on the tested states, for each target. REFUTED if a
     state of each target has another result. None if the targets differ."""
     answers = set()
-    for target in targets(attribute):
+    text = "\n".join(s if isinstance(s, str) else "\n".join(s) for s in (old, new))
+    for target in targets(attribute, bool(WIDE.search(text))):
         answers.add(all(permits(outcomes(old, e, target), outcomes(new, e, target)) for e in entries(old)))
     return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(answers))

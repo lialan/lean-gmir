@@ -848,7 +848,7 @@ class Composer:
                 elif kind == "site":
                     steps.append(dict(kind=kind, old=1, new=1, to=rel(after)))
                 elif kind == "float":
-                    steps.append(dict(kind=kind, old=1, new=0, to=rel(after), rule=unit["rule"], **unit["fields"]))
+                    steps.append(dict(kind=kind, old=unit["old"], new=unit["new"], to=rel(after), rule=unit["rule"], **unit["fields"]))
                 elif kind == "planned":
                     steps.append(dict(
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after), ins=unit["slots"],

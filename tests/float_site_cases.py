@@ -107,8 +107,9 @@ GAPS = {
     "neg_s16": (narrow("s16", "%2:_(s16) = G_FNEG %1", "%3:_(s16) = G_FNEG %2", result="%3"), keep("s16")),
     "neg_nofpexcept": (wide(*F32, "%1:_(f32) = nofpexcept G_FNEG %0", "%2:_(f32) = nofpexcept G_FNEG %1", result="%2"),
                        wide(*F32, result="%0")),
-    "double_fused": (wide(*F32, "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FNEG %1", "%3:_(f32) = G_FMA %2, %2, %2", result="%3"),
-                     wide(*F32, "%1:_(f32) = G_FMA %0, %0, %0", result="%1")),
+    # The same pair with G_FMA has a verdict: `fused` in tests/float_cases.py.
+    "double_remainder": (wide(*F32, "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FNEG %1", "%3:_(f32) = G_FREM %2, %2", result="%3"),
+                         wide(*F32, "%1:_(f32) = G_FREM %0, %0", result="%1")),
 }
 
 __all__ = ["BITS", "CANON_TWICE", "CASES", "F32", "F64", "GAPS", "HISTORY", "keep", "narrow", "trip", "wide"]
