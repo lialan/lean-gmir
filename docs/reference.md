@@ -430,15 +430,16 @@ of its own source.
 the rules for a whole function. [Instructions with two
 results](phase26/multi-result.md) defines overflow, carry and combined division
 there.
+A statement can have premises. The line `given N` (after `undefined division`, if that
+line is there) says that the first `N` values of the source `ret` are conditions of the
+context. Each one is an `i1` value. The target has `i1 true` in their place, and the other
+outputs count only where each premise is a defined 1. The result of such a statement is
+conditional, and the report says so in `premises`. [Contextual facts](phase27/facts.md)
+defines the premises and how the theorem about a whole function discharges them. With
+`--equiv`, both directions have the same premises, and each direction has the division
+conditions of its own two sides.
 [Forms of Phase 2.7](phase27/g0-f0.md) lists the legal forms of the generic opcodes in
 the LLVM pin, with their class and their support.
-
-The line `given N` says that the first `N` values of the source `ret` are premises.
-Each one is an `i1` value, and the target has `i1 true` in its place. The other
-outputs count only where each premise is a defined 1. It comes after the line
-`undefined division`. [Contextual facts](phase27/facts.md) defines how a function
-theorem supplies the premises. With `--equiv`, both directions have the same premises, and
-each direction has the division conditions of its own two sides.
 
 ### Integral pointer addresses
 
@@ -758,7 +759,7 @@ its steps refutes nothing. If `function.assumptions` contains
 | `PROVED` | Lean checked the theorem about the complete captured function. |
 | `REFUTED` | Lean checked an entry state on which the function violates the requested refinement. |
 | `REGION_PROVED` | Lean proved the local rewrite, and the checker bound it to both snapshots. |
-| `REGION_REFUTED` | Lean checked a counterexample of the local rewrite. The surrounding code might not produce these inputs. |
+| `REGION_REFUTED` | Lean checked a counterexample of the local rewrite. The surrounding code might not produce these inputs. If the region also has `context: PROVED`, the function theorem uses the region with the facts of its place ([facts](phase27/facts.md)). |
 | `REGIONS_PROVED` | Every region is proved. This is not a proof of the function. |
 | `REGIONS_REFUTED` | At least one region is refuted. This is not a counterexample of the function. |
 | `PAIR_UNVERIFIED` | The log does not show that both snapshots come from one pass instance. |

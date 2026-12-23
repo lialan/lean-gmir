@@ -621,19 +621,23 @@ def statement_lines(text):
     return deque((i, line) for i, line in enumerate(stripped, 1) if line)
 
 
-def conditions(text):
-    """The first lines of the text as `parse_text` reads them: a line `undefined division`, and the N of `given N` or 0.
-
-    With one of them, the two directions of the statement have different conditions.
-    """
-    lines = statement_lines(text)
-    if lines and lines[0][1].startswith("target "):
-        lines.popleft()
+def take_conditions(lines):
+    """Remove the lines `undefined division` and `given N` from the front. Return if the first is there, and N or 0."""
     trapping = bool(lines) and lines[0][1] == UNDEFINED
     if trapping:
         lines.popleft()
     given = GIVEN.fullmatch(lines[0][1]) if lines else None
+    if given:
+        lines.popleft()
     return trapping, int(given[1]) if given else 0
+
+
+def conditions(text):
+    """The conditions of a text as `parse_text` reads them. With one of them, the two directions have different conditions."""
+    lines = statement_lines(text)
+    if lines and lines[0][1].startswith("target "):
+        lines.popleft()
+    return take_conditions(lines)
 
 
 def parse_text(text, *, input_types=None):
@@ -644,12 +648,7 @@ def parse_text(text, *, input_types=None):
         profile = " ".join((triple, cpu, mode))
         if profile not in (GFX1100, AARCH64):
             raise Unsupported("target " + profile)
-    trapping = bool(lines) and lines[0][1] == UNDEFINED
-    if trapping:
-        lines.popleft()
-    given = GIVEN.fullmatch(lines[0][1]) if lines else None
-    if given:
-        lines.popleft()
+    trapping, given = take_conditions(lines)
     partial = bool(lines) and lines[0][1] == PARTIAL
     if partial:
         lines.popleft()
@@ -680,7 +679,7 @@ def parse_text(text, *, input_types=None):
     if trapping:
         obj["trapping"] = True
     if given:
-        obj["given"] = int(given[1])
+        obj["given"] = given
     if partial:
         obj["partial"] = True
     return obj
@@ -877,8 +876,8 @@ def read_rewrite(text, *, reverse=False):
         if "G_AMDGPU_FMED3" in ops or "nnan G_FMINNUM" in ops:
             raise Unsupported("unmodeled median or missing inner nnan")
         # The conditions of traps.py are about scalar integers. A vector is refused before `fixed.expand` hides it.
-        if trapping and (pointers or ptr_out or any(isinstance(t, tuple) for t in types)):
-            raise Unsupported("division that can trap in a statement with vectors or pointers")
+        if (trapping or given) and (pointers or ptr_out or any(isinstance(t, tuple) for t in types)):
+            raise Unsupported(("division that can trap" if trapping else "premise") + " in a statement with vectors or pointers")
         frozen = "G_FREEZE" in ops
         if frozen:
             allowed = {"G_TRUNC", "G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",

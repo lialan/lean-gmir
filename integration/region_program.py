@@ -585,6 +585,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     choices = real["old"].CHOICES
     if choices and total:
         raise Unsupported("nondeterministic-value: total correctness")
+    # Each contextual step has its certificate, and a document without facts has no such step.
+    region_context.certificates(doc)
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
     # Only the rounding directions extend the limit: `Composer` numbers them after the results of MIR. The other
@@ -625,7 +627,6 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     relations = doc["relations"]
     out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
            "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES]
-    region_context.certificates(doc)
     steps = [s for b in doc["blocks"] for s in b["steps"] if s["kind"] in CERTIFIED]
     used = sorted({s["certificate"] for s in steps} | {x["certificate"] for x in doc.get("contexts", [])})
     planned = {s["certificate"] for s in steps if s["kind"] == "planned"}
@@ -803,17 +804,14 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
                     head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
                     rule = f"{head_rule} {outs}"
+                    lemma, given = "region" if flips is None else "flipRegion", ""
                     if "context" in step:
+                        # The local statement has the facts before the step as premises (`InstsSimUnder.context`).
                         require(kind == "region" and facts is not None, "composition step context")
                         out.extend(facts.region(
                             b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
-                            marked([[f, *r] for f, r in zip(flips or [False] * len(step["outs"]), step["outs"], strict=True)]),
+                            marked([[f, *r] for f, r in zip(flips or [False] * count_outs, step["outs"], strict=True)]),
                             f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1], lifted))
-                    lemma, given = "region" if flips is None else "flipRegion", ""
-                    # `facts.region` states each output of its certificate on its own.
-                    require("slots" not in step or "context" not in step, "composition step slots")
-                    if "context" in step:
-                        pass
                     elif "traps" in step:
                         # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
                         # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.

@@ -16,7 +16,6 @@ import models
 import traps
 from dependencies import checker_files
 from families import STEPS, STRATEGIES
-from families.division import theorem as division_theorem
 from family import atoms, semantic_scope
 from library_check import STATS, Rejected, check_library, count, replay_limit
 from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, read_rewrite, parse, sample
@@ -669,14 +668,13 @@ def tactics(dag, layout, trace):
                 yield dict(wordSym=kind)
     else:
         event(trace, "wordSym", "ineligible", "operations or layout outside WordSym")
-    if small_operands(dag, layout):
-        yield dict(enumerate=True)
-    yield from family_tactics(dag, layout, range(0, 25))
-    # A statement with premises gets the folds that use them first. Another flagged statement gets them last.
-    premised = premise_candidate(dag, layout)
-    if premised and guarded_form(dag):
-        yield dict(premises=True)
-    yield from family_tactics(dag, layout, range(25, 50))
+    yield from family_tactics(dag, layout, range(0, 50))
+    # A statement with premises gets the tactics for them here. Each other statement gets them last, so a statement
+    # that another tactic proves keeps its certificate.
+    premises = [dict(enumerate=True)] * bool(small_operands(dag, layout)) + [dict(premises=True)] * premise_candidate(dag, layout)
+    early = guarded_form(dag)
+    if early:
+        yield from premises
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -692,8 +690,8 @@ def tactics(dag, layout, trace):
         event(trace, "semantics", "budget", "DAG exceeds node or poison case budget")
     if scalar_candidate(dag, layout):
         yield dict(scalar=True)
-    if premised and not guarded_form(dag):
-        yield dict(premises=True)
+    if not early:
+        yield from premises
     yield from family_tactics(dag, layout, range(100, 150))
 
 
@@ -851,8 +849,21 @@ theorem verified : rewrite.Valid := by
 
 
 def premise_theorem(dag):
-    return division_theorem(dag).replace("open GMIR.DivisionFolds in", "open GMIR.DivisionFolds GMIR.FactFolds in").replace(
-        "all_goals divisionFold", "all_goals factFold")
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+open GMIR.DivisionFolds GMIR.FactFolds in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+    {cases}
+  all_goals divisionCases
+  all_goals factFold
+"""
 
 
 SCALAR_OPS = {"G_" + op for op in """ADD SUB AND OR XOR ABS SMIN SMAX UMIN UMAX SELECT ZEXT SEXT TRUNC SHL LSHR ASHR
@@ -1278,6 +1289,12 @@ def assumptions(names, dag):
                                  scope="Input facts are assumed. LLVM analysis is unchecked."))
 
 
+def premises_of(text):
+    """The premises of a `given N` text for the report. Such a result is conditional: only a context can discharge them."""
+    _, given = conditions(text)
+    return dict(premises=dict(count=given, scope="The first outputs of the source are assumed to be a defined 1.")) if given else {}
+
+
 def semantic_key(dag, layout, conclusion):
     """Identify one local obligation. Register names carry no meaning."""
     from region_core import contract, statement
@@ -1441,16 +1458,11 @@ def obligations(item):
     yield item
     try:
         trapping, given = conditions(text)
-        if trapping or given:
-            # The conditions depend on the direction, so the text is decoded again (integration/traps.py) with all
-            # limits of `read_rewrite`.
-            back = read_rewrite(text, reverse=True)
-            if not given:
-                # The exchange of the decoded conditions has its own node limit.
-                reverse_dag(dag, trapping)
-            yield text, *back
+        if given:
+            # The decoded statement does not say which conditions are premises, so the text is decoded again.
+            yield text, *read_rewrite(text, reverse=True)
         else:
-            yield text, names, reverse_dag(dag), layout
+            yield text, names, reverse_dag(dag, trapping), layout
     except Unsupported as exc:
         yield exc
 
@@ -1497,7 +1509,7 @@ def describe(item, record):
     rule = dag.get("mir", dag)
     result = dict(record, rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
                   scope=dict(outputs=rule.get("outputs"), layout=layout, model=dag.get("model", model)),
-                  **assumptions(names, rule))
+                  **assumptions(names, rule), **premises_of(text))
     result.setdefault("assumptions", dict(inputs=names, guard=["true"]))
     if "proof" in record:
         result.update(replay="ACCEPTED", strategy=strategy(record["proof"]),
@@ -1599,7 +1611,7 @@ def decode_certificate(data, original, *, allow_pair=False):
     return [(source, expected["axioms"])], dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
                 strategy=strategy(body["proof"]),
                 **freeze_observations(names, dag, body["proof"]),
-                **assumptions(names, dag),
+                **assumptions(names, dag), **premises_of(text),
                 rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
                 statementSHA256=digest(dict(dag=dag, scalable=layout["scalable"])
                                        if layout and "scalable" in layout else dag),

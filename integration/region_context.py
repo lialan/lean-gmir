@@ -125,8 +125,10 @@ class Facts:
 
     def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text, lifted):
         """The theorem of a changed region that uses facts. `lifted`: the caller lifts it to each reading."""
-        context, plan, a, c = step["context"], step["traps"], names["old"], names["new"]
-        require(step["oldConst"] == [] and not step.get("keep"), "composition step context constants")
+        context, plan, a, c = step["context"], step.get("traps"), names["old"], names["new"]
+        # This rule states each output of its certificate on its own.
+        require(step["oldConst"] == [] and not step.get("keep") and "slots" not in step, "composition step context constants")
+        require(type(plan) is dict and plan.keys() == {"assume", "show", "shared", "all"}, "composition step traps")
         used = [*context["defs"], *context["conds"]]
         require(all(x in before for x in used), "composition step context without a fact")
         x = f"X_{b}_{k}"

@@ -79,6 +79,8 @@ MODULES = dict(
     test_coverage=(12, 1),
     test_memory_registry=(12, 1),
     test_phase26_fixes=(12, 12),
+    test_facts=(12, 1),
+    test_fact_directions=(12, 2),
     test_entry_parity=(12, 1),
     test_legalizer=(14, 1),
     test_live_pr=(15, 3),
@@ -99,13 +101,15 @@ CONSUMER = {"test_" + m for m in (
 WHOLE = {("test_" + m, c) for m, c in (
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
+    ("facts", "Production"),
     ("legalizer", "Legalizer"), ("memory_contract", "Contract"), ("memory_contract", "Replay"))}
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)
 # The generated Lean files of the P0 acceptance cases, with those that a family declares (`p0_lean`). Each other file of
 # tests/ is in group 1.
-P0_LEAN = {"RegionBehavior", "RegionFlags", "RegionShifts", "RegionDivisions", "RegionControl", "RegionChoice"}
+P0_LEAN = {"RegionBehavior", "RegionFlags", "RegionShifts", "RegionDivisions", "RegionControl", "RegionChoice",
+           "RegionFacts"}
 # Reflection.lean writes a proof file next to itself, so integration/reflection.sh runs a copy of it.
 # TrustProbe.lean shows that the audit finds bad proofs, so its output names `sorryAx`: the gate runs it directly.
 # Veir.lean needs the VeIR checkout of integration/veir.sh and is not run.

@@ -39,8 +39,8 @@ class Available:
         for b, (insts, term) in enumerate(blocks):
             for k, inst in enumerate(insts):
                 # A choice site and an instruction that reads its own result give no equation, and a division can trap.
-                if not is_site(inst) and inst[:2] not in reads_of(inst) and not can_trap(inst):
-                    self.add(("def", b, k), [inst[:2], *reads_of(inst)])
+                if not is_site(inst) and inst[:2] not in reads(inst) and not can_trap(inst):
+                    self.add(("def", b, k), [inst[:2], *reads(inst)])
                     self.definition.setdefault(inst[:2], []).append(("def", b, k))
             if term[0] == "brcond":
                 for taken in (True, False):
@@ -119,16 +119,21 @@ class Available:
         defined, order = {}, []
 
         def close(r, limit):
-            """Add the definitions below a register. Each one comes after those that it reads."""
+            """Add the definitions below a register. Each one comes after those that it reads.
+
+            The limit also counts the definitions that wait for their operands, so it bounds the depth too. A register
+            above the limit is a free input. Only its value facts stay, and the limit counts them.
+            """
             if r in defined:
                 return
             found = next((x for x in self.definition.get(r, ()) if x in here), None)
-            if found is None or len(order) >= limit:
+            size = sum(x is not None for x in defined.values()) + sum(x[0] == "value" for x in order)
+            if found is None or size >= limit:
                 defined[r] = None
                 order.extend(x for x in self.values.get(r, ()) if x in here)
                 return
             defined[r] = found
-            for x in reads_of(self.instruction(found)):
+            for x in reads(self.instruction(found)):
                 close(x, limit)
             order.append(found)
         for r in registers:
@@ -160,7 +165,7 @@ class Available:
             if found is None or literal(self.instruction(found)) is None:
                 seen.add(r)
             if found is not None:
-                todo.extend(x for x in reads_of(self.instruction(found)) if x not in seen)
+                todo.extend(x for x in reads(self.instruction(found)) if x not in seen)
         return seen
 
 
@@ -186,10 +191,6 @@ class Available:
                 row.update(defs=[list(x) for x in defs], conds=[list(x) for x in conditions], base=base)
             self.reasons[key] = row, text
         return self.reasons[key]
-
-
-def reads_of(inst):
-    return reads(inst)
 
 
 class ContextSyntax(Syntax):

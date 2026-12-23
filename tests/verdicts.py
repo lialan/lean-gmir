@@ -49,7 +49,7 @@ import verdict  # The rules for a summary. This module starts nothing.
 BATCH = 8
 # The files that have the case tables of `tables`.
 SOURCES = {"test_regions", "refinement_cases", "choice_cases", "choice_flows", "flag_cases", "shift_cases", "division_cases",
-           "control_cases", "bit_cases", "test_multi_result", "float_reject_cases"}
+           "control_cases", "bit_cases", "test_multi_result", "float_reject_cases", "fact_cases"}
 # The commands that write region evidence for function pairs.
 PAIRS = {"diff", "offline", "pass", "review", "validate"}
 CLAIMS = {"PROVED", "REFUTED", "REGIONS_PROVED", "REGIONS_REFUTED"}
@@ -100,6 +100,7 @@ def tables():
     import choice_flows
     import control_cases
     import division_cases
+    import fact_cases
     import flag_cases
     import float_reject_cases
     import refinement_cases
@@ -109,7 +110,7 @@ def tables():
     plain = dict(regions=test_regions.cases(), refinement=refinement_cases.build(), choice=choice_cases.build(),
                  flows=choice_flows.build(), flags=flag_cases.build(), shifts=shift_cases.build(),
                  divisions=division_cases.build(), control=control_cases.build(), bits=bit_cases.build(),
-                 results=test_multi_result.cases(), floats=float_reject_cases.build())
+                 results=test_multi_result.cases(), floats=float_reject_cases.build(), facts=fact_cases.build())
     for name, table in plain.items():
         yield name, table, []
     yield "refinement_total", plain["refinement"], ["--total"]
@@ -177,6 +178,9 @@ def evidence(directory):
             rows = json.loads((here / "instances.json").read_text())["instances"]
             row["statements"] = [dict(status=x["status"], text=(here / x["rewrite"]).read_text() if x["rewrite"] else None)
                                  for x in rows]
+        # The statements that the function theorem uses with facts, if there are any.
+        if (here / "composition.json").is_file() and (rows := json.loads((here / "composition.json").read_text()).get("contexts")):
+            row["contexts"] = [(here / x["rewrite"]).read_text() for x in rows]
         key, k = "{}:{}:{}".format(ident["comparison"], ident["function"], ident.get("occurrence")), 1
         # Two runs of one command can have the same function.
         while key + (f":{k}" if k > 1 else "") in found:
@@ -261,7 +265,7 @@ def stray(kind, report):
     """The claims of a report at a place that `faults` does not bind to evidence."""
     found = []
     for path in stated(report):
-        names = {"status", "function.status", "regions.status", "alignmentRounds.status"}
+        names = {"status", "function.status", "regions.status", "regions.context", "alignmentRounds.status"}
         rest = path[2:] if path[0] == "runs" else path
         if path == ("summary", "verdict") or kind == "verify" and path == ("status",):
             continue
@@ -414,6 +418,10 @@ def bound(row, here, entry, hashes):
     states = {x["regionId"]: "REGION_" + x["status"] for x in docs.get("instances.json", {}).get("instances", ())}
     if any(CLAIM.fullmatch(x["status"]) and states.get(x["id"]) != x["status"] for x in row.get("regions") or ()):
         found.append("a region has another answer")
+    # A region with facts names its contextual statement. The function theorem is its evidence.
+    given = {x["region"] for x in (docs.get("composition.json") or {}).get("contexts", ())} if own.get("status") == "PROVED" else set()
+    if any((x.get("context") == "PROVED") != (x["id"] in given) for x in row.get("regions") or ()):
+        found.append("a region has another answer under its facts")
     if any(x["status"] in name and x["status"] != row["status"] for x in row.get("alignmentRounds") or ()):
         found.append("a round of the alignment has another answer")
     # `proofRoot` is the digest of the plan and of all certificates.

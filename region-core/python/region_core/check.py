@@ -93,6 +93,8 @@ def prepare(directory, adapter):
         demand(sha256(text) + ".mir" == x["rewrite"], "composition.contexts[].rewrite")
         demand(sha256(data) == x["certificateSha256"], "composition.contexts[].certificateSha256")
         demand(certificates.setdefault(x["certificate"], data) == data, "composition.contexts[].certificate")
+        failure = adapter.context_failure(text.decode(errors="replace"), capture, manifest["budget"])
+        demand(failure is None, "composition.contexts[].rewrite", failure and failure["reason"])
     check_manifest(files, manifest, {x["certificateSha256"] for x in [*records, *contexts] if x["certificateSha256"]}
                    | {sha256(data) for data, _ in planned.values()})
     # Steps 1 and 2: parse the raw snapshots again and rebuild both graphs.
@@ -206,7 +208,7 @@ def prepare(directory, adapter):
     complete = contextual <= seen and (planned or len(seen) == len(regions) and all(
         x["status"] == "PROVED" or x["regionId"] in contextual for x in records))
     # The proof plan names the contextual statements, so they are checked before it.
-    demand(complete or "contexts" not in (composition or {}), "function.json", "a region is not proved")
+    demand(complete or not contexts, "function.json", "a region is not proved")
     proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations, composition)
     again = proofplan.build(plan, contract, coverage, regions, relations, records,
                             theorem=proved["theorem"] if proved else None, composition=composition)

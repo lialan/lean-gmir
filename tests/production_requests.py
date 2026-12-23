@@ -50,6 +50,8 @@ COMPARED = """
     test_control
     test_divisions
     test_entry_parity
+    test_fact_directions
+    test_facts
     test_flags
     test_float_inventory
     test_gisel

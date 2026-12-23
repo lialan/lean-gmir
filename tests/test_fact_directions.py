@@ -95,29 +95,33 @@ class Encoding(unittest.TestCase):
         self.assertIsInstance(back, Unsupported)
         self.assertIn("premise", str(back))
 
+    def first_unsupported(self, text, limit):
+        """The reason of the first reverse direction that has no encoding. Its forward direction has one."""
+        for count in range(1, limit):
+            item = (text(count), *read_rewrite(text(count)))
+            _, back = proof.obligations(item)
+            if isinstance(back, Unsupported):
+                self.assertGreater(count, 1)
+                return str(back)
+            self.assertEqual(tuple(back[1:]), tuple(read_rewrite(text(count), reverse=True)))
+        self.fail("each reverse direction is in the limits")
+
     def test_a_reverse_above_the_expression_budget_is_unsupported(self):
         """The forward statement is in the budget. The conditions of the other direction exceed it."""
         def text(count):
             doubled = "".join(f"%d{k + 1}:_(i32) = G_ADD %d{k}, %d{k}\n" for k in range(count))
-            return (TRAP + "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_UDIV %x, %y\nret %r\n=>\n"
-                    f"%d0:_(i32) = G_UDIV %x, %y\n{doubled}ret %d{count}\n")
-        _, back = proof.obligations((text(5), *read_rewrite(text(5))))
-        self.assertEqual(back[1:], read_rewrite(text(5), reverse=True))
-        _, back = proof.obligations((text(6), *read_rewrite(text(6))))
-        self.assertIsInstance(back, Unsupported)
-        self.assertEqual(str(back), "expression budget")
+            return (TRAP + "given 1\ninputs %x:_(i32), %y:_(i32)\n%c:_(i1) = G_ICMP intpred(ult), %x, i32 4\n"
+                    "%r:_(i32) = G_UDIV %x, %y\nret %c, %r\n=>\n"
+                    f"%d0:_(i32) = G_UDIV %x, %y\n{doubled}ret i1 true, %d{count}\n")
+        self.assertEqual(self.first_unsupported(text, 12), "expression budget")
 
     def test_a_reverse_above_the_instruction_limit_is_unsupported(self):
-        """Each output of the new source gets a condition. Equal nodes become one node only after the limit."""
+        """Each output of the new source gets its conditions. Equal nodes become one node only after the limit."""
         def text(count):
             old, new = (", ".join([x] * count) for x in ("%x", "%q"))
-            return f"{TRAP}{XY}ret {old}\n=>\n%q:_(i4) = G_UDIV %x, %y\nret {new}\n"
-        # The division, its condition, one row for each output and one row for the last output.
-        _, back = proof.obligations((text(61), *read_rewrite(text(61))))
-        self.assertEqual(back[1:], read_rewrite(text(61), reverse=True))
-        _, back = proof.obligations((text(62), *read_rewrite(text(62))))
-        self.assertIsInstance(back, Unsupported)
-        self.assertEqual(str(back), "too many instructions")
+            return (f"{TRAP}given 1\n{XY}{BELOW}4\nret %c, {old}\n=>\n%q:_(i4) = G_UDIV %x, %y\n"
+                    f"ret i1 true, {new}\n")
+        self.assertEqual(self.first_unsupported(text, 63), "too many instructions")
 
 
 @fx.real_library_check

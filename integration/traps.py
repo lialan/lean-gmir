@@ -23,7 +23,8 @@ The other direction of a statement is not the exchange of the written outputs, b
 conditions of the two sides have different places. It is the exchange of the two sides before
 the conditions are written: the outputs count where the premises hold and no division of the
 new source (the old target) traps. The premises are conditions of the context, so both
-directions have the same ones.
+directions have the same ones. `expand` writes this direction from the text. `reverse` writes it
+from the decoded statement, which does not say which conditions are premises.
 """
 from families import OPERATIONS
 from mir import UNDEFINED as HEADER, Unsupported, expect
@@ -69,6 +70,7 @@ class Side:
                 continue
             seen.add(key)
             if not trapping:
+                # The statement needs the line `undefined division`, as the Lean decoder says it without premises.
                 raise Unsupported("unsupported divisor")
             # The condition is `Expr.runs`, node for node.
             condition = nonzero = self.emit("G_ICMP:ne", 1, [b, literal(w, 0)])
@@ -139,7 +141,7 @@ def expand(obj, layout, trapping=True, given=0, reverse=False):
         kinds = [ref[1] if isinstance(ref, list) else widths[ref] for ref, _ in obj["outputs"]]
         layout = dict(inputs=[[x, 1, w] for x, w in obj["inputs"]], outputs=[[1, w] for w in kinds])
     if layout.keys() != {"inputs", "outputs"} or any(n != 1 for n, _ in layout["outputs"]):
-        raise Unsupported("division that can trap or premise in a statement with vectors or pointers")
+        raise Unsupported(("division that can trap" if trapping else "premise") + " in a statement with vectors or pointers")
     premises, rest = obj["outputs"][:given], obj["outputs"][given:]
     shapes = layout["outputs"][given:]
     expect(rest and all(w == 1 for _, w in layout["outputs"][:given]) and all(t == literal(1, 1) for _, t in premises),

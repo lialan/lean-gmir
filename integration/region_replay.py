@@ -87,6 +87,15 @@ def statement_failure(dag, text, capture, budget):
     return None
 
 
+def context_failure(text, capture, budget):
+    """`statement_failure` for a contextual statement (region_facts.py). Its definitions can add operations to the region."""
+    names = re.findall(r"^%\S+ = (?:[a-z]+ )*([A-Z][A-Z0-9_]*)", text, re.M)
+    return statement_failure(dict(nodes=[]), text, capture, budget) or (
+        next((dict(status="UNSUPPORTED", reason="opcode-not-revision-stable", detail=x) for x in names
+              if x not in families.OPERATIONS or not families.OPERATIONS[x].stable), None)
+        if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"] else None)
+
+
 class Adapter:
     """What the strict checker needs to know about GMIR. One instance serves one replay run.
 
@@ -95,6 +104,7 @@ class Adapter:
     """
     syntax = Syntax
     statement_failure = staticmethod(statement_failure)
+    context_failure = staticmethod(context_failure)
     checker_digest = staticmethod(proof.checker_digest)
     semantic_profile = staticmethod(semantic_profile)
 

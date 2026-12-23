@@ -6,7 +6,6 @@ Run one class alone, for example `python3 -B -S -m unittest test_facts.Meaning`:
 nothing of the pipeline and no Lean. `Meaning` makes Lean check tests/RegionFacts.lean. `Production` runs the
 pairs through `gmir diff` and strict replay.
 """
-from concurrent.futures import ThreadPoolExecutor
 import copy
 import itertools
 import json
@@ -25,7 +24,7 @@ import region_replay
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
 from mir import Invalid, Unsupported, read_rewrite
-from region_core.canon import RegionError, digest, loads
+from region_core.canon import RegionError
 from test_control import AXIOMS, run
 from test_flags import SAMPLES, TRAP, allowed, registers
 from test_region_replay import edit, reseal
@@ -104,6 +103,22 @@ class Statements(unittest.TestCase):
         with self.assertRaisesRegex(Unsupported, "divisor"):
             self.read(value="G_UDIV %x, %y")
         self.read(head="undefined division\ngiven 1\n", value="G_UDIV %x, %y")
+
+    def test_a_contextual_statement_can_have_a_field_operation(self):
+        """The reader accepts the text that region_facts.py writes, with one order of the first lines."""
+        def atom(n):
+            return "in", n, 8
+        given = [(("in", (1, 9)), ("lit", "i1", "1"))]
+        for divide in (False, True):
+            with self.subTest(divide=divide):
+                terms, state = region_facts.Expressions(), {}
+                code = [(8, 3, ("op", "G_UBFX", 8, [atom(0), ("lit", 8, "02"), ("lit", 8, "03")]))]
+                code += [(8, 4, ("op", "G_UDIV", 8, [atom(3), atom(1)]))] * divide
+                terms.run(code, state)
+                value = state[8, 3 + divide]
+                text, _ = terms.render([*given, (value, value)], 1)
+                self.assertEqual(text.split("\ninputs")[0].split("\n"), ["undefined division"] * divide + ["given 1"])
+                read_rewrite(text)
 
     def test_a_contextual_statement_can_have_an_operation_of_the_fields_and_the_fixed_point(self):
         """The text that region_facts.py writes is a text that the reader accepts, with one scale and one order of the lines."""
@@ -262,10 +277,9 @@ class Production(test_flags.Pairs, unittest.TestCase):
             except (region_program.Rejected, RegionError) as exc:
                 return exc
         self.assertEqual(region_program.check(doc, graphs, jobs)["theorem"], region_program.THEOREM)
-        with ThreadPoolExecutor(4) as pool:
-            for name, answer in zip(faults, pool.map(verdict, faults.values()), strict=True):
-                with self.subTest(name):
-                    self.assertIsInstance(answer, Exception)
+        for name, change in faults.items():
+            with self.subTest(name):
+                self.assertIsInstance(verdict(change), Exception)
 
     def test_replay_binds_the_contextual_certificate(self):
         """The record of a contextual statement cannot name another file, and a region without a proof needs one."""
@@ -273,7 +287,8 @@ class Production(test_flags.Pairs, unittest.TestCase):
         faults = dict(hash=(lambda d: d["contexts"][0].update(certificateSha256="0" * 64), "certificateSha256"),
                       rewrite=(lambda d: d["contexts"][0].update(rewrite="0" * 64 + ".mir"), "missing file"),
                       region=(lambda d: d["contexts"][0].update(region="0" * 16), "a region is not proved"),
-                      dropped=(lambda d: d["contexts"].clear(), "a region is not proved"))
+                      # The proof plan then rests on the refuted statement for free inputs.
+                      dropped=(lambda d: d["contexts"].clear(), "a checked statement without a proof"))
         for name, (change, reason) in faults.items():
             with self.subTest(name):
                 # The raw snapshots stay two directories above.
@@ -281,9 +296,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 shutil.copytree(path, forged)
                 self.addCleanup(shutil.rmtree, forged)
                 edit(forged, "composition.json", change)
-                edit(forged, "function.json", lambda d: d.update(
-                    composition=digest(loads((forged / "composition.json").read_bytes()))))
-                reseal(forged)
+                reseal(forged)  # Also the digest in the theorem record, and a new proof plan.
                 with self.assertRaisesRegex(region_replay.proof.Rejected, re.escape(reason)):
                     region_replay.strict(forged)
 

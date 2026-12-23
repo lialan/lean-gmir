@@ -306,8 +306,9 @@ def record_answer(item, answer, key, cert):
     item.update(status=status)
     if "strategy" in answer:
         item["strategy"] = answer["strategy"]
-    if "assumptions" in answer:
-        item["assumptions"] = answer["assumptions"]
+    for k in ("assumptions", "premises"):
+        if k in answer:
+            item[k] = answer[k]
     if status in ("PROVED", "REFUTED"):
         require(answer["replay"] == "ACCEPTED" and answer["rewriteSHA256"] == key,
                 "certificate replay failed")
