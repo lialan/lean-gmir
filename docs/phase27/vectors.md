@@ -78,8 +78,8 @@ tries again with an order in which each region is one interval
 ([region_schedule.py](../../integration/region_schedule.py)). `Program.Refines.reorder`
 in [Reorder.lean](../../GMIR/Reorder.lean) goes back to the printed order. The kernel
 checks that each instruction moves only over instructions that are independent of it.
-There is no such theorem for `FPProgram`. So a function with a floating-point conversion or
-`G_FCANONICALIZE` ([floats.md](../families/floats.md)) keeps the printed order.
+There is no such theorem for `FPProgram`. So a function with a floating-point conversion,
+`G_FCANONICALIZE` or an arithmetic operation ([floats.md](../families/floats.md)) keeps the printed order.
 
 This order also gives a proof for scalar functions with an independent shared instruction
 between the members of a changed region. There is no such order if the shared instruction

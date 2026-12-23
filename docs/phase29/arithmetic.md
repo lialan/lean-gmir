@@ -77,8 +77,8 @@ with that definition.
 | `old`, `new` | No later instruction needs the result |
 
 Two operations with a partner are a step `site`. The strategy `float` ([float_proof.py](../../integration/float_proof.py))
-proves the regions of the operations on bits. It runs after the general tactics, so a statement that one of them proves keeps
-its certificate. No rule reads the name of a case.
+proves the regions of the operations on bits. It runs after the bitwise tactic and the case split, so a statement that one of
+them proves keeps its certificate. No rule reads the name of a case.
 
 A refutation excludes each result of the source. The kernel runs the source with a variable for each free bit of a NaN
 (`FPProgram.refutes`), so the answer holds for each set of extra payloads.
@@ -130,6 +130,8 @@ These forms get no verdict.
   [fused.md](fused.md) has the theorems for them.
 - Arithmetic in a function with floating-point lanes. [vectors-memory.md](vectors-memory.md) has the vector forms.
 - The new side adds an operation that no old operation covers, and `gmir diff` finds no counterexample.
+- An arithmetic operation in a function with a memory access (`unmodeled-opcode`), because a memory program has no
+  floating-point site. A comparison there is a value, so it gets a verdict.
 - `gmir verify FILE` does not use this family.
 - `!fpmath` metadata has no form in MIR. A pass that uses it before the instruction selection is not visible here.
 

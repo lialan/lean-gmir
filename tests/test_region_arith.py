@@ -2,7 +2,8 @@
 
 `Semantics`, `Import` and `Search` use Python only. `Lean` runs tests/RegionArith.lean and compares the Python results with the
 Lean definitions. `Production` runs `gmir diff` and strict replay on each pair of float_arith_cases.py. A method `test_29bNN`
-has the acceptance ID 29BNN. `Environments` has functions with another mode. `Forgery` changes evidence and expects a rejection.
+has the acceptance ID 29BNN. `Environments` has functions with another mode. `Memory` has functions with an access. `Forgery`
+changes evidence and expects a rejection.
 """
 import json
 from pathlib import Path
@@ -18,6 +19,7 @@ import float_cases
 import float_model
 import float_ops
 import float_reference as ref
+import memory_cases
 import region_float
 import region_float_search as search
 import region_program
@@ -345,6 +347,36 @@ class Environments(unittest.TestCase):
                 self.assertEqual((rows[name]["status"], replays[name]["claim"]["status"]), (want, want), rows[name])
                 if not needed:
                     self.assertEqual((rows[name]["function"]["theorem"], rows[name]["function"]["axioms"]), (TOP.format("Program"), AXIOMS))
+
+
+@fx.real_library_check
+class Memory(unittest.TestCase):
+    """A comparison is a value of the memory program. An operation with a choice has no site there, so it gives no verdict."""
+
+    @staticmethod
+    def body(*code, value):
+        return ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(f32) = COPY $vgpr4", "%2:_(f32) = COPY $vgpr5", *code,
+                f"G_STORE {value}, %0(p1) :: (store (s32), addrspace 1)", "S_ENDPGM 0"]
+
+    def test_verdicts_and_strict_replay(self):
+        def compare(p, a, b):
+            return self.body(f"%3:_(i1) = G_FCMP floatpred({p}), {a}(f32), {b}", "%4:_(i32) = G_ZEXT %3(i1)", value="%4(i32)")
+
+        def add(a, b):
+            return self.body(f"%3:_(f32) = G_FADD {a}, {b}", value="%3(f32)")
+        pairs = dict(
+            exchanged=(compare("ogt", "%1", "%2"), compare("olt", "%2", "%1"), PROVED),
+            other_relation=(compare("ogt", "%1", "%2"), compare("olt", "%1", "%2"), REFUTED),
+            addition=(add("%1", "%2"), add("%2", "%1"), "UNSUPPORTED"))
+        texts = [memory_cases.module({n: p[side] for n, p in pairs.items()}) for side in (0, 1)]
+        with tempfile.TemporaryDirectory() as tmp, slot():
+            rows, manifests = run_texts(Path(tmp) / "0", texts)
+        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        for name, (_, _, want) in pairs.items():
+            with self.subTest(name):
+                self.assertEqual((rows[name]["status"], replays[name]["claim"]["status"]), (want, want), rows[name])
+                if want != "UNSUPPORTED":
+                    self.assertIn("MemoryProgram.Refines", rows[name]["function"]["theorem"])
 
 
 @fx.real_library_check
