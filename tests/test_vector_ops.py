@@ -467,7 +467,7 @@ class Import(unittest.TestCase):
                     for line in side:
                         left, _, code = line.partition(" = ")
                         types.update(re.findall(r"(%\d+):\w+\(([^)]*)\)", left))
-                        m = re.search(r"G_[A-Z_]+", code)
+                        m = re.search(r"G_[A-Z_]+|\bIMPLICIT_DEF\b", code)
                         if m and any(region_vector.shape(types.get(x)) for x in re.findall(r"%\d+", line)):
                             found.setdefault(expected, set()).add(m[0])
         known = {*region_vector_ops.LANEWISE, *region_vector_ops.REDUCTIONS, *region_vector.STRUCTURE, *region_vector.CHOICES}

@@ -138,11 +138,6 @@ class ChoiceProgram(Program):
         # Instructions with an undef operand and an ordinary use of a register without a value.
         self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
                       and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
-        # All operands of one MIR instruction with one register read one value (`uses`). The lanes of a
-        # vector operation are several instructions here, so this rule would not hold.
-        if any(source(r) in self.always | self.sometimes for ins in graph["instrs"] if region_vector.computes(ins)
-               for r in ins["reads"]):
-            raise Unsupported("undefined-vector-operand")
         self.flags, self.tails = {}, {}
         # A composition also numbers the rounding directions, so that both sides use one number for one choice.
         given = {} if names is None else {k: n for k, n in names.items() if k.endswith(UP)}
@@ -467,6 +462,9 @@ def sharing(graph):
 
     An IMPLICIT_DEF register has a value for each use in the model, so its uses are not ambiguous.
     The result of an operation that uses it is one value, as for an undef operand.
+
+    A vector operation is several instructions. If it reads an IMPLICIT_DEF register, its lanes can be
+    correlated, so they count together: one MIR instruction reads the vector, in one operand (`lanes`).
     """
     lacking = frozenset().union(*undefined_values(graph))
     uses, places, home = {}, {}, {i: b["id"] for b in graph["blocks"] for i in b["instrs"]}
@@ -502,7 +500,60 @@ def sharing(graph):
     out, found = {}, []
     for e in graph["edges"]:
         out.setdefault(e["from"], []).append(e["to"])
+
+    def readers(result, at, position):
+        """The uses of a location after a write in block `at`.
+
+        A read before the write in the same block sees the old value, if no block runs again.
+        """
+        return [k for k, b, p in places.get(result, ()) if b != at or p > position or repeats(out, at, None)]
+    parts = {}
+    for ins in graph["instrs"]:
+        parts.setdefault(region_vector.owner(ins["id"]), []).append(ins)
+
+    def lanes(owner):
+        """The reason for the values of one vector operation that reads an IMPLICIT_DEF register, or None."""
+        def reader(use):
+            kind, at, result, position = use
+            return region_vector.owner(graph["instrs"][position]["id"] if position < last else result or f"{kind} {at}")
+        values = {i["id"] + "#0" for i in parts[owner] if region_vector.shared_read(i["id"])}
+        block, seen = home[parts[owner][0]["id"]], set()
+        while owner not in seen:
+            seen.add(owner)
+            for ins in parts[owner]:
+                if any(r.get("def") in values for r in ins["reads"]):
+                    values |= {f"{ins['id']}#{k}" for k in range(len(ins["defs"]))}
+            rows = [(v, u) for v in sorted(values) for u in uses.get(v, ()) if reader(u) != owner]
+            if not rows:
+                return None
+            who = {reader(u) for _, u in rows}
+            # The results of one instruction count together, as below.
+            results = {region_vector.result(instrs[i], int(k)) for v, _ in rows for i, _, k in [v.rpartition("#")]}
+            if len(who) > 1 or len(results) > 1 or len({v for v, _ in rows}) < len(rows) or len(rows) > 1 and any(
+                    map(region_vector.combines, parts.get(min(who), ()))):
+                return "several uses"
+            kind, at, *_ = rows[0][1]
+            if at != block and repeats(out, at, block):
+                return "a use that a loop repeats"
+            if kind == "branch":
+                return "a branch condition"
+            if kind == "place":
+                for _, (_, _, result, position) in rows:
+                    if readers(result, at, position) not in ([], ["observe"]):
+                        return "a use of " + result
+            if kind in ("freeze", "observe", "place"):
+                return None
+            owner, read_by = min(who), {u[2].partition("#")[0] for _, u in rows if u[2]}
+            values = {f"{i}#{k}" for i in read_by for k in range(len(instrs[i]["defs"]))}
+            block = home.get(parts[owner][0]["id"], at)
+        return None
+    for owner, rows in parts.items():
+        picks = [i["id"] for i in rows if region_vector.shared_read(i["id"])]
+        if picks and (reason := lanes(owner)):
+            found.append((picks[0], reason))
     for name, ins in instrs.items():
+        if region_vector.shared_read(name):
+            continue
         key, *extra = ins["opKey"].split(" ")
         if name + "#0" in lacking:
             if any(kind == "branch" for kind, *_ in uses.get(name + "#0", ())):
@@ -520,8 +571,7 @@ def sharing(graph):
             if not reads:
                 break
             (kind, at, result, position), reason = reads[0], None
-            # A read before the write in the same block sees the old value, if no block runs again.
-            seen_by = [k for k, b, p in places.get(result, ()) if b != at or p > position or repeats(out, at, None)] if kind == "place" else []
+            seen_by = readers(result, at, position) if kind == "place" else []
             if len(reads) > 1:
                 reason = "several uses"
             elif at != block and repeats(out, at, block):

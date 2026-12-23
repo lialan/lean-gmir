@@ -29,14 +29,16 @@ import region_vector
 import test_flags
 import vector_cases
 from mir import Invalid, Unsupported
-from region_core.canon import RegionError, loads
+from region_core.canon import InvalidProgram, RegionError, loads
 from region_core.exec import POISON
 from region_core.storage import shared_inputs, units, view
 from test_region_choice import refines, registers as entry_registers
 from test_region_replay import answers, forged
 
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-OPCODE = re.compile(r"(?:[a-z]+ )*(G_[A-Z_]+|COPY)")
+OPCODE = re.compile(r"(?:[a-z]+ )*(G_[A-Z_]+|COPY|IMPLICIT_DEF)")
+# The mark of a register without a value. COPY and G_PHI move it. Each other instruction takes a new value for the register.
+NOTHING = "nothing"
 
 
 def lanes_of(ty):
@@ -86,11 +88,21 @@ def run(lines, inputs, choose=None):
             blocks.setdefault(here, []).append(s)
     regs, types, came, here = {}, {}, None, "bb.0"
 
-    def get(name):
+    def raw(name):
         return inputs[name] if name[0] == "$" and name not in regs else regs[name]
+
+    def get(name):
+        """An operand of the instruction. `taken` has the values that it already read."""
+        if raw(name) is not NOTHING:
+            return raw(name)
+        if name not in taken:
+            n, w = lanes_of(types[name])
+            taken[name] = choose(w) if n is None else [choose(w) for _ in range(n)]
+        return taken[name]
     for _ in range(100):
         jump, phis = None, {}
         for s in blocks[here]:
+            taken = {}
             if s.startswith("successors"):
                 continue
             if s.startswith("S_ENDPGM"):
@@ -121,7 +133,9 @@ def run(lines, inputs, choose=None):
             types[place] = ty
             n, w = lanes_of(ty)
             if op == "COPY":
-                regs[place] = get(names[0])
+                regs[place] = raw(names[0])
+            elif op == "IMPLICIT_DEF":
+                regs[place] = NOTHING
             elif op == "G_CONSTANT":
                 regs[place] = int(code.split()[-1]) % (1 << w)
             elif op == "G_IMPLICIT_DEF":
@@ -352,6 +366,16 @@ class Import(unittest.TestCase):
             with self.subTest(code=code), self.assertRaises((Unsupported, region_program.Unsupported)):
                 self.program(types, code, to)
 
+    def test_a_definition_after_its_use(self):
+        """The lanes do not read a constant index or an IMPLICIT_DEF register, but the order of the MIR is checked."""
+        v = "%v:_(<2 x i32>) = COPY $vgpr0_vgpr1"
+        for late, use, ty in (("%k:_(i32) = G_CONSTANT i32 1", "%r:_(i32) = G_EXTRACT_VECTOR_ELT %v(<2 x i32>), %k(i32)", "i32"),
+                              ("%k:vgpr_32(i32) = IMPLICIT_DEF", "%r:_(<2 x i32>) = G_BUILD_VECTOR %k(i32), %k(i32)", "<2 x i32>")):
+            end = f"S_ENDPGM 0, implicit %r({ty})"
+            graph(fx.number([v, late, use, end]))
+            with self.subTest(late), self.assertRaisesRegex(InvalidProgram, "definition after its use"):
+                graph(fx.number([v, use, late, end]))
+
     def test_an_opaque_operation_keeps_its_vector_types(self):
         """The same lanes in another vector shape are another operation."""
         keys = [next(i["opKey"] for i in graph(function_of([t], "G_INTTOPTR %o0", "<2 x i32>"))["instrs"] if "G_INTTOPTR" in i["opKey"])
@@ -456,11 +480,98 @@ class Choices(unittest.TestCase):
             self.assertEqual({r[k] for r in old}, {r[k] for r in new})
         self.assertFalse(new <= old)
 
-    def test_an_undefined_vector_operand_has_no_program(self):
-        """IMPLICIT_DEF gives one value to all operands of one instruction. The lanes are several instructions."""
-        lines = fx.number(["%u:sreg_32(i32) = IMPLICIT_DEF", "%r:_(<2 x i32>) = G_BUILD_VECTOR %u(i32), %u(i32)",
-                           "S_ENDPGM 0, implicit %r(<2 x i32>)"])
-        with self.assertRaisesRegex((Unsupported, region_program.Unsupported), "undefined-vector-operand"):
+    PAIR, ONE = "%{}:_(<2 x i2>) = G_BUILD_VECTOR %{}(i2), %{}(i2)", "%u:vgpr_32(i2) = IMPLICIT_DEF"
+    TWO = "%{}:_(<2 x i2>) = G_SHUFFLE_VECTOR %{}(<2 x i2>), %{}, shufflemask({})"
+
+    def test_the_operands_of_one_instruction_share_an_undefined_value(self):
+        """IMPLICIT_DEF gives one value to all operands of one instruction, and another one to the next instruction."""
+        word, vector = "%u:vgpr_32(i32) = IMPLICIT_DEF", "%u:_(<2 x i2>) = IMPLICIT_DEF"
+        base = "%n:_(<2 x i2>) = G_IMPLICIT_DEF"
+        for count, *code in (
+                (1, self.ONE, self.PAIR.format("r", "u", "u")), (1, self.ONE, "%r:_(<2 x i2>) = G_SPLAT_VECTOR %u(i2)"),
+                (2, self.ONE, "%q:_(i2) = COPY %u(i2)", self.PAIR.format("r", "u", "q")),
+                (2, self.ONE, self.PAIR.format("s", "u", "u"), self.PAIR.format("t", "u", "u"), self.TWO.format("r", "s", "t", "0, 2")),
+                (1, vector, self.TWO.format("r", "u", "u", "0, 2")), (2, vector, self.TWO.format("r", "u", "u", "0, 3")),
+                (2, vector, "%r:_(<2 x i2>) = G_FREEZE %u(<2 x i2>)"),
+                # The index of an insertion: 2 lanes of the vector, 1 index that each lane reads, 0 for the position.
+                (3, base, word, "%x:_(i2) = G_CONSTANT i2 1", "%r:_(<2 x i2>) = G_INSERT_VECTOR_ELT %n, %x(i2), %u(i32)")):
+            lines = fx.number([*code, "S_ENDPGM 0, implicit %r(<2 x i2>)"])
+            with self.subTest(code=code):
+                p = region_choice.ChoiceProgram(graph(lines))
+                p.require_supported()
+                self.assertEqual(sum(i[0] == "pick" for i in p.blocks[0][0]), count)
+                if word not in code:
+                    seen = {tuple(v for *_, v in r[2]) for r in region_choice.behaviors(p, {})}
+                    self.assertEqual(seen, self.results(lines, None))
+
+    def test_a_definition_without_a_reader_goes_away(self):
+        """The choices of the operation replace the reads. A definition with another reader stays."""
+        copied = "%q:_(i2) = COPY %u(i2)"
+        for left, *code in (([], self.PAIR.format("r", "u", "u")), ([], copied, self.PAIR.format("r", "u", "q")),
+                            (["IMPLICIT_DEF"], "%a:_(i2) = G_FREEZE %u(i2)", self.PAIR.format("r", "u", "a"))):
+            doc = graph(fx.number([self.ONE, *code, "S_ENDPGM 0, implicit %r(<2 x i2>)"]))
+            with self.subTest(code=code):
+                self.assertEqual([i["opKey"] for i in doc["instrs"] if i["opKey"] in ("IMPLICIT_DEF", "COPY")
+                                  and ":" not in i["id"]], left)
+
+    def test_each_iteration_reads_a_new_undefined_value(self):
+        lines = fx.number(["bb.0:", "%z:_(i2) = G_CONSTANT i2 0", "%o:_(i1) = G_CONSTANT i1 1", "%f:_(i1) = G_CONSTANT i1 0",
+                           self.ONE, "%k:_(i32) = G_CONSTANT i32 1", "G_BR %bb.1",
+                           "bb.1:", "%a:_(i2) = G_PHI %z(i2), %bb.0, %e(i2), %bb.1", "%c:_(i1) = G_PHI %o(i1), %bb.0, %f(i1), %bb.1",
+                           self.PAIR.format("v", "u", "u"), "%e:_(i2) = G_EXTRACT_VECTOR_ELT %v(<2 x i2>), %k(i32)",
+                           "G_BRCOND %c(i1), %bb.1", "G_BR %bb.2",
+                           "bb.2:", self.PAIR.format("r", "a", "e"), "S_ENDPGM 0, implicit %r(<2 x i2>)"])
+        p = region_choice.ChoiceProgram(graph(lines))
+        seen = {tuple(v for *_, v in r[2]) for r in region_choice.behaviors(p, {})}
+        self.assertEqual(seen, set(itertools.product(range(4), repeat=2)))
+        self.assertEqual(seen, self.results(lines, None))
+
+    def test_a_shared_undefined_value_with_several_uses(self):
+        """The correlation of the lanes is a claim only if one operand of one instruction reads the vector."""
+        first = [self.ONE, self.PAIR.format("v", "u", "u")]
+        index = ["%z:_(i32) = G_CONSTANT i32 0", "%o:_(i32) = G_CONSTANT i32 1"]
+        lane = "%{}:_(i2) = G_EXTRACT_VECTOR_ELT %v(<2 x i2>), %{}(i32)"
+        for good, *code in (
+                (True, "%r:_(<2 x i2>) = COPY %v(<2 x i2>)"), (True, "%r:_(<2 x i2>) = G_FREEZE %v(<2 x i2>)"),
+                (True, *index, lane.format("a", "z"), self.PAIR.format("r", "a", "x")),
+                (False, self.TWO.format("r", "v", "v", "0, 3")), (False, self.TWO.format("r", "v", "v", "0, 2")),
+                (False, *index, lane.format("a", "z"), lane.format("b", "o"), self.PAIR.format("r", "a", "b"))):
+            lines = fx.number(["%x:_(i2) = G_CONSTANT i2 0", *first, *code, "S_ENDPGM 0, implicit %r(<2 x i2>)"])
+            with self.subTest(code=code):
+                p = region_choice.ChoiceProgram(graph(lines))
+                if good:
+                    p.require_supported()
+                else:
+                    with self.assertRaisesRegex(region_program.Unsupported, "ambiguous-undefined-value"):
+                        p.require_supported()
+
+    def test_the_results_of_one_instruction_count_together(self):
+        """A reader of the sum and a reader of the carry can see different values of one undefined operand."""
+        word, vector = "%u:vgpr_32(i16) = IMPLICIT_DEF", "%u:_(<2 x i16>) = IMPLICIT_DEF"
+        x, y = "%x:_(i16) = G_CONSTANT i16 3", "%y:_(<2 x i16>) = G_BUILD_VECTOR %x(i16), %x(i16)"
+        lane = ["%z:_(i32) = G_CONSTANT i32 0", "%v:_(<2 x i16>) = G_BUILD_VECTOR %u(i16), %u(i16)",
+                "%e:_(i16) = G_EXTRACT_VECTOR_ELT %v(<2 x i16>), %z(i32)", "%s:_(i16), %c:_(i1) = G_UADDO %e, %x"]
+        lanes = [y, "%s:_(<2 x i16>), %c:_(<2 x i1>) = G_UADDO %u, %y"]
+        for good, code, results in (
+                (True, [vector, x, *lanes], ["%s(<2 x i16>)"]), (True, [vector, x, *lanes], ["%c(<2 x i1>)"]),
+                (False, [vector, x, *lanes], ["%s(<2 x i16>)", "%c(<2 x i1>)"]),
+                (True, [word, x, *lane], ["%s(i16)"]), (True, [word, x, *lane], ["%c(i1)"]),
+                (False, [word, x, *lane], ["%s(i16)", "%c(i1)"])):
+            lines = fx.number([*code, "S_ENDPGM 0, " + ", ".join("implicit " + r for r in results)])
+            with self.subTest(code=code, results=results):
+                p = region_choice.ChoiceProgram(graph(lines))
+                if good:
+                    p.require_supported()
+                else:
+                    with self.assertRaisesRegex(region_program.Unsupported, "ambiguous-undefined-value"):
+                        p.require_supported()
+
+    def test_a_register_without_a_value_on_one_path(self):
+        """No rule reads such a register, so the operation stays opaque."""
+        lines = fx.number(["bb.0:", "%c:_(i1) = COPY $vgpr0", self.ONE, "%x:_(i2) = G_CONSTANT i2 1", "G_BRCOND %c(i1), %bb.2",
+                           "G_BR %bb.1", "bb.1:", "G_BR %bb.2", "bb.2:", "%p:_(i2) = G_PHI %u(i2), %bb.0, %x(i2), %bb.1",
+                           self.PAIR.format("r", "p", "p"), "S_ENDPGM 0, implicit %r(<2 x i2>)"])
+        with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-multi-result|unmodeled-opcode"):
             region_choice.ChoiceProgram(graph(lines))
 
 

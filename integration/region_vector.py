@@ -22,6 +22,11 @@ Names. Lane `k` of a vector that instruction `I` defines is
              lanes of all of them.
     I#k      an operation that this file does not know. It stays one opaque
              instruction, its key gets the vector types, and there is no claim.
+    I:dk#0   the value that instruction I reads from an IMPLICIT_DEF register, or from a lane of one
+
+An IMPLICIT_DEF register has no value, and each instruction that uses it reads a new one. All operands of
+one instruction with this register read the same value (region_choice.py has the sources). The lanes of an
+operation are several instructions here, so `lower` writes this value as one instruction before them.
 
 Lane `k` of the physical location `$r` with the type `<n x iw>` is the location
 `$r[k:nxiw]`. The name has the shape, so two shapes of one register are never
@@ -46,6 +51,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 import re
 
 from mir import Invalid, Unsupported
+from region_core.graph.model import Graph
 from region_core.storage import view
 
 VECTOR = re.compile(r"<([1-9][0-9]*) x (?:[si]([1-9][0-9]*)|(f16|bf16|f32|f64))>")
@@ -57,7 +63,7 @@ STRUCTURE = ("G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_SPLAT_VECTOR", "G_CONC
              "G_INSERT_SUBVECTOR", "G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT", "G_SHUFFLE_VECTOR")
 FLOATS = frozenset(("f16", "bf16", "f32", "f64"))
 # The lanes of these have a nondeterministic value. The function model of region_choice.py states them.
-CHOICES = ("G_IMPLICIT_DEF", "G_FREEZE")
+CHOICES = ("G_IMPLICIT_DEF", "G_FREEZE", "IMPLICIT_DEF")
 NONDETERMINISTIC = "nondeterministic-value"
 
 
@@ -87,6 +93,16 @@ def place(location, k, n, w):
     return f"{location}[{k}:{n}xi{w}]"
 
 
+def owner(name):
+    """The MIR instruction that an instruction or a definition of the lowered document belongs to."""
+    return re.split("[#:~]", name, maxsplit=1)[0]
+
+
+def shared_read(name):
+    """The instruction is the one value that all operands of a vector operation read from an IMPLICIT_DEF register."""
+    return re.fullmatch(r".*:d[0-9]+", name) is not None
+
+
 def moves(ins):
     """The instruction is a lane of a vector COPY, so it only passes a value on."""
     return "~" in ins["id"]
@@ -95,6 +111,19 @@ def moves(ins):
 def computes(ins):
     """The instruction is a part of a vector operation."""
     return ":" in ins["id"]
+
+
+def combines(ins):
+    """The instruction is a part of an operation that can read one vector register in several operands."""
+    return computes(ins) and ins["opKey"] not in CHOICES
+
+
+def result(ins, slot):
+    """The MIR result that has the value `slot` of this instruction. All lanes of one register have equal answers."""
+    m = re.search(r"[~:](\d+)$", ins["id"])
+    # All results of a vector operation have the number of lanes of the first one, whose type is the first in the text.
+    n = re.match(r"<(\d+) x ", "".join(ins["origin"]["types"][:1]))
+    return slot, int(m[1]) // (int(n[1]) if n else 1) if m else 0
 
 
 def check_views(old, new, units):
@@ -373,7 +402,7 @@ class Values:
     """
 
     def __init__(self, instrs, little=None, index=INDEX_WIDTH):
-        self.table, self.source, self.little, self.index = {}, {}, little, index
+        self.table, self.source, self.little, self.index, self.undefined = {}, {}, little, index, frozenset()
         for ins in instrs:
             if len(ins["defs"]) == 1 and len(ins["reads"]) == 1 and not ins["writes"] and ins["opKey"] in ("const", "COPY"):
                 self.source[ins["id"] + "#0"] = ins["reads"][0]
@@ -445,10 +474,17 @@ def lower(doc, little=None, index=INDEX_WIDTH):
         return [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
     if not any(shape(t) for ins in doc["instrs"] for t in types(ins)):
         return doc
+    from region_choice import implicit_definitions, undefined_values    # It imports region_graph.py, which imports this file.
+    # The lanes do not read a constant index or an IMPLICIT_DEF register, so the order of these definitions is checked here.
+    Graph(doc)
     known, plans, gone, typed = Values(doc["instrs"], little, index), {}, set(), declared(doc)
+    known.undefined = implicit_definitions(doc)
+    # A register that has no value on some paths only, or through a PHI that stays a PHI. No rule here reads it.
+    partial = frozenset().union(*undefined_values(doc)) - known.undefined
     for ins in map(typed.get, (ins["id"] for ins in doc["instrs"])):
         if any(map(shape, types(ins))):
-            plans[ins["id"]] = kind(ins)
+            how = kind(ins)
+            plans[ins["id"]] = "opaque" if how == "structure" and any(r.get("def") in partial for r in ins["reads"]) else how
             if little is False and (region_vector_ops.reinterprets(ins) or region_float_lanes.reinterprets(ins)):
                 raise Unsupported(f"vector-layout: {ins['opKey']} needs a little-endian data layout at {ins['id']}")
     # The names of all lanes come first, because a PHI reads forward.
@@ -475,9 +511,20 @@ def lower(doc, little=None, index=INDEX_WIDTH):
         parts[ins["id"]] = [i["id"] for i in rows]
         instrs += rows
     region_vector_ops.settle(instrs)
-    blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i]]) for b in doc["blocks"]]
-    return dict(doc, blocks=blocks, instrs=instrs, edges=[edge(e, known) for e in doc["edges"]],
-                exits=[leave(x, known) for x in doc["exits"]],
+    edges, exits = [edge(e, known) for e in doc["edges"]], [leave(x, known) for x in doc["exits"]]
+    # The operations have their own values now, so an IMPLICIT_DEF register, a lane of one or a copy of it can be without a
+    # reader. It has no value and no effect, so its definition goes away.
+    ends = [t["value"] for e in edges for t in e["transfer"]] + [e["condition"]["read"] for e in edges if e["condition"]]
+    ends += [o["read"] for x in exits for o in x["observes"]]
+    size = None
+    while size != len(instrs):
+        size = len(instrs)
+        seen = {r.get("def") for r in [*ends, *(r for i in instrs for r in [*i["reads"], *(w["value"] for w in i["writes"])])]}
+        instrs = [i for i in instrs if i["opKey"] not in ("IMPLICIT_DEF", "COPY") or i["id"] + "#0" in seen
+                  or owner(i["id"]) + "#0" not in known.undefined]
+    left = {i["id"] for i in instrs}
+    blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i] if x in left]) for b in doc["blocks"]]
+    return dict(doc, blocks=blocks, instrs=instrs, edges=edges, exits=exits,
                 unknowns=[u for u in map(lambda u: remaining(u, gone), doc["unknowns"]) if u])
 
 
@@ -506,6 +553,28 @@ def lowers(ins, little=None, index=INDEX_WIDTH):
     return True
 
 
+def undefined_reads(ins, reads, known):
+    """One choice for each IMPLICIT_DEF register that the instruction reads, or for each lane of it, and the new reads.
+
+    G_IMPLICIT_DEF has one value for each execution, and only this instruction reads it.
+    """
+    out, taken, result = Emitter(ins), {}, []
+    for r in reads:
+        name = r.get("def")
+        if name in known.undefined:
+            if name not in taken:
+                # A floating-point lane or scalar keeps its format, as in `structural`.
+                n, ty = (shape(r["type"])[0], lane_type(r["type"])) if shape(r["type"]) else (None, r["type"])
+                rows = [out.add(f"{ins['id']}:d{len(out.out)}", "G_IMPLICIT_DEF", ty, (), [NONDETERMINISTIC])["def"]
+                        for _ in range(n or 1)]
+                taken[name] = f"{ins['id']}:{name}" if n else rows[0]
+                if n:
+                    known.table[taken[name]] = rows
+            r = dict(r, **{"def": taken[name]})
+        result.append(r)
+    return out.out, result
+
+
 def rewrite(ins, how, known, gone):
     if how is None:
         return [dict(ins, reads=[x for r in ins["reads"] for x in known.expand(r)],
@@ -517,7 +586,10 @@ def rewrite(ins, how, known, gone):
     if how == "structure":
         # A scalar operand can be a result of G_UNMERGE_VALUES, which has another name now.
         reads = [r if shape(r["type"]) else known.expand(r)[0] for r in ins["reads"]]
-        return structural(dict(ins, reads=reads), known)
+        picks, reads = undefined_reads(ins, reads, known)
+        rows = structural(dict(ins, reads=reads), known)
+        used = {r["def"] for row in rows for r in row["reads"] if "def" in r}
+        return [*(p for p in picks if p["id"] + "#0" in used), *rows]
     if how == "phi":
         n, w = shape(ins["defs"][0])
         return [dict(ins, id=f"{ins['id']}~{k}", defs=[lane_type(ins["defs"][0])]) for k in range(n)]

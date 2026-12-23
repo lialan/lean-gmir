@@ -211,7 +211,9 @@ def build():
         out["phi_" + name] = merge("a", "b", False), merge(*new.split(", "), True), expected
     for name, (source, target, good) in choices().items():
         # A splat and a vector of equal operands have one program after the import.
-        out[name] = source, target, SAME if name == "c03_freeze_then_splat" else PROVED if good else REFUTED
+        # So have a register that an instruction reads two times and one lane that it reads two times.
+        same = name in ("c03_freeze_then_splat", "c03_one_lane_is_one_read", "c03_one_read_is_one_lane")
+        out[name] = source, target, SAME if same else PROVED if good else REFUTED
     return out
 
 
@@ -254,12 +256,26 @@ def choices():
     undefined = "%r:_(<2 x i2>) = G_IMPLICIT_DEF\n"
     lane = undefined.replace("%r", "%v") + "%z:_(i32) = G_CONSTANT i32 1\n%f:_(i2) = G_EXTRACT_VECTOR_ELT %v(<2 x i2>), %z(i32)\n"
     zero = "%f:_(i2) = G_CONSTANT i2 0\n"
+    # An IMPLICIT_DEF register: one value for all operands of one instruction, another one for each other instruction or register.
+    each = "%u:vgpr_32(i2) = IMPLICIT_DEF\n"
+    once, registers = each + pair.format("%u(i2), %u(i2)"), each + "%q:vgpr_32(i2) = IMPLICIT_DEF\n" + pair.format("%u(i2), %q(i2)")
+    mix = "%r:_(<2 x i2>) = G_SHUFFLE_VECTOR %{}(<2 x i2>), %{}, shufflemask({})\n"
+    reads = each + "".join(pair.format("%u(i2), %x(i2)").replace("%r", v) for v in ("%v", "%w")) + mix.format("v", "w", "0, 2")
+    lanes = "%u:_(<2 x i2>) = IMPLICIT_DEF\n" + mix
     rows = dict(
         c03_freeze_then_splat=(shared, splat, True), c03_splat_to_vector_freeze=(splat, vector, False),
         c03_vector_freeze_to_splat=(vector, splat, True), c03_splat_to_two_freezes=(splat, apart, False),
         c03_two_freezes_to_splat=(apart, splat, True), c03_two_freezes_are_a_vector_freeze=(apart, vector, True),
         c03_vector_freeze_is_two_freezes=(vector, apart, True), c03_undefined_to_splat=(undefined, splat, True),
         c03_splat_to_undefined=(splat, undefined, False),
+        c03_undefined_to_one_read=(undefined, once, True), c03_one_read_to_undefined=(once, undefined, False),
+        c03_two_registers_to_one_read=(registers, once, True), c03_one_read_to_two_registers=(once, registers, False),
+        c03_two_reads_to_one_read=(reads, once, True), c03_one_read_to_two_reads=(once, reads, False),
+        c03_one_read_to_splat=(once, splat, True), c03_splat_to_one_read=(splat, once, False),
+        c03_one_lane_is_one_read=(lanes.format("u", "u", "0, 2"), once, True),
+        c03_one_read_is_one_lane=(once, lanes.format("u", "u", "0, 2"), True),
+        c03_two_lanes_to_one_read=(lanes.format("u", "u", "0, 3"), once, True),
+        c03_one_read_to_two_lanes=(once, lanes.format("u", "u", "0, 3"), False),
         c03_undefined_lane=(lane + pair.format("%f(i2), %x(i2)"), zero + pair.format("%f(i2), %x(i2)"), True),
         c03_undefined_lane_back=(zero + pair.format("%f(i2), %x(i2)"), lane + pair.format("%f(i2), %x(i2)"), False))
     return {n: (*(fx.number(["bb.0:", "%n = COPY $vgpr0", "%x:_(i2) = G_TRUNC %n(i32)", *code.strip().splitlines(),

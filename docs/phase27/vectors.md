@@ -54,6 +54,13 @@ that is not a multiple of the part, and an index register of 64 bits.
 The header of the importer names the source of each rule at the model pin
 `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 
+**Register without a value.** Each instruction that uses an `IMPLICIT_DEF` register reads a new
+value, and all operands of that instruction with this register read the same value
+([choices.md](../phase26/choices.md)). So with `%0 = IMPLICIT_DEF`, the two lanes of
+`G_BUILD_VECTOR %0, %0` are equal. The importer writes one choice before the lanes of the operation. Two
+instructions, two registers, two lanes of an `IMPLICIT_DEF` vector and two iterations of a loop have
+independent choices.
+
 ## Registers
 
 Lane `k` of the register `$r` with the type `<n x iw>` is the location `$r[k:nxiw]`.
@@ -91,9 +98,11 @@ stay arbitrary. The result is a proof attempt that Lean checks.
 - `G_IMPLICIT_DEF` and `G_FREEZE` of a vector have one independent choice for each lane.
   [Choices](../phase26/choices.md) has the rules and the limits of a function proof with
   such sites.
-- An `IMPLICIT_DEF` register as an operand of a vector operation has the reason
-  `undefined-vector-operand` in that model. All operands of one instruction read one
-  value, and the lanes are several instructions.
+- A vector operation that reads an `IMPLICIT_DEF` register has a function verdict only if one operand of one
+  instruction reads its result, until a freeze or a return. Other functions have the reason
+  `ambiguous-undefined-value`.
+- A vector operation that reads a register without a value on some paths only is opaque. An `undef` operand
+  of a vector operation is not modeled.
 - `G_IMPLICIT_DEF` of a vector is not in the denominator of F0 (`DEF.IMPLICIT_DEF.vector`). The class does not
   change. The function path has a model for it, because it is one undefined value for each lane.
 - [vector-operations.md](vector-operations.md) defines lane-wise operations, reductions
