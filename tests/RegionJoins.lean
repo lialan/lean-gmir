@@ -120,5 +120,9 @@ theorem second_is_free : ∃ s t : Regs, (masked 1).On s ∧ (ChoiceInst.freeze 
 #print axioms GMIR.Context.Gives.of_rule
 #print axioms GMIR.Sym.Describes.transfer
 #print axioms GMIR.Inst.On.site
+#print axioms GMIR.Inst.edge_on
+#print axioms GMIR.Context.given_holds
+#print axioms GMIR.TrapValid.contextKeep
+#print axioms GMIR.ChoiceProgram.refines_of_factBlocks
 
 end RegionJoins

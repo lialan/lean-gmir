@@ -1818,7 +1818,7 @@
     "baseline": "Revision 5. memory_gaps blocks each function claim until 28A has the theorem."
    },
    {"component": "Memory operands of the index", "files": ["integration/analysis.py"], "names": ["sizeBytes"], "owner": "28B", "baseline": "For queries only. No proof reads it."},
-   {"component": "Facts", "files": ["integration/region_program.py"], "names": ["FLAGGED"], "owner": "27-A", "baseline": "No fact interface at the stage base. See interfaces."},
+   {"component": "Facts", "files": ["GMIR/Facts.lean", "GMIR/JoinFacts.lean", "GMIR/ChoiceFacts.lean"], "names": ["FactFlow", "deduce", "refines_of_factBlocks"], "owner": "27-A", "baseline": "In production for registers. A load is no source of a fact yet. See interfaces."},
    {
     "component": "Alias of two accesses",
     "files": ["integration/region_memory.py"],
@@ -1881,14 +1881,14 @@
   "interfaces": [
    {
     "id": "facts",
-    "status": "WAITS FOR 27-A",
+    "status": "AVAILABLE",
     "neededBy": ["28A08", "28B05", "28B06", "28B11", "28B12", "28C08"],
     "interface": "A fact is a Lean proposition about one register of the old program at one program point. It names the register, the point where it starts, and its source. A local statement can take it as a premise, and the function theorem discharges the premise. A load result is such a source: the equation says that the high bits are zero or copies of the sign bit. The fact holds only for an execution in which the access is defined, and it does not say that the value is not poison.",
     "withoutIt": "No PROVED for a rewrite that needs the fact. REGION_REFUTED stays a local result."
    },
    {
     "id": "path-facts",
-    "status": "WAITS FOR 27-A",
+    "status": "AVAILABLE",
     "neededBy": ["28B10", "28C07", "28C08", "28C09"],
     "interface": "The same fact, for a register at the entry of a block, if each edge into the block carries it, back edges included. A condition of an edge is a fact.",
     "withoutIt": "No PROVED for an access or an alias statement that needs the condition of a path."

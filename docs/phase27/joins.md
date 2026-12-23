@@ -79,15 +79,16 @@ use them. This relies on the meaning above for all LLVM revisions that have thes
 `(x +nuw 1) & 0` is zero for each defined operand and poison for `x = 2^32 - 1`. `zero_of_poison` and
 `branch_on_zero_of_poison` show the difference in both directions: a branch on the poison value is undefined behavior.
 
-For `G_FREEZE`, [RegionJoins.lean](../../tests/RegionJoins.lean) has the two cases of 27A16 as programs with choices:
+For `G_FREEZE`, [context_choice_cases.py](../../tests/context_choice_cases.py) has the function pairs of 27A16, and
+[RegionJoins.lean](../../tests/RegionJoins.lean) has the same two cases as programs with choices:
 
 - `repeated_refines`: two uses of one freeze give equal values, also for a poison operand.
 - `independent_differs` and `pair_differs`: two freezes can give different values, so the change is refuted.
 
 A function theorem can use facts in a program with choices (`ChoiceProgram.refines_of_factBlocks` in
 [ChoiceFacts.lean](../../GMIR/ChoiceFacts.lean)): a fact stays after a choice site that does not write its registers.
-`both_fact_and_choice` in [vector_flow_cases.py](../../tests/vector_flow_cases.py) is a production function with both. The two
-cases of 27A16 above are theorems about programs.
+If a function has a choice and a region needs a fact, the pipeline uses this theorem. Else it uses the theorem without facts.
+`both_fact_and_choice` in [vector_flow_cases.py](../../tests/vector_flow_cases.py) has a fact of a lane and a choice.
 
 ## The real combiner input
 
@@ -110,6 +111,9 @@ without facts.
 In `byte_in_arm_wide` the shift is 23. The combiner then keeps the mask. The test makes the same change in both snapshots of
 `byte_in_arm`, so that the mask is removed although it counts. The result is `REFUTED`. The other functions have a similar
 change of the code before the region. In `aligned_in_arm` the promise is then 8 and not 16.
+These are the cases `reachable_*` of [batch A](batch-a.md). In the cases `mutant_*` the old side is the real one, and only the
+new side has a wrong change of the unchanged code. They are `REFUTED` too. [combiner_cases.py](../../tests/combiner_cases.py)
+has all of these changes.
 
 ### Worked trace: `masked_join`
 
@@ -156,6 +160,10 @@ python3 -B tests/test_joins.py Expectations Alignments Meaning
 python3 -B tests/test_joins.py Production
 GMIR_LLC=/path/to/llc python3 -B tests/test_joins.py Combiner
 gmir pass tests/codegen/context-facts.mir --llc /path/to/llc --output out
+# Batch A, 27A01 to 27A18. IN, OUT and READ must not exist.
+python3 -B -S tests/batch_a.py inputs IN --llc /path/to/llc
+lake env python3 -B -S tests/verdicts.py record . IN OUT --replay
+python3 -B -S tests/batch_a.py check IN OUT READ
 ```
 
 `Expectations` compares each pair of [join_cases.py](../../tests/join_cases.py) with an interpreter of the MIR text. It uses

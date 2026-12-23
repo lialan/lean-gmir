@@ -422,7 +422,7 @@ def bound(row, here, entry, hashes):
         found.append("a region has another answer")
     # A region with facts names its contextual statement. The function theorem is its evidence.
     given = {x["region"] for x in (docs.get("composition.json") or {}).get("contexts", ())} if own.get("status") == "PROVED" else set()
-    if any((x.get("context") == "PROVED") != (x["id"] in given) for x in row.get("regions") or ()):
+    if any(x.get("context") != ("PROVED" if x["id"] in given else None) for x in row.get("regions") or ()):
         found.append("a region has another answer under its facts")
     if any(x["status"] in name and x["status"] != row["status"] for x in row.get("alignmentRounds") or ()):
         found.append("a round of the alignment has another answer")

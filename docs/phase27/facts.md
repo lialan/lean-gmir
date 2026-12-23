@@ -113,8 +113,8 @@ counterexample that no execution reaches is not a refutation.
   fewer facts the result is `UNKNOWN` or a region status, and never a wrong verdict.
 - A function whose new side lists its blocks in another order can use definitions that
   the regions already have, but shared instructions do not leave a region there.
-- Facts at PHIs, `G_ASSERT_*`, poison and choices (`G_FREEZE`, `G_IMPLICIT_DEF`) are in
-  [joins.md](joins.md) (27A11 to 27A18). They belong to the next part of the package.
+- [Facts across control flow](joins.md) has the facts at joins and loop headers, `G_ASSERT_*`,
+  poison, choices (`G_FREEZE`, `G_IMPLICIT_DEF`) and the real inputs (27A11 to 27A18).
 
 ## Expectations for batch A
 
@@ -122,8 +122,8 @@ The table freezes the expected results of the first part of package A before bat
 Each case is a function pair of [fact_cases.py](../../tests/fact_cases.py). The expected
 result comes from the rules of LangRef: `test_facts.Expectations` compares it with an
 interpreter that uses nothing of the pipeline. The scope of each `PROVED` and `REFUTED` is
-the production function, with strict replay. The state of all rows is **NOT RUN**: only
-batch A gives a PASS.
+the production function, with strict replay. [batch-a.md](batch-a.md) has the results of
+batch A for all cases, 27A01 to 27A18.
 
 | ID | Cases with `PROVED` | Cases with `REFUTED` |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ batch A gives a PASS.
 | 27A02 | `sext_again`, `sext_inreg_in_arm` | `free_sext` (128), `zext_then_sext` (128), `zext_inreg_in_arm` |
 | 27A03 | `or_again`, `known_bits_and_248`, `known_bit_8_is_8`, `known_bit_4_is_0`, `two_masks_15` | `or_says_nothing_of_input`, `known_bits_and_240`, `known_bit_16_is_0`, `known_bit_16_is_16`, `two_masks_31` |
 | 27A04 | `extend_ult_128`, `extend_sgt_minus_1` | `extend_ult_129`, `extend_slt_0` (128) |
-| 27A05 | `wrap_250_255`, `wrap_one`, `wrap_exact_value` | `wrap_245_255` (245), `wrap_full`, `wrap_ignored` |
+| 27A05 | `wrap_250_255`, `wrap_one`, `wrap_exact_value`, `wrap_empty` | `wrap_245_255` (245), `wrap_full`, `wrap_ignored` |
 | 27A06 | `nuw_below_255`, `nsw_below_127` | `nuw_other_edge` (255), `nuw_no_bound`, `nsw_unsigned_bound` |
 | 27A07 | `self_division`, `self_division_free` | `early_division` (a zero divisor on the path that returns 7) |
 | 27A08 | `equal_edge` | `unequal_edge` |
@@ -139,9 +139,9 @@ batch A gives a PASS.
 | 27A10 | `shift_below_32`, `shift_up_to_31` | `shift_up_to_32` (32), `shift_other_edge`, `shift_other_amount` |
 | Two independent facts (A3) | `two_facts_mask_and_edge` | `two_facts_edge_only` (16), `two_facts_mask_only` (15) |
 
-`wrap_empty` (27A05, an empty range on an edge that no execution takes) and `late_division`
-(27A07, the correct direction of `early_division`) are correct pairs. The test accepts any
-result for them except `REFUTED`. The other directions `self_division_free_back` and `three_back`
+`wrap_empty` has an empty range on an edge that no execution takes. The premises of its local
+statement are false, and this gives the proof. `late_division` (27A07, the correct direction of
+`early_division`) is a correct pair, and the test accepts any result for it except `REFUTED`. The other directions `self_division_free_back` and `three_back`
 are `REFUTED`. `power_of_two_back` is wrong only for a poison divisor. The
 test requires that it gets no verdict.
 
@@ -155,10 +155,9 @@ fact, edge, point, order or certificate is rejected
 | Item | Status | Owner |
 | --- | --- | --- |
 | A fact about one lane of a vector. The program model has scalar registers only | WAITS FOR 27-C | Stage D of Phase 2.7 closes it |
-| Joins, loop headers, `G_ASSERT_*`, choices and real contexts (27A11 to 27A18) | NOT RUN | The second part of package A |
 
-The tree has drafts of both items: facts of lanes in [vector-flow.md](vector-flow.md) and the
-second part of package A in [joins.md](joins.md). The owner stage changes the status.
+The tree has a draft of this item: facts of lanes in [vector-flow.md](vector-flow.md). The owner
+stage changes the status.
 
 ## Reproduction
 

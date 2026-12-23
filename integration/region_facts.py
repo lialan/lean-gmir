@@ -44,9 +44,9 @@ class Available:
             if term[0] == "brcond":
                 for taken in (True, False):
                     self.add(("edge", term[1], taken), [(1, term[1])])
+        self.values, self.reasons = {}, {}
         self.start = self.solve()
         # A value fact starts at the block of its PHI, on each edge into this block.
-        self.values, self.reasons = {}, {}
         self.ranges = region_invariants.Values(blocks, lambda b: sorted(
             x for x in self.at(b, len(blocks[b][0])) if x[0] == "edge"))
         for r in self.ranges.sources:
@@ -85,7 +85,7 @@ class Available:
         for phi in phis:
             facts &= ~self.kill.get(phi[:2], 0)
         for phi in phis:
-            for ref in getattr(self, "values", {}).get(phi[:2], ()):
+            for ref in self.values.get(phi[:2], ()):
                 facts |= 1 << self.number[ref]
         return facts
 
@@ -138,6 +138,15 @@ class Available:
         for r in registers:
             close(r, DEFINITIONS)
         conditions, rest = [], sorted((x for x in here if x[0] == "edge"), key=lambda x: self.number[x])
+        while len(conditions) < CONDITIONS:
+            # A condition matters if it shares a register that is no constant with the rest of the statement.
+            known = {r for r, x in defined.items() if x is None or literal(self.instruction(x)) is None}
+            found = next((x for x in rest if self.below((1, x[1]), here) & known), None)
+            if found is None:
+                break
+            rest.remove(found)
+            conditions.append(found)
+            close((1, found[1]), 2 * DEFINITIONS)
         # No execution arrives here if two conditions contradict each other. This matters for each statement.
         for c, taken in self.ranges.contradiction([x[1:] for x in rest]):
             conditions.append(("edge", c, taken))
@@ -443,8 +452,8 @@ class ContextComposer(region_compose.Composer):
         start.extend((w, o) for w, o, _ in outs if (w, o) not in made)
         defs, conditions = self.available.context(b, at, list(dict.fromkeys(start)))
         if row["status"] == "PROVED":
-            # The region holds for free inputs. The definitions replace the producers that it had, and a condition
-            # would only make the statement larger.
+            # The region holds for free inputs. The definitions replace the producers that it had, and a condition or a
+            # value fact would only make the statement larger.
             conditions, defs = [], [x for x in defs if x[0] == "def"]
 
         terms, state = Expressions(), {}

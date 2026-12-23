@@ -74,7 +74,7 @@ def ranges(out):
     below = "%u:_(i1) = G_ICMP intpred(ult), %v(i8), %t\n%b:_(i32) = G_ZEXT %u(i1)\n"
     true = "%b:_(i32) = COPY %one(i32)\n"
     for name, pred, bound, expected in (("250_255", "ugt", -7, PROVED), ("245_255", "ugt", -12, REFUTED),
-                                        ("full", "uge", 0, REFUTED), ("one", "eq", -6, PROVED), ("empty", "ult", 0, VALID)):
+                                        ("full", "uge", 0, REFUTED), ("one", "eq", -6, PROVED), ("empty", "ult", 0, PROVED)):
         arm(out, f"wrap_{name}", sum_.format(bound) + less(pred, "h", "k"), below, true, expected)
     # An interval that ignores the wrap says that x + 10 is above x.
     arm(out, "wrap_ignored", sum_.format(-7) + less("ugt", "h", "k"),

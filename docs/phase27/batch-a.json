@@ -1,0 +1,2362 @@
+{
+ "batch": "A",
+ "cases": {
+  "arm_reachable": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4,
+    "$vgpr1": 5
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "arm_unreachable": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_absent": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_1": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_1_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_absent": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_amount": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 173879092,
+    "$vgpr1": 1112038970
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_amount_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 173879092,
+    "$vgpr1": 1112038970
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_dropped": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_dropped_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_i64": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_i64_amount": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 16,
+    "$vgpr1": 19
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_itself": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_itself_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_join": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_join_one_edge": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 3965891272,
+    "$vgpr1": 165964262
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_pointer": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "VALID",
+   "inputs": null,
+   "joins": 0,
+   "reason": "unmodeled-opcode",
+   "scope": "ValueSlice",
+   "status": "UNSUPPORTED",
+   "theorem": null
+  },
+  "assert_align_pointer_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "OPEN",
+   "inputs": null,
+   "joins": 0,
+   "reason": "unmodeled-opcode",
+   "scope": "ValueSlice",
+   "status": "UNSUPPORTED",
+   "theorem": null
+  },
+  "assert_align_too_large": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_too_large_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_too_small_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 8,
+    "$vgpr1": 24
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_align_used": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_used_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "VALID",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_with_reason": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_align_with_reason_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_sext_dropped": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_sext_dropped_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 2147483648,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_sext_itself": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 2147483648,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_sext_itself_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_sext_used": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_sext_used_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "VALID",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_sext_with_reason": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_sext_with_reason_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_dropped": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_dropped_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_zext_itself": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_zext_itself_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_of_sext": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_zext_of_sext_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_used": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_used_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "VALID",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_width": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 128,
+    "$vgpr1": 2
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_zext_width_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 128,
+    "$vgpr1": 2
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "assert_zext_with_reason": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "assert_zext_with_reason_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "branch_on_zero_of_poison": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "branch_on_zero_of_poison_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "early_division": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "equal_edge": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "extend_sgt_minus_1": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "extend_slt_0": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "extend_ult_128": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "extend_ult_129": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 128,
+    "$vgpr1": 2
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "free_and_255": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "free_sext": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 2147483648,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "freeze_after_join": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.ChoiceProgram.Refines Composition.old Composition.new"
+  },
+  "freeze_exchanged": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {},
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.ChoiceProgram.Refines Refutation.old Refutation.new"
+  },
+  "freeze_independent": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {},
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.ChoiceProgram.Refines Refutation.old Refutation.new"
+  },
+  "freeze_of_join_operand": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {},
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.ChoiceProgram.Refines Refutation.old Refutation.new"
+  },
+  "freeze_pair": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {},
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.ChoiceProgram.Refines Refutation.old Refutation.new"
+  },
+  "freeze_pair_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.ChoiceProgram.Refines Composition.old Composition.new"
+  },
+  "freeze_repeated": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.ChoiceProgram.Refines Composition.old Composition.new"
+  },
+  "join_and_15": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "join_and_63": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "join_edge_and_mask": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "join_edge_only": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "join_known_one": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "join_masked_operands": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "join_no_known_one": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "join_other_operand": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "join_umin_15": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "join_umin_63": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "known_bit_16_is_0": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "known_bit_16_is_16": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "known_bit_4_is_0": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "known_bit_8_is_8": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "known_bits_and_240": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "known_bits_and_248": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "late_division": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "VALID",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "ValueSlice",
+   "status": "REGIONS_REFUTED",
+   "theorem": null
+  },
+  "loop_induction": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "loop_mask": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "loop_no_induction": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "loop_wrong_entry": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "loop_wrong_latch": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "mutant_aligned_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "mutant_byte_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "mutant_masked_join": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "mutant_masked_loop": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 49,
+    "$vgpr1": 53
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "nsw_below_127": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "nsw_unsigned_bound": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4160097919,
+    "$vgpr1": 1594815264
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "nuw_below_255": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "nuw_no_bound": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "nuw_other_edge": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "or_again": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "or_says_nothing_of_input": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "power_of_two": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "power_of_two_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "OPEN",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "ValueSlice",
+   "status": "REGIONS_REFUTED",
+   "theorem": null
+  },
+  "power_or_zero": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "power_or_zero_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "reachable_aligned_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 8,
+    "$vgpr1": 24
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "reachable_byte_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "reachable_masked_join": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "reachable_masked_loop": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "real_aligned_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "real_byte_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "real_masked_join": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "real_masked_loop": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "self_division": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "self_division_free": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "self_division_free_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "sext_again": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "sext_inreg_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "shift_below_32": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "shift_other_amount": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "shift_other_edge": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "shift_up_to_31": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "shift_up_to_32": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 12,
+    "$vgpr1": 32
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "three": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "three_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "two_facts_edge_only": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 49,
+    "$vgpr1": 53
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "two_facts_mask_and_edge": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "two_facts_mask_only": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "two_masks_15": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "two_masks_31": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "unequal_edge": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "upstream_first_changed": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 173879092,
+    "$vgpr1": 1112038970
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "upstream_second_changed": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "upstream_two": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "wrap_245_255": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1392964597,
+    "$vgpr1": 2631883398
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "wrap_250_255": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "wrap_empty": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "wrap_exact_value": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "wrap_full": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "wrap_ignored": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "wrap_one": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "zero_of_poison": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "zero_of_poison_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "zero_of_value": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "zero_of_value_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "OPEN",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "ValueSlice",
+   "status": "REGIONS_REFUTED",
+   "theorem": null
+  },
+  "zext_and_127": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "zext_and_127_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1537810351,
+    "$vgpr1": 2505606783
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "zext_and_255": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "zext_and_255_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 1,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "zext_inreg_in_arm": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1537810351,
+    "$vgpr1": 2505606783
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "zext_then_sext": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  }
+ },
+ "evidence": "tests/batch_a.py `inputs`, tests/verdicts.py `record --replay`",
+ "ledger": {
+  "27A01": {
+   "cases": [
+    "zext_and_255",
+    "zext_and_255_in_arm",
+    "free_and_255",
+    "zext_and_127",
+    "zext_and_127_in_arm"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_facts.Production.test_lean_rejects_a_changed_fact"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.InstsSimUnder.context"
+   ]
+  },
+  "27A02": {
+   "cases": [
+    "sext_again",
+    "sext_inreg_in_arm",
+    "free_sext",
+    "zext_then_sext",
+    "zext_inreg_in_arm"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_facts.Production.test_lean_rejects_a_changed_fact"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.InstsSimUnder.context"
+   ]
+  },
+  "27A03": {
+   "cases": [
+    "or_again",
+    "or_says_nothing_of_input",
+    "known_bits_and_248",
+    "known_bits_and_240",
+    "known_bit_8_is_8",
+    "known_bit_4_is_0",
+    "known_bit_16_is_0",
+    "known_bit_16_is_16",
+    "two_masks_15",
+    "two_masks_31"
+   ],
+   "outcomes": "PRTI",
+   "refusals": [],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.InstsSimUnder.context"
+   ]
+  },
+  "27A04": {
+   "cases": [
+    "extend_ult_128",
+    "extend_ult_129",
+    "extend_sgt_minus_1",
+    "extend_slt_0"
+   ],
+   "outcomes": "PRTI",
+   "refusals": [],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Context.given_holds"
+   ]
+  },
+  "27A05": {
+   "cases": [
+    "wrap_250_255",
+    "wrap_245_255",
+    "wrap_full",
+    "wrap_one",
+    "wrap_empty",
+    "wrap_ignored",
+    "wrap_exact_value"
+   ],
+   "outcomes": "PRTI",
+   "refusals": [],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Context.given_holds"
+   ]
+  },
+  "27A06": {
+   "cases": [
+    "nuw_below_255",
+    "nuw_other_edge",
+    "nuw_no_bound",
+    "nsw_below_127",
+    "nsw_unsigned_bound"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_facts.Production.test_lean_rejects_a_changed_fact"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Context.given_holds"
+   ]
+  },
+  "27A07": {
+   "cases": [
+    "self_division",
+    "self_division_free",
+    "self_division_free_back",
+    "early_division",
+    "late_division"
+   ],
+   "outcomes": "PRTI",
+   "refusals": [],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.TrapValid.contextKeep"
+   ]
+  },
+  "27A08": {
+   "cases": [
+    "equal_edge",
+    "unequal_edge",
+    "freeze_exchanged"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_facts.Production.test_lean_rejects_a_changed_fact"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Inst.edge_on"
+   ]
+  },
+  "27A09": {
+   "cases": [
+    "power_of_two",
+    "power_of_two_back",
+    "three",
+    "three_back",
+    "power_or_zero",
+    "power_or_zero_back"
+   ],
+   "outcomes": "PRTI",
+   "refusals": [],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.TrapValid.contextKeep"
+   ]
+  },
+  "27A10": {
+   "cases": [
+    "shift_below_32",
+    "shift_up_to_31",
+    "shift_up_to_32",
+    "shift_other_edge",
+    "shift_other_amount"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_facts.Production.test_lean_rejects_a_changed_fact"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Context.given_holds"
+   ]
+  },
+  "27A11": {
+   "cases": [
+    "join_and_63",
+    "join_and_15",
+    "join_umin_63",
+    "join_umin_15",
+    "join_masked_operands",
+    "join_other_operand",
+    "join_edge_and_mask",
+    "join_edge_only",
+    "join_known_one",
+    "join_no_known_one"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_joins.Production.test_lean_rejects_a_changed_reason"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.FactFlow.deduce",
+    "GMIR.Context.Gives.of_rule",
+    "GMIR.FactFlow.append"
+   ]
+  },
+  "27A12": {
+   "cases": [
+    "loop_mask",
+    "loop_wrong_latch",
+    "loop_wrong_entry",
+    "loop_induction",
+    "loop_no_induction"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_joins.Production.test_the_kernel_decides_the_reasons"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.FactFlow.deduce",
+    "RegionJoins.induction_step",
+    "RegionJoins.entry_case",
+    "RegionJoins.wrong_latch"
+   ]
+  },
+  "27A13": {
+   "cases": [
+    "upstream_two",
+    "upstream_first_changed",
+    "upstream_second_changed",
+    "two_facts_mask_and_edge",
+    "two_facts_edge_only",
+    "two_facts_mask_only"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_joins.Production.test_old_support_does_not_prove_a_changed_program"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.InstsSimUnder.context"
+   ]
+  },
+  "27A14": {
+   "cases": [
+    "assert_zext_used",
+    "assert_zext_used_back",
+    "assert_zext_dropped",
+    "assert_zext_dropped_back",
+    "assert_zext_with_reason",
+    "assert_zext_with_reason_back",
+    "assert_zext_itself",
+    "assert_zext_itself_back",
+    "assert_sext_used",
+    "assert_sext_used_back",
+    "assert_sext_dropped",
+    "assert_sext_dropped_back",
+    "assert_sext_with_reason",
+    "assert_sext_with_reason_back",
+    "assert_sext_itself",
+    "assert_sext_itself_back",
+    "assert_zext_of_sext",
+    "assert_zext_of_sext_back",
+    "assert_zext_width",
+    "assert_zext_width_back",
+    "assert_in_arm",
+    "assert_absent",
+    "assert_align_used",
+    "assert_align_used_back",
+    "assert_align_dropped",
+    "assert_align_dropped_back",
+    "assert_align_1",
+    "assert_align_1_back",
+    "assert_align_with_reason",
+    "assert_align_with_reason_back",
+    "assert_align_too_large",
+    "assert_align_too_large_back",
+    "assert_align_itself",
+    "assert_align_itself_back",
+    "assert_align_amount",
+    "assert_align_amount_back",
+    "assert_align_i64",
+    "assert_align_i64_amount",
+    "assert_align_in_arm",
+    "assert_align_too_small_in_arm",
+    "assert_align_absent",
+    "assert_align_join",
+    "assert_align_join_one_edge",
+    "assert_align_pointer",
+    "assert_align_pointer_back"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_joins.Alignments"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.InstsSimUnder.context"
+   ]
+  },
+  "27A15": {
+   "cases": [
+    "zero_of_poison",
+    "zero_of_poison_back",
+    "zero_of_value",
+    "zero_of_value_back",
+    "branch_on_zero_of_poison",
+    "branch_on_zero_of_poison_back"
+   ],
+   "outcomes": "PRTI",
+   "refusals": [],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Program.refines_of_factBlocks"
+   ]
+  },
+  "27A16": {
+   "cases": [
+    "freeze_repeated",
+    "freeze_independent",
+    "freeze_exchanged",
+    "freeze_after_join",
+    "freeze_of_join_operand",
+    "freeze_pair",
+    "freeze_pair_back"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_joins.Choices.test_lean_rejects_a_fact_about_the_other_freeze"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Inst.On.site",
+    "GMIR.ChoiceProgram.refines_of_factBlocks",
+    "RegionJoins.repeated_refines",
+    "RegionJoins.independent_differs",
+    "RegionJoins.pair_differs",
+    "RegionJoins.second_is_free"
+   ]
+  },
+  "27A17": {
+   "cases": [
+    "arm_unreachable",
+    "arm_reachable"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_facts.Production.test_lean_rejects_a_changed_fact",
+    "test_facts.Production.test_replay_binds_the_contextual_certificate",
+    "test_joins.Production.test_lean_rejects_a_changed_reason",
+    "test_joins.Production.test_the_kernel_decides_the_reasons"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "RegionJoins.no_circle",
+    "GMIR.FactFlow.mk"
+   ]
+  },
+  "27A18": {
+   "cases": [
+    "real_byte_in_arm",
+    "real_aligned_in_arm",
+    "real_masked_join",
+    "real_masked_loop",
+    "reachable_byte_in_arm",
+    "reachable_aligned_in_arm",
+    "reachable_masked_join",
+    "reachable_masked_loop",
+    "mutant_byte_in_arm",
+    "mutant_aligned_in_arm",
+    "mutant_masked_join",
+    "mutant_masked_loop"
+   ],
+   "outcomes": "PRGTI",
+   "refusals": [
+    "test_joins.Combiner"
+   ],
+   "scope": "production function",
+   "state": "PASS",
+   "theorems": [
+    "GMIR.Program.refines_of_factBlocks"
+   ]
+  }
+ },
+ "scope": "Production function, one direction (the new program refines the old one), with strict replay",
+ "tool": "tests/batch_a.py"
+}

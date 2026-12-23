@@ -2,10 +2,11 @@
 
 `Expectations` compares the expectations of join_cases.py with the MIR interpreter of test_control.py. It uses nothing
 of the pipeline and no Lean. `Meaning` makes Lean check tests/RegionJoins.lean, which also has the cases of 27A16.
-`Production` runs the pairs through `gmir diff` and strict replay. `Combiner` runs the AMDGPU pre-legalizer combiner
-on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set GMIR_LLC or put it on PATH.
+`Production` runs the pairs through `gmir diff` and strict replay, and `Choices` those of context_choice_cases.py.
+`Combiner` runs the AMDGPU pre-legalizer combiner on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set
+GMIR_LLC or put it on PATH.
 """
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 import copy
 import hashlib
 import itertools
@@ -19,6 +20,8 @@ import subprocess
 import tempfile
 import unittest
 
+import combiner_cases
+import context_choice_cases
 import join_cases
 import region_asserts
 import region_fixtures as fx
@@ -26,17 +29,20 @@ import region_joins
 import region_program
 import test_facts
 import test_flags
+import verdicts
 from flag_cases import OPEN, PROVED, REFUTED
 from mir import Invalid, assertion_size
-from region_core.canon import RegionError, expand
+from region_core.canon import RegionError
 from region_graph import check_operands
+from slots import each
 from test_control import AXIOMS, run
 from test_flags import SAMPLES, TRAP, allowed, registers
+from test_region_choice import Reference, reference_allows, shared_entries
 from test_region_report import environment, replay
 from test_regions import gmir
 
 LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
-INPUT = fx.ROOT / "tests/codegen/context-facts.mir"
+INPUT = combiner_cases.INPUT
 
 
 def lower(lines):
@@ -136,7 +142,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         source = (fx.ROOT / "tests/RegionJoins.lean").read_text()
         output = "\n".join(self.lean(source.replace("import GMIR\n", "", 1)))
         named = re.findall(r"^#print axioms (\S+)$", source, re.M)
-        self.assertEqual(len(named), 16)
+        self.assertEqual(len(named), 20)
         for name in named:
             name = name if name.startswith("GMIR.") else "RegionJoins." + name
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
@@ -253,6 +259,19 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 self.assertNotEqual(forged, doc)
                 self.reject(forged, graphs, jobs)
 
+    def test_the_reader_needs_evidence_for_a_context(self):
+        """`context` of a region is PROVED if the function theorem uses its contextual statement, and else it is absent."""
+        path, = self.root.glob("*/out/evidence/*-loop_mask")
+        entry, = (x for x in json.loads((path.parent.parent / "run.json").read_text())["manifests"] if x["function"] == "loop_mask")
+        hashes = {k: x["sha256"] for k, x in json.loads((path / "capture.json").read_text())["snapshots"].items() if "sha256" in x}
+        row = self.rows["loop_mask"]
+        self.assertEqual(verdicts.bound(row, path, entry, hashes), [])
+        k, = (k for k, x in enumerate(row["regions"]) if x.get("context") == "PROVED")
+        for value in ("REFUTED", "REGION_PROVED", None):
+            forged = copy.deepcopy(row)
+            forged["regions"][k]["context"] = value
+            self.assertIn("a region has another answer under its facts", verdicts.bound(forged, path, entry, hashes), value)
+
     def test_the_kernel_decides_the_reasons(self):
         """The same forged documents without the first checks of `Joins`, so that Lean gives the answer."""
         doc, graphs, jobs = self.load("loop_mask")
@@ -264,17 +283,63 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.assertRegex(self.reject(forged, graphs, jobs), "(?i)rfl|type mismatch|definitional|error")
 
 
+def new_behavior(source, target, entry):
+    """A behavior of the target that no execution of the source permits, or None."""
+    old, new = (Reference(x).results({n: v for n, v in entry.items() if any(n in s for s in x)}) for x in (source, target))
+    return next((t for t in sorted(new, key=str) if not any(reference_allows(s, t) for s in old)), None)
+
+
+class ChoiceExpectations(unittest.TestCase):
+    def test_each_expectation_agrees_with_the_reference(self):
+        """27A16: each entry state and each choice. The reference reads the MIR text only."""
+        for name, (source, target, expected) in context_choice_cases.build().items():
+            bad = [e for e in shared_entries(source, target) if new_behavior(source, target, e)]
+            with self.subTest(name):
+                self.assertEqual(bool(bad), expected == REFUTED)
+                if expected == REFUTED:
+                    # A freeze of a defined value has one result, so only a poison operand shows the difference.
+                    self.assertTrue(all(None in [v for _, v in e.values()] for e in bad)
+                                    or name == "freeze_of_join_operand", bad[:3])
+
+
+@fx.real_library_check
+class Choices(test_flags.Pairs, unittest.TestCase):
+    """27A16 in the function pipeline: facts go past a choice site and say nothing about its result."""
+    CASES = context_choice_cases
+    SHARDS = 2
+
+    def test_the_verdicts_agree_with_langref(self):
+        """The entry state of each refutation has a target behavior that the source does not permit."""
+        for name, (source, target, expected) in self.cases.items():
+            if expected == REFUTED:
+                with self.subTest(name):
+                    given = self.rows[name]["function"]["inputs"]
+                    entry = {n: (2, given.get(n)) for n in ("$vgpr0", "$vgpr1") if any(n in s for s in source)}
+                    self.assertIsNotNone(new_behavior(source, target, entry), given)
+
+    def test_the_facts_are_in_the_theorem(self):
+        for name, joins in dict(freeze_repeated=False, freeze_after_join=True).items():
+            with self.subTest(name):
+                path, = self.root.glob(f"*/out/evidence/*-{name}")
+                doc, graphs, jobs = evidence(path)
+                self.assertEqual("joins" in doc, joins)
+                self.assertTrue(any("context" in s for b in doc["blocks"] for s in b["steps"]))
+                self.assertIn("ChoiceProgram", region_program.check(doc, graphs, jobs)["theorem"])
+
+    def test_lean_rejects_a_fact_about_the_other_freeze(self):
+        """The evidence of one freeze does not prove the same change of an independent one."""
+        doc, _, jobs = evidence(next(self.root.glob("*/out/evidence/*-freeze_repeated")))
+        path, = self.root.glob("*/out/evidence/*-freeze_independent")
+        graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
+        forged = dict(copy.deepcopy(doc), graphs={s: region_program.digest(graphs[s]) for s in graphs})
+        with self.assertRaises((region_program.Rejected, RegionError)):
+            region_program.check(forged, graphs, jobs)
+
+
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
 @fx.real_library_check
 class Combiner(unittest.TestCase):
     """27A18: `gmir pass` runs the combiner and checks its change. Nothing in the evidence comes from this file."""
-    USED = "byte_in_arm", "aligned_in_arm", "masked_join", "masked_loop"
-    # One legal change of the code before the region, in both snapshots. The change of the combiner is then wrong.
-    CHANGED = dict(byte_in_arm=("G_CONSTANT i32 24\n", "G_CONSTANT i32 23\n"),
-                   aligned_in_arm=("G_ASSERT_ALIGN %0, 16\n", "G_ASSERT_ALIGN %0, 8\n"),
-                   masked_join=("%6(i32), %bb.2\n", "%1(i32), %bb.2\n"),
-                   masked_loop=("G_PHI %2(i32), %bb.0", "G_PHI %1(i32), %bb.0"))
-
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
@@ -290,26 +355,19 @@ class Combiner(unittest.TestCase):
                 raise AssertionError(err)
             return json.loads((out / "report.json").read_text())
 
-        def changed():
-            """The snapshots of llc with the changes of CHANGED. A run without proofs gives the snapshots."""
+        def variants():
+            """The changed snapshots of combiner_cases.py. A run without proofs gives the snapshots."""
             shot = gmir("pass", INPUT, "--llc", LLC, "--diff-only", "--output", cls.root / "raw", env=environment({}))
             if shot.returncode:
                 raise AssertionError(shot.stdout + shot.stderr)
-            for side, name in (("base", "before.mir"), ("head", "after.mir")):
-                head, *parts = re.split(r"(?m)^(?=---\nname: )", (cls.root / "raw" / f"0-{side}.mir").read_text())
-                for k, part in enumerate(parts):
-                    function = re.match(r"---\nname: +(\S+)", part)[1]
-                    if function in cls.CHANGED:
-                        old, new = cls.CHANGED[function]
-                        if part.count(old) != 1:
-                            raise AssertionError((function, side, old))
-                        parts[k] = part.replace(old, new)
-                (cls.root / name).write_text(head + "".join(parts))
-            return finish(cls.root / "wrong", "diff", cls.root / "before.mir", cls.root / "after.mir", "--forward")
-        with ThreadPoolExecutor(2) as pool:
-            wrong = pool.submit(changed)
-            report = finish(cls.root / "out", "pass", INPUT, "--llc", LLC)
-            cls.wrong = wrong.result()["functions"]
+            texts = ((cls.root / "raw" / f"0-{side}.mir").read_text() for side in ("base", "head"))
+            found = {}
+            for kind, sides in combiner_cases.variants(*texts).items():
+                for side, text in zip(("before", "after"), sides, strict=True):
+                    (cls.root / f"{kind}-{side}.mir").write_text(text)
+                found[kind] = finish(cls.root / kind, "diff", *(cls.root / f"{kind}-{side}.mir" for side in ("before", "after")), "--forward")
+            return {kind: x["functions"] for kind, x in found.items()}
+        cls.wrong, report = each(lambda f: f(), (variants, lambda: finish(cls.root / "out", "pass", INPUT, "--llc", LLC)))
         cls.result, = report["runs"]
         cls.rows = cls.result["functions"]
 
@@ -319,28 +377,14 @@ class Combiner(unittest.TestCase):
 
     def test_the_change_is_proved_with_facts(self):
         """Free inputs refute the region. The facts of the unchanged code before it exclude these inputs."""
-        for name in self.USED:
+        for name in combiner_cases.USED:
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
-                self.assertIn("PROVED", [x.get("context") for x in row["regions"]])
                 doc, graphs, jobs = evidence(self.path(name))
                 self.assertEqual(region_program.check(doc, graphs, jobs)["theorem"], region_program.THEOREM)
-                step, = [s for b in doc["blocks"] for s in b["steps"] if "context" in s]
-                self.assertTrue(step["context"]["defs"])
-                if name.endswith("_in_arm"):
-                    continue  # The planner can take the definition into this region. It never takes a PHI of another block.
-                region, = [x for x in row["regions"] if x["id"] == step["context"]["region"]]
-                self.assertEqual((region["status"], region["context"]), ("REGION_REFUTED", "PROVED"))
-                # The producer is unchanged code outside the region: the fact is about a PHI.
-                self.assertIn("value", [x[0] for x in step["context"]["defs"]])
-                record, = [x for x in json.loads((self.path(name) / "instances.json").read_text())["instances"]
-                           if x["regionId"] == region["id"]]
-                covered = expand(record["coveredIds"]["old"], len(graphs["old"]["instrs"]))
-                self.assertNotIn("phi", [graphs["old"]["instrs"][i]["opKey"] for i in covered])
-        # The facts of the join and of the loop have one reason for each edge.
-        for name, blocks in dict(masked_join=[1, 2], masked_loop=[0, 1]).items():
-            self.assertEqual(sorted({x["from"] for x in evidence(self.path(name))[0]["joins"]}), blocks)
+                instances = json.loads((self.path(name) / "instances.json").read_text())["instances"]
+                self.assertIsNone(combiner_cases.missing_context(name, row, doc, instances, graphs["old"]))
 
     def test_an_inverted_branch_gives_no_wrong_verdict(self):
         """The aligner can pair two similar arms the wrong way. The change is correct, so it is never refuted."""
@@ -352,17 +396,18 @@ class Combiner(unittest.TestCase):
         self.assertRegex(body, r"= G_AND %5, %4\n")
         self.assertEqual(self.rows["byte_in_arm_wide"]["status"], PROVED)
 
-    def test_a_reachable_witness_refutes_the_change(self):
-        for name in self.CHANGED:
-            with self.subTest(name):
-                row = self.wrong[name]
-                self.assertEqual((row["status"], row["scope"]), (REFUTED, "Function"), row)
+    def test_the_variants_are_refuted(self):
+        """The witness of the region is reachable after a legal change of both sides. A wrong target alone is refuted too."""
+        for kind, rows in self.wrong.items():
+            for name in combiner_cases.USED:
+                with self.subTest(kind, name=name):
+                    self.assertEqual((rows[name]["status"], rows[name]["scope"]), (REFUTED, "Function"), rows[name])
 
     def test_the_evidence_names_the_compiler(self):
         """The snapshots come from one run of the real pass. No file was changed by hand."""
         capture = json.loads((self.path("byte_in_arm") / "capture.json").read_text())
         self.assertEqual((capture["source"], capture["pairCheck"]["status"]), ("paired-replay", "pass"), capture["pairCheck"])
-        self.assertEqual(self.result["cut"], "-run-pass=amdgpu-prelegalizer-combiner")
+        self.assertEqual(self.result["cut"], combiner_cases.PASS)
         self.assertEqual(capture["captureCompiler"]["sha256"], hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest())
 
 

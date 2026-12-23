@@ -181,9 +181,10 @@ For each draft in `../../lookahead`:
 The drafts 26-Cache, 26-Cache2, 26-Skip, B1, B3, B4, C1, D1, D1-a2, Integration and Integration-b3 are earlier forms of Phase 2.6
 work that is in the stage base. They need no port.
 
-This table comes from a reading of the diffs. The merge with `ece85c3b` ported the drafts that were on `main` then. The new families
-have the names `assertions`, `fixedpoint`, `vectors`, `pointers`, `floats` and `conversions`. The modules `region_*.py`,
-`fixed_point.py`, `float_*.py`, `indexed.py`, `words.py` and `special.py` stay in `integration/`, and the families call them.
+This table comes from a reading of the diffs. The merge with `ece85c3b` ported the drafts that were on `main` then. Stage 27-A ported
+the drafts 27-Acore and 27-A. The new families have the names `assertions`, `fixedpoint`, `vectors`, `pointers`, `floats` and
+`conversions`. The modules `region_*.py`, `fixed_point.py`, `float_*.py`, `indexed.py`, `words.py` and `special.py` stay in
+`integration/`, and the families call them.
 
 ### Merge with main
 

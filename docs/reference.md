@@ -437,7 +437,8 @@ outputs count only where each premise is a defined 1. The result of such a state
 conditional, and the report says so in `premises`. [Contextual facts](phase27/facts.md)
 defines the premises and how the theorem about a whole function discharges them. With
 `--equiv`, both directions have the same premises, and each direction has the division
-conditions of its own two sides.
+conditions of its own two sides. [Facts across control flow](phase27/joins.md) covers joins, loops, `G_ASSERT_*` and choices in a function, and
+[batch A](phase27/batch-a.md) has the results of the acceptance cases.
 [Forms of Phase 2.7](phase27/g0-f0.md) lists the legal forms of the generic opcodes in
 the LLVM pin, with their class and their support.
 
