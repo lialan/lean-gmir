@@ -714,8 +714,8 @@ theorem FPOp.exact_none {o : FPOp} (m : o.modeled = true) {x : Nat} (h : o.exact
   | int => cases h
   | _ => simp only [FPOp.exact] at h; split at h <;> first | exact ⟨rfl, by assumption⟩ | cases h
 
-theorem FPOp.shape {o : FPOp} (m : o.modeled = true) (fp : o.integral = false) {x : Nat} (n : o.from.isNaN x = true) (env : FPEnv) (k : Nat) :
-    o.to ∈ FPFormat.all ∧ NaNShape o.to (match o with | .cast a _ => a.quietBit x | _ => 1)
+theorem FPOp.shape {o : FPOp} (m : o.modeled = true) (fp : o.integral = false) {x : Nat} (n : o.from.isNaN x = true)
+    (env : FPEnv) (k : Nat) : o.to ∈ FPFormat.all ∧ NaNShape o.to (match o with | .cast a _ => a.quietBit x | _ => 1)
       (match o with | .cast a b => carry a b (a.payload x) | _ => 0) (o.run env x k) := by
   cases o with
   | cast a b =>

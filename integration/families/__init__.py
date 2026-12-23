@@ -57,6 +57,10 @@ def collect(families):
                     raise Invalid(f"duplicate {group} {key} in the families {owner[group, key]} and {family.name}")
                 owner[group, key] = family.name
                 table[key] = x
+    hooks = {family.name for family in families if family.lower or family.project}
+    for op in tables["operations"].values():
+        if type(op.derived) is str and op.derived not in hooks:
+            raise Invalid(f"{op.name}: the family {op.derived} has no hook `lower` or `project` for the derived operation")
     return tables
 
 

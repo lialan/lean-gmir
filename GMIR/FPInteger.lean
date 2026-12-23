@@ -434,7 +434,9 @@ macro "boundFact" : tactic => `(tactic| (
   | exact Nat.le_trans (signed_le _ (lshr_le _ _ _ (Nat.le_refl _)) (by decide)) (by decide)
   | exact Nat.le_trans (signed_le _ (zext_le _ _ (Nat.le_refl _)) (by decide)) (by decide)
   | (simp only [FactFolds.ult_iff, FactFolds.ule_iff, BitVec.reduceToNat] at *; omega)
-  | (simp only [FactFolds.ult_iff, FactFolds.ule_iff, BitVec.reduceToNat] at *; exact signed_le _ (by omega) (by decide))))
+  | (simp only [FactFolds.ult_iff, FactFolds.ule_iff, BitVec.reduceToNat] at *; exact signed_le _ (by omega) (by decide))
+  -- Lean recovers from an error in the last alternative and closes a nested goal with `sorry`. Keep this one last.
+  | fail "tactic failed: no bound"))
 
 /-- A binary32 value to bf16 and back to binary32: the instructions of `region_convert.bfloat_steps`. -/
 def throughBFloat (x : Expr 32) : Expr 32 :=

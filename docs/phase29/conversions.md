@@ -115,7 +115,7 @@ each infinity for four formats and four widths.
 | 29C04 to 29C07 | names with `bf16`: the same operations with `bf16`, in both directions | proved and refuted |
 | 29C06 | 257 and 259 to `bf16` | `0x4380` and `0x4382`, ties to even |
 
-A source with a poison result permits each target result. `ui_minus_one_is_poison`
+A source with a poison result permits each target result. `limit_13_first` (−1 to unsigned)
 is thus proved, and it is not evidence for the value 7.
 
 ## Limits

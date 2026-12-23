@@ -9,7 +9,7 @@ from family import Family, Operation, Step, Strategy
 def operation(name):
     return Operation(
         name, 1, lambda outs, ins, extra: region_convert.legal(name, outs[0], ins[0]), region_convert.SHAPES[name][1],
-        lambda shape: region_convert.function(name, shape.outs[0], shape.ins[0]), True, derived=True)
+        lambda shape: region_convert.function(name, shape.outs[0], shape.ins[0]), True, derived="floats")
 
 
 FAMILY = Family(

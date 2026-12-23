@@ -1,12 +1,14 @@
 """Precision and integer conversions, saturation and exact round trips in the function pipeline (Phase 2.9, 29C01 to 29C07).
 
-`Table`, `Rules`, `Import`, `Execution` and `Search` use Python only. `Lean` runs tests/RegionConvert.lean, compares its programs
-with the import, compares the Lean functions with the Python results, and tests the strategy `roundTrip`. `Production` runs `gmir diff` and strict replay on each pair of
+`Table`, `Rules`, `Import`, `Execution` and `Search` use Python only. `Compiler` gives each pair to the MachineVerifier of LLVM.
+`Lean` runs tests/RegionConvert.lean, compares its programs with the import, compares the Lean functions with the Python results,
+and tests the strategy `roundTrip`. `Production` runs `gmir diff` and strict replay on each pair of
 convert_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Forgery` changes evidence and expects a rejection.
 
 The expected results are in convert_cases.py. float_reference.py and float_model.py share no code with the product.
 """
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -16,6 +18,7 @@ import unittest
 
 import region_fixtures as fx
 import convert_cases
+import float_arith_cases
 from convert_cases import ROWS, conversion, size
 import families
 import float_env
@@ -27,13 +30,16 @@ import region_convert as rc
 import region_float
 import region_float_search as search
 import region_program
+import region_replay
 from float_format import FORMATS, cast_value
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, run_lean
 from region_choice import behaviors, refines
+from region_core import contract
 from region_program import location
 from slots import each, slot
 from test_choice_production import run_texts
 from test_flags import AXIOMS
+from float_verdicts import PROVED, REFUTED, Forged, Verdicts, run_lean
+from test_float_inventory import compiler, need
 import test_region_float as floats
 
 CASES = convert_cases.build()
@@ -72,6 +78,25 @@ def body(lines):
     return floats.graph("f", text=fx.module({"f": lines}))
 
 
+def entry(name):
+    """The input registers of a pair and their widths, from the comparison contract, as `gmir diff` gives them to the search."""
+    parts = [region_replay.project(fx.module({name: CASES[name][1 + k]}, legalized=False), name, side) for k, side in enumerate(("old", "new"))]
+    (_, a, old), (_, b, new) = parts
+    found = contract.build(old, new, [a, b], region_replay.semantic_profile(old, new))
+    return [(x["location"], region_program.width(x["type"])) for x in found["entry"]["inputs"]]
+
+
+def constants_read(name):
+    """(opcode, type and bits of the operand, result type) for each operation of a pair that reads a constant."""
+    found = set()
+    for lines in CASES[name][1:3]:
+        text = "\n".join(lines)
+        for register, ty, value in re.findall(r"(%\w+):_\((\w+)\) = G_F?CONSTANT \w+ (\S+)", text):
+            bits = int(value[3:], 16) if value.startswith("f0x") else int(value) % (1 << size(ty))
+            found |= {(op, ty, bits, out) for out, op in re.findall(rf"%\w+:_\((\w+)\) = (G_\w+) {register}\({ty}\)", text)}
+    return found
+
+
 def random_operand(rng, op, ty, w):
     if op in rc.FROM_INTEGER:
         return rng.getrandbits(w) >> rng.randrange(w)
@@ -94,6 +119,32 @@ class Table(unittest.TestCase):
             with self.subTest(op=op, ty=ty, w=w, x=hex(x)):
                 self.assertEqual(rc.apply(op, FORMATS[ty], w, x), want)
                 self.assertEqual(reference(op, ty, w, x), want)
+
+    def test_the_limits_are_neighbors(self):
+        """29C04.limits: no pattern is between the last value in range and the first one out of range."""
+        self.assertEqual([row for row in convert_cases.LIMITS if row[5] != row[3] + 1], [])
+        self.assertLessEqual({(s, w) for s in "SU" for w in (8, 16, 32, 64)}, {row[:2] for row in convert_cases.LIMITS})
+
+    def test_each_frozen_vector_is_a_production_pair(self):
+        """The operand of each frozen vector of 29C01 to 29C06 is a constant in a pair with a verdict."""
+        found = set().union(*(constants_read(name) for name, (*_, want) in CASES.items() if want in (PROVED, REFUTED)))
+        rows = [r for r in json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["vectors"] if re.match("29C0[1-6]", r[0])]
+        self.assertGreater(len(rows), 35)
+        missing = []
+        for row in rows:
+            _, name, args, _ = row
+            if name == "convert":
+                a, b, x = args
+                key = convert_cases.resize(a, b), a, int(x, 16), b
+            elif name == "to_int":
+                s, w, a, x, *sat = args
+                key = f"G_FPTO{'S' if s else 'U'}I{'_SAT' if sat else ''}", a, int(x, 16), f"i{w}"
+            else:
+                s, w, b, x = args
+                key = f"G_{'S' if s else 'U'}ITOFP", f"i{w}", x, b
+            if key not in found:
+                missing.append(row)
+        self.assertEqual(missing, [])
 
     def every_operand(self, ty):
         for op in (*rc.TO_INTEGER, *rc.SATURATING):
@@ -409,6 +460,39 @@ class Execution(unittest.TestCase):
             self.assertEqual((cast_value(single, f, middle), cast_value(double, f, x)), (twice, once))
 
 
+class Compiler(unittest.TestCase):
+    """LLVM accepts each function of the pairs before the legalizer. A pair that LLVM rejects is no evidence."""
+
+    def rejected(self, text):
+        argv = [str(self.llc), "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs", "-x", "mir",
+                "-o", os.devnull, "-"]
+        run = subprocess.run(argv, input=text, capture_output=True, text=True)
+        return (run.stderr or f"exit code {run.returncode}")[:600] if run.returncode else None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+
+    def refused(self, texts):
+        return {k: v for k, v in each(lambda k: (k, self.rejected(texts[k])), texts) if v}
+
+    def test_each_pair(self):
+        """Also the pairs of 29A and 29B, which use the same fixtures, and the pairs of stage 29-C."""
+        tables = dict(convert=CASES, float=floats.CASES, arith=float_arith_cases.build(), guarded={n: ((), *c) for n, c in convert_cases.GUARDED.items()})
+        found = self.refused({(title, n, side): fx.module({n: c[side]}, legalized=False) for title, cases in tables.items()
+                              for n, c in cases.items() for side in (1, 2)})
+        # A generic operation cannot read an undefined register. The product refuses these pairs too.
+        self.assertEqual(set(found), {("float", "undef_operand", 1), ("arith", "undef_add", 1)}, found)
+
+    def test_each_environment(self):
+        self.assertEqual(self.refused({(n, side): in_environment(n, CASES["fact_mask_ui"][side], n) for n in ENVIRONMENTS for side in (1, 2)}), {})
+
+    def test_a_read_without_a_live_in_is_rejected(self):
+        """The check sees the defect that it is for."""
+        lines = [s for s in CASES["trip_f16_f32"][1] if not s.startswith("liveins")]
+        self.assertIn("Using an undefined physical register", self.rejected(fx.module({"f": lines}, legalized=False)))
+
+
 class Search(unittest.TestCase):
     def test_each_pair_has_a_complete_graph(self):
         """No pair fails for a reason that is not its subject, for example two registers that overlap."""
@@ -423,9 +507,10 @@ class Search(unittest.TestCase):
             if (want == PROVED or name in convert_cases.OPEN) and region_program.model(docs) is region_float.FPProgram:
                 with self.subTest(name):
                     sides = region_program.programs(docs)
-                    self.assertIsNone(search.find_refutation(sides["old"], sides["new"], [("$vgpr0", 32), ("$vgpr0_vgpr1", 64)]))
+                    self.assertIsNone(search.find_refutation(sides["old"], sides["new"], entry(name)))
                     count += 1
         self.assertGreater(count, 10)
+        self.assertEqual(entry("site_and_masks"), [("$vgpr0", 32), ("$vgpr1", 32)])
 
     def test_the_bf16_sequences(self):
         """`bfloat_steps` and the site give the one correct rounding, and each bf16 operand."""
@@ -480,7 +565,7 @@ class Lean(unittest.TestCase):
             if f.name != "bf16":
                 text.append(f"shown (({rc.SHAPES[op][1].format(f'(.lit {x}#{source})')} : Expr {out}).eval start)")
                 want.append(rc.apply(op, f, w, x))
-        out = self.lean(text="import GMIR\nopen GMIR Lean\nset_option maxRecDepth 100000\n"
+        out = run_lean(self, text="import GMIR\nopen GMIR Lean\nset_option maxRecDepth 100000\n"
                         "def start : Env := ⟨fun _ _ => .poison, fun _ _ => ⟨0, 0⟩⟩\n"
                         "def shown {w : Nat} : Value w → Option Nat\n  | .poison => none\n  | .val x => some x.toNat\n" + "".join(
                             f"#eval IO.println (toJson ([{', '.join(text[k:k + 200])}] : List (Option Nat))).compress\n" for k in range(0, len(text), 200)))
@@ -505,15 +590,26 @@ class Lean(unittest.TestCase):
                 for k, want in (8, True), (7, False) if sign == "U" else (6, False):
                     nodes = [["G_LSHR", [32], [x, lit(32, k)]], [there, [32], [n(0)]], [back, [32], [n(1)]]]
                     statements[f"shift_{sign}{sat}_{k}"] = [32], nodes, [[n(2), n(0)]], want
-        text = "import GMIR\nopen GMIR\n"
+        proved, open_ = ["import GMIR\nopen GMIR\n"], ["import GMIR\nopen GMIR\n"]
         for name, (inputs, nodes, outputs, want) in statements.items():
             dag = dict(inputs=inputs, guard=["true"], nodes=nodes, outputs=outputs)
             self.assertTrue(rc.trip_candidate(dag, None))
             part = proof.statement(dag).replace("import GMIR\n", "").replace("open GMIR\n", "") + rc.trip_theorem(dag)
-            if not want:
-                part = part.replace("  roundTrips\n", "  fail_if_success (roundTrips; done)\n  all_goals sorry\n")
-            text += f"namespace C_{name}\n{part}\nend C_{name}\n"
-        self.assertEqual(self.lean(text=text).count("declaration uses"), sum(not c[3] for c in statements.values()))
+            (proved if want else open_).append(f"namespace C_{name}\n{part}\nend C_{name}\n")
+        self.assertEqual((len(proved), len(open_)), (9, 9))
+        self.assertEqual(run_lean(self, text="".join(proved)), "")
+        # Each other statement fails for one reason: the limit of the integer. No other tactic is the reason.
+        with tempfile.TemporaryDirectory() as tmp, slot():
+            path = Path(tmp) / "Open.lean"
+            path.write_text("".join(open_))
+            run = subprocess.run(["lake", "env", "lean", "--json", str(path)], cwd=fx.ROOT, capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stderr), (1, ""), run.stdout[:3000])
+        starts = [sum(part.count("\n") for part in open_[:k]) for k in range(1, len(open_) + 1)]
+        rows = [json.loads(line) for line in run.stdout.splitlines()]
+        found = {}
+        for row in rows:
+            found.setdefault(sum(row["pos"]["line"] > n for n in starts), set()).add((row["severity"], row["data"].split("\n")[0]))
+        self.assertEqual(found, {k: {("error", "tactic failed: a conversion has no bound")} for k in range(1, len(open_))})
 
 
 @fx.real_library_check

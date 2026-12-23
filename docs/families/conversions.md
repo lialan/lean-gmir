@@ -75,8 +75,11 @@ for stage 29-C.
 
 ```sh
 lake env lean tests/RegionConvert.lean
-PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_region_convert
+GMIR_TEST_FLOAT_LLC=LLC PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_region_convert
 ```
+
+`LLC` is the compiler of [captures.json](../phase29/captures.json). `Compiler` gives it each function of the pairs with
+`-verify-machineinstrs`. Without it `Compiler` is skipped, or it fails if `GMIR_TEST_FLOAT_REQUIRED` is set.
 
 `float_reference.py` and `float_model.py` give the expected results and share no code with the product. The test compares each
 `f16` and `bf16` operand with them.

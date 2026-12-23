@@ -3,6 +3,8 @@
 `CASES` maps a name to (IDs of docs/phase29/ledger.json, old body, new body, expected). `expected` is PROVED, REFUTED or the start
 of the reason for "no verdict". `ENVIRONMENTS` has the same function in environments that are not the default one.
 """
+import re
+
 PROVED, REFUTED = "PROVED", "REFUTED"
 KEYWORD = dict(f16="half", bf16="bfloat", f32="float", f64="double")
 FRACTION = dict(f16=10, bf16=7, f32=23, f64=52)
@@ -20,6 +22,18 @@ def boundary(ty):
 
 def number(value, w):
     return value - (1 << w) if value >> w - 1 else value
+
+
+def live(*sides):
+    """The sides of a pair with their live-in registers. LLVM rejects a function that reads a register without this line.
+    A pass does not change the entry, so both sides declare each register that one of them reads."""
+    texts = [s if isinstance(s, str) else "\n".join(s) for s in sides]
+    reads = sorted(set(re.findall(r"= COPY (\$\w+)", "\n".join(texts))))
+    if not reads:
+        return sides
+    head = "bb.0:\nliveins: " + ", ".join(reads) + "\n"
+    texts = [head + t.removeprefix("bb.0:\n") for t in texts]
+    return tuple(t if isinstance(s, str) else t.split("\n") for s, t in zip(sides, texts, strict=True))
 
 
 def constants(ty, values, spelling):
@@ -252,7 +266,7 @@ def build():
     c["vector_f16"] = (), *[[s.replace("s16", "f16").replace("s32", "f32") for s in part] for part in HISTORY], "unmodeled-type"
     c["fused"] = (), whole("f32", "%1:_(f32) = G_FMA %0, %0, %0", result="%1"), whole(
         "f32", "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FNEG %1", "%3:_(f32) = G_FMA %2, %2, %2", result="%3"), "unmodeled-opcode"
-    return c
+    return {name: (ids, *live(old, new), want) for name, (ids, old, new, want) in c.items()}
 
 
 # The expected verdict None: LangRef does not decide it alone. Each reason is here, and `verdict` has the value.

@@ -1120,7 +1120,8 @@
      "status": "PASS",
      "evidence": [
       "test_region_convert.Production.test_29c03",
-      "test_region_convert.Production.test_each_refutation_has_a_state"
+      "test_region_convert.Production.test_each_refutation_has_a_state",
+      "test_region_convert.Lean.test_theorems"
      ]
     },
     "bf16": {
@@ -1129,7 +1130,8 @@
      "status": "PASS",
      "evidence": [
       "test_region_convert.Production.test_29c03",
-      "test_region_convert.Production.test_each_refutation_has_a_state"
+      "test_region_convert.Production.test_each_refutation_has_a_state",
+      "test_region_convert.Lean.test_theorems"
      ]
     }
    }
@@ -1159,7 +1161,8 @@
      "status": "PASS",
      "evidence": [
       "test_region_convert.Production.test_29c04",
-      "test_region_convert.Table.test_rows"
+      "test_region_convert.Table.test_rows",
+      "test_region_convert.Table.test_the_limits_are_neighbors"
      ]
     },
     "poison": {

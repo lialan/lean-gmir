@@ -4,11 +4,12 @@
 `CASES` maps a name to (IDs of docs/phase29/ledger.json, old body, new body, expected), as in float_cases.py. `expected` is
 PROVED, REFUTED, the start of the reason for "no verdict", or None for a correct pair that gets no verdict (`OPEN`).
 """
-from float_cases import KEYWORD, WIDTH, number
+from float_cases import KEYWORD, WIDTH, live, number
 
 PROVED, REFUTED = "PROVED", "REFUTED"
-TWICE = 0x3FF0020000008000      # 1 + 2^-11 + 2^-25 in f64: above the point between two f16 values, and f32 rounds it to that point
-TWICE_BF16 = 0x3FF0100000800000  # 1 + 2^-8 + 2^-29 in f64: the same for bf16
+TWICE = 0x3FF0020008000000      # 1 + 2^-11 + 2^-25 in f64: above the point between two f16 values, and f32 rounds it to that point
+# The same for bf16: 1 + 2^-8 + 2^-29, the text of 29C03.bf16, and 1 + 2^-8 + 2^-25, its frozen vector in the ledger.
+TWICE_BF16, TWICE_BF16_VECTOR = 0x3FF0100000800000, 0x3FF0100008000000
 
 
 def size(ty):
@@ -137,14 +138,17 @@ SPECIAL = {     # +infinity, -infinity, a quiet NaN and a signaling NaN
     "f64": (0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0x7FF0000000000001)}
 # The last value in the range of the type and the first one outside it: (signed, width, format, last, its result, first).
 LIMITS = [
-    ("S", 8, "f32", 0x42FFCCCD, 127, 0x43000000), ("S", 8, "f32", 0xC300E666, -128, 0xC3010000),             # 127.9, -128.9
-    ("U", 8, "f32", 0x437FE666, 255, 0x43800000), ("U", 8, "f32", 0xBF7FFFFF, 0, 0xBF800000),                # 255.9, above -1
+    ("S", 8, "f32", 0x42FFFFFF, 127, 0x43000000), ("S", 8, "f32", 0xC300FFFF, -128, 0xC3010000),             # 128, -129
+    ("U", 8, "f32", 0x437FFFFF, 255, 0x43800000), ("U", 8, "f32", 0xBF7FFFFF, 0, 0xBF800000),                # 256, -1
     ("S", 16, "f32", 0x46FFFFFF, 32767, 0x47000000), ("S", 16, "f32", 0xC70000FF, -32768, 0xC7000100),
-    ("U", 16, "f32", 0x477FFFFF, 65535, 0x47800000), ("S", 16, "f16", 0x77FF, 32752, 0x7800),
+    ("U", 16, "f32", 0x477FFFFF, 65535, 0x47800000), ("U", 16, "f32", 0xBF7FFFFF, 0, 0xBF800000),
+    ("S", 16, "f16", 0x77FF, 32752, 0x7800), ("S", 16, "f16", 0xF800, -32768, 0xF801),
     ("S", 32, "f32", 0x4EFFFFFF, 2147483520, 0x4F000000), ("S", 32, "f32", 0xCF000000, -(1 << 31), 0xCF000001),
-    ("U", 32, "f32", 0x4F7FFFFF, 4294967040, 0x4F800000), ("S", 32, "f64", 0x41DFFFFFFFFFFFFF, (1 << 31) - 1, 0x41E0000000000000),
+    ("U", 32, "f32", 0x4F7FFFFF, 4294967040, 0x4F800000), ("U", 32, "f32", 0xBF7FFFFF, 0, 0xBF800000),
+    ("S", 32, "f64", 0x41DFFFFFFFFFFFFF, (1 << 31) - 1, 0x41E0000000000000), ("S", 32, "f64", 0xC1E00000001FFFFF, -(1 << 31), 0xC1E0000000200000),
+    ("U", 32, "f64", 0x41EFFFFFFFFFFFFF, (1 << 32) - 1, 0x41F0000000000000),
     ("S", 64, "f64", 0x43DFFFFFFFFFFFFF, (1 << 63) - 1024, 0x43E0000000000000), ("S", 64, "f64", 0xC3E0000000000000, -(1 << 63), 0xC3E0000000000001),
-    ("U", 64, "f64", 0x43EFFFFFFFFFFFFF, (1 << 64) - 2048, 0x43F0000000000000)]
+    ("U", 64, "f64", 0x43EFFFFFFFFFFFFF, (1 << 64) - 2048, 0x43F0000000000000), ("U", 64, "f64", 0xBFEFFFFFFFFFFFFF, 0, 0xBFF0000000000000)]
 ROWS = [
     # 29C04. Truncation toward zero, and the two zeros
     ("G_FPTOSI", "f32", 32, 0x3FE00000, 1), ("G_FPTOSI", "f32", 32, 0xBFE00000, -1),        # 1.75, -1.75
@@ -202,11 +206,12 @@ def precision(c):
         c[f"tie_{ty}_up"] = (f"29C02.{ty}",), of_constant("f32", points[0][0], ty), literal(ty, points[1][1]), REFUTED
     c["f16_point_for_bf16"] = ("29C02.shared",), of_constant("f32", 0x3F801001, "bf16"), literal("bf16", 0x3F81), REFUTED
     c["bf16_point_for_f16"] = ("29C02.shared",), of_constant("f32", 0x3F808000, "f16"), literal("f16", 0x3C00), REFUTED
-    for ty, item, x in ("f16", "29C03.twice", TWICE), ("bf16", "29C03.bf16", TWICE_BF16):
+    for ty, item, points in ("f16", "29C03.twice", dict(point=TWICE)), ("bf16", "29C03.bf16", dict(point=TWICE_BF16, vector=TWICE_BF16_VECTOR)):
         c[f"round_twice_{ty}"] = (item,), resized("f64", ty), resized("f64", "f32", ty), REFUTED
         c[f"round_once_{ty}"] = (item,), resized("f64", "f32", ty), resized("f64", ty), REFUTED
-        c[f"round_twice_{ty}_at_point"] = (item,), of_constant("f64", x, ty), of_constant("f64", x, "f32", ty), REFUTED
-        c[f"round_once_{ty}_at_point"] = (item,), of_constant("f64", x, "f32", ty), of_constant("f64", x, ty), REFUTED
+        for at, x in points.items():
+            c[f"round_twice_{ty}_at_{at}"] = (item,), of_constant("f64", x, ty), of_constant("f64", x, "f32", ty), REFUTED
+            c[f"round_once_{ty}_at_{at}"] = (item,), of_constant("f64", x, "f32", ty), of_constant("f64", x, ty), REFUTED
     # The same with an integer: the f32 value below 2 gives 1, and f16 rounds it to 2 first.
     c["narrow_then_integer"] = (), conversion("G_FPTOSI", "f32", "i32"), function(
         "f32", "%1:_(f16) = G_FPTRUNC %0(f32)", "%2:_(i32) = G_FPTOSI %1(f16)", result="%2", ty="i32"), REFUTED
@@ -225,6 +230,7 @@ def to_integer(c):
         c["wrong_" + name] = ("29C04.values",), *fold(*row), REFUTED
     c["truncated_up"] = ("29C04.truncated",), *fold("G_FPTOSI", "f32", 0x42FF0000, "i8", 127), PROVED
     c["truncated_down"] = ("29C04.truncated",), *fold("G_FPTOSI", "f32", 0xC3008000, "i8", -128), PROVED
+    c["negative_to_unsigned"] = ("29C04.poison",), *fold("G_FPTOUI", "f32", 0xBFE00000, "i32", 7), PROVED      # -1.75
     for k, (s, w, f, last, result, first) in enumerate(LIMITS):
         op = f"G_FPTO{s}I"
         c[f"limit_{k}_last"] = ("29C04.limits",), *fold(op, f, last, f"i{w}", result), PROVED
@@ -255,6 +261,9 @@ def to_integer(c):
             c[f"{s.lower()}_from_sat_{f}_{ty}"] = ("29C05.from_sat",), *pair[::-1], REFUTED
     c["half_i64_zext"] = ("29C05.half_i64",), conversion("G_FPTOSI_SAT", "f16", "i64"), function(
         "f16", "%1:_(i32) = G_FPTOSI_SAT %0(f16)", "%2:_(i64) = G_ZEXT %1(i32)", result="%2", ty="i64"), REFUTED
+    # The result of -1.0 is -1 in 64 bits, and not the zero extension of a 32-bit result.
+    c["half_i64_value"] = (), *fold("G_FPTOSI_SAT", "f16", 0xBC00, "i64", -1), PROVED
+    c["half_i64_wrong_value"] = ("29C05.half_i64",), *fold("G_FPTOSI_SAT", "f16", 0xBC00, "i64", (1 << 32) - 1), REFUTED
     c["bf16_or_f16"] = (), conversion("G_FPTOSI_SAT", "bf16", "i32"), conversion("G_FPTOSI_SAT", "f16", "i32"), REFUTED
 
 
@@ -264,7 +273,8 @@ def from_integer(c):
             ("G_UITOFP", "i32", (1 << 24) + 2, "f32", 0x4B800001), ("G_SITOFP", "i64", 1 << 53, "f64", 0x4340000000000000),
             ("G_SITOFP", "i64", (1 << 53) + 1, "f64", 0x4340000000000000), ("G_UITOFP", "i64", (1 << 53) + 2, "f64", 0x4340000000000001),
             ("G_SITOFP", "i32", 0x1010001, "bf16", 0x4B81), ("G_UITOFP", "i64", 0x1010001, "bf16", 0x4B81),
-            ("G_SITOFP", "i16", 257, "bf16", 0x4380), ("G_UITOFP", "i16", 259, "bf16", 0x4382), ("G_SITOFP", "i16", 2049, "f16", 0x6800)]
+            ("G_SITOFP", "i16", 257, "bf16", 0x4380), ("G_UITOFP", "i16", 259, "bf16", 0x4382), ("G_SITOFP", "i16", 2049, "f16", 0x6800),
+            ("G_SITOFP", "i32", (1 << 24) + 2, "f32", 0x4B800001)]
     for k, row in enumerate(ties):
         c[f"tie_{k}"] = ("29C06.ties",), *fold(*row), PROVED
     c["tie_up_f32"] = ("29C06.ties",), *fold("G_SITOFP", "i32", (1 << 24) + 1, "f32", 0x4B800001), REFUTED
@@ -277,6 +287,9 @@ def from_integer(c):
                              ("G_SITOFP", "i64", -(1 << 53) - 1, "f64", 0xC340000000000000), ("G_SITOFP", "i8", -128, "bf16", 0xC300),
                              ("G_SITOFP", "i32", -0x1010001, "bf16", 0xCB81))):
         c[f"negative_{k}"] = ("29C06.negative",), *fold(*row), PROVED
+    for s, mine, other in ("S", 0xBF800000, 0x4F800000), ("U", 0x4F800000, 0xBF800000):    # The pattern of -1 and of 2^32 - 1
+        c[f"ones_{s.lower()}i"] = ("29C06.signed",), *fold(f"G_{s}ITOFP", "i32", -1, "f32", mine), PROVED
+        c[f"ones_{s.lower()}i_wrong"] = ("29C06.signed",), *fold(f"G_{s}ITOFP", "i32", -1, "f32", other), REFUTED
     for w, f in (32, "f32"), (16, "f16"), (64, "f64"), (16, "bf16"), (32, "bf16"):
         pair = conversion("G_SITOFP", f"i{w}", f), conversion("G_UITOFP", f"i{w}", f)
         c[f"si_or_ui_i{w}_{f}"], c[f"ui_or_si_i{w}_{f}"] = (("29C06.signed",), *pair, REFUTED), (("29C06.signed",), *pair[::-1], REFUTED)
@@ -294,6 +307,13 @@ def from_integer(c):
     c["site_and_masks"] = (), [*head, *code, site, *tail], [*head, "%2:_(i32) = G_AND %8, %7", site, *tail], PROVED
     c["site_of_other_value"] = (), [*head, *code, site, *tail], [
         *head, "%2:_(i32) = G_AND %8, %7", site.replace("%0(", "%8("), *tail], REFUTED
+    # Conversions of an integer and the arithmetic of 29B in one function. For bf16 both are sites.
+    for ty, minus_zero in ("f32", 0x80000000), ("bf16", 0x8000):
+        head, zero = [f"%1:_({ty}) = G_SITOFP %0(i32)", f"%2:_({ty}) = G_UITOFP %0(i32)"], constant(ty, minus_zero, "%4")
+        c[f"mixed_neutral_{ty}"] = (), function("i32", head[0], zero, f"%3:_({ty}) = G_FADD %1, %4", result="%3", ty=ty), function(
+            "i32", head[0], result="%1", ty=ty), PROVED
+        c[f"mixed_sub_{ty}"] = (), *(function("i32", *head, f"%3:_({ty}) = G_FSUB {x}, {y}", result="%3", ty=ty)
+                                     for x, y in (("%1", "%2"), ("%2", "%1"))), REFUTED
 
 
 def trips(c):
@@ -327,7 +347,7 @@ def trips(c):
 def more(c):
     """Other widths, formats and values of the same items."""
     for name, item, row in (
-            ("ui_minus_one", "poison", ("G_FPTOUI", "f32", 0xBF800000, "i32", 7)), ("si_nan", "poison", ("G_FPTOSI", "f32", 0x7FC00000, "i32", 0)),
+            ("si_nan", "poison", ("G_FPTOSI", "f32", 0x7FC00000, "i32", 0)),
             ("si_inf_i64", "poison", ("G_FPTOSI", "f64", 0x7FF0000000000000, "i64", 0)), ("si_nan_bf16", "poison", ("G_FPTOSI", "bf16", 0x7FC0, "i32", 0))):
         c[name + "_is_poison"] = (f"29C04.{item}",), *fold(*row), PROVED
         c[name + "_gives_poison"] = ("29C04.new_poison",), *fold(*row)[::-1], REFUTED
@@ -336,7 +356,6 @@ def more(c):
     c["sat_nan_bf16_i32"] = ("29C05.special",), *fold("G_FPTOUI_SAT", "bf16", 0x7FC0, "i32", 0), PROVED
     pair = conversion("G_FPTOUI", "bf16", "i8"), conversion("G_FPTOUI_SAT", "bf16", "i8")
     c["u_to_sat_bf16_i8"], c["u_from_sat_bf16_i8"] = (("29C05.to_sat",), *pair, PROVED), (("29C05.from_sat",), *pair[::-1], REFUTED)
-    c["tie_signed_2_24_2"] = ("29C06.ties",), *fold("G_SITOFP", "i32", (1 << 24) + 2, "f32", 0x4B800001), PROVED
     c["tie_up_bf16"] = ("29C06.ties",), *fold("G_SITOFP", "i16", 257, "bf16", 0x4381), REFUTED
     c["negative_2_24"] = ("29C06.negative",), *fold("G_SITOFP", "i32", -(1 << 24), "f32", 0xCB800000), PROVED
     c["bf16_sext_ui"] = ("29C06.signed",), conversion("G_SITOFP", "i8", "bf16"), function(
@@ -364,7 +383,7 @@ def build():
     c = {}
     for part in (precision, to_integer, from_integer, trips, more, refused):
         part(c)
-    return c
+    return {name: (ids, *live(old, new), want) for name, (ids, old, new, want) in c.items()}
 
 
 # Operands that are counterexamples to a refuted pair. A pair of constants fails for each operand.
@@ -375,5 +394,5 @@ WITNESSES = {
 # The correct pairs without a verdict. The reason is at each pair.
 OPEN = {"si_through_f64", "fact_zext_i32_bf16"}
 # 29C07.guarded: the fact of an edge. Stage 29-C owns the pair (WAITS FOR 29-C), so no test here states a verdict of the product.
-GUARDED = {"guarded_trip": (*guarded(1 << 24), PROVED), "guarded_trip_wide": (*guarded(1 << 25), REFUTED),
-           "guarded_phi": (*guarded_phi(1 << 24), PROVED), "guarded_phi_wide": (*guarded_phi(1 << 25), REFUTED)}
+GUARDED = {"guarded_trip": (*live(*guarded(1 << 24)), PROVED), "guarded_trip_wide": (*live(*guarded(1 << 25)), REFUTED),
+           "guarded_phi": (*live(*guarded_phi(1 << 24)), PROVED), "guarded_phi_wide": (*live(*guarded_phi(1 << 25)), REFUTED)}

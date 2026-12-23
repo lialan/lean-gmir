@@ -321,12 +321,14 @@ theorem bfloat_limit : intValue false 16 .bfloat 257 = 0x4380 ∧ intValue false
 theorem two_roundings : intValue true 32 .bfloat 0x1010001 = 0x4b81 ∧
     BFloat.round (fromInteger 32 (0x1010001 : Int)) = 0x4b80#16 := by decide +kernel
 
-/-- 29C03: 1 + 2^-11 + 2^-25 to `f16`, and 1 + 2^-8 + 2^-29 to `bf16`: directly, and through `f32`. -/
+/-- 29C03: 1 + 2^-11 + 2^-25 to `f16`, and 1 + 2^-8 + 2^-29 and 1 + 2^-8 + 2^-25 to `bf16`: directly, and through `f32`. -/
 theorem two_narrowings :
-    castValue .double .half 0x3ff0020000008000 = 0x3c01 ∧
-    castValue .single .half (castValue .double .single 0x3ff0020000008000) = 0x3c00 ∧
+    castValue .double .half 0x3ff0020008000000 = 0x3c01 ∧
+    castValue .single .half (castValue .double .single 0x3ff0020008000000) = 0x3c00 ∧
     castValue .double .bfloat 0x3ff0100000800000 = 0x3f81 ∧
-    castValue .single .bfloat (castValue .double .single 0x3ff0100000800000) = 0x3f80 := by decide +kernel
+    castValue .single .bfloat (castValue .double .single 0x3ff0100000800000) = 0x3f80 ∧
+    castValue .double .bfloat 0x3ff0100008000000 = 0x3f81 ∧
+    castValue .single .bfloat (castValue .double .single 0x3ff0100008000000) = 0x3f80 := by decide +kernel
 
 /-- 29C05: no refinement from the saturating conversion to the ordinary one. The operand is a NaN. -/
 theorem no_converse : ¬ Refines (Value.val (saturatingInteger 8 true 0x7fc00000#32))

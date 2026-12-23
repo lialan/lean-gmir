@@ -6,8 +6,8 @@ float_reference.py, which rounds exact fractions. The NaN results are the text o
 Floating-Point NaN values": the sign is free, and the rest is the preferred NaN, the quieted operand, the unchanged operand
 or an extra payload of the target.
 
-A conversion to an integer can give poison. Each operation of this file gives poison for a poison operand, and a poison result of
-the old side permits each result of the new side.
+A conversion to an integer can give poison. Each operation of this file gives poison for a poison operand, except G_SELECT for
+the operand that it does not select. A poison result of the old side permits each result of the new side.
 
 `Target` has the things that LangRef leaves to a target. A verdict must be correct for each target.
 """
@@ -94,7 +94,7 @@ def parse(lines):
         if m := re.fullmatch(r"(bb\.\d+):", s):
             here = m[1]
             blocks.setdefault(here, [])
-        elif s and not s.startswith("successors"):
+        elif s and not s.startswith(("successors", "liveins")):
             blocks[here].append(s)
     return blocks
 
@@ -169,7 +169,13 @@ def outcomes(lines, entry, target):
         else:
             x = regs[args[0]]
             src = types.get(args[0])
-            if POISON in (known := [regs[a] for a in args if a in regs]):
+            known = [regs[a] for a in args if a in regs]
+            if op == "G_UDIV" and known[1] in (0, POISON):
+                found.add("undefined")
+                continue
+            if op == "G_SELECT" and x != POISON:
+                values = [known[1 if x else 2]]
+            elif POISON in known:
                 values = [POISON]
             elif (one := integral(code, op, ty, src, known) if ty else None) is not None:
                 # LangRef.md, `nneg` of uitofp: a negative operand gives poison.
@@ -181,20 +187,9 @@ def outcomes(lines, entry, target):
                 values = [x, x | (1 << width(ty)) - (1 << width(src))]
             elif op == "G_TRUNC":
                 values = [x % (1 << width(ty))]
-            elif op in ("G_AND", "G_XOR", "G_OR"):
-                values = [dict(G_AND=x & regs[args[1]], G_XOR=x ^ regs[args[1]], G_OR=x | regs[args[1]])[op]]
-            elif op == "G_SEXT":
-                values = [x | (1 << width(ty)) - (1 << width(src)) if x >> width(src) - 1 else x]
-            elif op == "G_LSHR":
-                values = [x >> regs[args[1]]]
-            elif op == "G_ICMP":
-                values = [int(x == regs[args[1]])]      # The cases have the predicate eq only.
-            elif op == "G_SELECT":
-                values = [regs[args[1 if x else 2]]]
+            elif op in ("G_AND", "G_XOR"):
+                values = [x & regs[args[1]] if op == "G_AND" else x ^ regs[args[1]]]
             elif op == "G_UDIV":
-                if not regs[args[1]]:
-                    found.add("undefined")
-                    continue
                 values = [x // regs[args[1]]]
             elif op in ARITHMETIC:
                 values = arithmetic(op, ty, [regs[a] for a in args], target)
@@ -221,7 +216,8 @@ def outcomes(lines, entry, target):
 def entries(old):
     """Entry states with the boundary patterns of the formats of the function, and a branch condition of each value."""
     text = old if isinstance(old, str) else "\n".join(old)
-    inputs = {name: 64 if "_" in name else 32 for name in re.findall(r"COPY (\$\w+)", text)}
+    # A read of a register that is no live-in has no value here, so `outcomes` fails.
+    inputs = {name: 64 if "_" in name else 32 for line in re.findall("liveins: (.*)", text) for name in line.split(", ")}
     special = []
     for fmt in (f for f in FORMATS if re.search(rf"\({f}\)", text)):
         w, m = FORMATS[fmt]
@@ -251,8 +247,10 @@ def entries(old):
 
 
 def permits(old, new):
-    """Each result of the new side is a result of the old side. Poison of the old side is each value."""
-    return new <= old or all(any(all(a in (POISON, b) for a, b in zip(x, y)) for x in old) for y in new)
+    """Each result of the new side is a result of the old side. Poison of the old side is each value, and undefined behavior of
+    the old side is each result."""
+    return "undefined" in old or "undefined" not in new and all(
+        any(all(a in (POISON, b) for a, b in zip(x, y, strict=True)) for x in old) for y in new)
 
 
 def verdict(old, new):

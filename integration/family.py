@@ -104,13 +104,14 @@ class Operation:
     # The operands from this number on are literals in Lean if all of them are constants of the function. If not, they are
     # registers, and `limits` decides if the Lean model has that form.
     literals: Optional[int] = None
-    # Only a hook of a family writes this opcode into a graph, because its types do not name a floating-point format. The
-    # reader gives it no meaning, and it is not in the table of operations.
-    derived: bool = False
     # The operation moves or resizes bits, so an undef operand with a floating-point type is no further gap.
     transparent: bool = False
     # The operation does not read the format of a floating-point register. `declared` checks the types as LLVM spells them.
     formats: bool = False
+    # Only the hook `lower` or `project` of a family writes this opcode into a graph, because its types do not name a
+    # floating-point format. The reader gives it no meaning, and it is not in the table of operations. True is the hook of
+    # the family of this operation. A text is the name of another family, and `families.collect` checks that it has the hook.
+    derived: object = False
     declared: Optional[Callable] = None
     # The opcode in a local statement, if it is not `name`, or statement(args, extra) -> text.
     statement: object = None
@@ -245,13 +246,14 @@ def check(family, name):
         want(callable(op.types), "types is missing")
         want(op.copy or callable(op.run), "run is missing")
         want(type(op.stable) is bool, "stable is missing")
-        want(type(op.derived) is bool, "derived must be bool")
+        want(op.derived is False or op.derived is True and (family.lower or family.project) or type(op.derived) is str and op.derived,
+             "a derived operation needs the hook `lower` or `project`, or it names the family that has it")
         texts = op.lean if type(op.lean) is tuple else (op.lean,)
         want((op.lean is not None) + bool(op.copy) + bool(op.expand) == 1, "set exactly one of lean, expand and copy")
         want(op.lean is None or all(callable(x) or type(x) is str and x for x in texts), "lean is missing")
         want(not (op.outs and (op.flags or op.expand)), "an operation with several results has no flag and no expansion")
         want(not (op.expand and op.flags), "an operation with an expansion states no flag")
-        want(type(op.derived) is bool and type(op.transparent) is bool, "derived and transparent must be bool")
+        want(type(op.transparent) is bool, "transparent must be bool")
         want(op.rounding is None or callable(op.rounding) and op.immediate, "a rounding direction needs an immediate")
         want(op.flags is None or all(map(callable, op.flags.values())), "a flag has no condition")
         want(op.immediate is None or type(op.immediate) is Immediate and op.immediate.place in ("first", "last"),

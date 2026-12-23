@@ -102,8 +102,9 @@ needs lines in `GMIR/Region.lean`, `GMIR/Decode.lean`, `GMIR/Mono.lean` and each
 The families cannot move these lines, because a second definition would be a second semantics. Use `expand` if
 it can state the value.
 
-If the types of a graph do not decide the meaning, `lower` can write an operation that is `derived`. The reader of MIR gives
-such an opcode no meaning. [conversions](families/conversions.md) is an example.
+If the types of a graph do not decide the meaning, `lower` or `project` can write an operation that is `derived`. The reader of MIR gives
+such an opcode no meaning. If the hook is in another family, `derived` is the name of that family.
+[conversions](families/conversions.md) is an example.
 
 ### Lines that two branches add
 

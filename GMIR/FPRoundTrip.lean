@@ -9,8 +9,8 @@ The other direction is false: the source keeps the bits of `x`, and the target
 can return the preferred NaN.
 
 `trip_all` holds for all 65536 patterns of `f16` and
-of `bf16`. `f32` through `f64` has no theorem here: 2^32 patterns need an algebraic
-proof, which WAITS FOR 2.9 C1 (29C01).
+of `bf16`. `f32` through `f64` has 2^32 patterns and an algebraic proof:
+`FPConvert.Trip.singleDouble` in GMIR/FPConvert.lean (29C01).
 -/
 
 namespace GMIR

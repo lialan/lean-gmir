@@ -96,7 +96,7 @@ a replay of the vector function (29D04).
 ## Two roundings (29C03)
 
 A conversion of a finite value is one rounding. `f64` to `f16` through `f32` has two, so it is another function: at
-`0x3ff0020000008000` the results are `0x3c01` and `0x3c00`. The same applies to `bf16` at `0x3ff0100000800000`. No rule joins the
+`0x3ff0020008000000` (1 + 2^-11 + 2^-25) the results are `0x3c01` and `0x3c00`. The same applies to `bf16` at `0x3ff0100000800000` and `0x3ff0100008000000`. No rule joins the
 two paths, and `gmir diff` refutes both directions.
 
 ## Limits

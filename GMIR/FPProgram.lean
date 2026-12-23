@@ -4,7 +4,7 @@ import GMIR.FPFusedSite
 import GMIR.FPFlip
 
 /-!
-Programs with floating-point conversions and arithmetic (Phase 2.9, A2 and B2).
+Programs with floating-point conversions and arithmetic (Phase 2.9, A2, B2 and C1).
 
 An `FPProgram` is a `ChoiceProgram` in which an instruction can also be `G_FPEXT`,
 `G_FPTRUNC`, `G_FCANONICALIZE`, `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` or `G_FSQRT` with
@@ -694,9 +694,8 @@ theorem FPOp.exact_run {o : FPOp} {x c : Nat} (h : o.exact x = some c) (env : FP
     simp only [FPOp.run, rootRun, h]
   | _ =>
     simp only [FPOp.exact] at h
-    split at h <;> cases h
-    rename_i nan
-    simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
+    split at h <;> cases h <;> rename_i nan <;>
+      simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
 
 /-- An old conversion of a constant `n` gives the constant `c` with the choice `k`. The new side has
     `c` in each register of `ys`. -/

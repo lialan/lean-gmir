@@ -4,7 +4,7 @@
 PROVED, REFUTED, the start of the reason for "no verdict", or None for a name in OPEN. Constants are bit patterns, so no case
 depends on the text form of a number.
 """
-from float_cases import FRACTION, KEYWORD, PROVED, REFUTED, WIDTH, keep, narrow, whole
+from float_cases import FRACTION, KEYWORD, PROVED, REFUTED, WIDTH, keep, live, narrow, whole
 
 PREDICATES = ("false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "uno", "ueq", "ugt", "uge", "ult", "ule",
               "une", "true")
@@ -360,7 +360,7 @@ def build():
     c = {}
     for part in (signs, relations, classes, arithmetic, functions):
         part(c)
-    return c
+    return {name: (ids, *live(old, new), want) for name, (ids, old, new, want) in c.items()}
 
 
 # The expected verdict None: LangRef does not decide it for each target.
