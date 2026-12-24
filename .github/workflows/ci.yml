@@ -18,8 +18,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - {name: pin, revision: 37a1706d0eac1774701a0a44d9fb4fa542f56fde, targets: X86;AMDGPU}
-          - {name: float, revision: 57ec09d1ec11c77d7bc14fa10a38539094a93e78, targets: AMDGPU}
+          - {name: pin, key: v2, revision: 37a1706d0eac1774701a0a44d9fb4fa542f56fde, targets: X86;AMDGPU;AArch64}
+          - {name: float, key: v1, revision: 57ec09d1ec11c77d7bc14fa10a38539094a93e78, targets: AMDGPU}
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
@@ -27,7 +27,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: llvm-${{ matrix.name }}
-          key: llvm-${{ matrix.name }}-${{ matrix.revision }}-v1
+          key: llvm-${{ matrix.name }}-${{ matrix.revision }}-${{ matrix.key }}
           lookup-only: true
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'

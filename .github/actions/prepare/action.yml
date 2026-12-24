@@ -16,7 +16,7 @@ runs:
         dirname "$("$HOME/.elan/bin/elan" which lean)" >> "$GITHUB_PATH"
     - if: inputs.tests == 'true'
       uses: actions/cache/restore@v4
-      with: {path: llvm-pin, key: llvm-pin-37a1706d0eac1774701a0a44d9fb4fa542f56fde-v1, fail-on-cache-miss: true}
+      with: {path: llvm-pin, key: llvm-pin-37a1706d0eac1774701a0a44d9fb4fa542f56fde-v2, fail-on-cache-miss: true}
     - if: inputs.tests == 'true'
       uses: actions/cache/restore@v4
       with: {path: llvm-float, key: llvm-float-57ec09d1ec11c77d7bc14fa10a38539094a93e78-v1, fail-on-cache-miss: true}
