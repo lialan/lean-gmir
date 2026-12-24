@@ -1486,7 +1486,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c08",
-      "test_fastmath.Production.test_the_original_value",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1502,7 +1501,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c09",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1513,7 +1511,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c09",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1524,7 +1521,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c09",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1535,7 +1531,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c09",
-      "test_fastmath.Production.test_the_original_value",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1571,7 +1566,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c10",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1582,7 +1576,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c10",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1593,7 +1586,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c10",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1630,7 +1622,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c11",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1641,7 +1632,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c11",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1712,7 +1702,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c13",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1723,7 +1712,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c13",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1734,7 +1722,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c13",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1745,7 +1732,6 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c13",
-      "test_fastmath.Production.test_the_fixed_numbers",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -1806,7 +1792,7 @@
      "status": "PASS",
      "evidence": [
       "test_fastmath.Production.test_29c15",
-      "test_fastmath.Production.test_the_original_value",
+      "test_fastmath.Production.test_one_execution_has_one_choice",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -3947,6 +3933,33 @@
    "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
+    "tests/test_joins.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "A value flag that needs a second calculation of an original value, if that calculation reads the result of another second calculation with a choice, or a register without a value. Example: three operations with all fast-math flags, each one with the result of the one before",
+   "answer": "No verdict, reason fp-flags: a second calculation of OPCODE reads another choice",
+   "reason": "One execution has one choice: the bits of a NaN, the sign of a zero, or the flush of a subnormal number. The second calculation has a choice of its own, and no instruction of the model reads the choice of another one. A class test and a COPY for it can read the result, because the choice changes no NaN and no infinity",
+   "interface": "Flags.loose, Flags.exact (integration/float_flags.py), FPMark (GMIR/FPFlag.lean)",
+   "closes": "29-D",
+   "places": [
+    "docs/phase29/fastmath.md",
+    "integration/float_flags.py",
+    "tests/fastmath_cases.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "A function with an operation that has a range (integration/region_partial.py) and either a selected result of a fast-math flag, or a floating-point site and a changed region that needs the facts of a branch or a join",
+   "answer": "No function verdict. A refutation, and a proof without a selection or a fact, stay possible",
+   "reason": "The claim of such a function is FPProgram.RefinesInEach. FPProgram.Refines.chosen and FPProgram.refines_of_factBlocks give FPProgram.Refines only",
+   "interface": "FPProgram.RefinesInEach (GMIR/FPReading.lean), render (integration/region_program.py)",
+   "closes": "29-D",
+   "places": [
+    "docs/phase29/fastmath.md",
+    "integration/region_program.py",
+    "tests/test_fastmath.py",
     "tests/test_joins.py"
    ]
   }

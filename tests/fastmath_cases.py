@@ -271,6 +271,23 @@ LATER = [number("e", ONE["f32"]), number("w", 0x40000000), *(op(f"e{k}", "G_FDIV
 SUM = op("s", "G_FADD", "a", "b", flags=N)
 SUBTRACT = [op("s", "G_FSUB", "a", "b", flags=R), op("q", "G_FSUB", "s", "c", flags=R)]
 
+
+
+def chain(flags):
+    """-((a + b) * a) with `afn` on the sum and `nnan` on the product."""
+    return run("ab", SUM, op("t", "G_FMUL", "s", "a", flags="nnan "), op("r", "G_FNEG", "t", flags=flags))
+
+
+def narrow(ty, flags):
+    """--(a * b) with `contract` on the product."""
+    return run("ab", op("m", "G_FMUL", "a", "b", flags=C, ty=ty), op("n", "G_FNEG", "m", ty=ty), op("r", "G_FNEG", "n", flags=flags, ty=ty), ty=ty)
+
+
+def fast_chain(flags):
+    """(a + b) * a - b with all flags on the first two operations."""
+    return run("ab", op("s", "G_FADD", "a", "b", flags=FAST), op("t", "G_FMUL", "s", "a", flags=FAST), op("r", "G_FSUB", "t", "b", flags=flags))
+
+
 CASES = {
     # 29C08. The operands of a comparison with `nnan` are not NaNs, or the result is poison.
     "nnan_self": (("29C08.legal",), test("a", last=compare("oeq", "a", "a", "nnan ")), constant("a", True), PROVED),
@@ -414,6 +431,10 @@ CASES = {
                          run("abc", SUM, op("r", "G_FMINNUM", "s", "c")), PROVED),
     "original_division": (("29C15.fast",), run("abc", SUM, op("r", "G_FDIV", "c", "s", flags="nnan nsz ")),
                           run("abc", SUM, op("r", "G_FDIV", "c", "s")), PROVED),
+    # The second calculation of `t` has no choice, because a NaN is poison there. So another operation can read it.
+    "original_chain": (("29C15.fast",), chain("nnan "), chain(""), PROVED),
+    # The type of the original value of a register is the one of the register.
+    **{f"original_{ty}": (("29C15.fast",), narrow(ty, "nnan "), narrow(ty, ""), PROVED) for ty in ("f16", "bf16")},
     "intersection": (("29C15.no_union",), separate(C + A, C + R), fused(C), PROVED),
 }
 
@@ -432,6 +453,8 @@ OPEN = {
     # Correct: the fact about an extension does not go through the condition of a value flag.
     "nnan_extend_trip": (("29C15.fast",), run("a", "%x:_(f32) = nnan G_FPEXT %a(f16)", "%r:_(f16) = G_FPTRUNC %x(f32)", ty="f16"),
                          run("a", out=("a",), ty="f16"), None),
+    # Correct: a third operation after two with all flags. The second calculation of the product has a zero of a free sign.
+    "fast_chain": (("29C15.fast",), fast_chain(FAST), fast_chain(""), None),
     "arcp_approximate": (("29C13.beyond",), run("a", number("t", 0x40400000), op("r", "G_FDIV", "a", "t", flags=A)),
                          run("a", number("t", 0x3EAAAAAA), op("r", "G_FMUL", "a", "t")), None),
 }
@@ -448,6 +471,67 @@ WRONG = {
 }
 WRONG |= {n + "_older_types": (ids, older(old), older(new), want) for n, (ids, old, new, want) in WRONG.items()}
 OPEN |= WRONG
+
+# One execution has one choice. `y` has a free sign: `m` is a number that a rewrite can change, so a second calculation of `y` would
+# choose a sign again. `z` moves the sign to a finite number or to an infinity, and the value flag of `r` permits one of the signs only.
+# name -> (types of m and y, the number m, the lines that make y).
+MINUS_ONE, NAN64, TWO = 0xBF800000, 0x7FF8 << 48, 0x40000000
+CHOICE = {
+    "fadd": ("f32", "f32", PINF, [number("k", MINF), op("y", "G_FADD", "m", "k")]),
+    "fsub": ("f32", "f32", PINF, [op("y", "G_FSUB", "m", "m")]),
+    "fmul": ("f32", "f32", PINF, [number("k", 0), op("y", "G_FMUL", "m", "k")]),
+    "fdiv": ("f32", "f32", 0, [op("y", "G_FDIV", "m", "m")]),
+    "fsqrt": ("f32", "f32", MINUS_ONE, [op("y", "G_FSQRT", "m")]),
+    "fma": ("f32", "f32", PINF, [number("k", 0), op("y", "G_FMA", "m", "k", "k")]),
+    "fpext": ("f32", "f64", QNAN, ["%y:_(f64) = G_FPEXT %m(f32)"]),
+    "fptrunc": ("f64", "f32", NAN64, ["%y:_(f32) = G_FPTRUNC %m(f64)"]),
+    "minnum": ("f32", "f32", 0, [number("k", MZERO), op("y", "G_FMINNUM", "m", "k", flags="nnan ")]),
+    "maxnum": ("f32", "f32", 0, [number("k", MZERO), op("y", "G_FMAXNUM", "m", "k", flags="nnan ")]),
+    "nsz_fneg": ("f32", "f32", 0, [op("y", "G_FNEG", "m", flags="nsz ")]),
+    "nsz_fmul": ("f32", "f32", 0, [op("y", "G_FMUL", "m", "m", flags="nsz nnan ")]),
+    # The choice goes through other instructions.
+    "copied": ("f32", "f32", 0, [op("x", "G_FDIV", "m", "m"), op("v", "COPY", "x"), op("y", "G_FNEG", "v")]),
+    "selected": ("f32", "f32", 0, [op("x", "G_FDIV", "m", "m"), "%t:_(i1) = G_CONSTANT i1 true", op("y", "G_SELECT", "t", "x", "m")]),
+    # A register without a value has another one for each reader.
+    "undefined": ("f32", "f32", 0, ["%x:_(f32) = G_IMPLICIT_DEF", "%t:_(i1) = G_CONSTANT i1 false", op("y", "G_SELECT", "t", "m", "x")]),
+}
+
+
+def free_sign(ty, source, value, code, flags=C, quotient=False, free=False):
+    """(z, r) for `z` = +-M and `ninf` r = M + z, or with `quotient` for `z` = 1 / y and `nnan` r = +infinity + z. With `free` the number
+    is the argument."""
+    head = [*([] if free else [number("s", value, ty)]), number("o", ONE[ty], ty),
+            op("m", "G_FMUL", "a" if free else "s", "o", flags=flags, ty=ty), *code]
+    if quotient:
+        tail = [number("e", ONE["f32"]), op("z", "G_FDIV", "e", "y"), number("h", PINF), op("r", "G_FADD", "h", "z", flags="nnan ")]
+    else:
+        tail = [number("h", HUGE), f"%z:_(f32) = G_FCOPYSIGN %h, %y({source})", op("r", "G_FADD", "h", "z", flags="ninf ")]
+    return [*(take(ty, "a") if free else []), *head, *tail, *give("f32", "z", "r")]
+
+
+# `free`: only the new side has `contract` on the product, and a flag on one product alone permits nothing. So the pair is correct, and a
+# wrong refutation has -M (or +infinity for the quotient) together with poison. `mixed`: the old side has the flag, and the new side gives that
+# number and 1. So the pair is wrong, and a proof has the same mistake.
+ROWS = {n: (row, False) for n, row in CHOICE.items()}
+ROWS |= {n + "_inverse": (CHOICE[n], True) for n in ("minnum", "maxnum", "nsz_fneg", "nsz_fmul")}      # The sign of a zero.
+ONE_CHOICE = {}
+for n, (row, quotient) in ROWS.items():
+    ONE_CHOICE[n + "_free"] = (("29C15.fast",), *(free_sign(*row, flags=f, quotient=quotient, free=True) for f in ("", C)), None)
+    ONE_CHOICE[n + "_mixed"] = (("29C15.fast",), free_sign(*row, quotient=quotient), run(
+        "", number("z", PINF if quotient else HUGE | 1 << 31), number("r", ONE["f32"]), out=("z", "r")), None)
+
+
+def reviewed(factor, *code, flags=""):
+    return run("a", number("h", HUGE), number("k", 0), op("m", "G_FMUL", "a", factor, flags=flags), *code,
+               "%z:_(f32) = G_FCOPYSIGN %h, %y(f32)", op("r", "G_FADD", "h", "z", flags="ninf "), out=("z", "r"))
+
+
+# The two pairs of the review of 2026-12-23.
+FLIPPED = op("y", "G_FNEG", "m", flags="nsz ")
+ONE_CHOICE |= {
+    "review_flip": (("29C15.fast",), reviewed("h", FLIPPED), reviewed("h", FLIPPED, flags=C), None),
+    "review_nan": (("29C15.fast",), reviewed("k", FLIPPED), reviewed("k", op("y", "G_FDIV", "m", "m"), flags=C), None)}
+OPEN |= ONE_CHOICE
 
 # Each function declares the registers that it reads.
 CASES, OPEN = ({n: (ids, *live(old, new), want) for n, (ids, old, new, want) in t.items()} for t in (CASES, OPEN))

@@ -368,6 +368,14 @@ def float_pairs():
         """The same function with `code` in its last block, and a second result `%9203`."""
         given = ["%9200:_(f32) = G_BITCAST %0(i32)", "%9201:_(f32) = G_BITCAST %1(i32)"]
         return [*lines[:-2], *given, *code, lines[-2], "$vgpr1 = COPY %9203(f32)", "S_ENDPGM 0, implicit $vgpr0, implicit $vgpr1"]
+
+    def ranged(lines):
+        """The same function with a G_UBFX of $vgpr1. Its operands stay in the range, so the claim is about each reading (GMIR/InRange.lean)."""
+        at = next(k for k, x in enumerate(lines) if "COPY $vgpr1" in x)
+        y = re.match(r"%\d+", lines[at])[0]
+        field = ["%9300:_(i32) = G_CONSTANT i32 15", "%9301:_(i32) = G_CONSTANT i32 1", f"%9302:_(i32) = G_AND {y}, %9300",
+                 f"%9303:_(i32) = G_UBFX {y}, %9302(i32), %9301"]
+        return [*lines[:at + 1], *field, *lines[at + 1:-1], "$vgpr2 = COPY %9303(i32)", lines[-1] + ", implicit $vgpr2"]
     separate = [["%9202:_(f32) = " + f + "G_FMUL %9200, %9201", "%9203:_(f32) = " + f + "G_FADD %9202, %9200"] for f in ("contract ", "")]
     fused = ["%9203:_(f32) = G_FMA %9200, %9201, %9200"]
     (old, new, _), (wrong_old, wrong_new, _) = (join_cases.build()[n] for n in ("join_and_63", "join_and_15"))
@@ -375,6 +383,10 @@ def float_pairs():
     return dict(plain=(old, new, PROVED), converted=(converted(old), converted(new), PROVED),
                 converted_loop=(converted(loop_old), converted(loop_new), PROVED),
                 converted_wrong=(converted(wrong_old), converted(wrong_new), REFUTED),
+                # `FPProgram.refines_of_factBlocks` is not about each reading, so the correct pair with a range has no verdict.
+                plain_ranged=(ranged(old), ranged(new), PROVED),
+                converted_ranged=(ranged(converted(old)), ranged(converted(new)), None),
+                converted_wrong_ranged=(ranged(converted(wrong_old)), ranged(converted(wrong_new)), REFUTED),
                 summed=(summed(old, *separate[1]), summed(new, *separate[1]), PROVED),
                 # Correct, and without a proof: the search for a permitted rewrite and the search with facts are two searches.
                 licensed=(summed(old, *separate[0]), summed(new, *separate[0]), None),
@@ -402,7 +414,7 @@ class Floats(unittest.TestCase):
     def test_the_verdicts_and_the_strict_replay(self):
         def one(name):
             return name, replay(self.paths[name])
-        for name in ("licensed", "fused"):
+        for name in ("licensed", "fused", "converted_ranged"):
             self.assertNotIn(self.rows[name]["status"], (PROVED, REFUTED))
             self.assertNotEqual(self.rows[name]["scope"], "Function")
         for name, (code, answer, stderr) in each(one, [n for n, p in self.pairs.items() if p[2]]):

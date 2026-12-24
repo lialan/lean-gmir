@@ -30,7 +30,23 @@ of the claim and of the evidence. No flag is dropped to get a verdict.
 - A value flag is a condition of the original value. Each result with a rewrite flag can be another value, also if only `FP_HOLE` stands
   for the rewrite. The same is true for each value that depends on it (`Flags.reached`). If a test needs such a value, the program
   calculates the original value again. Thus a NaN or an infinity that only a rewrite makes gives no poison.
+- One execution has one choice for each instruction: the bits of a NaN, the sign of a zero, the value of an undefined register. A second
+  calculation would have a choice of its own. So only the class test of a value flag, and a `COPY` for it, can read the result of a second
+  calculation with a choice (`Flags.loose`). The choice changes no NaN and no infinity, so it does not change the test. Each other
+  reader is a gap. The table below has the operations.
 - One execution of a flagged instruction makes one choice. All users of its result see the same sign and the same rewrite.
+
+A second calculation occurs only if a rewrite can change an operand.
+
+| Operation in a second calculation | Choice in the default denormal modes |
+| --- | --- |
+| `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FSQRT`, `G_FMA`, `G_FPEXT`, `G_FPTRUNC` | The sign and the payload of a NaN result. With `nnan` there is none, because a NaN is poison |
+| A minimum or maximum operation with `nnan` | The sign of a zero |
+| Each operation with `nsz` | The sign of a zero. The class test reads a calculation without `FP_FLIP` |
+| `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_SITOFP`, `G_UITOFP`, `G_SELECT`, `COPY` | None. An operand from `IMPLICIT_DEF` is a gap, because each use has a value of its own. All users of a `G_IMPLICIT_DEF` read one register, and several uses of it have no function verdict |
+
+In another denormal mode, `G_FPEXT`, `G_FPTRUNC` and a minimum or maximum operation can also replace a subnormal number by a zero. This
+is a choice too, with and without `nnan`. The readings of `bf16` and of `G_FMINNUM` are constants of `FPEnv` and no choices.
 
 `FP_HOLE` has a licence: the opcode, the flags, and the flags that permit a rewrite in this function (`Licence`). Its results are the
 fields `passive` and `active` of `FPEnv`. A proof holds for each value of these fields, so the new function cannot have a
@@ -66,7 +82,7 @@ A pair can belong to two IDs. Strict replay repeats each verdict.
 | 29C12 `reassoc` | 6 | 7 | 1 | `(2^24 + 1) - 2^24` as 1 without the flag. A second user of the first sum |
 | 29C13 `arcp` | 26 | 11 | 1 | `a * (1 / b)` without the flag, in `f16`, `f32` and `f64` |
 | 29C14 `afn` | 1 | 1 | 2 | A new value without the flag |
-| 29C15 | 14 | 3 | 9 | `contract` on one operation and `arcp` on the other one |
+| 29C15 | 17 | 3 | 50 | `contract` on one operation and `arcp` on the other one |
 
 | Test | Content |
 | --- | --- |
@@ -144,8 +160,8 @@ These forms have no meaning, and the reason starts with `fp-flags`:
 | `nnan`, `ninf` or `nsz` on `G_FMAD` | No text says if the flag applies to the intermediate result |
 | `nofpexcept`, and each unknown word | It is no flag of LangRef.md |
 | `nnan` or `ninf` on a value that a rewrite can change, if the value comes from a load, from a PHI or a location, from a selection by a test of such a value, or from a minimum or maximum without `nnan` | There is no second calculation of the original value |
-| `nnan` or `ninf` after a division by a zero, if a rewrite and `nsz` can change the divisor | The two calculations can have infinities with different signs |
-| A flag on an undefined operand | Several instructions read the operand, and one execution must have one value |
+| `nnan` or `ninf` on a value that needs a second calculation, if that one reads a second calculation with a choice | The two calculations can have different signs, for example in `G_FCOPYSIGN` or as the divisor of `G_FDIV` |
+| A flag or a second calculation with an undefined operand | Several instructions read the operand, and one execution must have one value |
 
 These correct pairs have no verdict. `OPEN` in `fastmath_cases.py` has the reason for each one:
 
@@ -153,13 +169,22 @@ These correct pairs have no verdict. `OPEN` in `fastmath_cases.py` has the reaso
 - A new value that only `afn`, or an approximate reciprocal with `arcp`, can give.
 - `x * 0` to `0` with `nnan nsz`, because the sign that the proof needs depends on `x`.
 - An extension with `nnan` and the truncation back.
+- Three operations with all fast-math flags, each one with the result of the one before (`fast_chain`).
 - An ordinary result that only needs a fact about a copy (`reassociate_2_24_kept`, `fuse_witness_kept`).
 
 These wrong pairs have no verdict (`WRONG` in `fastmath_cases.py`). The new side replaces a NaN or an infinity that only a rewrite of an
 operand gives. There must be no proof. There is no refutation, because the old side has an active `FP_HOLE`.
 
+`ONE_CHOICE` has 40 pairs in which a second calculation would carry a choice into a finite number or an infinity: one or more for each
+row of the table with a choice, and one for an undefined register. In 21 of them the pair is correct, and a refutation would have two choices
+of one execution. In 19 the pair is wrong, and a proof would have them. Each one is refused.
+
 `WAITS FOR 29-Dcore`: a flagged operation in a denormal mode that is not the default one. `WAITS FOR 29-D`: a function that needs a fact of
-a branch and also a rewrite of a flag. The theorem exists, and the search does not (`openForms` in the ledger).
+a branch and also a rewrite of a flag. The theorem exists, and the search does not. `WAITS FOR 29-D`: a second calculation that reads
+another one with a choice. `WAITS FOR 29-D`: an operation with a range (`GMIR/InRange.lean`) in a function that needs a selected result of
+a flag, or the facts of a branch and a floating-point site. The theorem for each reading of a poison operand has neither of them, and
+`region_program.render` refuses both. A refutation has such a theorem (`FPProgram.RefutedInRange`). The ledger has these entries in
+`openForms`.
 
 `gmir verify FILE` has its own reader. It has a meaning for `nnan` and `ninf` on some operations, and it refuses each other flag. It
 gives no verdict for an operation whose 16-bit type names no format. This corrects the defect `statement-s16-proved`.

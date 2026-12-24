@@ -34,6 +34,12 @@ original flags". So a test never reads a value that a rewrite can change (`Flags
 value, also if only a hole stands for the rewrite, and so is each value that depends on it: by an operand, by memory or by the path. If a
 test needs such a value, `shadow` calculates the original value again, without a rewrite. A form that has no such calculation is a gap.
 
+One execution of an instruction has one choice, for example one sign for a NaN result. A second calculation would have a choice of its
+own. So the result of a second calculation with a choice has two readers only: the class test of a value flag, and a COPY for such a test.
+Each other reader is a gap (`Flags.loose`). The choice cannot change the test: in the default denormal modes it is the sign or the payload of
+a NaN, or the sign of a zero, in another mode it is also a subnormal number or a zero, and a class test sees only if the value is a NaN or an
+infinity. Each other original value is the same number in both calculations, if no rewrite changes the ordinary one.
+
 Each other form is a gap with the reason `fp-flags`.
 """
 from float_format import BFLOAT, FORMATS, UNIQUE, Gap, constant, format_of
@@ -67,10 +73,11 @@ LEGAL = {
 # LangRef.md, `fcmp`: only nnan, ninf and reassoc have an effect.
 WITHOUT_EFFECT = {"G_FCMP": ("nsz", "contract", "arcp", "afn")}
 PRODUCTS, SUMS = ("G_FMUL", "G_FMA", "G_FMAD"), ("G_FADD", "G_FSUB", "G_FMA", "G_FMAD")
-# The NaN and infinity class of these results depends on the classes and values of the operands only, and not on the sign of a
-# zero. So a second calculation of the original value has the class of the first one. The exception is a division by a zero: it moves
-# the sign to an infinity, and a later sum can make a NaN of it (`Flags.original`).
-SHADOWED = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FMA", "G_FPEXT", "G_FPTRUNC", "G_FNEG", "G_FABS", "G_FCOPYSIGN", *INTEGERS)
+# The operations with a second calculation. G_FCMP, G_FMAD and G_FCANONICALIZE have none.
+CHOOSING = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FMA", "G_FPEXT", "G_FPTRUNC")      # The bits of a NaN result are a choice.
+SHADOWED = (*CHOOSING, "G_FNEG", "G_FABS", "G_FCOPYSIGN", *INTEGERS)
+# The result is a NaN, or an infinity, only if an operand is one. So the test of the operands is enough.
+KEEPING = ("G_FNEG", "G_FABS", "G_FCOPYSIGN", "G_FPEXT", *EXTREMA)
 ALTERNATIVES = 12       # The largest number of rewrites with an exact form in one function. A hole stands for the others.
 
 
@@ -226,8 +233,6 @@ class Flags:
                     self.rewrites[ins["id"]] = some
                     count += len(some)
         self.changed = self.reached(ins["id"] + "#0" for ins in self.graph["instrs"] if any(self.has(ins, f) for f in REWRITE))
-        # The values with a zero of a free sign: two calculations of one value can have two signs.
-        self.free = self.reached(ins["id"] + "#0" for ins in self.graph["instrs"] if self.has(ins, "nsz") or name_of(ins) in EXTREMA)
         # The original values that a test needs.
         self.shadows, todo = set(), [node(r) for ins in self.graph["instrs"] if flagged(ins) and {"nnan", "ninf"} & self.known(ins)
                                      for r in ins["reads"]]
@@ -236,6 +241,30 @@ class Flags:
             if value in self.changed and value not in self.shadows and (ins := self.maker.get(value)):
                 self.shadows.add(value)
                 todo += [self.value(ins, r) for r in ins["reads"]]
+        for value in self.shadows & self.declared.keys():
+            self.declared[self.maker[value]["id"] + SHADOW + "#0"] = self.declared[value]
+        # The second calculations with a choice, and the copies of their results.
+        self.loose, size = {v for v in self.shadows if self.again(self.maker[v]) and self.chooses(self.maker[v])}, -1
+        while size != len(self.loose):
+            size = len(self.loose)
+            self.loose |= {v for v in self.shadows if self.maker[v]["opKey"] == "COPY" and any(
+                self.value(self.maker[v], r) in self.loose for r in self.maker[v]["reads"])}
+
+    def again(self, ins):
+        """The original value of the result needs a second calculation, because a rewrite can change an operand."""
+        return any(self.value(ins, r) in self.changed for r in ins["reads"])
+
+    def chooses(self, ins):
+        """Two calculations with equal operands can have two results. With `nnan` a NaN is poison, so its bits are no choice. A minimum or
+        maximum can also choose between two zeros, and `nsz` gives a zero a free sign."""
+        key = name_of(ins)
+        if self.has(ins, "nsz") or key in EXTREMA:
+            return True
+        try:
+            moded = self.moded()
+        except Gap:
+            moded = True
+        return key in CHOOSING and (moded or not self.has(ins, "nnan"))
 
     def reached(self, start):
         """The values that depend on one of these values. A load can depend on each store. If a branch depends on them, the path can be
@@ -315,16 +344,19 @@ class Flags:
         if len(ins["defs"]) != 1 or ins["writes"] or key != "G_FCMP" and " " in ins["opKey"] or any(
                 "undef" in x for x in ins["opKey"].split(" ")[1:]) or any("def" not in r for r in ins["reads"]):
             raise Gap("fp-flags: form of " + key)
+        self.defined(ins)
+        if not flags:
+            return meaning(ins)
+        return Expansion(self, ins, flags).steps
+
+    def defined(self, ins):
+        """Several instructions read the operands now, and each execution must have one value for each operand."""
         if self.undefined is None:
             from region_choice import undefined_values      # It reads the families.
             always, sometimes = undefined_values(self.graph)
             self.undefined = always | sometimes
-        if any(node(r) in self.undefined for r in ins["reads"]):
-            # Several instructions read the operand now, and each execution must have one value for it.
-            raise Gap("fp-flags: undefined operand of " + key)
-        if not flags:
-            return meaning(ins)
-        return Expansion(self, ins, flags).steps
+        if any(node(r) in self.undefined for r in ins["reads"]) or any("undef" in x for x in ins["opKey"].split(" ")[1:]):
+            raise Gap("fp-flags: undefined operand of " + name_of(ins))
 
     def original(self, ins, read):
         """The register with the value that no rewrite changed."""
@@ -333,16 +365,19 @@ class Flags:
         maker = self.maker.get(node(read))
         if maker is None or not shadowable(maker):
             raise Gap(f"fp-flags: a rewrite can change an operand of {name_of(ins)}")
-        if name_of(ins) == "G_FDIV" and node(read) == node(ins["reads"][1]) and ins["id"] + "#0" in self.shadows and (
-                self.has(ins, "nsz") or node(read) in self.free):
-            # The two calculations can have infinities with different signs, and a later test can see that.
-            raise Gap("fp-flags: the sign of a zero divisor that a rewrite can change")
         return {"def": maker["id"] + SHADOW + "#0", "type": read["type"]}
+
+    def exact(self, ins):
+        """A second calculation of the instruction can read the original values of its operands."""
+        if name_of(ins) != "COPY" and any(self.value(ins, r) in self.loose for r in ins["reads"]):
+            raise Gap(f"fp-flags: a second calculation of {name_of(ins)} reads another choice")
 
     def shadow(self, ins):
         """The original value of an instruction without a flag, if a later test needs it."""
         if ins["id"] + "#0" not in self.shadows or not shadowable(ins):
             return []
+        self.defined(ins)
+        self.exact(ins)
         return [dict(ins, id=ins["id"] + SHADOW, reads=[self.original(ins, r) for r in ins["reads"]])]
 
 
@@ -357,7 +392,8 @@ class Expansion:
         mask, reads = sum(m for f, m in CLASSES.items() if f in flags), ins["reads"]
         # G_SELECT returns the bits of one operand, so only its type says that they are a number.
         format_of(declared.get(node(reads[0]), "") if key == "G_FCMP" else self.type)
-        needed = mask or name in owner.shadows and shadowable(ins)
+        shown = name in owner.shadows and shadowable(ins)
+        needed = mask or shown
         if "nneg" in flags and node(reads[0]) in owner.changed:
             raise Gap(f"fp-flags: a rewrite can change an operand of {key}")
         originals = [owner.original(ins, r) if needed else r for r in reads]
@@ -367,12 +403,17 @@ class Expansion:
         values, tested = reads, originals
         if signs and key not in INTEGERS:
             values = [self.flip(r) for r in reads]
-            originals = [v if o == r else self.flip(o) for o, r, v in zip(originals, reads, values)]
         value = self.operation(values)
         if signs and key in INTEGERS:
             value = self.flip(value)
         # The value without a rewrite of this instruction or of an earlier one.
-        first = value if originals == values else self.operation(originals)
+        same = originals == reads
+        if same:
+            first = value
+        elif shown or mask and key != "G_FCMP" and key not in KEEPING:
+            # Without the signs of `nsz`: they do not change the class, and each other reader refuses such a value (`Flags.loose`).
+            owner.exact(ins)
+            first = self.operation(originals)
         for form in owner.rewrites.get(ins["id"], ()):
             value = self.step("G_SELECT", self.type, self.choice(FLAG, PICK), self.form(form), value)
         if rewrites:
@@ -383,12 +424,10 @@ class Expansion:
                 tested = [first]
             elif key in INTEGERS:
                 tested = [first]
-            elif key != "G_FCMP" and (key not in EXTREMA or originals == values):
-                # A minimum or maximum of allowed operands is allowed. The one of a signaling NaN is a choice, and two calculations
-                # have two choices, so a test does not read the second one.
+            elif key != "G_FCMP" and (same or key not in KEEPING):
                 tested = [*tested, first]
             guard = self.guard(tested, mask, reads[0] if "nneg" in flags else None)
-        if name in owner.shadows and shadowable(ins):
+        if shown:
             # A later test needs the original value.
             self.step("COPY", self.type, first, name=ins["id"] + SHADOW) if guard is None else self.step(
                 "G_SELECT", self.type, guard, first, first, name=ins["id"] + SHADOW)

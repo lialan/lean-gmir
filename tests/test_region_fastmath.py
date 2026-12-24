@@ -28,7 +28,7 @@ import fastmath_cases as fm
 from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from arith_site_cases import test as compare
 from region_choice import behaviors, refines
-from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, separate, three
+from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, THREE_LOOSE, binary, cmp, literal, separate, three
 from region_float import Env, Unsupported
 from region_program import Program, location
 from region_replay import project
@@ -225,6 +225,10 @@ class Import(unittest.TestCase):
         for name, (lines, reason) in GAPS.items():
             with self.subTest(name=name):
                 self.gap(lines, reason)
+
+    def test_a_second_calculation_with_a_choice_is_a_gap(self):
+        """The NaN of the second sum has a free sign, so no other sum can read a second calculation of it."""
+        self.gap(THREE_LOOSE, "fp-flags: a second calculation of G_FADD reads another choice")
 
     def test_each_flag_is_modeled_or_a_gap(self):
         """No pair of an operation and a flag loses the flag."""

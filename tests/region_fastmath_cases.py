@@ -171,12 +171,15 @@ LICENCES = {
     "reassociate_ninf": (left("reassoc ", "reassoc ninf "), right(), True),
     "reassociate_ninf_moved": (left("reassoc ", "reassoc ninf "), right("", "ninf "), None),
     # Three rewrites, one after the other. With x = -M and y = M each original value is finite, and x + (y + y) is an infinity.
-    "reassociate_three": (twice("reassoc ", "reassoc ", "reassoc ninf "), nested(), True),
-    "reassociate_three_moved": (twice("reassoc ", "reassoc ", "reassoc ninf "), twice_moved(), None),
+    # `nnan` on the second sum: without it, its second calculation has a choice, and the import refuses the last sum (THREE_LOOSE).
+    "reassociate_three": (twice("reassoc ", "reassoc nnan ", "reassoc ninf "), nested(), True),
+    "reassociate_three_moved": (twice("reassoc ", "reassoc nnan ", "reassoc ninf "), twice_moved(), None),
     # +0 / 2^-149 is +0, and +0 * (1 / 2^-149) is a NaN. The new product has no `nnan`.
     "reciprocal_nnan": (binary("arcp nnan G_FDIV", ARG0, ARG1), reciprocal(), True),
     "reciprocal_nnan_moved": (binary("arcp nnan G_FDIV", ARG0, ARG1), reciprocal("nnan "), None),
 }
+# The old side of `reassociate_three` without `nnan` (`Flags.loose` in integration/float_flags.py).
+THREE_LOOSE = twice("reassoc ", "reassoc ", "reassoc ninf ")
 # name -> the arguments for which the original value is a number, and the rewritten value is not.
 LOST = {"reassociate_ninf": (0xFF7FFFFF, HUGE, HUGE), "reassociate_three": (0xFF7FFFFF, HUGE, ZERO), "reciprocal_nnan": (ZERO, 1, ZERO)}
 

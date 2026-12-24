@@ -587,7 +587,7 @@ def propose(graphs, coverage, instances):
     wide = {k for k, x in enumerate(instances) if any(
         len({home[s][i] for i in expand(x["coveredIds"][s], len(graphs[s]["instrs"]))}) > 1 for s in ("old", "new"))}
     if (open_ or wide) and any(floating(graphs[s]) for s in ("old", "new")) and needs_check(*programs(graphs).values()):
-        fail("need-stronger-fact", "a function with a floating-point operation and an operand range has no theorem with facts")
+        fail("need-stronger-fact", "a function with a floating-point site and an operation that has a range has no theorem with facts")
     failure = None
     for chosen in dict.fromkeys(map(frozenset, (open_, open_ | wide))):
         # The lanes of vector operations are interleaved, so a region can need another order (region_schedule.py).

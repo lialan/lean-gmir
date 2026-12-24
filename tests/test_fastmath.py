@@ -2,8 +2,9 @@
 
 `Semantics` compares the expected results with an executor that has no code of the product. `Import` uses Python only. `Snapshots`
 gives each function to the MachineVerifier of LLVM. `Lean` runs tests/RegionFastMath.lean. `Production` runs `gmir diff` and strict
-replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Combiner` has the output of a pass of
-the pinned llc. `Forgery` and `OtherEvidence` change evidence and expect a rejection. `Statements` runs `gmir verify`.
+replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Ranges` has some pairs together with an
+operation that has a range. `Combiner` has the output of a pass of the pinned llc. `Forgery` and `OtherEvidence` change evidence
+and expect a rejection. `Statements` runs `gmir verify`.
 """
 import json
 from pathlib import Path
@@ -21,10 +22,12 @@ import float_flags
 import float_model
 import float_reference as ref
 import region_capture
+import region_program
 import region_replay
 from float_cases import live
 from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, run_texts
-from region_core.canon import RegionError
+from region_core.canon import RegionError, digest
+from region_core.contract import REFINES
 from slots import each, slot
 from test_flags import environment, gmir, replay
 from test_float_inventory import compiler, need
@@ -67,11 +70,14 @@ class Semantics(unittest.TestCase):
                 self.assertEqual(fastmath_model.verdict(old, new), want)
         self.assertEqual({n: fastmath_model.verdict(*c[1:3]) for n, c in fm.OPEN.items()}, dict(
             fuse_witness_kept=PROVED, fuse_bf16=PROVED, afn_added=PROVED, nnan_nsz_times_zero=PROVED, reassociate_2_24_kept=PROVED, nnan_extend_trip=PROVED,
+            fast_chain=PROVED,
             # The executor has no result for the text "approximate", so its answer is no verdict for these two.
             afn_other_value=REFUTED, arcp_approximate=REFUTED,
             # Wrong pairs. A proof of one of them reads a rewritten value in the test of a value flag.
-            **dict.fromkeys(fm.WRONG, REFUTED)))
-        self.assertEqual(len(fm.WRONG), 10)
+            **dict.fromkeys(fm.WRONG, REFUTED),
+            # One execution has one choice. `mixed` has two of them.
+            **{n: REFUTED if n.endswith("_mixed") else PROVED for n in fm.ONE_CHOICE}))
+        self.assertEqual((len(fm.WRONG), len(fm.ONE_CHOICE)), (10, 40))
 
     def test_a_wrong_expectation_is_found(self):
         """The flag is the only difference between these pairs, and the executor gives the opposite answers."""
@@ -156,8 +162,8 @@ class Import(unittest.TestCase):
         self.assertEqual(set(fm.FAST.split()), set(float_flags.FAST))
         self.assertEqual(len(float_flags.FAST), 7)
         found = keys(CASES["fuse_fast"][1])
-        # The four operands, and the original value of the product for the test of the sum.
-        self.assertEqual(sum(k.startswith("FP_FLIP") for k in found), 5)
+        # The four operands. The test of the sum needs no sign of a zero.
+        self.assertEqual(sum(k.startswith("FP_FLIP") for k in found), 4)
         self.assertIn("G_IS_FPCLASS:519", found)
         self.assertIn("FP_PICK", found)
         holes = [k.split(":") for k in found if k.startswith("FP_HOLE:f32:G_FADD:")]
@@ -214,7 +220,8 @@ class Import(unittest.TestCase):
                             self.assertEqual(self.guards(lines), 2 if more else 1)
                             count += 1
         self.assertEqual(count, 4 * 2 * (2 * 14 - 1))
-        self.assertGreater(sum(self.guards(c[side]) for n, c in CASES.items() if n not in GAPS and n not in APPROXIMATE for side in (1, 2)), 40)
+        # A refused instruction keeps its operands and blocks each verdict.
+        self.assertGreater(sum(self.guards(c[side]) for c in CASES.values() for side in (1, 2) if not unknowns(c[side])), 40)
 
     # A rewrite reaches the operand of a value flag in a way that has no second calculation.
     POINTER = "%p:_(p1) = COPY $vgpr2_vgpr3"
@@ -225,7 +232,7 @@ class Import(unittest.TestCase):
             "%c:_(i1) = G_IS_FPCLASS %q(f32), 3", "G_BRCOND %c(i1), %bb.2", "G_BR %bb.1", "bb.1:", "successors: %bb.2", "G_BR %bb.2",
             "bb.2:", "%l:_(f32) = G_PHI %a(f32), %bb.0, %b(f32), %bb.1", fm.op("r", "G_FNEG", "l", flags="nnan "), "$vgpr0 = COPY %r(f32)",
             "S_ENDPGM 0, implicit $vgpr0"]
-    # 1 / y with a zero y of a free sign: the two calculations can have infinities with different signs, and their sum with one of them too.
+    # Two calculations of 0 / 0 can have NaNs with different signs, so the sum of a second one is no second calculation of the first sum.
     SIGN = fm.run("ab", fm.op("y", "G_FADD", "a", "b", flags="nsz " + fm.N), fm.number("o", fm.ONE["f32"]), fm.op("q", "G_FDIV", "o", "y"),
                   fm.number("i", fm.PINF), fm.op("r", "G_FADD", "q", "i", flags="nnan "))
     CLASS = fm.run("ab", fm.op("q", "G_FDIV", "a", "b", flags=fm.A), "%t:_(i1) = G_IS_FPCLASS %q(f32), 3", "%l:_(f32) = G_SELECT %t(i1), %a, %b",
@@ -242,9 +249,49 @@ class Import(unittest.TestCase):
                     self.assertIsNone(rejected(text))
                 found, clean = ({u for i in region_replay.project(t, name, "old")[2].doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())}
                                 for t in (text, plain))
-                want = "fp-flags: the sign of a zero divisor" if name == "sign" else "fp-flags: a rewrite can change an operand"
+                want = "fp-flags: a second calculation of G_FADD" if name == "sign" else "fp-flags: a rewrite can change an operand"
                 self.assertTrue(any(u.startswith(want) for u in found), found)
                 self.assertFalse(any(u.startswith("fp-flags") for u in clean), clean)
+
+    def test_a_second_calculation_with_a_choice_is_refused(self):
+        """Each pair of ONE_CHOICE names the gap, on each side with a flag that permits a rewrite, and on no other side.
+
+        All users of a G_IMPLICIT_DEF read one register, and the check of its uses refuses the pair later. Each use of an IMPLICIT_DEF has a
+        value of its own, so a second calculation is a gap."""
+        for name, (_, *sides, _) in fm.ONE_CHOICE.items():
+            for side in sides:
+                side = [s.replace("G_IMPLICIT_DEF", "IMPLICIT_DEF") for s in side]
+                gaps = {u for u in unknowns(side) if u.startswith("fp-flags")}
+                with self.subTest(name, side=side):
+                    if fm.C in "\n".join(side):
+                        want = "undefined operand of G_SELECT" if name.startswith("undefined") else "a second calculation of G_"
+                        self.assertTrue(any(u.startswith("fp-flags: " + want) for u in gaps), gaps)
+                    else:
+                        self.assertEqual(gaps, set())
+
+    def test_the_operations_with_a_choice(self):
+        """CHOOSING has each operation with a second calculation whose result is a choice in the program."""
+        found = set()
+        for key in float_flags.SHADOWED:
+            source = dict(G_SITOFP="i32", G_UITOFP="i32", G_FPEXT="f16", G_FPTRUNC="f64").get(key, "f32")
+            names = "abc"[:3 if key == "G_FMA" else 2 if key in (*float_flags.SIMPLE, "G_FDIV", "G_FCOPYSIGN") else 1]
+            text = f"%a({source})" if source != "f32" else "%a, %b(f32)" if key == "G_FCOPYSIGN" else ", ".join("%" + n for n in names)
+            made = graph_of("f", [*fm.take(source, *names), f"%r:_(f32) = {key} {text}", *fm.give("f32", "r")])["instrs"]
+            if any((i["effects"] or {}).get("unknowns") for i in made):
+                found.add(key)
+        self.assertEqual(found, set(float_flags.CHOOSING))
+
+    NARROWED = fm.run("a", "%d:_(f64) = afn G_FPEXT %a(f32)", "%y:_(f32) = nnan G_FPTRUNC %d(f64)", fm.op("z", "G_FNEG", "y"),
+                      fm.op("r", "G_FNEG", "z", flags="ninf "))
+
+    def test_a_flush_is_a_choice(self):
+        """A subnormal result can also be a zero in another mode. So a second calculation has a choice there, also with `nnan`."""
+        lines = self.NARROWED
+        for mode, want in (None, 0), ("f32_flush", 1):
+            text = modules({"f": ((), *live(lines, lines))})[0] if mode is None else in_environment(mode, live(lines)[0])
+            doc = region_replay.project(text, "f", "old")[2].doc
+            found = {u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ()) if u.startswith("fp-")}
+            self.assertEqual(found, {"fp-flags: a second calculation of G_FNEG reads another choice"} if want else set(), mode)
 
     def test_the_flags_read_the_environment(self):
         """29C15.replay: a denormal mode that is not the default one has no meaning for the arithmetic of a flag."""
@@ -298,6 +345,12 @@ class Production(Verdicts, unittest.TestCase):
         """The pairs that a rewritten value in the test of a value flag makes correct. Strict replay repeats that there is no proof."""
         self.refused(*fm.WRONG)
 
+    def test_one_execution_has_one_choice(self):
+        """No proof and no refutation has two choices of one execution. Strict replay repeats that there is no verdict. The function has a
+        verdict if the second calculation has no choice, or if only the test of a value flag reads it."""
+        self.refused(*fm.ONE_CHOICE, "fast_chain")
+        self.decided(PROVED, "original_chain", "original_drop", "original_minimum", "original_division", "original_f16", "original_bf16", "fuse_fast")
+
     def test_the_fixed_numbers(self):
         """The numbers of the ledger as constants of the functions: 29C09.removed, 29C10.beyond, 29C10.bitcast, 29C13.removed and
         29C13.special. A refutation needs no input, so it is about these numbers."""
@@ -348,7 +401,7 @@ class Production(Verdicts, unittest.TestCase):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 14, 3, 9)
+        self.item("29C15", 17, 3, 50)
 
     def test_section_e(self):
         """No approximate operation has a verdict, also with `afn` and with the same operation on both sides."""
@@ -360,6 +413,55 @@ class Production(Verdicts, unittest.TestCase):
         for name, rules in dict(nsz_plus_zero={"constantMark", "keep"}, fuse={"old", "arm"}, intersection={"mark"}).items():
             with self.subTest(name):
                 self.assertLessEqual(rules, set(self.steps(name)))
+
+
+def field(lines):
+    """The same function with a G_UBFX of $vgpr6 and $vgpr7. It has a range, and its operands stay in it (GMIR/InRange.lean)."""
+    head = ["%950:_(i32) = COPY $vgpr6", "%951:_(i32) = COPY $vgpr7", "%952:_(i32) = G_CONSTANT i32 15", "%954:_(i32) = G_CONSTANT i32 1",
+            "%955:_(i32) = G_AND %951, %952", "%957:_(i32) = G_UBFX %950, %955(i32), %954"]
+    return [*head, *(x for x in lines if x != "bb.0:" and not x.startswith("liveins:")), "$vgpr8 = COPY %957(i32)"]
+
+
+@fx.real_library_check
+class Ranges(unittest.TestCase):
+    """A flag and an operation with a range in one function. The claim is then about each reading of a poison operand."""
+    # A selected result of a flag has no theorem for each reading, so these correct pairs have no verdict (docs/phase29/ledger.json).
+    OPEN = "nsz_plus_zero", "nsz_drop", "fuse", "fuse_fast"
+    CASES = {n: ((), *live(field(CASES[n][1]), field(CASES[n][2])), None if n in ("nsz_plus_zero", "nsz_drop", "fuse", "fuse_fast") else CASES[n][3])
+             for n in (*OPEN, "nnan_drop", "nnan_self", "nnan_sum_drop", "nnan_sum_add", "nsz_plus_zero_without", "nsz_add", "fuse_without",
+                       "contract_2_24")}
+
+    def test_the_verdicts_and_the_strict_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def job(k):
+                with slot():
+                    return run_legal(Path(tmp) / str(k), modules({n: self.CASES[n] for n in list(self.CASES)[k::4]}))
+            found = each(job, range(4))
+        rows = {n: row for part, _ in found for n, row in part.items()}
+        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, part in found for x in part}
+        self.assertEqual({n for n, c in self.CASES.items() if c[3] is None}, set(self.OPEN))
+        self.assertEqual({CASES[n][3] for n in self.OPEN}, {PROVED})
+        for name, (*_, want) in self.CASES.items():
+            row, again = rows[name], replays[name]
+            with self.subTest(name):
+                self.assertEqual(again["status"], "ACCEPTED")
+                if want is None:
+                    self.assertEqual((row["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2, row)
+                    self.assertFalse(again.get("function"))
+                    continue
+                self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (want, "Function", want), row)
+                kind = "Program" if name in ("nnan_drop", "nnan_self") else "FPProgram"
+                self.assertEqual(row["function"]["theorem"], f"GMIR.{kind}." + (
+                    "RefinesInRange Composition.old Composition.new" if want == PROVED else "RefutedInRange Refutation.old Refutation.new"))
+
+    def test_no_claim_without_a_theorem(self):
+        """The renderer itself refuses a selection and the facts of a branch. Strict replay calls it with the document of the evidence."""
+        for name, part in ("fuse", dict(selection=[[]])), ("nnan_sum_drop", dict(facts=[[]], contexts=[])):
+            sides = {s: graph_of(name, self.CASES[name][1 + k]) for k, s in enumerate(("old", "new"))}
+            self.assertTrue(region_program.model(sides).FLOATS)
+            doc = dict(conclusion=REFINES, graphs={s: digest(g) for s, g in sides.items()}, blocks=[], names=dict(new={}), **part)
+            with self.subTest(name), self.assertRaisesRegex(region_program.Unsupported, "^unspecified-result: .* no theorem for each reading"):
+                region_program.render(doc, sides, {})
 
 
 @fx.real_library_check

@@ -608,9 +608,14 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     each = region_partial.needs_check(*real.values())
     if each and total:
         raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
-    if each and floats and ("facts" in doc or "selection" in doc):
-        # GMIR/FPFacts.lean and `FPProgram.Refines.chosen` are about the plain reading.
-        raise Unsupported(region_partial.REASON + "contextual facts or a selection with a floating-point operation")
+    if each and floats and "facts" in doc:
+        # `FPProgram.refines_of_factBlocks` gives `Refines` only, and this claim needs `RefinesInEach`.
+        raise Unsupported(region_partial.REASON + "contextual facts in a function with a floating-point site have no theorem "
+                          "for each reading of a poison operand")
+    if each and "selection" in doc:
+        # `FPProgram.Refines.chosen` gives `Refines` only.
+        raise Unsupported(region_partial.REASON + "a selected result of a fast-math flag has no theorem for each reading "
+                          "of a poison operand")
     ranges = {}
     if each:
         try:

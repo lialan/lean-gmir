@@ -10,9 +10,9 @@ do not depend on each other (`FPProgram.read_at`).
 
 * `FPProgram.RefinesInRange` is the claim of a proof: for each environment and each answer the contract holds, and no
   execution of either side leaves the range.
-* `FPProgram.RefutedInRange` is the claim of a refutation: for each environment in which a rewrite flag of one instruction
-  alone permits nothing (`FPEnv.Idle`) the contract holds for no answer, and no execution of either side leaves the
-  range. So only a poison operand can have more than one answer, and no answer helps.
+* `FPProgram.RefutedInRange` is the claim of a refutation: for each environment of `FPProgram.Refuted`, in which a rewrite
+  flag of one instruction alone permits nothing (`FPEnv.Idle`), the contract holds for no answer, and no execution of
+  either side leaves the range. So only a poison operand can have more than one answer, and no answer helps.
 -/
 
 namespace GMIR

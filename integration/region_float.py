@@ -85,6 +85,7 @@ import float_env
 import region_choice
 import region_convert
 import region_float_lanes
+import region_partial
 import region_vector
 from region_choice import REASON, UNDEF, ChoiceProgram, is_site, lean_site, pure_choice
 from region_convert import FROM_INTEGER, lean as flag, signed
@@ -1109,10 +1110,10 @@ def lean_steps(b, rows, each=False, context=None, flows=()):
     belong to `ChoicesSim`, or to `EachChoices` with `each`. They are None for a step with an FP site.
 
     With `context` (region_context.Facts) the steps are `FPSimOn`, and `flows` has the facts about the old side before and after
-    each step (GMIR/FPFacts.lean). No theorem has both `each` and `context`.
+    each step (GMIR/FPFacts.lean). No theorem has facts and each reading: `region_program.render` refuses that pair.
     """
     lines, parts, chain, facts = [], dict(old=[], new=[]), [], "[]"
-    require(not (each and context), "composition float step facts")
+    require(not (each and context), "composition facts for each reading with a floating-point site")
     sim, name = ("FPEach", "f") if each else ("FPSimOn", "fp") if context else ("FPSim", "f")
     last = max((k for k, row in enumerate(rows) if row[0].get("rule") in READERS), default=-1)
     for k, (step, before, after, olds, news, texts, proof) in enumerate(rows):
@@ -1120,6 +1121,9 @@ def lean_steps(b, rows, each=False, context=None, flows=()):
             texts = [f"([{lean_fp(x[0])}] : List FPInst)" if x else "([] : List FPInst)" for x in (olds, news)]
             proof, then = fp_step(step, olds, news, facts)
             if each:
+                if not all(is_fp(x) for x in (*olds, *news)):
+                    # `FPEach.sites` is about floating-point sites only.
+                    raise Unsupported(region_partial.REASON + "a step of a fast-math flag has no theorem for each reading of a poison operand")
                 proof = f".sites ({proof.replace('.', 'FPSim.', 1)}) {TEST}"
             if context:
                 proof = f".step (FPSim{proof}) {context.kept(*flows[k])}"

@@ -174,6 +174,9 @@ class Function:
             return tested(pairs) if ty in model.FORMATS else pairs
         if op == "G_FCONSTANT":
             return one(lambda _: model.constant(*code.split()[1:]))
+        if op == "G_IMPLICIT_DEF":
+            # One value for each execution. The cases use the sign only, so two numbers stand for all.
+            return [(x, x) for x in (0, 1 << model.width(ty) - 1)]
         if op == "G_CONSTANT":
             text = code.split()[-1]
             return one(lambda _: int(text == "true") if text in ("true", "false") else int(text) % (1 << model.width(ty)))
