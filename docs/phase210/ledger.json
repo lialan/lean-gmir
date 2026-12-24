@@ -12,8 +12,11 @@
       "id": "210-L15",
       "owner": "A",
       "subject": "Versioned profiles",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "tests/test_semantic_profiles.py"
+      ],
+      "expected": "Versioned comparison, reconstruction and rejection of forged profiles"
     },
     {
       "id": "210-L16",
@@ -40,8 +43,13 @@
       "id": "210-L19",
       "owner": "F",
       "subject": "Machine interface and cross-layer refinement",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "docs/phase210/machine.md",
+        "tests/machine/IsaBridge.lean#lowering",
+        "tests/test_machine_add.py"
+      ],
+      "expected": "One real instruction with mapping, EXEC and side effects"
     },
     {
       "id": "210-L20",
@@ -54,64 +62,102 @@
       "id": "210-L43",
       "owner": "A",
       "subject": "Representation",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "region-core/python/region_core/profiles.py#representation",
+        "region-core/schema/ComparisonContract.v2.json#Representation"
+      ],
+      "expected": "Representation and stage"
     },
     {
       "id": "210-L44",
       "owner": "A",
       "subject": "TargetProfile",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "integration/region_graph.py#build_profile",
+        "region-core/schema/TargetProfile.v1.json"
+      ],
+      "expected": "Machine, layout, ABI and provenance"
     },
     {
       "id": "210-L45",
       "owner": "A",
       "subject": "SemanticProfile",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "region-core/python/region_core/profiles.py#resolve",
+        "region-core/schema/ComparisonContract.v2.json#SemanticProfile"
+      ],
+      "expected": "Execution semantics on each side"
     },
     {
       "id": "210-L46",
       "owner": "A",
       "subject": "ComparisonContract",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "region-core/python/region_core/contract.py#interface",
+        "region-core/python/region_core/contract.py#build"
+      ],
+      "expected": "Input relation, states, direction and observations"
     },
     {
       "id": "210-L47",
       "owner": "A",
       "subject": "Proof fragment",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "region-core/schema/ComparisonContract.v2.json#ProofFragment",
+        "tests/test_semantic_profiles.py#Profiles.test_refutation_and_budget"
+      ],
+      "expected": "Independent proof fragment"
     },
     {
       "id": "210-L55",
       "owner": "A",
       "subject": "GMIR to GMIR",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "tests/test_semantic_profiles.py",
+        "tests/test_refinement.py"
+      ],
+      "expected": "GMIR to GMIR with shared inputs and directed refinement"
     },
     {
       "id": "210-L56",
       "owner": "F",
       "subject": "GMIR to Machine",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/GMIRToMachine.lean#add_refines",
+        "tests/machine/Add.lean#captured"
+      ],
+      "expected": "GMIR to Machine via ABI and register mapping"
     },
     {
       "id": "210-L57",
       "owner": "F",
       "subject": "Machine to Machine",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Renaming.lean#rename",
+        "tests/machine/Add.lean#wrongOutput"
+      ],
+      "expected": "Machine to Machine with observable state and effects"
     },
     {
       "id": "210-L65",
       "owner": "A",
       "subject": "Register representations",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "GMIR/Machine/State.lean",
+        "GMIR/Bridge/RegisterMapping.lean",
+        "region-core/python/region_core/profiles.py#representation",
+        "tests/test_semantic_profiles.py#Profiles.test_invalid_stages"
+      ],
+      "expected": "Representation-specific registers and aliases"
     },
     {
       "id": "210-L66",
@@ -124,57 +170,92 @@
       "id": "210-L67",
       "owner": "B",
       "subject": "Poison and undef",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/RegisterMapping.lean#Concretizes",
+        "GMIR/Bridge/GMIRToMachine.lean#Domain"
+      ],
+      "expected": "Distinguish poison and undef from ISA bits"
     },
     {
       "id": "210-L68",
       "owner": "F",
       "subject": "Integer operations and shifts",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/GMIRToMachine.lean#gAdd_expr",
+        "GMIR/Machine/Arithmetic.lean#Add.active"
+      ],
+      "expected": "Instruction-specific integers and shifts"
     },
     {
       "id": "210-L69",
       "owner": "C",
       "subject": "Vector memory",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/MemoryMapping.lean",
+        "GMIR/Bridge/GMIRToMachine.lean#Exit"
+      ],
+      "expected": "Prove mapping of memory bytes, spaces and permissions"
     },
     {
       "id": "210-L70",
       "owner": "A",
       "subject": "Floating point environment",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "GMIR/Machine/State.lean#fpMode",
+        "tests/machine/IsaBridge.lean#agrees",
+        "region-core/python/region_core/profiles.py#resolve",
+        "GMIR/FPProgram.lean"
+      ],
+      "expected": "Flags, FP mode, rounding and denormals"
     },
     {
       "id": "210-L71",
       "owner": "F",
       "subject": "EXEC, VCC and SCC",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Arithmetic.lean#Add.frame",
+        "tests/machine/IsaBridge.lean#agrees"
+      ],
+      "expected": "Model supported implicit uses and definitions of EXEC, VCC and SCC"
     },
     {
       "id": "210-L79",
       "owner": "F",
       "subject": "BehaviorRefines",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Observation.lean#block_iff",
+        "GMIR/Bridge/GMIRToMachine.lean#Refines",
+        "region-core/lean/RegionCore/Behavior.lean#BehaviorRefines"
+      ],
+      "expected": "Keep the behavior relation"
     },
     {
       "id": "210-L80",
       "owner": "B",
       "subject": "Program.RefinesOn and Total",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Program.lean#Program.RefinesOn",
+        "GMIR/Program.lean#Program.Total",
+        "tests/test_refinement.py"
+      ],
+      "expected": "Keep Program.RefinesOn and source termination for total"
     },
     {
       "id": "210-L81",
       "owner": "B",
       "subject": "ChoiceProgram.RefinesOn",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Choice.lean#ChoiceProgram.RefinesOn"
+      ],
+      "expected": "Keep quantified shared choices"
     },
     {
       "id": "210-L82",
@@ -201,15 +282,22 @@
       "id": "210-L85",
       "owner": "A",
       "subject": "TargetProfile provenance",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "integration/region_graph.py#build_profile",
+        "region-core/python/region_core/check.py#prepare"
+      ],
+      "expected": "Preserve target and snapshot provenance"
     },
     {
       "id": "210-L86",
       "owner": "A",
       "subject": "Comparison contract schema",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "region-core/python/region_core/contract.py#interface",
+        "region-core/schema/ComparisonContract.v2.json"
+      ]
     },
     {
       "id": "210-L87",
@@ -222,36 +310,57 @@
       "id": "210-L88",
       "owner": "A",
       "subject": "Replay reconstruction",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "integration/region_replay.py#project",
+        "region-core/python/region_core/check.py#prepare",
+        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles"
+      ],
+      "expected": "Reconstruct from raw snapshots"
     },
     {
       "id": "210-L146",
       "owner": "A",
       "subject": "Shared resolver and target compatibility",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "region-core/python/region_core/profiles.py#resolve",
+        "region-core/python/region_core/contract.py#build",
+        "region-core/python/region_core/schema.py#check",
+        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles"
+      ],
+      "expected": "One resolver and separate targetCompatibility"
     },
     {
       "id": "210-L147",
       "owner": "A",
       "subject": "Reviewed combinations and explicit requests",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "tests/test_semantic_profiles.py#Profiles.test_invalid_stages"
+      ],
+      "expected": "Refuse unsupported, conflicting or missing stages including explicit requests"
     },
     {
       "id": "210-L148",
       "owner": "A",
       "subject": "Contract and cache identities",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "tests/test_semantic_profiles.py#Profiles.test_cache_dependencies",
+        "tests/test_semantic_profiles.py#Profiles.test_cache_across_stages"
+      ],
+      "expected": "Bind profile, premises, ABI, register mapping, observations and models to contract and caches"
     },
     {
       "id": "210-L149",
       "owner": "A",
       "subject": "Preserve or refuse v1",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles"
+      ],
+      "expected": "Refuse v1 evidence without upgrading"
     },
     {
       "id": "210-L159",
@@ -575,29 +684,51 @@
       "id": "210-L268",
       "owner": "F",
       "subject": "VGPR mapping",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/RegisterMapping.lean",
+        "GMIR/Bridge/GMIRToMachine.lean#coverage",
+        "GMIR/Bridge/GMIRToMachine.lean#targetCoverage",
+        "tests/machine/Add.lean#abi"
+      ],
+      "expected": "Map inputs and logical outputs independently of temporary names"
     },
     {
       "id": "210-L269",
       "owner": "F",
       "subject": "All EXEC masks and effects",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Arithmetic.lean",
+        "GMIR/Bridge/MemoryMapping.lean",
+        "tests/machine/IsaBridge.lean#everyMask",
+        "tests/machine/IsaBridge.lean#agrees"
+      ],
+      "expected": "Prove active and inactive add behavior and other observable effects"
     },
     {
       "id": "210-L270",
       "owner": "F",
       "subject": "Wrong mapping, clobber and gaps",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "tests/machine/Add.lean#wrongOperand",
+        "tests/machine/Add.lean#changedInactive",
+        "tests/machine/Add.lean#extraClobber",
+        "GMIR/Machine/SemanticProfile.lean#resolve"
+      ],
+      "expected": "Refute wrong operands, inactive writes and clobbers or refuse missing semantics"
     },
     {
       "id": "210-L271",
       "owner": "F",
       "subject": "Machine renaming and output bug",
-      "state": "pending",
-      "evidence": []
+      "state": "prepared",
+      "evidence": [
+        "tests/machine/Add.lean#renamed",
+        "tests/machine/Add.lean#wrongOutput"
+      ],
+      "expected": "Prove temporary renaming and refute observable output error on machine code"
     },
     {
       "id": "210-L277",

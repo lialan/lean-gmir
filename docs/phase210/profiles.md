@@ -1,9 +1,12 @@
 # Phase 2.10 A · ComparisonContract/v2
 
-The accepted base is `5edee96e850e054964a4fd222a1f4f6e7f57a612`.
+The stage base is `4153147ce438120a1e90705fca010c16c93646a9`.
 The [ledger](ledger.json) uses the line numbers of the 2026-12-24 assignment.
-Each data row and checkbox has one owner. Implemented rows await the driver's
-review and gate. Later stages retain their original acceptance criteria.
+Each data row and checkbox has one owner. Checks for A cover the GMIR pair
+below and await the driver's review and gate. The [Machine proofs](machine.md)
+for register mapping, implicit state, EXEC and renaming remain standalone.
+Their evidence is recorded as preparation for F. The [packing cases](packing.md)
+retain their expected verdicts for C.
 
 ## Comparing snapshots
 
