@@ -1,0 +1,148 @@
+#!/usr/bin/python3 -IS
+"""leanchecker with a memory: the same compiled library is checked one time (user decision, 2026-12-23).
+
+`lake env` finds this file in .lake/build/bin of a checkout before the tool of the toolchain. It makes a key from the content
+of each input of the check. If the real leanchecker accepted this content before, exit 0. Else run the real tool, and
+remember only a success. So a changed, added, deleted or damaged module always gets a real check. If something is unclear
+(a link, an unreadable file, a module that changes during the scan), the real tool runs and nothing is stored.
+Set LEANCHECKER_MEMORY=0 to run the real tool always.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+STORE = os.path.join(HOME, ".cache/lean-gmir/leanchecker")
+WAIT = 240  # Seconds for the check of another process on the same content. Then run an own check.
+ENDS = (".olean", ".olean.server", ".olean.private", ".ir", ".ir.sig")
+# These settings do not change the result. Paths are in the key by content.
+FREE = {"LEAN_NUM_THREADS", "LEAN_RECURSION_COUNT", "LEAN_PATH", "LEAN_SRC_PATH", "LEAN_SYSROOT", "LEAN_CC", "LEAN_AR", "LEAN_GITHASH"}
+
+
+def real():
+    """The tool of the toolchain: the first leanchecker on PATH that is not this file."""
+    me = os.path.realpath(__file__)
+    for d in os.environ.get("PATH", "").split(":"):
+        f = os.path.join(d, "leanchecker")
+        if os.path.isabs(d) and os.access(f, os.X_OK) and os.path.realpath(f) != me:
+            with open(f, "rb") as x:
+                if b"leanchecker with a memory" not in x.read(200):
+                    return f
+    sys.exit("leanchecker: the tool of the toolchain is not on PATH")
+
+
+def number(path, memo):
+    """The digest of a file. The memo is by device, inode, size, mtime and ctime. A write always changes ctime."""
+    s = os.stat(path)
+    if not stat.S_ISREG(s.st_mode):
+        raise ValueError(path)
+    k = f"{s.st_dev}:{s.st_ino}:{s.st_size}:{s.st_mtime_ns}:{s.st_ctime_ns}"
+    if k not in memo["old"]:
+        with open(path, "rb") as f:
+            h = hashlib.sha256()
+            while block := f.read(1 << 20):
+                h.update(block)
+        d = h.hexdigest()
+        # A file from the last two seconds can change again with the same time stamp. Do not remember it.
+        if time.time() - max(s.st_mtime, s.st_ctime) < 2:
+            return d
+        memo["new"][k] = memo["old"][k] = d
+    return memo["old"][k]
+
+
+def tree(root, memo, toolchain):
+    out, waiting = [], [root]
+    while waiting:
+        folder = waiting.pop()
+        with os.scandir(folder) as entries:
+            for e in entries:
+                if e.is_symlink():
+                    raise ValueError("a link: " + e.path)
+                name = os.path.relpath(e.path, root)
+                if e.is_dir():
+                    out.append([name + "/", ""])
+                    waiting.append(e.path)
+                elif name.endswith(ENDS) or toolchain and ".so" in name:
+                    out.append([name, number(e.path, memo)])
+    return sorted(out)
+
+
+def key(tool):
+    memo = {"old": {}, "new": {}}
+    index = os.path.join(STORE, "files.json")
+    try:
+        with open(index) as f:
+            memo["old"] = json.load(f)
+    except (OSError, ValueError):
+        pass
+    core = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(tool)), "../lib/lean"))
+    roots = [x for x in os.environ.get("LEAN_PATH", "").split(":")]
+    if "" in roots:
+        raise ValueError("an empty entry in LEAN_PATH")
+    trees = []
+    for r in [*roots, core]:
+        p = os.path.realpath(r)
+        if (p, r is core) != (core, True) or core not in map(os.path.realpath, roots):
+            trees.append(["core" if p == core else "root", tree(p, memo, p == core)])
+    text = json.dumps([2, sys.argv[1:], number(os.path.realpath(tool), memo), trees,
+                       sorted((k, v) for k, v in os.environ.items() if k.startswith(("LEAN", "LD_", "MIMALLOC_", "MALLOC_", "GLIBC_")) and k not in FREE
+                              and k != "LD_LIBRARY_PATH")])
+    if memo["new"]:
+        t = f"{index}.{os.getpid()}"
+        with open(t, "w") as f:
+            json.dump(memo["old"] if len(memo["old"]) < 400000 else memo["new"], f)
+        os.replace(t, index)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def run(tool):
+    """Run the real tool as a child in this process group. Return its exit code."""
+    pid = os.posix_spawn(tool, ["leanchecker", *sys.argv[1:]], os.environ)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+def note(what, k, start):
+    with open(os.path.join(STORE, "log"), "a") as f:
+        print(time.strftime("%Y-%m-%dT%H:%M:%S"), what, k[:12], f"{time.monotonic() - start:.1f}s", os.getcwd(), file=f)
+
+
+def main():
+    tool = real()
+    if os.environ.get("LEANCHECKER_MEMORY") == "0" or not sys.argv[1:] or any(x.startswith("-") for x in sys.argv[1:]):
+        os.execv(tool, ["leanchecker", *sys.argv[1:]])
+    start = time.monotonic()
+    try:
+        os.makedirs(STORE, mode=0o700, exist_ok=True)
+        k = key(tool)
+        entry, lock = os.path.join(STORE, k), open(os.path.join(STORE, k + ".lock"), "ab")
+    except (OSError, ValueError):
+        os.execv(tool, ["leanchecker", *sys.argv[1:]])
+    if not os.path.exists(entry):
+        end = time.monotonic() + WAIT
+        while time.monotonic() < end and not os.path.exists(entry):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.2)
+    if os.path.exists(entry):
+        note("reused", k, start)
+        return 0
+    code = run(tool)
+    try:
+        if code == 0 and key(tool) == k:  # The content that was checked is the content of the key.
+            t = f"{entry}.{os.getpid()}"
+            with open(t, "w") as f:
+                print("accepted", *sys.argv[1:], file=f)
+            os.replace(t, entry)
+        note("checked" if code == 0 else f"failed {code}", k, start)
+    except (OSError, ValueError):
+        pass
+    return code if code >= 0 else 128 - code
+
+
+sys.exit(main())

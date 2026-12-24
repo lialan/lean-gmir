@@ -1,0 +1,110 @@
+# The complete test matrix on GitHub-hosted machines. Pull requests from forks get no secret and no write access.
+name: Lean GMIR
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  # A new push must not stop the first build of the compilers. GitHub keeps only the newest run that waits.
+  cancel-in-progress: false
+env:
+  PYTHONDONTWRITEBYTECODE: 1
+  LEAN_NUM_THREADS: 2
+
+jobs:
+  llvm:
+    # Two compilers from public source. A build takes about one to two hours. After that the cache has it.
+    strategy:
+      matrix:
+        include:
+          - {name: pin, revision: 37a1706d0eac1774701a0a44d9fb4fa542f56fde, targets: X86;AMDGPU}
+          - {name: float, revision: 57ec09d1ec11c77d7bc14fa10a38539094a93e78, targets: AMDGPU}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: llvm-${{ matrix.name }}
+          key: llvm-${{ matrix.name }}-${{ matrix.revision }}-v1
+          lookup-only: true
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy ninja-build clang lld
+          git init -q src && cd src
+          git fetch -q --depth=1 https://github.com/lialan/llvm-project ${{ matrix.revision }} ||
+            git fetch -q --depth=1 https://github.com/llvm/llvm-project ${{ matrix.revision }}
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = ${{ matrix.revision }}
+          cmake -G Ninja -S llvm -B ../build -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_APPEND_VC_REV=ON \
+            "-DLLVM_TARGETS_TO_BUILD=${{ matrix.targets }}" -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS=1 \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF
+          ninja -C ../build llc opt llvm-as llvm-dis llvm-tblgen
+          cd ..
+          mkdir -p llvm-${{ matrix.name }}/bin llvm-${{ matrix.name }}/include/llvm/Support
+          cp -L build/bin/{llc,opt,llvm-as,llvm-dis,llvm-tblgen} llvm-${{ matrix.name }}/bin/
+          cp build/include/llvm/Support/VCSRevision.h llvm-${{ matrix.name }}/include/llvm/Support/
+          llvm-${{ matrix.name }}/bin/llc --version
+
+  lean:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+        with: {tests: 'false'}
+      - name: Build
+        run: |
+          lake build
+          mkdir -p .build
+          lake env lean tests/Trust.lean > .build/trust.log
+          tar -cf - .lake | zstd -q -T0 -o lake.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: {name: lake, path: lake.tar.zst, retention-days: 2, compression-level: 0}
+
+  gate:
+    needs: [llvm, lean]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+      - name: Audit sources and CLI subprocesses
+        run: python3.13 -B tests/no_fuzzing.py
+
+  test:
+    needs: [llvm, lean]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    env:
+      GMIR_LONG: 1
+      GMIR_TEST_JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/prepare
+      - name: Run one part of the matrix
+        run: |
+          mkdir -p .build
+          PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
+          # Heavy groups first, so that each part has the same number of them.
+          { grep -- '-heavy ' .build/ci.jobs; grep -v -- '-heavy ' .build/ci.jobs; } | awk 'NR % 16 == ${{ matrix.shard }}' > .build/part.jobs
+          test -s .build/part.jobs
+          python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/ci-logs --jobs 4 --timeout 10800
+      - name: Skipped tests
+        if: always()
+        run: grep -hE '\.\.\. skipped' .build/ci-logs/*.log | sort -u || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: 'logs-${{ matrix.shard }}', path: .build/ci-logs, retention-days: 7}

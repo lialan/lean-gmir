@@ -1,0 +1,40 @@
+name: Prepare
+description: Python, Lean and, for the tests, the compiled library and the two compilers
+inputs:
+  tests: {description: Restore the compilers and the compiled library, default: 'true'}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with: {python-version: '3.13'}
+    - shell: bash
+      run: |
+        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+        "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+    - if: inputs.tests == 'true'
+      uses: actions/cache/restore@v4
+      with: {path: llvm-pin, key: llvm-pin-37a1706d0eac1774701a0a44d9fb4fa542f56fde-v1, fail-on-cache-miss: true}
+    - if: inputs.tests == 'true'
+      uses: actions/cache/restore@v4
+      with: {path: llvm-float, key: llvm-float-57ec09d1ec11c77d7bc14fa10a38539094a93e78-v1, fail-on-cache-miss: true}
+    - if: inputs.tests == 'true'
+      uses: actions/download-artifact@v4
+      with: {name: lake}
+    - if: inputs.tests == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+        zstd -dc lake.tar.zst | tar -xf - && rm lake.tar.zst
+        # The tests want a clean checkout. The compilers must be outside.
+        mv llvm-pin llvm-float "$RUNNER_TEMP/"
+        # The same compiled library is checked one time on each machine.
+        install -m 755 .github/leanchecker .lake/build/bin/leanchecker
+        {
+          echo "GMIR_LLC=$RUNNER_TEMP/llvm-pin/bin/llc"
+          echo "LLC=$RUNNER_TEMP/llvm-pin/bin/llc"
+          echo "GMIR_IR_TOOLS=$RUNNER_TEMP/llvm-pin"
+          echo "GMIR_TEST_FLOAT_LLC=$RUNNER_TEMP/llvm-float/bin/llc"
+        } >> "$GITHUB_ENV"
+        mkdir "$RUNNER_TEMP/bin" && ln -s "$RUNNER_TEMP/llvm-pin/bin/llvm-tblgen" "$RUNNER_TEMP/bin/" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        git status --short
