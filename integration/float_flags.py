@@ -22,16 +22,25 @@ the flag. The rewrites with an exact form in the text are ordinary instructions,
     arcp       a / b as a * (1 / b), a / (b / c) as a * (c / b), and both in the other direction
 
 The result of a rewrite is an instruction too. It has the rewrite flags that ALL instructions of its expression have, so the
-last instruction of each form has a hole of its own with these flags.
+last instruction of each form has an `FP_HOLE` of its own with these flags.
 
-`FP_HOLE` stands for each other rewrite (GMIR/FPFlag.lean). It has the licence of the instruction: its flags, and those that
-permit a rewrite in this function (`Flags.active`). So the new function cannot have more permissions than the old one, and no
-refutation depends on a rewrite that this model does not know.
+Two instructions stand for each other rewrite (GMIR/FPFlag.lean):
+
+    FP_HOLE      the flags of the instruction. Alone they permit nothing, but the new function cannot have a flag that the old one
+                 does not have
+    FP_REWRITE   the flags that permit a rewrite in this function (`Flags.active`), and the complete expression. `FP_PICK` selects
+                 its result or the ordinary one. No refutation depends on a rewrite that this model does not know
+
+An `FP_REWRITE` reads the ordinary result and the operands, and its key has the text of the expression (`Flags.identity`): the
+operation, its type, all its flags, the type of each operand, each constant, and the operands that are one register. So Lean has one
+set of results for two of them only if the texts are equal and each operand has one value on both sides. Only an expression of ONE
+instruction with one or two operands of the type of the result has such a text. The text of each other expression names the side and
+the instruction. No instruction of the other side has it, so there is no proof about a function that keeps such an expression.
 
 A value flag is a condition of the ORIGINAL value. The pin: "Whether or not a flag like `nnan` is present on any or all of the
 rewritten instructions is based on whether or not it is possible for said instruction to have a NaN input or output, given the
 original flags". So a test never reads a value that a rewrite can change (`Flags.reached`). Each result with a rewrite flag is such a
-value, also if only a hole stands for the rewrite, and so is each value that depends on it: by an operand, by memory or by the path. If a
+value, also if only an `FP_REWRITE` stands for the rewrite, and so is each value that depends on it: by an operand, by memory or by the path. If a
 test needs such a value, `shadow` calculates the original value again, without a rewrite. A form that has no such calculation is a gap.
 
 One execution of an instruction has one choice, for example one sign for a NaN result. A second calculation would have a choice of its
@@ -49,7 +58,8 @@ REWRITE = ("contract", "reassoc", "arcp", "afn")        # The order of `GMIR.FPP
 FAST = ("nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc")      # `fast` of LLVM IR. MIR prints these seven flags.
 # The class bits of a forbidden value: signaling and quiet NaN, negative and positive infinity.
 CLASSES = {"nnan": 3, "ninf": 516}
-FLIP, HOLE, PICK = "FP_FLIP", "FP_HOLE", "FP_PICK"      # The reader of the text cannot make these keys.
+# The reader of the text cannot make these keys.
+FLIP, HOLE, PICK, OTHER = "FP_FLIP", "FP_HOLE", "FP_PICK", "FP_REWRITE"
 
 INTEGERS = ("G_SITOFP", "G_UITOFP")
 SIMPLE = ("G_FADD", "G_FSUB", "G_FMUL")
@@ -78,7 +88,9 @@ CHOOSING = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FMA", "G_FPEXT", "G_FPTRUNC")      
 SHADOWED = (*CHOOSING, "G_FNEG", "G_FABS", "G_FCOPYSIGN", *INTEGERS)
 # The result is a NaN, or an infinity, only if an operand is one. So the test of the operands is enough.
 KEEPING = ("G_FNEG", "G_FABS", "G_FCOPYSIGN", "G_FPEXT", *EXTREMA)
-ALTERNATIVES = 12       # The largest number of rewrites with an exact form in one function. A hole stands for the others.
+ALTERNATIVES = 12       # The largest number of rewrites with an exact form in one function. `FP_REWRITE` stands for the others.
+# The operations of an expression with a text. Each one gives poison for a poison operand, as `FP_REWRITE` does.
+DESCRIBED = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FCOPYSIGN", *EXTREMA)
 
 
 def nothing():
@@ -197,7 +209,7 @@ class Flags:
         return [self.maker[i + "#0"] for i in sorted(found, key=self.order.get)]
 
     def active(self, ins, rewrites):
-        """(flag, expression) for each flag that permits a rewrite of this result in this function.
+        """(flag, the other instructions of the expression) for each flag that permits a rewrite of this result in this function.
 
         A rewrite replaces the result of an expression, and all its instructions need the flag. So the flag of an operand
         permits no other value for the operand itself, and each other user of the operand still sees the ordinary value.
@@ -220,8 +232,39 @@ class Flags:
             else:
                 some = True
             if some:
-                found.append((flag, f"{key}<{'+'.join(names)}"))
+                found.append((flag, others))
         return found
+
+    def identity(self, ins, active):
+        """(text, operands) of the complete expression of the result. The operands are a part of the identity: the proof relates each one.
+
+        `active` finds an instruction with the flag also behind an instruction without it, so it can find more instructions than the pin
+        permits. If there is one, this expression has no text of its own.
+        """
+        key, reads = name_of(ins), ins["reads"]
+        types = [self.declared.get(node(r)) for r in reads]
+        if key not in DESCRIBED or not 1 <= len(reads) <= 2 or any(others for _, others in active) or not self.regular(ins) or \
+                {format_of(t) for t in types if t} != {format_of(self.declared[ins["id"] + "#0"])} or None in types:
+            return f"?{self.graph['side']}/{ins['id']}", None
+        operands, seen = [], []
+        for r, ty in zip(reads, types):
+            value = self.origin(r)
+            if value not in seen:
+                seen.append(value)
+            made = self.maker.get(value)
+            known = "v" if made is None or name_of(made) != "G_FCONSTANT" else self.bits_of(made)
+            operands.append(f"{seen.index(value)}.{ty}.{known}")
+        flags = "+".join(sorted(ins["flags"]))
+        return f"{key}/{self.declared[ins['id'] + '#0']}/{flags}/{'/'.join(operands)}", [reads[0], reads[-1]]
+
+    def bits_of(self, ins):
+        """The bits of a G_FCONSTANT."""
+        try:
+            f = format_of(self.declared[ins["id"] + "#0"])
+            _, word, text = ins["opKey"].split(" ", 2)
+            return f"c{constant(f, text):0{f.width // 4}x}" if word == f.keyword else "?" + ins["id"]
+        except (Gap, ValueError):
+            return "?" + ins["id"]
 
     def plan(self):
         """Find the rewrites with an exact form, and the values that they can change."""
@@ -414,10 +457,14 @@ class Expansion:
             # Without the signs of `nsz`: they do not change the class, and each other reader refuses such a value (`Flags.loose`).
             owner.exact(ins)
             first = self.operation(originals)
+        ordinary = value
         for form in owner.rewrites.get(ins["id"], ()):
             value = self.step("G_SELECT", self.type, self.choice(FLAG, PICK), self.form(form), value)
+        if active := owner.active(ins, rewrites):
+            other = self.other(active, ordinary)
+            value = self.step("G_SELECT", self.type, self.choice(FLAG, PICK), other, value)
         if rewrites:
-            value = self.hole(key, rewrites, owner.active(ins, rewrites), value)
+            value = self.hole(key, rewrites, value)
         guard = None
         if mask or "nneg" in flags:
             if key == "G_SELECT":
@@ -450,17 +497,23 @@ class Expansion:
         self.owner.declared[name + "#0"] = self.type
         return self.append(meaning(dict(self.ins, id=name, reads=list(reads))), self.type)
 
-    def hole(self, key, rewrites, active, value):
+    def hole(self, key, rewrites, value):
         """`region_float.site_key` puts the format into the key."""
         format_of(self.type)
-        return self.choice(self.type, f"{HOLE} {key}:{','.join(rewrites)}:" + ",".join(f"{flag}={text}" for flag, text in active), value)
+        return self.choice(self.type, f"{HOLE} {key}:{','.join(rewrites)}", value)
+
+    def other(self, active, value):
+        """A result of a rewrite without a rule. `region_float.site_key` puts the format into the key."""
+        format_of(self.type)
+        text, operands = self.owner.identity(self.ins, active)
+        return self.choice(self.type, f"{OTHER} {','.join(flag for flag, _ in active)}:{text}", value, *(operands or [value, value]))
 
     def form(self, form):
         (steps, other), made = form, []
         for op, operands in steps:
             made.append(self.step(op, self.type, *(made[x] if type(x) is int else self.one() if x == "one" else x for x in operands)))
         flags = tuple(f for f in REWRITE if all(self.owner.has(x, f) for x in (self.ins, other or self.ins)))
-        return self.hole(op, flags, (), made[-1])
+        return self.hole(op, flags, made[-1])
 
     def one(self):
         f = format_of(self.type)

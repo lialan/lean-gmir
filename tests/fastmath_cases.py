@@ -288,6 +288,15 @@ def fast_chain(flags):
     return run("ab", op("s", "G_FADD", "a", "b", flags=FAST), op("t", "G_FMUL", "s", "a", flags=FAST), op("r", "G_FSUB", "t", "b", flags=flags))
 
 
+def kept(line, twice=False):
+    """The operation on `a` and `b`. With `twice` its result has two negations."""
+    return run("ab", number("k", ONE["f32"]), line, *([op("n", "G_FNEG", "r"), op("p", "G_FNEG", "n")] if twice else []), out=("p" if twice else "r",))
+
+
+KEPT = {"afn": op("r", "G_FDIV", "a", "b", flags=N), "arcp": op("r", "G_FDIV", "a", "b", flags=A), "all": op("r", "G_FADD", "a", "b", flags=FAST),
+        "root": op("r", "G_FSQRT", "a", flags=N), "constant": op("r", "G_FADD", "a", "k", flags=R), "same": op("r", "G_FADD", "a", "a", flags=R + N)}
+
+
 CASES = {
     # 29C08. The operands of a comparison with `nnan` are not NaNs, or the result is poison.
     "nnan_self": (("29C08.legal",), test("a", last=compare("oeq", "a", "a", "nnan ")), constant("a", True), PROVED),
@@ -425,8 +434,8 @@ CASES = {
     "fast_drop": (("29C15.fast",), run("ab", total(FAST)), run("ab", total()), PROVED),
     "no_union": (("29C15.no_union",), separate(C, A), fused(), REFUTED),
     "no_union_reassociate": (("29C15.no_union",), left(R, C), right(), REFUTED),
-    # A value flag reads the original value, also if only a hole stands for the rewrite of its operand.
-    "original_drop": (("29C15.fast",), negate(SUBTRACT, "ninf ", "abc"), negate(SUBTRACT, "", "abc"), PROVED),
+    # A value flag reads the original value, also if only an FP_REWRITE stands for the rewrite of its operand. The new side keeps the
+    # sum with `afn`. Its expression is one instruction with equal operands, so both sides have one set of results for it.
     "original_minimum": (("29C15.fast",), run("abc", SUM, op("r", "G_FMINNUM", "s", "c", flags="nnan ")),
                          run("abc", SUM, op("r", "G_FMINNUM", "s", "c")), PROVED),
     "original_division": (("29C15.fast",), run("abc", SUM, op("r", "G_FDIV", "c", "s", flags="nnan nsz ")),
@@ -436,6 +445,8 @@ CASES = {
     # The type of the original value of a register is the one of the register.
     **{f"original_{ty}": (("29C15.fast",), narrow(ty, "nnan "), narrow(ty, ""), PROVED) for ty in ("f16", "bf16")},
     "intersection": (("29C15.no_union",), separate(C + A, C + R), fused(C), PROVED),
+    # An unchanged operation with each flag that permits a rewrite of it alone, and a change behind it.
+    **{f"kept_{n}": (("29C15.fast",), kept(line), kept(line, True), PROVED) for n, line in KEPT.items()},
 }
 
 # Pairs without a verdict: the pin does not decide them, or this model has no form or no proof rule for them.
@@ -459,8 +470,58 @@ OPEN = {
                          run("a", number("t", 0x3EAAAAAA), op("r", "G_FMUL", "a", "t")), None),
 }
 
+# Correct pairs that keep an expression of two instructions, or of one instruction with an operand that is another register on the new
+# side. Only a proof about the set of all its rewrites could decide them.
+OPEN |= {
+    "original_drop": (("29C15.fast",), negate(SUBTRACT, "ninf ", "abc"), negate(SUBTRACT, "", "abc"), None),
+    "kept_chain": (("29C15.fast",), left(R, R), [*left(R, R)[:-1], op("n", "G_FNEG", "r"), op("p", "G_FNEG", "n"), *give("f32", "p")], None),
+    "kept_reassociate": (("29C12.legal",), left(R, R), right(R, R), None),
+    "kept_fusion": (("29C11.legal",), separate(C, C), [*separate(C, C)[:-1], op("n", "G_FNEG", "r"), op("p", "G_FNEG", "n"), *give("f32", "p")], None)}
+
+# Wrong pairs. BOTH sides have the flag, and the ordinary results are equal. The two expressions are not: another constant, another operand or
+# another order. So a flag permits a result of the new side that the old side does not have.
+ZERO_BY_ONE = [number("z", 0), number("d", ONE["f32"]), op("q", "G_FDIV", "z", "d", flags=A)]
+
+
+def difference(x, flags=R):
+    """(x - x) - (-1): 1, or for x = 2^24 also (2^24 + 1) - 2^24 = 0."""
+    return run("", number("x", x), number("m", ONE["f32"] | 1 << 31), op("s", "G_FSUB", "x", "x", flags=flags), op("r", "G_FSUB", "s", "m", flags=flags))
+
+
+def same_product(a, b, flags=C):
+    """a * b - 1. The product is 1 for the numbers of 29B10 and for 1 * 1, and one rounding gives -2^-46 for the first pair."""
+    return run("", number("a", a), number("b", b), number("c", WITNESS[2]), op("m", "G_FMUL", "a", "b", flags=flags), op("r", "G_FADD", "m", "c", flags=flags))
+
+
+def quotients(last):
+    return run("", *LATER[:-3], *last, out=("q",))
+
+
+def ordered(first, second):
+    """(x / y) for 0 and a second number. 0 / 2^-128 and 2^-128 * 0 are zeros."""
+    return run("a", number("z", 0), number("t", TINY), op("m", "G_FMUL", "z", "t"), op("r", "G_FDIV", first, second, flags=A), out=("r",))
+
+
+ALIAS = {
+    # The two pairs of the review of 2026-12-23, 17:32.
+    "alias_difference": (("29C12.beyond",), difference(0), difference(B24), None),
+    "alias_many": (("29C13.beyond",), quotients(ZERO_BY_ONE), quotients(ZERO_QUOTIENT), None),
+    # Within the limit of `ALTERNATIVES`.
+    "alias_quotient": (("29C13.beyond",), run("", *ZERO_BY_ONE, out=("q",)), run("", *ZERO_QUOTIENT, out=("q",)), None),
+    "alias_product": (("29C11.beyond",), same_product(ONE["f32"], ONE["f32"]), same_product(*WITNESS[:2]), None),
+    # More flags, and different ones on the two sides.
+    **{f"alias_difference_{n}": (("29C15.no_union",), difference(0, f), difference(B24, g), None) for n, f, g in (
+        ("afn", R + N, R + N), ("arcp", R + A, R + A), ("contract", R + C, R + C), ("all", C + R + A + N, C + R + A + N), ("fewer", R + N, R), ("fast", FAST, FAST))},
+    # The other operand is a register: `z` = 0 / `b`, and then the flagged division has another divisor.
+    "alias_operand": (("29C13.beyond",), run("ab", number("z", 0), op("r", "G_FDIV", "z", "a", flags=A)), run("ab", number("z", 0), op("r", "G_FDIV", "z", "b", flags=A)), None),
+}
+# One sum with `reassoc` alone, and a chain with a second operand of the same value.
+ALIAS["alias_order"] = (("29C12.beyond",), difference(0), run(
+    "", number("x", B24), number("m", ONE["f32"]), number("y", MB24), op("s", "G_FADD", "x", "y", flags=R), op("r", "G_FADD", "s", "m", flags=R)), None)
+OPEN |= ALIAS
+
 # Wrong pairs. The new side replaces a NaN or an infinity that only a rewrite of the operand gives, and the original value keeps the
-# promise of the value flag. An active hole of the old side excludes a refutation, so there is no verdict.
+# promise of the value flag. An FP_REWRITE of the old side excludes a refutation, so there is no verdict.
 WRONG = {
     "original_nan": (("29C08.beyond",), negate(ZERO_QUOTIENT, "nnan "), replaced(ZERO_QUOTIENT, 3), None),
     "original_infinity": (("29C09.beyond",), negate(DIFFERENCE, "ninf "), replaced(DIFFERENCE, 516), None),

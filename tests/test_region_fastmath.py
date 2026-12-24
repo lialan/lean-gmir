@@ -28,9 +28,10 @@ import fastmath_cases as fm
 from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from arith_site_cases import test as compare
 from region_choice import behaviors, refines
+from region_compose import reads
 from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, THREE_LOOSE, binary, cmp, literal, separate, three
 from region_float import Env, Unsupported
-from region_program import Program, location
+from region_program import Program, location, target
 from region_replay import project
 from test_float_sites import AXIOMS, ENVS, host
 from test_regions import gmir
@@ -50,9 +51,18 @@ def program(lines):
 
 
 def holes(p):
-    """[(operation, its rewrite flags, the flags that permit a rewrite in this function)] in the order of the program."""
-    return [(op, flags.split(","), [x.split("=")[0] for x in active.split(",") if x])
-            for insts, _ in p.blocks for kind, op, flags, active, *_ in (i for i in insts if i[0] == "hole")]
+    """[(operation, its rewrite flags, the flags that permit a rewrite in this function)] in the order of the program. The last
+    flags are those of the FP_REWRITE that the operand of the hole can select."""
+    found = []
+    for insts, _ in p.blocks:
+        made = {target(i): i for i in insts}
+        for i in insts:
+            if i[0] == "hole":
+                _, op, flags, _, w, _, src = i
+                select = made[w, src]
+                other = made.get(reads(select)[1]) if type(select[0]) is int and select[2][:2] == ("op", "G_SELECT") else None
+                found.append((op, flags.split(","), other[1].split(",") if other and other[0] == "rewrite" else []))
+    return found
 
 
 def production(lines, **kw):

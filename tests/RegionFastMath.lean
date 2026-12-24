@@ -47,43 +47,58 @@ theorem two_signs : (sum true [(32, 6), (32, 6)]).Refuted (one [] [(32, 0), (32,
 
 /-! ## 29C11 to 29C15: a licence -/
 
-def licence (flags : List FPPermit) (active : List (FPPermit × String)) : Licence := ⟨"G_FADD", flags, active⟩
-def held : List (FPPermit × String) := [(.contract, "G_FADD<G_FMUL")]
+def licence (flags : List FPPermit) : Licence := ⟨"G_FADD", flags⟩
 
-/-- A new instruction can lose a flag. It cannot have another flag, another rewrite, or a rewrite of another expression. -/
-example : (licence [.contract, .reassoc] held).covers (licence [.contract] held) = true ∧
-    (licence [.contract] held).covers (licence [.contract] []) = true ∧
-    (licence [.contract] held).covers (licence [.contract, .reassoc] held) = false ∧
-    (licence [.contract] []).covers (licence [.contract] held) = false ∧
-    (licence [.contract] held).covers (licence [.contract] [(.contract, "G_FADD<G_FMUL+G_FMUL")]) = false ∧
-    (licence [.contract] held).covers ⟨"G_FMUL", [.contract], held⟩ = false := by decide
+/-- A new instruction can lose a flag. It cannot have another flag or another operation. -/
+example : (licence [.contract, .reassoc]).covers (licence [.contract]) = true ∧
+    (licence [.contract]).covers (licence [.contract, .reassoc]) = false ∧
+    (licence [.contract]).covers ⟨"G_FMUL", [.contract]⟩ = false := by decide
 
 /-- 29C15.no_union: an environment in which the flag that only the new side has gives another value. -/
-theorem no_union : ∃ env : FPEnv, ∃ n, ∀ k,
-    holeRun env (licence [.contract] []) 0 k ≠ holeRun env (licence [.contract, .reassoc] []) 0 n := by
+theorem no_union : ∃ env : FPEnv, ∃ n, ∀ k, holeRun env (licence [.contract]) 0 k ≠ holeRun env (licence [.contract, .reassoc]) 0 n := by
   let env : FPEnv := { FPEnv.none with passive := fun p _ x _ => if p = .reassoc then 1 else x }
-  have old : ∀ k, holeRun env (licence [.contract] []) 0 k = 0 := by
+  have old : ∀ k, holeRun env (licence [.contract]) 0 k = 0 := by
     intro k
-    simp only [holeRun, licence, List.lookup_nil]
+    simp only [holeRun, licence]
     by_cases m : FPPermit.ofChoice (k / 2) ∈ [FPPermit.contract]
     · rw [List.mem_singleton.1 m]
       simp [env]
     · simp [m]
   exact ⟨env, 3, fun k => by rw [old k]; decide⟩
 
-def marked (flags : List FPPermit) (active : List (FPPermit × String)) : FPProgram :=
-  one [.arith .add .single 4 0 1, .mark (.hole (licence flags active) .single) 5 4] [(32, 5)]
+/-! ## 29C11 to 29C15: a rewrite without a rule
+
+Two of them have one set of results only if the texts, the ordinary values and the operands are equal. -/
+
+def quotient (text : String) : FPRewrite := ⟨[.arcp], text, .single⟩
+
+/-- 0 / 1 and 0 / 2^-128 have one ordinary value and one text. An environment separates them by the operand. -/
+theorem another_operand : ∃ env : FPEnv, ∃ n, ∀ k,
+    (quotient "q").run env 0 0 0x3f800000 k ≠ (quotient "q").run env 0 0 0x00200000 n := by
+  let env : FPEnv := { FPEnv.none with active := fun _ _ values _ => if values = [0, 0, 0x00200000] then 1 else 0 }
+  have old : ∀ k, (quotient "q").run env 0 0 0x3f800000 k = 0 := fun k => by simp [FPRewrite.run, env]
+  exact ⟨env, 2, fun k => by rw [old k]; decide⟩
+
+/-- Another constant, another flag or two operands in one register give another text. -/
+theorem another_text : ∃ env : FPEnv, ∃ n, ∀ k, (quotient "q").run env 0 1 2 k ≠ (quotient "r").run env 0 1 2 n := by
+  let env : FPEnv := { FPEnv.none with active := fun _ text _ _ => if text = "r" then 1 else 0 }
+  have old : ∀ k, (quotient "q").run env 0 1 2 k = 0 := fun k => by simp [FPRewrite.run, env, quotient]
+  exact ⟨env, 2, fun k => by rw [old k]; decide⟩
+
+def marked (flags : List FPPermit) : FPProgram := one [.arith .add .single 4 0 1, .mark (.hole (licence flags) .single) 5 4] [(32, 5)]
+def rewritten : FPProgram :=
+  one [.arith .add .single 4 0 1, .rewrite ⟨[.afn], "s", .single⟩ 5 4 0 1, .base (.pick 1 6),
+    .base (.det ⟨32, 7, .select (.input 6) (.input 5) (.input 4)⟩)] [(32, 7)]
 def wrong : FPProgram := one [.base (.det ⟨32, 5, .lit 7⟩)] [(32, 5)]
 def numbers : List (Nat × Nat × Nat) := [(32, 0, 0x3f800000), (32, 1, 0x40000000)]
 
 /-- 29C11.removed: the flag on one instruction alone is no reason for another value. -/
-theorem alone : (marked [.contract] []).Refuted wrong :=
+theorem alone : (marked [.contract]).Refuted wrong :=
   FPProgram.refuted_of_refutes (z := numbers) (fuel := 1) (coins := [[]]) (by decide +kernel)
 /-- 29C13.beyond and 29C14.beyond: no refutation if a flag permits a rewrite that the model does not know. -/
-example : (marked [.afn] [(.afn, "G_FADD<")]).refutes wrong numbers 1 [[]] = false := by decide +kernel
-/-- The new side selects the ordinary value of its hole with the choice 0. With another choice it has no known value. -/
-example : wrong.refutes (marked [.afn] [(.afn, "G_FADD<")]) numbers 1 [[0, 0]] = true ∧
-    wrong.refutes (marked [.afn] [(.afn, "G_FADD<")]) numbers 1 [[0, 1]] = false := by decide +kernel
+example : rewritten.refutes wrong numbers 1 [[]] = false := by decide +kernel
+/-- The new side selects the ordinary value with the choice 0. With the other choice it has no known value. -/
+example : wrong.refutes rewritten numbers 1 [[0, 0, 0, 0]] = true ∧ wrong.refutes rewritten numbers 1 [[0, 0, 1, 0]] = false := by decide +kernel
 
 /-! ## 29C08 and 29C09: the condition of a value flag -/
 
@@ -104,6 +119,7 @@ def library : List (String × Lean.Name) := [
   -- The results of a mark, and the rule for a flag that both sides have.
   ("29C10", ``flipRun_other), ("29C10", ``flipRun_even), ("29C11", ``holeRun_even), ("29C11", ``holeRun_idle),
   ("29C15.no_union", ``holeRun_covers), ("29C15.no_union", ``FPMark.covers_run), ("29C15", ``FPSim.mark),
+  ("29C15.fast", ``FPSim.rewrite), ("29C11.kept", ``FPSim.oldRewrite), ("29C15", ``FPSim.newRewrite),
   -- One result of each choice of the old side.
   ("rule", ``FPInst.choose_run), ("rule", ``FPProgram.choose_step), ("rule", ``FPProgram.choose_refines), ("rule", ``FPProgram.Refines.chosen),
   ("29C10", ``FPSim.constantMark), ("rule", ``FPSim.newMark), ("rule", ``FPSim.arm), ("rule", ``FPSim.arms),
@@ -111,7 +127,7 @@ def library : List (String × Lean.Name) := [
   ("29C08", ``FPGuard.guard_select), ("29C08", ``FPGuard.guard_select'), ("29C15.fast", ``FPGuard.convert_signed),
   ("29C09.legal", ``Rel.omits_set), ("29C09.legal", ``Runs.set_unused), ("29C09.legal", ``ChoicesSim.ghost),
   -- A refutation is about each environment without a flag of a later pass.
-  ("refutation", ``FPEnv.none_idle), ("refutation", ``markAlts_ok), ("refutation", ``FPProgram.refuted_of_refutes)]
+  ("refutation", ``FPEnv.none_idle), ("refutation", ``markAlts_ok), ("refutation", ``symArm_ok), ("refutation", ``FPProgram.refuted_of_refutes)]
 
 end RegionFastMathTest
 
@@ -125,6 +141,6 @@ run_cmd do
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do throwError "{name}: unexpected axiom {ax}"
   -- A lost theorem is an error.
-  unless (names.length, RegionFastMathTest.library.length) = (6, 24) do
+  unless (names.length, RegionFastMathTest.library.length) = (8, 28) do
     throwError "{names.length} theorems here and {RegionFastMathTest.library.length} in the library"
   IO.println s!"{names.length} theorems here, {RegionFastMathTest.library.length} in the library"

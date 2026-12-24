@@ -478,10 +478,9 @@ class Rejected(unittest.TestCase):
                     elif bit:
                         row["opKey"] = before.replace(part, str(519 - bit))
                     else:
-                        # The hole has a list of flags, and a list of the flags that permit a rewrite here with their expression.
-                        *head, given, active = before.split(":")
-                        row["opKey"] = ":".join([*head, ",".join(f for f in given.split(",") if f != flag),
-                                                 ",".join(x for x in active.split(",") if not x.startswith(flag))])
+                        # The last part of the key is the list of the flags.
+                        *head, given = before.split(":")
+                        row["opKey"] = ":".join([*head, ",".join(f for f in given.split(",") if f != flag)])
                     self.assertNotEqual(row["opKey"], before)
                 return lambda path: edit(path, f"graph.{side}.json", drop)
 

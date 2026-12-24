@@ -20,14 +20,15 @@ of the claim and of the evidence. No flag is dropped to get a verdict.
 | `contract` | `a * b + c`, `a * b - c` and `c - a * b` with one rounding | The rewritten form, and `FP_PICK` |
 | `reassoc` | `(a + b) + c` as `a + (b + c)` and as `b + (a + c)`. The same for products | The rewritten form, and `FP_PICK` |
 | `arcp` | `a / b` as `a * (1 / b)`, `a / (b / c)` as `a * (c / b)`, and the other direction of both | The rewritten form, and `FP_PICK` |
-| `afn` | The pin gives no accuracy | `FP_HOLE` only |
-| Each other rewrite of the last four flags | The pin permits it and does not list it | `FP_HOLE` (`holeRun`) |
+| `afn` | The pin gives no accuracy | `FP_REWRITE`, and `FP_PICK` |
+| Each other rewrite of the last four flags | The pin permits it and does not list it | `FP_REWRITE`, and `FP_PICK` |
+| The four flags of one instruction, for a later pass | Alone they permit nothing | `FP_HOLE` (`holeRun`) |
 
 - A rewrite needs the flag on **each** instruction of its expression. A flag on one of two instructions permits nothing.
 - The result of a rewrite has the flags that all instructions of the expression have. Different flags do not add up: `contract arcp` and
   `contract reassoc` give `contract`.
 - A rewrite changes the result of its own expression only. Each other user of an intermediate value sees the ordinary value.
-- A value flag is a condition of the original value. Each result with a rewrite flag can be another value, also if only `FP_HOLE` stands
+- A value flag is a condition of the original value. Each result with a rewrite flag can be another value, also if only `FP_REWRITE` stands
   for the rewrite. The same is true for each value that depends on it (`Flags.reached`). If a test needs such a value, the program
   calculates the original value again. Thus a NaN or an infinity that only a rewrite makes gives no poison.
 - One execution has one choice for each instruction: the bits of a NaN, the sign of a zero, the value of an undefined register. A second
@@ -48,10 +49,28 @@ A second calculation occurs only if a rewrite can change an operand.
 In another denormal mode, `G_FPEXT`, `G_FPTRUNC` and a minimum or maximum operation can also replace a subnormal number by a zero. This
 is a choice too, with and without `nnan`. The readings of `bf16` and of `G_FMINNUM` are constants of `FPEnv` and no choices.
 
-`FP_HOLE` has a licence: the opcode, the flags, and the flags that permit a rewrite in this function (`Licence`). Its results are the
-fields `passive` and `active` of `FPEnv`. A proof holds for each value of these fields, so the new function cannot have a
-permission that the old one does not have (`Licence.covers`). A refutation never uses an active hole of the old side. For a flag that
-permits nothing in the function, it uses only environments in which the flag does nothing (`FPEnv.Idle`).
+### Rewrites without a rule
+
+`FP_REWRITE` stands for each permitted rewrite of one expression that the table above does not list (`FPRewrite`). Its result is the field
+`active` of `FPEnv`. A proof holds for each value of this field. The arguments of `active` are the identity of the set of results:
+
+| Argument | Content |
+| --- | --- |
+| Text | The operation, its type, all its flags, the type of each operand, the bits of each constant operand, and the operands that are one register |
+| Flag | One of the flags that permit a rewrite in this function (`Flags.active`) |
+| Values | The ordinary result, and each operand of the expression |
+
+- The step `rewrite` needs one text on both sides, and an equal value for the ordinary result **and for each operand**
+  (`FPSim.rewrite`). Equal ordinary results are not sufficient: 0 / 1 and 0 / 2^-128 are both +0, but 0 × (1 / 2^-128) is a NaN.
+- Only an expression of one instruction with one or two operands of the type of its result has a text. For each other expression the text
+  starts with `?` and names the instruction. The checker has no step for such a text on both sides (`region_float.described`). So a
+  function that keeps an expression of two flagged instructions has no proof if a result needs its rewrites.
+- A refutation has no result for an `FP_REWRITE`. So it cannot use one of the new side, and one of the old side excludes a refutation.
+
+`FP_HOLE` has the operation and the flags of one instruction (`Licence`). A flag alone permits nothing in the function, so in each real
+execution its result is its operand. A later pass could use the flag together with another one. Thus a proof holds for each value of the field `passive`,
+and the new function cannot have a flag that the old one does not have (`Licence.covers`). A refutation is about the environments in which
+the flag does nothing (`FPEnv.Idle`).
 
 ## Proofs
 
@@ -63,9 +82,10 @@ statement that is false.
 | Rule | Use | Theorem |
 | --- | --- | --- |
 | `mark` | A flagged instruction on both sides. The old licence covers the new one | `FPSim.mark` |
+| `rewrite` | An `FP_REWRITE` on both sides with one text and equal operands | `FPSim.rewrite` |
 | `constantMark` | A `FP_FLIP` of a constant zero with the sign that the new side needs | `FPSim.constantMark` |
 | `arm` | A selected rewrite or the ordinary result | `FPSim.arm`, `FPSim.arms` |
-| `old`, `new` | No later instruction needs the result | `FPSim.newMark` |
+| `old`, `new` | No later instruction needs the result | `FPSim.newMark`, `FPSim.oldRewrite`, `FPSim.newRewrite` |
 
 `fpGuard` ([FPGuard.lean](../../GMIR/FPGuard.lean)) splits a statement at the poison condition of a value flag.
 
@@ -78,19 +98,20 @@ A pair can belong to two IDs. Strict replay repeats each verdict.
 | 29C08 `nnan` | 5 | 6 | 4 | `x == x` as true without the flag, at a NaN. A new `nnan` |
 | 29C09 `ninf` | 6 | 6 | 4 | A finite sum without the flag, at an overflow |
 | 29C10 `nsz` | 7 | 13 | 0 | `x + +0` as `x` without the flag, at −0. The two signs for two users of one result |
-| 29C11 `contract` | 6 | 9 | 2 | `G_FMA` with the flag on one of the two operations, or on none |
-| 29C12 `reassoc` | 6 | 7 | 1 | `(2^24 + 1) - 2^24` as 1 without the flag. A second user of the first sum |
-| 29C13 `arcp` | 26 | 11 | 1 | `a * (1 / b)` without the flag, in `f16`, `f32` and `f64` |
+| 29C11 `contract` | 6 | 9 | 4 | `G_FMA` with the flag on one of the two operations, or on none |
+| 29C12 `reassoc` | 6 | 7 | 4 | `(2^24 + 1) - 2^24` as 1 without the flag. A second user of the first sum |
+| 29C13 `arcp` | 26 | 11 | 4 | `a * (1 / b)` without the flag, in `f16`, `f32` and `f64` |
 | 29C14 `afn` | 1 | 1 | 2 | A new value without the flag |
-| 29C15 | 17 | 3 | 50 | `contract` on one operation and `arcp` on the other one |
+| 29C15 | 22 | 3 | 58 | `contract` on one operation and `arcp` on the other one |
 
 | Test | Content |
 | --- | --- |
 | `Semantics` | [fastmath_model.py](../../tests/fastmath_model.py) executes the text and enumerates the permitted results. It has no code of the product. It agrees with each expected verdict |
-| `Import` | No condition of a value flag depends on `FP_HOLE` or `FP_PICK`: each rewrite flag, on each operation with a second calculation, and all pairs |
+| `Import` | No condition of a value flag depends on `FP_HOLE`, `FP_REWRITE` or `FP_PICK`: each rewrite flag, on each operation with a second calculation, and all pairs. The identity of an `FP_REWRITE` |
+| `Random` | [fastmath_random.py](../../tests/fastmath_random.py): generated pairs in which both sides have flags, and mostly only the permissions differ. The executor has one more result for each permission, and this result depends on the operands. No verdict of the product is wrong there |
 | `test_the_fixed_numbers` | The numbers of the ledger as constants of the functions, for example 5 / 3 as `0x3fd55555` and `0x3fd55556`. These refutations have no input |
 | `Snapshots` | The MachineVerifier of LLVM accepts both sides of each pair |
-| `Forgery` | A changed selection, sign, condition or input of a refutation. Strict replay rejects it, and Lean also rejects it without the first checks |
+| `Forgery` | A changed selection, sign, condition or input of a refutation. Strict replay rejects it, and Lean also rejects it without the first checks. The proof about 0 / a is no proof for a new side with 0 / b |
 | `OtherEvidence`, `Environments` | Evidence with one flag less, another denormal mode or one more observed register is rejected |
 
 ### Demonstrations
@@ -173,7 +194,13 @@ These correct pairs have no verdict. `OPEN` in `fastmath_cases.py` has the reaso
 - An ordinary result that only needs a fact about a copy (`reassociate_2_24_kept`, `fuse_witness_kept`).
 
 These wrong pairs have no verdict (`WRONG` in `fastmath_cases.py`). The new side replaces a NaN or an infinity that only a rewrite of an
-operand gives. There must be no proof. There is no refutation, because the old side has an active `FP_HOLE`.
+operand gives. There must be no proof. There is no refutation, because the old side has an `FP_REWRITE`.
+
+`ALIAS` has 12 wrong pairs in which both sides have the flags and the ordinary results are equal, but the expressions are not: another
+constant, operand or order. Each one is refused. These correct pairs are refused for the same reason (`WAITS FOR 29-D`): an unchanged
+expression of two flagged instructions whose result has a change behind it (`kept_chain`, `kept_fusion`, `original_drop`), another association with the flags on both sides
+(`kept_reassociate`), and the two operands of one flagged operation in the other order. An unchanged expression of one instruction
+keeps its verdict (`kept_afn` to `kept_same`), and so does a new side without the flags.
 
 `ONE_CHOICE` has 40 pairs in which a second calculation would carry a choice into a finite number or an infinity: one or more for each
 row of the table with a choice, and one for an undefined register. In 21 of them the pair is correct, and a refutation would have two choices

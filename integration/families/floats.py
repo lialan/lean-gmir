@@ -153,7 +153,7 @@ def operands(x):
 def mark_run(x, read, number):
     """One result of an instruction that stands for a flag, for a target without a rewrite. Only tests execute a site."""
     f, value = FORMATS[x.a], read(FORMATS[x.a].width, x.src)
-    if value != POISON and not hasattr(x, "active") and number & 1 and not value % f.signbit:
+    if value != POISON and not hasattr(x, "flags") and number & 1 and not value % f.signbit:
         return value ^ f.signbit
     return value
 
@@ -161,9 +161,22 @@ def mark_run(x, read, number):
 def mark_lean(x):
     from region_float import lean_mark      # It reads the families.
     f = FORMATS[x.a]
-    inst = ("hole", x.op, x.flags, x.active, x.a, x.w, x.dst, x.src) if hasattr(x, "active") else ("flip", x.a, x.w, x.dst, x.src)
-    coins = 4 + f.width if hasattr(x, "active") else 1
+    inst = ("hole", x.op, x.flags, x.a, x.w, x.dst, x.src) if hasattr(x, "flags") else ("flip", x.a, x.w, x.dst, x.src)
+    coins = 3 + f.width if hasattr(x, "flags") else 1
     return f"fun s n => siteValue {x.w} (FPMark.run env {lean_mark(inst)}) (n % 2 ^ {coins}) (s {x.w} {x.src})"
+
+
+def rewrite_run(x, read, number):
+    """The ordinary value, for a target without a rewrite. Only tests execute a site."""
+    values = [read(w, r) for w, r in wide_operands(x)]
+    return POISON if POISON in values else values[0]
+
+
+def rewrite_lean(x):
+    from region_float import lean_rewrite   # It reads the families.
+    text = lean_rewrite(("rewrite", x.flags, x.text, x.a))
+    return (f"fun s n => siteValue₃ {x.w} (FPRewrite.run env {text}) (n % 2 ^ {2 + FORMATS[x.a].width}) "
+            f"{' '.join(f'(s {w} {r})' for w, r in wide_operands(x))}")
 
 
 def arith_run(x, read, number):
@@ -250,7 +263,10 @@ FAMILY = Family(
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c"),
         # `nsz` for one operand, and the rewrite flags of one result (`FPInst.mark`).
         Site("flip", ("a", "w", "dst", "src"), lambda x: [(x.w, x.src)], mark_lean, 2, mark_run, lambda x, read: range(2)),
-        Site("hole", ("op", "flags", "active", "a", "w", "dst", "src"), lambda x: [(x.w, x.src)], mark_lean, 2, mark_run,
+        Site("hole", ("op", "flags", "a", "w", "dst", "src"), lambda x: [(x.w, x.src)], mark_lean, 2, mark_run,
+             lambda x, read: range(1)),
+        # A rewrite without a rule of the value `x` with the operands `y` and `z` (`FPInst.rewrite`).
+        Site("rewrite", ("flags", "text", "a", "w", "dst", "x", "y", "z"), wide_operands, rewrite_lean, 4, rewrite_run,
              lambda x, read: range(1)),
     ),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),

@@ -459,7 +459,7 @@ class Lean(unittest.TestCase):
                     rows.append(f"(FPOp.fixed (.{kind} {given} {formats}) {x} {n} == {f'some {value}' if value is not None else 'none'})")
                     if not f.is_nan(x):
                         for reading in READINGS:
-                            env = "⟨fun _ _ _ => false, fun _ => .none, " + ", ".join(str(r).lower() for r in reading) + ", false, false, false, false, fun _ _ x _ => x, fun _ _ x _ => x⟩"
+                            env = "⟨fun _ _ _ => false, fun _ => .none, " + ", ".join(str(r).lower() for r in reading) + ", false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩"
                             rows.append(f"({kind} {env} {given} {formats} {x} {n} == {value_at(f, g, x, n, modes, reading)})")
         parts = [rows[k:k + 150] for k in range(0, len(rows), 150)]
         self.lean(text="import GMIR.FPProgram\nopen GMIR\nset_option maxRecDepth 100000\n" + "".join(

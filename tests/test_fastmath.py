@@ -4,7 +4,7 @@
 gives each function to the MachineVerifier of LLVM. `Lean` runs tests/RegionFastMath.lean. `Production` runs `gmir diff` and strict
 replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Ranges` has some pairs together with an
 operation that has a range. `Combiner` has the output of a pass of the pinned llc. `Forgery` and `OtherEvidence` change evidence
-and expect a rejection. `Statements` runs `gmir verify`.
+and expect a rejection. `Statements` runs `gmir verify`. `Random` has generated pairs.
 """
 import json
 from pathlib import Path
@@ -17,15 +17,18 @@ import unittest
 import region_fixtures as fx
 import fastmath_cases as fm
 import fastmath_model
+import fastmath_random
 import float_env
 import float_flags
 import float_model
 import float_reference as ref
 import region_capture
+import region_float
 import region_program
 import region_replay
 from float_cases import live
 from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, run_texts
+from region_core import evidence
 from region_core.canon import RegionError, digest
 from region_core.contract import REFINES
 from slots import each, slot
@@ -73,11 +76,14 @@ class Semantics(unittest.TestCase):
             fast_chain=PROVED,
             # The executor has no result for the text "approximate", so its answer is no verdict for these two.
             afn_other_value=REFUTED, arcp_approximate=REFUTED,
+            **dict.fromkeys(("original_drop", "kept_chain", "kept_reassociate", "kept_fusion"), PROVED),
             # Wrong pairs. A proof of one of them reads a rewritten value in the test of a value flag.
             **dict.fromkeys(fm.WRONG, REFUTED),
+            # Two different expressions with one ordinary result.
+            **dict.fromkeys(fm.ALIAS, REFUTED),
             # One execution has one choice. `mixed` has two of them.
             **{n: REFUTED if n.endswith("_mixed") else PROVED for n in fm.ONE_CHOICE}))
-        self.assertEqual((len(fm.WRONG), len(fm.ONE_CHOICE)), (10, 40))
+        self.assertEqual((len(fm.WRONG), len(fm.ONE_CHOICE), len(fm.ALIAS)), (10, 40, 12))
 
     def test_a_wrong_expectation_is_found(self):
         """The flag is the only difference between these pairs, and the executor gives the opposite answers."""
@@ -178,7 +184,42 @@ class Import(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotIn("FP_PICK", keys(CASES[name][1]))
         forms = [k for k in keys(CASES["intersection"][1]) if k.startswith("FP_HOLE:f32:G_FMA:")]
-        self.assertEqual(forms, ["FP_HOLE:f32:G_FMA:contract:"])
+        self.assertEqual(forms, ["FP_HOLE:f32:G_FMA:contract"])
+
+    def rewrites(self, lines):
+        """(text, ordinary value, first operand, last operand) of each rewrite without a rule."""
+        return [(i["opKey"], *(r["def"] for r in i["reads"])) for i in graph_of("f", lines)["instrs"] if i["opKey"].startswith("FP_REWRITE")]
+
+    def test_the_identity_of_a_rewrite(self):
+        """The text has the operation, all its flags, the constants, and the operands that are one register. An expression with another part has
+        another text, and an expression of several instructions has none. The operands are operands of the FP_REWRITE."""
+        def line(key="G_FDIV", flags=fm.N, x="a", y="b", k=fm.ONE["f32"], code=()):
+            return [*fm.take("f32", "a", "b"), fm.number("k", k), *code, fm.op("r", key, x, y, flags=flags), *fm.give("f32", "r")]
+        (text, value, *operands), = self.rewrites(line())
+        self.assertEqual(text, "FP_REWRITE:f32:afn:G_FDIV/f32/afn/0.f32.v/1.f32.v")
+        maker = {i["id"] + "#0": i for i in graph_of("f", line())["instrs"]}
+        self.assertEqual((maker[value]["opKey"], [r["def"] for r in maker[value]["reads"]]), ("G_FDIV:f32", operands))
+        others = [line(key="G_FMUL"), line(flags=fm.A + fm.N), line(flags="nnan " + fm.N), line(y="a"), line(y="k"), line(x="k"), line(y="k", k=fm.TINY),
+                  line(y="c", code=[fm.op("c", "COPY", "k")], k=fm.B24)]
+        texts = [self.rewrites(x)[0][0] for x in others]
+        self.assertEqual(len({text, *texts}), len(others) + 1, texts)
+        # A COPY of a constant is that constant.
+        self.assertEqual(self.rewrites(line(y="c", code=[fm.op("c", "COPY", "k")]))[0][0], self.rewrites(line(y="k"))[0][0])
+        # The text does not have the order of two registers. The operands separate the two.
+        self.assertNotEqual(self.rewrites(line(x="b", y="a"))[0][2:], self.rewrites(line())[0][2:])
+        several = [line(y="s", code=[fm.op("s", "G_FADD", "a", "b", flags=fm.N)]), fm.left(fm.R, fm.R), fm.separate(fm.C, fm.C)]
+        for lines in several:
+            self.assertIn(":?old/", self.rewrites(lines)[-1][0], lines)
+
+    def test_the_checker_has_no_partner_for_an_undescribed_expression(self):
+        """Also if the two texts are equal: such a text only names an instruction."""
+        def step(text):
+            inst = "rewrite", "afn", text, "f32", 32, 5, 4, 0, 1
+            return region_float.fp_step(dict(kind="float", rule="rewrite", old=1, new=1, to=0), [inst], [inst], "[]")
+        self.assertTrue(step("G_FDIV/f32/afn/0.f32.v/1.f32.v")[0].startswith(".rewrite "))
+        for text in "?old/bb.0/4", "G_FDIV/f32/afn/0.f32.?bb.0/1/1.f32.v":
+            with self.assertRaises(RegionError):
+                step(text)
 
     def guards(self, lines):
         """The number of value flags of a graph. No condition of one of them depends on a rewrite."""
@@ -195,7 +236,7 @@ class Import(unittest.TestCase):
                 if value not in seen:
                     seen.add(value)
                     ins, reads = above[value]
-                    self.assertFalse(ins["opKey"].startswith(("FP_HOLE", "FP_PICK")), (guard, ins["opKey"]))
+                    self.assertFalse(ins["opKey"].startswith(("FP_HOLE", "FP_PICK", "FP_REWRITE")), (guard, ins["opKey"]))
                     todo += reads
         return len(found)
 
@@ -326,7 +367,7 @@ class Snapshots(unittest.TestCase):
 class Lean(unittest.TestCase):
     def test_theorems(self):
         """29C08 to 29C15: the theorems, the limits of a licence, and their axioms."""
-        self.assertEqual(run_lean(self, "tests/RegionFastMath.lean").strip(), "6 theorems here, 24 in the library")
+        self.assertEqual(run_lean(self, "tests/RegionFastMath.lean").strip(), "8 theorems here, 28 in the library")
 
 
 @fx.real_library_check
@@ -345,11 +386,17 @@ class Production(Verdicts, unittest.TestCase):
         """The pairs that a rewritten value in the test of a value flag makes correct. Strict replay repeats that there is no proof."""
         self.refused(*fm.WRONG)
 
+    def test_two_expressions_with_one_ordinary_result(self):
+        """Both sides have the flags, and the new side has another constant, operand, order or grouping. Strict replay repeats that there is no
+        verdict. An unchanged expression of one operation keeps its verdict."""
+        self.refused(*fm.ALIAS, "original_drop", "kept_chain", "kept_reassociate", "kept_fusion")
+        self.decided(PROVED, *("kept_" + n for n in fm.KEPT))
+
     def test_one_execution_has_one_choice(self):
         """No proof and no refutation has two choices of one execution. Strict replay repeats that there is no verdict. The function has a
         verdict if the second calculation has no choice, or if only the test of a value flag reads it."""
         self.refused(*fm.ONE_CHOICE, "fast_chain")
-        self.decided(PROVED, "original_chain", "original_drop", "original_minimum", "original_division", "original_f16", "original_bf16", "fuse_fast")
+        self.decided(PROVED, "original_chain", "original_minimum", "original_division", "original_f16", "original_bf16", "fuse_fast")
 
     def test_the_fixed_numbers(self):
         """The numbers of the ledger as constants of the functions: 29C09.removed, 29C10.beyond, 29C10.bitcast, 29C13.removed and
@@ -385,23 +432,23 @@ class Production(Verdicts, unittest.TestCase):
 
     def test_29c11(self):
         """The refutation without the flag has operands for which one rounding and two differ."""
-        self.item("29C11", 6, 9, 2)
+        self.item("29C11", 6, 9, 4)
         for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
             inputs = self.rows[name]["witnesses"][0]["inputs"]
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
             self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
 
     def test_29c12(self):
-        self.item("29C12", 6, 7, 1)
+        self.item("29C12", 6, 7, 4)
 
     def test_29c13(self):
-        self.item("29C13", 26, 11, 1)
+        self.item("29C13", 26, 11, 4)
 
     def test_29c14(self):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 17, 3, 50)
+        self.item("29C15", 22, 3, 58)
 
     def test_section_e(self):
         """No approximate operation has a verdict, also with `afn` and with the same operation on both sides."""
@@ -574,6 +621,28 @@ class Forgery(Forged, unittest.TestCase):
             del step["value"]
         self.forged("intersection", "composition.json", other_condition, as_equal, lean=(other_condition,))
 
+    def test_the_operand_of_a_rewrite(self):
+        """The proof about 0 / a on both sides is no proof if the new side has 0 / b. The two programs differ in this operand only."""
+        def lines(y, twice=()):
+            return fm.run("ab", fm.number("z", 0), fm.op("r", "G_FDIV", "z", y, flags=fm.A), *twice, out=("p" if twice else "r",))
+        twice = fm.op("n", "G_FNEG", "r"), fm.op("p", "G_FNEG", "n")
+        pairs = {n: ((), *live(lines("a"), lines(y, twice)), None) for n, y in (("one", "a"), ("other", "b"))}
+        with tempfile.TemporaryDirectory() as tmp, slot():
+            rows, _ = run_legal(Path(tmp) / "run", modules(pairs))
+            self.assertEqual([rows[n]["status"] for n in ("one", "other")], [PROVED, "UNSUPPORTED"], rows)
+            found = {n: next((Path(tmp) / "run/out/evidence").glob("*-" + n)) for n in pairs}
+            doc, contract = (json.loads((found["one"] / n).read_text()) for n in ("composition.json", "contract.json"))
+            self.assertIn("rewrite", [s.get("rule") for b in doc["blocks"] for s in b["steps"]])
+            jobs = {n: tuple((found["one"] / x).read_bytes() for x in (n, evidence.statement_name(n))) for n in evidence.planned(doc)}
+
+            def check(name):
+                graphs = {s: json.loads((found[name] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
+                # With the digests of the other pair, so that Lean decides.
+                return region_program.check(dict(doc, graphs={s: digest(g) for s, g in graphs.items()}), graphs, jobs, contract=contract)
+            self.assertEqual(check("one")["theorem"], "GMIR.FPProgram.Refines Composition.old Composition.new")
+            with self.assertRaises(region_program.Rejected):
+                check("other")
+
     def test_forged_refutation(self):
         def one_sum(doc):
             """2 * 3 + 4 has one result for one rounding and for two."""
@@ -702,6 +771,25 @@ class Statements(unittest.TestCase):
                     continue
                 self.assertEqual(rows[name]["status"], want, rows[name])
                 self.assertTrue((rows[name].get("reason") or "").startswith(reason), rows[name])
+
+
+@fx.real_library_check
+class Random(unittest.TestCase):
+    def test_both_sides_have_flags(self):
+        """No wrong verdict for pairs in which mostly the permissions differ (fastmath_random.py). The numbers say that the check is not empty."""
+        total, wrong, kinds, large = fastmath_random.check(12, 120, 4)
+        self.assertEqual(wrong, [])
+        self.assertGreater(total[PROVED], 15, total)
+        self.assertGreater(total["UNSUPPORTED"], 40, total)
+        self.assertLessEqual(large, 2)
+        self.assertEqual({k for k, _ in kinds}, {"added", "constant", "flags", "grouping", "operand", "order", "result", "same", "single"})
+
+    def test_the_model_finds_another_expression(self):
+        """The executor calls a proof of each pair of ALIAS wrong, and no proof of an unchanged expression."""
+        for name in fm.ALIAS:
+            self.assertTrue(fastmath_random.wrong(PROVED, fastmath_random.answers(*CASES[name][1:3])), name)
+        for name in ("kept_chain", *("kept_" + n for n in fm.KEPT)):
+            self.assertFalse(fastmath_random.wrong(PROVED, fastmath_random.answers(*CASES[name][1:3])), name)
 
 
 if __name__ == "__main__":

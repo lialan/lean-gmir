@@ -421,11 +421,41 @@ theorem SVal.ofValue_holds (ρ : List Bool) {w : Nat} (x : Value w) : (SVal.ofVa
   | poison => rfl
   | val b => simp [SVal.ofValue, SVal.Holds]
 
+/-- A G_SELECT with a known condition gives one operand. Nothing about the other one is necessary. -/
+def symArm (σ : SRegs) : {w : Nat} → Expr w → Option SVal
+  | w, .select (.input c) (.input a) (.input b) => match σ 1 c with
+    | .known n => some (σ w (if n % 2 = 1 then a else b))
+    | _ => none
+  | _, _ => none
+
+theorem symArm_ok {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs} (h : St ρ next σ s) {w : Nat} {x : Expr w} {v : SVal}
+    (e : symArm σ x = some v) : v.Holds ρ (x.eval s.env) := by
+  unfold symArm at e
+  split at e
+  · next c a b =>
+    split at e
+    · next n k =>
+      cases e
+      have g := h.holds 1 c
+      rw [k] at g
+      have g : s 1 c = .val (BitVec.ofNat 1 n) := g
+      show (σ _ (if n % 2 = 1 then a else b)).Holds ρ (choose (s 1 c) (s _ a) (s _ b))
+      rw [g]
+      by_cases o : n % 2 = 1
+      · have one : BitVec.ofNat 1 n = 1#1 := by apply BitVec.eq_of_toNat_eq; simp [o]
+        simp only [choose, one, o, ite_true]; exact h.holds _ a
+      · have zero : BitVec.ofNat 1 n = 0#1 := by apply BitVec.eq_of_toNat_eq; simp; omega
+        simp only [choose, zero, o, ite_false]; exact h.holds _ b
+    · cases e
+  · cases e
+
 def symEval (σ : SRegs) {w : Nat} (x : Expr w) : SVal :=
   if x.monoOn (known σ) then .ofValue (x.eval σ.regs.env) else
-  match symBits σ x with
-  | some ls => .bits ls
-  | none => .unknown
+  match symArm σ x with
+  | some v => v
+  | none => match symBits σ x with
+    | some ls => .bits ls
+    | none => .unknown
 
 theorem symEval_ok {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs} (h : St ρ next σ s) {w : Nat} (x : Expr w) :
     (symEval σ x).Holds ρ (x.eval s.env) := by
@@ -435,8 +465,10 @@ theorem symEval_ok {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs} (h : St
     rw [(Expr.eval_mono h.env.1 x m).antisymm (Expr.eval_mono h.env.2 x m)]
     exact SVal.ofValue_holds ρ _
   · split
-    · next e => exact symBits_ok h x e
-    · trivial
+    · next e => exact symArm_ok h e
+    · split
+      · next e => exact symBits_ok h x e
+      · trivial
 
 /-- `none` is no evidence. -/
 def symTraps (σ : SRegs) {w : Nat} (x : Expr w) : Option Bool :=
@@ -1416,12 +1448,11 @@ theorem wideAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z :
 
 /-! ### The instructions of the fast-math flags -/
 
-/-- `flip` has at most two results. A hole gives its operand if the choice selects it, or if its flags permit nothing in
-    this function (`FPEnv.Idle`). Nothing is known about each other result of a hole. -/
+/-- `flip` has at most two results. A hole gives its operand, because its flags alone permit nothing (`FPEnv.Idle`). -/
 def markAlts (m : FPMark) (coin : Option Nat) (v : SVal) : List SVal :=
   match v, m with
   | .poison, _ => [.poison]
-  | v, .hole L _ => if L.active.isEmpty || coin.any (· % 2 ^ m.coins % 2 == 0) then [v] else [.unknown]
+  | v, .hole _ _ => [v]
   | .known x, .flip f => match coin with
     | none => [.known (flipRun f (x % 2 ^ f.width) 0), .known (flipRun f (x % 2 ^ f.width) 1)]
     | some n => [.known (flipRun f (x % 2 ^ f.width) (n % 2 ^ m.coins))]
@@ -1455,21 +1486,9 @@ theorem markAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z :
     exact e.symm ▸ g
   cases m with
   | hole L f =>
-    by_cases p : v = .poison
-    · exact poison p
-    have alts : markAlts (.hole L f) coin v =
-        if L.active.isEmpty || coin.any (· % 2 ^ (FPMark.hole L f).coins % 2 == 0) then [v] else [.unknown] := by
-      cases v <;> first | exact absurd rfl p | rfl
+    have alts : markAlts (.hole L f) coin v = [v] := by cases v <;> rfl
     rw [alts]
-    split
-    · next c =>
-      refine .plain size (List.mem_singleton.2 rfl) (keep fun y => ?_)
-      rcases Bool.or_eq_true _ _ ▸ c with c | c
-      · exact holeRun_idle idle (List.isEmpty_iff.1 c) y _
-      · rcases hc with rfl | rfl
-        · cases c
-        · exact holeRun_even env L y (eq_of_beq c)
-    · exact .plain size (List.mem_singleton.2 rfl) True.intro
+    exact .plain size (List.mem_singleton.2 rfl) (keep fun y => holeRun_idle idle L y _)
   | flip f =>
     cases v with
     | poison => exact poison rfl
@@ -1648,6 +1667,7 @@ def FPInst.alts (σ : SRegs) (next : Nat) (coin : Option Nat) (i : FPInst) : Lis
   | .canonIn i o f _ s => (FPOp.canonIn i o f).alts next coin (σ f.width s)
   | .wide o _ a b c => wideAlts o next coin (σ o.format.width a) (σ o.format.width b) (σ o.format.width c)
   | .mark m _ s => markAlts m coin (σ m.format.width s)
+  | .rewrite _ _ _ _ _ => [.unknown]      -- Nothing is known about a rewrite without a rule.
 
 def FPInst.modeled : FPInst → Bool
   | .cast a b _ _ => (FPOp.cast a b).modeled
@@ -1659,6 +1679,7 @@ def FPInst.modeled : FPInst → Bool
   | .wide o _ _ _ _ => decide (o.format ∈ FPFormat.all)
   | .base _ => true
   | .mark m _ _ => decide (m.format ∈ FPFormat.all)
+  | .rewrite _ _ _ _ _ => true
 
 /-- `k` holds for each result of the instructions, and `u` for undefined behavior. The list `coins`
     fixes the choices. Without it, `k` holds for all choices. -/
@@ -1744,6 +1765,9 @@ theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Na
     | mark m d x =>
       simp only [symInsts, Bool.and_eq_true] at e
       exact site rfl (markAlts_ok h.size h.zero (of_decide_eq_true e.1) idle (h.holds m.format.width x) _ heads) e.2
+    | rewrite R d x a b =>
+      simp only [symInsts, Bool.and_eq_true] at e
+      exact site rfl (.plain h.size (List.mem_singleton.2 rfl) True.intro) e.2
     | base c =>
       by_cases det : ∃ j, c = .det j
       · obtain ⟨j, rfl⟩ := det

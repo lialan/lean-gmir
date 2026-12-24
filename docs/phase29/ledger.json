@@ -1793,6 +1793,8 @@
      "evidence": [
       "test_fastmath.Production.test_29c15",
       "test_fastmath.Production.test_one_execution_has_one_choice",
+      "test_fastmath.Production.test_two_expressions_with_one_ordinary_result",
+      "test_fastmath.Random.test_both_sides_have_flags",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]
@@ -3961,6 +3963,19 @@
     "integration/region_program.py",
     "tests/test_fastmath.py",
     "tests/test_joins.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "A rewrite flag that permits an unlisted rewrite on both sides, if the expression has two or more flagged instructions, or if the two expressions differ in the order of the operands, the association, a constant or a register",
+   "answer": "No verdict, reason nondeterministic-value. A new side without the flags keeps its verdict",
+   "reason": "FP_REWRITE stands for a set of results that nobody lists. Two sets are equal only if the complete expressions and their operands are equal. Only an expression of one instruction has such an identity. No rule compares two sets of permitted results",
+   "interface": "Flags.identity (integration/float_flags.py), FPRewrite (GMIR/FPFlag.lean), FPSim.rewrite (GMIR/FPFlagRules.lean)",
+   "closes": "29-D",
+   "places": [
+    "docs/phase29/fastmath.md",
+    "integration/float_flags.py",
+    "tests/fastmath_cases.py"
    ]
   }
  ]

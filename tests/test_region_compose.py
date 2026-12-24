@@ -314,12 +314,28 @@ pair),
                                             *tail]), legal=True)
         self.assertEqual((row["status"], (row.get("function") or {}).get("status")), ("PROVED", "PROVED"), row)
         self.assertIn("requireBit", self.source(path))
-        # A flag that the model does not know stops the composition, also if both sides have it.
-        fast = ["%5:_(f32) = G_BITCAST %4(i32)", "%6:_(f32) = nnan G_FADD %5, %5", "%9:_(i32) = G_BITCAST %6(f32)"]
-        row, _ = self.diff("nnan", ([*head, "%4:_(i32) = COPY %0", *fast, *tail],
-                                    [*head, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in fast], *tail]), legal=True)
-        self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
-        self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
+        # `nnan` is a part of the theorem: the sum is poison for a NaN. Both sides keep it, and one of them has a needless COPY.
+        def fast(flag, value):
+            return [f"%5:_(f32) = G_BITCAST {value}(i32)", f"%6:_(f32) = {flag} G_FADD %5, %5", "%9:_(i32) = G_BITCAST %6(f32)"]
+        row, path = self.diff("nnan", ([*head, "%4:_(i32) = COPY %0", *fast("nnan", "%4"), *tail], [*head, *fast("nnan", "%0"), *tail]), legal=True)
+        self.assertEqual((row["status"], row["scope"], (row.get("function") or {}).get("status")), ("PROVED", "Function", "PROVED"), row)
+        self.assertEqual(row["function"]["axioms"], AXIOMS)
+        for side in ("old", "new"):
+            graph = loads((path / f"graph.{side}.json").read_bytes())
+            keys = [i["opKey"] for i in graph["instrs"]]
+            # The class test of the operand and of the sum, and the poison that a forbidden class gives.
+            self.assertEqual(sum(k == "G_IS_FPCLASS:3" for k in keys), 2, keys)
+            self.assertTrue(any(i["opKey"] == "G_ADD" and i["flags"] == ["nuw"] for i in graph["instrs"]), keys)
+        answer, = region_replay.strict(path)["manifests"]
+        self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", "PROVED"))
+        # The new side cannot add the flag.
+        row, _ = self.diff("gains_nnan", ([*head, *fast("nsz", "%0"), *tail], [*head, *fast("nsz nnan", "%0"), *tail]), legal=True)
+        self.assertEqual(row["status"], "REFUTED", row)
+        # A flag without a meaning in the model stops the composition, also if both sides have it.
+        row, _ = self.diff("nofpexcept", ([*head, "%4:_(i32) = COPY %0", *fast("nofpexcept", "%4"), *tail],
+                                          [*head, *fast("nofpexcept", "%0"), *tail]), legal=True)
+        self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", "fp-flags: nofpexcept on G_FADD"), row)
+        self.assertFalse(row.get("function"))
 
     def source(self, path):
         """The Lean text that strict replay checks for this evidence."""

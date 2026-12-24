@@ -230,8 +230,10 @@ structure FPEnv where
       if it uses a rewrite flag of this instruction together with a flag that the function does not have yet. The arguments
       are the flag, the operation, its value and a number for each choice. -/
   passive : FPPermit → String → Nat → Nat → Nat
-  /-- The values that a rewrite flag permits in this function and that the model has no rule for. -/
-  active : FPPermit → String → Nat → Nat → Nat
+  /-- The values that a rewrite flag permits in this function and that the model has no rule for. The arguments are the flag, the
+      text of the complete expression, the ordinary result with the value of each operand, and a number for each choice. So two
+      expressions have one set of values only if their texts and all their operands are equal. -/
+  active : FPPermit → String → List Nat → Nat → Nat
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

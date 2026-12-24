@@ -471,6 +471,9 @@ class Composer:
         same = is_site(a) and is_site(b) and (a[0] == b[0] or (a[0], b[0]) == ("pick", "freeze"))
         if not same or target(a) != target(b) or a[0] == b[0] in ("anyext", "cast", "canon", "castIn", "canonIn") and a[:-2] != b[:-2]:
             fail("need-stronger-fact", "a nondeterministic value has another form on the new side")
+        if a[0] in ("flip", "hole", "rewrite"):
+            # The step has a rule of its own, and such a composition has no certificate of a region. `region_plan` makes it.
+            fail("need-stronger-fact", "the flag of a floating-point operation needs a planned composition")
         ins = [(w, r, n) for (w, r), (_, n) in zip(reads(a), reads(b))] if a[0] == b[0] else []
         return dict(kind="site", old=1, new=1, ins=ins, outs=[(*target(a), target(b)[1])], ca=[], cb=[],
                     wo=[target(a)], wn=[target(b)])

@@ -12,7 +12,8 @@
     ("wideIn", given, out, op, f, w, dst, a, b, c)     a minimum or maximum operation in a denormal mode that is not the default one
     ("int", op, v, f, w, dst, src)        G_SITOFP or G_UITOFP from v bits to format f. It has one result
     ("flip", f, w, dst, src)              a zero operand of an instruction with `nsz`
-    ("hole", op, flags, active, f, w, dst, src)     the result of an instruction with rewrite flags (float_flags.py)
+    ("hole", op, flags, f, w, dst, src)     the result of an instruction with rewrite flags (float_flags.py)
+    ("rewrite", flags, text, f, w, dst, x, y, z)    a rewrite without a rule of the result `x` with the operands `y` and `z`
 
 G_FMAD has no site of its own. It is G_FMUL and then G_FADD (`fmad_steps` in GMIR/FPWideRules.lean), so `expanded` writes these two.
 The sign operations, the constants and G_BITCAST are bit operations: they have the instructions of region_program.py.
@@ -53,7 +54,7 @@ The old side can have choices for its flags. A composition can select one result
 are about the selected program. `GMIR.FPProgram.Refines.chosen` carries the theorem over to the old function.
 A composition can have steps of the kind `float`. `RULES` gives their fields and their Lean text. The other steps have the
 theorem of GMIR/Choice.lean, and `FPSim.base` carries it over. GMIR/FPArithRules.lean has the rules for two operands, and
-GMIR/FPWideRules.lean those for the sites `wide`. GMIR/FPFlagRules.lean has the rules for the sites `flip` and `hole`.
+GMIR/FPWideRules.lean those for the sites `wide`. GMIR/FPFlagRules.lean has the rules for the sites `flip`, `hole` and `rewrite`.
 
 Arithmetic and G_FCMP have no meaning in another denormal mode.
 region_float_lanes.py divides vectors into lanes, and region_float_access.py writes the loads and stores, before this
@@ -71,7 +72,7 @@ import float_flags
 import float_ops
 import float_wide
 from families.floats import CONVERSIONS, MODES
-from float_flags import FLIP, HOLE, PICK, REWRITE
+from float_flags import FLIP, HOLE, OTHER, PICK, REWRITE
 from family import atom_width
 from float_arith import BINARY, arithmetic, square_root
 from float_format import (BFLOAT, CHOICES, DOUBLE, FORMATS, HALF, SINGLE, Format, Gap, carried, cast_value, constant as constant_bits,
@@ -94,7 +95,7 @@ from region_core.storage import view
 from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, width
 
 # The operations that have a choice: a NaN result, the sign of a zero, or a result that a rewrite flag permits.
-ARITHMETIC = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, FLIP, HOLE)
+ARITHMETIC = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, FLIP, HOLE, OTHER)
 # The operations with a choice for which GMIR/FPArithRules.lean, GMIR/FPWideRules.lean and GMIR/FPFlagRules.lean have the rules of
 # a composition.
 DECIDED = ARITHMETIC
@@ -113,11 +114,12 @@ NAMED = (*DECIDED, *COMPARISONS, *region_convert.KEYS, "G_FCOPYSIGN", "G_FNEG", 
 NEEDS_DEFAULT = ("G_FCMP", *BINARY, "G_FSQRT", *FUSED)
 NO_EFFECTS = effects_of()
 # The kinds of sites, with the number of operands.
-OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, wide=3, wideIn=3, flip=1, hole=1, int=1)
+OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, wide=3, wideIn=3, flip=1, hole=1, rewrite=3, int=1)
 MARKS = ("flip", "hole")
 # The Lean text of a mode or of a format.
 LEAN = {**MODES, **{name: f.lean for name, f in FORMATS.items()}}
 TEST = "(by decide +kernel)"
+TEXT = re.compile(r"[\w+./?,-]+", re.ASCII)      # The text of a site in a Lean string.
 
 
 # Environment
@@ -363,8 +365,9 @@ def modes_of(op, formats, read):
 
 
 def site_key(op, formats, modes=(), licence=None):
-    """The key of an operation with a site. The denormal modes are in it if one of them is not `ieee`. A hole has its licence."""
-    return ":".join([op, *(f.name for f in formats), *modes, *([licence] if op == HOLE else [])])
+    """The key of an operation with a site. The denormal modes are in it if one of them is not `ieee`. A hole has its licence, and a
+    rewrite without a rule has its flags and its text."""
+    return ":".join([op, *(f.name for f in formats), *modes, *([licence] if op in (HOLE, OTHER) else [])])
 
 
 def wide_integer(op, formats, w):
@@ -567,9 +570,9 @@ def meaning(key, extra, out, types, printed):
         return key, (f,), constant_bits(f, text)
     if key in COMPARISONS or key == "G_FCOPYSIGN" or key in BINARY or key in FUSED or key in EXTREMA:
         return numeric(key, extra, out, types)
-    if key == HOLE and len(extra) == len(types) == 1:
-        # float_flags.py writes the licence as one word.
-        if format_of(types[0]) != format_of(out):
+    if key in (HOLE, OTHER) and len(extra) == 1 and len(types) == (1 if key == HOLE else 3):
+        # float_flags.py writes the licence, or the flags and the text of an expression, as one word.
+        if any(format_of(t) != format_of(out) for t in types):
             raise Unsupported("fp-format-mismatch: " + key)
         return key, (format_of(out),), extra[0]
     if extra or len(types) != 1:
@@ -651,15 +654,16 @@ def conversion(ins):
     if op in FROM_INTEGER:
         return integer_conversion(ins, op, words)
     licence = ()
-    if op == HOLE:
+    if op in (HOLE, OTHER):
+        # The operation and its flags, or the flags and the text of an expression.
         words, licence = words[:1], tuple(words[1:])
-        if len(licence) != 3:
+        if len(licence) != 2 or not TEXT.fullmatch(licence[1]):
             raise Unsupported("unmodeled-opcode")
-        flags, active = licence[1].split(","), [x.split("=")[0] for x in licence[2].split(",") if x]
-        if not (set(active) <= set(flags) <= set(REWRITE)) or any(x != sorted(set(x), key=REWRITE.index) for x in (flags, active)):
+        flags = licence[op == HOLE].split(",")
+        if not set(flags) <= set(REWRITE) or flags != sorted(set(flags), key=REWRITE.index):
             raise Unsupported("unmodeled-opcode")
     count = 2 if op in ("G_FPEXT", "G_FPTRUNC") else 1
-    operands = 3 if op in FUSED else 2 if op in BINARY or op in EXTREMA else 1
+    operands = 3 if op in FUSED or op == OTHER else 2 if op in BINARY or op in EXTREMA else 1
     names, modes = words[:count], words[count:]
     if modes and (op not in WITH_MODES or len(modes) != 2 * count or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
         raise Unsupported("unmodeled-opcode")
@@ -677,7 +681,7 @@ def conversion(ins):
     if modes and op in EXTREMA:
         return ("wideIn", *modes, WIDE[op], *names, b.width), a.width
     kind = (("arith", BINARY[op]) if op in BINARY else ("wide", WIDE[op]) if op in WIDE else ("root",) if op == "G_FSQRT" else
-            ("flip",) if op == FLIP else ("hole", *licence) if op == HOLE else
+            ("flip",) if op == FLIP else ("hole", *licence) if op == HOLE else ("rewrite", *licence) if op == OTHER else
             (("canon" if op == "G_FCANONICALIZE" else "cast") + "In" * bool(modes),))
     return (*kind, *modes, *names, b.width), a.width
 
@@ -786,31 +790,39 @@ def choose(inst, k):
     return inst
 
 
-def licence(inst):
-    """The flags of a hole, and those that permit a rewrite in this function with the text of their expression."""
-    return inst[2].split(","), [x.split("=") for x in inst[3].split(",") if x]
-
-
 def covers(a, b):
     """`FPMark.covers`: the mark of the old side has each result of the one of the new side."""
-    if a[0] != "hole" or b[0] != "hole" or a[1] != b[1] or a[4] != b[4]:
+    if a[0] != "hole" or b[0] != "hole" or a[1] != b[1] or a[3] != b[3]:
         return shape(a) == shape(b)
-    (flags, active), (some, then) = licence(a), licence(b)
-    return set(some) <= set(flags) and all(x in active for x in then)
+    return set(b[2].split(",")) <= set(a[2].split(","))
 
 
 def lean_mark(inst):
     f = FORMATS[inst[-4]].lean
     if inst[0] == "flip":
         return f"(.flip {f})"
-    flags, active = licence(inst)
-    pairs = lean_list(f'(.{p}, "{text}")' for p, text in active)
-    return f'(.hole ⟨"{inst[1]}", {lean_list("." + p for p in flags)}, {pairs}⟩ {f})'
+    return f'(.hole ⟨"{inst[1]}", {lean_flags(inst[2])}⟩ {f})'
+
+
+def lean_flags(text):
+    return lean_list("." + p for p in text.split(","))
+
+
+def described(inst):
+    """The text of a rewrite is a complete expression. Each other text only names an instruction, so it has no partner."""
+    return "?" not in inst[2]
+
+
+def lean_rewrite(inst):
+    """The `GMIR.FPRewrite` of an instruction."""
+    return f'⟨{lean_flags(inst[1])}, "{inst[2]}", {FORMATS[inst[3]].lean}⟩'
 
 
 def echo_fp(inst):
     if inst[0] == "hole":
-        return ["hole", inst[1], *licence(inst), inst[4], *inst[-2:]]
+        return ["hole", inst[1], inst[2].split(","), inst[3], *inst[-2:]]
+    if inst[0] == "rewrite":
+        return ["rewrite", inst[1].split(","), *inst[2:4], *inst[-4:]]
     if is_fp(inst):
         kind, names, registers = fields(inst)
         return [kind, *(signed(x) if x in FROM_INTEGER else x for x in names), *registers]
@@ -846,6 +858,8 @@ def lean_fp(inst):
         return f".base ({lean_site(inst)})"
     if inst[0] in MARKS:
         return f".mark {lean_mark(inst)} {inst[-2]} {inst[-1]}"
+    if inst[0] == "rewrite":
+        return f".rewrite {lean_rewrite(inst)} {' '.join(map(str, inst[-4:]))}"
     kind, names, registers = fields(inst)
     head = lean_op(inst) if is_wide(inst) else " ".join(map(lean_name, names))
     return " ".join([f".{'wide' if is_wide(inst) else kind}", head, *map(str, registers)])
@@ -972,6 +986,13 @@ def mark(olds, news, facts):
     return f".mark {lean_mark(a)} {lean_mark(b)} {TEST} {TEST} {TEST}", kept(a, facts)
 
 
+def rewrite(olds, news, facts):
+    """A rewrite without a rule on both sides. Lean compares the texts, and it needs a relation for the result and for each operand."""
+    (a,), (b,) = olds, news
+    require(a[0] == "rewrite" and described(a) and shape(a) == shape(b), "composition float step operation")
+    return f".rewrite {lean_rewrite(a)} {TEST} {TEST} {TEST} {TEST}", kept(a, facts)
+
+
 def relax(olds, news, facts):
     """G_FMINNUM on the old side and G_FMINIMUMNUM on the new side, or the same for the maximum."""
     (a,), (b,) = olds, news
@@ -1028,12 +1049,16 @@ def new_fold(step, inst, facts):
 def old(step, inst, facts):
     # The selection makes a copy of a mark that the new side does not have.
     require(inst[0] not in MARKS, "composition float step operation")
+    if inst[0] == "rewrite":
+        return f".oldRewrite {lean_rewrite(inst)} {TEST}", kept(inst, facts)
     return f"{rule_of('.old', inst)} {lean_op(inst)} {TEST}", kept(inst, facts)
 
 
 def new(step, inst, facts):
     if inst[0] in MARKS:
         return f".newMark {lean_mark(inst)} {TEST}", facts
+    if inst[0] == "rewrite":
+        return f".newRewrite {lean_rewrite(inst)} {TEST}", facts
     return f"{rule_of('.new', inst)} {lean_op(inst)} {TEST}", facts
 
 
@@ -1082,9 +1107,9 @@ def kept(inst, facts):
 def fp_step(step, olds, news, facts):
     """The proof of a step with an FP site, and the facts after it."""
     kind, sizes = step["kind"], (len(olds), len(news))
-    if kind == "float" and step.get("rule") in ("relax", "mark"):
+    if kind == "float" and step.get("rule") in ("relax", "mark", "rewrite"):
         require(sizes == (1, 1) and step.keys() == FIELDS, "composition float step fields")
-        return dict(relax=relax, mark=mark)[step["rule"]](olds, news, facts)
+        return dict(relax=relax, mark=mark, rewrite=rewrite)[step["rule"]](olds, news, facts)
     if kind == "float":
         require(type(step.get("rule")) is str and step["rule"] in RULES and
                 sizes == ((0, 1) if step["rule"] in ("new", "newFold") else (1, 0)), "composition float step")
@@ -1094,7 +1119,7 @@ def fp_step(step, olds, news, facts):
     require(kind == "site" and sizes == (1, 1) and is_fp(olds[0]) and is_fp(news[0]) and shape(olds[0]) == shape(news[0]),
             "composition float site")
     inst = olds[0]
-    require(inst[0] not in MARKS, "composition float site")
+    require(inst[0] not in (*MARKS, "rewrite"), "composition float site")
     registers = inst[len(shape(inst)):]
     tests = " ".join([TEST] * len(registers))       # One for each operand, and one for the relation after the step.
     return f"{rule_of('.site', inst)} {lean_op(inst)} {tests}", \
@@ -1391,13 +1416,22 @@ class Flip(NamedTuple):
 
 
 class Hole(NamedTuple):
-    """`GMIR.holeRun` for a target and a function in which no other rewrite exists: the fields `passive` and `active` of
-    `GMIR.FPEnv` keep the value."""
+    """`GMIR.holeRun` for a target in which no other rewrite exists: the field `passive` of `GMIR.FPEnv` keeps the value."""
 
     def __call__(self, x, n):
         return x
 
     def numbers(self, x):
+        return (0,)
+
+
+class Rewrite(NamedTuple):
+    """`GMIR.FPRewrite.run` for a target without a rewrite: the field `active` of `GMIR.FPEnv` gives the ordinary value."""
+
+    def __call__(self, x, a, b, n):
+        return x
+
+    def numbers(self, x, a, b):
         return (0,)
 
 
@@ -1432,7 +1466,9 @@ def compiled(inst, env):
     elif kind == "flip":
         coins, run = 1, Flip(f)
     elif kind == "hole":
-        coins, run = 4 + f.width, Hole()    # `FPMark.coins`
+        coins, run = 3 + f.width, Hole()    # `FPMark.coins`
+    elif kind == "rewrite":
+        coins, run = 2 + f.width, Rewrite()     # `FPRewrite.coins`
     elif kind == "root":
         run = Root(env, f)
     elif kind == "int":

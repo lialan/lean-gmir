@@ -116,7 +116,7 @@ theorem canonical_path : ∃ env : FPEnv, ∃ n m k,
       canonIn env .preserveSign .positiveZero .single 0 m = 0 ∧
       castIn env .preserveSign .ieee .ieee .positiveZero .single .bfloat 0 k = 0 ∧
       ∀ j < 4, canonIn env .preserveSign .positiveZero .bfloat 0x8001 j ≠ 0 :=
-  ⟨⟨fun _ _ _ => false, fun _ => .none, true, false, false, false, false, false, false, false, fun _ _ x _ => x, fun _ _ x _ => x⟩, 1, 0, 0, by decide +kernel⟩
+  ⟨⟨fun _ _ _ => false, fun _ => .none, true, false, false, false, false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩, 1, 0, 0, by decide +kernel⟩
 
 /-- So no program has this instruction in a denormal mode, and no claim and no refutation is a statement about it. -/
 theorem no_canonical_bfloat (p : FPProgram) {b : FPBlock} (mem : b ∈ p.blocks) (i o : Flush) (d s : Nat) :

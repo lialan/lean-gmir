@@ -22,7 +22,7 @@ from float_wide import is_wide
 from region_choice import Exhausted, entry_states, evaluate, is_site
 from region_compose import Failure, fail, literal, reads
 from region_core.exec import POISON
-from region_float import MARKS, covers, formats, is_conversion, is_fp, licence, parts, relaxes, shape, trip
+from region_float import MARKS, covers, described, formats, is_conversion, is_fp, parts, relaxes, shape, trip
 from region_plan import PlannedComposer
 from region_program import LOCATIONS, can_trap, location, programs, target
 
@@ -67,8 +67,12 @@ class FloatComposer(PlannedComposer):
             return super().site_unit(a, b)
         if shape(a) != shape(b) and not relaxes(a, b) and not marked(a, b):
             fail("need-stronger-fact", "a floating-point operation has another opcode or format on the new side")
-        kind = dict(kind="float", rule="mark", fields={}) if marked(a, b) else dict(kind="site") if shape(a) == shape(b) else dict(
-            kind="float", rule="relax", fields={})
+        if marked(a, b):
+            kind = dict(kind="float", rule="mark" if a[0] in MARKS else "rewrite", fields={})
+        elif {a[0], b[0]} & {*MARKS, "rewrite"}:
+            fail("need-stronger-fact", "two flags permit different results")
+        else:
+            kind = dict(kind="site") if shape(a) == shape(b) else dict(kind="float", rule="relax", fields={})
         return dict(kind, old=1, new=1, ins=[(w, r, s) for (w, r), (_, s) in zip(reads(a), reads(b))], outs=[(*target(a), target(b)[1])], ca=[], cb=[],
                     wo=[target(a)], wn=[target(b)])
 
@@ -162,7 +166,7 @@ class FloatComposer(PlannedComposer):
                     value = self.zeros[key][1]
                 elif is_fp(inst):
                     given = [regs.get(r) for r in reads(inst)]
-                    if None not in given and prog is self.old and inst[0] not in MARKS:
+                    if None not in given and prog is self.old and inst[0] not in (*MARKS, "rewrite"):
                         found = [permitted(inst, given, k) for k in choice_numbers(inst, given)]
                         options[key] = list(dict.fromkeys(x for x in found if x is not None))
                         value = chosen.get(key, next(iter(options[key]), None))
@@ -232,7 +236,7 @@ class FloatComposer(PlannedComposer):
         (v, x), (w, y) = target(a), target(c)
         if v != w or max(x, y) >= LOCATIONS and x != y or is_fp(a) != is_fp(c):
             return False
-        if a[0] in MARKS or c[0] in MARKS:
+        if {a[0], c[0]} & {*MARKS, "rewrite"}:
             return marked(a, c)
         if is_fp(a):
             return shape(a) == shape(c) or relaxes(a, c)
@@ -396,8 +400,10 @@ class FloatComposer(PlannedComposer):
                         fields=dict(value=n, choice=int(n != c), result=c, mates=mates))
         if not mates and (b, dst) in self.via:
             return dict(unit, rule="extend", fields={})
-        if not mates and (w, dst) not in self.folded:
+        if not mates and (w, dst) not in self.folded or inst[0] == "rewrite" and not mates:
             return dict(kind="oldOnly", old=1, new=0, inst=inst, wo=[(w, dst)], wn=[])
+        if inst[0] == "rewrite":
+            fail("need-stronger-fact", "a rewrite without a rule has no partner with the same expression")
         if (b, dst) in self.via:
             fail("need-stronger-fact", "the new side also reads the extended value")
         above = self.old.blocks[b][0][:at]
@@ -438,7 +444,7 @@ class FloatComposer(PlannedComposer):
 
 def marked(a, b):
     """The two instructions stand for one flag, and the new one has no more results than the old one."""
-    return a[0] in MARKS and b[0] in MARKS and covers(a, b)
+    return a[0] in MARKS and b[0] in MARKS and covers(a, b) or a[0] == "rewrite" and described(a) and shape(a) == shape(b)
 
 
 def reads_as(atom):
@@ -454,7 +460,7 @@ def used(term):
 def general(inst):
     """`shape`, with one name for two operations if the new side can replace the first one by the second one."""
     if inst[0] == "hole":
-        return "hole", inst[1], inst[4]     # The new side can have fewer flags.
+        return "hole", inst[1], inst[3]     # The new side can have fewer flags.
     if not is_wide(inst):
         return shape(inst)
     op, f, modes = float_wide.parts(inst)
@@ -471,7 +477,7 @@ def number_of(inst, values):
     if is_wide(inst):
         op, f, modes = float_wide.parts(inst)
         return float_wide.exact(op, f, values, modes)
-    if inst[0] in MARKS:
+    if inst[0] in MARKS or inst[0] == "rewrite":
         return None
     if inst[0] in MODED:
         modes, a, b = parts(inst)
@@ -591,6 +597,10 @@ def symbolic(inst, regs):
     if expr[0] == "in":
         return bits(expr)
     _, key, _, args = expr
+    if key == "G_SELECT" and all(x[0] == "in" for x in args) and type(regs.get((args[0][2], args[0][1]))) is int:
+        # `symArm`: nothing about the other operand is necessary.
+        arm = args[1 if regs[args[0][2], args[0][1]] % 2 else 2]
+        return regs.get((arm[2], arm[1]), POISON)
     first = bits(args[0])
     if first is None:
         return None
@@ -616,12 +626,10 @@ def pattern(fresh, w, rule):
 
 
 def mark_results(inst, value, coin):
-    """`markAlts`: a hole gives its operand if no flag permits a rewrite in this function, or if the choice selects it."""
+    """`markAlts`: a hole gives its operand, because its flags alone permit nothing."""
     f, = formats(inst)
-    if value == POISON or value is None:
+    if value == POISON or value is None or inst[0] == "hole":
         return [value]
-    if inst[0] == "hole":
-        return [value if not licence(inst)[1] or coin is not None and coin % 2 == 0 else None]
     if type(value) is not int:
         return [value if all(x == 1 for x in value[f.frac - 1:f.width - 1]) else None]
     if value % f.signbit:
@@ -634,6 +642,8 @@ def results(inst, values, fresh, coin):
     points."""
     if inst[0] in MARKS:
         return mark_results(inst, values[0], coin)
+    if inst[0] == "rewrite":
+        return [None]       # Nothing is known about a rewrite without a rule.
     kinds = formats(inst)
     a, f = kinds[0], kinds[-1]
 
@@ -883,8 +893,8 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
     """Search `inputs` and `ends` for `region_program.render_refutation`, or return None. The result is a candidate."""
     def numbers(inst):
         """The sign and the case of a NaN result, for the NaN of each operand."""
-        if inst[0] in MARKS:
-            return range(2 if inst[0] == "flip" else 1)     # Nothing is known about each other result of a hole.
+        if inst[0] in MARKS or inst[0] == "rewrite":
+            return range(2 if inst[0] == "flip" else 1)     # Nothing is known about the other results.
         if inst[0] in ("int", "canon", "canonIn"):
             return range(1 if inst[0] == "int" else 2)
         # A minimum or maximum operation has its second operand two times.
@@ -908,12 +918,16 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
             some = numbers(inst)
             return high | some[rng.randrange(len(some))]
         w = target(inst)[0]
+        if float_choice.is_pick(inst) and inst in unknown:
+            return 0
         return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] not in ("int", *MARKS) else 0 for k in (0, 1, 2, 4, 3, *late)]
+    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] not in ("int", "rewrite", *MARKS) else 0 for k in (0, 1, 2, 4, 3, *late)]
     # One result that a rewrite flag of the new side permits, or the other sign of its zeros.
     new = [i for insts, _ in target_program.blocks for i in insts]
-    if any(i[:2] == ("pick", 1) for i in new):
-        fixed_choices += [lambda inst: int(inst[:2] == ("pick", 1))]
+    # The choice of a rewrite without a rule stays 0: nothing is known about its result.
+    unknown = {i for insts, _ in target_program.blocks for i in float_choice.unknown_picks(insts)}
+    if any(float_choice.is_pick(i) and i not in unknown for i in new):
+        fixed_choices += [lambda inst: int(float_choice.is_pick(inst) and inst not in unknown)]
     if any(i[0] == "flip" for i in new):
         fixed_choices += [lambda inst: int(inst[0] == "flip")]
     for given in itertools.chain(fusions, same, mixed, entry_states(inputs, count, rng)):

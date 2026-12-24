@@ -1,4 +1,4 @@
-import GMIR.FPArithRules
+import GMIR.FPWideRules
 
 /-!
 Rules for the instructions that stand for a fast-math flag (Phase 2.9, C2, 29C10 to 29C15).
@@ -20,6 +20,8 @@ about a program without these choices, and it uses the ordinary rules.
 |---|---|
 | `mark` | the same flag on both sides, or fewer rewrite flags on the new side (`FPMark.covers`) |
 | `newMark` | a mark of the new side whose result the old side does not have |
+| `rewrite` | an `FPRewrite` on both sides with one text. The ordinary value and each operand must be related |
+| `oldRewrite`, `newRewrite` | an `FPRewrite` of one side whose result the other side does not have |
 | `constantMark` | `flip` of a constant gives the zero that the proof needs |
 | `arm` | a G_SELECT of the old side with a known condition, after a selection |
 | `arms` | a G_SELECT of the old side between one value and itself: the poison of a value flag |
@@ -221,6 +223,54 @@ theorem FPSim.newMark {D D' : Rel} {F : List OldFact} (m : FPMark) {d x : Nat}
   obtain ⟨n, e⟩ := run.single
   exact .inr ⟨so, _, .nil so, e.symm.trans (mark_writes env m d x sn n),
     hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) (by simp), hf⟩
+
+/-! ### Rewrites without a rule -/
+
+/-- The value that the instruction writes with the choice number `n`. -/
+def rewriteValue (env : FPEnv) (R : FPRewrite) (x a b : Nat) (s : Regs) (n : Nat) : Value R.f.width :=
+  siteValue₃ R.f.width (R.run env) (n % 2 ^ R.coins) (s R.f.width x) (s R.f.width a) (s R.f.width b)
+
+theorem rewrite_writes (env : FPEnv) (R : FPRewrite) (d x a b : Nat) :
+    ((FPInst.rewrite R d x a b).compile env).Writes R.f.width d (rewriteValue env R x a b) := fun _ _ => rfl
+
+theorem rewrite_step (env : FPEnv) (R : FPRewrite) (d x a b n : Nat) (s : Regs) :
+    Runs (compileAll env [.rewrite R d x a b]) s (some (s.set R.f.width d (rewriteValue env R x a b s n))) :=
+  Runs.one (rewrite_writes env R d x a b s n)
+
+/-- The same expression on both sides. The ordinary values are related, and so is each operand. -/
+theorem FPSim.rewrite {D D' : Rel} {F : List OldFact} (R : FPRewrite) {d d' x x' a a' b b' : Nat}
+    (rx : D.related R.f.width x x' = true) (ra : D.related R.f.width a a' = true) (rb : D.related R.f.width b b' = true)
+    (ok : frameOK D [(R.f.width, d)] [(R.f.width, d')] [(R.f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.rewrite R d x a b] [.rewrite R d' x' a' b'] D' (keepFacts [.rewrite R d x a b] F) := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  have r := rewrite_step env R d x a b n so
+  refine .inr ⟨_, _, r, e.symm.trans (rewrite_writes env R d' x' a' b' sn n), ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w p q mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  simp only [Regs.set_same]
+  exact siteValue₃_refines _ (hd.related rx) (hd.related ra) (hd.related rb)
+
+/-- A rewrite of the old side that the proof does not select. -/
+theorem FPSim.oldRewrite {D D' : Rel} {F : List OldFact} (R : FPRewrite) {d x a b : Nat}
+    (ok : frameOK D [(R.f.width, d)] [] [] [] [] D' = true) :
+    FPSim D F [.rewrite R d x a b] [] D' (keepFacts [.rewrite R d x a b] F) := by
+  intro env so sn hd hf rn run
+  cases run
+  have r := rewrite_step env R d x a b 0 so
+  exact .inr ⟨_, sn, r, rfl, hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), hf.keep r⟩
+
+/-- A rewrite of the new side with a result that nothing uses. -/
+theorem FPSim.newRewrite {D D' : Rel} {F : List OldFact} (R : FPRewrite) {d x a b : Nat}
+    (ok : frameOK D [] [(R.f.width, d)] [] [] [] D' = true) : FPSim D F [] [.rewrite R d x a b] D' F := by
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  exact .inr ⟨so, _, .nil so, e.symm.trans (rewrite_writes env R d x a b sn n),
+    hd.frame ok (fun _ _ _ => rfl) (Regs.keep_one sn _ d _) (by simp) (by simp) (by simp), hf⟩
+
+/-! ### Constants -/
 
 /-- `flip` of the constant `n` gives the constant `c` with the choice `k`. The new side has `c` in each register of `ys`. -/
 theorem FPSim.constantMark {D D' : Rel} {F : List OldFact} (f : FPFormat) {d x n k c : Nat} {ys : List Nat}
