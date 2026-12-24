@@ -101,6 +101,25 @@ def run_legal(here, texts):
     return run_texts(here, texts)
 
 
+def evident(test, name, case, row, again, want):
+    """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
+    test.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
+    test.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
+    test.assertEqual(row["function"]["axioms"], AXIOMS)
+    if model_of(name, case) is region_float.FPProgram:
+        claim = "GMIR.FPProgram.Refuted Refutation.old Refutation.new" if want == REFUTED else TOP.format("FPProgram")
+    else:
+        claim = "¬ GMIR.Program.Refines Refutation.old Refutation.new" if want == REFUTED else TOP.format("Program")
+    test.assertEqual(row["function"]["theorem"], claim)
+
+
+def unanswered(test, row, again):
+    """Neither the report nor strict replay has a verdict about the function. Without a change there is no evidence."""
+    answers = [row["status"], *((x.get("function") or {}).get("status") for x in (row, again or {}))]
+    test.assertFalse({PROVED, REFUTED} & set(answers), (answers, row.get("reason")))
+    test.assertEqual(again["claim"]["status"] if again else "NO_GMIR_CHANGE", row["status"], row.get("reason"))
+
+
 class Verdicts:
     """`gmir diff` and strict replay of all cases, in `shards` runs at the same time."""
     shards = 2
@@ -128,16 +147,8 @@ class Verdicts:
         """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
         for name in names:
             with self.subTest(name):
-                row, again = self.rows[name], self.replays[name]
                 self.assertEqual(self.cases[name][3], want)
-                self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
-                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
-                self.assertEqual(row["function"]["axioms"], AXIOMS)
-                if model_of(name, self.cases[name]) is region_float.FPProgram:
-                    claim = "GMIR.FPProgram.Refuted Refutation.old Refutation.new" if want == REFUTED else TOP.format("FPProgram")
-                else:
-                    claim = "¬ GMIR.Program.Refines Refutation.old Refutation.new" if want == REFUTED else TOP.format("Program")
-                self.assertEqual(row["function"]["theorem"], claim)
+                evident(self, name, self.cases[name], self.rows[name], self.replays[name], want)
 
     def refused(self, *names):
         for name in names:

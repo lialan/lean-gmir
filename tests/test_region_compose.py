@@ -329,8 +329,13 @@ pair),
         answer, = region_replay.strict(path)["manifests"]
         self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", "PROVED"))
         # The new side cannot add the flag.
-        row, _ = self.diff("gains_nnan", ([*head, *fast("nsz", "%0"), *tail], [*head, *fast("nsz nnan", "%0"), *tail]), legal=True)
-        self.assertEqual(row["status"], "REFUTED", row)
+        row, path = self.diff("gains_nnan", ([*head, *fast("nsz", "%0"), *tail], [*head, *fast("nsz nnan", "%0"), *tail]), legal=True)
+        self.assertEqual((row["status"], row["scope"], (row.get("function") or {}).get("status")), ("REFUTED", "Function", "REFUTED"), row)
+        self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), ("GMIR.FPProgram.Refuted Refutation.old Refutation.new", AXIOMS))
+        answer, = region_replay.strict(path)["manifests"]
+        self.assertEqual((answer["status"], answer["function"]["status"], answer["function"]["inputs"]),
+                         ("ACCEPTED", "REFUTED", row["function"]["inputs"]))
+        self.assertIn("refutation", answer["rechecked"])
         # A flag without a meaning in the model stops the composition, also if both sides have it.
         row, _ = self.diff("nofpexcept", ([*head, "%4:_(i32) = COPY %0", *fast("nofpexcept", "%4"), *tail],
                                           [*head, *fast("nofpexcept", "%0"), *tail]), legal=True)

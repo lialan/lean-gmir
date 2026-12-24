@@ -1795,6 +1795,7 @@
       "test_fastmath.Production.test_one_execution_has_one_choice",
       "test_fastmath.Production.test_two_expressions_with_one_ordinary_result",
       "test_fastmath.Random.test_both_sides_have_flags",
+      "test_fastmath.Random.test_a_chain_longer_than_the_limit",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]

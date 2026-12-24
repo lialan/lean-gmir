@@ -8,6 +8,7 @@ and expect a rejection. `Statements` runs `gmir verify`. `Random` has generated 
 """
 import json
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -27,7 +28,8 @@ import region_float
 import region_program
 import region_replay
 from float_cases import live
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, run_texts
+from float_verdicts import (AXIOMS, PROVED, REFUTED, TOP, Forged, Verdicts, evident, graph_of, modules, rejected, run_lean, run_legal, run_texts,
+                            unanswered)
 from region_core import evidence
 from region_core.canon import RegionError, digest
 from region_core.contract import REFINES
@@ -39,6 +41,7 @@ from test_region_replay import edit, reseal
 
 IDS = [f"29C{k:02d}" for k in range(8, 16)]
 DOCS = fx.ROOT / "docs/phase29"
+LONG = 41       # The seed of the pairs with a long chain.
 LEDGER = json.loads((DOCS / "ledger.json").read_text())
 PLAIN = re.compile(rf"(?<== )(?:(?:{'|'.join(fastmath_model.FLAGS)}) )+(?=G_)")
 
@@ -546,7 +549,9 @@ class Combiner(unittest.TestCase):
             replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
             for name in ("fuse_f32", "fuse_f16"):
                 with self.subTest(name, want=want):
-                    self.assertEqual((rows[name]["status"], replays[name]["status"], replays[name]["function"]["status"]), (want, "ACCEPTED", want), rows[name])
+                    row, again = rows[name], replays[name]
+                    self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
+                    self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want), again)
         rows = found[0][0]
         self.assertEqual([rows[n]["status"] for n in ("separate_f32", "only_add_f32")], ["NO_GMIR_CHANGE"] * 2)
 
@@ -762,10 +767,14 @@ class Statements(unittest.TestCase):
             run = gmir("verify", *paths, "--output", out, env=environment({}))
             self.assertTrue((out / "report.json").is_file(), run.stderr)
             rows = {Path(r["file"]).stem: r for r in json.loads((out / "report.json").read_text())["results"]}
-            code, _, err = replay(out)
+            code, answer, err = replay(out)
         self.assertEqual(code, 0, err)
+        # The evidence of a statement has its number.
+        again = dict(zip(self.TEXTS, sorted(answer["manifests"], key=lambda x: x["evidence"]), strict=True))
         for name, (_, want, reason) in self.TEXTS.items():
             with self.subTest(name):
+                claim = again[name]["claim"]["status"]
+                self.assertEqual((claim, again[name]["status"]), (rows[name]["status"], "ACCEPTED" if claim in (PROVED, REFUTED) else "NO_EVIDENCE"))
                 if want is None:
                     self.assertNotEqual(rows[name]["status"], PROVED, rows[name])
                     continue
@@ -775,14 +784,52 @@ class Statements(unittest.TestCase):
 
 @fx.real_library_check
 class Random(unittest.TestCase):
+    def compared(self, seed, count, make):
+        """No wrong verdict, and each verdict is examined. fastmath_random.decided compares each one with strict replay."""
+        total, kinds, records = fastmath_random.check(seed, count, 4, make)
+        self.assertEqual([x for x in records if x["wrong"]], [])
+        self.assertEqual([x["function"] for x in records if x["model"] is None], [])
+        self.assertEqual((len(records), {x["replay"] for x in records}), (total[PROVED] + total[REFUTED], {"ACCEPTED"}))
+        return total, kinds, records
+
     def test_both_sides_have_flags(self):
-        """No wrong verdict for pairs in which mostly the permissions differ (fastmath_random.py). The numbers say that the check is not empty."""
-        total, wrong, kinds, large = fastmath_random.check(12, 120, 4)
-        self.assertEqual(wrong, [])
+        """Pairs in which mostly the permissions differ (fastmath_random.py). The numbers say that the check is not empty."""
+        total, kinds, _ = self.compared(12, 120, fastmath_random.pair)
         self.assertGreater(total[PROVED], 15, total)
         self.assertGreater(total["UNSUPPORTED"], 40, total)
-        self.assertLessEqual(large, 2)
         self.assertEqual({k for k, _ in kinds}, {"added", "constant", "flags", "grouping", "operand", "order", "result", "same", "single"})
+
+    def test_a_chain_longer_than_the_limit(self):
+        """One expression of 13 to 15 operations, each of which reads the one before. The product writes some of its rewrites and has an
+        FP_REWRITE for the others."""
+        self.assertGreater(min(fastmath_random.LINKS), float_flags.ALTERNATIVES)
+        rng = random.Random(LONG)
+        for k in range(80):
+            kind, *sides = fastmath_random.long_pair(rng)
+            code = max(sides, key=fastmath_random.links)
+            with self.subTest(k, change=kind):
+                self.assertGreater(fastmath_random.links(code), float_flags.ALTERNATIVES)
+                self.assertTrue(any(k.startswith("FP_REWRITE") for k in keys(code)))
+        total, _, records = self.compared(LONG, 80, fastmath_random.long_pair)
+        self.assertGreater(total[PROVED], 1, total)
+        self.assertGreater(total[REFUTED], 2, total)
+        self.assertGreater(min(x["links"] for x in records), float_flags.ALTERNATIVES)
+
+    def test_a_verdict_without_evidence_is_an_error(self):
+        """The checks of fastmath_random.decided for one row: each part of the evidence is necessary, and a row without a verdict has no claim."""
+        test, case = unittest.TestCase(), CASES["nsz_plus_zero"]
+        row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem=TOP.format("FPProgram"), axioms=AXIOMS))
+        again = dict(status="ACCEPTED", claim=dict(status=PROVED), function=dict(status=PROVED))
+        evident(test, "f", case, row, again, PROVED)
+        for one, other in ((dict(row, function=None), again), (dict(row, scope="ValueSlice"), again), (dict(row, function=dict(row["function"], theorem="True")), again),
+                           (row, dict(again, function=None)), (row, dict(again, status="NO_EVIDENCE")), (row, dict(again, claim=dict(status="UNKNOWN")))):
+            with self.subTest(one, again=other), self.assertRaises((AssertionError, TypeError)):
+                evident(test, "f", case, one, other, PROVED)
+        gap = dict(row, status="UNKNOWN", function=dict(status="UNKNOWN"))
+        unanswered(test, gap, dict(claim=dict(status="UNKNOWN")))
+        for one, other in (gap, dict(claim=dict(status=PROVED))), (gap, None), (dict(gap, function=row["function"]), dict(claim=dict(status="UNKNOWN"))):
+            with self.subTest(one, again=other), self.assertRaises(AssertionError):
+                unanswered(test, one, other)
 
     def test_the_model_finds_another_expression(self):
         """The executor calls a proof of each pair of ALIAS wrong, and no proof of an unchanged expression."""

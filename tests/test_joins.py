@@ -420,9 +420,11 @@ class Floats(unittest.TestCase):
         for name, (code, answer, stderr) in each(one, [n for n, p in self.pairs.items() if p[2]]):
             row = self.rows[name]
             with self.subTest(name):
-                self.assertEqual((row["status"], row["scope"]), (self.pairs[name][2], "Function"), row)
+                want = self.pairs[name][2]
+                self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
                 self.assertEqual(code, 0, stderr)
-                self.assertEqual(answer["status"], "ACCEPTED", answer)
+                again, = answer["manifests"]
+                self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", want), answer)
 
     def test_the_facts_are_in_the_floating_point_theorem(self):
         for name in ("converted", "converted_loop", "summed"):
