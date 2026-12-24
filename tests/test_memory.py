@@ -616,14 +616,37 @@ class AddressEnd(unittest.TestCase):
         old = memory_cases.lines(init + "%r:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)",
                                  framed=True)
         new = memory_cases.lines(init + "%r = 0", framed=True)
-        pair = documents("padded", old, new)
-        self.assertEqual(region_memory_search.refute_memory(*pair, budget=50000),
-                         dict(status="limit", reason="over-aligned frame load needs an object extent"))
-        texts = [memory_cases.module({"padded": body}) for body in (old, new)]
+        # The frame has 16 bytes. All four bytes of the aligned block
+        # are initialized and the low byte need not be zero.
+        # The same narrow load from a one-byte object has no such extent.
+        def short(body):
+            return [line.replace("size: 16", "size: 1").replace("store (s32)", "store (s8)") for line in body]
+
+        # A path avoiding the partial block still separates the functions.
+        inside = init + "%v:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)"
+
+        def branch(result):
+            return short(memory_cases.lines(memory_cases.BRANCH.format(before=f"%r = {result}", inside=inside), framed=True))
+
+        texts = [memory_cases.module({"padded": body, "short_frame": short(body), "off_path": branch(value)})
+                 for body, value in ((old, 1), (new, 0))]
         with tempfile.TemporaryDirectory() as tmp:
             rows, replayed = run_legal(Path(tmp) / "frame", texts)
-        again, = replayed
-        unanswered(self, rows["padded"], again)
+            # Force the witness through the load. The return values still
+            # differ, but the read extent is no longer justified.
+            evidence, = Path(tmp).glob("frame/out/evidence/*-off_path")
+            edit(evidence, "refutation.json", lambda d: d["inputs"].update({"$vgpr6": 1}))
+            reseal(evidence)
+            with self.assertRaisesRegex(region_replay.proof.Rejected, "Lean did not confirm"):
+                region_replay.strict(evidence)
+        manifests = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in replayed}
+        unanswered(self, rows["short_frame"], manifests["short_frame"])
+        self.assertEqual(rows["off_path"]["status"], "REFUTED", rows["off_path"].get("reason"))
+        self.assertEqual(manifests["off_path"]["function"]["inputs"]["$vgpr6"], 0)
+        again = manifests["padded"]
+        self.assertEqual(rows["padded"]["status"], "REFUTED", rows["padded"].get("reason"))
+        self.assertEqual(again["function"]["status"], "REFUTED")
+        self.assertNotEqual(again["function"]["inputs"]["$vgpr4"] & 255, 0)
 
     def test_load_widening_and_return(self):
         from float_verdicts import run_legal, unanswered
@@ -718,6 +741,8 @@ class Reader(unittest.TestCase):
 
         header = "define void @ ( ptr addrspace ( 5 ) % , i32 range ( i32 0 , 3 ) % ) readonly"
         self.assertEqual(region_memory.premises([{"provenance": {"machine": {"function": header}}}]), ["range"])
+        header = "define void @ ( < 2 x ptr addrspace ( 1 ) > readonly % , < 4 x i32 > % ) writeonly"
+        self.assertEqual(region_memory.premises([{"provenance": {"machine": {"function": header}}}]), ["readonly"])
 
     def test_one_past_must_fit(self):
         for space, (w, _) in region_memory.region_pointer.SPACES.items():

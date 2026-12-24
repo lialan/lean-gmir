@@ -25,9 +25,9 @@ def attempt(fn, *args):
         return dict(status="unsupported", reason=f"encoding error ({type(exc).__name__}): {str(exc)[:400]}")
 
 
-def refute(graphs, contract, *, budget, check=True):
+def refute(graphs, contract, *, budget, check=True, use_bound=True):
     """Case.refute owns the check in production. Standalone queries check here."""
-    return attempt(query, graphs, contract, budget, None, check)
+    return attempt(query, graphs, contract, budget, None, check, use_bound)
 
 
 def refute_path(graphs, contract, region, local, *, budget, check=True):

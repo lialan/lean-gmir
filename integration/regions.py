@@ -738,7 +738,17 @@ class Case:
         if self.queried_function:
             return
         self.queried_function = True
-        yield lambda: symbolic.refute(graphs, self.contract, budget=self.budget, check=False)
+        candidate = None
+
+        def whole():
+            nonlocal candidate
+            candidate = symbolic.refute(graphs, self.contract, budget=self.budget, check=False)
+            return candidate
+
+        yield whole
+        # The generator resumes only if the first proposal was not confirmed.
+        if candidate and candidate.get("square"):
+            yield lambda: symbolic.refute(graphs, self.contract, budget=self.budget, check=False, use_bound=False)
         conversions = any(i["opKey"] in region_convert.KEYS for g in graphs.values() for i in g["instrs"])
         if self.nondeterministic() or (conversions and not cyclic):
             def choices():

@@ -281,15 +281,20 @@ def registers(entry, model):
     return {name: value(model, x) for name, (_, (x, poison)) in entry.items() if poison not in model}
 
 
-def query(graphs, contract, budget, path=None, check=True):
-    result = propose(graphs, contract, budget, path)
+def query(graphs, contract, budget, path=None, check=True, use_bound=True):
+    result = propose(graphs, contract, budget, path, use_bound)
     if result["status"] == "candidate" and check:
         inputs, ends = result["inputs"], result["ends"]
-        result["facts"] = evaluate_for("check-model", inputs, lambda: rp.check_refutation(graphs, inputs, ends, contract))
+        try:
+            result["facts"] = evaluate_for("check-model", inputs, lambda: rp.check_refutation(graphs, inputs, ends, contract))
+        except rp.Rejected:
+            if not result.get("square"):
+                raise
+            return query(graphs, contract, budget, path, use_bound=False)
     return result
 
 
-def propose(graphs, contract, budget, path):
+def propose(graphs, contract, budget, path, use_bound=True):
     if contract["direction"] != rules.DIRECTION or rules.target_gaps(contract):
         raise Unsupported("direction or target mismatch")
     if contract["events"]:
@@ -302,7 +307,7 @@ def propose(graphs, contract, budget, path):
         if path is not None:
             raise Unsupported("floating-point path binding")
         from symbolic_float import propose as float_proposal
-        return float_proposal(sides, contract, budget)
+        return float_proposal(sides, contract, budget, use_bound=use_bound)
     required = []
     if contract["conclusion"] == rules.TOTAL and not choices:
         required = rp.admissible(contract)

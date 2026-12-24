@@ -316,7 +316,7 @@ EXCEPTIONS = {
     ("integration/roundtrips.py", "collect", "4e72f3216a7120a0b116339d"): "fixed negative zero and inexact integer conversion controls, legacy jobs in Guard.requests",
     ("integration/symbolic_memory.py", "query", "c8cdc72faa352e4236f117d8"): "bind the solved register assignment to the memory witness for the Lean check",
     ("integration/symbolic_memory.py", "Entry.witness", "ca287f05f0cd55d0817aabd5"): "memory solver model with the solved byte and register rows",
-    ("integration/symbolic_program.py", "query", "f9e84146e4240e6b7c82e115"): "program solver model checked on the original path",
+    ("integration/symbolic_program.py", "query", "42d72239397859904943909e"): "program solver model checked on the original path",
     ("integration/synthesis.py", "report", "a18dc527cbc4b62d895a474b"): "registry certificate rows without concrete assignments",
     ("integration/traps.py", "", "ad5f2289b95a04decab66471"): "division opcode metadata for user program trap checks, no operand evaluation",
     ("integration/vectors.py", "feedback", "4dfe9674941bc226c60fe402"): "user-supplied lane feedback witness for the DAG, legacy jobs in Guard.requests",

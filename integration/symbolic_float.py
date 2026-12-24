@@ -416,17 +416,17 @@ def solve(source, target, inputs, budget):
     return registers(entry, model), ends
 
 
-def propose(sides, contract, budget):
+def propose(sides, contract, budget, *, use_bound=True):
     if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract)
             or contract["conclusion"] != rules.REFINES or contract["admissible"] != {"and": []}
             or contract["events"] or contract.get("placement")
             or contract.get("memory", {}).get("accesses", "none") != "none"):
         raise Unsupported("non-scalar or restricted contract")
     inputs = [(x["location"], rp.width(x["type"])) for x in contract["entry"]["inputs"]]
-    if not inputs and region_float.square_bound(sides["old"], sides["new"]):
+    if use_bound and not inputs and region_float.square_bound(sides["old"], sides["new"]):
         # The target literal needs no choices. The kernel quantifies over every source choice.
         ends = dict(old=dict(kind="returns", fuel=1, every=True), new=dict(kind="returns", coins=[[]]))
-        return dict(status="candidate", inputs={}, ends=ends, facts={})
+        return dict(status="candidate", inputs={}, ends=ends, facts={}, square=True)
     found = solve(sides["old"], sides["new"], inputs, budget)
     if found is None:
         return dict(status="none", reason="no separating observation under the witness constraint")

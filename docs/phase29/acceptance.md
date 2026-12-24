@@ -137,9 +137,11 @@ belong to their original stages. The corresponding checks run through the final 
 | 110, 111, 112, 114 | Updated the format and memory limits. Two stores can distinguish split NaN choices. A shared NaN is also checked against the reference state. |
 | W1, W2, W3 | Regression cases in `test_memory` cover insufficient read extent, caller attributes and an unproved flat-to-local aperture. |
 | 102 | The four `shared_fmad` observations require function refutations and strict replay. See the argument below. |
-| 126, 129 | `AddressEnd` checks the frame read extent limit and the aperture check on used and unused casts. `Reader` distinguishes pointer access attributes from function attributes. |
+| 126, 129, 137, 138 | `AddressEnd` checks the declared frame extent, a short object, a path avoiding the short load, a resealed witness taking that load and the aperture check on used and unused casts. `Reader` distinguishes scalar and vector pointer access attributes from function attributes. |
 | 127, 133 | The preflight hook exercises all comparison and ledger readers with retained outputs. Generation and replay times are both required for captures. |
 | 128, 130, 131 | The unary audit states the scope of the theorems. Unresolved choices carry individual site reasons, including integer conversions. `AddressEnd` has a heavy group. |
+| 134, 135, 139 | `test_float_joined` checks resealed changes to the shared FMAD witness and the general solver after rejection of the bound. The source test states the universal bound. |
+| 136 | `test_choice_reasons_by_site` keeps the flag label when a rewrite expression contains a colon. The program decoder still checks the expression grammar. |
 
 ### Shared source choice
 
@@ -157,6 +159,6 @@ shared result −0.25.
 
 ### Shared runner
 
-F29-132 belongs to the external verifykit runner, as do F29-056 and F29-084.
+F29-132 and its duplicate F29-140 belong to the external verifykit runner, as do F29-056 and F29-084.
 Its main list uses `--slots`. Its heavy list runs separately with the same job
 limit but without that option. This checkout calls the prescribed runner unchanged.

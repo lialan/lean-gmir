@@ -42,7 +42,7 @@ def program(lines, attribute=None):
 
 class Environment(unittest.TestCase):
     def test_choice_reasons_by_site(self):
-        keys = ["G_UITOFP:i32:bf16", "G_SITOFP:i64:bf16", "FP_REWRITE:f32:contract,afn:expr",
+        keys = ["G_UITOFP:i32:bf16", "G_SITOFP:i64:bf16", "FP_REWRITE:f32:contract,afn:expr:operand",
                 "FP_HOLE:f32:G_FDIV:arcp", "G_IMPLICIT_DEF"]
         graph = dict(instrs=[dict(id=k, opKey=key, effects=dict(unknowns=["nondeterministic-value"]))
                              for k, key in enumerate(keys)])

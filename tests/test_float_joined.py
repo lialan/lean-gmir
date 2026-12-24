@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import fastmath_model
 import float_matrix_cases as matrix
@@ -12,7 +13,7 @@ import float_model
 import float_text_model
 from float_arith_cases import ONE, folded
 from float_wide_cases import TWO
-from float_verdicts import run_legal, unanswered
+from float_verdicts import Forged, run_legal, unanswered
 from region_float import FPProgram, square_bound
 from region_replay import project
 if __package__:
@@ -73,6 +74,7 @@ EXPANDED["lanes_wrong"] = (["%0:_(f16) = G_FCONSTANT half 0.000000e+00",
                              "%1:_(<2 x f16>) = G_BUILD_VECTOR %0(f16), %0(f16)", "$vgpr0 = COPY %1(<2 x f16>)"],
                             repeated(True, False), False, PRESERVE)
 EXPANDED["fmad_shared_wrong"] = folded("", 0), repeated(False, False), False, PRESERVE
+SHARED_FMAD = repeated(False, False), folded("", 0xbf800000), False
 NORMAL = ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_FADD %0, %0", "$vgpr0 = COPY %1(f32)"]
 FLAGGED = [line.replace("G_FADD", "nnan G_FADD") for line in NORMAL]
 FLAGS = {"drop_nnan": (FLAGGED, NORMAL, True, PRESERVE), "assume_nnan": (NORMAL, FLAGGED, False, PRESERVE)}
@@ -145,17 +147,15 @@ class Joined(unittest.TestCase):
         self.checked(SHARED)
 
     def test_repeated_fmad_source(self):
-        """The old side has one free value per lane, shared by the product and sum.
-
-        A source witness for one value cannot justify a refutation. A proof
-        would require a source execution that really returns minus one.
+        """The rounded square plus its shared operand cannot return minus one
+        for any source choice in either environment, independently per lane.
         """
         old = ["%0:vreg_64(<2 x f32>) = IMPLICIT_DEF", "%1:_(<2 x f32>) = G_FMAD %0, %0, %0",
                "$vgpr0_vgpr1 = COPY %1(<2 x f32>)"]
         new = ["%0:_(f32) = G_FCONSTANT float f0xBF800000",
                "%1:_(<2 x f32>) = G_BUILD_VECTOR %0(f32), %0", "$vgpr0_vgpr1 = COPY %1(<2 x f32>)"]
         cases = {name + suffix: (a, b, False, *mode)
-                 for name, a, b in (("scalar", repeated(False, False), folded("", 0xbf800000)), ("vector", old, new))
+                 for name, a, b in (("scalar", *SHARED_FMAD[:2]), ("vector", old, new))
                  for suffix, mode in (("", ()), ("_flush", (PRESERVE,)))}
         self.checked(cases, "shared_fmad")
 
@@ -180,6 +180,41 @@ class Joined(unittest.TestCase):
             name = Path(m["evidence"]).name.split("-", 1)[1]
             self.assertEqual(rows[name]["status"], m["claim"]["status"])
             self.assertIn(rows[name]["status"], ("PROVED", "UNSUPPORTED", "UNKNOWN"))
+
+    def test_rejected_square_bound(self):
+        """An unconfirmed bound leaves the general solver available."""
+        from argparse import Namespace
+        import gisel
+        import region_program
+        import region_replay
+        import symbolic_float
+        from float_verdicts import illegal
+        from test_symbolic import pair
+
+        texts = float_pairs.snapshots({"f": SHARED_FMAD})
+        for text in texts:
+            self.assertIsNone(illegal(text))
+        graphs, rules = pair(texts)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = Namespace(before=root / "before.mir", after=root / "after.mir", output=root / "out",
+                             forward=True, diff_only=False, command="diff", no_cache=True)
+            args.before.write_text(texts[0])
+            args.after.write_text(texts[1])
+            with (patch.object(region_program, "check_refutation", side_effect=region_program.Rejected("injected")) as check,
+                  patch.object(symbolic_float, "solve", wraps=symbolic_float.solve) as solve):
+                result = symbolic_float.refute(graphs, rules, budget=50000)
+                check.assert_called_once()
+                solve.assert_called_once()
+                self.assertNotEqual(result["status"], "candidate")
+                check.reset_mock()
+                solve.reset_mock()
+                # Production checks proposals separately in Case.refute.
+                gisel.diff(args)
+                check.assert_called_once()
+                solve.assert_called_once()
+            manifest, = region_replay.strict(args.output)["manifests"]
+            self.assertEqual(manifest["claim"]["status"], "UNSUPPORTED")
 
     def test_expanded(self):
         for name, case in EXPANDED.items():
@@ -264,7 +299,7 @@ class Joined(unittest.TestCase):
         cases = {name: ([s.replace(op, f"{flags} {op}") for s in code], code, None, PRESERVE)
                  for name, (flags, op, code) in REWRITES.items()}
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
         again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replay}
         self.assertEqual(rows.keys(), cases.keys())
         self.assertEqual(again.keys(), cases.keys())
@@ -284,8 +319,23 @@ class Joined(unittest.TestCase):
     def test_open_lowering(self):
         cases = {"env_two": (*memory.TWO_STEPS, None, "float: preservesign")}
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
         again, = replay
         unanswered(self, rows["env_two"], again)
         self.assertEqual(rows["env_two"]["status"], "UNKNOWN")
         self.assertNotIn("internal", str(rows["env_two"].get("reason")))
+
+
+@real_library_check
+class Forgery(Forged, unittest.TestCase):
+    cases = {"shared_fmad": SHARED_FMAD}
+    texts = staticmethod(float_pairs.snapshots)
+
+    def test_shared_fmad(self):
+        def missing_execution(doc):
+            doc["ends"]["new"]["coins"] = []
+
+        def wrong_end(doc):
+            doc["ends"]["new"]["kind"] = "undefined"
+
+        self.forged("shared_fmad", "refutation.json", missing_execution, wrong_end, lean=(wrong_end,))

@@ -654,7 +654,9 @@ def numeric(key, extra, out, types):
 def site_form(key):
     """(operation, words after it) of the key of an operation with a site, or None."""
     op = next((op for op in (*ARITHMETIC, READ, *region_convert.FROM_INTEGER) if key.startswith(op) and key[len(op):len(op) + 1] in ("", ":", " ")), None)
-    return None if op is None else (op, key[len(op) + 1:].split(":"))
+    # The expression is the entire final field of a rewrite. The decoder
+    # still validates it against TEXT before granting any permission.
+    return None if op is None else (op, key[len(op) + 1:].split(":", 2 if op == OTHER else -1))
 
 
 def floating(graph):
@@ -758,7 +760,9 @@ class FPProgram(ChoiceProgram):
         return f"⟨{lean_list(blocks)}, by decide +kernel, by decide +kernel⟩"
 
     def refutation(self, new, entry, fuel, coins):
-        if not entry and fuel == 1 and (bound := square_bound(self, new)):
+        # The bound needs no target coins. The general solver supplies one
+        # entry per instruction and must use its own kernel check on replay.
+        if not entry and fuel == 1 and coins == "[[]]" and (bound := square_bound(self, new)):
             index, proof = bound
             return (f"theorem top : old.Refuted new := FPSquare.refuted (entryRegs []) {coins} {index} "
                     f"(fun env ns => {proof})")

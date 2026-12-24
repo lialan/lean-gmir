@@ -297,7 +297,7 @@ class Transfer(Logic):
             for inst in insts:
                 coin, safe = None, 1
                 if inst[0] == "access":
-                    writes, safe, allowed = self.access(inst[1], regs, writes)
+                    writes, safe, allowed = self.access(inst[1], regs, writes, old=old)
                     if not old:
                         guard = self.both(guard, allowed)
                 elif is_site(inst):

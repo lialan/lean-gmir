@@ -92,8 +92,12 @@ AMDGPU may widen a load through its alignment, including in constant space 4
 (AMDGPULegalizerInfo.cpp, line 588 and AMDGPURegBankLegalizeHelper.cpp, line 452).
 For an over-aligned source load the contract records
 `memory-readExtent:source-load-readable-through-alignment`. The witness checker requires uniform
-permissions through each aligned block of the backing store. This stronger check can miss witnesses
-in unrelated intervals. Proofs still quantify over the full permission model.
+permissions through each aligned block of the backing store. For a frame load the declared object
+size and offset can establish that the complete block fits. Otherwise the search excludes the final
+partial block on the source side. The kernel also checks that every source execution returns with
+that tail inaccessible. This stronger check can miss witnesses that use the tail for unrelated
+accesses. The original object sizes still apply to both programs in the refutation.
+Proofs still quantify over the full permission model.
 Unsupported caller promises such as `dead_on_return`, `readnone`, `readonly` or `writeonly` block
 refutation. A dereferenced flat-to-local conversion also needs an aperture premise. The sequential
 noninterference assumption applies throughout, even for global and LDS objects.

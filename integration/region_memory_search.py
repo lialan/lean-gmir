@@ -1024,7 +1024,7 @@ class World(Transfer):
 
     variable = MemoryVariable
 
-    def __init__(self, inputs, frames, programs, blocks=None):
+    def __init__(self, inputs, frames, programs, blocks=None, source_frames=None):
         super().__init__([])
         self.blocksizes = blocks or {}
         self.limit = 600000
@@ -1048,6 +1048,7 @@ class World(Transfer):
             word = self.fresh(w, False, -2 if key in addresses else 1)
             self.inputs[name] = self.entry[key] = word
         self.frames, self.cells = frames, {}
+        self.source_frames = frames if source_frames is None else source_frames
         # Interleave like bits of loaded lanes for lane-wise arithmetic.
         self.lane = min((i[0] for i in insts if type(i[0]) is int and i[0] % 8 == 0), default=8)
         # Solve the ordered, aligned, disjoint frame intervals by their least
@@ -1119,7 +1120,7 @@ class World(Transfer):
                 value = self.mux(self.equal(address, at), data, value)
         return value
 
-    def access(self, e, regs, writes):
+    def access(self, e, regs, writes, *, old=False):
         place, w, size = e["place"], e["aw"], e["size"]
         store, loading = store_of(place), e["kind"] == "load"
         if place[0] == "space" and place[1] == 4 and not loading:
@@ -1134,7 +1135,8 @@ class World(Transfer):
         if place[0] == "frame":
             good, base = read(regs, (w, place[2]))
             addr = self.add(addr, base, True)[0]
-            count = self.frames[place[1]]["size"] - size + 1
+            frames = self.source_frames if old else self.frames
+            count = frames[place[1]]["size"] - size + 1
             valid.extend((good, self.add(addr, self.lit(w, count)[1], True)[1] if count > 0 else 0))
         key = e["w"], e["reg"]
         val, data = read(regs, key)
@@ -1194,7 +1196,8 @@ def refutation(graphs, request, *, budget=50000):
     source = SimpleNamespace(blocks=region_unread.without(source.blocks))
     inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
     try:
-        world = World(inputs, memory["frames"], sides.values(), region_memory.read_blocks(sides["old"]))
+        world = World(inputs, memory["frames"], sides.values(), region_memory.read_blocks(sides["old"]),
+                      region_memory.frame_extents(sides["old"], memory["frames"]))
         found = world.solve(source, sides["new"])
     except (Exhausted, region_memory.Unsupported) as exc:
         raise Failure(str(exc)) from exc

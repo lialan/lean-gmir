@@ -383,7 +383,11 @@ def premises(profiles):
         if len(params) != 2:
             continue
         depth, pointer = 0, False
-        for word in re.findall(r"[%@]?[\w.]+|[^\s]", params[1]):
+        # Treat a vector of pointers like a scalar pointer here. Keep
+        # nested types in aggregates and attribute arguments out of scope.
+        arguments = re.sub(r"<\s*(?:vscale\s+x\s+)?\d+\s+x\s+ptr\b(?:\s*addrspace\s*\(\s*\d+\s*\))?\s*>",
+                           "ptr", params[1])
+        for word in re.findall(r"[%@]?[\w.]+|[^\s]", arguments):
             if depth == 0:
                 if word == ")":
                     break
@@ -1333,12 +1337,26 @@ def read_blocks(source):
     """
     blocks = {}
     for e in source.found.values():
-        if e["kind"] == "load" and e["align"] > e["size"]:
-            if e["place"][0] == "frame":
-                raise Unsupported("over-aligned frame load needs an object extent")
+        if e["kind"] == "load" and e["align"] > e["size"] and e["place"][0] != "frame":
             store = region_bulk.store_of(e["place"][1])
             blocks[store] = max(blocks.get(store, 1), e["align"])
     return blocks
+
+
+def frame_extents(source, frames):
+    """Sufficient source permissions for an additional allDoneB check.
+
+    The frame base is aligned to each access. Every aligned load therefore
+    fits a whole block, except possibly in the final partial block. Exclude
+    that tail from the extra check when the offset does not rule it out.
+    """
+    sizes = {f["object"]: f["size"] for f in frames}
+    for e in source.found.values():
+        if e["kind"] == "load" and e["align"] > e["size"] and e["place"][0] == "frame":
+            _, name, _, offset = e["place"]
+            if offset is None or offset + e["align"] > sizes[name]:
+                sizes[name] -= sizes[name] % e["align"]
+    return [dict(f, size=sizes[f["object"]]) for f in frames]
 
 
 def readable_blocks(rows, blocks):
@@ -1499,6 +1517,16 @@ def render_refutation(graphs, inputs, ends, witness, request):
             "refutation permissions")
     require(readable_blocks(witness["rows"], read_blocks(sides["old"])), "source load alignment permissions")
     require_frames(graphs, inputs, witness["rows"])
+    frames = frame_extents(sides["old"], memory["frames"])
+    extent = []
+    if frames != memory["frames"]:
+        # Only remove permissions. A defined execution here takes exactly
+        # the same steps on the original frame. Never restrict the target.
+        if sides["old"].FLOATS or "through" in witness or region_unread.large(sides["old"].blocks, CHOICE_BITS):
+            raise Unsupported("over-aligned frame load needs an object extent")
+        restricted = lean_contract(dict(memory, frames=frames))
+        extent = [f"theorem extent : old.allDoneB (fun _ => true) witness.fuel "
+                  f"(MemoryProgram.init (witness.entry {restricted})) = true := {DECIDE}"]
     ranges, traps = range_lines(sides), str(ends["new"]["kind"] == "undefined").lower()
     claim = statement(memory, "RefutedInRange") if ranges else "¬ " + statement(memory)
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
@@ -1527,7 +1555,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
         top = [f"theorem lower : ¬ Through.old.Refines{some} contract new := MemoryProgram.{rule}{kill} (w := witness) {DECIDE}",
                f"theorem top : {head} := MemoryProgram.{'refutedInRange' if ranges else 'not_refines'}_through Through.top lower{tail}"]
     out = [*HEAD, *more, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
-           *ranges, *top,
+           *extent, *ranges, *top,
            f"theorem ends : MemoryProgram.traps contract new witness = {traps} := " + DECIDE,
            "end Memory", TRAILER.format(statement=claim.replace("GMIR.", "_root_.GMIR.", 1))]
     return "\n".join(out) + "\n", sides, memory, claim
