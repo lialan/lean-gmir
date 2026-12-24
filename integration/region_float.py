@@ -757,9 +757,68 @@ class FPProgram(ChoiceProgram):
         blocks = [f"⟨{lean_list(map(lean_fp, insts))}, {lean_term(term)}⟩" for insts, term in self.blocks]
         return f"⟨{lean_list(blocks)}, by decide +kernel, by decide +kernel⟩"
 
+    def refutation(self, new, entry, fuel, coins):
+        if not entry and fuel == 1 and (bound := square_bound(self, new)):
+            index, proof = bound
+            return (f"theorem top : old.Refuted new := FPSquare.refuted (entryRegs []) {coins} {index} "
+                    f"(fun env ns => {proof})")
+        return (f"theorem top : old.Refuted new := FPProgram.refuted_of_refutes (z := {lean_list(entry)}) "
+                f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+
     def at(self, env):
         """`FPProgram.at`: the program that region_choice.py can execute."""
         return Compiled([([compiled(i, env) for i in insts], term) for insts, term in self.blocks])
+
+
+def square_bound(old, new):
+    """Propagate the bound of FPSquare.moded through copies to a return.
+
+    A pick is identified by its instruction position. The product and sum must
+    use the same pick and modes. Lean reduces both programs at the observation.
+    """
+    if any(len(p.blocks) != 1 or p.blocks[0][1][0] != "ret" for p in (old, new)):
+        return None
+    outputs = []
+    for program in (old, new):
+        (body, term), = program.blocks
+        regs = {}
+        for position, inst in enumerate(body):
+            match inst:
+                case ("pick", 32, dst):
+                    value = ("pick", position)
+                case (32, dst, ("lit", 32, bits)):
+                    value = int(bits, 16)
+                case (32, dst, ("in", src, 32)):
+                    value = regs.get(src)
+                case ("arith", op, "f32", 32, dst, a, b) | ("wideIn", _, _, op, "f32", 32, dst, a, b, _):
+                    x, y = regs.get(a), regs.get(b)
+                    if inst[0] == "wideIn":
+                        if inst[-1] != b:
+                            return None
+                        rule = f"moded env {MODES[inst[1]]} {MODES[inst[2]]}"
+                    else:
+                        rule = "gradual env"
+                    if op == "mul" and isinstance(x, tuple) and x[0] == "pick" and x == y:
+                        value = ("square", x, rule, position)
+                    elif op == "add" and isinstance(x, tuple) and x[:3] == ("square", y, rule):
+                        value = ("bound", rule, y[1], x[3], position)
+                    else:
+                        return None
+                case _:
+                    return None
+            regs[dst] = value
+        outputs.append([regs.get(r) if w == 32 else None for w, r in term[2]])
+    for index, (source, literal) in enumerate(zip(*outputs)):
+        if (isinstance(source, tuple) and source[0] == "bound" and type(literal) is int
+                and 0xbf800000 <= literal < 0xff800000):
+            _, rule, pick, mul, add = source
+            coins = ["(ns" + ".tail" * k + ".headD 0)" for k in (pick, mul, add)]
+            operand = f"(BitVec.ofNat 32 {coins[0]}).toNat"
+            arithmetic = coins[1:]
+            if rule.startswith("moded"):
+                arithmetic = [f"({coin} % 2 ^ (FPExtreme.coinsIn FPFormat.single))" for coin in arithmetic]
+            return index, f"FPSquare.{rule} {operand} {' '.join(arithmetic)} {literal} (by decide +kernel)"
+    return None
 
 
 class Compiled(NamedTuple):

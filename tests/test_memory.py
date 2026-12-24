@@ -609,6 +609,22 @@ def documents(name, source=None, target=None, text=None):
 
 @fx.real_library_check
 class AddressEnd(unittest.TestCase):
+    def test_frame_read_extent(self):
+        from float_verdicts import run_legal, unanswered
+
+        init = "store i32 %x, %s\n"
+        old = memory_cases.lines(init + "%r:_(i32) = G_ZEXTLOAD %s(p5) :: (load (s8) from %stack.0.s0, align 4, addrspace 5)",
+                                 framed=True)
+        new = memory_cases.lines(init + "%r = 0", framed=True)
+        pair = documents("padded", old, new)
+        self.assertEqual(region_memory_search.refute_memory(*pair, budget=50000),
+                         dict(status="limit", reason="over-aligned frame load needs an object extent"))
+        texts = [memory_cases.module({"padded": body}) for body in (old, new)]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replayed = run_legal(Path(tmp) / "frame", texts)
+        again, = replayed
+        unanswered(self, rows["padded"], again)
+
     def test_load_widening_and_return(self):
         from float_verdicts import run_legal, unanswered
 
@@ -641,6 +657,9 @@ class AddressEnd(unittest.TestCase):
                                        cast + ["%2:_(p0) = G_CONSTANT i64 4294967312",
                                                "%4:_(i1) = G_ICMP intpred(eq), %0, %2",
                                                "%3:_(i32) = G_ZEXT %4"] + tail)
+        unused = [cast[0] + ", $vgpr2", *cast[1:], "%5:_(p3) = COPY $vgpr2"]
+        pairs["unused_cast"] = tuple(unused + [f"%3:_(i32) = G_CONSTANT i32 {k}", tail[0].replace("%1", "%5"), tail[1]]
+                                     for k in (0, 1))
         texts = []
         for k in (0, 1):
             text = fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
@@ -651,7 +670,7 @@ class AddressEnd(unittest.TestCase):
             rows, replayed = run_legal(Path(tmp) / "wide", texts)
         again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replayed}
         for name in pairs:
-            if name in ("wrong_mask", "too_wide"):
+            if name in ("wrong_mask", "too_wide", "unused_cast"):
                 self.assertEqual(rows[name]["status"], "REFUTED", rows[name].get("reason"))
                 self.assertEqual(again[name]["function"]["status"], "REFUTED")
                 if name == "wrong_mask":
@@ -696,6 +715,9 @@ class Reader(unittest.TestCase):
         for attr in ("readonly", "readnone", "writeonly", "dead_on_return(4)"):
             profile = {"provenance": {"machine": {"function": f"define void @f(ptr {attr} %x)"}}}
             self.assertEqual(region_memory.premises([profile]), [attr.split("(")[0]])
+
+        header = "define void @ ( ptr addrspace ( 5 ) % , i32 range ( i32 0 , 3 ) % ) readonly"
+        self.assertEqual(region_memory.premises([{"provenance": {"machine": {"function": header}}}]), ["range"])
 
     def test_one_past_must_fit(self):
         for space, (w, _) in region_memory.region_pointer.SPACES.items():

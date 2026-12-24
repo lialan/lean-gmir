@@ -125,7 +125,7 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("objects", x) for x in ("Frames", "Printed", "Globals", "Alignment", "Casts", "Local")),
     ("placement", "Names"), ("placement", "Pressure"),
     ("fixed_point", "Rounding"), ("range_facts", "Production"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"),
-    *(("memory", x) for x in ("Observation", "Projection", "OnlyMemory", "Effects", "Forged", "Real")),
+    *(("memory", x) for x in ("Observation", "Projection", "OnlyMemory", "Effects", "Forged", "Real", "AddressEnd")),
     *(("loads", x) for x in ("Bytes", "Operands", "Extensions", "Shared", "Ranges", "HighBits", "Repeated", "Forged", "Views")),
     *(("memory_forms", x) for x in ("Indexed", "Vectors", "Joins", "Flow")),
     *(("memory_context", x) for x in ("Paths", "Values", "Kept")),

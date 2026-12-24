@@ -1,7 +1,8 @@
 import GMIR.FPCompare
 
 /-! 29D09. The finite domain contains each possible operand exactly once.
-The counts below are an execution audit. The quantified claims use the kernel. -/
+The kernel proves coverage and uniqueness. The class, negation and absolute
+value comparisons and counts below are an execution audit using #eval. -/
 
 open GMIR
 namespace FloatUnary

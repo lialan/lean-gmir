@@ -43,7 +43,7 @@ The review precedes the sole long run. The verifier invokes `bash .build/phase29
 once. Its log is `.build/phase29/D.gate.log`. The first evidence line identifies the fresh
 `D-gate.*` directory under `.build/phase29`. The script and `D-env` there in the phase
 directory specify paths, arguments, thread settings and time limits. The matrix uses 16 jobs,
-two Lean threads by default, and the shared heavy-test slot policy. The commands and outputs
+two Lean threads by default and separate main and heavy groups. The commands and outputs
 are grouped as follows.
 
 | Checks | Location relative to `.build/phase29` |
@@ -136,12 +136,27 @@ belong to their original stages. The corresponding checks run through the final 
 | 103, 104, 105, 107, 108, 109 | See [memory forms](vectors-memory.md) and `test_float_joined`. The f64 to f16 store has one conversion on this target. The combiner folds two minimum subnormals to bit pattern 2. Unresolved intermediate flushing remains open. Flag permission is checked with memory and per format. |
 | 110, 111, 112, 114 | Updated the format and memory limits. Two stores can distinguish split NaN choices. A shared NaN is also checked against the reference state. |
 | W1, W2, W3 | Regression cases in `test_memory` cover insufficient read extent, caller attributes and an unproved flat-to-local aperture. |
+| 102 | The four `shared_fmad` observations require function refutations and strict replay. See the argument below. |
+| 126, 129 | `AddressEnd` checks the frame read extent limit and the aperture check on used and unused casts. `Reader` distinguishes pointer access attributes from function attributes. |
+| 127, 133 | The preflight hook exercises all comparison and ledger readers with retained outputs. Generation and replay times are both required for captures. |
+| 128, 130, 131 | The unary audit states the scope of the theorems. Unresolved choices carry individual site reasons, including integer conversions. `AddressEnd` has a heavy group. |
 
-### Deferred findings
+### Shared source choice
 
-- F29-102. `test_float_joined.Joined.test_repeated_fmad_source` reproduces
-  `G_FMAD u, u, u` versus constant −1 for a single undefined register, scalar and
-  two lanes, gradual and flushing. The current result is `UNSUPPORTED`.
-  A single choice of the old operand cannot establish a mismatch for every source execution.
-  The missing capability is a checked relational bound on the rounded square and sum
-  inside `GMIR/FPRefute.lean`. The ledger retains this limitation.
+For F29-102 the old instruction reads the same undefined register three times.
+The product and the sum use the same choice within each lane.
+[The bound](../../GMIR/FPSquare.lean) compares rounding the square with the
+representable magnitude of the input. Completing the square gives an upper
+bound of one half on the deficit of the rounded square relative to that magnitude,
+plus one minimum normal for a possible flush. Rounding the sum cannot reach
+a finite f32 value at or below −1. The proof also covers nonfinite inputs.
+The checker reduces both programs at the returned observation for every permitted
+environment and source choice. Independent registers and separate MIR reads can
+choose zero and −1 separately. The negative controls also cover the reachable
+shared result −0.25.
+
+### Shared runner
+
+F29-132 belongs to the external verifykit runner, as do F29-056 and F29-084.
+Its main list uses `--slots`. Its heavy list runs separately with the same job
+limit but without that option. This checkout calls the prescribed runner unchanged.

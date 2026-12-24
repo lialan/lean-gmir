@@ -1,5 +1,6 @@
 import GMIR.FPArithRules
 import GMIR.FPModeTrip
+import GMIR.FPSquare
 
 /-!
 Counterexamples for programs with floating-point conversions and arithmetic (Phase 2.9, A2, A3, B2 and C1).

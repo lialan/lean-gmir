@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from importlib import import_module
 from pathlib import Path
 import json
+import math
 import re
 import sys
 
@@ -24,6 +25,10 @@ def expected():
                    "test_fastmath", "test_float_modes"):
         for name, case in import_module(module).CASES.items():
             yield (module, name), (case[0], case[-1])
+    for name, case in import_module("test_float_minmax").CASES.items():
+        yield ("test_float_minmax", name), (case[0], case[3])
+    for name in ("scalar", "scalar_flush", "vector", "vector_flush"):
+        yield ("shared_fmad", name), ([], "REFUTED")
     for name, (_, _, want) in convert_cases.GUARDED.items():
         yield ("contexts", name), (["29C07.guarded"], None if name == "guarded_phi" else want)
     for direction in ("forward", "reverse"):
@@ -37,20 +42,21 @@ def expected():
         yield ("core", name), (mapping[name], "PROVED" if pair[2] else "REFUTED")
 
 
-def index(doc, cases, directory, manifests, module, expected, seen):
+def index(doc, cases, directory, manifests, module, expected, seen, segment=None):
     report = load(directory / "report.json")
     rows = report["functions"]
     hashes = [report[s]["sha256"] for s in ("base", "head")]
     sides = [bodies(directory / "snapshots" / sha, sha) for sha in hashes]
     again = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in manifests}
     check(len(again) == len(manifests) and again.keys() <= rows.keys(), directory)
-    timing = directory.parent / "seconds"
-    segment = Path(".build/segments/D-comparisons.capture")
-    if timing.exists():
-        seconds = float(timing.read_text())
+    if segment is None:
+        times = [float((directory.parent / "seconds").read_text())]
     else:
         metadata = [segment / (module + suffix) for suffix in (".json", ".replay.json")]
-        seconds = sum(load(p)["seconds"] for p in metadata) if all(p.exists() for p in metadata) else None
+        check(all(p.is_file() for p in metadata), ("missing capture timing", module))
+        times = [load(p)["seconds"] for p in metadata]
+    check(all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in times), (module, times))
+    seconds = sum(times)
     for name, row in rows.items():
         key = module, name
         refs, want = expected.get(key, ([], None))
@@ -126,7 +132,8 @@ def record(logs, work, inputs, raw, prior, output):
                 if name.endswith("-wrong"):
                     refs.append("29D11.mutant")
             want[name, n] = refs, status
-        index(doc, cases, raw / name / "out", replay["manifests"], name, want, seen)
+        index(doc, cases, raw / name / "out", replay["manifests"], name, want, seen,
+              Path(".build/segments/D-comparisons.capture"))
     check(not want.keys() - seen, sorted(want.keys() - seen))
     for demo in doc["demonstrations"]:
         check(all((demo["pair"], n) in seen for n in demo["functions"]), demo)

@@ -107,7 +107,7 @@ def denominators(inputs, reports):
                 outsideFloatingWorkload=sum(changed.values()) - sum(scope.values()))
 
 
-def historical(old, raw, inputs):
+def historical(old, raw, inputs, *, pairs=81):
     runs, base = report.load(old)
     current, by_status, checked = {}, Counter(), Counter()
     for name in base:
@@ -125,7 +125,7 @@ def historical(old, raw, inputs):
             by_status[row["status"]] += 1
             if row["status"] in report.BASES:
                 checked[row["status"]] += 1
-    check(len(base) == runs["pairs"] == 81, "corpus denominator")
+    check(len(base) == runs["pairs"] == pairs, "corpus denominator")
     equal = report.unchanged(inputs, current)
     changes = []
     for n, f, x, y in report.functions(base, current):
@@ -143,9 +143,9 @@ def historical(old, raw, inputs):
     check(not any("investigate" in c["investigation"] for c in changes), "unexplained change")
 
 
-def targets(expected, raw):
+def targets(expected, raw, *, shape=(8, 12)):
     want = load(expected / "expected.json")
-    check(len(want) == 8 and sum(map(len, want.values())) == 12, "targets and demos")
+    check((len(want), sum(map(len, want.values()))) == shape, "targets and demos")
     for n, names in want.items():
         rows = comparison(raw, n, names)
         data = load(raw / n / "out/report.json")

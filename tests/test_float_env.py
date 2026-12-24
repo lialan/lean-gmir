@@ -41,6 +41,18 @@ def program(lines, attribute=None):
 
 
 class Environment(unittest.TestCase):
+    def test_choice_reasons_by_site(self):
+        keys = ["G_UITOFP:i32:bf16", "G_SITOFP:i64:bf16", "FP_REWRITE:f32:contract,afn:expr",
+                "FP_HOLE:f32:G_FDIV:arcp", "G_IMPLICIT_DEF"]
+        graph = dict(instrs=[dict(id=k, opKey=key, effects=dict(unknowns=["nondeterministic-value"]))
+                             for k, key in enumerate(keys)])
+        reason = float_env.unresolved({"old": graph})
+        self.assertEqual(reason.count("no precision contract"), 2)
+        for k, key in enumerate(keys[:4]):
+            label = "environment readings" if k < 2 else "no precision contract"
+            self.assertIn(f"{label} at old/{k}={key}", reason)
+        self.assertNotIn(keys[-1], reason)
+
     def test_the_old_form_of_the_attribute(self):
         """29A10, 29A11: a form that llvm-as upgrades."""
         ieee, plus = Mode(), Mode("positivezero", "positivezero")

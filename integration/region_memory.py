@@ -368,12 +368,31 @@ def effects(graph):
 # What a caller promises about a pointer argument, in the IR header of a function. The model does not have these
 # premises. A proof covers more entry states. A refutation could use a state that the caller never makes.
 PREMISES = re.compile(r"\b(?:noalias|dereferenceable_or_null|dereferenceable|align|nonnull|range|byval|byref|sret|"
-                      r"inalloca|preallocated|initializes|dead_on_return|readonly|writeonly|readnone)\b")
+                      r"inalloca|preallocated|initializes)\b")
+POINTER_ACCESS = {"dead_on_return", "readonly", "writeonly", "readnone"}
 
 
 def premises(profiles):
     headers = (re.sub(r'"[^"]*"', "", p["provenance"]["machine"]["function"]) for p in profiles)
-    return sorted({x for h in headers for x in PREMISES.findall(h)})
+    found = set()
+    for h in headers:
+        found.update(PREMISES.findall(h))
+        # target.header erases names and expands function attributes after the
+        # parameter list. Only access attributes of a pointer parameter bind it.
+        params = re.split(r"@[^ (]*\s*\(", h, maxsplit=1)
+        if len(params) != 2:
+            continue
+        depth, pointer = 0, False
+        for word in re.findall(r"[%@]?[\w.]+|[^\s]", params[1]):
+            if depth == 0:
+                if word == ")":
+                    break
+                if word in (",", "ptr"):
+                    pointer = word == "ptr"
+                if pointer and word in POINTER_ACCESS:
+                    found.add(word)
+            depth += (word in "([{<") - (word in ")]}>")
+    return sorted(found)
 
 
 def pointers(layout):
@@ -1396,6 +1415,45 @@ def lean_witness(entry, permitted, coins, witness):
             f"probes := {rows_of(witness['probes'], 2, 'probes')} }}")
 
 
+def uses_flat_address(side):
+    """Follow each address back through definitions and all incoming PHI edges."""
+    casts = {i["id"] + "#0" for i in side.graph["instrs"]
+             if i["opKey"] == "G_TRUNC" and i.get("origin", {}).get("types") == ["p3"]}
+    if not casts:
+        return False
+    links, loads, stores = {}, set(), set()
+    for ins in side.graph["instrs"]:
+        reads = {source(r) for r in ins["reads"]}
+        effect = side.found.get(ins["id"], {})
+        if effect.get("kind") == "store":
+            stores.update(reads)
+        for k in range(len(ins["defs"])):
+            name = ins["id"] + f"#{k}"
+            links[name] = reads
+            if effect.get("kind") == "load":
+                loads.add(name)
+        for w in ins["writes"]:
+            links.setdefault(w["location"], set()).add(source(w["value"]))
+    for edge in side.graph["edges"]:
+        for t in edge["transfer"]:
+            links.setdefault(t["def"], set()).add(source(t["value"]))
+    # A reload can carry a cast through memory. Include every store if an
+    # address depends on a load, without assuming disjoint objects.
+    pending = [source(e["address"]) for e in side.found.values()]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in casts:
+            return True
+        if name not in seen:
+            seen.add(name)
+            pending.extend(links.get(name, ()))
+            if name in loads:
+                pending.extend(stores)
+                stores.clear()
+    return False
+
+
 def render_refutation(graphs, inputs, ends, witness, request):
     """Lean text that refutes the claim on one entry state. `witness` has the memory and the executions.
 
@@ -1408,8 +1466,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
     # A flat-to-local cast expands to a truncation with a p3 origin.
     # Without an aperture premise its low bits do not establish that a
     # dereference is valid (LangRef, addrspacecast). Decline the witness.
-    if 3 in memory["spaces"] and any(i["opKey"] == "G_TRUNC" and i.get("origin", {}).get("types") == ["p3"]
-                                     for graph in graphs.values() for i in graph["instrs"]):
+    if 3 in memory["spaces"] and any(map(uses_flat_address, sides.values())):
         raise Unsupported("unmodeled-premise: flat-to-local aperture")
     require(ends in [dict(old=dict(kind="returns"), new=dict(kind=k)) for k in ("returns", "undefined")],
             "refutation ends")

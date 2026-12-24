@@ -280,7 +280,7 @@ FAMILY = Family(
            "tests/RegionFloatUnary.lean", "tests/RegionFloatMemory.lean", "tests/RegionFused.lean", "tests/RegionFastMath.lean"),
     document="docs/families/floats.md",
     lemmas=("GMIR/FPSemantics.lean", "GMIR/FPMode.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean",
-            "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
+            "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPSquare.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
             "GMIR/FPArithRules.lean", "GMIR/FPExtreme.lean", "GMIR/FPExtremeMode.lean", "GMIR/FPFused.lean", "GMIR/FPWide.lean",
             "GMIR/FPWideRules.lean", "GMIR/FPFlag.lean", "GMIR/FPFlagRules.lean", "GMIR/FPGuard.lean", "GMIR/ChoiceGhost.lean",
             "GMIR/FPFacts.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean", "GMIR/FPMemoryRefute.lean", "GMIR/FPModed.lean"),

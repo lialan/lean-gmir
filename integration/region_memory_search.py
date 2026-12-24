@@ -1196,7 +1196,7 @@ def refutation(graphs, request, *, budget=50000):
     try:
         world = World(inputs, memory["frames"], sides.values(), region_memory.read_blocks(sides["old"]))
         found = world.solve(source, sides["new"])
-    except Exhausted as exc:
+    except (Exhausted, region_memory.Unsupported) as exc:
         raise Failure(str(exc)) from exc
     if found:
         given, fuel, coins, kind, model = found

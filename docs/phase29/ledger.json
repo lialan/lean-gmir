@@ -4182,17 +4182,21 @@
     "test_float_joined.Joined.test_open_lowering"
    ],
    "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
-  },
-  {
-   "form": "G_FMAD with a repeated undefined source versus constant -1.0 (F29-102)",
-   "answer": "No verdict, nondeterministic-value",
-   "reason": "Refutation needs a universal exclusion over every shared source choice, including rounding.",
-   "evidence": [
-    "test_float_joined.Joined.test_repeated_fmad_source"
-   ],
-   "disposition": "Open proof search limitation, both scalar and vector forms."
   }
  ],
+ "resolvedFindings": {
+  "F29-102": {
+   "form": "One undefined f32 register repeated in G_FMAD versus -1.0 (0xbf800000), scalar and two lanes, default and preservesign",
+   "expected": "REFUTED",
+   "module": "shared_fmad",
+   "reason": "A rounded square added to the same input excludes every finite f32 result at most -1.0 in each environment.",
+   "evidence": [
+    "GMIR/FPSquare.lean",
+    "test_float_joined.Joined.test_repeated_fmad_source",
+    "test_float_joined.Joined.test_independent_fmad_choices"
+   ]
+  }
+ },
  "finalRun": {
   "base": "78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7",
   "output": ".build/phase29/D-ledger.json",

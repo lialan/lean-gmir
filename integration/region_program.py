@@ -1158,8 +1158,7 @@ def render_refutation(graphs, inputs, ends, contract):
         elif floats:
             # The pin leaves a part of the NaN results to the target. The refutation holds for each target.
             statement = "GMIR.FPProgram.Refuted Refutation.old Refutation.new"
-            out.append(f"theorem top : old.Refuted new := FPProgram.refuted_of_refutes (z := {lean_list(entry)}) "
-                       f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+            out.append(sides["old"].refutation(sides["new"], entry, fuel, coins))
         elif each:
             # The same execution refutes the claim in each reading, because each operand in it is in its range.
             statement = f"GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.{start[1:]} {coins}"

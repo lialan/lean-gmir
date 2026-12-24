@@ -212,12 +212,21 @@ __all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported", "s
 
 def unresolved(graphs):
     """Name the actual unresolved FP choices in a function without a verdict."""
-    sites = [f"{side}/{i['id']}={i['opKey']}" for side, graph in graphs.items() for i in graph["instrs"]
-             if i["opKey"].startswith(("G_F", "FP_")) and
-             "nondeterministic-value" in (i.get("effects") or {}).get("unknowns", [])]
-    reason = "nondeterministic-value"
-    if sites:
-        gap = ("no precision contract" if any(":afn:" in x or ":arcp:" in x for x in sites)
-               else "unresolved FP choices across permitted environment readings")
-        reason += ": " + gap + " at " + ", ".join(sites)
-    return reason
+    from region_float import HOLE, OTHER, PICK, site_form
+
+    sites = []
+    for side, graph in graphs.items():
+        for ins in graph["instrs"]:
+            if "nondeterministic-value" not in (ins.get("effects") or {}).get("unknowns", []):
+                continue
+            key = ins["opKey"]
+            site = site_form(key)
+            if site is None and key != PICK:
+                continue
+            flags = []
+            if site and site[0] in (OTHER, HOLE) and len(site[1]) == 3:
+                flags = site[1][1 if site[0] == OTHER else 2].split(",")
+            reason = ("no precision contract" if {"arcp", "afn"}.intersection(flags)
+                      else "unresolved FP choices across permitted environment readings")
+            sites.append(f"{reason} at {side}/{ins['id']}={key}")
+    return "nondeterministic-value" + (": " + ", ".join(sites) if sites else "")

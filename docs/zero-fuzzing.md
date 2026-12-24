@@ -608,6 +608,8 @@ finite indices. A separate last index represents poison when requested.
 | --- | --- |
 | `region_memory_search.address_dependencies` | (f) Reachability through register definitions, including every incoming PHI edge. Chooses variable order only. |
 | `symbolic_memory.Entry.cell`, `Entry.byte`, `region_memory_search.World.initial`, `World.allocate`, `symbolic_memory.query` | (c) Constrain permission intervals by the LLVM one-past rule and load alignment. The memory checker validates the model. |
+| `region_float.square_bound`, `FPProgram.refutation`, `symbolic_float.propose` | (a, f) A common SSA choice feeds the square and the sum in the same modes. The bound in `FPSquare.moded` excludes a range of negative finite f32 values. `FPSquare.refuted` checks the selected observation on the actual programs for every environment and source choice. |
+| `float_env.unresolved`, `region_memory.premises`, `uses_flat_address` | (f) Read the effect and flags of each site, parameter attributes, and the transitive definitions of access addresses. These checks diagnose or refuse a claim. |
 | `region_memory.read_blocks`, `readable_blocks`, `render_refutation` | (f) Derive obligations from source loads and reject incompatible witnesses, including casts without an aperture premise. |
 | `proof.observation_dag` | (b) Project observation constraints with the original trap guards. |
 | `symbolic_float_memory.SiteMemory.read` | (c) A conditional write can preserve a free byte on a miss. Constrain the model to that miss. A missing model proves nothing. The complete witness is checked by the memory refutation theorem. |

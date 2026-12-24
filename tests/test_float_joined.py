@@ -13,7 +13,7 @@ import float_text_model
 from float_arith_cases import ONE, folded
 from float_wide_cases import TWO
 from float_verdicts import run_legal, unanswered
-from region_float import FPProgram
+from region_float import FPProgram, square_bound
 from region_replay import project
 if __package__:
     from .library_isolation import real_library_check
@@ -115,9 +115,9 @@ ARITHMETIC["wrong_rounding"] = PRODUCT, folded("", 0x00400000), False, "preserve
 
 @real_library_check
 class Joined(unittest.TestCase):
-    def checked(self, cases):
+    def checked(self, cases, group="other"):
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
         self.assertEqual(rows.keys(), cases.keys())
         again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in replay}
         self.assertEqual(again.keys(), cases.keys())
@@ -157,17 +157,29 @@ class Joined(unittest.TestCase):
         cases = {name + suffix: (a, b, False, *mode)
                  for name, a, b in (("scalar", repeated(False, False), folded("", 0xbf800000)), ("vector", old, new))
                  for suffix, mode in (("", ()), ("_flush", (PRESERVE,)))}
+        self.checked(cases, "shared_fmad")
+
+    def test_independent_fmad_choices(self):
+        # Separate reads can choose zero for the square and minus one for the addend.
+        pick = "%0:vgpr_32(f32) = IMPLICIT_DEF"
+        end = "$vgpr0 = COPY %2(f32)"
+        split = [pick, "%1:_(f32) = G_FMUL %0, %0", "%2:_(f32) = G_FADD %1, %0", end]
+        distinct = [pick, "%1:vgpr_32(f32) = IMPLICIT_DEF", "%2:_(f32) = G_FMAD %0, %0, %1", end]
+        cases = {"split": (split, folded("", 0xbf800000), True),
+                 "distinct": (distinct, folded("", 0xbf800000), True, PRESERVE),
+                 "reachable": (repeated(False, False), folded("", 0xbe800000), True)}
+        texts = float_pairs.snapshots(cases)
+        for name in cases:
+            programs = [FPProgram(project(t, name, side)[2].doc) for t, side in zip(texts, ("old", "new"))]
+            self.assertIsNone(square_bound(*programs))
         with tempfile.TemporaryDirectory() as tmp:
-            rows, manifests = run_legal(Path(tmp) / "shared", float_pairs.snapshots(cases))
-        replay = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in manifests}
+            rows, replay = run_legal(Path(tmp) / "independent", texts)
         self.assertEqual(rows.keys(), cases.keys())
-        for name, row in rows.items():
-            with self.subTest(name=name):
-                if row["status"] == "REFUTED":
-                    self.assertEqual(replay[name]["function"]["status"], "REFUTED")
-                else:
-                    unanswered(self, row, replay[name])
-                    self.assertIn("nondeterministic-value", row["reason"])
+        self.assertEqual(len(replay), len(cases))
+        for m in replay:
+            name = Path(m["evidence"]).name.split("-", 1)[1]
+            self.assertEqual(rows[name]["status"], m["claim"]["status"])
+            self.assertIn(rows[name]["status"], ("PROVED", "UNSUPPORTED", "UNKNOWN"))
 
     def test_expanded(self):
         for name, case in EXPANDED.items():
@@ -252,7 +264,7 @@ class Joined(unittest.TestCase):
         cases = {name: ([s.replace(op, f"{flags} {op}") for s in code], code, None, PRESERVE)
                  for name, (flags, op, code) in REWRITES.items()}
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
         again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replay}
         self.assertEqual(rows.keys(), cases.keys())
         self.assertEqual(again.keys(), cases.keys())
@@ -272,7 +284,7 @@ class Joined(unittest.TestCase):
     def test_open_lowering(self):
         cases = {"env_two": (*memory.TWO_STEPS, None, "float: preservesign")}
         with tempfile.TemporaryDirectory() as tmp:
-            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases), group)
         again, = replay
         unanswered(self, rows["env_two"], again)
         self.assertEqual(rows["env_two"]["status"], "UNKNOWN")
