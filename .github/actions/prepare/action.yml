@@ -10,8 +10,10 @@ runs:
     - shell: bash
       run: |
         curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
-        echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
         "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+        # The programs of the toolchain itself. The elan wrapper reads its settings file at each start, and with many parallel
+        # starts it can read a file that another start writes ("missing key: 'version'").
+        dirname "$("$HOME/.elan/bin/elan" which lean)" >> "$GITHUB_PATH"
     - if: inputs.tests == 'true'
       uses: actions/cache/restore@v4
       with: {path: llvm-pin, key: llvm-pin-37a1706d0eac1774701a0a44d9fb4fa542f56fde-v1, fail-on-cache-miss: true}
