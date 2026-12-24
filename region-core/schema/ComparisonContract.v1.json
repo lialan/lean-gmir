@@ -224,6 +224,11 @@
        true
       ]
      },
+     "constantRead": {
+      "enum": [
+       true
+      ]
+     },
      "observed": {
       "enum": [
        "each byte of each address space at a return"
@@ -261,6 +266,6 @@
   }
  },
  "defs": {},
- "revision": 9,
+ "revision": 10,
  "schema": "ComparisonContract/v1"
 }

@@ -47,6 +47,10 @@ def build():
     for name, limit, expected in (("path_compare", 32, PROVED), ("path_compare_limit", 15, REFUTED)):
         pair(name, guard("%i = ult i1 %n, 16", f"%e = ult i1 %n, {limit}\n%g = zext i32 %e\nstore i32 %g, %p"),
              guard("%i = ult i1 %n, 16", "%g = 1\nstore i32 %g, %p"), expected)
+    # The condition itself is a value on its edge.
+    for name, number, expected in (("path_condition", 1, PROVED), ("path_condition_zero", 0, REFUTED)):
+        pair(name, guard("%i = ult i1 %n, 16", "%g = zext i32 %i\nstore i32 %g, %p"),
+             guard("%i = ult i1 %n, 16", f"%g = {number}\nstore i32 %g, %p"), expected)
 
     # Several loaded values.
     two = "%a = zload i32 s8 %p\n%b = zload i32 s8 %q\n"

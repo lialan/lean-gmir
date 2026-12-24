@@ -480,6 +480,8 @@ def memory_contract(graphs, profiles):
             raise Unsupported("unmodeled-byte-order: " + target["layout"])
         if not set(spaces) <= {x["space"] for x in target["addressSpaces"]}:
             raise Unsupported("unmodeled-address-space: the target does not state each space")
+    # The rule `constants` of the model is a condition of a claim about a pair that can read space 4 and write space 0 or 1.
+    constant = 4 in spaces and any(e["kind"] == "store" and e["place"] in (("space", 0), ("space", 1)) for part in rows for e in part)
     # The rule `copies` of the model is a condition of each claim about a copy, so the contract says that the pair has one.
     copied = any(i.endswith(tuple(region_bulk.SOURCE.values())) and e["size"] > 1 for g in graphs for i, e in effects(g).items())
     names = sorted({p[1] for p in places if p[0] == "frame"}, key=lambda x: (int(region_pointer.described(x)[1]), x))
@@ -487,7 +489,8 @@ def memory_contract(graphs, profiles):
     accesses = "unmodeled" if any(untracked(ins) for g in graphs for ins in g["instrs"]) else "modeled"
     return dict(MODEL, accesses=accesses, observed=OBSERVED, spaces=spaces,
                 pointers=[region_pointer.SPACES[n][0] for n in spaces], premises=premises(profiles), frames=[
-        dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names], **(dict(copied=True) if copied else {}))
+        dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names], **(dict(copied=True) if copied else {}),
+                **(dict(constantRead=True) if constant else {}))
 
 
 def uninitialized(graph, found):
@@ -1024,6 +1027,19 @@ def statement(memory, claim="Refines"):
     return f"GMIR.MemoryProgram.{claim} {lean_contract(memory)} Memory.old Memory.new"
 
 
+def require_proof_scope(graphs, sides):
+    """Raise Unsupported if the old side has a form for which no proof is permitted. `render` is the trusted caller.
+
+    The search calls it too, before its first step. So the answer names the form, and not a missing proof.
+    """
+    bad = uninitialized(graphs["old"], sides["old"].found)
+    if bad:
+        raise Unsupported("uninitialized-memory: " + bad)
+    bad = region_bulk.partly_undefined(graphs["old"], sides["old"].found)
+    if bad:
+        raise Unsupported("partly-undefined-copy: " + bad)
+
+
 def render(doc, graphs, request, certificates=None):
     """Lean source of a function theorem from a `MemoryComposition/v1` document. Lean checks each step of it.
 
@@ -1032,12 +1048,7 @@ def render(doc, graphs, request, certificates=None):
     require(doc.get("model") == digest(request.get("memory")), "memory composition model")
     require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "memory composition graphs")
     sides, memory = programs(graphs, request)
-    bad = uninitialized(graphs["old"], sides["old"].found)
-    if bad:
-        raise Unsupported("uninitialized-memory: " + bad)
-    bad = region_bulk.partly_undefined(graphs["old"], sides["old"].found)
-    if bad:
-        raise Unsupported("partly-undefined-copy: " + bad)
+    require_proof_scope(graphs, sides)
     ranges = range_lines(sides)
     # With an operation that has a range, the claim holds in each reading of a poison operand.
     head, out = proof_lines(doc, sides, memory, "Memory", certificates, bool(ranges), ranges)
@@ -1234,6 +1245,8 @@ def between(through, graphs, sides, memory, request, each):
 
 
 FUEL = 10000
+# `region_memory_search.refutation` stops after 20000 steps, so it never proposes to enumerate a choice with more bits.
+CHOICE_BITS = 14
 
 
 def rows_of(value, size, what):
@@ -1278,8 +1291,8 @@ def render_refutation(graphs, inputs, ends, witness, request):
     types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
     require(type(inputs) is dict and inputs.keys() <= types.keys(), "refutation inputs")
     # The lanes of one register in one shape are independent. Two views of one storage are not, so no state selects both.
-    require(not clashing([x for x in types if not region_pointer.described(x)]),
-            f"a refutation cannot select registers that share storage: {', '.join(sorted(types))}")
+    shared = clashing([x for x in types if not region_pointer.described(x)])
+    require(not shared, "a refutation cannot select registers that share storage: " + ", ".join(shared or ()))
     aligns = {f["object"]: region_pointer.described(f["object"])[3] for f in memory["frames"]}
     for name in types:
         # The place of a frame object cancels out of each access, except in the test of the alignment.
@@ -1307,6 +1320,9 @@ def render_refutation(graphs, inputs, ends, witness, request):
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     source, more = between(witness["through"], graphs, sides, memory, request, bool(ranges)) if "through" in witness \
         else (sides["old"], [])
+    # The kernel runs the old side with each result of each choice. The search stops far below this number.
+    require(not region_unread.certain(source.blocks, CHOICE_BITS),
+            f"a refutation cannot enumerate a choice with more than {CHOICE_BITS} free bits")
     idle = region_unread.unread(source.blocks)
     kill = f" (killSet {idle})" if idle else ""
     if ranges:

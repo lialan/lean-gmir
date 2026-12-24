@@ -94,7 +94,7 @@ for this test. It is no model of a wave, and no verdict uses it.
 
 ## The contract
 
-`ComparisonContract/v1`, revision 9, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
+`ComparisonContract/v1`, revision 10, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
 calculates it from the two graphs and the two target descriptions. A pair without a memory
 effect and without a pointer has no such part. A pair with pointers only has it, because the widths and the
 null values are in it. The optional part `placement` names the assumptions about the addresses of objects
@@ -110,7 +110,7 @@ null values are in it. The optional part `placement` names the assumptions about
 | `validity` | `checked-at-each-access` | A valid access is no premise. An invalid access of the old side is undefined behavior; one that only the new side has is a difference |
 | `bytes` | `defined-or-poison` | An **assumption** about the entry state: no byte is `undef`. See below |
 | `stores` | One fixed text | Which address spaces share bytes (`Place.store`). The spaces 0, 1 and 4 are one memory. Different stores have no common byte |
-| `constants` | One fixed text | An **assumption** about the entry state: a byte that space 4 can read is not writable through space 0 or 1 (`MemoryContract.Entry.constant`) |
+| `constants` | One fixed text | An **assumption** about the entry state: a byte that space 4 can read is not writable through space 0 or 1 (`MemoryContract.Entry.constant`). A pair that reads space 4 and writes space 0 or 1 has `constantRead`, and its report row names the assumption |
 | `aliases`, `objects`, `copies` | One fixed text each | The alias assumption, the object validity and the meaning of a bulk copy ([composition.md](composition.md)) |
 | `accesses` | `none`, `unmodeled`, `modeled` | `none`: no instruction of the pair can access or order memory. `unmodeled`: one can, and no function claim is possible. `modeled`: each one has a meaning |
 | `layout` | `little-endian`, `big-endian`, `unknown` | From the data layout of both modules |

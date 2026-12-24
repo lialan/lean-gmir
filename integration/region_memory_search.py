@@ -904,6 +904,7 @@ def compose(graphs, request, records=(), contexts=()):
 
     Raises Failure or region_program.Unsupported.
     """
+    region_memory.require_proof_scope(graphs, region_memory.programs(graphs, request)[0])
     if contexts:
         # The search without them had no proof (region_memory_facts.py).
         return search(graphs, request, records, contexts)

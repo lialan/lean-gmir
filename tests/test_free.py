@@ -90,6 +90,19 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
             self.assertEqual(wrong[Contract], 0, name)
             self.assertGreater(wrong[test_memory.State], 0, name)
 
+    def test_the_report_names_the_rule_of_constant_memory(self):
+        """Only a pair that can read space 4 and write space 0 or 1 has the condition."""
+        rule = "memory-constants:space-4-is-not-written-through-space-0-or-1"
+        for name in (*self.CONSTANT, "constant_other", "choice_masked"):
+            row = self.all[1][name]
+            self.assertIn(row["status"], (PROVED, REFUTED), name)
+            self.assertEqual(rule in row["assumptions"], name in self.CONSTANT, name)
+            memory = self.document(name, "contract.json")["memory"]
+            self.assertEqual(memory.get("constantRead", False), name in self.CONSTANT, name)
+
+    def test_a_contract_without_the_condition_is_rejected(self):
+        self.rejected("constant_forward", "contract.json", lambda d: d["memory"].pop("constantRead"), "contract")
+
     def document(self, name, file):
         return json.loads((self.evidence(name) / file).read_bytes())
 
@@ -151,13 +164,12 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
             cell, = d["memory"]["cells"]
             self.assertGreaterEqual(cell[2], 128)
             cell[2] -= 128
-        for change, reason in ((place, "memory witness sites"), (nothing, "memory witness sites"),
+        # Without the program, Lean must enumerate 2 ^ 24 results. The renderer refuses this before Lean starts.
+        for change, reason in ((gone, "a refutation cannot enumerate a choice with more than 14 free bits"),
+                               (place, "memory witness sites"), (nothing, "memory witness sites"),
                                (proof, "memory steps do not cover the block"), (pair, "memory witness proof"),
                                (positive, "Lean did not confirm the counterexample")):
             self.rejected("choice_masked", "refutation.json", change, reason)
-        # Without the program, Lean must enumerate 2 ^ 24 results. A correct counterexample needs about 2 s, so the limit is lower here.
-        with patch.dict(region_memory.check_refutation.__kwdefaults__, timeout=30):
-            self.rejected("choice_masked", "refutation.json", gone, "verifier-limit: Lean exceeded the time limit")
 
 
 @fx.real_library_check
@@ -215,7 +227,7 @@ class Copies(ModelPairs, unittest.TestCase):
         self.rejected("overlap_path", "memory.json", added, "memory step division")
 
     def test_a_poison_lane_before_the_join_has_no_verdict(self):
-        self.reasons(dict(join_copy_unsure="partly-undefined-copy"))
+        self.reasons(dict(join_copy_unsure="partly-undefined-copy", join_copy_unsure_other="partly-undefined-copy"))
 
 
 @fx.real_library_check

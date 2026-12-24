@@ -29,14 +29,17 @@ class Copies(ModelPairs, unittest.TestCase):
 
     def test_a_partly_undefined_source_has_no_verdict(self):
         """The program can make one part of the source poison. The model would make the complete destination poison."""
-        for name in ("unsure_copy", "unsure_copy_lane", "unsure_copy_first_lane", "unsure_copy_loaded_lane", "unsure_copy_loaded_first_lane",
-                     "copy_frame_undefined"):
+        # In `unsure_copy_other` the new side writes other bytes if the sum overflows. A search finds no proof there, and a
+        # counterexample cannot read a poison byte. The answer still names the copy.
+        for name in ("unsure_copy", "unsure_copy_other", "unsure_copy_lane", "unsure_copy_first_lane", "unsure_copy_loaded_lane",
+                     "unsure_copy_loaded_first_lane", "copy_frame_undefined"):
             row = self.all[1][name]
             self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
             self.assertRegex((row.get("function") or {}).get("reason") or row["reason"], "partly-undefined-copy|uninitialized-memory")
-        # Here the new side writes other bytes if the sum overflows. The search finds no proof, and a counterexample cannot read a
-        # poison byte.
-        self.assertEqual(self.all[1]["unsure_copy_other"]["status"], "UNKNOWN")
+
+    def test_a_limit_of_the_search_gives_no_verdict(self):
+        """A store before the copy gives a part of its source. The pair is correct, and a proof here is progress and no error."""
+        self.assertEqual(self.all[1]["copy_known_source"]["status"], "UNKNOWN")
 
     def test_no_verdict_depends_on_equal_ranges_of_an_inline_copy(self):
         """Row bulk-copy-inline-equal of coverage.json. The other inline pairs have a verdict that is right for both readings."""

@@ -65,6 +65,18 @@ def large(blocks, bits):
             and defined(i) not in gone and (i[2] - i[1] if i[0] == "anyext" else i[1]) > bits]
 
 
+def certain(blocks, bits):
+    """The positions of `large` in the entry block that have each of their results in each entry state of a refutation.
+
+    The operand of an `anyext` can be poison, and then the site has one result. So its operand must be a load of the entry
+    memory: the witness gives each byte that a load can read, and no store is before the load.
+    """
+    insts, _ = blocks[0]
+    first = next((k for k, i in enumerate(insts) if i[0] == "access" and i[1]["kind"] == "store"), len(insts))
+    loaded = {(i[1]["w"], i[1]["reg"]) for i in insts[:first] if i[0] == "access" and i[1]["place"][0] == "space"}
+    return [[b, k] for b, k in large(blocks, bits) if b == 0 and (insts[k][0] == "pick" or (insts[k][1], insts[k][4]) in loaded)]
+
+
 def lowered(blocks, sites):
     """The blocks with `fixed` at the positions `sites`. A position without such a site is an error."""
     out = [(list(insts), term) for insts, term in blocks]

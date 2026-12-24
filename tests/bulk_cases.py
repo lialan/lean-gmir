@@ -201,6 +201,11 @@ def build():
     pair("copy_path_always", PATH.format(before=test, inside="copy 8 %p, %q, align 4 4", after=""),
          PATH.format(before=test + words(2), inside="", after=""), REFUTED)
 
+    # Correct pairs without a verdict: a store before the operation gives a part of its source, and the new side reads it in words.
+    known = "store i32 %y, %q\n"
+    pair("copy_known_source", known + "copy 8 %p, %q, align 4 4", known + words(2), OPEN)
+    pair("move_known_source", known + "move 8 %p, %q, align 4 4", known + loads_first(2), OPEN)
+
     # The source of the copy can be poison in four of its bytes, and the program knows when.
     pair("unsure_copy", UNSURE + "copy 8 %q, %p", UNSURE + "copy 8 %q, %p" + UNUSED, OPEN)
     pair("unsure_copy_other", UNSURE + "copy 8 %q, %p", UNSURE + "copy 8 %q, %p\n%h1:_(i32) = G_ADD %x, %y\n"
@@ -231,7 +236,8 @@ def build():
 ID = {
     "28D01": ("copy_word", "copy_two", "copy_four", "copy_vector", "copy_five", "copy_seven", "copy_inline*", "copy_local", "copy_constant",
               "copy_same", "copy_itself", "copy_loaded*", "copy_first_byte", "copy_last_byte", "copy_short", "copy_long", "copy_behind*",
-              "copy_moved", "copy_deleted", "copy_aligned", "copy_frame*", "copy_path*", "sure_copy", "unsure_*"),
-    "28D02": ("move_up*", "move_down*", "move_words*"),
+              "copy_moved", "copy_deleted", "copy_aligned", "copy_frame*", "copy_path*", "sure_copy", "unsure_*",
+              "copy_known_source"),
+    "28D02": ("move_up*", "move_down*", "move_words*", "move_known_source"),
     "28D03": ("copy_to_move", "move_to_copy*", "words_to_copy*"),
     "28D04": ("fill_*", "nothing_*", "unknown_*")}

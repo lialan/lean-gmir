@@ -120,6 +120,10 @@ def build():
         twice = body(space, [const("%1", -16), const("%2", -32), "%3:_(P) = G_PTRMASK %p, %1(N)", "%4:_(P) = G_PTRMASK %3, %2(N)"], "%4")
         add(f"masks_p{space}", twice, masks[1], PROVED)
         add(f"masks_p{space}_wrong", masks[0], masks[1], REFUTED)
+        for flag in ("nuw", "nusw"):
+            plain, flagged = (body(space, [const("%1", 12), step("%2", "%p", "%1", x)], "%2") for x in ("", flag + " "))
+            add(f"each_{flag}_p{space}", flagged, plain, PROVED)
+            add(f"each_{flag}_p{space}_wrong", plain, flagged, REFUTED)
     # 28A07: the casts between 0, 1 and 4 keep each bit, so null stays null. The private space reads state, and
     # object_cases.py has the local space.
     for a, b in ((0, 1), (1, 0), (0, 4), (4, 0), (1, 4), (4, 1)):

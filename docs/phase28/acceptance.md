@@ -3,16 +3,23 @@
 Phase 2.8 gives sequential memory to the function theorem. This page is the entry of the phase. It has the identity of the runs, the
 results, the open limits and the commands. It repeats no rule: the documents in the next table are the authority.
 
+**Release decision: READY FOR 2.9.** Reads and writes are complete, so this is not `READ-ONLY PARTIAL`. The decision is valid for a
+commit whose Release gate passed.
+
 - The [ledger](../phase26/coverage.json) (key `memory`) has 62 acceptance items with 218 subcases. Each subcase is `PASS` and names
   its evidence. No subcase is `VERSION-INAPPLICABLE`, and nothing waits for a stage of Phase 2.8.
+- Each of the 30 mandatory forms has a function-level proof and a refutation, in each address space and with each width of its row
+  ([below](#mandatory-forms)).
 - The corpus has 224 function proofs, and the base of the phase had 130. No claim is lost, and none is contradicted.
 - Strict replay accepts each function claim of the corpus and of the Legalizer workloads.
 - CPU time against the base of the phase is between 0.98 and 1.06 times the old one for equal results.
 - The claims are about one execution context, at most one wave, and no other agent changes the memory
   ([verification-scope.md](../verification-scope.md)). No claim here is a claim about concurrent execution.
 
-The gate of stage D runs the complete regression matrix, the workloads, the corpus and the performance runs again on the delivered
-source, and the stage has a commit only if this gate passes. Its log is `.build/phase28/D.gate.log`, which is not in the repository.
+The stage Release repaired the last findings of the phase in the product. So its gate runs the complete regression matrix, the
+workloads, the corpus and the performance runs again on the delivered source, and the stage has a commit only if this gate passes.
+[record.py](record.py) compares this page and the ledger with the output of the gate: the digest, each count, each condition, each ratio
+of the CPU times, and a passed test for each citation. The log is `.build/phase28/Release.gate.log`, which is not in the repository.
 
 ## Identity
 
@@ -20,7 +27,8 @@ source, and the stage has a commit only if this gate passes. Its log is `.build/
 | --- | --- |
 | Base of the phase | `c7b6d980c8b2b49da5d8336c82a0f115148454dc` |
 | Base of stage D | `bdcce72070eb1e716ffc404a453fe13e6eb709f5` |
-| Checker digest | `b28a6000d2f9e760e6aa1893c07c2e06af5b087e982b5b97a5b8e6237f2ac7ec`. Each manifest of the runs below has it |
+| Base of the stage Release | `afb300c0c852ac81cf250780b7c79e83024feb5e` |
+| Checker digest | `4771be503afca17d6c396aba2e49d3f29e26c97f4446285b3a0a6b37093a6d38`. Each manifest of the runs below has it |
 | LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` |
 | `llc` for the real passes | SHA-256 `2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f`, `amdgcn-amd-amdhsa`, `gfx1250` |
 | Lean | `leanprover/lean4:v4.37.0`, no packages |
@@ -58,6 +66,31 @@ The case tables have the expected results, written before the first run. Where a
 [acceptance_cases.py](../../tests/acceptance_cases.py) has the cases that no other table had: the lanes of an entry register, the
 exact bits of floating-point numbers, and addresses below and behind an object of the function.
 
+## Mandatory forms
+
+`memory.forms` of the ledger freezes 30 mandatory forms. `test_widths.Registry` reads the MIR of the case tables and requires a pair
+with `PROVED` and a pair with `REFUTED` for each cell. The production classes run each pair through `gmir diff` and strict replay, and
+[byte_model.py](../../tests/byte_model.py) or the model of the pointer tests gives the same answer without the pipeline.
+
+| Forms | Cells | Cases |
+| --- | --- | --- |
+| 16 forms of accesses and bulk operations | Form, address space and width. Natural and weaker alignment of each form | [width_cases.py](../../tests/width_cases.py), 436 pairs |
+| 14 forms of pointers and objects | Form and address space | [pointer_cases.py](../../tests/pointer_cases.py), [object_cases.py](../../tests/object_cases.py) |
+
+The weaker alignment is in space 1 only.
+
+## Demonstrations
+
+Each input is in a lasting test, and strict replay accepts each claim.
+
+| | Real `G_ZEXTLOAD` | Store to load forwarding between blocks | Accesses with a partial overlap |
+| --- | --- | --- | --- |
+| Original: `PROVED` | `zext_inreg_8_zextload_s32`, a run of the combiner of LLVM ([forms.md](forms.md#demonstration-a-real-zextload)) | `path_store_apart`: the block between writes the next word | `overlay`: 0x11223344 at p, the byte 0xaa at p+1, then a load |
+| One change: `REFUTED` | `G_SEXTLOAD` for `G_ZEXTLOAD` | `path_store_part`: the block between writes one byte of the word | `overlay_moved`: p+2 for p+1 |
+| Only memory shows the error: `REFUTED` | | `forward_deleted`: the result is equal, and the store is removed | `overlay_moved_memory`: no result |
+| Without the premise | No memory operand: no verdict, `missing-memory-operand` | `path_store_any`: nothing separates the two pointers, and the pair is `REFUTED`. A fact of one edge only: Lean refuses the proposal (`test_stores.Kernel`) | The changed byte is not removed from the known word: strict replay refuses the evidence (`test_stores.Overlap`) |
+| Tests | `test_historical_loads.Demonstration` | `test_stores.Paths`, `test_resize.Forward` | `test_stores.Overlap` |
+
 ### Examples
 
 | Verdict | Pair | Reason |
@@ -71,7 +104,7 @@ exact bits of floating-point numbers, and addresses below and behind an object o
 
 ## Historical verdicts
 
-| Metric | Base of Phase 2.8 | Stage D |
+| Metric | Base of Phase 2.8 | Release |
 | --- | --- | --- |
 | Functions | 771 | 771 |
 | Functions with GMIR changes | 580 | 553 |
@@ -121,6 +154,7 @@ A report row lists the conditions of its claim in `assumptions`. A count of clai
 | Condition | Corpus | Workloads |
 | --- | --- | --- |
 | No other agent changes the memory, and each byte is defined or poison | 34 of 234 claims | 72 of 81 |
+| `memory-constants:space-4-is-not-written-through-space-0-or-1` | 0 | 0 |
 | `symbol-has-one-address` | 1 | 0 |
 | `frame-index-has-one-address` | 0 | 0 |
 | `memory-copies:partly-undefined-source-undefines-destination` | 0 | 0 |
@@ -135,31 +169,31 @@ time is the median. The peak is the largest process. With one to three runs, no 
 
 | Workload | Runs | Wall old, s | Wall new, s | CPU old, s | CPU new, s | CPU ratio | Peak old, MB | Peak new, MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Small rewrite | 3 | 4.42 | 4.58 | 4.65 | 4.69 | 1.01 | 1594 | 1633 |
-| Arithmetic with flags | 3 | 7.05 | 7.11 | 7.8 | 7.97 | 1.02 | 1618 | 1664 |
-| Choices | 3 | 8.9 | 8.99 | 11.08 | 11.21 | 1.01 | 1619 | 1669 |
-| Two results | 3 | 6.59 | 6.72 | 11.74 | 11.86 | 1.01 | 1703 | 1752 |
-| Bit fields | 3 | 7.21 | 7.25 | 9.11 | 9.2 | 1.01 | 1720 | 1762 |
-| Several blocks | 3 | 4.5 | 4.63 | 4.91 | 5.14 | 1.05 | 1603 | 1640 |
-| Loop (`count_mask`) | 3 | 5.44 | 5.51 | 6.31 | 6.52 | 1.03 | 1622 | 1671 |
-| 512 instructions | 3 | 42.96 | 45.39 | 104.68 | 110.6 | 1.06 | 3389 | 3565 |
-| Local change, empty cache | 1 | 30.19 | 35.03 | 100.9 | 100.9 | 1.00 | 2456 | 2623 |
-| Local change, warm cache | 3 | 9.59 | 9.7 | 8.29 | 8.69 | 1.05 | 2456 | 2638 |
-| Strict replay: small rewrite | 1 | 2.34 | 2.3 | 2.53 | 2.47 | 0.98 | 1591 | 1633 |
-| Strict replay: flags | 1 | 3.59 | 3.62 | 3.83 | 3.88 | 1.01 | 1607 | 1624 |
-| Strict replay: choices | 1 | 4.05 | 4.02 | 4.8 | 4.78 | 1.00 | 1632 | 1667 |
-| Strict replay: two results | 1 | 4.97 | 4.98 | 7.63 | 7.56 | 0.99 | 1690 | 1767 |
-| Strict replay: bit fields | 1 | 4.63 | 4.8 | 5.31 | 5.47 | 1.03 | 1708 | 1758 |
-| Strict replay: several blocks | 1 | 2.47 | 2.58 | 2.75 | 2.88 | 1.05 | 1597 | 1641 |
-| Strict replay: loop | 1 | 2.82 | 2.99 | 3.36 | 3.54 | 1.05 | 1614 | 1663 |
-| Strict replay: 512 instructions | 1 | 43.74 | 45.0 | 106.43 | 111.17 | 1.04 | 3376 | 3556 |
+| Small rewrite | 3 | 4.57 | 4.62 | 4.52 | 4.55 | 1.01 | 1603 | 1652 |
+| Arithmetic with flags | 3 | 7.33 | 7.55 | 7.7 | 7.72 | 1.00 | 1617 | 1664 |
+| Choices | 3 | 9.66 | 9.68 | 11.06 | 11.16 | 1.01 | 1622 | 1667 |
+| Two results | 3 | 8.13 | 7.68 | 11.64 | 11.75 | 1.01 | 1699 | 1767 |
+| Bit fields | 3 | 8.08 | 7.81 | 9.19 | 9.43 | 1.03 | 1720 | 1763 |
+| Several blocks | 3 | 5.56 | 5.17 | 4.92 | 4.99 | 1.01 | 1604 | 1644 |
+| Loop (`count_mask`) | 3 | 6.44 | 6.14 | 6.1 | 6.16 | 1.01 | 1620 | 1662 |
+| 512 instructions | 3 | 49.96 | 52.02 | 104.68 | 107.99 | 1.03 | 3391 | 3607 |
+| Local change, empty cache | 1 | 32.84 | 31.69 | 101.32 | 105.34 | 1.04 | 2450 | 2620 |
+| Local change, warm cache | 3 | 8.27 | 7.81 | 8.47 | 8.64 | 1.02 | 2459 | 2625 |
+| Strict replay: small rewrite | 1 | 2.87 | 2.59 | 2.37 | 2.4 | 1.01 | 1603 | 1626 |
+| Strict replay: flags | 1 | 3.92 | 4.09 | 3.83 | 3.79 | 0.99 | 1629 | 1677 |
+| Strict replay: choices | 1 | 5.23 | 4.17 | 4.63 | 4.56 | 0.98 | 1629 | 1664 |
+| Strict replay: two results | 1 | 6.26 | 5.96 | 7.67 | 7.49 | 0.98 | 1682 | 1740 |
+| Strict replay: bit fields | 1 | 6.95 | 6.69 | 5.26 | 5.57 | 1.06 | 1720 | 1749 |
+| Strict replay: several blocks | 1 | 3.08 | 2.6 | 2.68 | 2.71 | 1.01 | 1599 | 1599 |
+| Strict replay: loop | 1 | 3.75 | 3.22 | 3.23 | 3.25 | 1.01 | 1620 | 1659 |
+| Strict replay: 512 instructions | 1 | 53.35 | 55.04 | 96.59 | 102.39 | 1.06 | 3375 | 3569 |
 
 - Each result is `PROVED` or `ACCEPTED` with both revisions.
 - Each workload ran alone, with both revisions at the same time.
-- The corpus needs 873 s of CPU time and not 477 s: 94 more functions have a proof, and 15 more get to the search. About 92 s of it are
-  the one check of the new library by `leanchecker`, in the first command. This check also has the largest peak, 3172 MB. The next one is
-  1976 MB. The base has 2996 MB.
-- The chains of 29, 209, 10,009 and 100,009 instructions are `PROVED` in both modes, on the same host with other jobs. The longest one needs
+- The corpus needs 774 s of CPU time and not 427 s: 94 more functions have a proof, and 15 more get to the search. The largest
+  process has 1971 MB, and the base has 1730 MB. In these runs the check of the library by `leanchecker` used its saved result.
+- The chains of 29, 209, 10,009 and 100,009 instructions are `PROVED` in both modes. This run is of stage D, on the same host with other jobs, and
+  Release did not run it again. The longest one needs
   364 s and 56.3 GB in one file, and 258 s and 50.3 GB in chunks (1 GB is 10^9 bytes).
 
 ## Trusted parts
@@ -204,6 +238,10 @@ A correct pair without a verdict is a limit and no error. No acceptance item and
 - **Real pairs of the combiners.** The range of an intrinsic, and one division instruction for two ([memory.md](memory.md)).
 - **A store that only the new side has**, also into an object of the function (`above_added_store`).
 - **One copy as two copies with their own tests** (`split_copy`). In local memory it is proved.
+- **A copy or a move of 8 or 16 bytes as words, directly after a store to its source** (`copy_known_source`, `move_known_source`). The
+  search does not relate the stored value to the loaded words, so the correct pair is `UNKNOWN`. Without this store, or with a store to
+  the destination or to another memory, the pair is proved. The stage Release found this with the first version of `width_cases.py`.
+- **An addition of 0 to the address of the first word of a fill** has no proof. The Legalizer does not write it.
 - **Free high bits.** A refutation needs a reader that ignores them ([composition.md](composition.md#choices-of-the-old-side)).
 - **Poison or fresh bytes.** A counterexample that needs a poison byte of the entry state has no verdict, because the Legalizer makes such
   loads itself. `part_of_wide` is an example. A fresh byte of an object is `undef` in LangRef, and it gives no counterexample.
@@ -272,6 +310,13 @@ Each deferred finding of Phase 2.8 has one of these results.
 | F28-066 | `test_memory_acceptance.Lanes` |
 | F28-067 | `overlap`: `overlap_known`, `overlap_down`, `overlap_path` |
 | F28-068 | No defect of the source. The number of groups depends on the matrix, and this record gives none |
+| F28-069 | Fixed by Release: `test_memory_acceptance.Cache` has the isolation marker, and the check also sees `region_replay.strict` without a call |
+| F28-070 | Fixed by Release: `shared_each_path` in `load_cases.py` and `path_condition` in `memory_context_cases.py`, each with a refutation |
+| F28-071 | Fixed by Release: the report row and the contract name the condition of constant memory (`test_free.Values`) |
+| F28-072 | Fixed by Release: the renderer refuses a refutation that must enumerate more than 14 free bits. No test needs a time limit |
+| F28-073 | Fixed by Release: [record.py](record.py) compares this record with the gate, and `test_memory_record.py` shows that it finds a difference |
+| F28-074 | Fixed by Release: the message names the two registers that share storage |
+| F28-075 | Fixed by Release: the search tests the copy first, so the answer is `partly-undefined-copy` (`unsure_copy_other`, `join_copy_unsure_other`) |
 
 This stage also repaired two tests of stage B. `test_memory_context.py` changed a proof, and strict replay refused it because of a digest,
 before Lean read the proof. The helper now writes each digest again, and Lean refuses the proof.
@@ -296,6 +341,11 @@ python3 docs/phase26/report.py corpus .build/corpus-old .build/corpus-new --chec
 python3 docs/phase26/measure.py perf <base> .build/perf-old
 python3 docs/phase26/measure.py perf . .build/perf-new
 python3 docs/phase26/report.py perf .build/perf-old .build/perf-new
+
+# This record and the ledger against the runs. The two tables are the output of report.py.
+python3 docs/phase28/record.py run docs/phase28/acceptance.md --corpus .build/corpus-new --corpus-table <corpus.md> \
+  --perf-table <perf.md> --workloads .build/workloads
+python3 docs/phase28/record.py ledger .build/matrix
 
 # The long chains.
 GMIR_FIXED_MACHINE=1 GMIR_BENCH_OUT=.build/chains.json python3 -B -S -m unittest test_region_alignment.FixedMachine

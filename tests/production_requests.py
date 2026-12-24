@@ -100,6 +100,7 @@ COMPARED = """
     test_stores
     test_summary
     test_vector_stores
+    test_widths
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
@@ -123,7 +124,7 @@ EXCLUDED = dict(
 OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
            historical_cases="test_historical_loads", store_cases="test_stores", resize_cases="test_resize",
            summary_cases="test_summary", bulk_cases="test_bulk", composition_cases="test_composition",
-           free_cases="test_free", acceptance_cases="test_memory_acceptance")
+           free_cases="test_free", acceptance_cases="test_memory_acceptance", width_cases="test_widths")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.

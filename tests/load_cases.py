@@ -112,6 +112,23 @@ bb.2:
 S_ENDPGM 0, implicit $vgpr0
 stop"""
 
+# Each path writes $vgpr0, and the join returns it.
+WRITTEN = """bb.0:
+%o = 0
+%i:_(i1) = G_ICMP intpred(ne), %n(i32), %o
+{inside}
+G_BRCOND %i(i1), %bb.1
+G_BR %bb.2
+bb.1:
+$vgpr0 = COPY %u(i32)
+G_BR %bb.3
+bb.2:
+$vgpr0 = COPY %x(i32)
+G_BR %bb.3
+bb.3:
+S_ENDPGM 0, implicit $vgpr0
+stop"""
+
 
 def build():
     found = {}
@@ -282,6 +299,9 @@ def build():
     # In the machine these two functions are different. With two independent names the second read is the pointer again.
     again = "%w:_(p1) = COPY $vgpr0_vgpr1\n%u = zload i32 s8 %w\n$vgpr0 = COPY %u(i32)"
     shared("loop_late", LOOP.format(inside=again), LOOP.format(inside=plain + "\n$vgpr0 = COPY %u(i32)"), OPEN)
+    # Each path writes the result, and the exit is in the join.
+    shared("each_path", WRITTEN.format(inside=mask), WRITTEN.format(inside=plain), PROVED)
+    shared("each_path_wrong", WRITTEN.format(inside=small), WRITTEN.format(inside=plain), REFUTED)
     # Two correct pairs without a verdict: one path does not write the result, and a read in a later block.
     shared("stale", STALE.format(inside=mask), STALE.format(inside=plain), OPEN)
     shared("read_later", EXITS.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%a = zload i32 s8 %w\n%u = and i32 %a, 255"),

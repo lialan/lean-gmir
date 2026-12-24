@@ -31,7 +31,7 @@ The contract also has `spaces`, `pointers` (the width of the pointers of each sp
 
 | Document | Where the identity is |
 | --- | --- |
-| `ComparisonContract/v1`, revision 9 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
+| `ComparisonContract/v1`, revision 10 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
 | Semantic profile | The suffix `+sequential-memory-v3`, for each pair with a memory effect, also if the effect has no model |
 | Semantic key of a claim | The digest of the complete contract |
 | Region pairs and local statements | `contractHash` and `profile` |

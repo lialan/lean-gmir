@@ -104,7 +104,7 @@ class Production(test_flags.Pairs):
                     self.assertIn(want[name.partition("_")[0]], str(self.rows[name]))
 
 
-ARITHMETIC = "(?!round_trip|narrow_cast|wide_cast|cast_|sum_|masks?_p).*_p{}(_.*)?"
+ARITHMETIC = "(?!round_trip|narrow_cast|wide_cast|cast_|sum_|each_|masks?_p).*_p{}(_.*)?"
 
 
 @fx.real_library_check
@@ -126,8 +126,8 @@ class Integers(Production, unittest.TestCase):
 
 @fx.real_library_check
 class Each(Production, unittest.TestCase):
-    """The addition and the mask in each supported space."""
-    CASES = Group("(sum|masks)_p.*")
+    """The addition, its flags and the mask in each supported space."""
+    CASES = Group("(sum_p|masks_p|each_).*")
 
 
 @fx.real_library_check

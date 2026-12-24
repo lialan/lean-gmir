@@ -65,14 +65,22 @@ def view(name):
 
 
 def clashing(names):
-    """Two of the names are different views of one storage. The lanes of one vector shape are one view.
+    """Two of the names that are different views of one storage, or None. The lanes of one vector shape are one view.
 
     The address of an object is no register, so it shares no storage.
     """
-    views = {v for x in names if (v := view(x))}
+    views = {}
+    for x in sorted(names):
+        if v := view(x):
+            views.setdefault(v, x)
     found, owner = table({reg for reg, _ in views}), {}
-    return any(found[v[0]] is None and len(views) > 1 or any(owner.setdefault(u, v) != v for u in found[v[0]] or ())
-               for v in sorted(views, key=str))
+    for v, x in views.items():
+        if found[v[0]] is None and len(views) > 1:
+            return x, next(y for w, y in views.items() if w != v)
+        for u in found[v[0]] or ():
+            if owner.setdefault(u, v) != v:
+                return views[owner[u]], x
+    return None
 
 
 def shared_inputs(old, new):

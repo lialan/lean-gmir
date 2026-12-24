@@ -141,6 +141,10 @@ def copies():
     through = "vstore 2 i32 %v, %s, align 4\ncopy 8 %p, %s, align 4 4"
     pair("join_copy", joined("%e:_(i32) = COPY %x\n", through), joined("%e:_(i32) = COPY %x\n", "vstore 2 i32 %v, %p, align 4"), PROVED)
     pair("join_copy_wrong", joined("%e:_(i32) = COPY %x\n", through), joined("%e:_(i32) = COPY %y\n", through), REFUTED)
+    # The new lane is another number only if the sum overflows. The answer names the copy and not a missing proof.
+    pair("join_copy_unsure_other", joined("%e:_(i32) = nuw G_ADD %x, %y\n", through),
+         joined("%h1:_(i32) = G_ADD %x, %y\n%h2:_(i1) = G_ICMP intpred(ult), %h1(i32), %x\n"
+                "%e:_(i32) = G_SELECT %h2(i1), %x, %h1\n", through), OPEN)
     pair("join_copy_unsure", joined("%e:_(i32) = nuw G_ADD %x, %y\n", through), joined("%e:_(i32) = nuw G_ADD %x, %y\n", through + bulk_cases.UNUSED), OPEN)
 
     # One copy as two copies. Each new copy has its own test, and no rule removes a test of the new side (docs/phase28/bulk.md).

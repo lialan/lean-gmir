@@ -55,7 +55,11 @@ class Lanes(ModelPairs, unittest.TestCase):
         names = ["$vgpr8_vgpr9[0:2xi32]", "$vgpr8_vgpr9[1:2xi32]"]
         self.assertFalse(region_memory.clashing(names))
         for other in ("$vgpr9", "$vgpr8_vgpr9", "$vgpr8_vgpr9[0:4xi16]", "$unknown"):
-            self.assertTrue(region_memory.clashing([*names, other]), other)
+            pair = region_memory.clashing(["$vgpr0", *names, other])
+            # The answer has the two registers that share storage, so the message of the renderer names no other one.
+            self.assertIn(other, pair)
+            self.assertNotEqual(*pair)
+            self.assertNotIn("$vgpr0", pair if other != "$unknown" else ())
 
 
 @fx.real_library_check
@@ -164,6 +168,7 @@ class Entries(unittest.TestCase):
                 self.assertEqual(replayed(self, answer), Counter(x["status"] for x in tables[name].values()))
 
 
+@fx.real_library_check
 class Cache(unittest.TestCase):
     """28D10.3: a function without memory, then functions with memory that have the same changed region, with one cache."""
     WIDE = "%k = 8\n%m:_(i32) = G_MUL %x, %k\n"

@@ -22,7 +22,7 @@ INPUTS = {"%p": ("p1", "$vgpr0_vgpr1"), "%q": ("p1", "$vgpr2_vgpr3"), "%x": ("i3
 FRAME = {"%s": 0, "%t": 1}
 INDEX = {"p0": "i64", "p1": "i64", "p3": "i32", "p4": "i64", "p5": "i32"}
 # No input shares the result register here. The pairs `shared_*` of load_cases.py do.
-PLACE = {"i32": "$vgpr16", "i16": "$vgpr16", "i8": "$vgpr16", "p5": "$vgpr16", "p1": "$vgpr16_vgpr17"}
+PLACE = {"i32": "$vgpr16", "i16": "$vgpr16", "i8": "$vgpr16", "p5": "$vgpr16", "p1": "$vgpr16_vgpr17", "i64": "$vgpr16_vgpr17"}
 
 
 def operand(kind, ty, space, more=""):

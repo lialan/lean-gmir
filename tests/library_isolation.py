@@ -35,7 +35,7 @@ COMMAND_LIMIT = 2400
 PROTECTED = re.compile(r"tamper|forg|strict|replay|audit|damaged|corrupt|wrong_cache")
 # Source text (as ast.unparse writes it) of a strict replay, an argument `replay` or `verify` of a command, a
 # rejection, the audit or a direct library check. A key such as result['replay'] does not match.
-CONTENT = re.compile(r"""\bstrict\(|(?<!region_partial\.)\banswers\(|\bAdapter\(|\bcheck_cached\(|\brecheck\w*\(|logic_audit|"""
+CONTENT = re.compile(r"""\bstrict\(|\bregion_replay\.strict\b|(?<!region_partial\.)\banswers\(|\bAdapter\(|\bcheck_cached\(|\brecheck\w*\(|logic_audit|"""
                      r"""[(,]\s*['"](?:replay|verify)['"]|REPLAY_REJECTED|\bRejected\b|leanchecker""")
 
 

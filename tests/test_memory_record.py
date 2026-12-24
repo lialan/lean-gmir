@@ -1,0 +1,112 @@
+"""docs/phase28/record.py finds each difference between the acceptance record and a run, and each citation without a passed test.
+
+The run of this test is synthetic: it has exactly the numbers of the record. It starts no product command.
+"""
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "docs/phase28"))
+import record  # noqa: E402
+
+TEXT = (ROOT / "docs/phase28/acceptance.md").read_text()
+
+
+def markdown(rows):
+    return "\n".join("| " + " | ".join(r) + " |" for r in [rows[0], ["---"] * len(rows[0]), *rows[1:]]) + "\n\n"
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class Run(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        history, changes = record.tables(record.section(TEXT, "Historical verdicts"))[:2]
+        moved = [["Old", "New", "Functions", "Class"]]
+        for text, count, _ in changes[1:]:
+            old, new = (re.findall(r"`(\w+)`", x) for x in text.split(" to "))
+            moved.append([old[0], new[0], count, ""])
+        cls.corpus = markdown([["Metric", "Old", "New"], *([record.HISTORY[r[0]], *r[1:]] for r in history[1:])]) + markdown(moved)
+        performance = record.tables(record.section(TEXT, "Performance"))[0]
+        column = performance[0].index("CPU ratio")
+        cls.perf = markdown([["Workload", *map(str, range(11))], *(
+            [record.WORKLOADS[r[0]], *["1"] * 6, r[column], "1", "1", "{PROVED: 1}", "{PROVED: 1}"] for r in performance[1:])])
+        digest = re.search(r"\| Checker digest \| `(\w+)`", TEXT)[1]
+        conditions = record.tables(record.section(TEXT, "Claims with a condition"))[0][1:]
+        for column, folder in ((1, "corpus/x"), (2, "workloads/out/x/out")):
+            total = next(int(n[1]) for r in conditions if len(n := re.findall(r"\d+", r[column])) == 2)
+            rows = {f"f{k}": dict(status="PROVED", assumptions=[]) for k in range(total)}
+            for r in conditions:
+                names = re.findall(r"`([^`]+)`", r[0]) or ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison"]
+                for k in range(int(re.search(r"\d+", r[column])[0])):
+                    rows[f"f{k}"]["assumptions"] += names
+            write(cls.root / folder / "report.json", json.dumps(dict(functions=rows)))
+            write(cls.root / folder / "manifest.json", json.dumps(dict(checkerDeps=digest)))
+
+    def differences(self, text=TEXT, corpus=None, perf=None):
+        return record.compare(text, self.root / "corpus", corpus or self.corpus, perf or self.perf, self.root / "workloads")
+
+    def test_equal_numbers(self):
+        self.assertEqual(self.differences(), [])
+
+    def test_each_number_of_the_record_counts(self):
+        def next_number(m):
+            return m[1] + str(int(m[2]) + 1)
+        for name, pattern in (("Function-level `PROVED`", r"(\| Function-level `PROVED` \| \d+ \| )(\d+)"),
+                              ("`UNSUPPORTED` to `PROVED`", r"(\| `UNSUPPORTED` to `PROVED` \| )(\d+)"),
+                              ("memory-interference (corpus)", r"(\| No other agent changes the memory[^|]*\| )(\d+)"),
+                              ("range of the CPU ratios", r"(between )(\d)")):
+            with self.subTest(name):
+                text, count = re.subn(pattern, next_number, TEXT, count=1)
+                self.assertEqual(count, 1)
+                self.assertTrue(any(x.startswith(name) for x in self.differences(text)), self.differences(text))
+        text = re.sub(r"(\| Checker digest \| `)\w{4}", r"\g<1>0000", TEXT)
+        self.assertTrue(any(x.startswith("checker digest") for x in self.differences(text)))
+
+    def test_a_run_with_another_answer(self):
+        more = self.corpus.rstrip("\n") + "\n| PROVED | UNKNOWN | 1 |  |\n\n"
+        self.assertTrue(any("changes without a row" in x for x in self.differences(corpus=more)))
+        for old, new in (("{PROVED: 1} | {PROVED: 1}", "{PROVED: 1} | {UNKNOWN: 1}"), ("| small |", "| other |")):
+            self.assertTrue(self.differences(perf=self.perf.replace(old, new, 1)), new)
+        slow = re.sub(r"(\| large \|(?: 1 \|){6} )[\d.]+", r"\g<1>1.90", self.perf)
+        self.assertTrue(any(x.startswith("512 instructions") for x in self.differences(perf=slow)))
+
+
+class Ledger(unittest.TestCase):
+    PASSED = "test_a (test_x.X.test_a) ... ok\ntest_b (test_x.X.test_b)\nA text. ... note\nok\n\nRan 2 tests in 1.000s\n\nOK\n"
+
+    def faults(self, log, *evidence, name="g12-test_x-0", status="PASS"):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(Path(tmp) / "main" / f"{name}.log", log)
+            memory = dict(acceptance=dict(X=dict(subcases=[dict(id="X.1", status=status, evidence=[*evidence])])))
+            return record.ledger(memory, Path(tmp))
+
+    def test_a_passed_test(self):
+        self.assertEqual(self.faults(self.PASSED, "tests/test_x.py:X.test_a", "tests/test_x.py:X.test_b"), ([], 2))
+        self.assertEqual(self.faults(self.PASSED, "tests/test_x.py:X", "tests/test_x.py", "GMIR/Pointer.lean:x"), ([], 2))
+        self.assertEqual(self.faults("", "tests/X.lean", name="g12-lean-X"), ([], 0))
+
+    def test_no_evidence(self):
+        skipped = self.PASSED.replace("test_a) ... ok", "test_a) ... skipped 'no llc'").replace("\nOK\n", "\nOK (skipped=1)\n")
+        failed = self.PASSED.replace("\nOK\n", "\nFAILED (failures=1)\n")
+        for log, cited in ((skipped, "tests/test_x.py:X.test_a"), (failed, "tests/test_x.py:X.test_a"), (failed, "tests/test_x.py:X"),
+                           (self.PASSED, "tests/test_x.py:X.test_c"), (self.PASSED, "tests/test_x.py:Y"), ("", "tests/test_x.py"),
+                           (self.PASSED, "tests/X.lean")):
+            with self.subTest(cited, log=log[-20:]):
+                self.assertEqual(len(self.faults(log, cited)[0]), 1)
+        self.assertEqual(len(self.faults(self.PASSED, "tests/test_x.py:X.test_a", status="NOT RUN")[0]), 1)
+        self.assertEqual(len(self.faults(self.PASSED)[0]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
