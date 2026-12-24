@@ -58,11 +58,18 @@ def need(found, what):
     return found
 
 
+def makes_the_captures(llc):
+    """Another build of the same revision has another digest. Then its complete captures must be equal to the stored ones."""
+    found, _ = fc.record(llc, json.loads(fc.FORMS.read_text()))
+    stored = documents()["captures"]
+    return all(found[k] == stored[k] for k in found if k != "llcSha256")
+
+
 @functools.cache
 def compiler():
-    """The compiler of the captures: GMIR_TEST_FLOAT_LLC, or LLC if it is the same program. The digest of each one is compared."""
+    """The compiler of the captures: GMIR_TEST_FLOAT_LLC, or LLC if it is the same program."""
     want, own = documents()["captures"]["llcSha256"], os.environ.get("GMIR_TEST_FLOAT_LLC")
-    if own and (not Path(own).is_file() or fc.identity(own) != want):
+    if own and (not Path(own).is_file() or fc.identity(own) != want and not makes_the_captures(own)):
         raise AssertionError(f"GMIR_TEST_FLOAT_LLC={own} is not the compiler of docs/phase29/captures.json")
     return own or (fx.LLC if fx.LLC and Path(fx.LLC).is_file() and fc.identity(fx.LLC) == want else None)
 
