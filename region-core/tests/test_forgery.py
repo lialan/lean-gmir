@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from support import Graph, Syntax, close, evidence, flow, contract, guards
+from support import abstract_contract, Graph, Syntax, close, evidence, flow, guards
 from region_core.alignment.plan import finish
 from region_core.binding import check_binding, check_function, relate
 from region_core.canon import RegionError, digest, loads, local_id
@@ -29,7 +29,7 @@ def forge(texts, blocks, routes, pairs, edit=lambda plan, done: None):
     ids. Return the coverage status and the open gaps.
     """
     old, new = graphs(*texts)
-    made = contract.build(old, new, [dict(side="old"), dict(side="new")], "abstract")
+    made = abstract_contract(old, new)
     cuts = {a: cut(old, new, a, b, "entry" if k == 0 else "join") for k, (a, b) in enumerate(blocks)}
     arcs = []
     for a, b, left, right in routes:

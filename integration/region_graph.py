@@ -25,7 +25,7 @@ from dependencies import digests  # noqa: E402
 from family import Source  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read these names here.
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
-from region_core import schema  # noqa: E402
+from region_core import profiles, schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
 from region_core.storage import ALIAS, overlapping  # noqa: E402
 from target import Unknown, byte_order, describe  # noqa: E402
@@ -745,9 +745,8 @@ def flags_of(function):
     if isinstance(p, dict):
         def flag(k):
             v = p.get(k)
-            return v if isinstance(v, bool) or v is None else str(v) == "true"
-        return dict(isSSA=flag("isSSA"), legalized=flag("legalized"), regBankSelected=flag("regBankSelected"),
-                    selected=flag("selected"), failedISel=flag("failedISel"))
+            return v == "true" if v in ("true", "false") else v
+        return {key: flag(key) for key in profiles.STAGE_FLAGS}
     names = set(p or ())
     return dict(isSSA="IsSSA" in names, legalized="Legalized" in names, regBankSelected="RegBankSelected" in names,
                 selected="Selected" in names, failedISel="FailedISel" in names)
@@ -755,14 +754,7 @@ def flags_of(function):
 
 def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, source=None):
     """`source` is a `family.Source`. Without it no pointer and no operation that depends on the byte order has a meaning."""
-    stage = flags_of(function)
-    for k in ("isSSA", "failedISel"):
-        if stage[k] is None:
-            raise Unsupported("missing field " + k)
-    if not stage["isSSA"]:
-        raise Unsupported("expected SSA machine code")
-    if stage["failedISel"] or stage["selected"]:
-        raise Unsupported("unmodeled selection stage")
+    profiles.representation(flags_of(function))
     graph = Builder(function, side, raw_digest, profile_ref, arch).build()
     keys = {ins["id"]: ins["opKey"].split(" ")[0] for ins in graph["instrs"]}       # A hook can change the graph in place.
     for family in families.FAMILIES:
@@ -859,7 +851,7 @@ def pointers(text, name, other=None):
     return machine or None
 
 
-def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmir-pure-int-v1"):
+def build_profile(function, snapshot_text, name, compiler):
     """Describe one side. Missing required fields are errors, never defaults.
 
     The machine is the description that target.describe reads from the module
@@ -868,7 +860,7 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
     profile. An IR function without target attributes states that no CPU was
     selected.
     """
-    stage = flags_of(function)
+    representation = profiles.representation(flags_of(function))
     target, problem = embedded_target(snapshot_text)
     if target is None:
         raise Unsupported("target-unknown: " + problem)
@@ -895,7 +887,7 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
     return schema.check(dict(
         schema="TargetProfile/v1", revision=schema.load("TargetProfile/v1")[0],
         targetId=f"{target['triple']}/{attributes.get('target-cpu', 'unspecified')}", isaRevision=na, waveSize=wave, features=features,
-        representation=dict(kind="gmir", registerBanks="ignored", stage=stage), abi="abstract-physical-copies",
+        representation=representation, abi="abstract-physical-copies",
         entry="physical copies at entry", observations="observationRule",
         semantics=dict(profile=HEADER["profile"], llvm=HEADER["llvm"], protocol=HEADER["protocol"]), decoder=na,
         effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],

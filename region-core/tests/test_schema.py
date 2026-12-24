@@ -4,7 +4,7 @@ import json
 import unittest
 
 from support import CORE
-from region_core import evidence, schema
+from region_core import evidence, profiles, schema
 from region_core.canon import RegionError, canonical, digest, expand, intervals, loads
 
 KINDS = sorted(json.loads(p.read_text())["schema"] for p in (CORE / "schema").glob("*.json"))
@@ -26,7 +26,12 @@ class Schemas(unittest.TestCase):
     def minimal(self, kind):
         path, = (p for p in (CORE / "schema").glob("*.json") if json.loads(p.read_text())["schema"] == kind)
         spec = json.loads(path.read_text())
-        return dict(fixture(spec["body"], spec.get("defs", {})), schema=kind, revision=spec["revision"])
+        doc = dict(fixture(spec["body"], spec.get("defs", {})), schema=kind, revision=spec["revision"])
+        if kind == "ComparisonContract/v2":
+            rep = profiles.representation(dict.fromkeys(profiles.STAGE_FLAGS, False) | {"isSSA": True})
+            doc.update(profiles.resolve([rep, rep], False))
+            doc["fragment"]["memory"] = False
+        return doc
 
     def test_four_errors(self):
         self.assertGreaterEqual(len(KINDS), 18)

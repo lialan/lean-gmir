@@ -6,7 +6,7 @@ certificates. Every rejection names the field that failed.
 from pathlib import Path
 
 from . import contract as contracts
-from . import evidence, instances, proofplan, schema
+from . import evidence, instances, profiles, proofplan, schema
 from .binding import BindingError, check_binding, check_function, demand, guarded, relate
 from .binding.audit import check_loops
 from .canon import digest, local_id, sha256
@@ -16,7 +16,7 @@ from .relations import duties_of, offered, port_cuts, required
 
 KINDS = {
     "capture.json": "Capture/v1", "profile.old.json": "TargetProfile/v1", "profile.new.json": "TargetProfile/v1",
-    "graph.old.json": "FlowGraph/v1", "graph.new.json": "FlowGraph/v1", "contract.json": "ComparisonContract/v1",
+    "graph.old.json": "FlowGraph/v1", "graph.new.json": "FlowGraph/v1", "contract.json": "ComparisonContract/v2",
     "alignment.json": "AlignmentPlan/v1", "regions.json": "RegionSet/v1", "coverage.json": "Coverage/v1",
     "relations.json": "RelationSet/v1", "proof-plan.json": "ProofPlan/v1", "instances.json": "InstanceRecords/v1"}
 # Present only when Lean checked the theorem about the whole function.
@@ -297,7 +297,7 @@ def report(regions, records, jobs, gaps, results, stale, contract, function=None
     # Each claim about memory names its execution scope and its interference assumption.
     scope = {k: v for k, v in contract.items() if k == "memory"}
     return dict(
-        status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
+        **profiles.summary(contract), status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
                                          assumptions=contracts.assumptions(contract),
                                          conclusion=function["conclusion"], **scope) if function else dict(
             status="REFUTED", theorem=refutation["theorem"], scope="Function", inputs=refutation["inputs"],

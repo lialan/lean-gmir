@@ -105,7 +105,8 @@ class Kernel(unittest.TestCase):
         self.assertEqual((contract["observations"], contract["memory"]["spaces"]), ([], [3]))
         self.assertEqual({k: contract["memory"][k] for k in region_memory.MODEL}, region_memory.MODEL)
         # The run names the triple and no processor. The contract says so, and the claim does not depend on the processor.
-        self.assertEqual((contract["target"]["status"], contract["target"]["differs"], contract["target"]["statements"]),
+        target = contract["targetCompatibility"]
+        self.assertEqual((target["status"], target["differs"], target["statements"]),
                          ("open", [], "target-independent"))
         self.assertIn("amdgpu9.00-amd-amdhsa", json.loads((FIXTURE / "provenance.json").read_text())["run"])
 

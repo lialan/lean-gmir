@@ -177,9 +177,20 @@ def cuts(args, text, hints=()):
     return ["legalizer", bank]
 
 
-# Legalized, RegBankSelected, Selected in pipeline order.
-STAGES = [("false", "false", "false"), ("true", "false", "false"),
-          ("true", "true", "false"), ("true", "true", "true")]
+def staged(lines, function, cut):
+    """Check snapshot properties and the stage promised by the pipeline cut."""
+    from region_graph import flags_of
+    from region_core import profiles
+    from region_core.canon import RegionError
+    flags = flags_of(function)
+    try:
+        profiles.representation(flags)
+    except RegionError:
+        return None
+    passes = cut.partition("=")[2].split(",")
+    if "instruction-select" in passes or ("legalizer" in passes and not flags["legalized"]):
+        return None
+    return (lines, int(flags["legalized"]) + int(flags["regBankSelected"])) if lines else None
 
 
 def functions(text, cut, *, forward=False, banked=False):
@@ -193,16 +204,7 @@ def functions(text, cut, *, forward=False, banked=False):
         body = re.search(r"^body: *\|\n(.*?)^\.\.\.", doc, re.M | re.S)
         lines = [s.strip() for s in body[1].splitlines() if s.strip()] if body else []
         if forward:
-            # Only full llc dumps identify both the SSA and selection stages.
-            keys = ("legalized", "regBankSelected", "selected")
-            stage = tuple(flags.get(k) for k in keys)
-            valid = (flags.get("isSSA") == "true" and flags.get("failedISel") == "false"
-                     and stage in STAGES)
-            if "legalizer" in cut.partition("=")[2].split(","):
-                valid = valid and stage[0] == "true"
-            if "instruction-select" in cut.partition("=")[2].split(","):
-                valid = valid and stage[2] == "true"
-            result[name[1]] = (lines, STAGES.index(stage)) if valid and lines else None
+            result[name[1]] = staged(lines, dict(properties=flags), cut)
         else:
             expected = dict(failedISel="false", selected="false", regBankSelected="false",
                             legalized="false" if cut in ("ir-translator", "legalizer") else "true")
@@ -424,7 +426,7 @@ def validate(args):
 
 def dump_functions(text):
     """Read a YAML snapshot or one complete debug dump per machine function."""
-    from region_graph import flags_of, read_functions
+    from region_graph import read_functions
     from region_capture import instruction_lines
     result = functions(text, "dump", forward=True)
     names = re.findall(r"^# Machine code for function (.+?): .*", text, re.M)
@@ -435,11 +437,7 @@ def dump_functions(text):
     parsed = read_functions(text)
     require(list(parsed) == names, "inconsistent machine dump")
     for name, function in parsed.items():
-        flags = flags_of(function)
-        stage = tuple(str(flags[k]).lower() for k in ("legalized", "regBankSelected", "selected"))
-        valid = flags["isSSA"] and not flags["failedISel"] and stage in STAGES
-        body = list(instruction_lines(function))
-        result[name] = (body, STAGES.index(stage)) if valid and body else None
+        result[name] = staged(list(instruction_lines(function)), function, "dump")
     return result
 
 
@@ -478,7 +476,8 @@ def queue_pair(batch, name, left, right, a, b, texts, results, source, diff_only
 
 def region_batch(directory, args):
     from regions import Batch
-    return Batch(directory, args.command, cache=not getattr(args, "no_cache", False))
+    return Batch(directory, args.command, cache=not getattr(args, "no_cache", False),
+                 requested=getattr(args, "semantic_profile", "auto"))
 
 
 def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_only, capture=None,
@@ -489,7 +488,21 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
     key = key or name
     results[key] = None
     if not left or not right:
-        results[key] = dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
+        from region_core import profiles
+        from region_graph import flags_of, read_functions
+        reason = "missing function or body in snapshot"
+        for side, part, text in zip(("source", "target"), (left, right), texts):
+            if part:
+                continue
+            try:
+                function = read_functions(text).get(name)
+                if function:
+                    profiles.representation(flags_of(function))
+                    reason = "missing body or incompatible pipeline stage"
+            except ValueError as exc:
+                reason = f"{side}: {exc}"
+                break
+        results[key] = dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right), reason=reason)
         return
     if diff_only:
         # Each side is (lines, pass stage). The stage alone is not a change of the function.

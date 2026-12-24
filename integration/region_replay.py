@@ -20,7 +20,7 @@ import region_program
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
-from region_core import contract, evidence, schema
+from region_core import contract, evidence, profiles, schema
 from region_core.contract import observes_memory
 from region_core.graph.model import Graph, content_digest
 from worker import HEADER, evaluate_for, run_tree
@@ -73,10 +73,8 @@ def semantic_profile(old, new):
     for family in families.FAMILIES:
         if family.pair:
             family.pair(old, new)
-    more = region_memory.PROFILE if region_memory.present([old.doc, new.doc]) else ""
-    if old.loops or new.loops or old.irreducible or new.irreducible:
-        return "gmir-loop-u32-v1" + more
-    return ("gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1") + more
+    memory = any(region_memory.has_effect(g.doc) or region_memory.has_pointer(g.doc) for g in (old, new))
+    return profiles.profile_name(memory, region_memory.PROFILE)
 
 
 def revision(capture):

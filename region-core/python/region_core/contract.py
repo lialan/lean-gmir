@@ -1,5 +1,5 @@
 """Freeze what two programs must agree on before any search starts."""
-from . import schema
+from . import profiles as semantics, schema
 from .canon import digest, require
 from .graph.relate import exit_form
 from .storage import shared_inputs
@@ -55,7 +55,7 @@ def target_gaps(contract):
     Strict replay reads the gaps from the recorded contract, which it also builds again. So evidence from
     before one of these rules fails.
     """
-    found = contract["target"]
+    found = contract["targetCompatibility"]
     names = (["target-mismatch"] if found["status"] == "different" else []) + (
         ["contradictory-target"] if any(x.startswith("contradictory ") for x in found["gaps"]) else []) + (
         ["register-overlap"] if register_overlap(contract) else [])
@@ -143,7 +143,7 @@ def memory_gaps(contract):
     return [] if accesses == "none" or accesses == "modeled" and observes_memory(contract) else ["memory-semantics"]
 
 
-def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=None, placement=None):
+def interface(old, new, *, conclusion=REFINES, memory=None, placement=None):
     """Derive inputs and ordered observations from both graphs.
 
     `memory` is the memory part that the adapter derives from both graphs and both profiles, or None if neither
@@ -174,12 +174,27 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
     # `admissible` is a conjunction of conditions on the entry state. The empty one admits each
     # state. The total conclusion holds on the entry states where each input is defined.
     admissible = {"and": [] if conclusion == REFINES else [dict(defined=x["slot"]) for x in inputs]}
-    return schema.stamp("ComparisonContract/v1", direction=DIRECTION, conclusion=conclusion,
-                        semanticProfile=semantic_profile, admissible=admissible, entry=dict(inputs=inputs),
-                        observations=observations, events=[],
+    return dict(direction=DIRECTION, conclusion=conclusion, admissible=admissible, entry=dict(inputs=inputs),
+                observations=observations, events=[], graphs=dict(old=old.digest, new=new.digest),
+                **{k: v for k, v in dict(memory=memory, placement=placement).items() if v is not None})
+
+
+def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=None, placement=None, requested="auto"):
+    """Freeze the adapter's reviewed semantics before alignment or search."""
+    fields = interface(old, new, conclusion=conclusion, memory=memory, placement=placement)
+    for profile in profiles:
+        schema.check(profile, "TargetProfile/v1")
+    resolved = semantics.resolve([p["representation"] for p in profiles], memory is not None, requested)
+    require(semantic_profile == resolved["semanticProfile"], "contract.semanticProfile: unreviewed model")
+    kind = "loop" if old.loops or new.loops or old.irreducible or new.irreducible else (
+        "acyclic-cfg" if len(old.blocks) > 1 or len(new.blocks) > 1 else "expression")
+    # Full target documents include the ABI, layout, opcode table, model versions and provenance.
+    machines = {k: {f: p[f] for f in ("targetId", "waveSize", "abi", "modelPin", "observationRule")}
+                for k, p in zip(("old", "new"), profiles)}
+    return schema.stamp("ComparisonContract/v2", **fields, **resolved, machines=machines,
+                        fragment=dict(kind=kind, memory=memory is not None),
                         profiles=dict(old=digest(profiles[0]), new=digest(profiles[1])),
-                        target=target(profiles), graphs=dict(old=old.digest, new=new.digest),
-                        **{k: v for k, v in dict(memory=memory, placement=placement).items() if v is not None})
+                        targetCompatibility=target(profiles))
 
 
 # Only a refutation needs this one: it shows one place of a symbol, and a linker must be able to select it.

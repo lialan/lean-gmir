@@ -11,6 +11,14 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## Phase 2.10 A
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `integration/gisel.staged`, `core/profiles.representation` | f | Check the printed pipeline flags and the requested pass cut. |
+| `core/profiles.resolve`, `profile_name`, `check` | f | Validate both representations and the fixed model identifiers against the reviewed GMIR pair. |
+| `core/contract.interface`, `build`, `integration/region_replay.semantic_profile` | f | Use graph entry reads, ordered exits, loops, pointer types and effects before search. |
+
 ## Phase 2.9 Dcore
 
 These functions use the existing instruction families and solver. The paths in

@@ -96,6 +96,7 @@ COMPARED = """
     test_region_report
     test_region_schedule
     test_regions
+    test_semantic_profiles
     test_resize
     test_scalar_pairs
     test_shifts

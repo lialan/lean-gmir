@@ -1,0 +1,77 @@
+# Phase 2.10 A · ComparisonContract/v2
+
+The accepted base is `5edee96e850e054964a4fd222a1f4f6e7f57a612`.
+The [ledger](ledger.json) uses the line numbers of the 2026-12-24 assignment.
+Each data row and checkbox has one owner. Implemented rows await the driver's
+review and gate. Later stages retain their original acceptance criteria.
+
+## Comparing snapshots
+
+```sh
+gmir diff before.mir after.mir --semantic-profile auto --forward --output result
+gmir replay --strict --evidence result
+```
+
+Omitting the option selects `auto`. The same option is available on `pass`
+and `offline`. An explicit `gmir-v1` still requires the same checks on each
+snapshot. The ordinary two-direction diff checks two directed claims.
+Standalone rewrite commands retain their existing statement protocol.
+
+| Record | How to read the evidence |
+| --- | --- |
+| Representation | Each endpoint records GMIR and the SSA, legalized, bank selection, instruction selection and failed selection flags. |
+| TargetProfile | `profile.old.json` and `profile.new.json` describe the actual machines. The contract binds both digests and exposes the machine fields used in reports. The target profile's worker header identifies the decoder and model pin. |
+| SemanticProfile | Each endpoint names the GMIR version, value domain, shared entry, undef choices, FP, memory and implicit state policies. |
+| ComparisonContract | `contract.json` binds the entry mapping, admissibility, ordered observations, events, relation, conclusion, execution scope, model versions, graphs and any memory and placement premises. `targetCompatibility` carries the previous compatibility result. |
+| Proof fragment | `fragment` describes expression, acyclic CFG or loop structure and the presence of a memory part. Partitioning, solver budget and loop strategy cannot select an entry policy or change the observation. |
+
+The reviewed pair consists of two SSA GMIR snapshots before selection. Each
+can be before legalization, legalized, or legalized with register banks.
+Bank assignment does not change generic instruction semantics. Missing flags,
+bank selection without legalization, non-SSA, selected and failed selection
+states stop comparison with a reason. The separate machine checks still
+apply. A profile request cannot authorize a different machine or an unknown
+instruction. A failed proof leaves the resolved contract in force.
+
+Stage A retains the original `gmir-entry-v1` policy. Shared inputs can carry
+poison in behavioral refinement. Its empty conjunction admits every input.
+The total conclusion additionally requires each input to be defined and
+requires source termination. All-zero defined registers satisfy both register
+predicates. Ordinary physical live-in definedness belongs to B. The existing
+Lean program, choice, memory and FP relations and their checks are unchanged.
+Claims are sequential within one execution context. The memory part records
+the interference assumption and the byte observation. Its identifier is
+`sequential-memory-v3`, including for a pointer-only contract.
+
+## Identity and replay
+
+The function proof or refutation, manifest, alignment and each bound instance
+carry the digest of the complete contract. Function semantic keys normalize
+graph positions. A generic statement key identifies its universally checked
+local proposition. The persistent proof lookup also binds the semantic
+dependencies of every requesting contract, including premises, observations,
+machine profiles, mapping and model versions. This applies to initial and
+subsequent requests. Chunk keys include the same dependencies, module text,
+imports and checker digest. Graph positions and proof fragments are excluded
+from local reuse. Each application checks its own binding and composition.
+Strict replay derives the profiles, graphs and contract again from the raw
+pair, checks the files and replays the evidence independently of these caches.
+It refuses a v1 comparison contract. Regenerate from the original snapshots.
+
+## Focused reproduction
+
+Use Lean 4.37.0 and set `GMIR_PROFILE_LLC` to the AMDGPU-enabled llc at
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The tests use `LLC` when the
+override is absent. No new package is required.
+
+```sh
+lake build
+PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_semantic_profiles
+python3.13 -B tests/no_fuzzing.py
+```
+
+The pass regression feeds both verified dumps to diff and offline verification
+and compares the entire contract and the replayed fields. Changing the target
+stage to another reviewed stage and rebuilding the digests must fail at the
+raw contract check. The subtraction regression requires a replayable function
+refutation and checks cache reuse within one stage and isolation across stages.

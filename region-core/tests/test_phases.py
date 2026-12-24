@@ -3,10 +3,10 @@ from collections import Counter
 import json
 import unittest
 
-from support import execute
+from support import abstract_contract, execute
 
 from support import flow, guards
-from region_core import binding, contract, evidence, proofplan, schema
+from region_core import binding, evidence, proofplan, schema
 from region_core.alignment.plan import finish, Plan, validate
 from region_core.canon import canonical, digest, RegionError
 from region_core.closure import close
@@ -54,7 +54,7 @@ X:
 def proposal(events=False, omit_tail=False):
     old, new = (flow.graph(t.replace("  a1 =", "  %io\n  a1 =") if events else t, s)
                 for t, s in ((OLD, "old"), (NEW, "new")))
-    made = contract.build(old, new, [{}, {}], "abstract")
+    made = abstract_contract(old, new)
     pairs = [(old.index[n], new.index[n]) for n in ("P/0", "P/1", "H/0", "H/1", "H/2", "H/3", "X/0")]
     cuts, arcs = [], []
     for name, a, b, phase, role in (("P", "P", "P", "sync", "entry"), ("H", "H", "H", "sync", "header"),

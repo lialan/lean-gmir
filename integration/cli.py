@@ -69,7 +69,10 @@ def run():
     p.add_argument("--head-llc", type=Path, required=True)
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
+    from region_core.profiles import REQUESTS
     for name in ("diff", "pass", "offline"):
+        commands.choices[name].add_argument("--semantic-profile", choices=REQUESTS, default="auto",
+                                           help="require a reviewed profile on both snapshots (default: auto)")
         mode = commands.choices[name].add_mutually_exclusive_group()
         mode.add_argument("--kernel-only", action="store_true",
                           help="function theorems are checked by the kernel alone (default)")

@@ -441,8 +441,8 @@ class Refinement(unittest.TestCase):
             for name in names:
                 with self.subTest(name, mode=mode):
                     row = rows[name]
-                    self.assertEqual(row["target"]["status"], "different")
-                    self.assertEqual(row["target"]["differs"], list(dict.fromkeys([field, "provenance.machine"])))
+                    self.assertEqual(row["targetCompatibility"]["status"], "different")
+                    self.assertEqual(row["targetCompatibility"]["differs"], list(dict.fromkeys([field, "provenance.machine"])))
                     self.assertIsNone(row["function"])
                     # A local statement has no machine, so its certificate can still refute the rule.
                     self.assertIn((row["status"], row.get("reason")), [
@@ -487,7 +487,7 @@ class Refinement(unittest.TestCase):
         # The control: one ordered list on both sides is one machine, and nothing blocks a function claim.
         texts = [fx.module({"a01_narrowing": self.cases["a01_narrowing"][k]}, features=second) for k in (0, 1)]
         case = case_of(texts, "a01_narrowing")
-        self.assertEqual((case.contract["target"]["status"], case.profiles[0]["features"]),
+        self.assertEqual((case.contract["targetCompatibility"]["status"], case.profiles[0]["features"]),
                          ("same", second.split(",")))
         self.assertEqual(contract.target_gaps(case.contract), [])
 
@@ -512,7 +512,7 @@ class Refinement(unittest.TestCase):
             return case_of(texts, "a01_narrowing")
         # The control: one flag value on both sides is one machine, and nothing blocks a function claim.
         same = case(flags(1))
-        self.assertEqual((same.contract["target"]["status"], same.profiles[0]["provenance"]["machine"]["moduleFlags"]),
+        self.assertEqual((same.contract["targetCompatibility"]["status"], same.profiles[0]["provenance"]["machine"]["moduleFlags"]),
                          ("same", ['!{i32 1, !"amdgpu.xnack", i32 1}']))
         self.assertEqual(contract.target_gaps(same.contract), [])
         # The escaped name and another numbering of the nodes print as the same flag list.
@@ -540,7 +540,7 @@ class Refinement(unittest.TestCase):
                                    triple="aarch64-unknown-linux-gnu") for k in (0, 1)]
                 texts[1] = texts[1].replace('"target-features"="+sme"', f'"target-features"="+sme" "{name}"')
                 case = case_of(texts, "a01_narrowing")
-                self.assertEqual(case.contract["target"]["differs"], ["provenance.machine"])
+                self.assertEqual(case.contract["targetCompatibility"]["differs"], ["provenance.machine"])
                 self.assertEqual([g["name"] for g in contract.target_gaps(case.contract)], ["target-mismatch"])
 
     def test_a_header_that_the_tools_do_not_accept_has_no_function_claim(self):

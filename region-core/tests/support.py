@@ -12,7 +12,7 @@ import flow  # noqa: E402
 from region_core import binding, contract, evidence, proofplan  # noqa: E402
 from region_core.alignment import align  # noqa: E402
 from region_core.binding.audit import check_loops  # noqa: E402
-from region_core.canon import RegionError, canonical  # noqa: E402
+from region_core.canon import RegionError, canonical, digest  # noqa: E402
 from region_core.closure import close  # noqa: E402
 from region_core.discovery import discover  # noqa: E402
 from region_core.graph.model import Graph, load  # noqa: E402
@@ -27,10 +27,17 @@ def expected(case):
     return json.loads((CORE / "conformance" / case / "expected.json").read_text())
 
 
+def abstract_contract(old, new):
+    """Only the graph interface is needed for abstract operations with no MIR stage."""
+    return dict(contract.interface(old, new), semanticProfile="abstract",
+                profiles={s: digest(dict(side=s)) for s in ("old", "new")},
+                targetCompatibility=contract.target([{}, {}]))
+
+
 def setup(old, new, *, budget=None, **kw):
     """Align one pair with abstract profiles and the default budget."""
     used = budget or evidence.budget()
-    made = contract.build(old, new, [dict(side="old"), dict(side="new")], "abstract")
+    made = abstract_contract(old, new)
     return made, used, align(old, new, made, None, used, **kw)
 
 

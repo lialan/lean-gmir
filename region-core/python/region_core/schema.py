@@ -7,6 +7,7 @@ from functools import cache
 import json
 from pathlib import Path
 
+from . import profiles
 from .canon import RegionError
 
 ROOT = Path(__file__).resolve().parents[2] / "schema"
@@ -106,6 +107,8 @@ def check(doc, name):
     if doc.get("revision") != revision:
         fail("revision", f"expected {revision}, found {doc.get('revision')!r}")
     body(doc, "")
+    if name == "ComparisonContract/v2":
+        profiles.check(doc)
     return doc
 
 

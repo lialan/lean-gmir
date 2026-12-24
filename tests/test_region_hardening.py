@@ -308,7 +308,7 @@ class Targets(unittest.TestCase):
         pair = fx.pairs()["two_adjacent"]
         texts = [fx.module(dict(f=b), **(kw or {})) for b, kw in zip(pair, (old, new))]
         case = case_of(texts)
-        return case, case.contract["target"], {g["name"] for g in case.files["coverage.json"]["gaps"]}
+        return case, case.contract["targetCompatibility"], {g["name"] for g in case.files["coverage.json"]["gaps"]}
 
     def test_profiles(self):
         case, same, gaps = self.target()

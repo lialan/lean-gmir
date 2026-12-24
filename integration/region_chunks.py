@@ -16,7 +16,7 @@ that source into modules and compiles each module to its own `.olean` file:
 A relation R<k> becomes R_<h>, named by the hash of its definition, with a
 private copy in each module that uses it. So a module text changes only when its
 own content changes. A module is reused from the cache only when its key (the
-checker digest, its name, its text and the keys of its imports) has an entry
+checker digest, the semantic dependencies, its name, its text and the keys of its imports) has an entry
 whose stored text is byte-equal to the text and whose `.olean` has the stored
 hash. FnTop is always compiled again. The cache is trusted like any build
 output: strict replay never reads it and checks the single file again.
@@ -33,6 +33,7 @@ import time
 
 import proof
 import region_program
+from region_core import profiles
 from region_program import Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -223,10 +224,10 @@ def store(path, data):
     os.replace(out.name, path)
 
 
-def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module):
+def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, domain=""):
     """Compile the modules in `directory`, in waves of the import graph. Reuse an entry of `cache`
     only as the module docstring says. Return one row per module and the output of FnTop."""
-    salt = proof.checker_digest()
+    salt = sha(proof.checker_digest(), domain)
     keys, depth = {}, {}
     for name, text in modules.items():
         deps = re.findall(r"^import (Fn\w+)$", text, re.M)
@@ -285,7 +286,8 @@ def check_cached(doc, graphs, certificates, cache, *, timeout=600, contract=None
     timeout = min(timeout, int(os.environ.get("GMIR_LEAN_SECONDS", timeout)))
     start = time.monotonic()
     with tempfile.TemporaryDirectory() as tmp:
-        rows, output = build(modules, Path(tmp), Path(cache), timeout=timeout, jobs=jobs)
+        rows, output = build(modules, Path(tmp), Path(cache), timeout=timeout, jobs=jobs,
+                             domain=profiles.cache_domain(contract) if contract is not None else "")
     facts = region_program.accepted(output, source, sides, theorem, round(1000 * (time.monotonic() - start)))
     if facts["axioms"] != sorted(region_program.AXIOMS):
         raise Rejected("unexpected axiom")

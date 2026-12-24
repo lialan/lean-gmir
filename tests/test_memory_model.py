@@ -101,22 +101,22 @@ class Model(ModelPairs, unittest.TestCase):
 
     def test_the_schema_has_no_other_model(self):
         made = self.read("forward_apart", "contract.json")
-        schema.check(made, "ComparisonContract/v1")
+        schema.check(made, "ComparisonContract/v2")
         for key, value in OTHER.items():
             # The contract of a big-endian target names its byte order, and no claim is possible (test_memory_contract.py).
             with self.assertRaises(RegionError, msg=key):
-                schema.check(dict(made, memory=dict(made["memory"], **{key: "other" if key == "layout" else value})), "ComparisonContract/v1")
+                schema.check(dict(made, memory=dict(made["memory"], **{key: "other" if key == "layout" else value})), "ComparisonContract/v2")
             less = dict(made, memory={k: v for k, v in made["memory"].items() if k != key})
             if key == "observed":
                 # A pair with an effect without a model has no observation, and no claim.
-                schema.check(less, "ComparisonContract/v1")
+                schema.check(less, "ComparisonContract/v2")
                 self.assertEqual(contract.memory_gaps(less), ["memory-semantics"])
                 continue
             with self.assertRaises(RegionError, msg=key):
-                schema.check(less, "ComparisonContract/v1")
+                schema.check(less, "ComparisonContract/v2")
         # Evidence of the revision before this model has no complete identity.
         with self.assertRaises(RegionError):
-            schema.check(dict(made, revision=made["revision"] - 1), "ComparisonContract/v1")
+            schema.check(dict(made, revision=made["revision"] - 1), "ComparisonContract/v2")
 
     # 28D13
 
@@ -144,7 +144,7 @@ class Model(ModelPairs, unittest.TestCase):
                 if not checked:
                     # As if the schema permitted each value. Then the contract that replay derives is the barrier.
                     real = schema.check
-                    stack.enter_context(patch.object(schema, "check", lambda d, n: d if n == "ComparisonContract/v1" else real(d, n)))
+                    stack.enter_context(patch.object(schema, "check", lambda d, n: d if n == "ComparisonContract/v2" else real(d, n)))
                 rebuild(path)
                 self.refuse(path, reason, name, *what)
 

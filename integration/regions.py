@@ -30,7 +30,7 @@ from dependencies import search_digest
 from mir import Invalid, Unsupported
 from region_graph import Syntax
 from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
-from region_core import binding, contract, evidence, instances, proofplan, schema, statement
+from region_core import binding, contract, evidence, instances, profiles, proofplan, schema, statement
 from region_core.alignment import align
 from region_core.canon import InvalidProgram, RegionError, canonical, digest, sha256
 from region_core.discovery import discover
@@ -139,7 +139,7 @@ def line_seeds(before, after, trusted):
 class Case:
     """One function of one pass instance, from raw text to evidence files."""
 
-    def __init__(self, texts, name, capture, comparison, used_budget, clock):
+    def __init__(self, texts, name, capture, comparison, used_budget, clock, requested="auto"):
         self.texts, self.name, self.capture, self.comparison = texts, name, capture, comparison
         self.budget, self.clock = used_budget, clock
         self.reason, self.problem = None, "UNSUPPORTED"
@@ -154,14 +154,14 @@ class Case:
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
         self.unchanged = False
         try:
-            self.prepare()
+            self.prepare(requested)
         except (Invalid, InvalidProgram) as exc:
             # One malformed function ends its own row and no other.
             self.planner, self.reason, self.problem = None, str(exc), "INVALID_INPUT"
         except (Unsupported, region_program.Unsupported, RegionError) as exc:
             self.planner, self.reason = None, str(exc)
 
-    def prepare(self):
+    def prepare(self, requested):
         clock = self.clock
         graphs, self.functions, self.profiles = [], [], []
         with clock("parse_ms"):
@@ -176,10 +176,11 @@ class Case:
         with clock("graph_ms"):
             self.unchanged = content_digest(dict(old.doc, side="")) == content_digest(dict(new.doc, side=""))
             self.contract = contract.build(old, new, self.profiles, semantic_profile(old, new),
-                                           conclusion=conclusion(),
+                                           conclusion=conclusion(), requested=requested,
                                            memory=region_memory.contract(old.doc, new.doc, self.profiles),
                                            placement=region_pointer.placement(old, new))
             self.files["contract.json"] = self.contract
+            self.cache_domain = profiles.cache_domain(self.contract)
         with clock("seeds_ms"):
             trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
             self.files["seeds.json"] = locate_changes(old, new, digest(self.contract),
@@ -916,11 +917,10 @@ class Case:
         if boundary := float_boundary.found(*graphs):
             item["floatBoundary"] = boundary
         item.update(
-            comparison=self.comparison, direction=contract.DIRECTION,
-            conclusion=self.contract["conclusion"] if self.planner else conclusion(),
+            comparison=self.comparison,
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
             regions=self.rows,
-            target=self.contract["target"] if self.planner else None,
+            **(profiles.summary(self.contract) if self.planner else dict(direction=contract.DIRECTION, conclusion=conclusion())),
             **({k: v for k, v in self.contract.items() if k == "memory"} if self.planner else {}),
             assumptions=(self.function if self.composed or self.refuted else {}).get(
                 "assumptions", contract.assumptions(self.contract)) if self.planner else [],
@@ -992,7 +992,8 @@ class Batch:
     """Collect the goals of one command, prove them once and write evidence."""
 
     def __init__(self, directory, command, *, cache=True, used_budget=None, clock=None, equiv=False, explain=False,
-                 reverse_diagnostics=False):
+                 reverse_diagnostics=False, requested="auto"):
+        self.requested = requested
         self.reverse_diagnostics = reverse_diagnostics
         self.equiv, self.explain = equiv, explain
         self.directory, self.command = directory, command
@@ -1005,7 +1006,7 @@ class Batch:
 
     def add(self, texts, name, capture, comparison, put, limit=None):
         """Queue one function. `put` receives its finished report row."""
-        case = Case(texts, name, capture, comparison, self.budget, self.clock)
+        case = Case(texts, name, capture, comparison, self.budget, self.clock, self.requested)
         self.cases.append((case, put, limit))
         return case
 
@@ -1047,25 +1048,28 @@ class Batch:
             found = [(c, p) for c, p in zip(cases, pool.map(lambda case: case.propose_context(), cases)) if p]
         for case, proposal in found:
             case.contextual += proposal.texts()
-        self.prove_texts([t for _, p in found for t in p.texts()], "context")
+        self.prove_texts([(c, t) for c, p in found for t in p.texts()], "context")
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             list(pool.map(lambda x: x[0].compose_context(self.directory, x[1], self.answers), found))
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
-        return self.prove_texts([t for case in cases for _, t in case.goals()], "realigned")
+        return self.prove_texts([(case, t) for case in cases for _, t in case.goals()], "realigned")
 
     def plan_choices(self, cases):
         """Prove the statements about choices of all functions together: each batch checks the library once."""
-        self.prove_texts([t for case in cases for t in case.plan_choices()], "choices")
+        self.prove_texts([(case, t) for case in cases for t in case.plan_choices()], "choices")
 
     def prove_texts(self, requests, kind):
         """Prove the statements that have no answer yet. `kind` names the row of the counts in `rewrites`."""
         from verify import verify_batch
-        texts, submitted = list(dict.fromkeys(t for t in requests if t not in self.answers)), set()
+        domains = {}
+        for case, text in requests:
+            domains.setdefault(text, set()).add(case.cache_domain)
+        texts, submitted = [t for t in domains if t not in self.answers], set()
         if texts:
             # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
-            keys = {t: digest(dict(rewrite=t, checkerDeps=proof.checker_digest())) for t in texts}
+            keys = {t: digest(dict(rewrite=t, domains=sorted(domains[t]), checkerDeps=proof.checker_digest())) for t in texts}
             try:
                 with self.clock("cache_ms"):
                     hits = {t: self.store.get(keys[t], dict(rewrite=t)) for t in sorted(texts, key=keys.get)}
@@ -1084,7 +1088,7 @@ class Batch:
         if requests:
             # A later alignment round can ask again, so the counts of one kind are sums. `distinct` counts a text once.
             asked, sent = self.later.setdefault(kind, ([], set()))
-            asked += requests
+            asked.extend(t for _, t in requests)
             sent |= submitted
             self.rewrites[kind] = rewrite_stats(asked, sent)
         return set(texts)
@@ -1121,14 +1125,18 @@ class Batch:
         from verify import verify_batch
         if (self.equiv or self.reverse_diagnostics) and self.cases:
             raise ValueError("function equivalence requires two directed contracts")
-        owners, local = {}, []
+        owners, domains, local = {}, {}, []
         for case, *_ in self.cases:
             for rid, text in case.goals():
                 local.append(text)
                 owners.setdefault(text, (case, rid))
+                domains.setdefault(text, set()).add(case.cache_domain)
         known = {}
         with self.clock("cache_ms"):
-            keys = {text: case.key(rid) for text, (case, rid) in owners.items()}
+            # The same universal statement can be checked once for several instances.
+            # A cache hit must match every requesting contract, including its premises.
+            keys = {t: digest(dict(statement=case.key(rid), domains=sorted(domains[t])))
+                    for t, (case, rid) in owners.items()}
             for text in sorted(owners, key=lambda t: (keys[t], t)):
                 case, rid = owners[text]
                 hit = self.store.get(keys[text], case.statements[rid]["dag"])
