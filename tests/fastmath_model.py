@@ -8,11 +8,13 @@ LangRef.md at the model pin:
     nsz          "treat the sign of a zero argument or zero result as insignificant"
     nneg         poison for a negative operand of G_UITOFP
     contract     a product and a sum with the flag are one fused operation
-    reassoc      the operands of a chain of sums, or of products, in each order and with each grouping. Each link has the flag
+    reassoc      the operands of a chain of sums, or of products, in each order and with each grouping. Each link has the flag. A
+                 difference is a sum with the negated operand
     arcp         a / b is a * (1 / b), a / (b / c) is a * (c / b), and the same from the right to the left
 
 A rewrite changes only the result of its last instruction: an inner result keeps its value for its other users. The tests of `nnan`
-and `ninf` read the original values. `afn` has no other result here, because the pin has no text for one. So `verdict` has no
+and `ninf` read the original values. So a register has two values: the one that a user sees, and the one of the same execution without
+any rewrite. Only the first one is observed. `afn` has no other result here, because the pin has no text for one. So `verdict` has no
 answer for a pair in which the new value needs `afn` or another rewrite: the caller lists these pairs.
 """
 import itertools
@@ -23,8 +25,8 @@ import float_reference as ref
 from float_model import POISON
 
 FLAGS = "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "nneg", "nofpexcept"
-CHAINS = "G_FADD", "G_FMUL"
-RESULT_ONLY = "G_SELECT", "G_SITOFP", "G_UITOFP"
+CHAINS = dict(G_FADD="G_FADD", G_FSUB="G_FADD", G_FMUL="G_FMUL")
+SPELLED = dict(s32="f32", s1="i1")      # Older MIR. A number of 32 bits has one format.
 
 
 def parse(lines):
@@ -39,7 +41,8 @@ def parse(lines):
             flags.add(words.pop(0))
         code = " ".join(words)
         name, _, ty = left.partition(":_(")
-        found.append((name, ty.rstrip(")") or None, flags, words[0], re.findall(r"[%$]\w+", code), code))
+        ty = ty.rstrip(")")
+        found.append((name, SPELLED.get(ty, ty) or None, flags, words[0], re.findall(r"[%$]\w+", code), code))
     return found
 
 
@@ -80,12 +83,16 @@ class Function:
         self.code = parse(lines)
         self.made = {i[0]: i for i in self.code if i[0].startswith("%")}
 
-    def leaves(self, name, op):
-        """The operands of the chain that ends at `name`."""
-        _, _, flags, own, args, _ = self.made[name]
-        assert own == op and "reassoc" in flags
-        return [y for x in args for y in (
-            self.leaves(x, op) if x in self.made and self.made[x][3] == op and "reassoc" in self.made[x][2] else [x])]
+    def leaves(self, name, negative=False):
+        """The operands of the chain that ends at `name`, each one with its sign."""
+        op, args = self.made[name][3:5]
+        found = []
+        for k, x in enumerate(args):
+            sign = negative ^ (op == "G_FSUB" and k == 1)
+            inner = self.made.get(x)
+            linked = inner and "reassoc" in inner[2] and CHAINS.get(inner[3]) == CHAINS[op]
+            found += self.leaves(x, sign) if linked else [(x, sign)]
+        return found
 
     def by(self, name, op, flag):
         """The operands of the instruction `op` with the flag that made the value, or None."""
@@ -95,7 +102,7 @@ class Function:
         return i[4] if i and i[3] == op and flag in i[2] else None
 
     def rewrites(self, i, regs, target):
-        """The results of the other expressions."""
+        """The results of the other expressions. `regs` has the values that the users see."""
         name, ty, flags, op, args, _ = i
         found = []
 
@@ -112,10 +119,11 @@ class Function:
                     if op == "G_FSUB" and k == 1:
                         a = run("G_FNEG", a)
                     found += run("G_FMA", a, b, c)
-        if "reassoc" in flags and op in CHAINS and len(leaves := self.leaves(name, op)) > 2:
+        if "reassoc" in flags and op in CHAINS and len(leaves := self.leaves(name)) > 2:
             assert len(leaves) == 3, "a longer chain has more forms"
+            op = CHAINS[op]
             for order in itertools.permutations(leaves):
-                a, b, c = ([regs[x]] for x in order)
+                a, b, c = (run("G_FNEG", [regs[x]]) if negative else [regs[x]] for x, negative in order)
                 found += run(op, run(op, a, b), c) + run(op, a, run(op, b, c))
         if "arcp" in flags and op == "G_FDIV":
             a, b = ([regs[x]] for x in args)
@@ -134,56 +142,78 @@ class Function:
         return found
 
     def results(self, i, regs, target):
+        """The pairs (value, original value) of one instruction. `regs` has these pairs."""
         _, ty, flags, op, args, code = i
-        xs = [regs[a] for a in args]
+        xs, originals = ([regs[a][k] for a in args] for k in (0, 1))
         source = self.made[args[0]][1] if args and args[0] in self.made else ty
+
+        def one(f):
+            """An instruction with one result for each operand list."""
+            return [(f(xs), f(originals))]
+
+        def tested(pairs, *operands):
+            """The pairs, and poison for each one with an original value that breaks a flag."""
+            bad = any(forbidden(flags, fmt, values) for fmt, values in operands)
+            return [(POISON, POISON) if bad or forbidden(flags, ty, [z]) else (y, z) for y, z in pairs]
+
+        def twice(sides, call):
+            """Both calculations with the same signs of the zeros. Equal operands give one result for both."""
+            found = []
+            for ys in itertools.product(*sides):
+                now, first = ([y[k] for y in ys] for k in (0, 1))
+                made = call(first)
+                found += [(z, z) for z in made] if now == first else itertools.product(call(now), made)
+            return found
+
+        def flips(fmt, x, z):
+            """One choice for the two values of an operand."""
+            a, b = signs(flags, fmt, x), signs(flags, fmt, z)
+            return [(a[0], b[0])] + ([(a[-1], b[-1])] if len(a) + len(b) > 2 else [])
         if op == "G_SELECT":
-            values = [POISON if xs[0] == POISON else xs[1 if xs[0] else 2]]
-            return [POISON if forbidden(flags, ty, values) else values[0]] if ty in model.FORMATS else values
+            pairs = one(lambda v: POISON if v[0] == POISON else v[1 if v[0] else 2])
+            return tested(pairs) if ty in model.FORMATS else pairs
         if op == "G_FCONSTANT":
-            return [model.constant(*code.split()[1:])]
+            return one(lambda _: model.constant(*code.split()[1:]))
         if op == "G_CONSTANT":
             text = code.split()[-1]
-            return [int(text == "true") if text in ("true", "false") else int(text) % (1 << model.width(ty))]
+            return one(lambda _: int(text == "true") if text in ("true", "false") else int(text) % (1 << model.width(ty)))
         if POISON in xs:
-            return [POISON]
+            return [(POISON, POISON)]
+        # Poison comes from an original value only, so the two values of a register are both poison or none is.
+        assert POISON not in originals
         if op in ("COPY", "G_BITCAST", "G_ZEXT"):
-            return xs
+            return one(lambda v: v[0])
         if op == "G_TRUNC":
-            return [xs[0] % (1 << model.width(ty))]
+            return one(lambda v: v[0] % (1 << model.width(ty)))
         if op == "G_ANYEXT":
-            return [xs[0], xs[0] | (1 << model.width(ty)) - (1 << model.width(source))]
+            return one(lambda v: v[0]) + one(lambda v: v[0] | (1 << model.width(ty)) - (1 << model.width(source)))
         if op == "G_IS_FPCLASS":
-            return [int(code.split(", ")[1]) >> bit(source, xs[0]) & 1]
+            return one(lambda v: int(code.split(", ")[1]) >> bit(source, v[0]) & 1)
         if op == "G_FCMP":
-            if forbidden(flags, source, xs):
-                return [POISON]
-            return [int(ref.compare(source, re.search(r"floatpred\((\w+)\)", code)[1], *xs))]
+            pairs = one(lambda v: int(ref.compare(source, re.search(r"floatpred\((\w+)\)", code)[1], *v)))
+            return [(POISON, POISON)] if forbidden(flags, source, originals) else pairs
         if op == "G_FCOPYSIGN":
-            sign = 1 << model.width(ty) - 1
-            values = [xs[0] % sign | (sign if xs[1] >> model.width(self.made[args[1]][1]) - 1 else 0)]
-            return [POISON if forbidden(flags, ty, [*xs, *values]) else values[0]]
+            sign, top = 1 << model.width(ty) - 1, model.width(self.made[args[1]][1]) - 1
+            return tested(one(lambda v: v[0] % sign | (sign if v[1] >> top else 0)), (ty, originals[:1]), (self.made[args[1]][1], originals[1:]))
         if op in ("G_FPEXT", "G_FPTRUNC"):
-            if forbidden(flags, source, xs):
-                return [POISON]
-            return [POISON if forbidden(flags, ty, [z]) else z for x in signs(flags, source, xs[0]) for z in model.convert(source, ty, x, target)]
+            pairs = twice([flips(source, xs[0], originals[0])], lambda v: model.convert(source, ty, v[0], target))
+            return tested(pairs, (source, originals))
         if op in ("G_SITOFP", "G_UITOFP"):
-            if "nneg" in flags and xs[0] >> model.width(source) - 1:
-                return [POISON]
-            values = [model.integral(code, op, ty, source, xs)]
-            return [POISON if forbidden(flags, ty, [z]) else y for z in values for y in signs(flags, ty, z)]
-        # An operation on numbers of one format. `original` has the results that the flags test.
-        original = every(op, ty, [[x] for x in xs], target)
-        if forbidden(flags, ty, xs):
-            return [POISON]
-        flipped = every(op, ty, [signs(flags, ty, x) for x in xs], target)
-        values = [POISON if forbidden(flags, ty, [z]) else z for z in flipped]
-        if all(forbidden(flags, ty, [z]) for z in original):
-            return [POISON]
-        return values + self.rewrites(i, regs, target)
+            if "nneg" in flags and originals[0] >> model.width(source) - 1:
+                return [(POISON, POISON)]
+            (x, z), = one(lambda v: model.integral(code, op, ty, source, v))
+            return tested(flips(ty, x, z))
+        # An operation on numbers of one format.
+        pairs = tested(twice([flips(ty, x, z) for x, z in zip(xs, originals)], lambda v: number(op, ty, v, target)), (ty, originals))
+        return pairs + self.rewritten(i, regs, target, pairs)
+
+    def rewritten(self, i, regs, target, pairs):
+        """Each other expression for the value, with each original value. A poison result has no other value."""
+        first = {z for _, z in pairs if z != POISON}
+        return [(y, z) for z in first for y in self.rewrites(i, {r: v[0] for r, v in regs.items()}, target)] if first else []
 
     def outcomes(self, entry, target):
-        found, todo = set(), [(0, dict(entry), {})]
+        found, todo = set(), [(0, {r: (v, v) for r, v in entry.items()}, {})]
         while todo:
             k, regs, given = todo.pop()
             if k == len(self.code):
@@ -192,7 +222,7 @@ class Function:
             name, *_ = i = self.code[k]
             for v in set(self.results(i, regs, target)):
                 if name.startswith("$"):
-                    todo.append((k + 1, regs, {**given, name: v}))
+                    todo.append((k + 1, regs, {**given, name: v[0]}))
                 else:
                     todo.append((k + 1, {**regs, name: v}, given))
         return found
@@ -200,6 +230,7 @@ class Function:
 
 def entries(old):
     """The states of float_model.py. Three operands also have the witnesses of a fusion and of another order."""
+    old = [line.replace("(s32)", "(f32)") for line in old]
     rows = model.entries(old)
     inputs = sorted(rows[0])
     if len(inputs) == 3 and "(f32)" in "\n".join(old):

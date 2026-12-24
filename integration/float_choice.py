@@ -13,6 +13,7 @@ from region_float import MARKS, choose, is_fp, shape
 from region_program import target
 
 PICKS = 6       # All selections of so many picks. With more picks, one pick changes at a time.
+SIGNS = 2       # The zeros for which `candidates` tries both signs.
 TRIES = 3       # The selections of the picks that the composer sees.
 
 
@@ -64,21 +65,24 @@ def distance(a, b):
 
 
 def zeros(blocks):
-    """The zero that the user of a flipped constant needs: the register -> (constant, zero). The neutral constant of G_FADD is -0."""
-    known, flips, found = {}, {}, {}
+    """(some, constants). `some` has the zero that the user of a flipped constant needs: the register -> (constant, zero). The neutral
+    constant of G_FADD is -0. `constants` has each flipped constant."""
+    known, flips, found, constants = {}, {}, {}, {}
     for insts, _ in blocks:
         for inst in insts:
             key, value = target(inst), literal(inst)
             if value is not None:
                 known[key] = value
-            if inst[0] == "flip" and (operand := known.get(reads(inst)[0])) is not None and operand % (1 << key[0] - 1) == 0:
-                flips[key] = operand
+            if inst[0] == "flip" and (operand := known.get(reads(inst)[0])) is not None:
+                constants[key] = operand
+                if operand % (1 << key[0] - 1) == 0:
+                    flips[key] = operand
             if inst[0] == "arith":
                 for at, r in enumerate(reads(inst)):
                     want = FORMATS[inst[2]].signbit if inst[1] == "add" else 0 if (inst[1], at) == ("sub", 1) else None
                     if r in flips and want is not None and want != flips[r]:
                         found[r] = flips[r], want
-    return found
+    return found, constants
 
 
 def candidates(old, new):
@@ -112,6 +116,10 @@ def candidates(old, new):
             rows = [row, [0] * len(picks)]
         found += [dict(zip(picks, row)) for row in rows]
     # A flip of a constant can give the other zero. If the new side has a flip too, the two can be one step.
-    some = zeros(old.blocks)
+    some, constants = zeros(old.blocks)
     order = [some, {}] if some and not any(i[0] == "flip" for i in present) else [{}, some] if some else [{}]
-    return [(selection(chosen), given) for chosen in found for given in order]
+    # Then each constant has a sign that the proof selects, so that an operation on constants has one result.
+    free = [r for r, c in constants.items() if c % (1 << r[0] - 1) == 0][:SIGNS]
+    more = [{r: (c, c ^ (1 << r[0] - 1) if r in other else c) for r, c in constants.items()} for n in range(len(free) + 1)
+              for other in itertools.combinations(free, n)] if constants else []
+    return [(selection(chosen), given) for some in (order, more) for chosen in found for given in some]

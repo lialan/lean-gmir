@@ -40,10 +40,11 @@ class FloatComposer(PlannedComposer):
 
     `selection` selects results of the choices for the flags of the old side, and `zeros` those of `nsz` for a constant. With
     `merge`, a G_SELECT between one register and itself is a step of its own. A value flag is such a G_SELECT. Without `merge` it
-    belongs to a window, so that a statement can use the condition of the flag."""
+    belongs to a window, so that a statement can use the condition of the flag. With `apart`, two operations on constants with one
+    result are no pair, so each one is a step with its own constants."""
 
-    def __init__(self, graphs, coverage, instances, selection=None, zeros=(), merge=True):
-        self.selection, self.zeros, self.merge = selection, dict(zeros), merge
+    def __init__(self, graphs, coverage, instances, selection=None, zeros=(), merge=True, apart=False):
+        self.selection, self.zeros, self.merge, self.apart = selection, dict(zeros), merge, apart
         self.via = set()    # (block, register) of each extension that a later truncation gives back
         self.folded = {}    # (width, register): the result of an old conversion of a constant
         self.single = set()     # The registers of the old conversions that have no partner
@@ -157,7 +158,9 @@ class FloatComposer(PlannedComposer):
         for insts, _ in prog.blocks:
             for inst in insts:
                 key, value = target(inst), None
-                if is_fp(inst):
+                if prog is self.old and key in self.zeros:
+                    value = self.zeros[key][1]
+                elif is_fp(inst):
                     given = [regs.get(r) for r in reads(inst)]
                     if None not in given and prog is self.old and inst[0] not in MARKS:
                         found = [permitted(inst, given, k) for k in choice_numbers(inst, given)]
@@ -199,6 +202,8 @@ class FloatComposer(PlannedComposer):
         for insts, _ in prog.blocks:
             for inst in insts:
                 key, value = target(inst), literal(inst)
+                if prog is self.old and key in self.zeros:
+                    value = self.zeros[key][1]
                 if is_fp(inst) and inst[0] in ("arith", "wide", "wideIn") and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
                     value = number_of(inst, [known[x] for x in reads(inst)])
                     if value is not None:
@@ -213,7 +218,8 @@ class FloatComposer(PlannedComposer):
         self.fresh = self.exacts(self.new)
         if self.guesses:
             self.fold()
-        self.folded |= {key: value for key, (_, value) in self.exacts(self.old).items()}
+        self.exact = self.exacts(self.old)
+        self.folded |= {key: value for key, (_, value) in self.exact.items()}
         self.known, table = dict(old={}, new={}), {}
         self.live = float_choice.live(self.old.blocks, self.merge)[0]
         self.arms = {}      # Each G_SELECT of the old side that gives one of its operands -> the position of the operand
@@ -246,6 +252,8 @@ class FloatComposer(PlannedComposer):
             """Keep the order of both sides."""
             at = bisect.bisect(anchors, (a, c))
             before, after = anchors[at - 1] if at else (-1, -1), anchors[at] if at < len(anchors) else (len(olds), len(news))
+            if self.apart and target(olds[a]) in self.exact and target(news[c]) in self.fresh:
+                return False
             if before[0] < a < after[0] and before[1] < c < after[1] and self.similar(olds[a], news[c]) and target(olds[a]) not in self.arms:
                 anchors.insert(at, (a, c))
                 return True
@@ -517,10 +525,11 @@ def selected(graphs, attempt):
     sides, first = programs(graphs), None
     guarded = any(type(i[0]) is int and i[2][:2] == ("op", "G_SELECT") and i[2][3][1] == i[2][3][2]
                   for insts, _ in sides["old"].blocks for i in insts)
-    for (selection, zeros), merge in itertools.product(float_choice.candidates(sides["old"], sides["new"]), (True, False)[:1 + guarded]):
+    candidates = float_choice.candidates(sides["old"], sides["new"])
+    for apart, (selection, zeros), merge in itertools.product((False, True), candidates, (True, False)[:1 + guarded]):
         while True:
             try:
-                return attempt(partial(FloatComposer, selection=selection, zeros=zeros, merge=merge))
+                return attempt(partial(FloatComposer, selection=selection, zeros=zeros, merge=merge, apart=apart))
             except Lonely as exc:
                 # The new side has no such instruction. Its operand is one of its results.
                 selection = [list(row) for row in selection]

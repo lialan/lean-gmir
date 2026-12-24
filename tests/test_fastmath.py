@@ -66,9 +66,12 @@ class Semantics(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(fastmath_model.verdict(old, new), want)
         self.assertEqual({n: fastmath_model.verdict(*c[1:3]) for n, c in fm.OPEN.items()}, dict(
-            fuse_bf16=PROVED, afn_added=PROVED, nnan_nsz_times_zero=PROVED, reassociate_2_24_kept=PROVED, nnan_extend_trip=PROVED,
+            fuse_witness_kept=PROVED, fuse_bf16=PROVED, afn_added=PROVED, nnan_nsz_times_zero=PROVED, reassociate_2_24_kept=PROVED, nnan_extend_trip=PROVED,
             # The executor has no result for the text "approximate", so its answer is no verdict for these two.
-            afn_other_value=REFUTED, arcp_approximate=REFUTED))
+            afn_other_value=REFUTED, arcp_approximate=REFUTED,
+            # Wrong pairs. A proof of one of them reads a rewritten value in the test of a value flag.
+            **dict.fromkeys(fm.WRONG, REFUTED)))
+        self.assertEqual(len(fm.WRONG), 10)
 
     def test_a_wrong_expectation_is_found(self):
         """The flag is the only difference between these pairs, and the executor gives the opposite answers."""
@@ -87,11 +90,31 @@ class Semantics(unittest.TestCase):
                 got = getattr(ref, dict(add="add", mul="mul", div="div")[op])(ty, *(int(x, 16) for x in xs))
                 self.assertEqual(got, want if want == "nan" else int(want, 16))
 
-        def constants(name):
-            return [int(x, 16) for x in re.findall(r"G_FCONSTANT float f0x(\w+)", "\n".join(CASES[name][1]))]
+        def constants(name, side=1):
+            return [int(x, 16) for x in re.findall(r"G_FCONSTANT float f0x(\w+)", "\n".join(CASES[name][side]))]
+        one, two, huge = 0x3F800000, 0x40000000, 0x7F7FFFFF
         for name, want in dict(nnan_result=(0x7F800000, 0xFF800000), ninf_overflow=(0x7F7FFFFF,) * 2, ninf_overflow_without=(0x7F7FFFFF,) * 2,
-                               reassociate_2_24=(0x4B800000, 0x3F800000, 0xCB800000), nsz_plus_zero=(0,), nsz_division=(0, 0x3F800000)).items():
+                               reassociate_2_24=(0x4B800000, 0x3F800000, 0xCB800000), nsz_plus_zero=(0,), nsz_division=(0, 0x3F800000),
+                               ninf_overflow_class_without=(huge, huge), ninf_overflow_class=(huge, huge), ninf_finite_sum=(one, two),
+                               nsz_infinity_times_zero=(0x7F800000, 0), nsz_nan_times_zero=(0x7FC00000, 0),
+                               nsz_users_equal=(0x80000000, 0), nsz_users_equal_minus=(0x80000000, 0), nsz_inverse_of_zero=(0x80000000, 0, one),
+                               five_thirds_f32=(0x40A00000, 0x40400000), five_thirds_f32_without=(0x40A00000, 0x40400000),
+                               five_thirds_f32_changed=(0x40A00000, 0x40400000), divisor_zero_without=(one, 0),
+                               divisor_infinity_without=(one, 0x7F800000), divisor_subnormal_without=(0x200000, 0x200000),
+                               fuse_witness_without=(0x3F800001, 0x3F7FFFFE, 0xBF800000)).items():
             self.assertEqual(constants(name), list(want), name)
+        self.assertEqual([constants(f"five_thirds_f32_{n}", 2) for n in ("kept", "other", "same", "changed")],
+                         [[0x3FD55555], [0x3FD55556], [0x3FD55555], [0x3FD55556]])
+        # Each number of 5 / 3 and of 5 * (1 / 3) is a normal number, in each format.
+        for ty, (width, frac) in dict(f16=(16, 10), f32=(32, 23), f64=(64, 52)).items():
+            x, y, one = fm.FIVE[ty], fm.THREE[ty], fm.ONE[ty]
+            self.assertEqual([x, y, one], [ref.encode(ty, k) for k in (5, 3, 1)])
+            back = ref.div(ty, one, y)
+            quotient, product = ref.div(ty, x, y), ref.mul(ty, x, back)
+            self.assertEqual((quotient, product), fm.FIVE_THIRDS[ty])
+            self.assertNotEqual(quotient, product)
+            top = (1 << width - 1 - frac) - 1
+            self.assertTrue(all(0 < v >> frac < top for v in (x, y, back, quotient, product)), ty)
         # The reciprocal of the subnormal divisor overflows, and the divisor is subnormal.
         self.assertEqual((ref.div("f32", 0x3F800000, fm.TINY), fm.TINY >> 23), (0x7F800000, 0))
 
@@ -133,7 +156,8 @@ class Import(unittest.TestCase):
         self.assertEqual(set(fm.FAST.split()), set(float_flags.FAST))
         self.assertEqual(len(float_flags.FAST), 7)
         found = keys(CASES["fuse_fast"][1])
-        self.assertEqual(sum(k.startswith("FP_FLIP") for k in found), 4)
+        # The four operands, and the original value of the product for the test of the sum.
+        self.assertEqual(sum(k.startswith("FP_FLIP") for k in found), 5)
         self.assertIn("G_IS_FPCLASS:519", found)
         self.assertIn("FP_PICK", found)
         holes = [k.split(":") for k in found if k.startswith("FP_HOLE:f32:G_FADD:")]
@@ -149,6 +173,78 @@ class Import(unittest.TestCase):
                 self.assertNotIn("FP_PICK", keys(CASES[name][1]))
         forms = [k for k in keys(CASES["intersection"][1]) if k.startswith("FP_HOLE:f32:G_FMA:")]
         self.assertEqual(forms, ["FP_HOLE:f32:G_FMA:contract:"])
+
+    def guards(self, lines):
+        """The number of value flags of a graph. No condition of one of them depends on a rewrite."""
+        doc = graph_of("f", lines)
+        above = {}
+        for i in doc["instrs"]:
+            for k in range(len(i["defs"])):
+                above[f"{i['id']}#{k}"] = i, [r["def"] for r in i["reads"] if "def" in r]
+        found = [f"{i['id']}#0" for i in doc["instrs"] if i["flags"] == ["nuw"] and re.search(r"\.f\d+$", i["id"])]
+        for guard in found:
+            seen, todo = set(), [guard]
+            while todo:
+                value = todo.pop()
+                if value not in seen:
+                    seen.add(value)
+                    ins, reads = above[value]
+                    self.assertFalse(ins["opKey"].startswith(("FP_HOLE", "FP_PICK")), (guard, ins["opKey"]))
+                    todo += reads
+        return len(found)
+
+    def test_a_value_flag_reads_the_original_value(self):
+        """Each rewrite flag on each operation with an original value, in the types of old and new MIR, with and without a known form."""
+        count = 0
+        for flag in float_flags.REWRITE:
+            for key in (*float_flags.SHADOWED, "G_FMINNUM"):
+                source = dict(G_SITOFP="i32", G_UITOFP="i32", G_FPEXT="f16", G_FPTRUNC="f64").get(key, "f32")
+                size = 3 if key == "G_FMA" else 2 if key in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FCOPYSIGN", "G_FMINNUM") else 1
+                names = "abc"[:size]
+                more = "nnan " if key == "G_FMINNUM" else ""        # Without it the result for a signaling NaN is a choice.
+                line = f"%q:_(f32) = {more}{flag} {key} " + (
+                    f"%a({source})" if source != "f32" else "%a, %b(f32)" if key == "G_FCOPYSIGN" else ", ".join("%" + n for n in names))
+                for value in "nnan ", "ninf ":
+                    code = [*fm.take(source, *names), line, *fm.negate([], value)]
+                    for lines in (code, fm.older(code)):
+                        if lines != code and source == "f16":
+                            continue        # `s16` names no format.
+                        with self.subTest(key, flag=flag, value=value):
+                            self.assertEqual(unknowns(lines), set())
+                            self.assertEqual(self.guards(lines), 2 if more else 1)
+                            count += 1
+        self.assertEqual(count, 4 * 2 * (2 * 14 - 1))
+        self.assertGreater(sum(self.guards(c[side]) for n, c in CASES.items() if n not in GAPS and n not in APPROXIMATE for side in (1, 2)), 40)
+
+    # A rewrite reaches the operand of a value flag in a way that has no second calculation.
+    POINTER = "%p:_(p1) = COPY $vgpr2_vgpr3"
+    MEMORY = ["bb.0:", "liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3", *fm.take("f32", "a", "b"), POINTER, fm.op("q", "G_FDIV", "a", "b", flags=fm.A),
+              "G_STORE %q(f32), %p(p1) :: (store (s32), addrspace 1)", "%l:_(f32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)",
+              fm.op("r", "G_FNEG", "l", flags="nnan "), "$vgpr0 = COPY %r(f32)", "S_ENDPGM 0, implicit $vgpr0"]
+    PATH = ["bb.0:", "successors: %bb.1, %bb.2", "liveins: $vgpr0, $vgpr1", *fm.take("f32", "a", "b"), fm.op("q", "G_FDIV", "a", "b", flags=fm.A),
+            "%c:_(i1) = G_IS_FPCLASS %q(f32), 3", "G_BRCOND %c(i1), %bb.2", "G_BR %bb.1", "bb.1:", "successors: %bb.2", "G_BR %bb.2",
+            "bb.2:", "%l:_(f32) = G_PHI %a(f32), %bb.0, %b(f32), %bb.1", fm.op("r", "G_FNEG", "l", flags="nnan "), "$vgpr0 = COPY %r(f32)",
+            "S_ENDPGM 0, implicit $vgpr0"]
+    # 1 / y with a zero y of a free sign: the two calculations can have infinities with different signs, and their sum with one of them too.
+    SIGN = fm.run("ab", fm.op("y", "G_FADD", "a", "b", flags="nsz " + fm.N), fm.number("o", fm.ONE["f32"]), fm.op("q", "G_FDIV", "o", "y"),
+                  fm.number("i", fm.PINF), fm.op("r", "G_FADD", "q", "i", flags="nnan "))
+    CLASS = fm.run("ab", fm.op("q", "G_FDIV", "a", "b", flags=fm.A), "%t:_(i1) = G_IS_FPCLASS %q(f32), 3", "%l:_(f32) = G_SELECT %t(i1), %a, %b",
+                   fm.op("r", "G_FNEG", "l", flags="nnan "))
+
+    def test_a_value_without_an_original_is_refused(self):
+        reached = {"memory": "\n".join(self.MEMORY), "path": "\n".join(self.PATH), "sign": live(self.SIGN)[0], "class": live(self.CLASS)[0]}
+        for name, code in reached.items():
+            text = modules({name: ((), code, code)})[0]
+            plain = text.replace(" arcp ", " ").replace(" afn ", " ")
+            with self.subTest(name):
+                self.assertNotEqual(plain, text)
+                if compiler():
+                    self.assertIsNone(rejected(text))
+                found, clean = ({u for i in region_replay.project(t, name, "old")[2].doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())}
+                                for t in (text, plain))
+                want = "fp-flags: the sign of a zero divisor" if name == "sign" else "fp-flags: a rewrite can change an operand"
+                self.assertTrue(any(u.startswith(want) for u in found), found)
+                self.assertFalse(any(u.startswith("fp-flags") for u in clean), clean)
 
     def test_the_flags_read_the_environment(self):
         """29C15.replay: a denormal mode that is not the default one has no meaning for the arithmetic of a flag."""
@@ -198,6 +294,23 @@ class Production(Verdicts, unittest.TestCase):
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
         self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(fm.OPEN))
 
+    def test_the_original_value(self):
+        """The pairs that a rewritten value in the test of a value flag makes correct. Strict replay repeats that there is no proof."""
+        self.refused(*fm.WRONG)
+
+    def test_the_fixed_numbers(self):
+        """The numbers of the ledger as constants of the functions: 29C09.removed, 29C10.beyond, 29C10.bitcast, 29C13.removed and
+        29C13.special. A refutation needs no input, so it is about these numbers."""
+        self.decided(REFUTED, *self.FIXED)
+        for name in self.FIXED:
+            self.assertEqual(self.rows[name]["witnesses"][0]["inputs"], {}, name)
+        self.decided(PROVED, "ninf_overflow_class", "ninf_finite_sum", "nsz_users_plus", "nsz_users_minus", "divisor_zero", "divisor_zero_without",
+                     "divisor_infinity", "divisor_infinity_without", "divisor_subnormal", *(
+                         f"five_thirds_{ty}{n}" for ty in fm.FIVE for n in ("", "_kept", "_other", "_same")))
+    FIXED = ("ninf_overflow_class_without", "nsz_infinity_times_zero", "nsz_nan_times_zero", "nsz_users_equal", "nsz_users_equal_minus",
+             "nsz_users_without", "nsz_inverse_of_zero_without", "divisor_subnormal_without", "fuse_witness_without", "contract_2_24", *(
+                 f"five_thirds_{ty}_{n}" for ty in fm.FIVE for n in ("without", "changed")))
+
     def item(self, item, proved, refuted, undecided=0):
         """All pairs of a ledger item. The numbers are written here, so a lost pair is an error."""
         for want, count in ((PROVED, proved), (REFUTED, refuted), (None, undecided)):
@@ -207,19 +320,19 @@ class Production(Verdicts, unittest.TestCase):
             self.refused(*names) if want is None else self.decided(want, *names)
 
     def test_29c08(self):
-        self.item("29C08", 5, 6)
+        self.item("29C08", 5, 6, 4)
 
     def test_29c09(self):
-        self.item("29C09", 3, 4)
+        self.item("29C09", 6, 6, 4)
 
     def test_29c10(self):
         """The refutation without the flag has -0 as its input."""
-        self.item("29C10", 3, 6)
+        self.item("29C10", 7, 13)
         self.assertEqual(self.rows["nsz_plus_zero_without"]["witnesses"][0]["inputs"], {"$vgpr0": 0x80000000})
 
     def test_29c11(self):
         """The refutation without the flag has operands for which one rounding and two differ."""
-        self.item("29C11", 4, 5, 1)
+        self.item("29C11", 6, 9, 2)
         for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
             inputs = self.rows[name]["witnesses"][0]["inputs"]
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
@@ -229,13 +342,13 @@ class Production(Verdicts, unittest.TestCase):
         self.item("29C12", 6, 7, 1)
 
     def test_29c13(self):
-        self.item("29C13", 9, 4, 1)
+        self.item("29C13", 26, 11, 1)
 
     def test_29c14(self):
         self.item("29C14", 1, 1, 2)
 
     def test_29c15(self):
-        self.item("29C15", 11, 3, 7)
+        self.item("29C15", 14, 3, 9)
 
     def test_section_e(self):
         """No approximate operation has a verdict, also with `afn` and with the same operation on both sides."""

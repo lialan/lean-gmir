@@ -27,8 +27,9 @@ of the claim and of the evidence. No flag is dropped to get a verdict.
 - The result of a rewrite has the flags that all instructions of the expression have. Different flags do not add up: `contract arcp` and
   `contract reassoc` give `contract`.
 - A rewrite changes the result of its own expression only. Each other user of an intermediate value sees the ordinary value.
-- A value flag is a condition of the original value. If a rewrite can change the operand of a test, the program calculates the original
-  value again.
+- A value flag is a condition of the original value. Each result with a rewrite flag can be another value, also if only `FP_HOLE` stands
+  for the rewrite. The same is true for each value that depends on it (`Flags.reached`). If a test needs such a value, the program
+  calculates the original value again. Thus a NaN or an infinity that only a rewrite makes gives no poison.
 - One execution of a flagged instruction makes one choice. All users of its result see the same sign and the same rewrite.
 
 `FP_HOLE` has a licence: the opcode, the flags, and the flags that permit a rewrite in this function (`Licence`). Its results are the
@@ -58,18 +59,20 @@ A pair can belong to two IDs. Strict replay repeats each verdict.
 
 | ID | Proofs | Refutations | No verdict | Examples of refutations |
 | --- | --- | --- | --- | --- |
-| 29C08 `nnan` | 5 | 6 | 0 | `x == x` as true without the flag, at a NaN. A new `nnan` |
-| 29C09 `ninf` | 3 | 4 | 0 | A finite sum without the flag, at an overflow |
-| 29C10 `nsz` | 3 | 6 | 0 | `x + +0` as `x` without the flag, at −0. The two signs for two users of one result |
-| 29C11 `contract` | 4 | 5 | 1 | `G_FMA` with the flag on one of the two operations, or on none |
+| 29C08 `nnan` | 5 | 6 | 4 | `x == x` as true without the flag, at a NaN. A new `nnan` |
+| 29C09 `ninf` | 6 | 6 | 4 | A finite sum without the flag, at an overflow |
+| 29C10 `nsz` | 7 | 13 | 0 | `x + +0` as `x` without the flag, at −0. The two signs for two users of one result |
+| 29C11 `contract` | 6 | 9 | 2 | `G_FMA` with the flag on one of the two operations, or on none |
 | 29C12 `reassoc` | 6 | 7 | 1 | `(2^24 + 1) - 2^24` as 1 without the flag. A second user of the first sum |
-| 29C13 `arcp` | 9 | 4 | 1 | `a * (1 / b)` without the flag, in `f16`, `f32` and `f64` |
+| 29C13 `arcp` | 26 | 11 | 1 | `a * (1 / b)` without the flag, in `f16`, `f32` and `f64` |
 | 29C14 `afn` | 1 | 1 | 2 | A new value without the flag |
-| 29C15 | 11 | 3 | 7 | `contract` on one operation and `arcp` on the other one |
+| 29C15 | 14 | 3 | 9 | `contract` on one operation and `arcp` on the other one |
 
 | Test | Content |
 | --- | --- |
 | `Semantics` | [fastmath_model.py](../../tests/fastmath_model.py) executes the text and enumerates the permitted results. It has no code of the product. It agrees with each expected verdict |
+| `Import` | No condition of a value flag depends on `FP_HOLE` or `FP_PICK`: each rewrite flag, on each operation with a second calculation, and all pairs |
+| `test_the_fixed_numbers` | The numbers of the ledger as constants of the functions, for example 5 / 3 as `0x3fd55555` and `0x3fd55556`. These refutations have no input |
 | `Snapshots` | The MachineVerifier of LLVM accepts both sides of each pair |
 | `Forgery` | A changed selection, sign, condition or input of a refutation. Strict replay rejects it, and Lean also rejects it without the first checks |
 | `OtherEvidence`, `Environments` | Evidence with one flag less, another denormal mode or one more observed register is rejected |
@@ -140,6 +143,8 @@ These forms have no meaning, and the reason starts with `fp-flags`:
 | `nsz` on a minimum, a maximum, `G_SELECT` or `G_FCOPYSIGN` | The pin has a different text, or two texts |
 | `nnan`, `ninf` or `nsz` on `G_FMAD` | No text says if the flag applies to the intermediate result |
 | `nofpexcept`, and each unknown word | It is no flag of LangRef.md |
+| `nnan` or `ninf` on a value that a rewrite can change, if the value comes from a load, from a PHI or a location, from a selection by a test of such a value, or from a minimum or maximum without `nnan` | There is no second calculation of the original value |
+| `nnan` or `ninf` after a division by a zero, if a rewrite and `nsz` can change the divisor | The two calculations can have infinities with different signs |
 | A flag on an undefined operand | Several instructions read the operand, and one execution must have one value |
 
 These correct pairs have no verdict. `OPEN` in `fastmath_cases.py` has the reason for each one:
@@ -148,7 +153,10 @@ These correct pairs have no verdict. `OPEN` in `fastmath_cases.py` has the reaso
 - A new value that only `afn`, or an approximate reciprocal with `arcp`, can give.
 - `x * 0` to `0` with `nnan nsz`, because the sign that the proof needs depends on `x`.
 - An extension with `nnan` and the truncation back.
-- An ordinary result that only needs a fact about a copy (`reassociate_2_24_kept`).
+- An ordinary result that only needs a fact about a copy (`reassociate_2_24_kept`, `fuse_witness_kept`).
+
+These wrong pairs have no verdict (`WRONG` in `fastmath_cases.py`). The new side replaces a NaN or an infinity that only a rewrite of an
+operand gives. There must be no proof. There is no refutation, because the old side has an active `FP_HOLE`.
 
 `WAITS FOR 29-Dcore`: a flagged operation in a denormal mode that is not the default one. `WAITS FOR 29-D`: a function that needs a fact of
 a branch and also a rewrite of a flag. The theorem exists, and the search does not (`openForms` in the ledger).

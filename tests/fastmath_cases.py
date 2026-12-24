@@ -195,6 +195,81 @@ def unary(name, flags, ty="f32", source="f32"):
 PINF, MINF, HUGE = 0x7F800000, 0xFF800000, 0x7F7FFFFF
 B24, MB24, TINY = 0x4B800000, 0xCB800000, 0x00200000       # 2^24, -2^24, and 2^-128: its reciprocal is not finite in f32
 SAME = run("a", out=("a",))
+FIVE, THREE = (dict(f16=h, f32=s, f64=d << 48) for h, s, d in ((0x4500, 0x40A00000, 0x4014), (0x4200, 0x40400000, 0x4008)))
+# 5 / 3, and 5 * (1 / 3) with the rounded reciprocal. The two numbers of f32 are in the ledger.
+FIVE_THIRDS = dict(f16=(0x3EAB, 0x3EAA), f32=(0x3FD55555, 0x3FD55556), f64=(0x3FFAAAAAAAAAAAAB, 0x3FFAAAAAAAAAAAAA))
+WITNESS = 0x3F800001, 0x3F7FFFFE, 0xBF800000        # 29B10: one rounding gives -2^-46, and two give +0.
+
+
+def number_class(flags, x, y):
+    """The infinity class of a sum of two constants."""
+    return [*two(flags, x, y)[:-1], *flag("t", "G_IS_FPCLASS %r(f32), 516")]
+
+
+def answer(value):
+    return flag("t", "G_CONSTANT i1 " + ("true" if value else "false"))
+
+
+def times(flags, x, y):
+    return run("", number("x", x), number("y", y), op("r", "G_FMUL", "x", "y", flags=flags))
+
+
+def two_users(flags):
+    """The bits of y and of -y for y = -0 + +0."""
+    return [*two(flags, MZERO, 0)[:-1], op("n", "G_FNEG", "r"), "%u:_(i32) = G_BITCAST %r(f32)", "%v:_(i32) = G_BITCAST %n(f32)",
+            "$vgpr0 = COPY %u(i32)", "$vgpr1 = COPY %v(i32)"]
+
+
+def words(*values):
+    return [*(f"%u{k}:_(i32) = G_CONSTANT i32 {x - (x >> 31 << 32)}" for k, x in enumerate(values)),
+            *(f"$vgpr{k} = COPY %u{k}(i32)" for k in range(len(values)))]
+
+
+def inverse_of_zero(flags):
+    """1 / (-0 + +0)."""
+    return [*two(flags, MZERO, 0)[:-1], number("o", ONE["f32"]), op("i", "G_FDIV", "o", "r"), *give("f32", "i")]
+
+
+def fraction(flags, x, y, ty="f32"):
+    return run("", number("x", x, ty), number("y", y, ty), op("r", "G_FDIV", "x", "y", flags=flags, ty=ty), ty=ty)
+
+
+def product(x, y, ty="f32"):
+    """x * (1 / y) for two constants."""
+    return run("", number("x", x, ty), number("y", y, ty), number("o", ONE[ty], ty), op("i", "G_FDIV", "o", "y", ty=ty),
+               op("r", "G_FMUL", "x", "i", ty=ty), ty=ty)
+
+
+def witness(mul="", add=""):
+    """The numbers of 29B10 with two operations."""
+    a, b, c = WITNESS
+    return run("", number("a", a), number("b", b), number("c", c), op("m", "G_FMUL", "a", "b", flags=mul), op("r", "G_FADD", "m", "c", flags=add))
+
+
+def negate(code, flags="", names=""):
+    """-q for the value `q` of the code."""
+    return run(names, *code, op("r", "G_FNEG", "q", flags=flags))
+
+
+def replaced(code, mask, names=""):
+    """1.0 if the class of `q` is in the mask, else -q."""
+    return run(names, *code, f"%t:_(i1) = G_IS_FPCLASS %q(f32), {mask}", number("o1", ONE["f32"]), op("n", "G_FNEG", "q"),
+               "%r:_(f32) = G_SELECT %t(i1), %o1, %n")
+
+
+def older(lines):
+    """The same function with types that name no format."""
+    return [line.replace("(f32)", "(s32)").replace("(i1)", "(s1)").replace("(i32)", "(s32)") for line in lines]
+
+
+# 0 / 2^-128 is +0, and 0 * (1 / 2^-128) is a NaN.
+ZERO_QUOTIENT = [number("z", 0), number("d", TINY), op("q", "G_FDIV", "z", "d", flags=A)]
+# (M - M) - (-M) is M, and (M + M) - M is an infinity. float_flags.py has no form for a difference, so there is only a hole.
+DIFFERENCE = [number("x", HUGE), number("y", HUGE | 1 << 31), op("s", "G_FSUB", "x", "x", flags=R), op("q", "G_FSUB", "s", "y", flags=R)]
+# As many quotients as a function can have forms (`ALTERNATIVES`), and then the quotient above. 1 / 2 is exact.
+LATER = [number("e", ONE["f32"]), number("w", 0x40000000), *(op(f"e{k}", "G_FDIV", "e", "w", flags=A) for k in range(12)), *ZERO_QUOTIENT]
+SUM = op("s", "G_FADD", "a", "b", flags=N)
+SUBTRACT = [op("s", "G_FSUB", "a", "b", flags=R), op("q", "G_FSUB", "s", "c", flags=R)]
 
 CASES = {
     # 29C08. The operands of a comparison with `nnan` are not NaNs, or the result is poison.
@@ -220,6 +295,12 @@ CASES = {
     "ninf_test_add": (("29C09.poison",), infinity(), infinity("ninf "), REFUTED),
     "ninf_overflow": (("29C09.poison",), two("ninf ", HUGE, HUGE), bits("", 0), PROVED),
     "ninf_overflow_without": (("29C09.beyond",), two("", HUGE, HUGE), bits("", 0), REFUTED),
+    # The numbers of the ledger. Two finite operands overflow, and 1 + 2 does not.
+    "ninf_overflow_class": (("29C09.poison",), number_class("ninf ", HUGE, HUGE), answer(False), PROVED),
+    "ninf_overflow_class_without": (("29C09.removed",), number_class("", HUGE, HUGE), answer(False), REFUTED),
+    "ninf_finite_sum": (("29C09.legal",), two("ninf ", ONE["f32"], 0x40000000), bits("", 0x40400000), PROVED),
+    "ninf_finite_class": (("29C09.legal",), number_class("ninf ", ONE["f32"], 0x40000000), answer(False), PROVED),
+    "ninf_finite_class_true": (("29C09.beyond",), number_class("ninf ", ONE["f32"], 0x40000000), answer(True), REFUTED),
     # `nneg` on G_UITOFP.
     "nneg_drop": (("29C15.fast",), convert("nneg G_UITOFP"), convert("G_UITOFP"), PROVED),
     "nneg_add": (("29C15.no_union",), convert("G_UITOFP"), convert("nneg G_UITOFP"), REFUTED),
@@ -237,6 +318,19 @@ CASES = {
     "nsz_division_without": (("29C10.division",), inverse(), run("a", number("o", ONE["f32"]), op("i", "G_FDIV", "o", "a"), out=("i",)), REFUTED),
     # Another zero has no flag.
     "nsz_other_zero": (("29C10.division",), other_zero(0), other_zero(MZERO), REFUTED),
+    # Each special operand alone, and the two zeros of a finite product.
+    "nsz_infinity_times_zero": (("29C10.beyond",), times("nsz ", PINF, 0), bits("", 0), REFUTED),
+    "nsz_nan_times_zero": (("29C10.beyond",), times("nsz ", QNAN, 0), bits("", 0), REFUTED),
+    "nsz_one_times_zero": (("29C10.legal",), times("nsz ", ONE["f32"], MZERO), bits("", 0), PROVED),
+    "nsz_one_times_zero_without": (("29C10.removed",), times("", ONE["f32"], MZERO), bits("", 0), REFUTED),
+    # The bits of y and -y for a zero y: they have different signs, and the flag permits both orders.
+    "nsz_users_equal": (("29C10.bitcast",), two_users("nsz "), words(0, 0), REFUTED),
+    "nsz_users_equal_minus": (("29C10.bitcast",), two_users("nsz "), words(MZERO, MZERO), REFUTED),
+    "nsz_users_plus": (("29C10.bitcast",), two_users("nsz "), words(0, MZERO), PROVED),
+    "nsz_users_minus": (("29C10.bitcast",), two_users("nsz "), words(MZERO, 0), PROVED),
+    "nsz_users_without": (("29C10.bitcast",), two_users(""), words(MZERO, 0), REFUTED),
+    "nsz_inverse_of_zero": (("29C10.division",), inverse_of_zero("nsz "), bits("", MINF), PROVED),
+    "nsz_inverse_of_zero_without": (("29C10.division",), inverse_of_zero(""), bits("", MINF), REFUTED),
     # 29C11, with the operands of 29B10.
     "fuse": (("29C11.legal",), separate(C, C), fused(), PROVED),
     "fuse_f64": (("29C11.legal",), separate(C, C, "f64"), fused("", "f64"), PROVED),
@@ -248,6 +342,12 @@ CASES = {
     # The new side permits a fusion that the old one does not.
     "fuse_added": (("29C11.removed",), separate(), separate(C, C), REFUTED),
     "fuse_reassociate": (("29C11.beyond",), left(C, C), right(C, C), REFUTED),
+    "fuse_witness": (("29C11.legal",), witness(C, C), bits("", 0xA8800000), PROVED),
+    "fuse_witness_without": (("29C11.removed",), witness(), bits("", 0xA8800000), REFUTED),
+    "fuse_witness_only_mul": (("29C11.removed",), witness(C, ""), bits("", 0xA8800000), REFUTED),
+    "fuse_witness_only_add": (("29C11.removed",), witness("", C), bits("", 0xA8800000), REFUTED),
+    "fuse_older_types": (("29C11.legal",), older(separate(C, C)), older(fused()), PROVED),
+    "contract_2_24": (("29C11.beyond",), three(C, B24, ONE["f32"], MB24), bits("", ONE["f32"]), REFUTED),
     # 29C12: (2^24 + 1) - 2^24 is 0, and 2^24 + (1 - 2^24) is 1.
     "reassociate": (("29C12.legal", "29C12.special"), left(R, R), right(), PROVED),
     "reassociate_product": (("29C12.legal",), left(R, R, "G_FMUL"), right("", "", "G_FMUL"), PROVED),
@@ -277,6 +377,21 @@ CASES = {
     "reciprocal_without": (("29C13.removed", "29C13.formats", "29C13.special"), divide(), reciprocal(), REFUTED),
     "reciprocal_without_f16": (("29C13.formats",), divide("", "f16"), reciprocal("", "", "f16"), REFUTED),
     "reciprocal_without_f64": (("29C13.formats",), divide("", "f64"), reciprocal("", "", "f64"), REFUTED),
+    # 5 / 3 is an ordinary number, and so are all intermediate results.
+    **{f"five_thirds_{ty}": (("29C13.legal",), fraction(A, FIVE[ty], THREE[ty], ty), product(FIVE[ty], THREE[ty], ty), PROVED)
+       for ty in FIVE},
+    **{f"five_thirds_{ty}_without": (("29C13.removed", "29C13.formats"), fraction("", FIVE[ty], THREE[ty], ty),
+                                     product(FIVE[ty], THREE[ty], ty), REFUTED) for ty in FIVE},
+    **{f"five_thirds_{ty}_{n}": ((ids,), fraction(flags, FIVE[ty], THREE[ty], ty), bits("", FIVE_THIRDS[ty][k], ty), want)
+       for ty in FIVE for n, ids, flags, k, want in (
+           ("kept", "29C13.legal", A, 0, PROVED), ("other", "29C13.legal", A, 1, PROVED), ("same", "29C13.legal", "", 0, PROVED),
+           ("changed", "29C13.removed", "", 1, REFUTED))},
+    # The special divisors with and without the flag. For 0 and infinity the two forms are equal, so no flag is necessary.
+    **{f"divisor_{n}": (("29C13.special",), fraction(A, x, y), product(x, y), PROVED)
+       for n, x, y in (("zero", ONE["f32"], 0), ("infinity", ONE["f32"], PINF), ("subnormal", TINY, TINY))},
+    "divisor_zero_without": (("29C13.special",), fraction("", ONE["f32"], 0), product(ONE["f32"], 0), PROVED),
+    "divisor_infinity_without": (("29C13.special",), fraction("", ONE["f32"], PINF), product(ONE["f32"], PINF), PROVED),
+    "divisor_subnormal_without": (("29C13.special",), fraction("", TINY, TINY), product(TINY, TINY), REFUTED),
     # 29C14: no text of the pin gives an accuracy. The flag can only be ignored.
     "afn_ignored": (("29C14.ignored",), root(N), root(), PROVED),
     "afn_removed": (("29C14.removed",), divide(), reciprocal(), REFUTED),
@@ -293,6 +408,12 @@ CASES = {
     "fast_drop": (("29C15.fast",), run("ab", total(FAST)), run("ab", total()), PROVED),
     "no_union": (("29C15.no_union",), separate(C, A), fused(), REFUTED),
     "no_union_reassociate": (("29C15.no_union",), left(R, C), right(), REFUTED),
+    # A value flag reads the original value, also if only a hole stands for the rewrite of its operand.
+    "original_drop": (("29C15.fast",), negate(SUBTRACT, "ninf ", "abc"), negate(SUBTRACT, "", "abc"), PROVED),
+    "original_minimum": (("29C15.fast",), run("abc", SUM, op("r", "G_FMINNUM", "s", "c", flags="nnan ")),
+                         run("abc", SUM, op("r", "G_FMINNUM", "s", "c")), PROVED),
+    "original_division": (("29C15.fast",), run("abc", SUM, op("r", "G_FDIV", "c", "s", flags="nnan nsz ")),
+                          run("abc", SUM, op("r", "G_FDIV", "c", "s")), PROVED),
     "intersection": (("29C15.no_union",), separate(C + A, C + R), fused(C), PROVED),
 }
 
@@ -307,12 +428,26 @@ OPEN = {
     # Correct: the ordinary result is permitted too (reassociate_not_required). The flag of the first sum stands for a copy of its
     # constant, and a copy has no fact.
     "reassociate_2_24_kept": (("29C12.legal",), three(R, B24, ONE["f32"], MB24), bits("", 0), None),
+    "fuse_witness_kept": (("29C11.kept",), witness(C, C), bits("", 0), None),
     # Correct: the fact about an extension does not go through the condition of a value flag.
     "nnan_extend_trip": (("29C15.fast",), run("a", "%x:_(f32) = nnan G_FPEXT %a(f16)", "%r:_(f16) = G_FPTRUNC %x(f32)", ty="f16"),
                          run("a", out=("a",), ty="f16"), None),
     "arcp_approximate": (("29C13.beyond",), run("a", number("t", 0x40400000), op("r", "G_FDIV", "a", "t", flags=A)),
                          run("a", number("t", 0x3EAAAAAA), op("r", "G_FMUL", "a", "t")), None),
 }
+
+# Wrong pairs. The new side replaces a NaN or an infinity that only a rewrite of the operand gives, and the original value keeps the
+# promise of the value flag. An active hole of the old side excludes a refutation, so there is no verdict.
+WRONG = {
+    "original_nan": (("29C08.beyond",), negate(ZERO_QUOTIENT, "nnan "), replaced(ZERO_QUOTIENT, 3), None),
+    "original_infinity": (("29C09.beyond",), negate(DIFFERENCE, "ninf "), replaced(DIFFERENCE, 516), None),
+    "original_nan_free": (("29C08.beyond",), negate([op("q", "G_FDIV", "a", "b", flags=A)], "nnan ", "ab"),
+                          replaced([op("q", "G_FDIV", "a", "b", flags=A)], 3, "ab"), None),
+    "original_infinity_free": (("29C09.beyond",), negate(SUBTRACT, "ninf ", "abc"), replaced(SUBTRACT, 516, "abc"), None),
+    "original_nan_many": (("29C15.fast",), negate(LATER, "nnan "), replaced(LATER, 3), None),
+}
+WRONG |= {n + "_older_types": (ids, older(old), older(new), want) for n, (ids, old, new, want) in WRONG.items()}
+OPEN |= WRONG
 
 # Each function declares the registers that it reads.
 CASES, OPEN = ({n: (ids, *live(old, new), want) for n, (ids, old, new, want) in t.items()} for t in (CASES, OPEN))
