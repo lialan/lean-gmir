@@ -173,6 +173,8 @@ with `G_ZEXTLOAD (s8)`. The pair `shared_zero` has the same form.
 | --- | --- |
 | A refutation without each choice of the old side (`choices-of-the-old-side`), for `repeat_any_split_wide` | D |
 | Metadata and flags as facts | No mandatory row needs them. They stay a gap (28B04) and have no verdict. |
+| A refutation without each choice of the old side (`choices-of-the-old-side`) | Closed by stage D ([composition.md](composition.md#choices-of-the-old-side)). `repeat_any_split_wide` itself still has no verdict |
+| Metadata and flags as facts | No mandatory row needs them. They have no verdict. |
 
 ## Commands
 

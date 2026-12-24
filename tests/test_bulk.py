@@ -12,6 +12,7 @@ import bulk_cases
 import memory_cases
 import region_bulk
 import region_bulk_search
+import region_fixtures as fx
 import region_graph
 import region_memory
 import test_memory
@@ -21,6 +22,7 @@ from flag_cases import OPEN, PROVED, REFUTED
 CASES = bulk_cases.build()
 
 
+@fx.real_library_check
 class Copies(ModelPairs, unittest.TestCase):
     """28D01: a copy between equal ranges or ranges without a common byte."""
     TABLE, IDS = bulk_cases, ("28D01",)
@@ -84,6 +86,7 @@ class Copies(ModelPairs, unittest.TestCase):
         self.rejected("copy_two", "graph.old.json", shorter, "graph.")
 
 
+@fx.real_library_check
 class Moves(ModelPairs, unittest.TestCase):
     """28D02 and 28D03: a move permits each overlap."""
     TABLE, IDS = bulk_cases, ("28D02", "28D03")
@@ -97,6 +100,7 @@ class Moves(ModelPairs, unittest.TestCase):
         self.assertEqual(self.rows["copy_to_move"]["status"], PROVED)
 
 
+@fx.real_library_check
 class Fills(ModelPairs, unittest.TestCase):
     """28D04: a fill, its neighbors, the length 0, and the forms without a meaning here."""
     TABLE, IDS = bulk_cases, ("28D04",)
@@ -186,6 +190,7 @@ class Reader(unittest.TestCase):
             self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(bulk_cases, (i,)).values()}, i)
 
 
+@fx.real_library_check
 class Kernel(WrongSearch, unittest.TestCase):
     def pairs(self, *names):
         return [CASES[n] for n in names]
@@ -205,7 +210,8 @@ class Kernel(WrongSearch, unittest.TestCase):
 
 
 class Theorems(test_memory.Theorems):
-    FILES = ("MemoryBulk", "MemoryBulkSpec", "MemorySites", "MemoryUnread", "MemoryResize", "MemorySim", "MemoryWeave")
+    FILES = ("MemoryBulk", "MemoryBulkSpec", "MemoryOverlap", "MemoryChoice", "MemorySites", "MemoryUnread", "MemoryResize", "MemorySim",
+             "MemoryWeave")
 
 
 class Verifier(test_stores.Verifier):

@@ -24,6 +24,11 @@ in the order of the program.
 | The access itself | `at`: the place in the region. `origin`: the instruction of the MIR text. `size` and `align`: also known if the range is not. |
 | Unknown and unsupported effects | The function has no program, no summary and no verdict. The answer names the effect. |
 
+A store of a vector to memory with a smaller alignment, and each vector access of a frame object, has one more entry: a read
+of the complete range with the `origin` of the store. The program of the model has this load, because it checks the alignment of the
+complete range ([stores.md](stores.md)). MIR has no such load. So the read footprint can be larger than the one of MIR, and it is
+never smaller.
+
 If an address is not a root plus a constant, for example because it comes from a load in
 the region, the range is `null`. The access then stands for the **complete** store. It is
 never dropped.
@@ -83,7 +88,7 @@ expected results were written before the first run.
 | 28C15 read then write | S, `order_read_write` P, `order_read_write_swapped` R |
 | 28C15 write then read | S, `order_write_read`, `order_apart_swapped` P, `order_write_read_swapped` R |
 | 28C15 access in a branch | S, `order_branch` P, `order_branch_moved` R |
-| 28C15 accesses in a loop | S, `order_loop` P, `order_loop_moved` R. The bulk operations and the general loops are in 28D. |
+| 28C15 accesses in a loop | S, `order_loop` P, `order_loop_moved` R. [Bulk operations](bulk.md) and [general loops](composition.md) have their own tests. |
 | 28C15 two regions with one object | S, `order_shared` P, `order_shared_moved` R |
 
 An interpreter of the MIR text that shares no code with the pipeline checks each P and R. `Verifier` gives both sides of

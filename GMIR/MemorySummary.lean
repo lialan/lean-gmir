@@ -595,7 +595,7 @@ theorem MemRel.Holds.region {J : MemRel} {x z : World} {mn : MemoryState} {A : L
   have stays : ∀ (d : Span), untouched S d = true → ∀ i, i < d.size →
       z.mem.bytes d.store (d.at x.regs + i) = x.mem.bytes d.store (d.at x.regs + i) := fun d sp i hi =>
     frame _ _ (untouched_sound sp ⟨rfl, Nat.le_add_right _ _, by omega⟩)
-  refine ⟨h.access.trans acc.symm, h.facts, fun k m => ?_, fun st b no clean => ?_, fun e m => ?_, h.defs, h.bits, fun p m => ?_,
+  refine ⟨⟨h.access.1.trans acc.symm, acc ▸ h.access.2⟩, h.facts, fun k m => ?_, fun st b no clean => ?_, fun e m => ?_, h.defs, h.bits, fun p m => ?_,
     h.aparts⟩
   · obtain ⟨m, sp⟩ := List.mem_filter.1 m
     obtain ⟨l, e⟩ := h.held k m

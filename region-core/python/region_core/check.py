@@ -145,7 +145,7 @@ def prepare(directory, adapter):
     proved, memory = files.get("function.json"), contracts.observes_memory(contract)
     demand(("composition.json" if memory else "memory.json") not in files, "function.json", "another kind of contract")
     composition = files.get("memory.json" if memory else "composition.json")
-    demand(not (memory and composition) or composition["model"] == digest(contract["memory"]), "memory.json.model")
+    demand(not (memory and composition) or composition.get("model") == digest(contract["memory"]), "memory.json.model")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
                          regions, contract["conclusion"], composition=composition if proved else None)
     # The evidence of a duty is a digest of the composition. It is compared after Lean checked

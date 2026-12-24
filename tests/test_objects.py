@@ -167,6 +167,7 @@ class Group:
         return {k: v for k, v in object_cases.build().items() if re.fullmatch(self.pattern, k)}
 
 
+@fx.real_library_check
 class Production(test_flags.Pairs):
     # Each shard rechecks the complete library two times. Separate classes run at the same time instead.
     SHARDS = 1
@@ -229,6 +230,7 @@ def back(*names, gap=UNMATCHED):
     return {x + end: gap for x in names for end in ("", "_back")}
 
 
+@fx.real_library_check
 class Frames(Production, unittest.TestCase):
     CASES = Group("frame_.*")
     GAPS = dict(back("frame_exchanged", "frame_exchanged_index", "frame_moved", "frame_added_before", "frame_added_after",
@@ -237,6 +239,7 @@ class Frames(Production, unittest.TestCase):
                 frame_undeclared="unmodeled-object", frame_sgpr_spill="unmodeled-object")
 
 
+@fx.real_library_check
 class Printed(Production, unittest.TestCase):
     """The pairs of the reviews in the printed form of llc, a new name (P) and another index (R)."""
     CASES = type("Cases", (), dict(build=staticmethod(object_cases.llc_pairs)))
@@ -281,10 +284,12 @@ class Globals(Production, unittest.TestCase):
                     p.write_bytes(data)
 
 
+@fx.real_library_check
 class Alignment(Production, unittest.TestCase):
     CASES = Group("assert_.*")
 
 
+@fx.real_library_check
 class Casts(Production, unittest.TestCase):
     CASES = Group("legalized_.*|null_.*|bitcast_.*|private_null")
     GAPS = dict(bitcast_3_5="unmodeled-address-space-cast")

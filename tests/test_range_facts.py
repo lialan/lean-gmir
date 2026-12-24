@@ -181,13 +181,19 @@ def transfers():
 
     G_MEMCPY has a test, so the proof of `copy` has two cases for the rest of the block (`EachMemoryBlock.cases`). G_MEMMOVE permits
     more entry states. The old side of `idle` has 2 ^ 128 results of a value that nobody reads (`refutedInRange_without`).
+    In `overlap`, the ranges of the copy have a part in common for each address (`EachMemoryBlock.overlap`). In `masked`, the reader
+    ignores 2 ^ 24 results of a load (`refutedInRange_through`).
     """
     entry = "%fifteen = 15\n%nine = 9\n%one = 1\n%left:_(i32) = G_AND %x, %fifteen\n%right:_(i32) = G_AND %y, %fifteen\n"
     code = dict(register="%r:_(i32) = G_UBFX %x, %right(i32), %one\n", product="%r:_(i32) = G_SMULFIX %left, %right, 1\n",
                 constant="%r:_(i32) = G_UBFX %x, %nine(i32), %one\n", outside="%r:_(i32) = G_UBFX %x, %y(i32), %one\n")
     copy, idle = "copy 8 %p, %q, align 4 4", "%idle:_(<4 x i32>) = G_IMPLICIT_DEF\n"
+    near = "%near = %p + 4\ncopy 8 %near, %p, align 4 4"
+    masked = "%v = load i32 s8 %p\n%m = and i32 %v, 255\nstore i32 %m, %q"
     pairs = dict(copy=(copy, bulk_cases.words(2), PROVED), move=("move" + copy[4:], copy, REFUTED),
-                 idle=(idle + "store i32 %x, %p", "store i32 %y, %p", REFUTED))
+                 idle=(idle + "store i32 %x, %p", "store i32 %y, %p", REFUTED),
+                 overlap=(near, near + "\nstore i32 %y, %p", PROVED),
+                 masked=(masked, "%m = sload i32 s8 %p\nstore i32 %m, %q", REFUTED))
     return {f"{kind}_{name}": (*(bulk_cases.lines(entry + line + x) for x in sides), None if name == "outside" else expected)
             for kind, (*sides, expected) in pairs.items() for name, line in code.items()}
 

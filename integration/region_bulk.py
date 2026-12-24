@@ -69,8 +69,9 @@ FILLED = dict(G_MEMSET="!written", G_MEMSET_INLINE="!filled")
 WRITTEN = "!written"
 # The ends of the names of all accesses of this file.
 NAMES = (*SOURCE.values(), *FILLED.values(), WRITTEN)
-# With defined operands, these operations give a defined value. A shift needs a constant amount (`creates`).
-DEFINED = re.compile(r"const|not|COPY|G_(?:ADD|SUB|MUL|AND|OR|XOR|ZEXT|SEXT|TRUNC|SELECT|FREEZE|[SU](?:MIN|MAX)|MERGE_VALUES)|"
+# With defined operands, these operations give a defined value. A shift needs a constant amount (`creates`). A `phi` is the
+# move of the edge that the program takes, and `partly_undefined` reads the operands of each edge.
+DEFINED = re.compile(r"const|not|COPY|phi|G_(?:ADD|SUB|MUL|AND|OR|XOR|ZEXT|SEXT|TRUNC|SELECT|FREEZE|[SU](?:MIN|MAX)|MERGE_VALUES)|"
                      r"G_ICMP:\w+|G_SEXT_INREG:[0-9]+")
 SHIFTS = ("G_SHL", "G_LSHR", "G_ASHR")
 
@@ -286,8 +287,10 @@ def partly_undefined(graph, found):
     values, made, dirty = Values(graph), set(), set()
     stores = {i: e for i, e in found.items() if e["kind"] == "store"}
     moves = [(t["def"], [t["value"]]) for e in graph["edges"] for t in e["transfer"]]
-    # The new address of an indexed store is no access. It is poison if its base or its offset is.
-    moves += [(i + "#0", [e["update"]["base"], e["update"]["offset"]]) for i, e in found.items() if "update" in e]
+    # The new address of an indexed access is no result of the memory. It is poison if its base or its offset is.
+    # A load gives its value first, and a store gives only the address.
+    moves += [(f"{i}#{int(e['kind'] == 'load')}", [e["update"]["base"], e["update"]["offset"]])
+              for i, e in found.items() if "update" in e]
     for ins in graph["instrs"]:
         if ins["id"] not in found:
             for k in range(len(ins["defs"])):

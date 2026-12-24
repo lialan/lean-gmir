@@ -593,6 +593,11 @@ class Case:
         check is no answer of the kernel and no missing proposal, so only its own rejections are caught.
         """
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        if gaps := contract.memory_gaps(self.contract):
+            # There is nothing to search. The reader of the programs names the effect without a model.
+            _, named = self.searched(lambda: region_memory.programs(graphs, self.contract), "memory")
+            self.function = dict(status="UNSUPPORTED", reason=(named or {}).get("reason") or ", ".join(gaps))
+            return
         if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
             self.function = dict(status="UNKNOWN", reason="memory: needs the transport kernel-chunks")
             return

@@ -71,7 +71,7 @@ class Paths(ContextPairs, unittest.TestCase):
             for m in d["memories"]:
                 m["conds"] = []
         for change in (other, gone, unknown):
-            self.rejected("path_range", "memory.json", change)
+            self.rejected("path_range", "memory.json", change, "Lean rejected")
 
 
 class Values(ContextPairs, unittest.TestCase):
@@ -85,7 +85,7 @@ class Values(ContextPairs, unittest.TestCase):
             self.assertGreater(len(rows), 1)
             return rows
         for change in (lambda d: equations(d).pop(0), lambda d: equations(d).clear()):
-            self.rejected("value_sum", "memory.json", change)
+            self.rejected("value_sum", "memory.json", change, "Lean rejected")
 
 
 class Kept(ContextPairs, unittest.TestCase):

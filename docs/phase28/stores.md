@@ -198,7 +198,7 @@ undefined operand. They are `PROVED`. With a wrong lane they are `REFUTED`: no o
 undefined lane, which the model of memory does not have (`ambiguous-undefined-value`).
 
 The eight vector functions of `prelegalizer-combiner-divrem` have a model now and no proof, as the six scalar functions: the
-combiner changes two divisions to `G_SDIVREM` or `G_UDIVREM`, and no memory rule is missing. The owner is 28D.
+combiner changes two divisions to `G_SDIVREM` or `G_UDIVREM`, and no memory rule is missing ([acceptance.md](acceptance.md#open-limits)).
 
 ## Owners of open items
 
@@ -208,6 +208,7 @@ effect summary of a region (28C14, 28C15).
 | Item | Owner |
 | --- | --- |
 | Bulk operations | None, see [bulk.md](bulk.md) |
+| Bulk operations | Closed by stage D ([bulk.md](bulk.md)) |
 
 ## Commands
 

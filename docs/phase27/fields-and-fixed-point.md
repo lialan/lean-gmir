@@ -165,7 +165,8 @@ example a field with constants, has no such limit.
 - A memory claim keeps its sequential contract and its interference assumption. The range adds no statement about memory.
 - A memory step with an operation of the new side needs the same operation on the old side (the rule `pair`).
 - The two cases of a [copy](../phase28/bulk.md) hold for each answer (`EachMemoryBlock.cases`). A refutation can ignore a choice that nobody
-  reads, also with a range (`MemoryProgram.refutedInRange_without`).
+  reads, also with a range (`MemoryProgram.refutedInRange_without`), or go through a program with one result for a large choice
+  (`MemoryProgram.refutedInRange_through`). A copy whose ranges always overlap ends its block (`EachMemoryBlock.overlap`).
 - A refutation with a floating-point site or a memory access needs the range of all executions, not only of the counterexample.
 
 `test_range_facts.py` has the cases. Its class `Fused` has each rule for [`G_FMA` and the minimum and maximum

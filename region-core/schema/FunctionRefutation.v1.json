@@ -105,11 +105,23 @@
       }
      },
      "fuel": "int"
+    },
+    "optional": {
+     "through": {
+      "object": {
+       "sites": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "proof": "any"
+      }
+     }
     }
    }
   }
  },
  "defs": {},
- "revision": 4,
+ "revision": 5,
  "schema": "FunctionRefutation/v1"
 }

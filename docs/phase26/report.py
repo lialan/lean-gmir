@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare two runs of measure.py and print the tables of the regression report as Markdown.
 
-    report.py corpus OLD NEW [--csv FILE] [--check]
+    report.py corpus OLD NEW [--csv FILE] [--check] [--inputs CORPUS]
     report.py perf OLD NEW
 
 OLD and NEW are output directories of `measure.py corpus` or `measure.py perf`. `--csv` writes one row for each function
@@ -11,14 +11,20 @@ A replay of OLD has no effect, because the comparison does not use it. The two r
 inputs, the same functions and the same direction. Each run must have a record and a report for each fixture, and with
 `--check` NEW must also have one replay record for each fixture. A missing or an additional record stops the comparison.
 
+A function that changes from UNSUPPORTED to NO_GMIR_CHANGE is a verdict to investigate, because the comparison could hide a change. With
+`--inputs` the tool reads the two MIR files of the corpus, which must have the recorded SHA-256. If the text of the function is
+equal on both sides, the new answer is right, and the class says so.
+
 Strict replay refuses an output without region evidence, because it has nothing to check. That is not a failure if the
 output also claims nothing. `nothing_to_replay` decides this from the files of the run, and the table counts these outputs.
 """
 import argparse
 from collections import Counter
 import csv
+import hashlib
 import json
 from pathlib import Path
+import re
 import statistics
 import sys
 
@@ -79,13 +85,39 @@ def metrics(rows):
         "Other status": sum(n for k, n in status.items() if k not in known)}
 
 
-def classify(a, b):
-    """The class of a changed verdict from the recorded fields only. A lost claim needs a manual investigation."""
+def bodies(path, sha):
+    """{function: its document in the MIR file without comments}. The file must be the input of the run."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sha:
+        sys.exit(f"{path}: not the input of the run")
+    found = {}
+    for part in re.split(r"(?m)^---.*$", data.decode()):
+        if m := re.search(r"(?m)^name: +['\"]?([^\s'\"]+)", part):
+            if m[1] in found:
+                sys.exit(f"{path}: two functions {m[1]}")
+            found[m[1]] = [x for x in (re.sub(r"\s*;.*", "", y).rstrip() for y in part.splitlines()) if x]
+    return found
+
+
+def unchanged(inputs, reports):
+    """The functions (fixture, function) with equal text on both sides."""
+    found = set()
+    for name, report in reports.items():
+        old, new = (bodies(inputs / name / f"{k}.mir", report[side]["sha256"]) for k, side in (("before", "base"), ("after", "head")))
+        found |= {(name, f) for f in old.keys() & new.keys() if old[f] == new[f]}
+    return found
+
+
+def classify(a, b, same=False):
+    """The class of a changed verdict from the recorded fields only. A lost claim needs a manual investigation.
+    `same` says that the text of the function is equal on both sides."""
     before, after = a["status"], b["status"]
     if before in BASES:
         return "contradicted claim: investigate" if after in BASES else "lost claim: investigate"
     if after in BASES:
         return f"new function-level {after}"
+    if before == "UNSUPPORTED" and after == "NO_GMIR_CHANGE" and same:
+        return "equal text on both sides, no claim in either run"
     if before == "NO_GMIR_CHANGE" or after == "NO_GMIR_CHANGE":
         return "change detection: investigate"
     return "no function claim in either run"
@@ -122,6 +154,7 @@ def corpus(args):
         if not complete:
             sys.exit(f"{root}: the replay records differ: {sorted(names ^ again)}")
     rows = list(functions(old, new))
+    same = unchanged(args.inputs, new) if args.inputs else set()
     print(f"Old: `{old_runs['checkout']}`, {old_runs['jobs']} jobs. New: `{new_runs['checkout']}`, {new_runs['jobs']} jobs. "
           f"{len(old)} pairs.\n")
     a, b = metrics([r[2] for r in rows]), metrics([r[3] for r in rows])
@@ -141,11 +174,11 @@ def corpus(args):
     table(("Metric", "Old", "New"), [(k, a[k], b[k]) for k in a])
 
     table(("Old", "New", "Functions", "Class"), [(k[0], k[1], n, k[2]) for k, n in sorted(Counter(
-        (x["status"], y["status"], classify(x, y)) for _, _, x, y in rows if x["status"] != y["status"]).items())])
+        (x["status"], y["status"], classify(x, y, (n, f) in same)) for n, f, x, y in rows if x["status"] != y["status"]).items())])
     table(("Reason of UNSUPPORTED", "Old", "New"), [(f"`{k}`", *(sum(
         r[i]["status"] == "UNSUPPORTED" and reason(r[i]) == k for r in rows) for i in (2, 3))) for k in sorted(
             {reason(r[i]) for r in rows for i in (2, 3) if r[i]["status"] == "UNSUPPORTED"})])
-    lost = [r for r in rows if "investigate" in classify(r[2], r[3]) and r[2]["status"] != r[3]["status"]]
+    lost = [r for r in rows if "investigate" in classify(r[2], r[3], r[:2] in same) and r[2]["status"] != r[3]["status"]]
     unfounded = [r for r in rows if r[3]["status"] in BASES and (r[3]["basis"], r[3]["scope"]) != (BASES[r[3]["status"]], "Function")]
     for name, f, x, y in lost:
         print(f"- `{name}/{f}`: {x['status']} -> {y['status']} ({reason(y) or 'no reason'})")
@@ -157,7 +190,7 @@ def corpus(args):
             writer.writerow(("fixture", "function", "old", "old reason", "new", "new reason", "class"))
             for name, f, x, y in rows:
                 if (x["status"], reason(x)) != (y["status"], reason(y)):
-                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), classify(x, y)))
+                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), classify(x, y, (name, f) in same)))
     return bool(args.check and (lost or unfounded or commands or failed or len(replays) == len(empty)))
 
 
@@ -196,6 +229,7 @@ def main():
         if name == "corpus":
             p.add_argument("--csv", type=Path)
             p.add_argument("--check", action="store_true")
+            p.add_argument("--inputs", type=Path)
     args = ap.parse_args()
     return args.run(args)
 

@@ -68,6 +68,7 @@ class Group:
         return {k: v for k, v in pointer_cases.build().items() if re.fullmatch(self.pattern, k)}
 
 
+@fx.real_library_check
 class Production(test_flags.Pairs):
     # Each shard rechecks the complete library two times. Separate classes run at the same time instead.
     SHARDS = 1
@@ -106,25 +107,30 @@ class Production(test_flags.Pairs):
 ARITHMETIC = "(?!round_trip|narrow_cast|wide_cast|cast_|sum_|masks?_p).*_p{}(_.*)?"
 
 
+@fx.real_library_check
 class Global(Production, unittest.TestCase):
     CASES = Group(ARITHMETIC.format(1))
 
 
+@fx.real_library_check
 class Private(Production, unittest.TestCase):
     CASES = Group(ARITHMETIC.format(5))
 
 
+@fx.real_library_check
 class Integers(Production, unittest.TestCase):
     CASES = Group("(round_trip|narrow_cast|wide_cast|views|buffer)_.*")
     # The layout of the target, which lists the non-integral spaces.
     MODULE = staticmethod(lambda functions: fx.module(functions).replace(fx.LAYOUT, LAYOUT))
 
 
+@fx.real_library_check
 class Each(Production, unittest.TestCase):
     """The addition and the mask in each supported space."""
     CASES = Group("(sum|masks)_p.*")
 
 
+@fx.real_library_check
 class Spaces(Production, unittest.TestCase):
     CASES = Group("cast_.*")
 

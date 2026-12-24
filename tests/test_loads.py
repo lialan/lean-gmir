@@ -421,7 +421,7 @@ class Kernel(unittest.TestCase):
     def verdict(self, name):
         graphs, made = test_memory.documents(name, *CASES[name][:2])
         try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=300)
+            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
         except region_memory_search.Failure:
             return "no proof"
         except region_program.Rejected as exc:

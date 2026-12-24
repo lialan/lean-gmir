@@ -148,7 +148,7 @@ def separate(instrs, edges, exits, clash):
     `clash(names)` says that two of the names are different views of one storage. The function reads $vgpr0_vgpr1 at
     its start and returns $vgpr0, for example. Each read of a shared view sees
     the entry state, because it is in the entry block before the first write, and the entry block runs once. The
-    written names are disjoint, and the block of an exit writes each of them that the exit observes. Only a COPY and
+    written names are disjoint, and each path to an exit writes each of them that the exit observes. Only a COPY and
     an exit read a location. Two entry registers that share storage are not independent: `contract.register_overlap`
     refuses each claim about such a pair, for a proof and for a refutation.
     """
@@ -167,7 +167,21 @@ def separate(instrs, edges, exits, clash):
         for w in i["writes"]:
             dirty = True
             wrote.setdefault(block, set()).add(w["location"])
-    return all(loc not in shared and (loc not in written or loc in wrote.get(block, ())) for block, loc in seen)
+    if any(loc in shared for _, loc in seen):
+        return False
+    # The names that each path from the entry to the end of a block writes: the largest solution.
+    before, ends = {}, {b: set(written) for e in edges for b in (e["from"], e["to"])}
+    for e in edges:
+        before.setdefault(e["to"], []).append(e["from"])
+    changed = True
+    while changed:
+        changed = False
+        for b in ends:
+            start = set() if b == "bb.0" or b not in before else set.intersection(*(ends[p] for p in before[b]))
+            new = start | wrote.get(b, set())
+            changed |= new != ends[b]
+            ends[b] = new
+    return all(loc not in written or loc in ends.get(block, wrote.get(block, ())) for block, loc in seen)
 
 
 class Builder:
@@ -660,7 +674,7 @@ def memory_event(op, args, memory):
     """The event of one instruction that can access or order memory: its kind, the volatile flag, the orders and the fence.
 
     The kind is the name of the gap, so an atomic access and a fence never count as a plain access. An order can be
-    in the memory operand or, for G_FENCE, in the first operand. The names of IR values and the quoted words are no order.
+    in the memory operand or, for G_FENCE, in the first operand. The names of IR values and the quoted words are no order and no flag.
     """
     text = re.sub(r'"[^"]*"|[%@$][-\w$.]+', "", memory or "")
     orders = list(dict.fromkeys(ORDER.findall(text)))
@@ -668,7 +682,7 @@ def memory_event(op, args, memory):
     if fence:
         orders += [ORDERS.get(int(a), "unknown") for a in args[:1] if a.isdecimal()]
     kind = "fence-effect" if fence else "atomic-effect" if orders or "ATOMIC" in op else "memory-effect"
-    return dict(kind=kind, volatile="volatile" in (memory or ""), orders=orders, fence=fence)
+    return dict(kind=kind, volatile=bool(re.search(r"\bvolatile\b", text)), orders=orders, fence=fence)
 
 
 def split(item):

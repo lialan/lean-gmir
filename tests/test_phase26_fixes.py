@@ -3,6 +3,7 @@
 F26-008 has its test in test_live_extraction.py: that file must run alone.
 """
 import ast
+import hashlib
 import inspect
 import io
 import itertools
@@ -1408,7 +1409,7 @@ class GateTools(Folder):
                     runs = dict(checkout="x", jobs=1, pairs=len(names), runs=rows)
                     change(runs, Path(tmp, which))
                     Path(tmp, which, "runs.json").write_text(json.dumps(runs))
-                args = SimpleNamespace(old=Path(tmp, "old"), new=Path(tmp, "new"), csv=None, check=check)
+                args = SimpleNamespace(old=Path(tmp, "old"), new=Path(tmp, "new"), csv=None, check=check, inputs=None)
                 with patch("sys.stdout", io.StringIO()):
                     return report.corpus(args)
 
@@ -1434,6 +1435,31 @@ class GateTools(Folder):
         self.assertTrue(compare(old=failed("b")))
         self.assertTrue(compare(new=failed("b")))
         self.assertTrue(compare(new=failed("b.replay", code=2)))
+
+    def test_an_unchanged_function_needs_equal_text(self):
+        """F28 stage D: UNSUPPORTED that becomes NO_GMIR_CHANGE is no loss only if both inputs have the same text."""
+        sys.path.insert(0, str(fx.ROOT / "docs/phase26"))
+        self.addCleanup(sys.path.remove, str(fx.ROOT / "docs/phase26"))
+        import report
+        text = "--- |\n  define void @f() {{ ret void }}\n...\n---\nname: f\nbody: |\n  bb.0:\n    {}\n...\n---\nname: g\nbody: |\n  bb.0:\n    S_ENDPGM 0\n"
+        sides = {"before": text.format("S_ENDPGM 0 ; one"), "after": text.format("S_ENDPGM 0"), "other": text.format("S_ENDPGM 1")}
+        for case, after in (("equal", "after"), ("changed", "other")):
+            (self.root / case).mkdir()
+            for name, key in (("before", "before"), ("after", after)):
+                (self.root / case / f"{name}.mir").write_text(sides[key])
+        hashes = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in sides.items()}
+        reports = {n: dict(base=dict(sha256=hashes["before"]), head=dict(sha256=hashes[k])) for n, k in (("equal", "after"), ("changed", "other"))}
+        self.assertEqual(report.unchanged(self.root, reports), {("equal", "f"), ("equal", "g"), ("changed", "g")})
+        reports["equal"]["head"]["sha256"] = hashes["other"]
+        with self.assertRaisesRegex(SystemExit, "not the input of the run"):
+            report.unchanged(self.root, reports)
+        old, new = dict(status="UNSUPPORTED"), dict(status="NO_GMIR_CHANGE")
+        self.assertNotIn("investigate", report.classify(old, new, True))
+        self.assertIn("investigate", report.classify(old, new))
+        # Equal text excuses nothing else.
+        for before in ("PROVED", "REFUTED"):
+            self.assertIn("lost claim: investigate", report.classify(dict(status=before), new, True))
+        self.assertIn("investigate", report.classify(new, old, True))
 
     def test_the_replay_counter_is_used_for_one_replay_at_a_time(self):
         """F26-060: `libraryChecks` is the difference of a counter of the process. Production makes one replay in each

@@ -377,8 +377,8 @@ theorem MemoryProgram.refines_of_blocks {C : MemoryContract} {old new : MemoryPr
   obtain ⟨⟨⟨⟨⟨⟨s1, s2⟩, s3⟩, s4⟩, s5⟩, s6⟩, s7⟩ := start
   refine TargetSim.behaviorRefines (Ms := old.machine) (Mt := new.machine) (R := MemoryObsRefines C)
     (is := init) (it := init) (A := fun z => C.Entry z.2)
-    { V := StepRelated Γ Λ, rank := fun _ _ => 0, log := fun _ => rfl, answer := ?_ } fun z _ =>
-      ⟨rfl, Rel.holds_entry entry z.1, rfl, fun _ m => (nomatch s1 ▸ m), fun _ m => (nomatch s2 ▸ m),
+    { V := StepRelated Γ Λ, rank := fun _ _ => 0, log := fun _ => rfl, answer := ?_ } fun z hz =>
+      ⟨rfl, Rel.holds_entry entry z.1, ⟨rfl, hz.constant⟩, fun _ m => (nomatch s1 ▸ m), fun _ m => (nomatch s2 ▸ m),
         fun _ _ _ _ => .refl _, fun _ m => (nomatch s3 ▸ m), fun _ m => (nomatch s4 ▸ m), fun _ m => (nomatch s5 ▸ m),
         fun _ m => (nomatch s6 ▸ m), fun _ m => (nomatch s7 ▸ m)⟩
   intro c c' v

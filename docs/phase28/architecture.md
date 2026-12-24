@@ -94,7 +94,7 @@ for this test. It is no model of a wave, and no verdict uses it.
 
 ## The contract
 
-`ComparisonContract/v1`, revision 8, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
+`ComparisonContract/v1`, revision 9, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
 calculates it from the two graphs and the two target descriptions. A pair without a memory
 effect and without a pointer has no such part. A pair with pointers only has it, because the widths and the
 null values are in it. The optional part `placement` names the assumptions about the addresses of objects
@@ -124,6 +124,7 @@ observation. Without it no function claim is possible.
 | `observed` | Each byte of each address space at a return |
 | `spaces`, `pointers` | The address spaces that the two functions access, and the width of their pointers |
 | `frames` | The frame objects that they access: the name, the size, and `observed`, which is false because the address does not escape |
+| `copied` | Present if the pair has a copy, so the assumption `copies` is a condition of its claim |
 | `premises` | The promises of the caller, for example `noalias`. No proof uses them, and no refutation is possible with one |
 
 The interference assumption is no fact about the program. The address space gives no reason to believe that global or local memory is private.
@@ -175,5 +176,5 @@ below the base gives no result: its offset wraps to a value after the end (`fram
 | Stage | Obligation |
 | --- | --- |
 | 28B, 28C, 28D | Extend `supported` and `run`, with the theorems of the ledger. No second semantics |
-| 28D | Close each subcase, and each `WAITS FOR` entry. [bulk.md](bulk.md) and [composition.md](composition.md) have the results of D1 and D2 |
+| 28D | Closed: [bulk.md](bulk.md), [composition.md](composition.md) and the record of the phase, [acceptance.md](acceptance.md) |
 | 2.9 | Floating-point accesses use the same effects and states. The memory layer moves bits. The format layer gives them a value |

@@ -751,8 +751,6 @@ def lower(doc, machine):
         if not used:
             continue
         supported = all(space_of(t) in known for t in used)
-        if supported:
-            settled.add(ins["id"])
         op, effects = ins["opKey"], ins["effects"]
         gap = effects["unknowns"] if effects and not effects["events"] and not effects.get("mayTrap") else None
         done = None
@@ -765,11 +763,13 @@ def lower(doc, machine):
                 pointer, offset = (dict(r, type=plain(t)) for r, t in zip(ins["reads"], reads, strict=True))
                 value = int(offset["imm"], 16) if "imm" in offset else numbers.get(offset.get("def"))
                 before[ins["id"]] = expand(ins, plain(defs[0]), signed_offset(pointer, offset, value, "nuw" in ins["flags"]))
+                settled.add(ins["id"])
                 continue
             if done in ("local-cast", "nonnull-cast"):
                 read = dict(ins["reads"][0], type=plain(reads[0]))
                 rows = local_cast(read, bool(ins["flags"])) if done == "local-cast" else nonnull(read)
                 before[ins["id"]] = expand(ins, plain(defs[0]), rows)
+                settled.add(ins["id"])
                 continue
             if type(done) is str:
                 effects["unknowns"] = [done]
@@ -795,6 +795,7 @@ def lower(doc, machine):
                     op = f"{op} {machine.own(m[2])}"
             if rows:
                 before[ins["id"]] = expand(ins, ty, rows)
+                settled.add(ins["id"])
                 continue
             effects["unknowns"] = [missing]
         elif RETYPED.fullmatch(op) and gap == ["unmodeled-type"] and supported and not ins["flags"]:
@@ -818,6 +819,9 @@ def lower(doc, machine):
         elif effects:
             # The integer types no longer show the address spaces, so the key of an opaque instruction does.
             ins["opKey"] = f"{op} [{', '.join(defs)} <- {', '.join(reads)}]"
+        # An instruction without a meaning here keeps the gap of its type. An access has its own reader (region_memory.py).
+        if supported and (ins["effects"] is None or ins["effects"]["events"]):
+            settled.add(ins["id"])
         ins["defs"] = [plain(t) for t in defs]
         for read in (*ins["reads"], *(w["value"] for w in ins["writes"])):
             retype(read)

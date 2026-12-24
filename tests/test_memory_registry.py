@@ -108,10 +108,11 @@ class Registry(unittest.TestCase):
 
     def test_the_interfaces_have_an_owner_and_a_user(self):
         items = {*MEMORY["acceptance"], *STAGES}
+        # Stage D is the last formal stage of Phase 2.8, so nothing waits for a stage of this phase.
         for x in MEMORY["interfaces"]:
             with self.subTest(x["id"]):
                 self.assertTrue(x["interface"] and x["withoutIt"])
-                self.assertRegex(x["status"], r"^(WAITS FOR (27-[A-D]|28[A-D])|AVAILABLE)$")
+                self.assertRegex(x["status"], r"^(WAITS FOR 29-D|AVAILABLE)$")
                 self.assertLessEqual(set(x["neededBy"]), items)
                 self.assertTrue(x["neededBy"])
 

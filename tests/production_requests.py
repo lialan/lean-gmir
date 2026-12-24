@@ -57,6 +57,7 @@ COMPARED = """
     test_facts
     test_flags
     test_float_inventory
+    test_free
     test_gisel
     test_ir
     test_legalizer
@@ -65,6 +66,7 @@ COMPARED = """
     test_loads
     test_memory
     test_memory_context
+    test_memory_acceptance
     test_memory_contract
     test_memory_kernel
     test_memory_model
@@ -120,13 +122,17 @@ EXCLUDED = dict(
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
 OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
            historical_cases="test_historical_loads", store_cases="test_stores", resize_cases="test_resize",
-           summary_cases="test_summary", bulk_cases="test_bulk", composition_cases="test_composition")
+           summary_cases="test_summary", bulk_cases="test_bulk", composition_cases="test_composition",
+           free_cases="test_free", acceptance_cases="test_memory_acceptance")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.
 UNSEEN = {
     "test_refinement.Refinement.test_each_function_claim_has_a_library_audit":
         "The test stops at the audit that `collect` turns off (AUDIT). Its last call is a strict replay.",
+    # `each` runs these strict replays in other threads, so the recorder does not see the test on the stack.
+    **{f"test_memory_contract.Replay.{name}": "It asks only for strict replay, which `verdicts.py record --replay` runs."
+       for name in ("test_another_value", "test_a_missing_part_and_a_new_part", "test_a_claim_without_a_model_of_the_effects")},
 }
 # This test reads the audit that `collect` turns off, so it fails there. It gives no request: `setUpClass` makes its outputs.
 AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audit)"

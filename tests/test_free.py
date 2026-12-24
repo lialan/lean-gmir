@@ -1,0 +1,304 @@
+"""Values that the source leaves free, known overlaps, and the remaining lengths and spaces of copies (Phase 2.8 D).
+
+The production classes run the pairs of free_cases.py through `gmir diff` and strict replay, and compare each verdict with a
+model of the MIR text that uses nothing of the pipeline. In `Kernel` one rule of the search is wrong, and Lean refuses each
+proposal. `Statement` compares the instructions of a copy with `CopyTest.program`, the program of the theorem.
+"""
+import json
+import random
+import re
+import unittest
+from unittest.mock import patch
+
+# This import gives the path of the product modules.
+import byte_model
+from byte_model import ModelPairs, WrongSearch, select
+import bulk_cases
+import free_cases
+import memory_cases
+import region_bulk_search
+import region_fixtures as fx
+import region_free_search
+import region_memory
+import region_program
+import test_loads
+import test_memory
+import test_stores
+from flag_cases import PROVED, REFUTED
+
+CASES = free_cases.build()
+
+
+def rules(doc):
+    """The rules of a composition, also those of the cases of a copy."""
+    def walk(chain):
+        yield from (s["rule"] for s in chain["steps"])
+        for part in chain.get("cases", {}).values():
+            if "chain" in part:
+                yield from walk(part["chain"])
+    return {r for b in doc["blocks"] for r in walk(b)}
+
+
+@fx.real_library_check
+class Values(test_loads.LoadPairs, unittest.TestCase):
+    """28B07, 28B08 and 28C04: high bits without a rule, constant memory, and poison values of the source."""
+    IDS = tuple(free_cases.VALUES)
+
+    @classmethod
+    def setUpClass(cls):
+        with patch.object(test_loads, "select", lambda *ids: select(free_cases, ids)):
+            super().setUpClass()
+
+    def test_the_verdicts_agree_with_langref(self):
+        """A load with 24 high bits without a rule has too many results. Its reader ignores them, so a few are sufficient."""
+        real = test_loads.outcomes
+
+        def some(lines, inputs, cells, rights, guesses=None):
+            many = sum(filter(None, map(test_loads.free, lines))) > 16
+            return real(lines, inputs, cells, rights, range(1, 256, 17) if many and guesses is None else guesses)
+        cases = {n: x for n, x in self.cases.items() if n not in self.CONSTANT}
+        with patch.object(test_loads, "outcomes", some), patch.object(type(self), "cases", cases):
+            super().test_the_verdicts_agree_with_langref()
+
+    # Correct only because of a rule of the contract, which the model of the parent does not have.
+    CONSTANT = ("constant_forward", "constant_moved")
+
+    def test_constant_memory_needs_the_rule_of_the_contract(self):
+        """`MemoryContract.Entry.constant`: a byte that space 4 can read is not writable through the spaces 0 and 1."""
+        class Contract(test_memory.State):
+            def access(self, space, at, size, align, need):
+                keys = super().access(space, at, size, align, need)
+                return None if keys and space == 4 and any(self.rights[k] > 1 for k in keys) else keys
+
+        for name in self.CONSTANT:
+            source, target, expected = CASES[name]
+            self.assertEqual(expected, PROVED)
+            wrong = {}
+            for state in (Contract, test_memory.State):
+                rng, defined, wrong[state] = random.Random(28), 0, 0
+                for _ in range(600):
+                    inputs = {p: rng.choice((0x1000, 0x1004, 0x1008, 0x1001, 0x2000)) if ty[0] == "p" else rng.getrandbits(32)
+                              for ty, p in memory_cases.INPUTS.values()}
+                    cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1030), *range(0x2000, 0x2020))}
+                    words = {(s, a // 4): rng.choice((1, 2)) for s, a in cells}
+                    rights = {(s, a): words[s, a // 4] for s, a in cells}
+                    old, new = (test_loads.run(x, state(inputs, cells, rights), [0] * len(x)) for x in (source, target))
+                    defined += old != "undefined"
+                    wrong[state] += not test_loads.allowed(old, new)
+                self.assertGreater(defined, 20, (name, state))
+            # Without the rule, the store through the global pointer can change the byte that the loads read.
+            self.assertEqual(wrong[Contract], 0, name)
+            self.assertGreater(wrong[test_memory.State], 0, name)
+
+    def document(self, name, file):
+        return json.loads((self.evidence(name) / file).read_bytes())
+
+    def test_each_rule_is_in_a_proof(self):
+        for name, rule in dict(choice_one="fill", choice_zero="fill", poison_lshr="dead", poison_join="dead", poison_bytes="fadeBytes").items():
+            self.assertIn(rule, rules(self.document(name, "memory.json")), name)
+
+    def test_a_large_choice_goes_through_another_program(self):
+        for name in ("choice_masked", "choice_join"):
+            witness = self.document(name, "refutation.json")["memory"]
+            self.assertEqual(len(witness["through"]["sites"]), 1, name)
+        # A choice of 8 bits has its enumeration, and an unread choice goes away.
+        self.assertNotIn("through", self.document("constant_other", "refutation.json")["memory"])
+
+    def test_no_verdict_depends_on_a_poison_or_fresh_byte(self):
+        for name in ("part_of_wide", "fresh_wide"):
+            self.assertEqual(self.all[1][name]["status"], "UNKNOWN", name)
+
+    def test_a_changed_proof_is_rejected(self):
+        def steps(d, rule):
+            found = [s for b in d["blocks"] for s in b["steps"] if s["rule"] == rule]
+            self.assertTrue(found, rule)
+            return found
+
+        def other(d):
+            for s in steps(d, "fill"):
+                s["value"] = 1 - s["value"]
+
+        def shallow(d):
+            for s in steps(d, "dead"):
+                s["value"] = 0
+
+        def wider(d):
+            for s in steps(d, "fadeBytes"):
+                s["span"]["size"] += 1
+        for name, change in (("choice_one", other), ("poison_lshr", shallow), ("poison_bytes", wider)):
+            self.rejected(name, "memory.json", change, "Lean rejected")
+
+    def test_a_changed_counterexample_is_rejected(self):
+        """The program between the two sides is a part of the evidence."""
+        def gone(d):
+            del d["memory"]["through"]
+
+        def place(d):
+            d["memory"]["through"]["sites"][0][1] -= 1
+
+        def nothing(d):
+            d["memory"]["through"]["sites"] = []
+
+        def proof(d):
+            for b in d["memory"]["through"]["proof"]["blocks"]:
+                b["steps"] = [s for s in b["steps"] if s["rule"] != "known"]
+
+        def pair(d):
+            d["memory"]["through"]["proof"]["graphs"]["new"] = d["graphs"]["new"]
+
+        def positive(d):
+            # The byte of a positive number: both extensions give one value, so this state is no counterexample.
+            cell, = d["memory"]["cells"]
+            self.assertGreaterEqual(cell[2], 128)
+            cell[2] -= 128
+        for change, reason in ((place, "memory witness sites"), (nothing, "memory witness sites"),
+                               (proof, "memory steps do not cover the block"), (pair, "memory witness proof"),
+                               (positive, "Lean did not confirm the counterexample")):
+            self.rejected("choice_masked", "refutation.json", change, reason)
+        # Without the program, Lean must enumerate 2 ^ 24 results. A correct counterexample needs about 2 s, so the limit is lower here.
+        with patch.dict(region_memory.check_refutation.__kwdefaults__, timeout=30):
+            self.rejected("choice_masked", "refutation.json", gone, "verifier-limit: Lean exceeded the time limit")
+
+
+@fx.real_library_check
+class Copies(ModelPairs, unittest.TestCase):
+    """28D01, 28D02 and 28D04: the lengths 1 and 16, the other spaces, known overlaps and a source from a join."""
+    TABLE, IDS = free_cases, tuple(free_cases.COPIES)
+    # The source is undefined for each entry state, so the comparison of two results has no case here.
+    NEVER = ("overlap_known", "overlap_down", "overlap_back")
+
+    def test_the_verdicts_agree_with_langref(self):
+        self.assertLessEqual(set(self.NEVER), self.cases.keys())
+        cases, rows = ({n: x for n, x in table.items() if n not in self.NEVER} for table in (self.cases, self.rows))
+        with patch.multiple(type(self), cases=cases, rows=rows):
+            super().test_the_verdicts_agree_with_langref()
+
+    def test_a_known_overlap_is_undefined_in_the_model(self):
+        rng = random.Random(28)
+        for name in self.NEVER:
+            source, _, expected = self.cases[name]
+            self.assertEqual(expected, PROVED)
+            for _ in range(600):
+                inputs = {place: rng.choice(test_stores.PLACES) if ty[0] == "p" else rng.getrandbits(32)
+                          for ty, place in memory_cases.INPUTS.values()}
+                cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1050), *range(0x2000, 0x2040))}
+                # Each byte permits each access, so only the overlap can be the reason.
+                self.assertEqual(byte_model.run(source, test_stores.State(inputs, cells, dict.fromkeys(cells, 2))), "undefined", (name, inputs))
+        # The model does not call each copy undefined: the same copy with another distance has results.
+        source = self.cases["overlap_none"][0]
+        inputs = {place: 0x1000 if ty[0] == "p" else 0 for ty, place in memory_cases.INPUTS.values()}
+        cells = {(s, a): 7 for s in (0, 3, 5) for a in range(0x0ff0, 0x1050)}
+        self.assertNotEqual(byte_model.run(source, test_stores.State(inputs, cells, dict.fromkeys(cells, 2))), "undefined")
+
+    def test_a_known_overlap_ends_the_block(self):
+        for name in ("overlap_known", "overlap_down", "overlap_back", "overlap_path"):
+            doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
+            self.assertEqual(sum("overlap" in b for b in doc["blocks"]), 1, name)
+
+    def test_a_changed_overlap_is_rejected(self):
+        def ends(d):
+            return [b for b in d["blocks"] if "overlap" in b]
+
+        def shorter(d):
+            for b in ends(d):
+                b["overlap"]["n"] = 4
+
+        def gone(d):
+            for b in ends(d):
+                del b["overlap"]
+
+        def added(d):
+            for b in d["blocks"]:
+                b["overlap"] = ends(d)[0]["overlap"]
+        self.rejected("overlap_known", "memory.json", shorter, "Lean rejected")
+        self.rejected("overlap_known", "memory.json", gone, "memory steps do not cover the block")
+        self.rejected("overlap_path", "memory.json", added, "memory step division")
+
+    def test_a_poison_lane_before_the_join_has_no_verdict(self):
+        self.reasons(dict(join_copy_unsure="partly-undefined-copy"))
+
+
+@fx.real_library_check
+class Kernel(WrongSearch, unittest.TestCase):
+    """The new rules of the search are not trusted."""
+
+    def pairs(self, *names):
+        return [CASES[n] for n in names]
+
+    def test_a_defined_value_is_not_poison(self):
+        self.refused(self.pairs("poison_shl_not", "poison_lshr_not", "poison_join_not"), region_free_search, dead=lambda *_: True)
+
+    def test_one_choice_gives_all_high_bits(self):
+        def wrong(mem, site):
+            _, v, w, d, a = site
+            yield "0", [(w, d, ((v, a), (*range(v), "1", *"0" * (w - v - 1))))]
+        # The wrong row claims that a choice of 0 sets one high bit.
+        self.refused(self.pairs("choice_mixed"), region_free_search, fills=wrong)
+
+    def test_ranges_with_an_unknown_distance_do_not_overlap(self):
+        def wrong(mem, old, inst):
+            division = region_bulk_search.tested(inst) if type(inst[0]) is int else None
+            return division and region_bulk_search.copy_test(mem, old, division[2])
+        table = bulk_cases.build()
+        self.refused([table["copy_first_byte"], table["copy_deleted"]], region_free_search, overlaps=wrong)
+
+
+class Statement(unittest.TestCase):
+    """GMIR/MemoryBulkSpec.lean states what a copy means for `CopyTest.program`. The importer must write these instructions."""
+
+    def program(self, side, change=0):
+        copy = CASES["copy_sixteen_short"][0] if side == "old" else CASES["split_copy"][0]
+        inline = [re.sub(r"G_MEMCPY (.*), 0 ::", r"G_MEMCPY_INLINE \1 ::", x) for x in copy]
+        self.assertNotEqual(inline, copy)
+        graphs, made = test_memory.documents("f", inline, inline + [])
+        sides, _ = region_memory.programs(graphs, made)
+        insts = sides[side].blocks[0][0]
+        end = next(k for k, i in enumerate(insts) if i[0] == 1 and i[2][:2] == ("op", "G_UDIV")) + 1
+        part = insts[end - 9:end]
+        t, c, u, m, a, e, k, o, z = (i[1] for i in part)
+        w, _, (_, _, _, ((_, d, _), (_, s, _))) = part[0]
+        n = (16 if side == "old" else 8) + change
+        listed = ", ".join(f".pure (.det {region_program.lean_inst(i)})" for i in part)
+        return (f"example : CopyTest.program ⟨{w}, {n}, {d}, {s}, {t}, {u}, {a}, {e}, {k}, {c}, {m}⟩ {str(side == 'new').lower()} {o} {z} =\n"
+                f"  [{listed}] := by rfl\n")
+
+    def test_the_importer_writes_the_program_of_the_theorem(self):
+        """The old side has the test with both cases. For the new side of a proof, equal ranges of an inline copy are undefined."""
+        text = "\n".join([*region_memory.HEAD, *map(self.program, ("old", "new"))])
+        run, _ = region_program.run_lean(text, fx.COMMAND_LIMIT)
+        self.assertEqual(run.returncode, 0, run.stdout[:2000])
+
+    def test_another_length_is_another_program(self):
+        for side in ("old", "new"):
+            run, _ = region_program.run_lean("\n".join([*region_memory.HEAD, self.program(side, 1)]), fx.COMMAND_LIMIT)
+            self.assertNotEqual(run.returncode, 0, side)
+
+
+class Table(unittest.TestCase):
+    def test_each_pair_belongs_to_an_acceptance_id(self):
+        self.assertEqual(set(select(free_cases, free_cases.ID)), set(CASES))
+        for i in free_cases.ID:
+            self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(free_cases, (i,)).values()}, i)
+
+    def test_each_operation_has_each_frozen_length(self):
+        """The rows bulk-copy, bulk-move and bulk-set of docs/phase26/coverage.json name the lengths 0, 1, 4, 8 and 16."""
+        found = {}
+        for old, new, want in (*CASES.values(), *bulk_cases.build().values()):
+            if want in (PROVED, REFUTED):
+                lengths = {m[1]: int(m[2]) for x in old for m in [re.search(r"(%\d+):_\(i(?:32|64)\) = G_CONSTANT i(?:32|64) (\d+)$", x)] if m}
+                for m in (re.search(r"(G_MEM(?:CPY|MOVE|SET)) .*?(%\d+)\(i\d+\), 0 ::", x) for x in old):
+                    if m and m[2] in lengths:
+                        found.setdefault(m[1], {}).setdefault(lengths[m[2]], set()).add(want)
+        for op in ("G_MEMCPY", "G_MEMMOVE", "G_MEMSET"):
+            self.assertLessEqual({0, 1, 4, 8, 16}, found[op].keys(), op)
+            for n in (1, 4, 8, 16):
+                self.assertEqual(found[op][n], {PROVED, REFUTED}, (op, n))
+
+
+class Verifier(test_stores.Verifier):
+    """MachineVerifier of the pin accepts both sides of each pair."""
+    TABLE = free_cases
+
+
+if __name__ == "__main__":
+    unittest.main()

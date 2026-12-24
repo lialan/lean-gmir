@@ -1223,7 +1223,7 @@
     "classification": "deferred",
     "reason": "The rule needs the extent of the allocated object of the base pointer, thus provenance. The specification defers the complete provenance calculus.",
     "evidence": ["gep-inbounds", "gep-poison", "ptradd-flags-copy", "repo-ptr-flags"],
-    "handling": "A flag of the old side that the new side drops needs no bounds. In each other case no verdict without a proof of the bounds.",
+    "handling": "A flag of the old side that the new side drops needs no bounds. In each other case no verdict without a proof of the bounds. This includes each expansion of a bulk operation with more than one access, because the lowering of LLVM writes `inbounds` in its address.",
     "phase": "a later phase"
    },
    {
@@ -1550,11 +1550,13 @@
     "owner": "28B",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "68a30728ed0e5496419bc76135791cd98e13a0df4cb0773a5b241fbf095549e9",
+     "before": "f3822c62ee5acfb423334a781226368e182853bf3e2b3b3e11520c19eba0056e",
+     "after": "9627d6ec92612c59e218b0e7dcadca053b86e21327b4f66a1200d696f443d212"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 5, "NO_GMIR_CHANGE": 47, "PROVED": 10, "REGIONS_REFUTED": 1, "UNKNOWN": 9, "UNSUPPORTED": 63}, "replayed": 10}
    },
    {
     "name": "legalize-load-local",
@@ -1564,11 +1566,13 @@
     "owner": "28B",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "0c6dc7c896174595c4a044774a86fad22a133b96d510bdefc228bb7746245a52",
+     "before": "620a1d562a8f74a9da40ac0d481d6993ebb2a5d6fc43a6055f7208b12d725eb8",
+     "after": "631570e22d8fc896950a24e8b077b4b790768208b45f1a8b51243f865e99a625"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 5, "NO_GMIR_CHANGE": 41, "PROVED": 10, "REGIONS_REFUTED": 1, "UNKNOWN": 4, "UNSUPPORTED": 33}, "replayed": 10}
    },
    {
     "name": "legalize-load-private",
@@ -1578,11 +1582,13 @@
     "owner": "28B",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "73cac34547b3ef1ad511fedcb052d65131fa17969b1a2e10852f137255293dab",
+     "before": "0bb3d3812041de542cb9903fbe4b03a03a9d463c71fe6eb9befdebaa2218a26d",
+     "after": "929220a01ceadd667d44550eb8545a3515d3ae5605b6ff4cc0c88362fb9ae762"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 5, "NO_GMIR_CHANGE": 39, "PROVED": 10, "REGIONS_REFUTED": 1, "UNKNOWN": 4, "UNSUPPORTED": 34}, "replayed": 10}
    },
    {
     "name": "legalize-load-constant",
@@ -1592,11 +1598,13 @@
     "owner": "28B",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "37fbc1b506c36cfa39f4f8532307ac3a2b31c9645de50116d54008a974a96811",
+     "before": "99489375e4329b9f128623285d3711030f869a25a8ef5a237181aa4e6d482b8b",
+     "after": "c131d96d17eceffeea4199fa30c23d7ca41d2d641d87f80b5777678a87193986"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 3, "NO_GMIR_CHANGE": 51, "PROVED": 10, "REGIONS_REFUTED": 1, "UNKNOWN": 7, "UNSUPPORTED": 42}, "replayed": 10}
    },
    {
     "name": "legalize-zextload-global",
@@ -1606,11 +1614,13 @@
     "owner": "28B",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "d688e8b29fba89f8d1d0fe923139f224d3ed9227e8f9e9244bbd1928e3fea698",
+     "before": "744cdef152401f0373d7c9a170ea5e6d2bd2fddc5e2019d36da05c0e80c29cf8",
+     "after": "5a8ca445baedbc90f7dbfe4d88cba9b4bdf31e88b8528bae98c10a7e973d444f"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 5, "NO_GMIR_CHANGE": 3, "PROVED": 6, "UNSUPPORTED": 5}, "replayed": 6}
    },
    {
     "name": "legalize-sextload-global",
@@ -1620,11 +1630,13 @@
     "owner": "28B",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "e24f88d434e839391134afe71a802ff4344886ee82e8895def81134c5f0a5ae6",
+     "before": "a24752f2f82d46ae1c4042085a293a0945fafbecfb906baa96990225881bbf37",
+     "after": "76bfc6bec25fd065f7348d62d3ae6f36cbd559db921113bfd96f3e880bf6ba1c"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 5, "NO_GMIR_CHANGE": 3, "PROVED": 6, "UNSUPPORTED": 5}, "replayed": 6}
    },
    {
     "name": "legalize-store-global",
@@ -1634,11 +1646,13 @@
     "owner": "28C",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "b7462134cb509c821cd463ee187092c11d3a60746cab893a4e415ce969773319",
+     "before": "06a0b8b1e66b92129eb65d04bbe793d22ba7ed221b9740b973026577d6d89142",
+     "after": "a4a533147a60b929dc80d0a9a2b32bffc9859fde52466420751f61deffb94da6"
+    },
+    "result": {"functions": {"NO_GMIR_CHANGE": 39, "PROVED": 6, "UNKNOWN": 5, "UNSUPPORTED": 69}, "replayed": 6}
    },
    {
     "name": "legalize-store",
@@ -1648,11 +1662,13 @@
     "owner": "28C",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "3f86cf5061bdec38fa14b8e76d8f53d4e38a5f8e48a5fe6c93302cce007bd427",
+     "before": "fbd363a16046ad32897bd96307ed0d313523c2cdc3cd64266d8fe6bc3a35d517",
+     "after": "488820be96c5d525a293c6eb5463e56a0ebbc22e8a96347e364c9c85dfd93d50"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 3, "NO_GMIR_CHANGE": 10, "PROVED": 10, "UNKNOWN": 3, "UNSUPPORTED": 8}, "replayed": 10}
    },
    {
     "name": "legalize-addrspacecast",
@@ -1662,11 +1678,13 @@
     "owner": "28A",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "bcb88aaf6d695aa01038748f713dae7b5f67bdf65dd3936aecb6361701243108",
+     "before": "4d47aa7970f15d16273b1284c9e3f22436c90fd7c17c0881cf3c5a48c3a8cbed",
+     "after": "c8d3c3316ec33c38ebad4fe09e84245d0d56a6e990867a994caac0cd02036a07"
+    },
+    "result": {"functions": {"NO_GMIR_CHANGE": 4, "PROVED": 2, "UNSUPPORTED": 14}, "replayed": 2}
    },
    {
     "name": "legalize-ptr-add",
@@ -1676,11 +1694,13 @@
     "owner": "28A",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "cc15307d02458de771f5b9392113406d7d7a369e83aea82b4f8a4f006143485a",
+     "before": "df8f011ec31b0e8f9d15604c75f754feb09365000a9548becdb10fd4e9132b03",
+     "after": "3dcb1c144a556d82ffef4225650a5b4c378f9679acfd6423ab55280352018d30"
+    },
+    "result": {"functions": {"NO_GMIR_CHANGE": 8, "UNSUPPORTED": 2}, "replayed": 0}
    },
    {
     "name": "legalize-ptrmask",
@@ -1690,11 +1710,13 @@
     "owner": "28A",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "ba06edae82e228d693e76a31f5b7238808fc21cc8fd0e6f5595aad175af4f669",
+     "before": "b220df1642e3563c6236d1da7150126dbf810c7ee20a54dc24b5166babca62f1",
+     "after": "fd682fb4d4c526d0670c1a05600f1d10321752ed2a2c53391fc51971137ad1bb"
+    },
+    "result": {"functions": {"NO_GMIR_CHANGE": 3, "UNSUPPORTED": 9}, "replayed": 0}
    },
    {
     "name": "legalize-inttoptr",
@@ -1704,11 +1726,13 @@
     "owner": "28A",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "dcf8f5ca37ae8b854ef828329fdfee6355559a50e1de80815ad68df084ac288a",
+     "before": "260b119e648abff62c24ab43ab3a386218c9794512c8423a71e0869a524d7736",
+     "after": "aacf7fd86d4ff5d01ec0e2b9ed1defa1e2add1a506d871c169a3fafac2615009"
+    },
+    "result": {"functions": {"NO_GMIR_CHANGE": 6, "PROVED": 4, "UNSUPPORTED": 2}, "replayed": 4}
    },
    {
     "name": "legalize-ptrtoint",
@@ -1718,11 +1742,13 @@
     "owner": "28A",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "b91212c218029e1ac4f65aa00b2ef48655d70fb046a3ba3eee0b3d234bde0a1c",
+     "before": "e85b63ea58ea83a8d09cf01b4165d979e1602c2d5962c9e0c7260b5704f69e4b",
+     "after": "7c53ee3efcdf394bde916703a29657fc874d3f5b46b72ec5e8b3d571729e1c3d"
+    },
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 1, "NO_GMIR_CHANGE": 6, "PROVED": 3, "UNSUPPORTED": 2}, "replayed": 3}
    },
    {
     "name": "legalize-memcpy",
@@ -1732,11 +1758,13 @@
     "owner": "28D",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "27883bf9a6a293bf102d8680dab630e08f9950254b50aee0bbadcc4ec51a471c",
+     "before": "efa977d2960c8e71396eca2062a281982ea6d3c5834b6da8c6818e7c78e2b46c",
+     "after": "9fb492d276d090409a8c98a622c9f61b8e0f935f116365c251fad887109318ed"
+    },
+    "result": {"functions": {"PROVED": 1, "UNSUPPORTED": 1}, "replayed": 1}
    },
    {
     "name": "legalize-memcpyinline",
@@ -1746,11 +1774,13 @@
     "owner": "28D",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "0d146d9ca6ff0d27e9dd8605c486c0483349905104377575fbaf0e438df0f90b",
+     "before": "c1558c9633b248946fb52f5f73840e9a59fbcb2ae996e2dcaffdeb6e1a699f08",
+     "after": "4a3eb6bf597673ea6f79c3273c70899bcdc462caf68b4d05aa608049dc9b2dac"
+    },
+    "result": {"functions": {"PROVED": 1, "UNSUPPORTED": 1}, "replayed": 1}
    },
    {
     "name": "legalize-memmove",
@@ -1760,11 +1790,13 @@
     "owner": "28D",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "dd88844be60ae4704f1f8bbe47ecec509ea1759cd48d2d6ed7c55b03ee7adcd8",
+     "before": "244fdf5d44e0df3e9495e72b838a9c67aa9d928305b55657fa496b1aacbd6331",
+     "after": "efb48aeddf762413ffe02a95d6cfc814eddcea802665a3ad2f34898f29dc3837"
+    },
+    "result": {"functions": {"PROVED": 1, "UNSUPPORTED": 1}, "replayed": 1}
    },
    {
     "name": "legalize-memset",
@@ -1774,11 +1806,13 @@
     "owner": "28D",
     "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
     "capture": {
-     "command": null,
-     "compiler": null,
-     "status": "NOT RUN",
-     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
-    }
+     "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
+     "compiler": "historical",
+     "source": "94c46ce4ae4587c50a37798193fcf20749251791b57a73ee5b00ebe37ac95898",
+     "before": "b40607004e8e1b8143f47d6e3b14a290b6226c820753aa961bac2deaa43c7cb4",
+     "after": "45d0328467fae45b8f8b787e4e3ed7b8b65bbc7d08b7f2e00ccad3c8c24116dc"
+    },
+    "result": {"functions": {"PROVED": 1, "UNSUPPORTED": 1}, "replayed": 1}
    }
   ],
   "ownership": [
@@ -1902,9 +1936,9 @@
    },
    {
     "id": "function-memory",
-    "status": "WAITS FOR 28A",
+    "status": "AVAILABLE",
     "neededBy": ["28B", "28C", "28D"],
-    "interface": "A theorem about two functions whose state has the registers and a MemoryState, with `sequential` as the only meaning of an effect, and with ObservationPolicy in the claim. Its conclusion uses RegionCore.BehaviorRefines. Then contract.memory_gaps gives the gap only for an effect without a meaning.",
+    "interface": "A theorem about two functions whose state has the registers and a MemoryState, with `sequential` as the only meaning of an effect, and with ObservationPolicy in the claim. Its conclusion uses RegionCore.BehaviorRefines. contract.memory_gaps gives the gap only for an effect without a meaning. GMIR/MemoryFlow.lean has it (MemoryProgram.refines_of_blocks), and GMIR/MemoryRefute.lean the opposite.",
     "withoutIt": "contract.memory_gaps blocks each function claim of a pair with a memory effect."
    },
    {
@@ -1922,11 +1956,18 @@
     "withoutIt": "No PROVED for the pair endian_little: four byte stores and a load of the word 0x67452301. The value is a theorem in tests/RegionLoads.lean, and the pair endian_big is REFUTED."
    },
    {
+    "id": "float-sites-in-memory",
+    "status": "WAITS FOR 29-D",
+    "neededBy": ["28D"],
+    "interface": "A floating-point operation whose result can be one of several NaNs, for example G_FMA, in a function with a memory effect. Its choice is a site of the memory program, as the choice of G_IMPLICIT_DEF is. GMIR/MemorySites.lean and GMIR/MemoryUnread.lean accept such a site in their theorems. The importer (region_choice.py) does not write it. Phase 2.9 owns it: its ledger has it as memoryInterface.",
+    "withoutIt": "No verdict for a function with both, with the reason unmodeled-opcode or nondeterministic-value. No acceptance ID of Phase 2.8 needs it."
+   },
+   {
     "id": "choices-of-the-old-side",
-    "status": "WAITS FOR 28D",
+    "status": "AVAILABLE",
     "neededBy": ["28B08"],
-    "interface": "A refutation that does not run each choice of the old side, for a value with many bits without a rule.",
-    "withoutIt": "No REFUTED for the wrong pair repeat_any_split_wide, whose old side has 2^24 results. The pair repeat_any_split with 2^8 results is REFUTED."
+    "interface": "A refutation that does not run each choice of the old side, for a value with many bits without a rule. The old side refines a program with one result for each large choice, and the kernel runs that program (GMIR/MemoryUnread.lean, MemoryProgram.not_refines_through).",
+    "withoutIt": "No REFUTED for a wrong pair whose old side has 2^24 results, for example choice_masked. The exact rest: the proof needs a rule for each instruction that reads the free bits. A mask, a truncation and a comparison have one. The difference of a free value and itself has none, so the wrong pair repeat_any_split_wide has no verdict. The pair repeat_any_split with 2^8 results is REFUTED."
    }
   ],
   "acceptance": {
@@ -2517,19 +2558,19 @@
     "subcases": [
      {"id": "28D09.1", "text": "Combiner: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Kernel", "tests/test_memory_kernel.py:Compute"]},
      {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed", "tests/test_bulk_legalizer.py:Legalizer.test_each_mutant_is_refuted_and_replayed"]},
-     {"id": "28D09.3", "text": "The cross-check target aarch64", "expected": "by scope decision 1 of the user: a result, or no verdict", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D09.3", "text": "The cross-check target aarch64", "expected": "by scope decision 1 of the user: a result, or no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:OtherTarget.test_a_function_with_memory_has_no_verdict"]}
     ]
    },
    "28D10": {
     "kind": "I",
     "subcases": [
-     {"id": "28D10.1", "text": "One entry", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D10.2", "text": "Integer and vector regression", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D10.3", "text": "Cache between the packages", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D10.4", "text": "The nine cases before and after", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D10.5", "text": "Performance", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D10.6", "text": "Audit of the trusted parts", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D10.7", "text": "D01, D02 and A01", "expected": "PASS", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D10.1", "text": "One entry", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:Entries.test_the_function_commands_make_one_claim", "tests/test_memory_acceptance.py:Entries.test_strict_replay_accepts_each_command", "tests/test_memory_acceptance.py:Entries.test_the_output_of_a_pass", "tests/test_entry_parity.py:Examples"]},
+     {"id": "28D10.2", "text": "Integer and vector regression", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "docs/phase26/report.py", "tests/matrix.py"]},
+     {"id": "28D10.3", "text": "Cache between the packages", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:Cache.test_one_cache_for_both_packages"]},
+     {"id": "28D10.4", "text": "The nine cases before and after", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_registry.py:Historical.test_the_results", "tests/test_historical_loads.py:Historical", "docs/phase28/acceptance.md"]},
+     {"id": "28D10.5", "text": "Performance", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "docs/phase26/measure.py"]},
+     {"id": "28D10.6", "text": "Audit of the trusted parts", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "tests/Trust.lean"]},
+     {"id": "28D10.7", "text": "D01, D02 and A01", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md"]}
     ]
    },
    "28D11": {

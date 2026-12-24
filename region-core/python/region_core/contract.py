@@ -186,6 +186,10 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
 RELOCATION = "symbol-can-have-each-aligned-address"
 
 
+# The rule `copies` of the memory model, for a pair with a copy of more than one byte.
+COPIED = "memory-copies:partly-undefined-source-undefines-destination"
+
+
 def assumptions(contract, ends=None):
     """The named assumptions of a result under `contract`. `ends` names the ending of each side of a refutation.
 
@@ -198,6 +202,7 @@ def assumptions(contract, ends=None):
     """
     memory = contract.get("memory", {})
     named = [f"memory-{k}:{memory[k]}" for k in ("interference", "bytes")] if memory.get("accesses", "none") != "none" else []
+    named += [COPIED] if memory.get("copied") else []
     named += [x for x in contract.get("placement", ()) if ends or x != RELOCATION]
     return named + (["source-divergence-is-defined"] if ends and ends["old"]["kind"] == "diverges" else [])
 

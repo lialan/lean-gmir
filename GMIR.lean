@@ -127,6 +127,8 @@ import GMIR.MemorySites
 import GMIR.MemoryUnread
 import GMIR.MemoryBulk
 import GMIR.MemoryBulkSpec
+import GMIR.MemoryOverlap
+import GMIR.MemoryChoice
 import GMIR.MemorySummary
 import GMIR.FPLane
 import GMIR.FPMemory

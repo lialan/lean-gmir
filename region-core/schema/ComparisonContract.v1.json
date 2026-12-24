@@ -219,6 +219,11 @@
      }
     },
     "optional": {
+     "copied": {
+      "enum": [
+       true
+      ]
+     },
      "observed": {
       "enum": [
        "each byte of each address space at a return"
@@ -256,6 +261,6 @@
   }
  },
  "defs": {},
- "revision": 8,
+ "revision": 9,
  "schema": "ComparisonContract/v1"
 }

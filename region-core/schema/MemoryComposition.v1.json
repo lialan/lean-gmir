@@ -319,7 +319,8 @@
       "same": "case",
       "apart": "case"
      }
-    }
+    },
+    "overlap": "test"
    }
   },
   "case": {
@@ -329,6 +330,6 @@
    }
   }
  },
- "revision": 9,
+ "revision": 10,
  "schema": "MemoryComposition/v1"
 }

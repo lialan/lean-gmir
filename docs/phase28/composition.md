@@ -31,11 +31,12 @@ The contract also has `spaces`, `pointers` (the width of the pointers of each sp
 
 | Document | Where the identity is |
 | --- | --- |
-| `ComparisonContract/v1`, revision 8 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
+| `ComparisonContract/v1`, revision 9 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
 | Semantic profile | The suffix `+sequential-memory-v3`, for each pair with a memory effect, also if the effect has no model |
 | Semantic key of a claim | The digest of the complete contract |
 | Region pairs and local statements | `contractHash` and `profile` |
 | `MemoryComposition/v1`, revision 9 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
+| `MemoryComposition/v1`, revision 6 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
 | `EvidenceManifest/v1`, revision 5 | `memoryModel`. Null says that the pair has no memory contract. It does not say that the pair has no memory effect. |
 
 Strict replay derives the contract again from the stored MIR and from the model of the checker. Then
@@ -43,6 +44,22 @@ it compares each part. So evidence of another model, or of an earlier revision, 
 
 A concurrent model needs another `model`, `scope` and `interference`, and another revision of the
 schema. No sequential proof or refutation then has its contract.
+
+## Choices of the old side
+
+A refutation must consider each result that the old side permits. A choice of the old side can have very many values: a load of one
+byte into 32 bits has 24 high bits without a rule, so 2 ^ 24 results. Stage D adds two ways for this. Both are theorems, and the search
+only proposes the registers.
+
+- **Refutation.** The kernel proves that the old side refines a program with one result for each large choice, and that the new
+  side is no refinement of this program (`MemoryProgram.not_refines_through` in [MemoryUnread.lean](../../GMIR/MemoryUnread.lean)).
+  This needs readers that ignore the free bits, for example a mask, a truncation or a comparison.
+- **Proof.** [MemoryChoice.lean](../../GMIR/MemoryChoice.lean) has `fill`, which selects one value for all high bits of a load, and `dead`
+  and `fadeBytes`, for a register or a byte that is poison on the old side. The target can then have each value.
+
+The pairs `choice_*` and `poison_*` of [free_cases.py](../../tests/free_cases.py) have the results. In three of them
+each reader needs all high bits or two different choices (`choice_two`, `choice_shared_wrong`, `choice_mixed`), and in `choice_two_loads` another access is between
+the choice and its reader. They have no verdict.
 
 ## Real functions with memory as their only output
 
@@ -92,8 +109,8 @@ first run. One changed after it: `copy_then_load_tested` is correct and has no v
 | 28D08 | Object, space, offset, memory operand, alignment, order and guard: `test_a_changed_effect_is_refused`. Alias facts: `test_a_changed_fact_is_refused`. Visible range, object and byte order: `test_a_claim_can_not_get_another_model`. Initial memory: `test_a_changed_entry_state_is_refused` | closed |
 | 28D09.1 | Combiner: `memory-only-kernel` and `load-compute-store` P and R | closed |
 | 28D09.2 | Legalizer: `bulk-legalizer`, six functions P and six changed ones R ([bulk.md](bulk.md)) | closed |
-| 28D09.3 | None. The scope decision of the user permits no verdict for another target | WAITS FOR D |
-| 28D10 | None | WAITS FOR D |
+| 28D09.3 | `test_memory_acceptance.OtherTarget`: three functions of AArch64 with memory, no verdict, with a reason. The scope decision of the user permits this | closed |
+| 28D10 | [acceptance.md](acceptance.md) | closed |
 | 28D11 | `Compute` P for two functions and five R, `Kernel` P and three R, each with strict replay | closed |
 | 28D12 | `test_the_model_is_in_each_document`, `test_each_entry_is_a_part_of_the_identity`, `test_the_schema_has_no_other_model` | closed |
 | 28D13 | `test_a_checker_with_another_model_refuses_the_evidence`, `test_a_claim_can_not_get_another_model`, `test_a_composition_of_another_model_is_refused`, `test_a_hidden_access_stays_in_the_evidence`, `test_an_unknown_effect_is_never_a_calculation`, `test_a_changed_effect_is_refused`; the summary in `test_summary.py` | closed |

@@ -20,7 +20,8 @@ and `vectors`. In a function with a memory effect, `lower` also gives each lane 
 a vector access has an operand or a result for each lane. The family `vectors` does this for each other function, and
 compares the registers of the two sides.
 
-Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
+Sources. The line numbers are those of the LLVM checkout dad0d102e174, and the model pin
+37a1706d0eac1774701a0a44d9fb4fa542f56fde has the same text:
 
 * GenericOpcodes.td:1400-1425 and GenericOpcode.md:867: `$newaddr` is `$base` + `$offset`. If `$am` is 0, the value comes
   from `$base`, and if it is 1, from `$newaddr`. The new address and the base have one type. GEP flags do not occur.

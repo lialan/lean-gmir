@@ -229,11 +229,8 @@ class MemoryPairs(test_flags.Pairs):
         before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
         try:
             edit(path, file, change)
-            if file == "memory.json":
-                # The function proof names its composition. Without this change the digest would be the reason.
-                doc = json.loads((path / file).read_bytes())
-                edit(path, "function.json", lambda d: d.update(composition=digest(doc)))
-            reseal(path)
+            # With the digests of the composition in the theorem record and in the proof plan. Without them a digest would be the reason.
+            Forged.seal(path)
             with self.subTest((name, file, reason)), self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
                 region_replay.strict(path)
             if reason:

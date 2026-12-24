@@ -419,7 +419,7 @@ theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v :
   have ln : en.level = 1 := by simp [MemoryEffect.level, kn]
   have lg : 1 ≤ g.level := by unfold MemoryEffect.level; split <;> omega
   have perm' : mn.allows en.level en.place.view a en.size = true := by
-    rw [ln, vw, allows_access hj.access]
+    rw [ln, vw, allows_access hj.access.1]
     have p := allows_less lg perm
     simp only [MemoryState.allows, List.all_eq_true, List.mem_range] at p ⊢
     exact fun i hi => p i (by omega)
@@ -473,7 +473,7 @@ theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v :
         subst e2 e3 e4
         rw [s1, s2, s3, ex] at val
         have wide : GMIR.Refines (mo.load g.place.store a g.size false g.w) (mn.load g.place.store a g.size false g.w) :=
-          MemoryState.load_mono fun i hi => hj.clean c cl hi
+          MemoryState.load_mono fun i hi => hj.clean c perm cl hi
         rw [val] at wide
         obtain ⟨y, ey, bits⟩ := MemoryState.load_prefix wide.eq_of_val le wg wn
         refine ⟨y, ?_, fun i hi => ?_⟩

@@ -64,7 +64,7 @@ def reseal(directory, **changes):
     certificates = {x["certificateSha256"] for x in [*files["instances.json"]["instances"], *files.get(
         "composition.json", {}).get("contexts", [])] if x["certificateSha256"]}
     # The steps `planned` name certificates that no record has. A forged name can have no file.
-    certificates |= {sha256((directory / n).read_bytes()) for n in evidence.planned(files.get("composition.json"))
+    certificates |= {sha256((directory / n).read_bytes()) for k in ("composition.json", "memory.json") for n in evidence.planned(files.get(k))
                      if (directory / n).is_file()}
     identity = dict(old["identity"], **changes.get("identity", {}))
     new = evidence.manifest(files, files["regions.json"]["regions"], certificates, search_deps=old["searchDeps"],

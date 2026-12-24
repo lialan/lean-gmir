@@ -54,7 +54,14 @@ def ready(mem, old, span, align):
 def far(mem, old, e, one, two):
     return apart(one, two) or any(
         l == one and covers(d, two) and grain(e) % la == 0 and ready(mem, old, d, da)
-        or d == one and covers(l, two) and grain(e) % da == 0 and ready(mem, old, l, la) for l, la, d, da in mem.aparts)
+        or d == one and covers(l, two) and grain(e) % da == 0 and ready(mem, old, l, la) for l, la, d, da in mem.aparts) or any(
+        constants(e, old(at)[1]) and (span := mem.locate(old(at)[1])) and covers(span, two) for at in mem.done)
+
+
+def constants(e, g):
+    """`MemoryEffect.constants`: one access reads space 4, and the other one stores through space 0 or 1."""
+    a, b = e["place"], g["place"]
+    return a[0] == b[0] == "space" and any(x[1] == 4 and y[1] in (0, 1) and s["kind"] == "store" for x, y, s in ((a, b, g), (b, a, e)))
 
 
 def byte(span, i):

@@ -17,8 +17,10 @@ import unittest
 from unittest.mock import patch
 
 import region_fixtures as fx
+import bulk_cases
 import region_schedule
 import regions
+import store_cases
 from region_core import evidence
 from region_core.canon import digest, loads
 from region_core.planner import FAILURES
@@ -125,11 +127,11 @@ $sgpr0 = COPY %17(s32)
 S_ENDPGM 0, implicit $sgpr0"""
 
 
-def run_diff(name, functions, *flags, env=None):
+def run_diff(name, functions, *flags, env=None, module=fx.module):
     """Run `gmir diff --forward` in a fresh directory. Return the output directory."""
     root = Path(tempfile.mkdtemp(dir=STATE["root"], prefix=name + "-"))
     for k, which in enumerate(("before", "after")):
-        (root / (which + ".mir")).write_text(fx.module({n: p[k] for n, p in functions.items()}))
+        (root / (which + ".mir")).write_text(module({n: p[k] for n, p in functions.items()}))
     out = root / "out"
     run = gmir("diff", root / "before.mir", root / "after.mir", "--forward", *flags, "--output", out,
                env=env and {**os.environ, **env})
@@ -302,11 +304,10 @@ class RD02(unittest.TestCase):
 
 class RD03(unittest.TestCase):
     def test_RD03_per_lane_masked_writes(self):
-        ops = opcode_table()["operations"]
-        # The region model has scalar values only: no vector type, no lane mask, no masked write.
-        self.assertFalse([k for k in ops if "VECTOR" in k or "SHUFFLE" in k])
-        self.skipTest("GMIR region pipeline has no per-lane vector value and no EXEC-masked write "
-                      "(the families of integration/families/ are scalar only); see region-core/tests/test_relfind.py RD03")
+        # The lanes of an LLVM vector have a model (test_vector.py). The lanes of a wave are another thing (docs/verification-scope.md).
+        self.assertFalse([k for k in opcode_table()["operations"] if "EXEC" in k or k.startswith(("V_", "S_CMOV"))])
+        self.skipTest("a write under the EXEC mask of a wave is outside the scope of docs/verification-scope.md, and no generic "
+                      "opcode has it; see region-core/tests/test_relfind.py RD03")
 
 
 class RD04(unittest.TestCase):
@@ -324,12 +325,40 @@ class RD04(unittest.TestCase):
 
 
 class RD05(unittest.TestCase):
+    """The new side reads a slot before a store, and it reads the slot again if the value there is another one after the store."""
+    READ = "%d = load i32 %q\nstore i32 %x, {to}\n%e = load i32 %q\n%i:_(i1) = G_ICMP intpred(eq), %e(i32), %d\n"
+    # Block 1 uses the value of the first read, and block 2 reads again. The old side reads again on each path.
+    PATHS = ("bb.0:\n" + READ + "G_BRCOND %i(i1), %bb.1\nG_BR %bb.2\nbb.1:\n%u{one}\nG_BR %bb.3\nbb.2:\n%w{two}\nG_BR %bb.3\n"
+             "bb.3:\n%r:_(i32) = G_PHI %u(i32), %bb.1, %w(i32), %bb.2\nret")
+    AGAIN, FIRST = " = load i32 %q", ":_(i32) = COPY %d"
+
+    @classmethod
+    def setUpClass(cls):
+        def pair(to, one, two):
+            return [cls.PATHS.format(to=to, one=a, two=b) for a, b in ((cls.AGAIN, cls.AGAIN), (one, two))]
+        texts = dict(
+            fallback=pair("%p", cls.FIRST, cls.AGAIN),
+            no_fallback=pair("%p", cls.FIRST, cls.FIRST),
+            # A store to local memory changes no byte of a global slot, so no second read is necessary.
+            other_space=pair("%l", cls.FIRST, cls.FIRST),
+            moved=("store i32 %x, %l\n%r = load i32 %q", "%r = load i32 %q\nstore i32 %x, %l"),
+            moved_wrong=("store i32 %x, %p\n%r = load i32 %q", "%r = load i32 %q\nstore i32 %x, %p"))
+        functions = {n: [bulk_cases.lines(x) for x in sides] for n, sides in texts.items()}
+        STATE["out"]["slot"] = run_diff("slot", functions, module=store_cases.module)
+
     def test_RD05_slot_fallback(self):
-        ops = opcode_table()["operations"]
-        self.assertFalse({"G_LOAD", "G_STORE"} & {k.split(":")[0] for k in ops})
-        self.skipTest("GMIR region pipeline has no memory model (G_LOAD/G_STORE are outside "
-                      "integration/families/), so the slot fallback relation cannot be stated; "
-                      "see region-core/tests/test_relfind.py RD05")
+        rows = report("slot")
+        want = dict(no_fallback="REFUTED", other_space="PROVED", moved="PROVED", moved_wrong="REFUTED")
+        self.assertEqual({n: (rows[n]["status"], rows[n]["scope"]) for n in want}, {n: (x, "Function") for n, x in want.items()})
+        for name, (answer, reason) in zip(want, replay_all([evidence_of("slot", n) for n in want])):
+            self.assertIsNone(reason, name)
+            self.assertEqual([(x["status"], x["function"]["status"]) for x in answer["manifests"]], [("ACCEPTED", want[name])], name)
+
+    def test_RD05_equal_values_of_two_reads_are_no_fact_yet(self):
+        """A correct pair without a proof: no rule takes the equality of two loaded values from the condition of a branch."""
+        row = report("slot")["fallback"]
+        self.assertEqual((row["status"], row["function"]["reason"]), ("UNKNOWN", "memory: block 3 has no proof with these rules"))
+        self.assertFalse({"function.json", "refutation.json"} & {p.name for p in evidence_of("slot", "fallback").iterdir()})
 
 
 class RD06(unittest.TestCase):

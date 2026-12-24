@@ -17,6 +17,7 @@ facts of a value from two sources, region_weave_search.py the accesses with othe
 complete region, and region_bulk_search.py the steps for the test of a copy. After such a test, the rest of the block has two
 chains of steps.
 """
+from copy import copy
 from itertools import chain, islice, product
 import random
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from types import SimpleNamespace
 import region_alias_search as alias
 import region_bulk_search as bulk
 import region_flow_search as flow
+import region_free_search as free
 import region_load_search as loads
 import region_memory
 import region_partial
@@ -59,14 +61,15 @@ class Failure(Exception):
 
 class Chain:
     """The steps of a block or of its rest, and the relations after them. With a test of a copy, `parts` has one chain for
-    equal ranges and one for ranges without a common byte. Each of them goes to the end of the block."""
+    equal ranges and one for ranges without a common byte. Each of them goes to the end of the block. With `overlap`, a test
+    of a copy, the old side is undefined after the steps, so the chain has no end."""
 
-    def __init__(self, steps, pairs, mem, test=None, parts=()):
-        self.steps, self.pairs, self.mem, self.test, self.parts = steps, pairs, mem, test, parts
+    def __init__(self, steps, pairs, mem, test=None, parts=(), overlap=None):
+        self.steps, self.pairs, self.mem, self.test, self.parts, self.overlap = steps, pairs, mem, test, parts, overlap
 
     def ends(self):
         """The relations at the end of the block, one for each case."""
-        return [e for p in self.parts for e in p.ends()] if self.test else [(self.pairs, self.mem)]
+        return [e for p in self.parts for e in p.ends()] if self.test or self.overlap else [(self.pairs, self.mem)]
 
     def every(self):
         return [*self.steps, *(s for p in self.parts for s in p.every())]
@@ -235,11 +238,15 @@ def address(inst):
 
 
 class Planner:
-    def __init__(self, graphs, request, records=(), regions=False, contexts=()):
-        """`contexts` has changed calculations with a certificate under facts (region_memory_facts.py)."""
+    def __init__(self, graphs, request, records=(), regions=False, contexts=(), sides=None):
+        """`contexts` has changed calculations with a certificate under facts (region_memory_facts.py).
+
+        `sides` has other programs than the ones of the graphs.
+        """
         # With `regions`, a complete region can be one step. `offered` says that the search had such a step.
         self.graphs, self.regions, self.offered = graphs, regions, False
-        sides, self.memory = region_memory.programs(graphs, request)
+        read, self.memory = region_memory.programs(graphs, request)
+        sides = sides or read
         self.model = digest(request["memory"])
         self.old, self.new = sides["old"], sides["new"]
         self.each = region_partial.needs_check(self.old, self.new)
@@ -421,6 +428,11 @@ class Planner:
                 yield step("fade", 0, 0, found, mem.but(dirty=[d for d in mem.dirty if d != gone[0]]), span=weaves.document(gone[0]),
                            same=[list(gone[1:3])])
                 return
+            gone = free.faded(mem, old)
+            if gone:
+                yield step("fadeBytes", 0, 0, found, mem.but(dirty=[d for d in mem.dirty if d != gone]), value=free.DEPTH,
+                           span=weaves.document(gone))
+                return
             more = self.implied(found, mem, live[j])
             if more:
                 yield step("sums", 0, 0, found | {(w, x, y) for w, x, _, y in more}, mem, outs=[list(o) for o in more])
@@ -485,7 +497,13 @@ class Planner:
                 if whole:
                     return
             if a is not None and c is not None:
+                more = free.wanted(mem, old, a, c, lambda *x: self.related(found, *x))
+                if more:
+                    yield step("dead", 0, 0, found | {more}, mem, value=free.DEPTH, outs=[list(more)])
                 yield from both(step, found, mem, a, c, i)
+            more = free.entering(mem, old, edges, lambda *x: self.related(found, *x)) if a is None and c is None else ()
+            if more:
+                yield step("dead", 0, 0, found | set(more), mem, value=free.DEPTH, outs=[list(o) for o in more])
             insts = loads.chunk(news, j, can_trap)
             for size, outs in loads.known(sorted(found), mem, insts):
                 ys = [defined(x) for x in insts[:size]]
@@ -598,6 +616,9 @@ class Planner:
                 yield step("choose", 1, size, self.write(found, [x], [defined(y) for y in insts[:size]], [(*x, b), *outs]),
                            kept.but(bits=[*row, *kept.bits]), value=b, outs=[list(o) for o in outs])
             kept = mem.forget(x, old)
+            for high, row in free.fills(mem, a):
+                yield step("fill", 1, 0, self.write(found, [x]), kept.but(bits=[*row, *kept.bits]),
+                           value=int(high) if type(high) is str else high + 2)
             yield step("forgetSite", 1, 0, self.write(found, [x]), kept.but(bits=[*loads.row(a, mem.bits, x), *kept.bits]))
 
         def narrow(step, found, mem, f, insts):
@@ -668,6 +689,9 @@ class Planner:
                     # The ranges of the copy are equal or have no common byte. The rest of the block has a proof for each case.
                     parts = [rest_of((*state[:3], mem)) for mem in bulk.cases(x, state[3])]
                     return Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3], x, parts)
+                x = free.overlaps(state[3], old, olds[state[0]]) if state[0] < len(olds) else None
+                if x:
+                    return Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3], overlap=x)
                 if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
                     # The next blocks can need an equality or a fact that no instruction of this block needs. `options` gives it
                     # as a step, and such a step takes no instruction.
@@ -699,7 +723,7 @@ class Planner:
             if spare:
                 return spare
             raise Failure(f"block {b} has no proof with these rules")
-        before = {*memory.lost, *memory.dirty}
+        before, edges = {*memory.lost, *memory.dirty}, self.edges(b)
         return rest_of((0, 0, prune(pairs, 0), memory))
 
     @staticmethod
@@ -828,8 +852,8 @@ class Planner:
 
     def document(self, carry=False, rooted=False):
         gamma, entry, plans = self.solve(carry, rooted)
-        if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave", "between", "passed", "safe") for p in plans
-                   for row, _ in p.every()):
+        if not any(p.overlap or any(row["rule"] in ("known", "narrow", "choose", "learn", "weave", "between", "passed", "safe", "fill")
+                                    for row, _ in p.every()) for p in plans):
             # No step needs a fact about bits, and a relation can always say less. Only a test of a copy gives a block two chains.
             plans = [Chain([(row, (*s[:3], s[3].but(bits=()))) for row, s in p.steps if row["rule"] != "merge"], p.pairs, p.mem)
                      for p in plans]
@@ -844,6 +868,8 @@ class Planner:
         def chain_of(p, rows, read):
             out = dict(steps=[dict(step, to=index(relations, (s[2], tuple(x for x in rows[:s[1]] if x in read))),
                                    memory=index(memories, s[3].key())) for step, s in p.steps])
+            if p.overlap:
+                out["overlap"] = p.overlap
             if p.test:
                 begins = [index(memories, m.key()) for m in bulk.cases(p.test, p.mem)]
                 out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain_of(x, rows, read))
@@ -890,13 +916,14 @@ def compose(graphs, request, records=(), contexts=()):
     return search(graphs, request)
 
 
-def search(graphs, request, records=(), contexts=()):
+def search(graphs, request, records=(), contexts=(), sides=None):
+    """`sides` is as in `Planner`. Such a proof has no step for a complete region."""
     failed, unrooted = None, False
     for carry, rooted in ((False, False), (True, False), (True, True)):
         if rooted and not unrooted:
             break
-        for regions in (True, False):
-            planner = Planner(graphs, request, records, regions, contexts)
+        for regions in (False,) if sides else (True, False):
+            planner = Planner(graphs, request, records, regions, contexts, sides)
             if carry and len(planner.old.blocks) == 1:
                 raise failed
             try:
@@ -1114,11 +1141,27 @@ def grant(program, regs, memory, limit, seed=0, near=()):
     return rows
 
 
+def through(graphs, request, old):
+    """(program, fields of the witness): a program with one result for each large choice of `old`, if a proof shows that `old`
+    refines it. Without a proof this is `old` and no field."""
+    sites = region_unread.large(old.blocks, 8)
+    if not sites:
+        return old, {}
+    mid = copy(old)
+    mid.blocks = region_unread.lowered(old.blocks, sites)
+    pair = dict(old=graphs["old"], new=graphs["old"])
+    try:
+        return mid, dict(through=dict(sites=sites, proof=search(pair, request, sides=dict(old=mid, new=old))))
+    except Failure:
+        return old, {}
+
+
 def refutation(graphs, request, samples=SAMPLES, limit=20000):
     """(inputs, ends, witness) for `region_memory.render_refutation`, or None. Raises region_program.Unsupported."""
     sides, memory = region_memory.programs(graphs, request, refute=True)
     # Lean removes the same choices (`region_memory.render_refutation`).
-    sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(sides["old"].blocks)))
+    source, more = through(graphs, request, sides["old"])
+    sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(source.blocks)))
     near = constants(sides)
     for seed, inputs in entries(request, [*range(samples), *(range(SAMPLES, SAMPLES + NEAR) if near else ())], near):
         types = {x["location"]: width(x["type"]) for x in request["entry"]["inputs"]}
@@ -1132,7 +1175,7 @@ def refutation(graphs, request, samples=SAMPLES, limit=20000):
                 # No object is at address 0 of the spaces 0, 1 and 4 (region_memory.render_refutation).
                 found = all(r[0] or r[1] for r in rows) and not region_memory.wraps(rows) and separate(sides, Entry(regs, rows, seed, memory, near), limit)
                 if found:
-                    return inputs, dict(old=dict(kind="returns"), new=dict(kind=found[1])), found[0]
+                    return inputs, dict(old=dict(kind="returns"), new=dict(kind=found[1])), dict(found[0], **more)
         except Exhausted:
             continue
     return None

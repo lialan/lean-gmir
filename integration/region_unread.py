@@ -3,6 +3,9 @@
 A refutation enumerates each execution of the source. An unused `G_IMPLICIT_DEF` of a vector makes this impossible. So the
 search and the renderer remove such an instruction from the source, and Lean proves that this is permitted. A wrong answer of
 `unread` gives a text that Lean refuses.
+
+A choice with a reader stays. If it has many results, `lowered` gives it one of them, and a proof must show that the source
+refines this program (`MemoryProgram.not_refines_through`).
 """
 from region_choice import is_site
 from region_program import LOCATIONS
@@ -42,3 +45,29 @@ def without(blocks):
     """`MemoryProgram.without` for these registers."""
     gone = set(unread(blocks))
     return [([i for i in insts if i[0] == "access" or not is_site(i) or defined(i) not in gone], term) for insts, term in blocks]
+
+
+def fixed(inst):
+    """The instruction for one result of a site: high bits 0, or the value 0. None for another instruction."""
+    if inst[0] == "anyext":
+        _, v, w, d, a = inst
+        return w, d, ("op", "G_ZEXT", w, [("in", a, v)])
+    if inst[0] == "pick":
+        _, w, d = inst
+        return w, d, ("lit", w, format(0, f"0{(w + 3) // 4}x"))
+    return None
+
+
+def large(blocks, bits):
+    """The positions (block, index) of the sites with a reader and with more than `bits` free bits."""
+    gone = set(unread(blocks))
+    return [[b, k] for b, (insts, _) in enumerate(blocks) for k, i in enumerate(insts) if i[0] in ("anyext", "pick")
+            and defined(i) not in gone and (i[2] - i[1] if i[0] == "anyext" else i[1]) > bits]
+
+
+def lowered(blocks, sites):
+    """The blocks with `fixed` at the positions `sites`. A position without such a site is an error."""
+    out = [(list(insts), term) for insts, term in blocks]
+    for b, k in sites:
+        out[b][0][k] = fixed(out[b][0][k]) or out[b][0][len(out[b][0])]
+    return out

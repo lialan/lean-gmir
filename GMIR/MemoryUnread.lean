@@ -12,6 +12,11 @@ example as the second operand of a shuffle that is already an extraction.
 `MemoryProgram.without K` is the program without the sites that write a register of `K`. If no other instruction reads such a
 register (`unread`), the smaller program is refined by the complete one. So each result that the smaller program does not allow
 is a result that the complete one does not allow.
+
+A choice can also have a reader that ignores it: the high bits of a load of 16 bits before a sign extension from bit 7. Then
+another program stands between the two: `mid` has a zero extension in place of the choice, and `old` refines it. A proof with
+the rules of the other files shows this. A result that `mid` does not allow is one that `old` does not allow
+(`MemoryProgram.not_refines_through`).
 -/
 
 namespace GMIR
@@ -138,5 +143,9 @@ theorem MemoryProgram.not_refines_without {C : MemoryContract} {old new : Memory
     (ok : (old.unread C K && MemoryProgram.refutes C (old.without K) new w) = true) : ¬ old.Refines C new := by
   rw [Bool.and_eq_true] at ok
   exact fun r => MemoryProgram.not_refines_of_refutes ok.2 ((MemoryProgram.without_refines ok.1).trans r)
+
+/-- **Refutation through a program with fewer choices.** -/
+theorem MemoryProgram.not_refines_through {C : MemoryContract} {mid old new : MemoryProgram} (allows : mid.Refines C old)
+    (differs : ¬ mid.Refines C new) : ¬ old.Refines C new := fun r => differs (allows.trans r)
 
 end GMIR

@@ -6,7 +6,8 @@ the proof rules for them. The claim is about one execution context, with the ass
 `interference: no-other-agent` ([memory.md](memory.md), [composition.md](composition.md)).
 
 The tests are [test_bulk.py](../../tests/test_bulk.py),
-[bulk_cases.py](../../tests/bulk_cases.py) and
+[bulk_cases.py](../../tests/bulk_cases.py), [test_free.py](../../tests/test_free.py) with
+[free_cases.py](../../tests/free_cases.py) (each frozen length and space), and
 [RegionBulk.lean](../../tests/RegionBulk.lean).
 
 ## Meaning
@@ -35,7 +36,8 @@ the same, and with the bytes alone it would have no proof. The contract states t
 
 The program itself can make one part of the source poison and know when this happens. A claim would
 then say too much. `region_bulk.partly_undefined` finds each such source function, and the function
-has no proof (`partly-undefined-copy`). A refutation does not need this rule, because the new side
+has no proof (`partly-undefined-copy`). A `G_PHI` and a `COPY` make no poison value, so a vector that comes through a join is no such source
+if its operands are none. A refutation does not need this rule, because the new side
 of a counterexample reads no poison byte.
 
 ### Equal ranges of an inline copy
@@ -66,6 +68,7 @@ They are in [MemoryBulk.lean](../../GMIR/MemoryBulk.lean).
 | `cases` | One proof of the rest of the block for equal ranges, and one for ranges without a common byte |
 | `distant` | The ranges of a passed test, and their parts, have no common byte |
 | `rewrite` | The store writes the bytes that are there already: a copy of a range to itself |
+| `overlap` | The old side has a copy whose ranges always overlap in a part, so it is undefined and the block needs no more proof ([MemoryOverlap.lean](../../GMIR/MemoryOverlap.lean)) |
 | `between` | Some new loads run before an old store. This is the expansion of a move, where each load comes first |
 | `forgetChoice`, `newSite` | A choice on one side only, for example an unused `G_IMPLICIT_DEF` ([MemoryVector.lean](../../GMIR/MemoryVector.lean), [MemorySites.lean](../../GMIR/MemorySites.lean)) |
 
@@ -76,26 +79,30 @@ The fixture `tests/gmir/fixtures/bulk-legalizer` is one run of LLVM's `Legalizer
 `copy_inline`, `move_word`, `fill_word` and `fill_zero`. With one changed operand each of them is refuted. Strict replay
 accepts all twelve.
 
-Two expansions of the same run are correct and have no verdict. Stage D owns both gaps:
+Two expansions of the same run are correct and have no verdict. Stage D records both as exclusions of the frozen scope:
 
 - `copy_two_accesses`: the second address is `inbounds G_PTR_ADD`. This flag needs the object of the pointer
-  ([pointers.md](pointers.md)), so each expansion with more than one access has this limit.
+  ([pointers.md](pointers.md)), so each expansion with more than one access has this limit. The row `ptradd-inbounds` of
+  [coverage.json](../phase26/coverage.json) is `deferred`, because the assignment moves the extent of an object to a later phase.
 - `copy_constant`: the load is `dereferenceable invariant`. An ordinary load with these attributes has the same gap
-  ([loads.md](loads.md)).
+  ([loads.md](loads.md)). `invariant` is a promise about each other access to the bytes, and no row of the frozen inventory has it.
 
 ## Limits
 
-- A copy with a partly undefined source is weaker than in LangRef (see above). Stage D decides whether the claim about such an
-  entry state must also cover the defined bytes.
+- A copy with a partly undefined source is weaker than in LangRef (see above). So a proof does not cover the defined bytes of such an
+  entry state. Stage D keeps this: each report row with a copy has `memory-copies:partly-undefined-source-undefines-destination` in `assumptions`.
 - A pair with an inline copy between unknown ranges on the new side has no proof, also if the old side has the same copy.
 - `words_to_copy`, `move_up_bytes` and `move_down_bytes` are correct pairs without a proof. The new
   side has a test, or stores before its last load, and no rule shows that this is safe.
+- `split_copy` is a correct pair without a proof: one copy of 8 bytes becomes two copies of 4, each with its own test. No rule removes a
+  test from the new side with a test of another length. In local memory the ranges need no test, and `split_copy_local` is proved.
 - `copy_then_load_tested` is a correct pair without a proof: the facts of the two cases do not go to
   the next block. A copy without a test has no such limit (`copy_then_load`).
 
 ## Ledger of 28D01 to 28D04
 
-P is proved, R is refuted, G is no verdict, T is a theorem or a statement in `RegionBulk.lean`. The
+P is proved, R is refuted, G is no verdict, T is a theorem or a statement in `RegionBulk.lean`. This table has the pairs of
+`bulk_cases.py`, and `free_cases.ID` maps the pairs of stage D (28D01, 28D02, 28D04) to the same items. The
 expected results were written before the first run. Three changed after it, and `bulk_cases.py` names them.
 
 | Item | Evidence |

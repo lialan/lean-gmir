@@ -2,6 +2,7 @@ import GMIR.MemoryFlow
 import GMIR.MemoryLoad
 import GMIR.MemoryRefute
 import GMIR.MemoryBulk
+import GMIR.MemoryOverlap
 import GMIR.MemoryUnread
 import GMIR.InRange
 
@@ -283,6 +284,15 @@ theorem EachMemoryBlock.after {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat 
   rw [List.map_append, List.map_append]
   exact MemoryBlockSim.after (head e r) (rest e r)
 
+/-- `MemoryBlockSim.overlap` for each answer. The division of the test is the same in each reading. -/
+theorem EachMemoryBlock.overlap {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → MemRel} {D : Rel} {J : MemRel}
+    {A : List MemoryInst} {xo : Jump} {bn : MemoryBlock} (x : CopyTest) (z o : Nat) (ok : x.near J = true) :
+    EachMemoryBlock C Γ Λ D J ⟨.pure (.det (testDivision z o x.k)) :: A, xo⟩ bn := fun e r => by
+  have same : MemoryInst.read e r (.pure (.det (testDivision z o x.k))) = .pure (.det (testDivision z o x.k)) :=
+    MemoryInst.read_settled rfl
+  simp only [MemoryBlock.read, List.map_cons, same]
+  exact MemoryBlockSim.overlap x z o ok
+
 inductive EachMemoryBlocks (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → MemRel) :
     Nat → List MemoryBlock → List MemoryBlock → Prop where
   | nil (i : Nat) : EachMemoryBlocks C Γ Λ i [] []
@@ -434,10 +444,8 @@ def MemoryProgram.refutesInEach (C : MemoryContract) (old new : MemoryProgram) (
   [false, true].all fun e => [⟨false, false⟩, ⟨false, true⟩, ⟨true, false⟩, ⟨true, true⟩].all fun r =>
     MemoryProgram.refutes C (old.read e r) (new.read e r) w
 
-theorem MemoryProgram.refutedInRange {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
-    (h : MemoryProgram.refutesInEach C old new w = true) (ho : old.InRange) (hn : new.InRange) :
-    old.RefutedInRange C new := by
-  refine ⟨?_, ho, hn⟩
+theorem MemoryProgram.not_refinesInSome_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
+    (h : MemoryProgram.refutesInEach C old new w = true) : ¬ old.RefinesInSome C new := by
   rintro ⟨e, r, g⟩
   refine MemoryProgram.not_refines_of_refutes (w := w) ?_ g
   simp only [MemoryProgram.refutesInEach, List.all_eq_true] at h
@@ -445,20 +453,31 @@ theorem MemoryProgram.refutedInRange {C : MemoryContract} {old new : MemoryProgr
   obtain ⟨a, b⟩ := r
   cases a <;> cases b <;> simp
 
+theorem MemoryProgram.refutedInRange {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
+    (h : MemoryProgram.refutesInEach C old new w = true) (ho : old.InRange) (hn : new.InRange) :
+    old.RefutedInRange C new := ⟨MemoryProgram.not_refinesInSome_of_refutes h, ho, hn⟩
+
 /-- `MemoryProgram.refutesInEach` without the choices of the old side that nobody reads (GMIR/MemoryUnread.lean). -/
 def MemoryProgram.refutesInEachWithout (C : MemoryContract) (K : Nat) (old new : MemoryProgram) (w : MemoryWitness) : Bool :=
   [false, true].all fun e => [⟨false, false⟩, ⟨false, true⟩, ⟨true, false⟩, ⟨true, true⟩].all fun r =>
     (old.read e r).unread C K && MemoryProgram.refutes C ((old.read e r).without K) (new.read e r) w
 
-theorem MemoryProgram.refutedInRange_without {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness} (K : Nat)
-    (h : MemoryProgram.refutesInEachWithout C K old new w = true) (ho : old.InRange) (hn : new.InRange) :
-    old.RefutedInRange C new := by
-  refine ⟨?_, ho, hn⟩
+theorem MemoryProgram.not_refinesInSome_without {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness} (K : Nat)
+    (h : MemoryProgram.refutesInEachWithout C K old new w = true) : ¬ old.RefinesInSome C new := by
   rintro ⟨e, r, g⟩
   refine MemoryProgram.not_refines_without (w := w) K ?_ g
   simp only [MemoryProgram.refutesInEachWithout, List.all_eq_true] at h
   refine h e (by cases e <;> simp) r ?_
   obtain ⟨a, b⟩ := r
   cases a <;> cases b <;> simp
+
+theorem MemoryProgram.refutedInRange_without {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness} (K : Nat)
+    (h : MemoryProgram.refutesInEachWithout C K old new w = true) (ho : old.InRange) (hn : new.InRange) :
+    old.RefutedInRange C new := ⟨MemoryProgram.not_refinesInSome_without K h, ho, hn⟩
+
+/-- `MemoryProgram.not_refines_through` for each answer (GMIR/MemoryUnread.lean). -/
+theorem MemoryProgram.refutedInRange_through {C : MemoryContract} {mid old new : MemoryProgram} (allows : mid.RefinesInEach C old)
+    (differs : ¬ mid.RefinesInSome C new) (ho : old.InRange) (hn : new.InRange) : old.RefutedInRange C new :=
+  ⟨fun ⟨e, r, g⟩ => differs ⟨e, r, (allows e r).trans g⟩, ho, hn⟩
 
 end GMIR

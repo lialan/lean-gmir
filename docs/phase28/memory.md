@@ -168,12 +168,13 @@ vector load. Five of the 13 are `PROVED`:
 | `postlegalizer-combiner-zextload-from-and`, `zext_inreg_8_zextload_s32`, `zext_inreg_16_zextload_s32`, `zext_inreg_8_zextload_s8`, `zext_inreg_16_zextload_s16` | A load and a mask become an extending load ([loads.md](loads.md)) |
 | `regbankcombiner-redundant-and`, `replaceRegWith_requires_copy` | A mask of a comparison result of 32 bits. The result is 0 or 1 ([truths](../families/truths.md)) |
 
-The other eight have no verdict, and for no pair is a memory rule missing:
+The other eight have no verdict. For no pair is a memory rule missing, and no acceptance ID needs them. They are open limits of the phase
+([acceptance.md](acceptance.md#open-limits)):
 
-| Pair | Reason | Cause | Owner |
+| Pair | Reason | Cause | Missing part |
 | --- | --- | --- | --- |
-| `combine-shifts`: `combine_ashr`, `combine_lshr` | `unmodeled-effect` | The stored value is a shift of `llvm.amdgcn.workitem.id.x`. The range of this intrinsic (0 to 1023) makes the result 0, and the graph has no such fact | 28D, with the range facts of Phase 2.7 |
-| `prelegalizer-combiner-divrem`: `test_sdiv_srem`, `test_srem_sdiv`, `test_udiv_urem`, `test_urem_udiv`, `test_sdiv_srem_extra_sdiv`, `test_sdiv_srem_extra_srem` | `memory: block 0 has no proof with these rules` | A division can trap. The new function has one `G_SDIVREM` or `G_UDIVREM` for two divisions, and no step relates them. A certificate of a region with a trap is not a premise of `MemorySim.certified` | 28D, with the division rules of Phase 2.7 |
+| `combine-shifts`: `combine_ashr`, `combine_lshr` | `unmodeled-effect` | The stored value is a shift of `llvm.amdgcn.workitem.id.x`. The range of this intrinsic (0 to 1023) makes the result 0, and the graph has no such fact | The range of an intrinsic as a fact |
+| `prelegalizer-combiner-divrem`: `test_sdiv_srem`, `test_srem_sdiv`, `test_udiv_urem`, `test_urem_udiv`, `test_sdiv_srem_extra_sdiv`, `test_sdiv_srem_extra_srem` | `memory: block 0 has no proof with these rules` | A division can trap. The new function has one `G_SDIVREM` or `G_UDIVREM` for two divisions, and no step relates them. A certificate of a region with a trap is not a premise of `MemorySim.certified` | A rule for a certificate with a trap |
 
 ## Acceptance
 

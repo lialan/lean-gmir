@@ -11,11 +11,13 @@ import unittest
 from byte_model import ModelPairs, select
 import composition_cases
 from flag_cases import PROVED, REFUTED
+import region_fixtures as fx
 import test_stores
 
 CASES = composition_cases.build()
 
 
+@fx.real_library_check
 class Regions(ModelPairs, unittest.TestCase):
     """28D05: a read, an operation and a write in three regions. The function returns the same value on both sides."""
     TABLE, IDS = composition_cases, ("28D05",)
@@ -46,6 +48,7 @@ class Regions(ModelPairs, unittest.TestCase):
         self.rejected("chain", "memory.json", lost, "Lean rejected")
 
 
+@fx.real_library_check
 class Loops(ModelPairs, unittest.TestCase):
     """28D06: no, one and several executions of a loop that changes at most 12 bytes."""
     TABLE, IDS = composition_cases, ("28D06",)
@@ -64,6 +67,7 @@ class Loops(ModelPairs, unittest.TestCase):
         self.rejected("loop_bounded", "memory.json", forget, "Lean rejected")
 
 
+@fx.real_library_check
 class Refusals(ModelPairs, unittest.TestCase):
     """28D07: no value goes past an unknown or a synchronizing effect, and no such effect is deleted."""
     TABLE, IDS = composition_cases, ("28D07",)

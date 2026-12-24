@@ -96,7 +96,7 @@ def run(lines, state):
             # All PHIs of a block read the registers before the block.
             before = dict(regs)
             while " = G_PHI " in lines[at]:
-                incoming = {b: r for r, b in re.findall(r"(%\w+)\(\w+\), %(bb\.\d+)", lines[at])}
+                incoming = {b: r for r, b in re.findall(r"(%\w+)\([^()]+\), %(bb\.\d+)", lines[at])}
                 regs[lines[at].split(":")[0]] = before[incoming[came]]
                 at += 1
         elif line.startswith("S_ENDPGM"):
@@ -118,6 +118,12 @@ def run(lines, state):
         elif m := BULK.fullmatch(line):
             if not bulk(m, regs, state):
                 return "undefined"
+        elif m := re.fullmatch(r"((?:%\w+:_\(i\d+\), )+%\w+:_\(i(\d+)\)) = G_UNMERGE_VALUES (%\w+)\(.*\)", line):
+            names, whole, w = re.findall(r"%\w+", m[1]), regs[m[3]], int(m[2])
+            if not isinstance(whole, tuple):
+                whole = tuple(None if whole is None else whole >> k * w & (1 << w) - 1 for k in range(len(names)))
+            assert len(names) == len(whole), line
+            regs.update(zip(names, whole))
         else:
             name, count, ty, text = re.fullmatch(r"(%\w+):_\((?:<(\d+) x )?(\w+)>?\) = (.*)", line).groups()
             regs[name] = value(text, bits(ty), count, regs, state)
@@ -126,7 +132,13 @@ def run(lines, state):
 def value(text, w, count, regs, state):
     op, args = re.search(r"COPY|G_[A-Z_]+", text)[0], re.findall(r"%\w+", text)
     if op == "COPY" and not args:
-        return state.inputs[text.split()[1]] % (1 << w)
+        place = text.split()[1]
+        if count:
+            # A counterexample names each lane of an entry register (region_vector.place). Another state has the complete register.
+            lanes = [state.inputs.get(f"{place}[{k}:{count}xi{w}]") for k in range(int(count))]
+            whole = state.inputs.get(place, 0)
+            return tuple(whole >> k * w & (1 << w) - 1 if x is None else x for k, x in enumerate(lanes))
+        return state.inputs[place] % (1 << w)
     if op == "G_CONSTANT":
         return int(text.split()[-1]) % (1 << w)
     if op == "G_FRAME_INDEX":

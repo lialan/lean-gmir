@@ -194,12 +194,16 @@ class Contract(unittest.TestCase):
             name, a, b = change
             new = [x.replace(a, b) for x in text]
             rows, where = diff(self.root, name, new)
-            return new != text, rows["f"]["status"], self.part("f", where)
+            return new != text, rows["f"]["status"], self.part("f", where), loads((where["f"] / "manifest.json").read_bytes())["contractHash"]
         found = each(part, [("no-local", "-p3:32:32", ""), ("non-integral", "-A5", "-A5-ni:1"), ("big", '"e-p:', '"E-p:')])
-        for changed, status, _ in found:
+        for changed, status, *_ in found:
             self.assertTrue(changed)
             self.assertEqual(status, "NO_GMIR_CHANGE")
         no_local, non_integral, big = (x[2] for x in found)
+        # Each part of the target is in the identity of a claim.
+        _, where = diff(self.root, "plain", text)
+        plain = loads((where["f"] / "manifest.json").read_bytes())["contractHash"]
+        self.assertEqual(len({plain, *(x[3] for x in found)}), 4)
         self.assertEqual([(x["space"], x["mayAlias"]) for x in no_local["addressSpaces"]], [(0, [0, 1, 4, 5]), (1, [0, 1, 4]), (4, [0, 1, 4]), (5, [0, 5])])
         self.assertEqual([x["space"] for x in non_integral["addressSpaces"]], [0, 3, 4, 5])
         self.assertEqual((big["layout"], big["addressSpaces"]), ("big-endian", PART["addressSpaces"]))

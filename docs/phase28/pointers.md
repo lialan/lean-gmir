@@ -146,7 +146,7 @@ answer of the strict replay, and the strict replay makes the list again from the
 | --- | --- | --- |
 | `frame-index-has-one-address` | Both functions run with one address for each index of the stack table. The claim holds for each such address. | Each claim with a frame address |
 | `symbol-has-one-address` | Both functions run with one address for each symbol with one declaration. | Each claim with the address of a global |
-| `symbol-can-have-each-aligned-address` | A linker can select the place that the refutation shows. | Only a refutation, and only for a symbol that the compiler does not place |
+| `symbol-can-have-each-aligned-address` | A linker can select the place that the refutation shows. | Only a refutation, and only for a symbol that the compiler does not place. Each aligned address above 0 counts as a possible place, also one below 64 KiB: `ptrtoint @a < 65536` to 0 is REFUTED with `@a` at 4096 under this name |
 
 The first assumption is necessary. An equal stack table does not give equal frames.
 `PEI::calculateFrameObjectOffsets` (PrologEpilogInserter.cpp:908-945 at the model pin) places the

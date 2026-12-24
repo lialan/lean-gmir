@@ -308,7 +308,7 @@ class Joins(FormPairs, unittest.TestCase):
         def drop(d):
             for b in d["blocks"]:
                 b["steps"] = [s for s in b["steps"] if s["rule"] != "merge"]
-        self.rejected("two_smin", "memory.json", drop)
+        self.rejected("two_smin", "memory.json", drop, "Lean rejected")
 
 
 class Flow(FormPairs, unittest.TestCase):
@@ -366,7 +366,7 @@ class Kernel(unittest.TestCase):
     def verdict(self, name):
         graphs, made = test_memory.documents(name, *CASES[name][:2])
         try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=300)
+            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
         except region_memory_search.Failure:
             return "no proof"
         except region_program.Rejected as exc:

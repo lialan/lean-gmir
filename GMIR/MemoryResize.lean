@@ -377,7 +377,7 @@ theorem MemRel.grants_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : 
       refine h.bytes _ _ ok.1 fun x mx has => ?_
       rcases ok.2 x mx with (o | o) | o
       · exact o has.1.symm
-      · exact h.far c ed o there has
+      · exact h.far c perm ed o there has
       · exact Span.apart_sound o so here has
 
 /-- The store writes the bytes that the old memory has. `f` describes the stored value. Each root of `f` is also a root of the
@@ -500,7 +500,7 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
           intro b g
           simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at g ⊢
           intro i hi
-          rw [hj.access]
+          rw [hj.access.1]
           exact (J.grants_sound hj fits (by omega) (g i hi)).1
         split at e
         · rename_i kind
