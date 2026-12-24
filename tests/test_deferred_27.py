@@ -386,6 +386,8 @@ class Results(unittest.TestCase):
             self.assertEqual(state(), "PASS")
             (top / "g02-test_deferred_27-0.log").write_text(f"x ({tests[0]}) ... ok\n")
             self.assertEqual(state(), "NOT RUN")
+            said("diagnostic\nOK", "FAILED (errors=1)")
+            self.assertEqual(state(), "NOT RUN")
             said("FAIL", "FAILED (failures=4)")
             self.assertEqual(state(), "FAIL")
             said("skipped 'no llc'", "OK (skipped=4)")

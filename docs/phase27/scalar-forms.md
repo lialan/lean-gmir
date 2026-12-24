@@ -39,20 +39,6 @@ More pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join
 `GMIR/ScalarFolds.lean` has the tactics for the rewrites that the earlier strategies do not prove: `insertFold`
 for a statement with `G_EXTRACT` or `G_INSERT`, and `scalarFold` for the other statements.
 
-## Open entries
-
-No opcode has the state `OPEN`. These forms of supported opcodes are open:
-
-| Entry | State |
-|---|---|
-| `S.OVERFLOW.wide`, `S.CARRY.wide`, `S.ICMP.wide`, `S.SELECT.wide`, `S.BRCOND.wide`: a truth value of more than one bit (27B08, 27B13) | WAITS FOR 27-B |
-| The flag `unpredictable` of `G_SELECT`, and the flag `samesign` of `G_ICMP` | WAITS FOR 27-B |
-| A function that needs [contextual facts](facts.md) and has choices and an operation with a [range](fields-and-fixed-point.md#combinations-with-other-parts-of-the-function-model) | WAITS FOR 27-B |
-| A function that has a floating-point operation with a [site](../families/floats.md) and an operation with a range | WAITS FOR 27-B |
-| A function that has a [memory access](../phase28/memory.md) and an operation with a range | WAITS FOR 27-B |
-| A function that needs another order of its instructions, for example for the lanes of a [vector](vectors.md), and has choices and an operation with a range | WAITS FOR 27-B |
-
-Each entry gives no verdict now, and the report has the reason. Stage D closes all entries of the phase.
 ## Closed entries
 
 Stage 27-B closed all entries that waited for it.

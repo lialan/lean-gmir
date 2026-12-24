@@ -8,7 +8,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4,
-    "$vgpr1": 5
+    "$vgpr1": 1610612734
    },
    "joins": 0,
    "reason": null,
@@ -35,7 +35,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 4294967295
+    "$vgpr1": 2147483649
    },
    "joins": 0,
    "reason": null,
@@ -73,8 +73,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 4294967295
+    "$vgpr0": 8,
+    "$vgpr1": 9
    },
    "joins": 0,
    "reason": null,
@@ -88,8 +88,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 173879092,
-    "$vgpr1": 1112038970
+    "$vgpr0": 4294967292,
+    "$vgpr1": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -103,8 +103,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 173879092,
-    "$vgpr1": 1112038970
+    "$vgpr0": 4294967292,
+    "$vgpr1": 4294967289
    },
    "joins": 0,
    "reason": null,
@@ -130,8 +130,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 8,
+    "$vgpr1": 8
    },
    "joins": 0,
    "reason": null,
@@ -141,7 +141,7 @@
   },
   "assert_align_i64": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -158,7 +158,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 16,
-    "$vgpr1": 19
+    "$vgpr1": 30
    },
    "joins": 0,
    "reason": null,
@@ -184,8 +184,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 8,
+    "$vgpr1": 15
    },
    "joins": 0,
    "reason": null,
@@ -223,8 +223,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 3965891272,
-    "$vgpr1": 165964262
+    "$vgpr0": 8,
+    "$vgpr1": 0
    },
    "joins": 0,
    "reason": null,
@@ -250,7 +250,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
+    "$vgpr0": 8,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -265,8 +265,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 4026531841,
+    "$vgpr1": 16
    },
    "joins": 0,
    "reason": null,
@@ -293,7 +293,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 8,
-    "$vgpr1": 24
+    "$vgpr1": 9
    },
    "joins": 0,
    "reason": null,
@@ -303,7 +303,7 @@
   },
   "assert_align_used": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -315,7 +315,7 @@
   },
   "assert_align_used_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "VALID",
    "inputs": null,
@@ -327,7 +327,7 @@
   },
   "assert_align_with_reason": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -379,8 +379,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 0
+    "$vgpr0": 4294966912,
+    "$vgpr1": 4294966912
    },
    "joins": 0,
    "reason": null,
@@ -394,8 +394,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 0
+    "$vgpr0": 4294966912,
+    "$vgpr1": 4294967168
    },
    "joins": 0,
    "reason": null,
@@ -417,7 +417,7 @@
   },
   "assert_sext_used": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -429,7 +429,7 @@
   },
   "assert_sext_used_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "VALID",
    "inputs": null,
@@ -441,7 +441,7 @@
   },
   "assert_sext_with_reason": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -481,8 +481,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -496,8 +496,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294967040
    },
    "joins": 0,
    "reason": null,
@@ -524,7 +524,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -546,7 +546,7 @@
   },
   "assert_zext_used": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -558,7 +558,7 @@
   },
   "assert_zext_used_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "VALID",
    "inputs": null,
@@ -575,7 +575,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 128,
-    "$vgpr1": 2
+    "$vgpr1": 0
    },
    "joins": 0,
    "reason": null,
@@ -590,7 +590,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 128,
-    "$vgpr1": 2
+    "$vgpr1": 128
    },
    "joins": 0,
    "reason": null,
@@ -600,7 +600,7 @@
   },
   "assert_zext_with_reason": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -641,7 +641,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -694,8 +694,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 4294967168,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -721,8 +721,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 128,
-    "$vgpr1": 2
+    "$vgpr0": 4294967168,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -736,7 +736,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 256,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -751,8 +751,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 0
+    "$vgpr0": 4294966912,
+    "$vgpr1": 4294967168
    },
    "joins": 0,
    "reason": null,
@@ -801,7 +801,10 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967292,
+    "$vgpr1": 4294967294
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -850,8 +853,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967264,
+    "$vgpr1": 4294967280
    },
    "joins": 0,
    "reason": null,
@@ -889,8 +892,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -928,8 +931,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 1
+    "$vgpr0": 4294967232,
+    "$vgpr1": 4294967233
    },
    "joins": 0,
    "reason": null,
@@ -943,8 +946,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 4294967295
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483649
    },
    "joins": 0,
    "reason": null,
@@ -958,8 +961,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967250,
+    "$vgpr1": 4294967251
    },
    "joins": 0,
    "reason": null,
@@ -986,7 +989,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1000,8 +1003,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr0": 4294967279,
+    "$vgpr1": 4294967279
    },
    "joins": 0,
    "reason": null,
@@ -1011,7 +1014,7 @@
   },
   "known_bit_4_is_0": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1023,7 +1026,7 @@
   },
   "known_bit_8_is_8": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1039,8 +1042,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1050,7 +1053,7 @@
   },
   "known_bits_and_248": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1102,8 +1105,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1117,7 +1120,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 2147483652,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -1132,8 +1135,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1147,8 +1150,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 1
+    "$vgpr0": 80,
+    "$vgpr1": 12
    },
    "joins": 0,
    "reason": null,
@@ -1162,7 +1165,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 4286578688,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -1177,8 +1180,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 128,
+    "$vgpr1": 64
    },
    "joins": 0,
    "reason": null,
@@ -1192,8 +1195,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 49,
-    "$vgpr1": 53
+    "$vgpr0": 62,
+    "$vgpr1": 16
    },
    "joins": 0,
    "reason": null,
@@ -1219,8 +1222,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4160097919,
-    "$vgpr1": 1594815264
+    "$vgpr0": 4294967167,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1247,7 +1250,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1262,7 +1265,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1272,7 +1275,7 @@
   },
   "or_again": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1289,7 +1292,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr1": 8
    },
    "joins": 0,
    "reason": null,
@@ -1299,7 +1302,7 @@
   },
   "power_of_two": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1315,7 +1318,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0
+    "$vgpr0": 4293853180
    },
    "joins": 0,
    "reason": null,
@@ -1341,7 +1344,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
+    "$vgpr0": 272926990,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -1356,8 +1359,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 8,
-    "$vgpr1": 24
+    "$vgpr0": 24,
+    "$vgpr1": 6
    },
    "joins": 0,
    "reason": null,
@@ -1371,7 +1374,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 2155872255,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -1386,8 +1389,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 176,
+    "$vgpr1": 112
    },
    "joins": 0,
    "reason": null,
@@ -1402,7 +1405,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 1,
-    "$vgpr1": 4294967295
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -1489,7 +1492,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1499,7 +1502,7 @@
   },
   "sext_again": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1540,7 +1543,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 0,
-    "$vgpr1": 4294967295
+    "$vgpr1": 2147483679
    },
    "joins": 0,
    "reason": null,
@@ -1554,8 +1557,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 4294967295
+    "$vgpr0": 65535,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -1581,7 +1584,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 12,
+    "$vgpr0": 0,
     "$vgpr1": 32
    },
    "joins": 0,
@@ -1596,8 +1599,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 2755559415,
+    "$vgpr1": 3
    },
    "joins": 0,
    "reason": null,
@@ -1611,7 +1614,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
+    "$vgpr0": 2755559415,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -1626,8 +1629,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 49,
-    "$vgpr1": 53
+    "$vgpr0": 4294967167,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1654,7 +1657,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1664,7 +1667,7 @@
   },
   "two_masks_15": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1680,8 +1683,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967071,
+    "$vgpr1": 4294966879
    },
    "joins": 0,
    "reason": null,
@@ -1695,8 +1698,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 0,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1710,8 +1713,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 173879092,
-    "$vgpr1": 1112038970
+    "$vgpr0": 4294967054,
+    "$vgpr1": 4294967055
    },
    "joins": 0,
    "reason": null,
@@ -1725,8 +1728,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967280,
+    "$vgpr1": 4294967281
    },
    "joins": 0,
    "reason": null,
@@ -1752,8 +1755,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1392964597,
-    "$vgpr1": 2631883398
+    "$vgpr0": 4294967285,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1803,8 +1806,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr0": 4294967166,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1818,8 +1821,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 4294967294,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1898,7 +1901,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 4294967168,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -1913,8 +1916,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1537810351,
-    "$vgpr1": 2505606783
+    "$vgpr0": 4294967168,
+    "$vgpr1": 4294967169
    },
    "joins": 0,
    "reason": null,
@@ -1924,7 +1927,7 @@
   },
   "zext_and_255": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1952,8 +1955,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1537810351,
-    "$vgpr1": 2505606783
+    "$vgpr0": 2147483520,
+    "$vgpr1": 4294967168
    },
    "joins": 0,
    "reason": null,
@@ -1968,7 +1971,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr1": 2147484159
    },
    "joins": 0,
    "reason": null,

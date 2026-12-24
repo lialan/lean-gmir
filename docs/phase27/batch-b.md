@@ -1,6 +1,7 @@
 # Acceptance batch B of Phase 2.7
 
 [batch_b.py](../../tests/batch_b.py) makes this file from [batch-b.json](batch-b.json). Nobody edits it.
+The state column gives the reference for the named tests and Lean files. See [stage D](acceptance.md#post-p0-candidate) for the current run.
 [scalar-forms.md](scalar-forms.md), [fields-and-fixed-point.md](fields-and-fixed-point.md),
 [integer-flows.md](integer-flows.md) and [truths.md](../families/truths.md) explain the cases. Each result has the scope of the
 production function, and strict replay accepted it. The record has the names of all cases. This table has their numbers.
@@ -9,8 +10,8 @@ MachineVerifier of LLVM accepts each input.
 P is a function proof, R is a refutation, G is a case that must have no verdict, T is a general theorem and I is the
 captured run. `batch_b.py check` decides P, R, G and I, and compares the input of each refutation with an interpreter.
 T needs [RegionScalars.lean](../../tests/RegionScalars.lean), [RegionReading.lean](../../tests/RegionReading.lean) and
-[RegionRange.lean](../../tests/RegionRange.lean). The named tests have the refusals and the exhaustive comparisons
-([domains](scalar-domains.json)). The stage gate runs them.
+[RegionRange.lean](../../tests/RegionRange.lean). The named tests check refusals and semantic cases.
+The [domain counts](scalar-domains.json) describe the historical run.
 
 | ID | State | Outcomes | Proved | Refuted | No verdict | Theorems | Tests |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -41,4 +42,4 @@ T needs [RegionScalars.lean](../../tests/RegionScalars.lean), [RegionReading.lea
 | [legalizer-integer](../../tests/gmir/fixtures/24.0.0git/legalizer-integer) | 18 | 10 | `add_i8`, `add_nuw_i8`, `ashr_i8`, `freeze_i8`, `lshr_i8`, `mul_i8`, `shl_i8`, `sub_i8` | 9 |
 | [legalizer-carry](../../tests/gmir/fixtures/24.0.0git/legalizer-carry) | 7 | 5 | `test_add_s7`, `test_add_v3s16` | 1 |
 
-1265 cases: 7 NO_COMPARABLE_GMIR, 24 NO_GMIR_CHANGE, 558 PROVED, 465 REFUTED, 81 REGIONS_PROVED, 14 REGIONS_REFUTED, 34 UNKNOWN, 82 UNSUPPORTED.
+1265 cases: 7 NO_COMPARABLE_GMIR, 24 NO_GMIR_CHANGE, 558 PROVED, 465 REFUTED, 81 REGIONS_PROVED, 14 REGIONS_REFUTED, 26 UNKNOWN, 90 UNSUPPORTED.

@@ -32,7 +32,7 @@ FAMILIES = {family: ["G_" + op for op in ops.split()] for family, ops in {
     "Structure": "MERGE_VALUES UNMERGE_VALUES BITCAST"}.items()}
 # The pinned revision does not have these opcodes (integration/opcodes.txt).
 ABSENT = {"G_UMULL", "G_SMULL"}
-# No function verdict. Each value is the stage that owns the opcode (WAITS FOR in docs/phase27/scalar-forms.md).
+# Stage 27-B closed every scalar entry in docs/phase27/scalar-forms.md.
 OPEN = {}
 FIXED = {f"G_{sign}{op}FIX{end}" for sign in "SU" for op in ("MUL", "DIV") for end in ("", "SAT")}
 PAIRS = {op for op in FAMILIES["Overflow and wide results"] if op[-1] in "OE"}
@@ -190,6 +190,10 @@ class Forms(unittest.TestCase):
                          {"G_CONSTANT", *(families.CHOICES.keys() - {"IMPLICIT_DEF", *CONVERSIONS, *ARITHMETIC}),
                           *(op for op in FIXED if "DIV" in op)})
         self.assertFalse(OPEN.keys() & table)
+
+    def test_the_scalar_ledger_is_closed(self):
+        self.assertFalse(OPEN)
+        self.assertNotIn("WAITS FOR 27-", (fx.ROOT / "docs/phase27/scalar-forms.md").read_text())
 
     def test_an_open_opcode_has_no_function_model(self):
         for op in OPEN:

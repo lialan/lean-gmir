@@ -6,7 +6,7 @@
     python3 -B -S tests/batch_c.py check IN OUT READ                        compare the output with LEDGER and with the record
     python3 -B -S tests/batch_c.py record IN OUT READ                       write docs/phase27/batch-c.json and batch-c.md
 
-`inputs` writes the pairs of the case tables in MODULES, the forms that have no claim (27C19), the input of the two real
+`inputs` writes the pairs of the case tables in MODULES, the boundary cases (27C19), the input of the two real
 passes and the variants of their snapshots (vector_passes.py). llc makes these snapshots. LEDGER has the expected result of
 each case before the run. `inputs` fails if MachineVerifier of LLC rejects a file. The forms of `illegal` have files of their own,
 and it must reject each of these functions because of its form.
@@ -81,8 +81,8 @@ LEDGER = {
 }
 
 
-def refused():
-    """27C19: name -> the two sides. No function has a claim. The first table has forms that LLVM rejects or the model does not have."""
+def boundary_cases():
+    """27C19 pairs, including the control with unchanged floating-point lanes."""
     return {**{f"outside_{n}": c[:2] for n, c in vector_flow_cases.outside().items() if not n.startswith("supported")},
             **{f"names_{n}": c[:2] for n, c in vector_cases.rejected().items()},
             **{f"alias_{n}": c[:2] for n, c in register_view_cases.aliased().items()},
@@ -90,13 +90,14 @@ def refused():
 
 
 def illegal():
-    """The cases of `refused` with a form that LLVM rejects: name -> what MachineVerifier says about each side, or None."""
+    """The cases of `boundary_cases` with a form that LLVM rejects: name -> what MachineVerifier says about each side, or None."""
     out = {f"outside_{n}": (c[2], c[2]) for n, c in vector_flow_cases.outside().items() if c[2]}
     return out | {"names_wide_index_lanes": ("Index type must match VectorIdxTy", None)}
 
 
 def expectations():
-    found = dict(REAL) | dict.fromkeys(refused(), OPEN)
+    controls = {f"outside_{name}" for name in vector_flow_cases.CONTROLS}
+    found = dict(REAL) | {name: PROVED if name in controls else OPEN for name in boundary_cases()}
     for module in MODULES.values():
         rows = {n: c[2] for n, c in module.build().items()}
         assert not found.keys() & rows.keys(), found.keys() & rows.keys()
@@ -137,7 +138,7 @@ def make_inputs(out, llc):
     def text(functions, kind):
         # The scalar table has the short form of the inputs.
         return legal_mir.declared({n: legal_mir.valid(x) for n, x in functions.items()} if kind == "scalars" else functions)
-    bad, forms = illegal(), refused()
+    bad, forms = illegal(), boundary_cases()
     tables = {k: m.build() for k, m in MODULES.items()} | dict(
         refused={n: c for n, c in forms.items() if n not in bad}, illegal={n: forms[n] for n in bad})
     for kind, cases in tables.items():
@@ -246,13 +247,14 @@ def document(rows):
 def table(doc):
     out = ["# Acceptance batch C of Phase 2.7", "",
            "[batch_c.py](../../tests/batch_c.py) makes this file from [batch-c.json](batch-c.json). Nobody edits it.",
+           "The state column gives the reference for the named tests and Lean files. See [stage D](acceptance.md#post-p0-candidate) for the current run.",
            "[vectors.md](vectors.md), [vector-operations.md](vector-operations.md) and [vector-flow.md](vector-flow.md) explain the",
            "cases. Each result has the scope of the production function, and strict replay accepted it. The record has the names of",
            "all cases. This table has their numbers.", "",
            "P is a function proof, R is a refutation, G is a refusal, T is a general theorem and I is the captured run.",
            "`batch_c.py check` decides P, R and I. T needs [RegionVectors.lean](../../tests/RegionVectors.lean), and G needs the",
-           "named tests. 27C19 has only functions that must have no claim. MachineVerifier of LLVM accepts each input, but for the",
-           f"{len(illegal())} cases of 27C19 with an illegal form. `batch_c.py inputs` requires the error of the form for these.", "",
+           "named tests. In 27C19 the control with unchanged floating-point lanes has a proof. The other cases have no claim.",
+           f"MachineVerifier accepts every input except the {len(illegal())} illegal pairs of 27C19. `batch_c.py inputs` checks each diagnostic.", "",
            "| ID | State | Outcomes | Proved | Refuted | No verdict | Theorems | Refusals |", "|" + " --- |" * 8]
     for number, x in doc["ledger"].items():
         states = Counter(doc["cases"][n]["status"] for n in x["cases"])

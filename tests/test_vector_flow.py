@@ -311,7 +311,7 @@ class Production(test_vector.Production):
         """
         cases = vector_flow_cases.outside()
         # Floating-point lanes are modeled. Both sides keep the same G_FADD.
-        controls = {n: cases.pop(n) for n in ("supported", "supported_load", "float_lanes")}
+        controls = {n: cases.pop(n) for n in vector_flow_cases.CONTROLS}
         out, found = self.diff("supported", controls)
         self.assertEqual({n: (r["status"], r["scope"]) for n, r in found.items()}, dict.fromkeys(controls, (PROVED, "Function")))
         path, = out.glob("evidence/*-supported_load")

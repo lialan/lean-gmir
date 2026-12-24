@@ -44,7 +44,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr1": 3221225473
    },
    "joins": 0,
    "reason": null,
@@ -83,7 +83,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 4294967295
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -109,8 +109,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr0": 1073741824,
+    "$vgpr1": 3221225472
    },
    "joins": 0,
    "reason": null,
@@ -124,8 +124,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr0": 1073741824,
+    "$vgpr1": 3221225472
    },
    "joins": 0,
    "reason": null,
@@ -139,8 +139,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -166,8 +166,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483647,
-    "$vgpr1": 2
+    "$vgpr0": 1073741824,
+    "$vgpr1": 1073741824
    },
    "joins": 0,
    "reason": null,
@@ -181,8 +181,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483647,
-    "$vgpr1": 2
+    "$vgpr0": 1073741824,
+    "$vgpr1": 1073741824
    },
    "joins": 0,
    "reason": null,
@@ -196,8 +196,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967169
    },
    "joins": 0,
    "reason": null,
@@ -307,7 +307,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 2147483648,
     "$vgpr1": 2147483648
    },
    "joins": 0,
@@ -346,10 +346,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 4294967295,
-    "$vgpr2": 2,
-    "$vgpr4_vgpr5[0:2xi32]": 4294967294,
-    "$vgpr4_vgpr5[1:2xi32]": 4294967294
+    "$vgpr12": 4294967292,
+    "$vgpr2": 3,
+    "$vgpr4_vgpr5[0:2xi32]": 4294967293,
+    "$vgpr4_vgpr5[1:2xi32]": 4294934780
    },
    "joins": 0,
    "reason": null,
@@ -363,9 +363,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 4294967294,
-    "$vgpr4_vgpr5[0:2xi32]": 2147483647,
-    "$vgpr4_vgpr5[1:2xi32]": 1
+    "$vgpr2": 2147483651
    },
    "joins": 0,
    "reason": null,
@@ -415,10 +413,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10": 0,
-    "$vgpr11": 0,
+    "$vgpr10": 4294967295,
+    "$vgpr11": 4294967295,
     "$vgpr8": 4294967295,
-    "$vgpr9": 0
+    "$vgpr9": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -468,10 +466,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10": 0,
-    "$vgpr11": 0,
+    "$vgpr10": 4294967295,
+    "$vgpr11": 4294967295,
     "$vgpr8": 4294967295,
-    "$vgpr9": 0
+    "$vgpr9": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -487,8 +485,8 @@
    "inputs": {
     "$vgpr10": 1,
     "$vgpr11": 0,
-    "$vgpr8": 0,
-    "$vgpr9": 1
+    "$vgpr8": 4294967295,
+    "$vgpr9": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -502,10 +500,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10": 128,
-    "$vgpr11": 2,
-    "$vgpr8": 2,
-    "$vgpr9": 2
+    "$vgpr10": 0,
+    "$vgpr11": 4294967295,
+    "$vgpr8": 4294967295,
+    "$vgpr9": 1
    },
    "joins": 0,
    "reason": null,
@@ -519,10 +517,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10": 1,
-    "$vgpr11": 0,
-    "$vgpr8": 0,
-    "$vgpr9": 1
+    "$vgpr10": 0,
+    "$vgpr11": 1,
+    "$vgpr8": 4294967295,
+    "$vgpr9": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -536,8 +534,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8": 0,
-    "$vgpr9": 4294967295
+    "$vgpr8": 4294967295,
+    "$vgpr9": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -551,8 +549,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8": 1,
-    "$vgpr9": 0
+    "$vgpr8": 4294901760,
+    "$vgpr9": 4294901761
    },
    "joins": 0,
    "reason": null,
@@ -566,8 +564,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8": 0,
-    "$vgpr9": 1
+    "$vgpr8": 4294967295,
+    "$vgpr9": 65536
    },
    "joins": 0,
    "reason": null,
@@ -677,8 +675,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8": 0,
-    "$vgpr9": 0
+    "$vgpr8": 4294901761,
+    "$vgpr9": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -692,8 +690,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8": 0,
-    "$vgpr9": 4294967295
+    "$vgpr8": 4294967295,
+    "$vgpr9": 4294934528
    },
    "joins": 0,
    "reason": null,
@@ -754,7 +752,9 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967295
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -766,7 +766,9 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967295
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -778,7 +780,9 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967295
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -790,7 +794,9 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967295
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -803,7 +809,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0
+    "$vgpr0": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -828,7 +834,9 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967295
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -924,7 +932,9 @@
    "contexts": 0,
    "direction": "new_refines_old",
    "expected": "REFUTED",
-   "inputs": {},
+   "inputs": {
+    "$vgpr0": 4294967295
+   },
    "joins": 0,
    "reason": null,
    "scope": "Function",
@@ -986,9 +996,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr12_vgpr13[0:2xi32]": 1,
-    "$vgpr12_vgpr13[1:2xi32]": 0,
+    "$vgpr12_vgpr13[1:2xi32]": 4294967295,
     "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1
+    "$vgpr14_vgpr15[1:2xi32]": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -1002,10 +1012,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12_vgpr13[0:2xi32]": 1,
-    "$vgpr12_vgpr13[1:2xi32]": 0,
-    "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1
+    "$vgpr12_vgpr13[0:2xi32]": 0,
+    "$vgpr12_vgpr13[1:2xi32]": 4294967294,
+    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1020,9 +1030,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr12_vgpr13[0:2xi32]": 1,
-    "$vgpr12_vgpr13[1:2xi32]": 0,
+    "$vgpr12_vgpr13[1:2xi32]": 4294967295,
     "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1
+    "$vgpr14_vgpr15[1:2xi32]": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -1109,11 +1119,11 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr16_vgpr17_vgpr18[0:3xi32]": 1,
-    "$vgpr16_vgpr17_vgpr18[1:3xi32]": 0,
-    "$vgpr16_vgpr17_vgpr18[2:3xi32]": 0,
-    "$vgpr19_vgpr20_vgpr21[0:3xi32]": 1,
-    "$vgpr19_vgpr20_vgpr21[1:3xi32]": 1,
-    "$vgpr19_vgpr20_vgpr21[2:3xi32]": 1
+    "$vgpr16_vgpr17_vgpr18[1:3xi32]": 4294967295,
+    "$vgpr16_vgpr17_vgpr18[2:3xi32]": 4294967295,
+    "$vgpr19_vgpr20_vgpr21[0:3xi32]": 0,
+    "$vgpr19_vgpr20_vgpr21[1:3xi32]": 4294967294,
+    "$vgpr19_vgpr20_vgpr21[2:3xi32]": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -1127,12 +1137,12 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr8": 1,
-    "$vgpr9": 1
+    "$vgpr8": 0,
+    "$vgpr9": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1154,7 +1164,7 @@
   },
   "c05_bounded_other_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1182,7 +1192,6 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
@@ -1208,7 +1217,7 @@
   },
   "c05_bounded_same_index_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1224,12 +1233,12 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr8": 1,
-    "$vgpr9": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr8": 0,
+    "$vgpr9": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -1243,11 +1252,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr8": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr8": 0
    },
    "joins": 0,
    "reason": null,
@@ -1346,11 +1355,11 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
-    "$vgpr8": 4294967295,
-    "$vgpr9": 4294967295
+    "$vgpr8": 0,
+    "$vgpr9": 7
    },
    "joins": 0,
    "reason": null,
@@ -1424,11 +1433,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr8": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr8": 4294967290
    },
    "joins": 0,
    "reason": null,
@@ -1455,9 +1464,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1483,11 +1492,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr8": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr8": 4294967290
    },
    "joins": 0,
    "reason": null,
@@ -1514,9 +1523,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1542,11 +1551,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr8": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr8": 4294967290
    },
    "joins": 0,
    "reason": null,
@@ -1572,9 +1581,9 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
    },
    "joins": 0,
@@ -1601,11 +1610,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr8": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr8": 4294967290
    },
    "joins": 0,
    "reason": null,
@@ -1631,10 +1640,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1660,11 +1669,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr8": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr8": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -1690,12 +1699,12 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
-    "$vgpr8": 4294967295,
-    "$vgpr9": 4294967295
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr8": 0,
+    "$vgpr9": 262146
    },
    "joins": 0,
    "reason": null,
@@ -1705,7 +1714,7 @@
   },
   "c06_outside_is_zero": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -1722,10 +1731,10 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
-    "$vgpr9": 4294967295
+    "$vgpr9": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -1751,9 +1760,9 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
     "$vgpr9": 4294967295
    },
@@ -1784,8 +1793,8 @@
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
-    "$vgpr8": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr8": 0,
     "$vgpr9": 4294967295
    },
    "joins": 0,
@@ -1813,10 +1822,10 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
-    "$vgpr9": 4294967295
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr9": 2147483651
    },
    "joins": 0,
    "reason": null,
@@ -1926,12 +1935,12 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967294,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
     "$vgpr12_vgpr13[0:2xi32]": 1,
-    "$vgpr12_vgpr13[1:2xi32]": 1
+    "$vgpr12_vgpr13[1:2xi32]": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -1946,11 +1955,11 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr12_vgpr13[0:2xi32]": 1,
-    "$vgpr12_vgpr13[1:2xi32]": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr12_vgpr13[0:2xi32]": 0,
+    "$vgpr12_vgpr13[1:2xi32]": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -1964,14 +1973,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 49,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 53,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 5,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 33,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 62,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 51,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 38,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 61
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2081,14 +2090,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 49,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 53,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 5,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 33,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 62,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 51,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 38,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 61
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0
    },
    "joins": 0,
    "reason": null,
@@ -2174,14 +2183,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2243,14 +2252,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2288,14 +2297,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2321,14 +2330,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2354,14 +2363,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 4294967295,
     "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967295,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2399,14 +2408,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 49,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 53,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 5,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 33,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 62,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 51,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 38,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 61
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -2444,7 +2453,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -2482,7 +2491,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -2520,10 +2529,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 65535,
+    "$vgpr10[0:2xi16]": 32768,
     "$vgpr10[1:2xi16]": 0,
-    "$vgpr11[0:2xi16]": 1,
-    "$vgpr11[1:2xi16]": 65535
+    "$vgpr11[0:2xi16]": 32768,
+    "$vgpr11[1:2xi16]": 0
    },
    "joins": 0,
    "reason": null,
@@ -2537,10 +2546,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 65535,
-    "$vgpr10[1:2xi16]": 0,
-    "$vgpr11[0:2xi16]": 1,
-    "$vgpr11[1:2xi16]": 65535
+    "$vgpr10[0:2xi16]": 32768,
+    "$vgpr10[1:2xi16]": 2,
+    "$vgpr11[0:2xi16]": 32768,
+    "$vgpr11[1:2xi16]": 0
    },
    "joins": 0,
    "reason": null,
@@ -2554,14 +2563,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 255,
+    "$vgpr8[0:4xi8]": 128,
     "$vgpr8[1:4xi8]": 0,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 255,
-    "$vgpr9[0:4xi8]": 255,
-    "$vgpr9[1:4xi8]": 255,
-    "$vgpr9[2:4xi8]": 255,
-    "$vgpr9[3:4xi8]": 255
+    "$vgpr8[3:4xi8]": 0,
+    "$vgpr9[0:4xi8]": 128,
+    "$vgpr9[1:4xi8]": 0,
+    "$vgpr9[2:4xi8]": 0,
+    "$vgpr9[3:4xi8]": 0
    },
    "joins": 0,
    "reason": null,
@@ -2575,14 +2584,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 255,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 128,
+    "$vgpr8[1:4xi8]": 2,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 255,
-    "$vgpr9[0:4xi8]": 255,
-    "$vgpr9[1:4xi8]": 255,
-    "$vgpr9[2:4xi8]": 255,
-    "$vgpr9[3:4xi8]": 255
+    "$vgpr8[3:4xi8]": 0,
+    "$vgpr9[0:4xi8]": 128,
+    "$vgpr9[1:4xi8]": 0,
+    "$vgpr9[2:4xi8]": 0,
+    "$vgpr9[3:4xi8]": 0
    },
    "joins": 0,
    "reason": null,
@@ -2705,7 +2714,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr12": 4294967295,
-    "$vgpr13": 0
+    "$vgpr13": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -2731,14 +2740,14 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1073741824,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967292,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967292,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 2147483648,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 3221225472,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967292,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967292,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -2805,10 +2814,10 @@
    "inputs": {
     "$vgpr12": 1,
     "$vgpr13": 0,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
     "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
     "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0
    },
    "joins": 0,
    "reason": null,
@@ -2822,12 +2831,12 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 49,
-    "$vgpr13": 53,
-    "$vgpr14_vgpr15[0:2xi32]": 5,
-    "$vgpr14_vgpr15[1:2xi32]": 33,
-    "$vgpr16_vgpr17[0:2xi32]": 62,
-    "$vgpr16_vgpr17[1:2xi32]": 51
+    "$vgpr12": 1,
+    "$vgpr13": 2,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 0,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -2916,10 +2925,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 1073741822,
+    "$vgpr14_vgpr15[1:2xi32]": 1073741822,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967294,
+    "$vgpr16_vgpr17[1:2xi32]": 4294967294
    },
    "joins": 0,
    "reason": null,
@@ -3029,22 +3038,22 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1,
-    "$vgpr8[0:4xi8]": 1,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0,
+    "$vgpr8[0:4xi8]": 0,
     "$vgpr8[1:4xi8]": 1,
     "$vgpr8[2:4xi8]": 1,
-    "$vgpr8[3:4xi8]": 1,
-    "$vgpr9[0:4xi8]": 1,
-    "$vgpr9[1:4xi8]": 1,
-    "$vgpr9[2:4xi8]": 1,
-    "$vgpr9[3:4xi8]": 1
+    "$vgpr8[3:4xi8]": 0,
+    "$vgpr9[0:4xi8]": 0,
+    "$vgpr9[1:4xi8]": 254,
+    "$vgpr9[2:4xi8]": 254,
+    "$vgpr9[3:4xi8]": 0
    },
    "joins": 0,
    "reason": null,
@@ -3070,10 +3079,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 0,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 0
+    "$vgpr8[3:4xi8]": 1
    },
    "joins": 0,
    "reason": null,
@@ -3147,10 +3156,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 0,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 0
+    "$vgpr8[3:4xi8]": 255
    },
    "joins": 0,
    "reason": null,
@@ -3164,8 +3173,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 1,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
     "$vgpr8[3:4xi8]": 1
    },
@@ -3206,9 +3215,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr8[0:4xi8]": 255,
-    "$vgpr8[1:4xi8]": 0,
-    "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 255
+    "$vgpr8[1:4xi8]": 255,
+    "$vgpr8[2:4xi8]": 255,
+    "$vgpr8[3:4xi8]": 144
    },
    "joins": 0,
    "reason": null,
@@ -3248,8 +3257,8 @@
    "inputs": {
     "$vgpr8[0:4xi8]": 255,
     "$vgpr8[1:4xi8]": 0,
-    "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 255
+    "$vgpr8[2:4xi8]": 255,
+    "$vgpr8[3:4xi8]": 3
    },
    "joins": 0,
    "reason": null,
@@ -3263,8 +3272,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -3274,7 +3283,7 @@
   },
   "c13_known_bits_lane_0": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -3286,7 +3295,7 @@
   },
   "c13_known_bits_lane_0_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -3302,8 +3311,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -3317,8 +3326,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 2147483648,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -3344,10 +3353,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 0,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 0
+    "$vgpr8[3:4xi8]": 1
    },
    "joins": 0,
    "reason": null,
@@ -3421,10 +3430,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 0,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 0
+    "$vgpr8[3:4xi8]": 255
    },
    "joins": 0,
    "reason": null,
@@ -3438,10 +3447,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 1,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 1
+    "$vgpr8[3:4xi8]": 255
    },
    "joins": 0,
    "reason": null,
@@ -3480,9 +3489,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr8[0:4xi8]": 255,
-    "$vgpr8[1:4xi8]": 0,
-    "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 255
+    "$vgpr8[1:4xi8]": 127,
+    "$vgpr8[2:4xi8]": 255,
+    "$vgpr8[3:4xi8]": 144
    },
    "joins": 0,
    "reason": null,
@@ -3522,8 +3531,8 @@
    "inputs": {
     "$vgpr8[0:4xi8]": 255,
     "$vgpr8[1:4xi8]": 0,
-    "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 255
+    "$vgpr8[2:4xi8]": 255,
+    "$vgpr8[3:4xi8]": 129
    },
    "joins": 0,
    "reason": null,
@@ -3533,7 +3542,7 @@
   },
   "c13_mask_lane_0": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -3545,7 +3554,7 @@
   },
   "c13_mask_lane_0_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -3561,8 +3570,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -3572,7 +3581,7 @@
   },
   "c13_same_sign": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 2,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -3584,7 +3593,7 @@
   },
   "c13_same_sign_back": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 2,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -3636,10 +3645,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 0,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 0
+    "$vgpr8[3:4xi8]": 128
    },
    "joins": 0,
    "reason": null,
@@ -3713,10 +3722,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 0,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 0
+    "$vgpr8[3:4xi8]": 255
    },
    "joins": 0,
    "reason": null,
@@ -3730,10 +3739,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 1,
-    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[0:4xi8]": 136,
+    "$vgpr8[1:4xi8]": 255,
     "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 1
+    "$vgpr8[3:4xi8]": 255
    },
    "joins": 0,
    "reason": null,
@@ -3771,10 +3780,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 1,
-    "$vgpr8[1:4xi8]": 0,
-    "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 1
+    "$vgpr8[0:4xi8]": 255,
+    "$vgpr8[1:4xi8]": 255,
+    "$vgpr8[2:4xi8]": 255,
+    "$vgpr8[3:4xi8]": 68
    },
    "joins": 0,
    "reason": null,
@@ -3812,10 +3821,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8[0:4xi8]": 1,
+    "$vgpr8[0:4xi8]": 255,
     "$vgpr8[1:4xi8]": 0,
-    "$vgpr8[2:4xi8]": 0,
-    "$vgpr8[3:4xi8]": 1
+    "$vgpr8[2:4xi8]": 255,
+    "$vgpr8[3:4xi8]": 160
    },
    "joins": 0,
    "reason": null,
@@ -3853,8 +3862,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 4294934528,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -3918,8 +3927,8 @@
    "inputs": {
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -3969,8 +3978,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr12": 3,
+    "$vgpr13": 3
    },
    "joins": 0,
    "reason": null,
@@ -4032,10 +4041,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967294,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -4085,8 +4094,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr12": 4294967290,
+    "$vgpr13": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -4148,7 +4157,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 4294967287
    },
    "joins": 0,
    "reason": null,
@@ -4186,7 +4195,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483655
    },
    "joins": 0,
    "reason": null,
@@ -4224,7 +4233,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483652
    },
    "joins": 0,
    "reason": null,
@@ -4262,7 +4271,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483663
    },
    "joins": 0,
    "reason": null,
@@ -4300,7 +4309,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 7
    },
    "joins": 0,
    "reason": null,
@@ -4362,7 +4371,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 13
    },
    "joins": 0,
    "reason": null,
@@ -4400,7 +4409,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 4294967292
    },
    "joins": 0,
    "reason": null,
@@ -4438,7 +4447,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 4294967168
    },
    "joins": 0,
    "reason": null,
@@ -4476,7 +4485,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -4514,7 +4523,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -4552,7 +4561,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 4294967168
    },
    "joins": 0,
    "reason": null,
@@ -4590,7 +4599,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0
+    "$vgpr12": 4294967042
    },
    "joins": 0,
    "reason": null,
@@ -4628,10 +4637,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 131073,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294901761,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294901761
    },
    "joins": 0,
    "reason": null,
@@ -4657,8 +4666,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr12": 4294770692,
+    "$vgpr13": 65537
    },
    "joins": 0,
    "reason": null,
@@ -4749,7 +4758,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
+    "$vgpr12": 5,
     "$vgpr13": 0
    },
    "joins": 0,
@@ -4812,10 +4821,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 150722513,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 150722512,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 150722515,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 3302971352
    },
    "joins": 0,
    "reason": null,
@@ -4865,8 +4874,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr12": 4,
+    "$vgpr13": 1
    },
    "joins": 0,
    "reason": null,
@@ -4958,7 +4967,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr13": 5
    },
    "joins": 0,
    "reason": null,
@@ -5020,10 +5029,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 13,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 12,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 15,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4
    },
    "joins": 0,
    "reason": null,
@@ -5049,8 +5058,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr12": 4,
+    "$vgpr13": 1
    },
    "joins": 0,
    "reason": null,
@@ -5166,7 +5175,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr13": 5
    },
    "joins": 0,
    "reason": null,
@@ -5231,7 +5240,7 @@
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -5257,8 +5266,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr12": 0,
-    "$vgpr13": 0
+    "$vgpr12": 5,
+    "$vgpr13": 5
    },
    "joins": 0,
    "reason": null,
@@ -5333,7 +5342,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "refutation: bitcast-poison: the counterexample puts poison and defined lanes in one lane, and LLVM does not say what it is then",
+   "reason": null,
    "scope": "ValueSlice",
    "status": "REGIONS_REFUTED",
    "theorem": null
@@ -5429,7 +5438,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "refutation: bitcast-poison: the counterexample puts poison and defined lanes in one lane, and LLVM does not say what it is then",
+   "reason": null,
    "scope": "ValueSlice",
    "status": "REGIONS_REFUTED",
    "theorem": null
@@ -5464,8 +5473,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 1,
-    "$vgpr10[1:2xi16]": 0
+    "$vgpr10[0:2xi16]": 0,
+    "$vgpr10[1:2xi16]": 32768
    },
    "joins": 0,
    "reason": null,
@@ -5652,10 +5661,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr42_vgpr43[0:4xi16]": 1,
+    "$vgpr42_vgpr43[0:4xi16]": 0,
     "$vgpr42_vgpr43[1:4xi16]": 0,
-    "$vgpr42_vgpr43[2:4xi16]": 0,
-    "$vgpr42_vgpr43[3:4xi16]": 1
+    "$vgpr42_vgpr43[2:4xi16]": 1,
+    "$vgpr42_vgpr43[3:4xi16]": 0
    },
    "joins": 0,
    "reason": null,
@@ -5694,11 +5703,11 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr10[0:2xi16]": 1,
-    "$vgpr10[1:2xi16]": 0,
+    "$vgpr10[1:2xi16]": 65535,
     "$vgpr42_vgpr43[0:4xi16]": 0,
-    "$vgpr42_vgpr43[1:4xi16]": 1,
+    "$vgpr42_vgpr43[1:4xi16]": 65534,
     "$vgpr42_vgpr43[2:4xi16]": 1,
-    "$vgpr42_vgpr43[3:4xi16]": 1
+    "$vgpr42_vgpr43[3:4xi16]": 65535
    },
    "joins": 0,
    "reason": null,
@@ -5736,7 +5745,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 2
+    "$vgpr2": 3
    },
    "joins": 0,
    "reason": null,
@@ -5774,7 +5783,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 2
+    "$vgpr2": 2147483651
    },
    "joins": 0,
    "reason": null,
@@ -5824,7 +5833,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
     "$vgpr14_vgpr15[1:2xi32]": 0,
     "$vgpr16_vgpr17[0:2xi32]": 1,
     "$vgpr16_vgpr17[1:2xi32]": 0
@@ -5842,9 +5851,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
+    "$vgpr14_vgpr15[1:2xi32]": 3221225471,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 3221225472
    },
    "joins": 0,
    "reason": null,
@@ -5859,9 +5868,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483647,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -5887,8 +5896,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -5914,8 +5923,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -5941,8 +5950,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 16777216
    },
    "joins": 0,
    "reason": null,
@@ -5956,10 +5965,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 4146052763,
+    "$vgpr14_vgpr15[1:2xi32]": 4285512601,
+    "$vgpr16_vgpr17[0:2xi32]": 2208791931,
+    "$vgpr16_vgpr17[1:2xi32]": 3386178303
    },
    "joins": 0,
    "reason": null,
@@ -5973,9 +5982,9 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
+    "$vgpr14_vgpr15[0:2xi32]": 3221225473,
+    "$vgpr14_vgpr15[1:2xi32]": 3221225475,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
     "$vgpr16_vgpr17[1:2xi32]": 4294967295
    },
    "joins": 0,
@@ -5990,9 +5999,9 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
+    "$vgpr14_vgpr15[0:2xi32]": 3221225472,
+    "$vgpr14_vgpr15[1:2xi32]": 3221225473,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
     "$vgpr16_vgpr17[1:2xi32]": 4294967295
    },
    "joins": 0,
@@ -6007,8 +6016,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 4294967294,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6034,8 +6043,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 48,
+    "$vgpr14_vgpr15[1:2xi32]": 16
    },
    "joins": 0,
    "reason": null,
@@ -6049,8 +6058,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 3,
+    "$vgpr14_vgpr15[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6076,8 +6085,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -6103,8 +6112,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 201326592,
+    "$vgpr14_vgpr15[1:2xi32]": 134217728
    },
    "joins": 0,
    "reason": null,
@@ -6119,7 +6128,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[1:2xi32]": 2
    },
    "joins": 0,
    "reason": null,
@@ -6146,9 +6155,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr16_vgpr17[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -6174,8 +6183,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
+    "$vgpr14_vgpr15[0:2xi32]": 4294901760,
+    "$vgpr14_vgpr15[1:2xi32]": 4294901760,
     "$vgpr16_vgpr17[0:2xi32]": 0,
     "$vgpr16_vgpr17[1:2xi32]": 1
    },
@@ -6203,10 +6212,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[0:2xi32]": 2,
+    "$vgpr16_vgpr17[1:2xi32]": 2
    },
    "joins": 0,
    "reason": null,
@@ -6232,10 +6241,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
+    "$vgpr14_vgpr15[0:2xi32]": 4294836224,
+    "$vgpr14_vgpr15[1:2xi32]": 4294836225,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr16_vgpr17[1:2xi32]": 0
    },
    "joins": 0,
    "reason": null,
@@ -6249,10 +6258,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 3221225472,
+    "$vgpr14_vgpr15[1:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[0:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[1:2xi32]": 3221225473
    },
    "joins": 0,
    "reason": null,
@@ -6269,7 +6278,7 @@
     "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6283,7 +6292,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
     "$vgpr16_vgpr17[1:2xi32]": 1
@@ -6300,10 +6309,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483647,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6329,10 +6338,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 1,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 2,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483649,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[1:2xi32]": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -6346,8 +6355,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6364,7 +6373,7 @@
     "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6378,7 +6387,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
     "$vgpr16_vgpr17[1:2xi32]": 1
@@ -6407,10 +6416,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 2147483649,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483649,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967294,
+    "$vgpr16_vgpr17[1:2xi32]": 4294967292
    },
    "joins": 0,
    "reason": null,
@@ -6437,9 +6446,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 1,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[1:2xi32]": 2147483648,
+    "$vgpr16_vgpr17[0:2xi32]": 2147483648,
+    "$vgpr16_vgpr17[1:2xi32]": 1610612736
    },
    "joins": 0,
    "reason": null,
@@ -6465,10 +6474,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 0,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr16_vgpr17[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -6494,10 +6503,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 2147483648,
+    "$vgpr14_vgpr15[1:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[0:2xi32]": 2147483648,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741823
    },
    "joins": 0,
    "reason": null,
@@ -6523,10 +6532,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 0,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr16_vgpr17[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6540,8 +6549,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6555,8 +6564,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 65534,
+    "$vgpr14_vgpr15[1:2xi32]": 65535
    },
    "joins": 0,
    "reason": null,
@@ -6570,8 +6579,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6598,9 +6607,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
+    "$vgpr14_vgpr15[1:2xi32]": 0,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6617,7 +6626,7 @@
     "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6631,7 +6640,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
     "$vgpr16_vgpr17[1:2xi32]": 1
@@ -6648,10 +6657,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[1:2xi32]": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -6668,7 +6677,7 @@
     "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6682,7 +6691,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 1,
     "$vgpr16_vgpr17[0:2xi32]": 0,
     "$vgpr16_vgpr17[1:2xi32]": 1
@@ -6711,10 +6720,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[1:2xi32]": 4,
+    "$vgpr16_vgpr17[0:2xi32]": 1,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741824
    },
    "joins": 0,
    "reason": null,
@@ -6728,8 +6737,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -6743,10 +6752,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 3724541949,
+    "$vgpr14_vgpr15[1:2xi32]": 3467291319,
     "$vgpr16_vgpr17[0:2xi32]": 1,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr16_vgpr17[1:2xi32]": 5
    },
    "joins": 0,
    "reason": null,
@@ -6772,10 +6781,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
+    "$vgpr14_vgpr15[0:2xi32]": 0,
     "$vgpr14_vgpr15[1:2xi32]": 0,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr16_vgpr17[1:2xi32]": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -6801,10 +6810,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
+    "$vgpr14_vgpr15[0:2xi32]": 4294967294,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr16_vgpr17[1:2xi32]": 0
    },
    "joins": 0,
    "reason": null,
@@ -6830,11 +6839,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 0,
-    "$vgpr4_vgpr5[0:2xi32]": 4294967295,
-    "$vgpr4_vgpr5[1:2xi32]": 0,
-    "$vgpr6_vgpr7[0:2xi32]": 0,
-    "$vgpr6_vgpr7[1:2xi32]": 0
+    "$vgpr2": 3,
+    "$vgpr4_vgpr5[0:2xi32]": 4294967040,
+    "$vgpr4_vgpr5[1:2xi32]": 4294901760,
+    "$vgpr6_vgpr7[0:2xi32]": 4294967295,
+    "$vgpr6_vgpr7[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6848,11 +6857,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 0,
-    "$vgpr4_vgpr5[0:2xi32]": 4294967295,
-    "$vgpr4_vgpr5[1:2xi32]": 0,
-    "$vgpr6_vgpr7[0:2xi32]": 0,
-    "$vgpr6_vgpr7[1:2xi32]": 0
+    "$vgpr2": 3,
+    "$vgpr4_vgpr5[0:2xi32]": 4294902016,
+    "$vgpr4_vgpr5[1:2xi32]": 4294967040,
+    "$vgpr6_vgpr7[0:2xi32]": 4294967295,
+    "$vgpr6_vgpr7[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6866,11 +6875,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 0,
-    "$vgpr4_vgpr5[0:2xi32]": 0,
-    "$vgpr4_vgpr5[1:2xi32]": 4294967295,
-    "$vgpr6_vgpr7[0:2xi32]": 0,
-    "$vgpr6_vgpr7[1:2xi32]": 0
+    "$vgpr2": 3,
+    "$vgpr4_vgpr5[0:2xi32]": 4294967040,
+    "$vgpr4_vgpr5[1:2xi32]": 4294902016,
+    "$vgpr6_vgpr7[0:2xi32]": 4294967295,
+    "$vgpr6_vgpr7[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6896,9 +6905,9 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 4294967295,
-    "$vgpr4_vgpr5[0:2xi32]": 4294967295,
-    "$vgpr4_vgpr5[1:2xi32]": 0,
+    "$vgpr2": 2147483651,
+    "$vgpr4_vgpr5[0:2xi32]": 2147483663,
+    "$vgpr4_vgpr5[1:2xi32]": 2147483711,
     "$vgpr6_vgpr7[0:2xi32]": 4294967295,
     "$vgpr6_vgpr7[1:2xi32]": 4294967295
    },
@@ -6914,11 +6923,11 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr2": 4294967295,
-    "$vgpr4_vgpr5[0:2xi32]": 0,
-    "$vgpr4_vgpr5[1:2xi32]": 4294967295,
-    "$vgpr6_vgpr7[0:2xi32]": 4294967295,
-    "$vgpr6_vgpr7[1:2xi32]": 4294967295
+    "$vgpr2": 2147483651,
+    "$vgpr4_vgpr5[0:2xi32]": 4294967280,
+    "$vgpr4_vgpr5[1:2xi32]": 4294967104,
+    "$vgpr6_vgpr7[0:2xi32]": 4294967280,
+    "$vgpr6_vgpr7[1:2xi32]": 4294967232
    },
    "joins": 0,
    "reason": null,
@@ -6932,8 +6941,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6959,8 +6968,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -6986,8 +6995,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -7025,8 +7034,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -7053,7 +7062,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 4294967295
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -7079,8 +7088,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -7106,8 +7115,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -7133,8 +7142,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 1
+    "$vgpr0": 4294967294,
+    "$vgpr1": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -7160,8 +7169,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 64,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967232,
+    "$vgpr1": 4294967232
    },
    "joins": 0,
    "reason": null,
@@ -7187,8 +7196,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr0": 4294967232,
+    "$vgpr1": 4294967232
    },
    "joins": 0,
    "reason": null,
@@ -7214,8 +7223,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 64,
-    "$vgpr1": 2
+    "$vgpr0": 4294967273,
+    "$vgpr1": 4294967264
    },
    "joins": 0,
    "reason": null,
@@ -7241,8 +7250,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967232,
+    "$vgpr1": 4294967232
    },
    "joins": 0,
    "reason": null,
@@ -7269,7 +7278,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 64,
-    "$vgpr1": 2
+    "$vgpr1": 4294967232
    },
    "joins": 0,
    "reason": null,
@@ -7283,8 +7292,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 128,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967168,
+    "$vgpr1": 4294967168
    },
    "joins": 0,
    "reason": null,
@@ -7310,8 +7319,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 4294967224,
+    "$vgpr1": 4294967197
    },
    "joins": 0,
    "reason": null,
@@ -7338,7 +7347,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 4294967295
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -7364,8 +7373,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -7391,8 +7400,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -7418,8 +7427,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 1
+    "$vgpr0": 4294967294,
+    "$vgpr1": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -7445,7 +7454,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
+    "$vgpr0": 2147483648,
     "$vgpr1": 0
    },
    "joins": 0,
@@ -7750,7 +7759,7 @@
    "inputs": {
     "$vgpr0_vgpr1[0:2xi32]": 1,
     "$vgpr0_vgpr1[1:2xi32]": 0,
-    "$vgpr2": 0
+    "$vgpr2": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -7764,12 +7773,12 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 23,
+    "$vgpr0": 0,
     "$vgpr2": 4,
-    "$vgpr8_vgpr9_vgpr10_vgpr11[0:4xi32]": 33,
-    "$vgpr8_vgpr9_vgpr10_vgpr11[1:4xi32]": 60,
-    "$vgpr8_vgpr9_vgpr10_vgpr11[2:4xi32]": 8,
-    "$vgpr8_vgpr9_vgpr10_vgpr11[3:4xi32]": 11
+    "$vgpr8_vgpr9_vgpr10_vgpr11[0:4xi32]": 0,
+    "$vgpr8_vgpr9_vgpr10_vgpr11[1:4xi32]": 4294967295,
+    "$vgpr8_vgpr9_vgpr10_vgpr11[2:4xi32]": 4294967295,
+    "$vgpr8_vgpr9_vgpr10_vgpr11[3:4xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -7884,8 +7893,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 4294967295
+    "$vgpr0": 3748470784,
+    "$vgpr1": 3517132203
    },
    "joins": 0,
    "reason": null,
@@ -7911,8 +7920,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 3,
+    "$vgpr1": 4026531872
    },
    "joins": 0,
    "reason": null,
@@ -7926,8 +7935,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 3,
+    "$vgpr1": 4026531872
    },
    "joins": 0,
    "reason": null,
@@ -7941,8 +7950,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 4294967295
+    "$vgpr0": 632630208,
+    "$vgpr1": 28688874
    },
    "joins": 0,
    "reason": null,
@@ -7968,8 +7977,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1073741824,
-    "$vgpr1": 2
+    "$vgpr0": 148847753,
+    "$vgpr1": 16
    },
    "joins": 0,
    "reason": null,
@@ -7983,8 +7992,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1073741824,
-    "$vgpr1": 2
+    "$vgpr0": 148847753,
+    "$vgpr1": 16
    },
    "joins": 0,
    "reason": null,
@@ -7998,20 +8007,20 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 1,
+    "$vgpr0_vgpr1[0:2xi32]": 0,
     "$vgpr0_vgpr1[1:2xi32]": 0,
-    "$vgpr2_vgpr3[0:2xi32]": 0,
-    "$vgpr2_vgpr3[1:2xi32]": 1
+    "$vgpr2_vgpr3[0:2xi32]": 1,
+    "$vgpr2_vgpr3[1:2xi32]": 0
    },
    "joins": 0,
    "lanes": {
     "new": [
      1,
-     0
+     1
     ],
     "old": [
      1,
-     1
+     0
     ],
     "wrong": [
      1
@@ -8028,21 +8037,21 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 0,
-    "$vgpr0_vgpr1[1:2xi32]": 4294967295,
-    "$vgpr2_vgpr3[0:2xi32]": 0,
+    "$vgpr0_vgpr1[0:2xi32]": 4294967295,
+    "$vgpr0_vgpr1[1:2xi32]": 8388609,
+    "$vgpr2_vgpr3[0:2xi32]": 4294966785,
     "$vgpr2_vgpr3[1:2xi32]": 0,
-    "$vgpr4": 0
+    "$vgpr4": 15
    },
    "joins": 0,
    "lanes": {
     "new": [
-     0,
-     4294967295
+     4294967040,
+     256
     ],
     "old": [
-     0,
-     255
+     4294967040,
+     0
     ],
     "wrong": [
      1
@@ -8059,20 +8068,20 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 0,
+    "$vgpr0_vgpr1[0:2xi32]": 4294967232,
     "$vgpr0_vgpr1[1:2xi32]": 1,
-    "$vgpr2_vgpr3[0:2xi32]": 0,
-    "$vgpr2_vgpr3[1:2xi32]": 0,
-    "$vgpr4": 0
+    "$vgpr2_vgpr3[0:2xi32]": 4294967295,
+    "$vgpr2_vgpr3[1:2xi32]": 4294967295,
+    "$vgpr4": 62
    },
    "joins": 0,
    "lanes": {
     "new": [
-     0,
+     4294967232,
      1
     ],
     "old": [
-     0,
+     4294967232,
      0
     ],
     "wrong": [
@@ -8090,10 +8099,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 1,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
    },
    "joins": 0,
    "lanes": {
@@ -8101,7 +8110,7 @@
      1
     ],
     "old": [
-     2
+     0
     ],
     "wrong": [
      0
@@ -8118,10 +8127,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 1,
-    "$vgpr0_vgpr1[1:2xi32]": 0,
+    "$vgpr0_vgpr1[0:2xi32]": 0,
+    "$vgpr0_vgpr1[1:2xi32]": 1,
     "$vgpr2_vgpr3[0:2xi32]": 0,
-    "$vgpr2_vgpr3[1:2xi32]": 1
+    "$vgpr2_vgpr3[1:2xi32]": 0
    },
    "joins": 0,
    "lanes": {
@@ -8148,19 +8157,19 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 1,
-    "$vgpr0_vgpr1[1:2xi32]": 0,
+    "$vgpr0_vgpr1[0:2xi32]": 4294967295,
+    "$vgpr0_vgpr1[1:2xi32]": 4294967295,
     "$vgpr2_vgpr3[0:2xi32]": 0,
     "$vgpr2_vgpr3[1:2xi32]": 1
    },
    "joins": 0,
    "lanes": {
     "new": [
-     0,
+     4294967295,
      1
     ],
     "old": [
-     0,
+     4294967295,
      0
     ],
     "wrong": [
@@ -8334,8 +8343,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 2147483648
    },
    "joins": 0,
    "reason": null,
@@ -8385,8 +8394,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967295,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -8411,7 +8420,7 @@
   },
   "or_masked": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -8442,8 +8451,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 1
+    "$vgpr0": 4294967288,
+    "$vgpr1": 4294967288
    },
    "joins": 0,
    "reason": null,
@@ -8491,13 +8500,13 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "OPEN",
+   "expected": "PROVED",
    "inputs": null,
    "joins": 0,
-   "reason": "unmodeled-type",
-   "scope": "ValueSlice",
-   "status": "UNSUPPORTED",
-   "theorem": null
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.FPProgram.Refines Composition.old Composition.new"
   },
   "outside_lane_count": {
    "conclusion": "behavioral_refinement",
@@ -8649,8 +8658,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 1,
-    "$vgpr0_vgpr1[1:2xi32]": 0,
+    "$vgpr0_vgpr1[0:2xi32]": 4294967295,
+    "$vgpr0_vgpr1[1:2xi32]": 4294967295,
     "$vgpr2_vgpr3[0:2xi32]": 0,
     "$vgpr2_vgpr3[1:2xi32]": 1
    },
@@ -8669,13 +8678,13 @@
     "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
     "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
     "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 0,
+    "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0,
     "$vgpr8": 1,
-    "$vgpr9": 1
+    "$vgpr9": 0
    },
    "joins": 0,
    "reason": null,
@@ -8857,8 +8866,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4116010326
    },
    "joins": 0,
    "reason": null,
@@ -8896,8 +8905,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 2147483649,
+    "$vgpr1": 3758096385
    },
    "joins": 0,
    "reason": null,
@@ -9031,8 +9040,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr8": 1,
-    "$vgpr9": 0
+    "$vgpr8": 0,
+    "$vgpr9": 1
    },
    "joins": 0,
    "reason": null,
@@ -9083,7 +9092,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 1
+    "$vgpr1": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -9109,8 +9118,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -9124,8 +9133,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 1
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -9140,7 +9149,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 0,
-    "$vgpr1": 1
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -9167,7 +9176,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 1
+    "$vgpr1": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -9182,7 +9191,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 1
+    "$vgpr1": 2147483647
    },
    "joins": 0,
    "reason": null,
@@ -9196,8 +9205,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 32768,
+    "$vgpr1": 4294934528
    },
    "joins": 0,
    "reason": null,
@@ -9223,8 +9232,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 2147483648,
-    "$vgpr1": 0
+    "$vgpr0": 4294868992,
+    "$vgpr1": 4294934528
    },
    "joins": 0,
    "reason": null,
@@ -9250,8 +9259,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 4294934528,
+    "$vgpr1": 4294934528
    },
    "joins": 0,
    "reason": null,
@@ -9265,8 +9274,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294901760
    },
    "joins": 0,
    "reason": null,
@@ -9293,7 +9302,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 32768,
-    "$vgpr1": 2
+    "$vgpr1": 4294934528
    },
    "joins": 0,
    "reason": null,
@@ -9360,9 +9369,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 0,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
     "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 0
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -9400,10 +9409,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[0:2xi32]": 2147483650,
+    "$vgpr14_vgpr15[1:2xi32]": 3221225474,
+    "$vgpr16_vgpr17[0:2xi32]": 2147483648,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741825
    },
    "joins": 0,
    "reason": null,
@@ -9442,9 +9451,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[1:2xi32]": 3221225473,
+    "$vgpr16_vgpr17[0:2xi32]": 2147483650,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741826
    },
    "joins": 0,
    "reason": null,
@@ -9482,10 +9491,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 1,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[0:2xi32]": 3758096297,
+    "$vgpr14_vgpr15[1:2xi32]": 2081428986,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[1:2xi32]": 4294967285
    },
    "joins": 0,
    "reason": null,
@@ -9523,10 +9532,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 1073741824,
+    "$vgpr14_vgpr15[1:2xi32]": 1073741825,
+    "$vgpr16_vgpr17[0:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741826
    },
    "joins": 0,
    "reason": null,
@@ -9564,10 +9573,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[0:2xi32]": 2684367133,
+    "$vgpr14_vgpr15[1:2xi32]": 2147483649,
+    "$vgpr16_vgpr17[0:2xi32]": 3221225527,
+    "$vgpr16_vgpr17[1:2xi32]": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -9606,9 +9615,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[1:2xi32]": 3221225472,
+    "$vgpr16_vgpr17[0:2xi32]": 2147483646,
+    "$vgpr16_vgpr17[1:2xi32]": 3221225469
    },
    "joins": 0,
    "reason": null,
@@ -9646,10 +9655,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 2147483648
+    "$vgpr14_vgpr15[0:2xi32]": 2147483649,
+    "$vgpr14_vgpr15[1:2xi32]": 3221225472,
+    "$vgpr16_vgpr17[0:2xi32]": 2147483647,
+    "$vgpr16_vgpr17[1:2xi32]": 3221225469
    },
    "joins": 0,
    "reason": null,
@@ -9687,10 +9696,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 3221225474,
+    "$vgpr14_vgpr15[1:2xi32]": 2,
+    "$vgpr16_vgpr17[0:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -9728,10 +9737,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
+    "$vgpr14_vgpr15[0:2xi32]": 1073741824,
     "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr16_vgpr17[0:2xi32]": 3221225474,
+    "$vgpr16_vgpr17[1:2xi32]": 2
    },
    "joins": 0,
    "reason": null,
@@ -9769,10 +9778,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 1,
-    "$vgpr16_vgpr17[0:2xi32]": 1,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 3176486229,
+    "$vgpr14_vgpr15[1:2xi32]": 1476394886,
+    "$vgpr16_vgpr17[0:2xi32]": 1409286145,
+    "$vgpr16_vgpr17[1:2xi32]": 167772152
    },
    "joins": 0,
    "reason": null,
@@ -9810,10 +9819,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-    "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 4294967295
+    "$vgpr14_vgpr15[0:2xi32]": 3221225473,
+    "$vgpr14_vgpr15[1:2xi32]": 3,
+    "$vgpr16_vgpr17[0:2xi32]": 2863311530,
+    "$vgpr16_vgpr17[1:2xi32]": 1
    },
    "joins": 0,
    "reason": null,
@@ -9851,10 +9860,10 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[0:2xi32]": 0,
+    "$vgpr14_vgpr15[1:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967293,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741821
    },
    "joins": 0,
    "reason": null,
@@ -9893,9 +9902,9 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr14_vgpr15[0:2xi32]": 1,
-    "$vgpr14_vgpr15[1:2xi32]": 0,
-    "$vgpr16_vgpr17[0:2xi32]": 0,
-    "$vgpr16_vgpr17[1:2xi32]": 1
+    "$vgpr14_vgpr15[1:2xi32]": 1073741824,
+    "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+    "$vgpr16_vgpr17[1:2xi32]": 1073741821
    },
    "joins": 0,
    "reason": null,
@@ -9909,8 +9918,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 1,
-    "$vgpr1": 0
+    "$vgpr0": 648015860,
+    "$vgpr1": 3812097705
    },
    "joins": 0,
    "reason": null,
@@ -9961,7 +9970,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 2147483648,
-    "$vgpr1": 0
+    "$vgpr1": 2147483649
    },
    "joins": 0,
    "reason": null,
@@ -9975,8 +9984,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr0": 2147483648,
+    "$vgpr1": 4294967295
    },
    "joins": 0,
    "reason": null,
@@ -9991,7 +10000,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr1": 1
    },
    "joins": 0,
    "reason": null,
@@ -10033,7 +10042,7 @@
    "expected": "REFUTED",
    "inputs": {
     "$vgpr0": 0,
-    "$vgpr1": 0
+    "$vgpr1": 1
    },
    "joins": 0,
    "reason": null,
@@ -10071,7 +10080,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0_vgpr1[0:2xi32]": 1,
+    "$vgpr0_vgpr1[0:2xi32]": 65535,
     "$vgpr0_vgpr1[1:2xi32]": 0
    },
    "joins": 0,
@@ -10113,7 +10122,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 1,
+    "$vgpr10[0:2xi16]": 0,
     "$vgpr10[1:2xi16]": 1
    },
    "joins": 0,
@@ -10140,8 +10149,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 0,
-    "$vgpr10[1:2xi16]": 0
+    "$vgpr10[0:2xi16]": 65535,
+    "$vgpr10[1:2xi16]": 65535
    },
    "joins": 0,
    "reason": null,
@@ -10155,8 +10164,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 65534,
-    "$vgpr10[1:2xi16]": 32768
+    "$vgpr10[0:2xi16]": 65535,
+    "$vgpr10[1:2xi16]": 65534
    },
    "joins": 0,
    "reason": null,
@@ -10182,8 +10191,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 0,
-    "$vgpr10[1:2xi16]": 0
+    "$vgpr10[0:2xi16]": 257,
+    "$vgpr10[1:2xi16]": 65281
    },
    "joins": 0,
    "reason": null,
@@ -10197,8 +10206,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 65535,
-    "$vgpr10[1:2xi16]": 65535
+    "$vgpr10[0:2xi16]": 481,
+    "$vgpr10[1:2xi16]": 64992
    },
    "joins": 0,
    "reason": null,
@@ -10323,7 +10332,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 65534,
+    "$vgpr10[0:2xi16]": 32769,
     "$vgpr10[1:2xi16]": 32768
    },
    "joins": 0,
@@ -10407,8 +10416,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 65534,
-    "$vgpr10[1:2xi16]": 32768
+    "$vgpr10[0:2xi16]": 1,
+    "$vgpr10[1:2xi16]": 0
    },
    "joins": 0,
    "reason": null,
@@ -10434,8 +10443,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 0,
-    "$vgpr10[1:2xi16]": 0
+    "$vgpr10[0:2xi16]": 65535,
+    "$vgpr10[1:2xi16]": 65535
    },
    "joins": 0,
    "reason": null,
@@ -10449,7 +10458,7 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 1,
+    "$vgpr10[0:2xi16]": 0,
     "$vgpr10[1:2xi16]": 1
    },
    "joins": 0,
@@ -10464,8 +10473,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr10[0:2xi16]": 0,
-    "$vgpr10[1:2xi16]": 0
+    "$vgpr10[0:2xi16]": 65535,
+    "$vgpr10[1:2xi16]": 65535
    },
    "joins": 0,
    "reason": null,
@@ -10479,8 +10488,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 4294934528,
+    "$vgpr1": 32768
    },
    "joins": 0,
    "reason": null,
@@ -10494,8 +10503,8 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0": 4294967295,
-    "$vgpr1": 0
+    "$vgpr0": 4294934528,
+    "$vgpr1": 4294934528
    },
    "joins": 0,
    "reason": null,
@@ -11405,7 +11414,7 @@
     "outside_wrong_flag",
     "unmodeled_bits"
    ],
-   "outcomes": "GI",
+   "outcomes": "PGI",
    "refusals": [
     "test_vector.Import",
     "test_vector_ops.Import"

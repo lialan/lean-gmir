@@ -106,7 +106,8 @@ pair. The forms of 27C19 have two classes. The legal ones, for example a volatil
 and a scalable vector, must pass MachineVerifier. For the illegal ones, it must
 give the error of the form. The same function with a form of the model has a proof, so the
 form is the reason of the refusal. With the memory model of Phase 2.8, the ordinary load has a
-proof too, so it is one of these functions (`supported_load`).
+proof too (`supported_load`). The `float_lanes` control keeps the same four-lane `G_FADD` on both sides.
+Its function proof covers the scalar change from multiplication by two to a left shift by one.
 
 | Case | `PROVED` | `REFUTED` | Test |
 | --- | --- | --- | --- |
@@ -128,7 +129,7 @@ proof too, so it is one of these functions (`supported_load`).
 | 27C16 | `c16_*` | `c16_*` | `test_vector_ops` |
 | 27C17 | `fact_phi`, `choice_shared`, `both_fact_and_choice` | `choice_split`, `choice_joint_split`, `both_split_choice` | `test_vector_flow` |
 | 27C18 | `test_the_passes_are_proved` | `test_one_wrong_lane_is_refuted` | `test_vector_flow.Passes` |
-| 27C19 | No claim: `test_forms_outside_the_model` | No claim: `test_illegal_forms_are_rejected` | `test_vector_flow`, `test_vector`, `test_vector_ops` |
+| 27C19 | Controls and refusals in `test_forms_outside_the_model` | No claim: `test_illegal_forms_are_rejected` | `test_vector_flow`, `test_vector`, `test_vector_ops` |
 | 27C20 | `test_each_lane_instruction_is_the_scalar_instruction` | `test_a_scalar_change_reaches_the_vector` | `test_vector_flow.Scalar` |
 
 For 27C20, the verdicts of the scalar suites (`test_flags`, `test_shifts`,

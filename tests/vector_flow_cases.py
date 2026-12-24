@@ -145,12 +145,14 @@ def together(out):
     pair("both_other_lane", shared, (255, 255), REFUTED)
 
 
-def outside():
-    """27C19: {name: (source, target, error)}. Each function has one form without a meaning here, equal on both sides.
+CONTROLS = ("supported", "supported_load", "float_lanes")
 
-    `error` is what MachineVerifier says about the form, or None if the form is legal. A claim would need a silent change of the
-    type, or it would lose the effect of an access. The sides differ in a right change of a scalar, so a function with a form
-    of the model has a proof: `supported` and `supported_load` are such functions.
+
+def outside():
+    """27C19 pairs and their MachineVerifier errors, with None for each legal form.
+
+    Each pair keeps the same vector instruction and replaces scalar multiplication by two with a shift.
+    Only CONTROLS admit a function proof. The other forms are illegal or outside the model.
     """
     scalable, half, p1 = "<vscale x 4 x i32>", V2, "p1"
     # LLVM permits a COPY from a register to a scalable vector with this minimum size.

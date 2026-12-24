@@ -13,6 +13,7 @@ import unittest
 
 import region_fixtures as fx
 import bulk_cases
+import legal_mir
 import legal_pairs
 import memory_cases
 import region_graph
@@ -351,6 +352,35 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     constant = run(source, None)
                     self.assertNotIn(None, constant if isinstance(constant, tuple) else (constant,))
                     self.assertNotEqual(found, constant, (values, ups))
+
+
+@fx.real_library_check
+class Phis(unittest.TestCase):
+    @unittest.skipUnless(fx.LLC, "set GMIR_LLC to run MachineVerifier")
+    def test_two_phis_of_one_undefined_value(self):
+        """F27-112. A difference between the local inputs cannot decide the function in either direction."""
+        def diamond(result):
+            lines = fx.number([
+                "bb.0:", "successors: %bb.1, %bb.2", "liveins: $vgpr0",
+                "%i:_(i32) = COPY $vgpr0", "%u:_(i32) = G_IMPLICIT_DEF",
+                "%c:_(i1) = G_ICMP intpred(ult), %i(i32), #4", "G_BRCOND %c(i1), %bb.2", "G_BR %bb.1",
+                "bb.1:", "successors: %bb.3", "G_BR %bb.3", "bb.2:", "successors: %bb.3", "G_BR %bb.3",
+                "bb.3:", "%a:_(i32) = G_PHI %u(i32), %bb.1, %u(i32), %bb.2",
+                "%b:_(i32) = G_PHI %u(i32), %bb.1, %u(i32), %bb.2",
+                f"%r:_(i32) = {result}", "$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"])
+            text = fx.module({"f": lines})
+            self.assertIsNone(legal_mir.errors(fx.LLC, text))
+            return text
+
+        zero, xor = diamond("G_CONSTANT i32 0"), diamond("G_XOR %a, %b")
+        with test_flags.slot(), test_flags.tempfile.TemporaryDirectory() as tmp:
+            for name, sides in (("new", (zero, xor)), ("old", (xor, zero))):
+                with self.subTest(side=name):
+                    rows, (manifest,) = run_texts(Path(tmp) / name, sides)
+                    self.assertEqual(rows["f"]["function"]["status"], "UNSUPPORTED")
+                    self.assertIn("ambiguous-undefined-value", rows["f"]["function"]["reason"])
+                    self.assertEqual(manifest["status"], "ACCEPTED")
+                    self.assertIsNone(manifest["function"])
 
 
 @fx.real_library_check

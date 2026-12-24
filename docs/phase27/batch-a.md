@@ -1,6 +1,7 @@
 # Acceptance batch A of Phase 2.7
 
 [batch_a.py](../../tests/batch_a.py) makes this file from [batch-a.json](batch-a.json). Nobody edits it.
+The state column gives the reference for the named tests and Lean files. See [stage D](acceptance.md#post-p0-candidate) for the current run.
 [facts.md](facts.md) and [joins.md](joins.md) explain the cases. Each result has the scope of the production function,
 and strict replay accepted it. A case with no verdict is expected to have none.
 MachineVerifier of LLVM accepts each input.
@@ -30,4 +31,4 @@ T is a general theorem and I is the captured run. `batch_a.py check` decides P, 
 | 27A17 | PASS | PRGTI | `arm_unreachable` | `arm_reachable` | - | `RegionJoins.no_circle`, `GMIR.FactFlow.mk` | `test_facts.Production.test_lean_rejects_a_changed_fact`, `test_facts.Production.test_replay_binds_the_contextual_certificate`, `test_joins.Production.test_lean_rejects_a_changed_reason`, `test_joins.Production.test_the_kernel_decides_the_reasons` |
 | 27A18 | PASS | PRGTI | `real_byte_in_arm`, `real_aligned_in_arm`, `real_masked_join`, `real_masked_loop` | `reachable_byte_in_arm`, `reachable_aligned_in_arm`, `reachable_masked_join`, `reachable_masked_loop`, `mutant_byte_in_arm`, `mutant_aligned_in_arm`, `mutant_masked_join`, `mutant_masked_loop` | - | `GMIR.Program.refines_of_factBlocks` | `test_joins.Combiner` |
 
-147 cases: 71 PROVED, 75 REFUTED, 1 REGIONS_REFUTED. 33 function theorems use a contextual statement.
+147 cases: 71 PROVED, 75 REFUTED, 1 REGIONS_REFUTED. 51 function theorems use a contextual statement.

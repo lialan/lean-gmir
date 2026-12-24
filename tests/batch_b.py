@@ -291,6 +291,7 @@ def document(rows):
 def table(doc):
     out = ["# Acceptance batch B of Phase 2.7", "",
            "[batch_b.py](../../tests/batch_b.py) makes this file from [batch-b.json](batch-b.json). Nobody edits it.",
+           "The state column gives the reference for the named tests and Lean files. See [stage D](acceptance.md#post-p0-candidate) for the current run.",
            "[scalar-forms.md](scalar-forms.md), [fields-and-fixed-point.md](fields-and-fixed-point.md),",
            "[integer-flows.md](integer-flows.md) and [truths.md](../families/truths.md) explain the cases. Each result has the scope of the",
            "production function, and strict replay accepted it. The record has the names of all cases. This table has their numbers.",

@@ -14683,7 +14683,7 @@
     },
     "G_VECREDUCE_MUL": {
      "function": "PROVED",
-     "mutant": "REFUTED",
+     "mutant": "REGIONS_REFUTED",
      "rewrite": "INVALID_INPUT (reduction shape)"
     },
     "G_VECREDUCE_AND": {
@@ -20986,12 +20986,12 @@
    "INVALID_INPUT": 7,
    "NO_COMPARABLE_GMIR": 7,
    "NO_GMIR_CHANGE": 37,
-   "PROVED": 1034,
+   "PROVED": 1035,
    "REFUTED": 828,
    "REGIONS_PROVED": 81,
    "REGIONS_REFUTED": 22,
-   "UNKNOWN": 41,
-   "UNSUPPORTED": 123
+   "UNKNOWN": 33,
+   "UNSUPPORTED": 130
   },
   "forms": {
    "S.CONSTANT": {
@@ -21008,8 +21008,8 @@
     },
     "firstWithoutEvidence": null,
     "cases": {
-     "NO CLAIM": 224,
-     "PROVED": 735,
+     "NO CLAIM": 223,
+     "PROVED": 736,
      "REFUTED": 525
     },
     "corpus": {
@@ -21072,6 +21072,7 @@
      "27C16",
      "27C17",
      "27C18",
+     "27C19",
      "27C20"
     ],
     "issues": [],
@@ -21102,7 +21103,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "389d64765c6fa05482e4bc1c8623c39ed390ab52ab48bf683be8e3524d8b8a09"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -21166,7 +21168,7 @@
        "78f28cf7d5a0fe2d0a01ab395167ecfa812adf1971f93680b75a3e1bc87b9d13"
       ],
       "inputs": {
-       "$vgpr0": 0
+       "$vgpr0": 4294967295
       }
      }
     }
@@ -21231,7 +21233,10 @@
       "bodies": [
        "3fceb84665a54ad3b43115c971db341e5761936f416d16199801ce4b4b2aaecb",
        "f15e45e149a747ed3f10ab1481d257e210ed0908b87ff01a1602657ca8342aa5"
-      ]
+      ],
+      "inputs": {
+       "$vgpr0": 4294967295
+      }
      }
     }
    },
@@ -21296,7 +21301,7 @@
        "a9a072d125e54087cb42b510bc59fe22027232a2d25a02ef5776583b6fd834c5"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
+       "$vgpr0": 4286644223,
        "$vgpr1": 4294967295
       }
      }
@@ -21361,8 +21366,8 @@
        "d7c31f5a14fa73da5aeef03041bcd5fdb9252c3081e3f7531c057c46272af983"
       ],
       "inputs": {
-       "$vgpr0": 2147483648,
-       "$vgpr1": 0
+       "$vgpr0": 4294966912,
+       "$vgpr1": 4294966912
       }
      }
     }
@@ -21422,8 +21427,8 @@
        "9cd0de73873beeee2dc8cc5f5728fad40776d4acfb6ffe3a310bf863e80d39f3"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 0
+       "$vgpr0": 8,
+       "$vgpr1": 8
       }
      }
     }
@@ -21481,8 +21486,8 @@
        "9d298c3281edbd6c56f38884f185d038a7d7423af6696f4bcf28e816213f021a"
       ],
       "inputs": {
-       "$vgpr0": 0,
-       "$vgpr1": 0
+       "$vgpr0": 4294967289,
+       "$vgpr1": 4294967295
       }
      }
     }
@@ -21501,8 +21506,8 @@
     },
     "firstWithoutEvidence": null,
     "cases": {
-     "NO CLAIM": 151,
-     "PROVED": 315,
+     "NO CLAIM": 150,
+     "PROVED": 316,
      "REFUTED": 233
     },
     "corpus": {
@@ -21545,6 +21550,7 @@
      "27C14",
      "27C17",
      "27C18",
+     "27C19",
      "27C20"
     ],
     "issues": [],
@@ -21577,7 +21583,7 @@
        "2fb0b39d29261ba31f1e88b127527156b34c4d66b41ad55be5eda7f69a1a3990"
       ],
       "inputs": {
-       "$vgpr0": 0
+       "$vgpr0": 2147483648
       }
      }
     }
@@ -21680,7 +21686,8 @@
       "bodies": [
        "d647c2e09709c5e5ec99edbad25a3f00589a44cb67ddbdda51303cd3b3d9fd1a",
        "f589c20d993eedd3b5932a540b2eae142f547f159a764ac20070646d4507bad7"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -21760,8 +21767,8 @@
        "2a922f1d1de6eb42b389431ea23120f1f23a08441d7de8384ff5289bbb08ce45"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 1
+       "$vgpr0": 2147483648,
+       "$vgpr1": 2147483648
       }
      }
     }
@@ -21828,8 +21835,8 @@
        "3079f64c48fc7b9935acfcd73324bbe40d7115b6eca5bc6826cddcecaf8b4071"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 0
+       "$vgpr0": 6,
+       "$vgpr1": 3221225478
       }
      }
     }
@@ -21890,8 +21897,8 @@
        "fa00a76c26470cb5ba36c8ec2030a5f300828da87b656ad9a059c1ded5dd49fa"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 0
+       "$vgpr0": 1431655757,
+       "$vgpr1": 4116010317
       }
      }
     }
@@ -21952,8 +21959,8 @@
        "287e74fc0275f4de640f7f6f7cba855f52d57a5a18b76fc55c7a7fd207ce63e2"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 0
+       "$vgpr0": 4,
+       "$vgpr1": 1
       }
      }
     }
@@ -22015,8 +22022,8 @@
        "e3b2045bfa558f7e9723124e42d9ca223fa9357ace06705d8c4c3d1444ae3a85"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 1
       }
      }
     }
@@ -22111,8 +22118,8 @@
        "3079f64c48fc7b9935acfcd73324bbe40d7115b6eca5bc6826cddcecaf8b4071"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 0
+       "$vgpr0": 6,
+       "$vgpr1": 3221225478
       }
      }
     }
@@ -22173,7 +22180,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "389d64765c6fa05482e4bc1c8623c39ed390ab52ab48bf683be8e3524d8b8a09"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -22233,8 +22241,8 @@
        "eab479e3f79f5788b165256509d102b32061f057b70facb44c0a86f20ed0e270"
       ],
       "inputs": {
-       "$vgpr0": 0,
-       "$vgpr1": 1
+       "$vgpr0": 7,
+       "$vgpr1": 2147483655
       }
      }
     }
@@ -22305,8 +22313,8 @@
        "3079f64c48fc7b9935acfcd73324bbe40d7115b6eca5bc6826cddcecaf8b4071"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 0
+       "$vgpr0": 6,
+       "$vgpr1": 3221225478
       }
      }
     }
@@ -22365,7 +22373,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "cced261de39e7b351d5921f14564162687d9a34c4bdd54a33684c599b4c56576"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -22418,15 +22427,15 @@
       ],
       "expected": "REFUTED",
       "observed": "REFUTED",
-      "theorem": "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 4294967295), (32, 1048640, 4294967295), (32, 1048704, 0)])",
+      "theorem": "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 3579139409), (32, 1048640, 2), (32, 1048704, 4294967295)])",
       "bodies": [
        "bc0c498b63eaad28e0fd712d91ba48897a7040dbfd2987c91745caf515a21906",
        "ba0810456d107041bb20d7f970978f8d6e3f5a5f42c02a26ccfd5e8a5471f08d"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 4294967295,
-       "$vgpr2": 0
+       "$vgpr0": 3579139409,
+       "$vgpr1": 2,
+       "$vgpr2": 4294967295
       }
      }
     }
@@ -22493,7 +22502,7 @@
       ],
       "inputs": {
        "$vgpr0": 0,
-       "$vgpr1": 1
+       "$vgpr1": 1711282176
       }
      }
     }
@@ -22555,8 +22564,8 @@
        "3906581a101b3ffb8925384293a0ff3a382e7de8b7bb78c0053ace34a1781f3a"
       ],
       "inputs": {
-       "$vgpr0": 0,
-       "$vgpr1": 1
+       "$vgpr0": 4294967295,
+       "$vgpr1": 2147483648
       }
      }
     }
@@ -22678,8 +22687,8 @@
        "f152ee22f72914d70db12a3f8502aea6f4e4b22a2afbb64d1ce6629b2fbe672a"
       ],
       "inputs": {
-       "$vgpr0": 0,
-       "$vgpr1": 1
+       "$vgpr0": 3355545229,
+       "$vgpr1": 4160759461
       }
      }
     }
@@ -22794,8 +22803,8 @@
        "57dc0989b4568a3de71836efcb64338e7aec9ca82df018087d5428b2d7e50551"
       ],
       "inputs": {
-       "$vgpr0": 0,
-       "$vgpr1": 0
+       "$vgpr0": 2147483648,
+       "$vgpr1": 4294967295
       }
      }
     }
@@ -22887,7 +22896,10 @@
       "bodies": [
        "724ffc89b36bfcf32a8b373b193101303e9df18c6c62548230fdb766a0dd5bb3",
        "f15e45e149a747ed3f10ab1481d257e210ed0908b87ff01a1602657ca8342aa5"
-      ]
+      ],
+      "inputs": {
+       "$vgpr0": 4294967295
+      }
      }
     }
    },
@@ -22974,7 +22986,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "c64ea940e69fdcf5cd6299da12c6147e8dfac5795be3054df7f836d4b22033bc"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -23048,7 +23061,7 @@
        "25dfcca61ec141993baf303a8f9223b2143e70c89b50377a9781eb510ced97cf"
       ],
       "inputs": {
-       "$sgpr0": 65535
+       "$sgpr0": 32768
       }
      }
     }
@@ -23117,8 +23130,8 @@
        "46de9d915b07e9dc0eb2c12b03406c29775fddeb46f6f78abb0fec0150f006fc"
       ],
       "inputs": {
-       "$vgpr0": 32768,
-       "$vgpr1": 2
+       "$vgpr0": 16384,
+       "$vgpr1": 16384
       }
      }
     }
@@ -23178,8 +23191,8 @@
        "ccec19c7aef77a3b8b0d8e59fdd0d5447015cfc1ed64cb54c387b2c8dcad3129"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 1
       }
      }
     }
@@ -23198,8 +23211,8 @@
     },
     "firstWithoutEvidence": null,
     "cases": {
-     "NO CLAIM": 67,
-     "PROVED": 97,
+     "NO CLAIM": 66,
+     "PROVED": 98,
      "REFUTED": 68
     },
     "corpus": {
@@ -23235,6 +23248,7 @@
      "27C15",
      "27C16",
      "27C17",
+     "27C19",
      "27C20"
     ],
     "issues": [],
@@ -23267,8 +23281,8 @@
        "0618f968cf0d3349770d4482c75f2df3a7ac8a5108238201ceab3631946a73ff"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 0
+       "$vgpr0": 2147483647,
+       "$vgpr1": 4294967295
       }
      }
     }
@@ -23353,7 +23367,7 @@
        "7251cfdb56137649435b0a9f6aa57ad74a3abb25398c6e53fe1db3d1a9f806a9"
       ],
       "inputs": {
-       "$vgpr0": 32768
+       "$vgpr0": 256
       }
      }
     }
@@ -23422,8 +23436,8 @@
        "a83b8ffe45a088b485d6386edc5375b8cd691fd47a6a583edc93298a830fc850"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 0
+       "$vgpr0": 0,
+       "$vgpr1": 1
       }
      }
     }
@@ -23548,11 +23562,12 @@
       ],
       "expected": "REFUTED",
       "observed": "REFUTED",
-      "theorem": "GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs []) [[0, 1, 0, 0]]",
+      "theorem": "GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs []) [[0, 32, 0, 0]]",
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "4aa595ef1bf993623c5dd36493e2cc6c9766484a070b13b6667e1505a1b65fa3"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -23619,7 +23634,7 @@
        "ea6f64e9ad51000a019037fd05816a2d9f9a3e18244115ffd75c6373dc49bc33"
       ],
       "inputs": {
-       "$vgpr0_vgpr1": 9223372036854775808
+       "$vgpr0_vgpr1": 65536
       }
      }
     }
@@ -23684,7 +23699,7 @@
        "87ca05c2119062b92735bb79a7ab8f291aa113ebccf036107541ceafd8730e5d"
       ],
       "inputs": {
-       "$vgpr0_vgpr1": 1,
+       "$vgpr0_vgpr1": 4294967296,
        "$vgpr2": 0
       }
      }
@@ -23752,7 +23767,7 @@
       ],
       "inputs": {
        "$vgpr0": 0,
-       "$vgpr1": 0
+       "$vgpr1": 4294967264
       }
      }
     }
@@ -23810,8 +23825,8 @@
        "61752e32abee5ae9a8a84ab004e8c99d483642742a185501317ba0c5ab062852"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 4294967294,
+       "$vgpr14_vgpr15[1:2xi32]": 4294967295
       }
      }
     }
@@ -23876,7 +23891,7 @@
       ],
       "inputs": {
        "$vgpr0": 0,
-       "$vgpr1": 0
+       "$vgpr1": 4294967264
       }
      }
     }
@@ -23939,8 +23954,8 @@
        "f050d5d869348146679d9f91848af5a1201c036001d2e409d1b79e81872dc90a"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 2147483648
       }
      }
     }
@@ -24002,8 +24017,8 @@
        "afeff2f9cb7dee91c41a5cef4e354755f458ac41e190433a053b13b2adbff27c"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 16777216
       }
      }
     }
@@ -24068,7 +24083,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "c64ea940e69fdcf5cd6299da12c6147e8dfac5795be3054df7f836d4b22033bc"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -24136,7 +24152,7 @@
       ],
       "inputs": {
        "$vgpr0": 0,
-       "$vgpr1": 1
+       "$vgpr1": 2
       }
      }
     }
@@ -24199,8 +24215,8 @@
       ],
       "inputs": {
        "$vgpr0": 2147483648,
-       "$vgpr1": 4294967295,
-       "$vgpr2": 0
+       "$vgpr1": 2147483648,
+       "$vgpr2": 4294967295
       }
      }
     }
@@ -24261,7 +24277,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "5684e435d469a10621dc9db68ccbcf1034ac8bb6f8e73afb695e5f434329dbfb"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -24330,8 +24347,8 @@
        "d5faf0e4335b967961da2f86ebe1c92b7907b0033aebbb65c77fcbc091684b3b"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 0
+       "$vgpr0": 4160749568,
+       "$vgpr1": 4294967281
       }
      }
     }
@@ -24393,7 +24410,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "57e299a6ce81102cd8e713ed275d800ac3a06148cd958b358d7f40b1089f17dc"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -24454,8 +24472,8 @@
        "54fbc270d9f7ed82e8c39f4b0361b41ee1adcabadf0729604260c9adc4ecf801"
       ],
       "inputs": {
-       "$vgpr0": 2147483648,
-       "$vgpr1": 0
+       "$vgpr0": 2684354560,
+       "$vgpr1": 4294967295
       }
      }
     }
@@ -24516,8 +24534,8 @@
        "00f26a2b978078025836bf6c5e2d35149096c420960b5b6c28b93aba93410169"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
-       "$vgpr1": 0
+       "$vgpr0": 715827875,
+       "$vgpr1": 2147483621
       }
      }
     }
@@ -24570,14 +24588,14 @@
       ],
       "expected": "REFUTED",
       "observed": "REFUTED",
-      "theorem": "GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 4294967294), (32, 1048640, 2448128506)]) [[0, 0, 0, 0, 0, 0]]",
+      "theorem": "GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 2), (32, 1048640, 2147483647)]) [[0, 0, 1, 0, 0, 0]]",
       "bodies": [
        "10e76d34b979535407ab96bb27c15138dbb3e9f11ac5cb60d51eb1938478e419",
        "4696ca79aa0798ade396ee02875354cda2694868d17be03f04680974ad413a0c"
       ],
       "inputs": {
-       "$vgpr0": 4294967294,
-       "$vgpr1": 2448128506
+       "$vgpr0": 2,
+       "$vgpr1": 2147483647
       }
      }
     },
@@ -24638,7 +24656,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "29721c79a43c5cdd586feff703788c27468b543810884021231fa8cd753de852"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -24690,14 +24709,14 @@
       ],
       "expected": "REFUTED",
       "observed": "REFUTED",
-      "theorem": "GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 1), (32, 1048640, 1)]) [[0, 0, 0, 0, 0, 0]]",
+      "theorem": "GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 452985174), (32, 1048640, 18)]) [[0, 0, 0, 0, 0, 0]]",
       "bodies": [
        "74c57824f919870f03b66ce6a46d45ce3b411a64c795972ace0db136c6d91a52",
        "ead2f8fe405628a0a046d04718843b7b1267f2c747833bd75fc212171fa2cdbe"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 1
+       "$vgpr0": 452985174,
+       "$vgpr1": 18
       }
      }
     },
@@ -24761,8 +24780,8 @@
        "e4b060ce4a24dc8ec218f7efff29a5f58d18bd4af01bc7a671d58de3d4b641f1"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 1
+       "$vgpr0": 2147483648,
+       "$vgpr1": 3221192704
       }
      }
     }
@@ -24829,7 +24848,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "8ef2ea2a0219733cf85a7eeeca910a4453adefe7669c931cf7d0bacc871a4940"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -24954,7 +24974,7 @@
        "2fb0b39d29261ba31f1e88b127527156b34c4d66b41ad55be5eda7f69a1a3990"
       ],
       "inputs": {
-       "$vgpr0": 0
+       "$vgpr0": 2147483648
       }
      }
     }
@@ -24973,8 +24993,8 @@
     },
     "firstWithoutEvidence": null,
     "cases": {
-     "NO CLAIM": 311,
-     "PROVED": 1034,
+     "NO CLAIM": 310,
+     "PROVED": 1035,
      "REFUTED": 828
     },
     "corpus": {
@@ -25041,6 +25061,7 @@
      "27C16",
      "27C17",
      "27C18",
+     "27C19",
      "27C20"
     ],
     "issues": [],
@@ -25071,7 +25092,8 @@
       "bodies": [
        "a9a6c8f90a595e13c31c3bbe0a2bdd7b36fc4c69d6d5dbe46dda41ba9a785dbc",
        "389d64765c6fa05482e4bc1c8623c39ed390ab52ab48bf683be8e3524d8b8a09"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -25126,7 +25148,7 @@
        "25dfcca61ec141993baf303a8f9223b2143e70c89b50377a9781eb510ced97cf"
       ],
       "inputs": {
-       "$sgpr0": 65535
+       "$sgpr0": 32768
       }
      }
     }
@@ -25209,7 +25231,10 @@
       "bodies": [
        "724ffc89b36bfcf32a8b373b193101303e9df18c6c62548230fdb766a0dd5bb3",
        "f15e45e149a747ed3f10ab1481d257e210ed0908b87ff01a1602657ca8342aa5"
-      ]
+      ],
+      "inputs": {
+       "$vgpr0": 4294967295
+      }
      }
     }
    },
@@ -25272,8 +25297,8 @@
        "470fbe6a3d794ab3804c68fb17568db5f4228d58144f13e8c04080febf85f469"
       ],
       "inputs": {
-       "$vgpr8": 1,
-       "$vgpr9": 0
+       "$vgpr8": 4294901760,
+       "$vgpr9": 4294901761
       }
      }
     }
@@ -25340,9 +25365,9 @@
       ],
       "inputs": {
        "$vgpr12_vgpr13[0:2xi32]": 1,
-       "$vgpr12_vgpr13[1:2xi32]": 0,
+       "$vgpr12_vgpr13[1:2xi32]": 4294967295,
        "$vgpr14_vgpr15[0:2xi32]": 0,
-       "$vgpr14_vgpr15[1:2xi32]": 1
+       "$vgpr14_vgpr15[1:2xi32]": 4294967294
       }
      }
     }
@@ -25402,7 +25427,10 @@
       "bodies": [
        "3fceb84665a54ad3b43115c971db341e5761936f416d16199801ce4b4b2aaecb",
        "f15e45e149a747ed3f10ab1481d257e210ed0908b87ff01a1602657ca8342aa5"
-      ]
+      ],
+      "inputs": {
+       "$vgpr0": 4294967295
+      }
      }
     }
    },
@@ -25459,12 +25487,12 @@
        "47dd4c7afc04179bf243c8be718f8f5952fe931d7fff58bf83e1c38897cb6a84"
       ],
       "inputs": {
-       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967294,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
        "$vgpr12_vgpr13[0:2xi32]": 1,
-       "$vgpr12_vgpr13[1:2xi32]": 1
+       "$vgpr12_vgpr13[1:2xi32]": 4294967294
       }
      }
     }
@@ -25525,9 +25553,9 @@
       ],
       "inputs": {
        "$vgpr12_vgpr13[0:2xi32]": 1,
-       "$vgpr12_vgpr13[1:2xi32]": 0,
+       "$vgpr12_vgpr13[1:2xi32]": 4294967295,
        "$vgpr14_vgpr15[0:2xi32]": 0,
-       "$vgpr14_vgpr15[1:2xi32]": 1
+       "$vgpr14_vgpr15[1:2xi32]": 4294967294
       }
      }
     }
@@ -25590,11 +25618,11 @@
        "621ac09727b50f7064f0e83c445918a8b75912bd86dc01ca1bc01d05657fbfb9"
       ],
       "inputs": {
-       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-       "$vgpr8": 1
+       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 4294967295,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 1,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295,
+       "$vgpr8": 0
       }
      }
     }
@@ -25673,9 +25701,9 @@
       ],
       "inputs": {
        "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0
+       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967295,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967295,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 4294967295
       }
      }
     }
@@ -25747,8 +25775,8 @@
        "fa72e208d37ba04b2ad371c620bd7a5cb36a6eb77c8d833e0090b7c461808db6"
       ],
       "inputs": {
-       "$vgpr10[0:2xi16]": 1,
-       "$vgpr10[1:2xi16]": 0
+       "$vgpr10[0:2xi16]": 0,
+       "$vgpr10[1:2xi16]": 32768
       }
      }
     }
@@ -25817,8 +25845,8 @@
        "fa72e208d37ba04b2ad371c620bd7a5cb36a6eb77c8d833e0090b7c461808db6"
       ],
       "inputs": {
-       "$vgpr10[0:2xi16]": 1,
-       "$vgpr10[1:2xi16]": 0
+       "$vgpr10[0:2xi16]": 0,
+       "$vgpr10[1:2xi16]": 32768
       }
      }
     }
@@ -25893,8 +25921,8 @@
        "254d6637e731cf45de2648e3ab48b963c49b4baf6c830bafd69ea55c27360f81"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 1
       }
      }
     }
@@ -25952,10 +25980,10 @@
        "73f114287b15ab2a628dc30857333fde3099646d7ea0fb6d8f9b2f5aa5ebe331"
       ],
       "inputs": {
-       "$vgpr42_vgpr43[0:4xi16]": 1,
+       "$vgpr42_vgpr43[0:4xi16]": 0,
        "$vgpr42_vgpr43[1:4xi16]": 0,
-       "$vgpr42_vgpr43[2:4xi16]": 0,
-       "$vgpr42_vgpr43[3:4xi16]": 1
+       "$vgpr42_vgpr43[2:4xi16]": 1,
+       "$vgpr42_vgpr43[3:4xi16]": 0
       }
      }
     }
@@ -26019,13 +26047,13 @@
        "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
        "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
        "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 0,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 0,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 0,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 0,
        "$vgpr8": 1,
-       "$vgpr9": 1
+       "$vgpr9": 0
       }
      }
     }
@@ -26035,14 +26063,14 @@
      "parsing": true,
      "modeling": true,
      "definedness": true,
-     "evaluation": false,
+     "evaluation": true,
      "composition": true,
      "proof": true,
      "refutation": true,
      "replay": true,
      "corpus": false
     },
-    "firstWithoutEvidence": "evaluation",
+    "firstWithoutEvidence": "corpus",
     "cases": {
      "PROVED": 3,
      "REFUTED": 1
@@ -26084,7 +26112,8 @@
       "bodies": [
        "3fceb84665a54ad3b43115c971db341e5761936f416d16199801ce4b4b2aaecb",
        "992a06ace6391c219fbfd3b31a3ffd36d04b74a73e17389523493ce423430e4b"
-      ]
+      ],
+      "inputs": {}
      }
     }
    },
@@ -26153,14 +26182,14 @@
        "85184bba1be71893b5bcdedea045221c55df8a0a02c7e72c9b46f4a564a1b81f"
       ],
       "inputs": {
-       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1073741824,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967292,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967292,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 2147483648,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 3221225472,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967292,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967292,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 2147483648
       }
      }
     }
@@ -26231,14 +26260,14 @@
        "85184bba1be71893b5bcdedea045221c55df8a0a02c7e72c9b46f4a564a1b81f"
       ],
       "inputs": {
-       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
-       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 1,
-       "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 1
+       "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 1073741824,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 4294967292,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 4294967292,
+       "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 2147483648,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[0:4xi32]": 3221225472,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[1:4xi32]": 4294967292,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[2:4xi32]": 4294967292,
+       "$vgpr4_vgpr5_vgpr6_vgpr7[3:4xi32]": 2147483648
       }
      }
     }
@@ -26304,7 +26333,7 @@
        "$vgpr14_vgpr15[0:2xi32]": 0,
        "$vgpr14_vgpr15[1:2xi32]": 1,
        "$vgpr16_vgpr17[0:2xi32]": 0,
-       "$vgpr16_vgpr17[1:2xi32]": 0
+       "$vgpr16_vgpr17[1:2xi32]": 1
       }
      }
     }
@@ -26370,8 +26399,8 @@
        "f9c10c94159c9d234193c449959da811fecdc73b19ac4bc8ab70e99d8c7bc352"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 2147483648,
+       "$vgpr14_vgpr15[1:2xi32]": 4294967295
       }
      }
     }
@@ -26438,8 +26467,8 @@
        "5a7aed0a2a8d0e3d32d4ce6e2582a3e2982880c6693bb8ed0cc4db30ccdc1326"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 4294934528,
+       "$vgpr14_vgpr15[1:2xi32]": 4294967295
       }
      }
     }
@@ -26506,8 +26535,8 @@
        "3444eb33e4ace3c11cce146e2eec23665eb0aac387be1cd0d33dfe2c6caab46e"
       ],
       "inputs": {
-       "$vgpr10[0:2xi16]": 0,
-       "$vgpr10[1:2xi16]": 0
+       "$vgpr10[0:2xi16]": 65535,
+       "$vgpr10[1:2xi16]": 65535
       }
      }
     }
@@ -26572,8 +26601,8 @@
        "5a7aed0a2a8d0e3d32d4ce6e2582a3e2982880c6693bb8ed0cc4db30ccdc1326"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 4294934528,
+       "$vgpr14_vgpr15[1:2xi32]": 4294967295
       }
      }
     }
@@ -26635,8 +26664,8 @@
        "3444eb33e4ace3c11cce146e2eec23665eb0aac387be1cd0d33dfe2c6caab46e"
       ],
       "inputs": {
-       "$vgpr10[0:2xi16]": 0,
-       "$vgpr10[1:2xi16]": 0
+       "$vgpr10[0:2xi16]": 65535,
+       "$vgpr10[1:2xi16]": 65535
       }
      }
     }
@@ -26702,10 +26731,10 @@
        "95b56d26f6dc5d57afa86300b9237d52b41517dfcec491c48de248b6b883dd4f"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-       "$vgpr14_vgpr15[1:2xi32]": 0,
-       "$vgpr16_vgpr17[0:2xi32]": 0,
-       "$vgpr16_vgpr17[1:2xi32]": 4294967295
+       "$vgpr14_vgpr15[0:2xi32]": 1073741822,
+       "$vgpr14_vgpr15[1:2xi32]": 1073741822,
+       "$vgpr16_vgpr17[0:2xi32]": 4294967294,
+       "$vgpr16_vgpr17[1:2xi32]": 4294967294
       }
      }
     }
@@ -26770,10 +26799,10 @@
        "95b56d26f6dc5d57afa86300b9237d52b41517dfcec491c48de248b6b883dd4f"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-       "$vgpr14_vgpr15[1:2xi32]": 0,
-       "$vgpr16_vgpr17[0:2xi32]": 0,
-       "$vgpr16_vgpr17[1:2xi32]": 4294967295
+       "$vgpr14_vgpr15[0:2xi32]": 1073741822,
+       "$vgpr14_vgpr15[1:2xi32]": 1073741822,
+       "$vgpr16_vgpr17[0:2xi32]": 4294967294,
+       "$vgpr16_vgpr17[1:2xi32]": 4294967294
       }
      }
     }
@@ -26829,7 +26858,7 @@
       ],
       "expected": "REFUTED",
       "observed": "REFUTED",
-      "theorem": "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 1), (32, 1048640, 0), (32, 1048704, 0)])",
+      "theorem": "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 1), (32, 1048640, 0), (32, 1048704, 1)])",
       "bodies": [
        "66b49d77fabc4b6944237dadc09497d405b3c577aac9ca6935c72140c7618dc5",
        "73f67caac34b5dd776c9978dd8babc5c2bc0be84f1933dfccf7eae3acf0fbe01"
@@ -26837,7 +26866,7 @@
       "inputs": {
        "$vgpr0": 1,
        "$vgpr1": 0,
-       "$vgpr2": 0
+       "$vgpr2": 1
       }
      }
     }
@@ -26901,12 +26930,12 @@
        "1631665d1be5d3cc689dac14309cfbbae7c341a7787ca58d2113f0b97097dabe"
       ],
       "inputs": {
-       "$vgpr12": 49,
-       "$vgpr13": 53,
-       "$vgpr14_vgpr15[0:2xi32]": 5,
-       "$vgpr14_vgpr15[1:2xi32]": 33,
-       "$vgpr16_vgpr17[0:2xi32]": 62,
-       "$vgpr16_vgpr17[1:2xi32]": 51
+       "$vgpr12": 1,
+       "$vgpr13": 2,
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 0,
+       "$vgpr16_vgpr17[0:2xi32]": 4294967295,
+       "$vgpr16_vgpr17[1:2xi32]": 1
       }
      }
     }
@@ -26959,15 +26988,15 @@
       ],
       "expected": "REFUTED",
       "observed": "REFUTED",
-      "theorem": "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 1), (32, 1048640, 0), (32, 1048704, 0)])",
+      "theorem": "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 1048576, 4294967293), (32, 1048640, 4294967293), (32, 1048704, 4294967292)])",
       "bodies": [
        "682d4f1bf0a75b77a11108d26ff53bd62365203b0d1517cd1ec249cfb88afc5a",
        "e64c885ed681174d6806d937953364ad0b711f2faf67cd7cb1a388e88a96e2a1"
       ],
       "inputs": {
-       "$vgpr0": 1,
-       "$vgpr1": 0,
-       "$vgpr2": 0
+       "$vgpr0": 4294967293,
+       "$vgpr1": 4294967293,
+       "$vgpr2": 4294967292
       }
      }
     }
@@ -27248,7 +27277,7 @@
        "2ad333157c04bc4cfb371b7ebf75d0975165e37cb6269735403a7e233c523cd4"
       ],
       "inputs": {
-       "$vgpr0": 4294967295,
+       "$vgpr0": 2147483648,
        "$vgpr1": 2147483648
       }
      }
@@ -27312,8 +27341,8 @@
        "e3b2045bfa558f7e9723124e42d9ca223fa9357ace06705d8c4c3d1444ae3a85"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 1,
-       "$vgpr14_vgpr15[1:2xi32]": 0
+       "$vgpr14_vgpr15[0:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 1
       }
      }
     },
@@ -27399,9 +27428,9 @@
       ],
       "inputs": {
        "$vgpr14_vgpr15[0:2xi32]": 0,
-       "$vgpr14_vgpr15[1:2xi32]": 0,
+       "$vgpr14_vgpr15[1:2xi32]": 4294967295,
        "$vgpr16_vgpr17[0:2xi32]": 0,
-       "$vgpr16_vgpr17[1:2xi32]": 0
+       "$vgpr16_vgpr17[1:2xi32]": 1
       }
      }
     }
@@ -27462,10 +27491,10 @@
        "09ddd2b15e09c615575f31836a291aa7546ef2c91a0452cc05ac3f93f064814a"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 4294967295,
-       "$vgpr14_vgpr15[1:2xi32]": 1,
-       "$vgpr16_vgpr17[0:2xi32]": 0,
-       "$vgpr16_vgpr17[1:2xi32]": 4294967295
+       "$vgpr14_vgpr15[0:2xi32]": 1073741824,
+       "$vgpr14_vgpr15[1:2xi32]": 1073741825,
+       "$vgpr16_vgpr17[0:2xi32]": 1073741824,
+       "$vgpr16_vgpr17[1:2xi32]": 1073741826
       }
      }
     }
@@ -27526,10 +27555,10 @@
        "9a676477dd6e0c9b937fda2842f5787153360dd13d6292c3d1d1a5a0007a7e03"
       ],
       "inputs": {
-       "$vgpr14_vgpr15[0:2xi32]": 2147483648,
-       "$vgpr14_vgpr15[1:2xi32]": 4294967295,
-       "$vgpr16_vgpr17[0:2xi32]": 0,
-       "$vgpr16_vgpr17[1:2xi32]": 2147483648
+       "$vgpr14_vgpr15[0:2xi32]": 2147483650,
+       "$vgpr14_vgpr15[1:2xi32]": 3221225474,
+       "$vgpr16_vgpr17[0:2xi32]": 2147483648,
+       "$vgpr16_vgpr17[1:2xi32]": 1073741825
       }
      }
     }
@@ -27668,7 +27697,7 @@
        "c7aa8125b47c533620780651bee11a28af91e1df740665820d6951def1baa6f6"
       ],
       "inputs": {
-       "$vgpr0": 1,
+       "$vgpr0": 8,
        "$vgpr1": 0
       }
      }
@@ -27953,14 +27982,14 @@
      "parsing": true,
      "modeling": true,
      "definedness": true,
-     "evaluation": false,
+     "evaluation": true,
      "composition": true,
      "proof": true,
      "refutation": true,
      "replay": true,
      "corpus": false
     },
-    "firstWithoutEvidence": "evaluation",
+    "firstWithoutEvidence": "corpus",
     "cases": {
      "PROVED": 3,
      "REFUTED": 3
@@ -27997,7 +28026,10 @@
       "bodies": [
        "724ffc89b36bfcf32a8b373b193101303e9df18c6c62548230fdb766a0dd5bb3",
        "f15e45e149a747ed3f10ab1481d257e210ed0908b87ff01a1602657ca8342aa5"
-      ]
+      ],
+      "inputs": {
+       "$vgpr0": 4294967295
+      }
      }
     }
    },
@@ -28074,7 +28106,7 @@
        "c7aa8125b47c533620780651bee11a28af91e1df740665820d6951def1baa6f6"
       ],
       "inputs": {
-       "$vgpr0": 1,
+       "$vgpr0": 8,
        "$vgpr1": 0
       }
      }
@@ -28101,26 +28133,43 @@
    },
    "DEF.FP": {
     "stages": {
-     "parsing": false,
-     "modeling": false,
+     "parsing": true,
+     "modeling": true,
      "definedness": false,
      "evaluation": false,
-     "composition": false,
-     "proof": false,
+     "composition": true,
+     "proof": true,
      "refutation": false,
-     "replay": false,
+     "replay": true,
      "corpus": false
     },
-    "firstWithoutEvidence": "parsing",
+    "firstWithoutEvidence": "definedness",
     "cases": {
-     "NO CLAIM": 1
+     "PROVED": 1
     },
     "corpus": {},
-    "acceptance": [],
+    "acceptance": [
+     "27C19"
+    ],
     "issues": [
      "F01"
     ],
-    "evidence": {}
+    "evidence": {
+     "PROVED": {
+      "batch": "C",
+      "case": "outside_float_lanes",
+      "acceptance": [
+       "27C19"
+      ],
+      "expected": "PROVED",
+      "observed": "PROVED",
+      "theorem": "GMIR.FPProgram.Refines Composition.old Composition.new",
+      "bodies": [
+       "ff17bbe5dfffde8f32696552fea86422f2b3e42093672a02bbe1d3438aeecb9e",
+       "33e58fac4ff45dd7b8e1b66e714b35951a97e3dbed9c0aa5d88d222340838442"
+      ]
+     }
+    }
    },
    "DEF.FP.reduction": {
     "stages": {
@@ -28995,7 +29044,7 @@
       "DEF.FP.env"
      ],
      "acceptance": {},
-     "formsWithProof": 0,
+     "formsWithProof": 1,
      "formsWithRefutation": 0
     }
    },

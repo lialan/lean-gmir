@@ -336,6 +336,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         for key in ("ubfx", "sbfx"):
             for name in ("size_zero", "offset_at_width", "past_the_end", "sum_wraps"):
                 self.assertIn(f"{key}_{name}", names)
+                self.assertIn(f"{key}_{name}_back", names)
         for name, row in self.rows.items():
             if row["status"] == "REGIONS_PROVED":
                 self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"}, name)

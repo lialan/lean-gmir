@@ -27,13 +27,13 @@ class Results:
                     self.lean[m[1]] = not LAST.search(text)
                 continue
             # A line of the test itself can stand between its name and `ok`, so the end of the log decides about the others.
-            if not re.search(r"^Ran \d+ tests? in .*\n\n(?:OK|FAILED)\b", text, re.M):
+            summaries = re.findall(r"^Ran \d+ tests? in .*\n\n((?:OK|FAILED)\b.*)$", text, re.M)
+            if not summaries:
                 continue
-            clean = re.search(r"^OK$", text, re.M)
             for m in RESULT.finditer(text):
                 if m[2] == "ok" or m[2].startswith(("skipped", "FAIL", "ERROR", "unexpected success", "expected failure")):
                     self.tests[m[1]] = m[2] == "ok"
-            if clean:
+            if summaries[-1] == "OK":
                 for name in re.findall(r"^\w+ \(([\w.]+)\)", text, re.M):
                     self.tests.setdefault(name, True)
 

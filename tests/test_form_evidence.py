@@ -3,6 +3,7 @@
 The gate of stage D compares `f1` with new outputs of the batches (`batch_d.py close`). These tests start no product
 command. They examine the record itself, and they show that a changed word in it cannot make a result.
 """
+from collections import Counter
 import copy
 import json
 import re
@@ -45,6 +46,20 @@ class Index(unittest.TestCase):
 
 
 class Record(unittest.TestCase):
+    def test_the_batch_references_match_the_cases_and_inventory(self):
+        import batch_a
+        import batch_b
+        import batch_c
+
+        counts = Counter()
+        for module in (batch_a, batch_b, batch_c):
+            doc = json.loads(module.RECORD.read_text())
+            with self.subTest(batch=doc["batch"]):
+                self.assertEqual({n: x["expected"] for n, x in doc["cases"].items()}, module.expectations())
+                self.assertEqual(module.table(doc), module.RECORD.with_suffix(".md").read_text())
+                counts.update(x["status"] for x in doc["cases"].values())
+        self.assertEqual(counts, F1["totals"])
+
     def test_the_record_has_no_fault(self):
         self.assertEqual(form_evidence.faults(DOC), [])
 

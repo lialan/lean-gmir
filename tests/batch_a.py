@@ -326,6 +326,7 @@ def document(rows):
 def table(doc):
     out = ["# Acceptance batch A of Phase 2.7", "",
            "[batch_a.py](../../tests/batch_a.py) makes this file from [batch-a.json](batch-a.json). Nobody edits it.",
+           "The state column gives the reference for the named tests and Lean files. See [stage D](acceptance.md#post-p0-candidate) for the current run.",
            "[facts.md](facts.md) and [joins.md](joins.md) explain the cases. Each result has the scope of the production function,",
            "and strict replay accepted it. A case with no verdict is expected to have none.",
            "MachineVerifier of LLVM accepts each input.", "",
