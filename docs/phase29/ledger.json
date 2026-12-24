@@ -4020,14 +4020,16 @@
   },
   {
    "marker": "WAITS FOR 29-D",
-   "form": "A non-default mode with nsz or a flag rewrite that would read a second independent choice",
+   "form": "A non-default denormal mode with nsz or with contract, reassoc, arcp or afn on G_FADD, G_FSUB, G_FMUL, G_FDIV, G_FSQRT, G_FMA or G_FMAD",
    "answer": "No verdict, reason fp-environment or fp-flags",
-   "reason": "A result flip needs the mode of the original calculation. A flag must test the original value.",
-   "interface": "Flags.moded (integration/float_flags.py), Context.modes (integration/families/floats.py)",
+   "reason": "A rewrite can change the number and order of flushes. A sign change needs the mode of the original calculation. The nnan and ninf tests on the original value remain available where legal.",
+   "interface": "Flags.expand and Expansion (integration/float_flags.py), with_flags (integration/region_float.py)",
    "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
-    "integration/float_flags.py"
+    "integration/float_flags.py",
+    "tests/test_float_joined.py",
+    "tests/test_fastmath.py"
    ]
   },
   {

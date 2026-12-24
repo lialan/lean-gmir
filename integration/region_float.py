@@ -31,8 +31,8 @@ Rules of this module:
   when the input mode can flush a subnormal to zero. G_IS_FPCLASS, G_FCOPYSIGN and the other bit operations need no environment (LangRef.md,
   `llvm.is.fpclass` and "Behavior of Floating-Point NaN values").
 * An instruction that reads or changes the environment is a gap, also if nothing uses its result.
-* float_flags.py writes each flag as instructions of this model: a value flag (`nnan`, `ninf`, `nsz`, `nneg`) and a rewrite
-  flag (`contract`, `reassoc`, `arcp`, `afn`). The choice of `nsz` is in `DEFAULT_ONLY` too.
+* float_flags.py expands value flags (`nnan`, `ninf`, `nsz`, `nneg`) and rewrite flags (`contract`, `reassoc`, `arcp`, `afn`).
+  In non-default denormal modes it refuses `nsz` and rewrites of arithmetic, including G_FMA and G_FMAD.
 
 Production path: `projected` rewrites the graph of one function. Generation and strict replay both
 call it, in `region_replay.project`. The sign operations and G_FCONSTANT become integer
@@ -500,8 +500,12 @@ def refused(doc, gaps, gap, conversion_gap, amdgpu=False, modes=no_modes):
     if meant and (doc["unknowns"] or any(
             set((ins["effects"] or NO_EFFECTS)["unknowns"]) - {REASON} for ins in instrs if ins["id"] not in meant)):
         instrs = [converted(ins, *meant[ins["id"]]) if ins["id"] in meant else ins for ins in instrs]
-        return expanded(dict(doc, instrs=instrs), meant)
-    return dict(doc, instrs=instrs) if changed else doc
+        graph = expanded(dict(doc, instrs=instrs), meant)
+    else:
+        graph = dict(doc, instrs=instrs) if changed else doc
+    # Match the bit types of the other side's scalarized registers. Otherwise contract construction
+    # reports a register type mismatch before it can report the rejected flag on each lane.
+    return erased(graph) if lanes and gaps else graph
 
 
 def converted(ins, op, formats, value):

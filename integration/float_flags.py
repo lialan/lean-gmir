@@ -52,6 +52,7 @@ infinity. Each other original value is the same number in both calculations, if 
 Each other form is a gap with the reason `fp-flags`.
 """
 from float_format import BFLOAT, FORMATS, UNIQUE, Gap, constant, format_of
+from float_wide import MODED
 
 VALUE = ("nnan", "ninf", "nsz", "nneg")
 REWRITE = ("contract", "reassoc", "arcp", "afn")        # The order of `GMIR.FPPermit`.
@@ -390,6 +391,9 @@ class Flags:
         self.defined(ins)
         if not flags:
             return meaning(ins)
+        # A rewrite can change the number and order of flushes. Value flags still test the original operation.
+        if (key in MODED or key == "G_FMAD") and not flags.isdisjoint(REWRITE) and self.moded():
+            raise Gap(f"fp-environment: rewrite flag on {key} in a non-default denormal mode")
         return Expansion(self, ins, flags).steps
 
     def defined(self, ins):

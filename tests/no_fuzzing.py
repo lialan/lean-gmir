@@ -591,6 +591,7 @@ EXCEPTIONS = {
     ("tests/test_float_vectors.py", "Model.test_mixed_add", "e5a13e755fe7f4f8e0378a86"): "identity on the named mixed vector",
     ("tests/test_float_vectors.py", "Model.test_mixed_add", "90a3d286b9a6f89c63e6e89f"): "lost zero sign on lane two of that vector",
     ("tests/test_float_joined.py", "Joined.test_flags", "1e963ee6b150fa71f0ca0611"): "the named nnan precondition at a quiet NaN",
+    ("tests/test_float_joined.py", "Joined.test_flags_and_memory", "b3ba403a45da7cf6b382b496"): "the named nnan forwarding and wrong store at x = 1",
     ("tests/test_float_memory.py", "Model.test_access_modes", "5bac3cfa221a66850a061fa2"): "the designated exact one and negative subnormal access regressions",
     ("tests/test_float_memory.py", "Model.test_the_open_pairs_are_correct", "8ab3b07ae140783c4175d497"): "compare the two specified sets of observations",
     ("tests/test_float_minmax.py", "Semantics.test_each_result_in_each_reading", "0343a49053968cfa51fd013b"): "minimum and maximum instruction semantics",

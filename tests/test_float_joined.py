@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import fastmath_model
 import float_matrix_cases as matrix
 import float_memory_cases as memory
 import float_pairs
@@ -75,6 +76,29 @@ EXPANDED["fmad_shared_wrong"] = folded("", 0), repeated(False, False), False, PR
 NORMAL = ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_FADD %0, %0", "$vgpr0 = COPY %1(f32)"]
 FLAGGED = [line.replace("G_FADD", "nnan G_FADD") for line in NORMAL]
 FLAGS = {"drop_nnan": (FLAGGED, NORMAL, True, PRESERVE), "assume_nnan": (NORMAL, FLAGGED, False, PRESERVE)}
+FINITE = [line.replace("G_FADD", "ninf G_FADD") for line in NORMAL]
+INFINITIES = {"drop_ninf": (FINITE, NORMAL, True, PRESERVE), "assume_ninf": (NORMAL, FINITE, False, PRESERVE)}
+
+
+def stored_sum(code, stored="%1", reload=False):
+    """Store the computed sum and return it through memory or directly."""
+    read = [memory.load("%2", "f32", "f32", "%91"), "$vgpr0 = COPY %2(f32)"] if reload else code[-1:]
+    return [memory.Q, *code[:-1], memory.store(stored, "f32", "f32"), *read]
+
+
+JOINT = {
+    "nnan_forward": (stored_sum(FLAGGED, reload=True), stored_sum(FLAGGED), True, PRESERVE),
+    "nnan_wrong_store": (stored_sum(FLAGGED), stored_sum(FLAGGED, "%0"), False, PRESERVE),
+}
+
+# The ordinary arithmetic has a mode, but no rewrite permission in that mode has been established.
+REWRITES = {
+    "fmad_contract": ("contract", "G_FMAD", folded("G_FMAD", ONE, ONE, ONE)),
+    "fma_afn": ("afn", "G_FMA", folded("G_FMA", ONE, ONE, ONE)),
+    "div_arcp": ("arcp", "G_FDIV", folded("G_FDIV", TWO, ONE)),
+    "sum_reassoc": ("nnan reassoc", "G_FADD", stored_sum(NORMAL)),
+    "vector_contract": ("contract", "G_FMUL", matrix.constant("G_FMUL", "f16", 2, matrix.ONE, matrix.TWO)),
+}
 
 
 # A normal exact calculation and a wrong constant for each arithmetic family.
@@ -139,6 +163,37 @@ class Joined(unittest.TestCase):
         for old, new, want, _ in FLAGS.values():
             self.assertEqual(float_text_model.refines(old, new, {"$vgpr0": 0x7FC00001}), want)
         self.checked(FLAGS)
+
+    def test_infinite_result(self):
+        # Two finite addends overflow. Only the result violates ninf.
+        for old, new, want, mode in INFINITIES.values():
+            for reading in (False, True):
+                target = float_model.target_for(mode, obeyed=reading)
+                results = [fastmath_model.Function(side).outcomes({"$vgpr0": 0x7F7FFFFF}, target) for side in (old, new)]
+                self.assertEqual(float_model.permits(*results), want)
+        self.checked(INFINITIES)
+
+    def test_flags_and_memory(self):
+        # At x = 1 the returned sum is 2, even when the target stores 1 instead.
+        inputs = {"$vgpr0": ONE, "$vgpr4_vgpr5": 0x2000}
+        cells = dict.fromkeys(range(0x2000, 0x2004), 0)
+        for old, new, want, _ in JOINT.values():
+            self.assertEqual(float_text_model.refines(old, new, inputs, cells, dict.fromkeys(cells, 2)), want)
+        self.checked(JOINT)
+
+    def test_rewrites_in_a_flush_mode(self):
+        cases = {name: ([s.replace(op, f"{flags} {op}") for s in code], code, None, PRESERVE)
+                 for name, (flags, op, code) in REWRITES.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replay}
+        self.assertEqual(rows.keys(), cases.keys())
+        self.assertEqual(again.keys(), cases.keys())
+        for name, (_, op, _) in REWRITES.items():
+            with self.subTest(name):
+                unanswered(self, rows[name], again[name])
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED")
+                self.assertIn(f"fp-environment: rewrite flag on {op}", rows[name]["reason"])
 
     def test_arithmetic(self):
         for n, (old, new, want, attribute) in ARITHMETIC.items():

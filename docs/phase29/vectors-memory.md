@@ -106,8 +106,8 @@ uses the original byte store. Before the memory import,
 | `G_FPEXTLOAD` | load of the memory type as an integer, `G_BITCAST`, `G_FPEXT` |
 | `G_FPTRUNCSTORE` | `G_FPTRUNC`, `G_BITCAST`, store of the memory type as an integer |
 
-- `LegalizerHelper::narrowScalar` divides the two fused accesses in the same way,
-  with the same memory operand.
+- When the narrow type matches the memory width, `LegalizerHelper::narrowScalar`
+  splits each access at that width and keeps its memory operand.
 - The memory operand keeps its size, alignment, address space and attributes.
 - A copy keeps a zero sign and each NaN bit. Only a real conversion makes a choice,
   and one fused access makes one choice.
@@ -137,6 +137,12 @@ not establish a common verdict. For `env_load_wrong_sign`, f16 `0x8001`
 can extend to −2^-24 or −0 with sign preservation. Neither is +0.
 For `store_rounds_twice`, f64 `0x3ff0020008000000` rounds to f16 `0x3c01`
 directly, and to `0x3c00` through f32.
+The comparison concerns the generic MIR operation. The pinned AMDGPU
+legalizer has no rule for the fused opcodes. With a narrow type wider than
+memory, `LegalizerHelper.cpp` lines 1799–1819 can emit a truncation followed
+by a second truncating store. Whether that intermediate rounding preserves
+the generic operation is open for 29-D (F29-103). No AMDGPU lowering claim
+follows from the direct-store proof.
 
 **Composition and refutation.** `FPMemoryStep` lifts the existing sequential
 memory simulation and carries block-local facts about old conversion sites.
@@ -151,6 +157,11 @@ programs, contract, site steps, choices and probes from the evidence and inputs.
 
 `joint_memory_sign` and `joint_register_sign` are the same kind of difference without
 a choice. The product refutes both, and strict replay accepts the evidence.
+
+In [test_float_joined.py](../../tests/test_float_joined.py), `nnan_forward`
+returns the same flagged sum that the store writes. At input 1,
+`nnan_wrong_store` returns 2 but stores 1. The register alone cannot expose
+the error. In the same mode, `sum_reassoc` refuses a rewrite flag on the sum.
 
 ## The historical pair
 

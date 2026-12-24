@@ -84,9 +84,10 @@ profile from the raw snapshot again.
 These gaps apply to a function with a conversion or `G_FCANONICALIZE`. A function
 that has only bit operations can get a verdict in each environment.
 
-`G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FSQRT` and `G_FCMP` have the same gaps.
-They have no meaning in another denormal mode yet, so each mode that is not the
-default one is also a gap for them (`fp-environment`). An integer conversion does not
+`G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV`, `G_FSQRT`, `G_FMA`, `G_FMAD` and `G_FCMP` have the same gaps.
+For `f16`, `f32` and `f64`, [FPModed](../../GMIR/FPModed.lean) covers both readings of
+the input mode and allows a separate output flush at each rounding. In a non-default
+mode the `bf16` path through `f32` remains open. An integer conversion does not
 depend on the denormal modes and the IEEE mode. See [conversions](conversions.md).
 
 ## Instructions that depend on the environment (29A12)
@@ -117,7 +118,7 @@ because `bf16` and `f32` have the same subnormal range. So it has no verdict.
 
 - The exception flags, a dynamic rounding mode and a dynamic denormal mode have no
   semantics here.
-- FP flags: [fastmath.md](fastmath.md). Vectors: WAITS FOR 2.9 D1.
+- See [fast-math flags](fastmath.md) for rewrite limits and [vectors and memory](vectors-memory.md) for lane and access modes.
 
 ## Commands
 

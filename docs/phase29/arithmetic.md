@@ -42,7 +42,7 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 - A `bf16` operand of a comparison or of a class test becomes the upper half of an `i32` value. `class_bfloat` and
   `units_bfloat` prove that the class and the value stay the same.
 - An `i32` result of `G_FCMP` is the zero extension of the `i1` result. LangRef does not give this value. It comes from
-  `ZeroOrOneBooleanContent` in `SIISelLowering.cpp`, so it is valid for AMDGPU only, and for scalar `f16` and `f32` only.
+  `ZeroOrOneBooleanContent` in `SIISelLowering.cpp`. The importer uses this rule for AMDGPU `f16` and `f32` scalars and vector lanes.
   Each other result type that is not `i1` stops with `fp-comparison-result`.
 
 | Operation | Special operands |
@@ -54,14 +54,16 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 
 | Operation | Environment that it needs |
 | --- | --- |
-| Arithmetic and `G_FSQRT` | The default one: round to nearest even, subnormals preserved |
-| `G_FCMP` | The default one. A mode that flushes inputs compares a subnormal value as zero |
+| Arithmetic and `G_FSQRT` | Round to nearest even. Static modes govern input reads and permit an output flush at each rounding |
+| `G_FCMP` | The input mode applies once per distinct operand. There is no floating-point output |
 | `G_IS_FPCLASS` | None. LangRef.md: it does not flush its operand |
 | `G_FCOPYSIGN` | None. It is not a "floating-point math operation" |
 
 An arithmetic operation is a choice site, as a conversion is. All readers of one result see the same bits, and two equal
-operations can have two different NaN results. A comparison, a class test and a copied sign have no choice. A function that has
-only these operations keeps the claim `GMIR.Program.Refines`.
+operations can have two different NaN results. A class test, a copied sign and a comparison of the bits after input reads
+are deterministic. A comparison in a flushing input mode has sites for those reads. The claim covers both readings of
+`FPEnv.flushed` in [FPModed](../../GMIR/FPModed.lean). See [vectors and memory](vectors-memory.md) for how a function
+observes lanes, registers and bytes together.
 
 `FPFormat.roundSign` uses `FloatingFold.roundQuotient`. `roundSign_eq` states that it is the rounding `FPFormat.round` of the
 conversions. It adds the format as an argument, because `FloatingFold.pack` has no `bf16`. This checkout has no dependency on
@@ -124,26 +126,15 @@ These forms get no verdict.
 
 - `x + y` and `y + x`. The set of extra NaN payloads can depend on the order of the operands, and the pin does not say more.
 - An invalid operation with another quiet payload than zero. Only some targets have it.
-- Another environment than the default one, for a comparison and for arithmetic (`fp-environment`). `G_IS_FPCLASS` and
-  `G_FCOPYSIGN` do not need the environment.
-- Another environment than the default one, for a comparison and for arithmetic (`fp-environment`). The denormal modes of
-  [floats.md](../families/floats.md) are for conversions and `G_FCANONICALIZE` only. `G_IS_FPCLASS` and `G_FCOPYSIGN` do not
-  need the environment.
-- `G_FMA`, `G_FMAD`, the minimum and maximum operations and the other operations of batch B (`unmodeled-opcode`).
-  [fused.md](fused.md) has the theorems for them.
-- Arithmetic in a function with floating-point lanes. [vectors-memory.md](vectors-memory.md) has the vector forms.
+- A non-default denormal mode for `bf16` arithmetic or comparison through `f32` (`fp-environment-open`, `WAITS FOR 29-D`).
+  See [fused operations](fused.md) for the corresponding limits on `G_FMA`, `G_FMAD` and extrema.
 - A flag without a stated meaning (`fp-flags`, [fastmath.md](fastmath.md)), an undef operand (`fp-undef-operand`), a type without a format (`fp-format-unknown`).
 - The new side adds an operation that no old operation covers, and `gmir diff` finds no counterexample.
-- An arithmetic operation in a function with a memory access (`unmodeled-opcode`), because a memory program has no
-  floating-point site. A comparison there is a value, so it gets a verdict.
+- A proof that must move an arithmetic site across blocks in a memory program.
 - `gmir verify FILE` does not use this family.
 - `!fpmath` metadata has no form in MIR. A pass that uses it before the instruction selection is not visible here.
 
-`WAITS FOR 29-Dcore`: the vector form of the case 29B02.i32, and the vector forms of each arithmetic opcode here (29D01).
-`WAITS FOR 29-A`: other denormal modes. `WAITS FOR 29-C`: flags on arithmetic. `WAITS FOR 2.7`: a NaN test in a branch as a fact
-for another block.
-`WAITS FOR 29-Dcore`: the vector form of the case 29B02.i32, the vector forms of each opcode here (29D01), and other denormal modes
-for a comparison and for arithmetic (`openForms` in the ledger).
+The [ledger](ledger.json) lists the remaining restrictions in `openForms`, including combinations of branch facts and rewrites.
 
 ## Commands
 

@@ -46,7 +46,7 @@ A second calculation occurs only if a rewrite can change an operand.
 | Each operation with `nsz` | The sign of a zero. The class test reads a calculation without `FP_FLIP` |
 | `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_SITOFP`, `G_UITOFP`, `G_SELECT`, `COPY` | None. An operand from `IMPLICIT_DEF` is a gap, because each use has a value of its own. All users of a `G_IMPLICIT_DEF` read one register, and several uses of it have no function verdict |
 
-In another denormal mode, `G_FPEXT`, `G_FPTRUNC` and a minimum or maximum operation can also replace a subnormal number by a zero. This
+In another denormal mode, arithmetic, `G_FPEXT`, `G_FPTRUNC` and a minimum or maximum operation can also replace a subnormal number by a zero. This
 is a choice too, with and without `nnan`. The readings of `bf16` and of `G_FMINNUM` are constants of `FPEnv` and no choices.
 
 ### Rewrites without a rule
@@ -206,7 +206,15 @@ keeps its verdict (`kept_afn` to `kept_same`), and so does a new side without th
 row of the table with a choice, and one for an undefined register. In 21 of them the pair is correct, and a refutation would have two choices
 of one execution. In 19 the pair is wrong, and a proof would have them. Each one is refused.
 
-`WAITS FOR 29-Dcore`: a flagged operation in a denormal mode that is not the default one. `WAITS FOR 29-D`: a function that needs a fact of
+In a non-default denormal mode, `nnan` and `ninf` still test the original operands and result where the opcode permits them.
+[test_float_joined.py](../../tests/test_float_joined.py) checks both directions at a quiet NaN and at a finite addition that
+overflows, and checks forwarding and a changed store with `nnan`. The conditions apply independently to each vector lane.
+
+`WAITS FOR 29-D` covers `nsz` and arithmetic rewrites in a non-default denormal mode. The importer refuses `nsz` with
+`fp-flags`. It refuses `contract`, `reassoc`, `arcp` and `afn` on addition, subtraction, multiplication, division, square root,
+`G_FMA` and `G_FMAD` with `fp-environment`. An alternative expression can change the number and order of flushes.
+
+`WAITS FOR 29-D`: a function that needs a fact of
 a branch and also a rewrite of a flag. The theorem exists, and the search does not. `WAITS FOR 29-D`: a second calculation that reads
 another one with a choice. `WAITS FOR 29-D`: an operation with a range (`GMIR/InRange.lean`) in a function that needs a selected result of
 a flag, or the facts of a branch and a floating-point site. The theorem for each reading of a poison operand has neither of them, and

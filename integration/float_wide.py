@@ -4,8 +4,8 @@ The search and the tests use it, and a proof never does. An outcome is a number,
 lists them for ALL readings of the open points `bf16-fused`, `minnum-zero`, `minnum-snan` and `flush-minmax` of
 docs/phase29/forms.json, so a result that depends on a reading has more than one outcome. `modes` is the input mode and the output
 mode of a minimum or maximum operation, or () for the default ones (`FPWide.extremeIn`). The arithmetic operations and the operand of a
-comparison are here only with modes (`FPWide.moded`, GMIR/FPModed.lean). tests/test_region_fused.py, tests/test_float_minmax.py and
-tests/test_float_flush.py compare this file with an independent reference and with Lean.
+comparison are here only with modes (`FPWide.moded`, GMIR/FPModed.lean). tests/test_float_joined.py checks the arithmetic
+through function verification and strict replay. tests/test_float_minmax.py checks the extrema.
 
 G_FMAD has no site: region_float.py writes it as G_FMUL and then G_FADD (`fmad_steps` in GMIR/FPWideRules.lean).
 """

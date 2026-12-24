@@ -108,7 +108,7 @@ Other pairs test special values, equal and dead operations, chains and forms wit
 | --- | --- | --- | --- |
 | Minimum and maximum in a denormal mode | 52 | 50 | 53 depend on `flush-minmax`, and 10 have no meaning (see the limits) |
 | The same function in the default mode | 1 | 0 | 0 |
-| `G_FMA` and `G_FMAD` in a denormal mode | 0 | 0 | 2 (see the limits) |
+| `G_FMA` and `G_FMAD` in a denormal mode | 2 | 0 | 0 |
 | `G_FMAD` with a register of `IMPLICIT_DEF` | 7 | 0 | 3 (`nondeterministic-value`) |
 
 Each of the eight operations has a proof, a refutation and an open pair in a mode.
@@ -127,8 +127,9 @@ Each of the eight operations has a proof, a refutation and an open pair in a mod
 
 These forms get no verdict.
 
-- `WAITS FOR 29-Dcore`: another denormal mode than the default one for `G_FMA` and `G_FMAD` (`fp-environment`). The vector forms also
-  wait for 29-Dcore, and flags wait for 29-C.
+- `WAITS FOR 29-D` covers `G_FMA` and `G_FMAD` of `bf16` in non-default modes (`fp-environment-open`).
+  For other formats, `G_FMA` rounds once and `G_FMAD` allows a separate flush at each rounding.
+  See [flags](fastmath.md) for restrictions on rewrites and [vectors and memory](vectors-memory.md) for lane semantics.
 - `WAITS FOR 29-D`: a minimum or maximum operation of `bf16`, if a mode of `bf16` or `f32` is not the default one
   (`fp-environment-open`). The path depends on the operation and on the target, as [forms.json](forms.json) shows:
   - `G_FMINNUM`, `G_FMAXNUM`, `G_FMINIMUMNUM` and `G_FMAXIMUMNUM` are a packed `bf16` operation on a target with
@@ -144,7 +145,7 @@ These forms get no verdict.
   refutation test and no rule makes two choices equal. If only one of the two steps reads the register, there is a proof.
 - `fma x, 1, z` and `x + z`, and operands in another order. The set of extra NaN payloads can depend on the opcode and on the order.
 - An undef operand (`fp-undef-operand`), and a type without a format (`fp-format-unknown`).
-- An operation of this page in a function with a memory access, because a memory program has no floating-point site.
+- A memory proof requiring selection of a flagged result across sites.
 - `gmir verify FILE` does not use this family.
 
 `CombinerHelper::matchConstantFoldFMA` folds `G_FMA` and `G_FMAD` with one rounding. For `G_FMAD` this result is different from the
