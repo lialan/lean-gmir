@@ -23,7 +23,9 @@ from typing import NamedTuple
 
 import region_alias_search as alias
 import region_bulk_search as bulk
+import region_float_memory_search as float_sites
 import region_flow_search as flow
+import region_float_memory
 import region_free_search as free
 import region_load_search as loads
 import region_memory
@@ -37,14 +39,15 @@ import symbolic_memory
 from region_alias_search import covers, resolve, store_of
 from region_choice import Exhausted, is_site
 from region_cycle import Transfer, read
-from region_compose import literal
+from region_compose import literal, reads as operands
+from region_float import is_fp
 from region_core import evidence
 from region_core.canon import digest, expand
 from region_core.contract import REFINES
 from region_core.exec import POISON
 from region_plan import constant_result
 from region_core.schema import stamp
-from region_program import LOCATIONS, can_trap, location, width
+from region_program import LOCATIONS, can_trap, location, target, width
 
 STEPS = 8000
 # The steps after a first proof of a block that leaves a new difference of the memories, to find one that leaves none.
@@ -80,6 +83,8 @@ def reads(inst):
 
 def used(inst):
     """The registers that an instruction of any kind reads."""
+    if is_fp(inst):
+        return {*operands(inst)}
     if inst[0] == "access":
         e = inst[1]
         out = {(e["aw"], e["addr"])} | ({(e["w"], e["reg"])} if e["kind"] == "store" else set())
@@ -92,6 +97,8 @@ def used(inst):
 
 
 def defined(inst):
+    if is_fp(inst):
+        return target(inst)
     if inst[0] == "access":
         return (inst[1]["w"], inst[1]["reg"]) if inst[1]["kind"] == "load" else None
     if is_site(inst):
@@ -126,9 +133,10 @@ def root(facts, inst):
 class Memory:
     """`MemRel`. `done` and `defs` hold positions (block, index) of old instructions. `conds` has the equations of branch
     conditions, (register, value), which are a part of `MemRel.defs`."""
-    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts", "conds")
+    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts", "conds", "sites")
 
-    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=(), conds=()):
+    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=(), conds=(), sites=()):
+        self.sites = tuple(sites)
         self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits, self.parts, self.aparts, self.conds = map(
             tuple, (facts, held, dirty, lost, done, defs, bits, parts, aparts, conds))
 
@@ -147,7 +155,8 @@ class Memory:
             bits=[r for r in self.bits if x != (r[0], r[1]) and r[2][0] != x],
             parts=[p for p in self.parts if p[0][1] != x and x != (p[1], p[2])],
             aparts=[a for a in self.aparts if x not in (a[0][1], a[2][1])],
-            conds=[c for c in self.conds if x != (1, c[0])])
+            conds=[c for c in self.conds if x != (1, c[0])],
+            sites=[s for s in self.sites if x not in {defined(old(s[:2])), *used(old(s[:2]))}])
 
     def free(self, x):
         return all(d[1] != x for d in self.dirty)
@@ -247,7 +256,12 @@ class Planner:
         sides = sides or read
         self.model = digest(request["memory"])
         self.old, self.new = sides["old"], sides["new"]
+        # Integer summaries do not describe FP sites or their choices.
+        if self.old.FLOATS:
+            self.regions = False
         self.each = region_partial.needs_check(self.old, self.new)
+        if self.each and self.old.FLOATS:
+            region_float_memory.require_total(sides)
         if len(self.old.blocks) != len(self.new.blocks):
             raise Failure("the block counts differ")
         self.kill = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
@@ -499,6 +513,8 @@ class Planner:
                 if more:
                     yield step("dead", 0, 0, found | {more}, mem, value=free.DEPTH, outs=[list(more)])
                 yield from both(step, found, mem, a, c, i)
+            if self.old.FLOATS:
+                yield from float_sites.steps(self, step, found, mem, a, c, (b, i), old)
             more = free.entering(mem, old, edges, lambda *x: self.related(found, *x)) if a is None and c is None else ()
             if more:
                 yield step("dead", 0, 0, found | set(more), mem, value=free.DEPTH, outs=[list(o) for o in more])
@@ -510,7 +526,7 @@ class Planner:
                     return
             if a is not None and a[0] == "anyext":
                 yield from choose(step, found, mem, a, insts, live[j])
-            elif a is not None and a[0] != "access" and is_site(a) and mem.free(defined(a)):
+            elif a is not None and a[0] != "access" and is_site(a) and not is_fp(a) and mem.free(defined(a)):
                 yield step("forgetChoice", 1, 0, self.write(found, [defined(a)]), mem.after(a, (b, i), old))
             if a is not None and a[0] == "access":
                 if a[1]["kind"] == "store":
@@ -538,7 +554,7 @@ class Planner:
                            outs=[list(o) for o in outs])
             if c is not None and not is_site(c) and c[1] < LOCATIONS and not can_trap(c):
                 yield step("newOnly", 0, 1, self.write(found, (), [defined(c)]), mem)
-            elif c is not None and c[0] != "access" and is_site(c):
+            elif c is not None and c[0] != "access" and is_site(c) and not is_fp(c):
                 yield step("newSite", 0, 1, self.write(found, (), [defined(c)]), mem)
 
         def proved(step, found, mem, j):
@@ -587,7 +603,7 @@ class Planner:
                 elif self.related(found, e["w"], e["reg"], f["reg"]):
                     dirty = [d for d in mem.dirty if not (span and covers(span, d))]
                     yield step("store", 1, 1, found, mem.stored(e, (b, i), dirty, mem.lost, old))
-            elif is_site(a) and is_site(c) and "access" not in (a[0], c[0]):
+            elif is_site(a) and is_site(c) and "access" not in (a[0], c[0]) and not is_fp(a) and not is_fp(c):
                 x, y = defined(a), defined(c)
                 good = a[0] == c[0] and x[0] == y[0] and mem.free(x)
                 if a[0] in ("freeze", "anyext"):
@@ -821,6 +837,8 @@ class Planner:
             plans[b] = self.block(b, gamma[b], entry[b])
             edges = list(self.edges(b))
             for pairs, mem in plans[b].ends():
+                if mem.sites:
+                    mem = mem.but(sites=())  # Site facts hold in one block.
                 for target, xs, ys, condition in edges:
                     # The rules of the stores keep a relation as it is, so a pair that no later block reads goes away here.
                     live = self.reads[1][target].union(*(self.reads[1][c] for c in self.after[target]))
@@ -867,11 +885,11 @@ class Planner:
 
         def chain_of(p, rows, read):
             out = dict(steps=[dict(step, to=index(relations, (s[2], tuple(x for x in rows[:s[1]] if x in read))),
-                                   memory=index(memories, s[3].key())) for step, s in p.steps])
+                                   memory=index(memories, s[3].but(sites=()).key())) for step, s in p.steps])
             if p.overlap:
                 out["overlap"] = p.overlap
             if p.test:
-                begins = [index(memories, m.key()) for m in bulk.cases(p.test, p.mem)]
+                begins = [index(memories, m.but(sites=()).key()) for m in bulk.cases(p.test, p.mem)]
                 out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain_of(x, rows, read))
                                                             for m, x in zip(begins, p.parts))), test=p.test)
             return out
@@ -1143,6 +1161,8 @@ def refutation(graphs, request, *, budget=50000):
     # Only shapes outside the finite-array encoding need diagram transfer,
     # for example frame placement, vector accesses and source choices.
     sides, memory = region_memory.programs(graphs, request, refute=True)
+    if sides['old'].FLOATS:
+        raise Failure(answer['reason'])
     source, more = through(graphs, request, sides["old"])
     source = SimpleNamespace(blocks=region_unread.without(source.blocks))
     inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]

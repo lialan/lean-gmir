@@ -1,0 +1,157 @@
+"""Named Dcore regressions for vector compares, shared undef uses and denormal modes."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import float_matrix_cases as matrix
+import float_memory_cases as memory
+import float_pairs
+import float_model
+import float_text_model
+from float_arith_cases import ONE, folded
+from float_wide_cases import TWO
+from float_verdicts import run_legal, unanswered
+from region_float import FPProgram
+from region_replay import project
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
+
+
+def compare(ty, n, result, predicate="olt"):
+    """AMDGPU has zero-or-one results. The i32 form agrees with zext of i1."""
+    b = matrix.Body()
+    x, y = b.read(ty, n), b.read(ty, n, 4)
+    mask = b.add(f"<{n} x {result}>", f"G_FCMP floatpred({predicate}), {x}(<{n} x {ty}>), {y}")
+    if result == "i1":
+        mask = b.add(f"<{n} x i32>", f"G_ZEXT {mask}(<{n} x i1>)")
+    return [*b.lines, f"{matrix.registers(8, n)} = COPY {mask}(<{n} x i32>)"]
+
+
+WIDE = {f"i32_{ty}_{n}": (compare(ty, n, "i32"), compare(ty, n, "i1"), True)
+        for ty in matrix.FORMATS for n in matrix.LANES}
+WIDE["i32_order"] = compare("f32", 2, "i32"), compare("f32", 2, "i1", "ole"), False
+
+
+def self_compare(predicate, extend="G_OR"):
+    """An IMPLICIT_DEF read twice by one comparison. In a mode both operands read the same site."""
+    code = ["%0:vgpr_32(f32) = IMPLICIT_DEF", f"%1:_(i1) = G_FCMP floatpred({predicate}), %0(f32), %0",
+            "%2:_(i32) = G_ZEXT %1(i1)"]
+    if extend:
+        code += ["%3:_(i32) = G_CONSTANT i32 0", f"%4:_(i32) = {extend} %2, %3"]
+    return [*code, "$vgpr0 = COPY " + ("%4" if extend else "%2") + "(i32)"]
+
+
+PRESERVE = "preservesign"
+SHARED = {
+    "one_read": (self_compare("oeq", "G_XOR"), self_compare("oeq"), True, PRESERVE),
+    "one_read_wrong": (["%0:_(i32) = G_CONSTANT i32 0", "$vgpr0 = COPY %0(i32)"], self_compare("oeq", None), False, PRESERVE),
+}
+
+
+def repeated(vector, back):
+    """One choice per register at the vector add, or across the two steps of FMAD."""
+    ty = "<2 x f16>" if vector else "f32"
+    op = "G_FADD %0, %0" if vector else "G_FMAD %0, %0, %0"
+    result = "%1"
+    code = [f"%0:vgpr_32({ty}) = IMPLICIT_DEF", f"%1:_({ty}) = {op}"]
+    if vector:
+        code.append(f"%4:_({ty}) = G_FREEZE %1")
+        result = "%4"
+    if back:
+        code += [f"%2:_({ty}) = G_FNEG {result}", f"%3:_({ty}) = G_FNEG %2"]
+        result = "%3"
+    return [*code, f"$vgpr0 = COPY {result}({ty})"]
+
+
+EXPANDED = {name + "_same": (repeated(vector, True), repeated(vector, False), True, PRESERVE)
+            for name, vector in (("lanes", True), ("fmad", False))}
+EXPANDED["lanes_wrong"] = (["%0:_(f16) = G_FCONSTANT half 0.000000e+00",
+                             "%1:_(<2 x f16>) = G_BUILD_VECTOR %0(f16), %0(f16)", "$vgpr0 = COPY %1(<2 x f16>)"],
+                            repeated(True, False), False, PRESERVE)
+EXPANDED["fmad_shared_wrong"] = folded("", 0), repeated(False, False), False, PRESERVE
+NORMAL = ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_FADD %0, %0", "$vgpr0 = COPY %1(f32)"]
+FLAGGED = [line.replace("G_FADD", "nnan G_FADD") for line in NORMAL]
+FLAGS = {"drop_nnan": (FLAGGED, NORMAL, True, PRESERVE), "assume_nnan": (NORMAL, FLAGGED, False, PRESERVE)}
+
+
+# A normal exact calculation and a wrong constant for each arithmetic family.
+NUMBERS = {"G_FADD": (ONE, ONE), "G_FSUB": (0x40400000, ONE), "G_FMUL": (TWO, ONE), "G_FDIV": (TWO, ONE),
+           "G_FSQRT": (0x40800000,), "G_FMA": (ONE, ONE, ONE), "G_FMAD": (ONE, ONE, ONE)}
+ARITHMETIC = {op[2:].lower() + suffix: (folded(op, *args), folded("", result), want, PRESERVE)
+              for op, args in NUMBERS.items() for suffix, result, want in (("_two", TWO, True), ("_wrong", ONE, False))}
+# With IEEE inputs and a permitted output flush the product may be kept or flushed.
+# Flushing it before adding -2^-127 permits a negative subnormal result. The final flush is independent.
+PRODUCT = folded("G_FMAD", 0x00800000, 0x3F000000, 0x80400000)
+ARITHMETIC["separate_roundings"] = PRODUCT, folded("", 0x80400000), True, "preservesign|ieee"
+ARITHMETIC["wrong_rounding"] = PRODUCT, folded("", 0x00400000), False, "preservesign|ieee"
+
+
+@real_library_check
+class Joined(unittest.TestCase):
+    def checked(self, cases):
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+        self.assertEqual(rows.keys(), cases.keys())
+        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in replay}
+        self.assertEqual(again.keys(), cases.keys())
+        for n, case in cases.items():
+            with self.subTest(n):
+                want = "PROVED" if case[2] else "REFUTED"
+                self.assertEqual((rows[n]["status"], (rows[n]["function"] or {}).get("status"), again[n]), (want,) * 3,
+                                 (n, rows[n].get("reason")))
+
+    def test_i32(self):
+        # Equal signed zeros separate ordered less-than from less-than-or-equal.
+        for name, (old, new, want) in WIDE.items():
+            _, ty, n = name.split("_") if name != "i32_order" else ("i32", "f32", "2")
+            n = int(n)
+            inputs = matrix.packed(ty, n, [0] * n) | matrix.packed(ty, n, [1 << (int(ty[1:]) - 1)] * n, 4)
+            self.assertEqual(float_text_model.refines(old, new, inputs), want, name)
+        self.checked(WIDE)
+
+    def test_shared(self):
+        text = float_pairs.snapshots(SHARED)[1]
+        for name in SHARED:
+            program = FPProgram(project(text, name, "new")[2].doc)
+            body, _ = program.blocks[0]
+            self.assertEqual([i[0] for i in body if i[0] in ("pick", "wideIn")], ["pick", "wideIn"])
+        self.checked(SHARED)
+
+    def test_expanded(self):
+        for name, case in EXPANDED.items():
+            text = float_pairs.snapshots({name: case})[1]
+            body, _ = FPProgram(project(text, name, "new")[2].doc).blocks[0]
+            picks = [i for i in body if i[0] == "pick"]
+            self.assertEqual(len(picks), 2 if name.startswith("lanes") else 1)
+            first, second = [i for i in body if i[0] == "wideIn"]
+            self.assertEqual(first[-3], first[-2])
+            if name.startswith("lanes"):
+                self.assertEqual(second[-3], second[-2])
+                self.assertNotEqual(first[-3], second[-3])
+            else:
+                self.assertEqual(first[-3], second[-2])
+        self.checked(EXPANDED)
+
+    def test_flags(self):
+        for old, new, want, _ in FLAGS.values():
+            self.assertEqual(float_text_model.refines(old, new, {"$vgpr0": 0x7FC00001}), want)
+        self.checked(FLAGS)
+
+    def test_arithmetic(self):
+        for n, (old, new, want, attribute) in ARITHMETIC.items():
+            for reading in (False, True):
+                target = float_model.target_for(attribute, obeyed=reading)
+                self.assertEqual(float_model.allows(old, new, {}, target), want, (n, target))
+        self.checked(ARITHMETIC)
+
+    def test_open_lowering(self):
+        cases = {"env_two": (*memory.TWO_STEPS, None, "float: preservesign")}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replay = run_legal(Path(tmp) / "pairs", float_pairs.snapshots(cases))
+        again, = replay
+        unanswered(self, rows["env_two"], again)
+        self.assertEqual(rows["env_two"]["status"], "UNKNOWN")
+        self.assertNotIn("internal", str(rows["env_two"].get("reason")))

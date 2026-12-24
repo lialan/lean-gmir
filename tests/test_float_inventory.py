@@ -130,7 +130,7 @@ class Freeze(unittest.TestCase):
             "missing acceptance ID": (lambda d: d["ledger"]["items"].pop("29B07"), "the IDs differ"),
             "PASS without evidence": (case("29A01", "f32", status="PASS", evidence=[]), "PASS needs evidence"),
             "evidence that does not exist": (case("29A01", "f32", status="PASS", evidence=["test_float_inventory.Freeze.test_nothing"]), "does not exist"),
-            "waiting without an owner": (case("29G05", "reuse", closes=None), "needs the stage that closes it"),
+            "waiting without an owner": (case("29G05", "reuse", status="WAITS FOR 2.8", closes=None), "needs the stage that closes it"),
             "marker without an owner": (lambda d: d["ledger"]["waits"][0].update(closes=""), "the stage that closes it")}
         self.assertGreater(len(changes), 25)
         for name, (change, text) in changes.items():

@@ -486,9 +486,14 @@ class Window:
         new = self.outer("new", self.news, [(w, b) for w, _, b in self.outs])
         left = [k for k in old if not (k in new and self.paired(*k))]
         right = [k for k in new if not (k in old and self.paired(*k))]
+        earlier, later = ({target(i) for i in insts} for insts in (self.olds, self.news))
         for exact in (True, False) if value else (False,):
             for w, a in list(left):
-                mates = [b for v, b in right if v == w and not (self.paired(w, a) and self.paired(w, b)) and (
+                # Two registers that both sides have are a pair only if their numbers say so. The old one also differs from its
+                # namesake, or the window writes a namesake, so that the pair of one name does not exist before the window.
+                apart = exact and (value("old", (w, a)) != value("new", (w, a)) or (w, a) in later)
+                mates = [b for v, b in right if v == w and (
+                    apart or exact and (w, b) in earlier or not (self.paired(w, a) and self.paired(w, b))) and (
                     not exact or value("old", (w, a)) == value("new", (w, b)) is not None)]
                 if len(mates) == 1:
                     left.remove((w, a))

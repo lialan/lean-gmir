@@ -1,8 +1,8 @@
 """The matrix of 29D01: four operations, two formats, and 2, 3 and 4 lanes, each with a correct and a wrong pair.
 
 `Matrix` tests that no combination and no class of values is missing. `Import` compares the executor of the product with
-tests/float_text_model.py. `Production` and `Replay` use `gmir diff` and strict replay for the pairs without a choice. `Lean`
-checks tests/RegionFloatMatrix.lean, which has the pairs with a choice (WAITS FOR 2.6 C2).
+tests/float_text_model.py. `Production` and `Replay` use `gmir diff` and strict replay for every pair. `Lean`
+checks tests/RegionFloatMatrix.lean, which has the pairs with a choice.
 """
 import unittest
 
@@ -90,14 +90,8 @@ class Import(unittest.TestCase):
 class Production(float_pairs.Pairs, unittest.TestCase):
     CASES = cases
 
-    def test_verdicts_0(self):
-        self.share(0, 2)
-
-    def test_verdicts_1(self):
-        self.share(1, 2)
-
-    def test_no_verdict_for_a_choice(self):
-        self.undecided(cases.same("f16", 2))
+    def test_machine_verifier(self):
+        self.legal()
 
 
 # Strict replay of each pair that `Production` decides. `Ledger` in tests/test_float_vectors.py tests that none is missing.

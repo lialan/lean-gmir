@@ -254,9 +254,13 @@
     "reuse": {
      "kind": "G",
      "expected": "Byte exactness, joint observation and effects of the accepted Phase 2.8 contract",
-     "status": "WAITS FOR 2.8",
-     "evidence": [],
-     "closes": "29-Dcore"
+     "status": "PASS",
+     "evidence": [
+      "GMIR/FPMemory.lean",
+      "GMIR/FPMemoryRefute.lean",
+      "test_float_memory.Import",
+      "test_float_memory.Tampering"
+     ]
     }
    }
   },
@@ -732,12 +736,12 @@
     "i32": {
      "kind": "P",
      "expected": "The i32 result of a subtarget with scalar FP instructions, scalar and vector",
-     "status": "WAITS FOR 29-Dcore",
+     "status": "PASS",
      "evidence": [
       "test_region_arith.Production.test_29b02",
-      "test_region_arith.Semantics.test_the_expected_verdicts"
-     ],
-     "closes": "29-Dcore"
+      "test_region_arith.Semantics.test_the_expected_verdicts",
+      "test_float_joined.Joined.test_i32"
+     ]
     }
    }
   },
@@ -1840,37 +1844,56 @@
      "kind": "P R",
      "expected": "f16 and f32 with 2 and 4 lanes, and with 3 lanes",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D01.add",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "mul": {
      "kind": "P R",
      "expected": "The same",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D01.mul",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "compare_select": {
      "kind": "P R",
      "expected": "The same",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D01.compare_select",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "convert": {
      "kind": "P R",
      "expected": "The same",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D01.convert",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "values": {
      "kind": "P R",
      "expected": "Each lane case has a normal number, -0, a NaN and a boundary number",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D01.values",
+      "test_float_vectors.Ledger.test_the_frozen_cases",
+      "test_float_vectors.Model.test_mixed_add"
+     ]
     },
     "lane": {
      "kind": "R",
      "expected": "One wrong lane. The report has its index and its bits",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D01.lane",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -1882,19 +1905,28 @@
      "kind": "P",
      "expected": "A NaN or a poison lane that the mask does not select",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D02.unselected",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "nan_not_poison": {
      "kind": "R",
      "expected": "A NaN as if it were poison",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D02.nan_not_poison",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "flags": {
      "kind": "P R",
      "expected": "nnan on a vector is a condition for each lane",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D02.flags",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -1906,13 +1938,19 @@
      "kind": "P",
      "expected": "One NaN result in two lanes, over two regions",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D03.shared",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "independent": {
      "kind": "R",
      "expected": "Two independent choices for the two lanes",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D03.independent",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -1924,27 +1962,43 @@
      "kind": "G",
      "expected": "The historical pair with s16 lanes, with the reason of the format",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_vectors.Capture.test_both_directions",
+      "test_float_vectors.Historical.test_the_capture",
+      "test_float_vectors.Historical.test_the_reason_for_the_old_verdict"
+     ]
     },
     "reverse": {
      "kind": "G",
      "expected": "The opposite direction of the historical pair with s16 lanes, with the reason of the format. Phase 2.5 and the old engine are in the history case",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_vectors.Capture.test_both_directions",
+      "test_float_vectors.Historical.test_the_capture",
+      "test_float_vectors.Historical.test_the_reason_for_the_old_verdict"
+     ]
     },
     "typed": {
      "kind": "P R",
      "expected": "The same function with f16 lanes, in both directions",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D04.typed",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "history": {
      "kind": "I",
      "expected": "The reason of each changed answer since Phase 2.5",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_vectors.Capture.test_both_directions",
+      "test_float_vectors.Historical.test_the_capture",
+      "test_float_vectors.Historical.test_the_reason_for_the_old_verdict"
+     ]
     }
-   }
+   },
+   "prepares": "29-Dcore"
   },
   "29D05": {
    "stage": "29-D",
@@ -1953,7 +2007,10 @@
      "kind": "P",
      "expected": "A load and a store of -0 and of each NaN class keep each bit",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D05.copy",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -1965,37 +2022,57 @@
      "kind": "P",
      "expected": "G_LOAD and G_FPEXT to G_FPEXTLOAD, and the opposite",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D06.equal",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "wide": {
      "kind": "R",
      "expected": "A load of more bytes",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D06.wide",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "zext": {
      "kind": "R",
      "expected": "A zero extension of the bits",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D06.zext",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "format": {
      "kind": "R",
      "expected": "bf16 in the place of f16",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D06.format",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "address": {
      "kind": "R",
      "expected": "Another address or another offset. A smaller alignment is no permission for a larger one",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D06.address",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "environment": {
      "kind": "P R",
      "expected": "The input mode and the output mode of the two formats, as for G_FPEXT",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D06.environment",
+      "test_float_vectors.Ledger.test_the_frozen_cases",
+      "test_float_memory.Model.test_access_modes",
+      "test_float_modes.Compiler.test_the_lowering"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -2007,25 +2084,39 @@
      "kind": "P",
      "expected": "G_FPTRUNC and G_STORE to G_FPTRUNCSTORE, and the opposite",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D07.equal",
+      "test_float_vectors.Ledger.test_the_frozen_cases",
+      "test_float_memory.Model.test_access_modes",
+      "test_float_modes.Compiler.test_the_lowering"
+     ]
     },
     "rounding": {
      "kind": "R",
      "expected": "Truncation in the place of rounding",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D07.rounding",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "wide": {
      "kind": "R",
      "expected": "A store that changes the next bytes",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D07.wide",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     },
     "masked": {
      "kind": "R",
      "expected": "Wrong bytes in memory with the same returned registers",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D07.masked",
+      "test_float_vectors.Ledger.test_the_frozen_cases"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -2037,19 +2128,31 @@
      "kind": "P",
      "expected": "One NaN result in memory and in a register",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D08.joint",
+      "test_float_vectors.Ledger.test_the_frozen_cases",
+      "test_float_memory.Tampering.test_joint_certificate"
+     ]
     },
     "independent": {
      "kind": "R",
      "expected": "Two choices for the two places",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D08.independent",
+      "test_float_vectors.Ledger.test_the_frozen_cases",
+      "test_float_memory.Tampering.test_joint_certificate"
+     ]
     },
     "zero": {
      "kind": "R",
      "expected": "Another sign of zero in memory only",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/float_core_ledger.py 29D08.zero",
+      "test_float_vectors.Ledger.test_the_frozen_cases",
+      "test_float_memory.Tampering.test_joint_certificate"
+     ]
     }
    },
    "prepares": "29-Dcore"
@@ -3647,7 +3750,7 @@
   }
  ],
  "memoryInterface": {
-  "status": "WAITS FOR 2.8",
+  "status": "PASS",
   "closes": "29-Dcore",
   "needs": [
    "A load returns the exact bytes of its object, and a store writes them. No conversion is a part of the byte semantics",
@@ -3815,7 +3918,7 @@
   },
   {
    "marker": "WAITS FOR 2.9 D1",
-   "state": "Valid: vectors",
+   "state": "Integrated in 29-Dcore. Batch acceptance belongs to 29-D. Atomic operations stay refused.",
    "closes": "29-Dcore",
    "places": [
     "docs/phase29/arithmetic.md:133",
@@ -3831,7 +3934,7 @@
   },
   {
    "marker": "WAITS FOR 2.9 D2",
-   "state": "Valid: sequential memory. G_ATOMICRMW_F* stays refused",
+   "state": "Integrated in 29-Dcore. Batch acceptance belongs to 29-D. Atomic operations stay refused.",
    "closes": "29-Dcore",
    "places": [
     "docs/phase29/fast-math.md:150",
@@ -3868,12 +3971,12 @@
  ],
  "openForms": [
   {
-   "marker": "WAITS FOR 29-Dcore",
-   "form": "G_FCMP, G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT in a denormal mode that is not the default one",
-   "answer": "No verdict, reason fp-environment",
-   "reason": "Stage 29-A gives the modes a meaning for conversions and G_FCANONICALIZE. Stage 29-B was accepted in parallel, with the default environment only",
+   "marker": "WAITS FOR 29-D",
+   "form": "bf16 only. G_FCMP, G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT in a denormal mode that is not the default one",
+   "answer": "No verdict, reason fp-environment-open",
+   "reason": "The legalizer can widen to f32. One rounding site does not describe each intermediate flush.",
    "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), Context.modes (integration/families/floats.py)",
-   "closes": "29-Dcore",
+   "closes": "29-D",
    "places": [
     "docs/phase29/arithmetic.md",
     "integration/families/floats.py"
@@ -3892,12 +3995,12 @@
    ]
   },
   {
-   "marker": "WAITS FOR 29-Dcore",
-   "form": "G_FMA and G_FMAD in a denormal mode that is not the default one",
-   "answer": "No verdict, reason fp-environment",
-   "reason": "These operations have the default environment only, as the arithmetic of stage 29-Bcore. A mode of G_FMAD is a mode of its G_FMUL and G_FADD, so it needs the same interface as the first entry",
+   "marker": "WAITS FOR 29-D",
+   "form": "bf16 only. G_FMA and G_FMAD in a denormal mode that is not the default one",
+   "answer": "No verdict, reason fp-environment-open",
+   "reason": "The legalizer can widen to f32. One rounding site does not describe each intermediate flush.",
    "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), FPWide.outcomes (GMIR/FPWide.lean), Context.modes (integration/families/floats.py)",
-   "closes": "29-Dcore",
+   "closes": "29-D",
    "places": [
     "docs/phase29/fused.md",
     "integration/families/floats.py"
@@ -3916,12 +4019,12 @@
    ]
   },
   {
-   "marker": "WAITS FOR 29-Dcore",
-   "form": "An operation with a fast-math flag in a denormal mode that is not the default one",
+   "marker": "WAITS FOR 29-D",
+   "form": "A non-default mode with nsz or a flag rewrite that would read a second independent choice",
    "answer": "No verdict, reason fp-environment or fp-flags",
-   "reason": "The rewrites of a flag are ordinary operations, and those have the default environment only (first entry)",
+   "reason": "A result flip needs the mode of the original calculation. A flag must test the original value.",
    "interface": "Flags.moded (integration/float_flags.py), Context.modes (integration/families/floats.py)",
-   "closes": "29-Dcore",
+   "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
     "integration/float_flags.py"
@@ -3977,6 +4080,18 @@
     "docs/phase29/fastmath.md",
     "integration/float_flags.py",
     "tests/fastmath_cases.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "A range operation beside a floating-point choice and a memory effect, or a proof that must move a floating-point site across blocks",
+   "answer": "No verdict when the memory proof needs these steps",
+   "reason": "Site facts are local to the block. A range needs its own totality proof.",
+   "interface": "FPMemoryStep and region_float_memory.require_total",
+   "closes": "29-D",
+   "places": [
+    "docs/phase29/vectors-memory.md",
+    "integration/region_float_memory.py"
    ]
   }
  ]

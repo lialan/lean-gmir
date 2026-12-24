@@ -16,13 +16,19 @@ results. [Memory](../phase28/memory.md) has the memory model.
 | Independent reference | [float_text_model.py](../../tests/float_text_model.py) |
 | Evidence for each ID | [float_core_ledger.py](../../tests/float_core_ledger.py) |
 
-**Status.**
+## Production path
 
-| Function | `gmir diff` and strict replay |
-| --- | --- |
-| Each operation on a vector or on a loaded value moves or tests bits: `G_FNEG`, `G_FABS`, `G_FCOPYSIGN`, `G_FCMP`, `G_IS_FPCLASS`, `G_SELECT`, `G_BITCAST`, a load, a store, and the operations that build and divide vectors | `PROVED` or `REFUTED`, by the function theorem |
-| It has a conversion or arithmetic, also in `G_FPEXTLOAD` or `G_FPTRUNCSTORE` | no function verdict: WAITS FOR 2.6 C2. The theorems are about `FPProgram` and `FPMemoryProgram`, for each `FPEnv` |
-| It has a form of the section Limits | no function verdict |
+Dcore prepares the cases of the consolidated D batch. The frozen rows stay
+`NOT RUN` until that batch. The test tables specify 177 production pairs
+(112 expected proofs and 65 expected refutations). They cover 38 vector
+examples, 48 matrix pairs, 50 memory examples and 41 access mode cases.
+The original untyped capture and other refusals are separate. The joined
+regressions add repeated operands, comparison widths, modes and flags.
+
+A pure bit operation uses the existing deterministic or choice program.
+Arithmetic and conversions use `FPProgram` or, with a memory effect,
+`FPMemoryProgram`. Both enter function verification and strict replay through
+the family registry. The concrete Lean examples provide supplementary checks.
 
 The claim is about one execution context. For a function with memory, the
 contract has the field `interference: no-other-agent`: no other agent changes or
@@ -47,10 +53,12 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 
 **The matrix of 29D01.** Addition, multiplication, comparison with selection, and
 conversion each have a correct pair and a wrong pair for `f16` and `f32` with 2, 3
-and 4 lanes. These are 48 pairs. The product decides the 12 pairs of comparison and
-selection. The other 36 pairs have a theorem. In each wrong pair with a theorem, only
-the last lane is wrong. Each class of values (normal, −0, quiet NaN, signaling NaN,
-largest, smallest, infinity) is an input in each lane.
+and 4 lanes. These are 48 pairs. All 48 go through function verification and strict replay.
+The 36 arithmetic and conversion pairs also have individual Lean theorems.
+The packing checks retain the bits of each class. In `test_mixed_add`, one
+vector contains 1, a quiet NaN, negative zero and the least positive subnormal.
+Adding negative zero preserves it. Changing only the addend of lane 2 to
+positive zero changes the sign of that lane.
 
 **Selection (29D02).** A lane that the mask does not select has no effect, also if it
 is NaN or poison: `unselected_nan`, `unselected_poison`. With another mask the lane has
@@ -73,20 +81,22 @@ each lane, the relation between the lanes is lost: `splat_split_after_trip` and
 | `mul_one_lane_two` | 1 | theorem, with the input in `WITNESS` |
 | `add_zero_lane_two` | 2: source `0x00000000`, target `0x80000000` | theorem, with the input in `WITNESS` |
 
-The report names the lanes of each input, and its witness has the index of the wrong
-lane and the bits of both sides. The test compares them with the independent model.
+`CheckedLanes.located` reads the checked entry registers from the report,
+reconstructs all allowed results of each lane with the independent interpreter
+and prints the differing index and bits. NaN choices need not be singletons.
 
-**Interleaved regions.** The two lanes of an operation are separate instructions, so
-the regions of two lanes can be interleaved in a block.
-[region_schedule.py](../../integration/region_schedule.py) then proposes another order
-of the instructions, and `Program.Refines.reorder` in
-[Reorder.lean](../../GMIR/Reorder.lean) proves that the order has no effect. The claim
-is about the programs in the printed order. Some correct integer pairs that had no
-verdict before, for example `real_udiv_shifted_zero`, are now `PROVED`.
+A comparison with an AMDGPU i32 result zero-extends its i1 predicate. A
+comparison that flushes inputs uses one read for each distinct operand.
+When lowering `G_FMAD`, the product and sum share any undefined input of that
+instruction. Their result flushes are independent. With an exact product of
+2^-127 followed by addition of −2^-127, flushing only the product admits
+−2^-127. The computation cannot produce +2^-127. See
+[test_float_joined.py](../../tests/test_float_joined.py).
 
 ## Memory
 
-There is no storage model for floating point. Before the memory import,
+The `float-sites-in-memory` interface of [Phase 2.8](../phase28/acceptance.md#interface-for-phase-29)
+uses the original byte store. Before the memory import,
 `region_float_access.lower` writes each access as an access of bits:
 
 | Instruction | Instructions of the model |
@@ -115,9 +125,29 @@ There is no storage model for floating point. Before the memory import,
 
 **Forms.** `G_FPEXTLOAD` and `G_FPTRUNCSTORE` each have five mandatory forms: f16 and
 f32, f32 and f64, f16 and f64, bf16 and f32, bf16 and f64. Each form has a theorem in
-both directions. A function with `denormal_fpenv(float: preservesign)` has no function
-verdict yet. The table `WAITS` has the input, the expected result and the reason for
-each form in such a function, and a test makes sure that none has a verdict.
+both directions. Each direction has function tests in the default and two
+static mode configurations. `test_float_modes.Compiler.test_the_lowering`
+checks the conversion sequences on gfx900, gfx950, gfx1100 and gfx1250.
+MachineVerifier and lowering checks use the capture compiler `57ec09d1`
+identified by SHA-256 in [captures.json](captures.json). The [freeze](README.md#identity)
+records its source differences from the model pin `37a1706d`.
+The legalizer can use f32 between f64 and bf16. The intermediate and final
+roundings then have separate decisions. The two readings of `env_two` do
+not establish a common verdict. For `env_load_wrong_sign`, f16 `0x8001`
+can extend to −2^-24 or −0 with sign preservation. Neither is +0.
+For `store_rounds_twice`, f64 `0x3ff0020008000000` rounds to f16 `0x3c01`
+directly, and to `0x3c00` through f32.
+
+**Composition and refutation.** `FPMemoryStep` lifts the existing sequential
+memory simulation and carries block-local facts about old conversion sites.
+For example, `joint_forward` forwards the actual converted bits. A twin step
+can reuse an old permitted choice for the same calculation. A second,
+independent target choice can break that relation. [FPMemoryRefute.lean](../../GMIR/FPMemoryRefute.lean)
+checks a single target execution against the possible source executions.
+`SEnd.clash` observes registers and byte probes together. Refinement ranges
+over the environments of the model. `RefutedIdle` quantifies over environments
+in which rewrite flags alone grant no extra rewrite. Replay reconstructs the
+programs, contract, site steps, choices and probes from the evidence and inputs.
 
 `joint_memory_sign` and `joint_register_sign` are the same kind of difference without
 a choice. The product refutes both, and strict replay accepts the evidence.
@@ -130,10 +160,10 @@ The pair of 29A08 is `prelegalizer-combiner-fptrunc_fpext`. Its source extends
 | Text | Source to target | Target to source |
 | --- | --- | --- |
 | The captured text, with `s16` | no verdict: `fp-format-unknown` | no verdict |
-| Lanes with the format `f16` | theorem `history_f16`: refinement | theorem `history_f16_reverse`: refuted |
-| Lanes with the format `bf16` | theorem `history_bf16`: refinement | theorem `history_bf16_reverse`: refuted |
+| Lanes with the format `f16` | `history_f16`: refinement | `history_f16_reverse`: refuted |
+| Lanes with the format `bf16` | `history_bf16`: refinement | `history_bf16_reverse`: refuted |
 
-An earlier tool gave `REFUTED` for the captured text. The input lane was `0x7c01`,
+The legacy report in corpus5 gave `REFUTED` for the captured text. The input lane was `0x7c01`,
 the source had the result `0x7e01`, and the target had `0x7c01`. Two assumptions
 caused this verdict:
 
@@ -147,12 +177,23 @@ In the other direction, the operand is the only permitted result, and the two
 conversions can quiet it. That direction is wrong in both formats.
 
 `Historical` in [test_float_vectors.py](../../tests/test_float_vectors.py) compares the
-captured files with the cases and with the saved counterexample. F01 stays open. The
-captured text names no format, so there is no function verdict for it.
+captured files with the cases and the saved counterexample. `Capture` uses the
+unchanged complete before and after MIR with MachineVerifier, the product and
+strict replay in each direction. Phase 2.5 recorded the transition from
+`REFUTED` to `unmodeled-opcode` in [migration.csv](../phase25/migration.csv).
+The current refusal identifies the missing format. The typed variants have
+separate proof and refutation evidence. Batch D owns the F01 decision.
 
 ## Limits
 
-These forms have no verdict:
+These forms have no verdict.
+
+- An operation requiring a range proof beside a floating-point site and memory.
+  The planner also discards local site facts across block boundaries.
+- A proof requiring selection of old flag results beside a memory effect.
+  The memory planner has no counterpart of `FPProgram.Refines.chosen`.
+- A memory proof requiring an exchange of the operands of a floating-point
+  site, as in `test_region_arith.Memory`. The site rule preserves operand order.
 
 - An access whose register and memory have two formats, and an extension from a
   memory type without a format, for example `(load (s16))`.
@@ -179,7 +220,7 @@ lake env lean tests/RegionFloatMemory.lean
 `Model` compares each expected result with `float_text_model.py`. That interpreter imports
 nothing from `integration/` and reads a fused access directly. The host processor
 rounds its `f16`, `f32` and `f64` values, and it has its own rounding for `bf16`. It
-samples entry states, so it is a check and not a proof. It leaves out the NaN payloads
-that only a target defines. The theorems include them. `Lean` compares the programs in the Lean files with the programs
+checks named fixed examples. The general Lean proofs cover target-defined
+payloads beyond that reference. `Lean` compares the programs in the Lean files with the programs
 that the import makes. The `Replay` classes use strict replay without the library cache for
 each pair with a production verdict. `Ledger` makes sure that no pair is missing.

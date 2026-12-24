@@ -40,7 +40,7 @@ from test_region_replay import edit, reseal
 PROVED, REFUTED = "PROVED", "REFUTED"
 CASES = mode_cases.build()
 SHARDS = 4
-# One operation on the f32 value `%1`. The other operations of batch B have a meaning in the default environment only.
+# One operation on the f32 value `%1`.
 ARITHMETIC = dict(add="%2:_(f32) = G_FADD %1, %1", divide="%2:_(f32) = G_FDIV %1, %1", root="%2:_(f32) = G_FSQRT %1",
                   compare="%2:_(i1) = G_FCMP floatpred(oeq), %1(f32), %1", **{"class": "%2:_(i1) = G_IS_FPCLASS %1(f32), 3"})
 
@@ -334,17 +334,14 @@ class Import(unittest.TestCase):
             doc = graph(float_cases.trip("f16"), change=lambda t: t.replace("attributes #1 = { ", "attributes #1 = { " + change))
             self.assertEqual(set(unknowns(doc)), {"fp-environment: strictfp"})
 
-    def test_arithmetic_has_no_meaning_in_another_mode(self):
-        """A mode can flush an operand or a result, and only the conversions have a rule for it. So the modes in which a conversion
-        has a meaning still refuse arithmetic and comparisons. A class test reads the bits."""
-        reason = "fp-environment: a denormal mode that is not the default one"
+    def test_arithmetic_in_another_mode(self):
         for name, line in ARITHMETIC.items():
             body = [*Limits.NEGATED, line, "$vgpr0 = COPY %1(f32)"]
             with self.subTest(name):
-                self.assertNotIn(reason, unknowns(graph(body)))
-                self.assertFalse([u for u in unknowns(graph(body)) if u != "nondeterministic-value"])
-                for attribute in ("preservesign", "preservesign|ieee", "ieee|positivezero", "float: preservesign", "dynamic"):
-                    self.assertEqual(set(unknowns(graph(body, attribute))), {reason} if name != "class" else set(), attribute)
+                for attribute in (None, "preservesign", "preservesign|ieee", "ieee|positivezero", "float: preservesign"):
+                    self.assertFalse(set(unknowns(graph(body, attribute))) - {"nondeterministic-value"}, attribute)
+                gaps = unknowns(graph(body, "dynamic"))
+                self.assertEqual(any("dynamic" in g for g in gaps), name != "class")
 
     def test_a_key_with_a_wrong_mode_is_refused(self):
         doc = graph(float_cases.trip("f16"), "float: preservesign")
@@ -360,12 +357,12 @@ class Import(unittest.TestCase):
         for reason, suffix in {"redundant": "ieee:ieee", "input": "preservesign:ieee", "output": "ieee:positivezero"}.items():
             with self.subTest(reason), self.assertRaises(region_program.Unsupported):
                 region_float.conversion(dict(ins, opKey=f"G_FCANONICALIZE:bf16:{suffix}"))
-        # Arithmetic has no modes.
+        # An input or output mode belongs to the site.
         doc = graph([*Limits.NEGATED, ARITHMETIC["root"], "$vgpr0 = COPY %1(f32)"])
         root = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FSQRT"))
         self.assertEqual(region_float.conversion(root), (("root", "f32", 32), 32))
         with self.assertRaises(region_program.Unsupported):
-            region_float.conversion(dict(root, opKey="G_FSQRT:f32:ieee:preservesign"))
+            region_float.conversion(dict(root, opKey="G_FSQRT:f32:ieee:dynamic"))
 
 
 class Search(unittest.TestCase):
@@ -580,7 +577,7 @@ class Limits(unittest.TestCase):
             cls.pairs["removed_" + name] = (limited(line), None), (limited(), None), reason
             cls.pairs["kept_" + name] = (limited(line), None), (limited(line, twice=True), None), reason
         cls.pairs["neutral_flush"] = ((cls.NEUTRAL, "preservesign"), ([*cls.NEGATED, "$vgpr0 = COPY %1(f32)"], "preservesign"),
-                                      "fp-environment: a denormal mode that is not the default one")
+                                      None)
         cls.pairs["same_mode"] = ((cls.ADDED, "preservesign"), (cls.ADDED, "preservesign"), None)
         with slot():
             cls.rows, manifests = run_legal(cls.root / "0", [moded({n: p[k] for n, p in cls.pairs.items()}) for k in (0, 1)])
@@ -595,7 +592,9 @@ class Limits(unittest.TestCase):
                 self.assertIn(self.pairs[name][2], [row["reason"], *(g["name"] for g in row["gaps"])])
 
     def test_29a11(self):
-        self.refused("two_modes", "two_modes_single", "equal_sine", "equal_addition", "equal_conversion", "neutral_flush")
+        self.refused("two_modes", "two_modes_single", "equal_sine", "equal_addition", "equal_conversion")
+        self.assertNotIn(self.rows["neutral_flush"]["status"], (PROVED, REFUTED))
+        self.assertNotIn(self.replays["neutral_flush"]["claim"]["status"], (PROVED, REFUTED))
         self.assertEqual(self.rows["equal_sine"]["reason"], "target-mismatch")
         self.assertEqual(self.rows["same_mode"]["status"], "NO_GMIR_CHANGE")
 

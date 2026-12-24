@@ -352,7 +352,7 @@ class Import(unittest.TestCase):
     def test_a_type_without_a_format_names_the_gap(self):
         """Also for a vector. An integer operand needs no format, and `s32` is an integer there.
 
-        A vector with a format is one conversion for each lane (integration/region_float_lanes.py). A lane has no site."""
+        A vector with a format is one conversion for each lane (integration/region_float_lanes.py). A wide integer conversion to bf16 has a site for each lane."""
         for op in rc.KEYS:
             for ty, want in ("s16", "fp-format-unknown"), ("i16", "fp-format-unknown"):
                 source, out = ("i32", ty) if op in rc.FROM_INTEGER else (ty, "i32")
@@ -363,7 +363,8 @@ class Import(unittest.TestCase):
         lines = ["%0:_(<2 x s16>) = COPY $vgpr0", "%1:_(<2 x i32>) = G_FPTOSI %0(<2 x s16>)", "$vgpr2_vgpr3 = COPY %1(<2 x i32>)"]
         self.assertTrue(self.reasons(lines))
         lines = ["%0:_(<2 x i32>) = COPY $vgpr0_vgpr1", "%1:_(<2 x bf16>) = G_SITOFP %0(<2 x i32>)", "$vgpr2 = COPY %1(<2 x bf16>)"]
-        self.assertTrue(self.reasons(lines) - {"nondeterministic-value"})
+        self.assertEqual(self.reasons(lines), {"nondeterministic-value"})
+        self.assertEqual(self.keys(lines).count("G_SITOFP:i32:bf16"), 2)
         lines = ["%0:_(<2 x f32>) = COPY $vgpr0_vgpr1", "%1:_(<2 x i32>) = G_FPTOSI %0(<2 x f32>)", "$vgpr2_vgpr3 = COPY %1(<2 x i32>)"]
         self.assertEqual((self.keys(lines).count("G_FPTOSI"), self.reasons(lines)), (2, set()))
 
@@ -436,16 +437,16 @@ class Import(unittest.TestCase):
         alone = floats.graph("f", text=in_environment("f32_flush", [lines[0], lines[1], lines[4]]))
         self.assertEqual(floats.unknowns(alone), [])
 
-    def test_a_refused_function_keeps_a_gap(self):
-        """A conversion with a bf16 side has its sequence or its site next to the gap of G_FADD, and each block has each instruction."""
+    def test_a_moded_function_keeps_its_operations(self):
+        """A conversion with a bf16 side has its sequence or its site next to G_FADD, and each block has each instruction."""
         lines = ["%0:_(f32) = COPY $vgpr0", "%5:_(f32) = G_FADD %0, %0", "%1:_(bf16) = G_FPTRUNC %5(f32)", "%2:_(i32) = G_FPTOSI %1(bf16)",
                  "%3:_(bf16) = G_SITOFP %2(i32)", "%4:_(i32) = G_ZEXT %3(bf16)", "$vgpr4 = COPY %4(i32)"]
         doc = floats.graph("f", text=in_environment("f32_flush", lines))
         keys = [i["opKey"] for i in doc["instrs"]]
         self.assertTrue({"G_FPTOSI", "G_SHL", "G_SITOFP:i32:bf16"} <= set(keys), keys)
         self.assertEqual([x for b in doc["blocks"] for x in b["instrs"]], [i["id"] for i in doc["instrs"]])
-        self.assertEqual([r for r in floats.unknowns(doc) if r != "nondeterministic-value"],
-                         ["fp-environment: a denormal mode that is not the default one"])
+        self.assertIn("G_FADD:f32:preservesign:preservesign", keys)
+        self.assertFalse(set(floats.unknowns(doc)) - {"nondeterministic-value"})
 
     def test_one_reading(self):
         """The production graph and `region_float.program_of` have the same instructions."""

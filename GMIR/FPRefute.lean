@@ -1222,7 +1222,7 @@ def FPWide.silentAlts (next : Nat) (coin : Option Nat) (a b : SVal) : FPWide →
     | none, none => quietAlts f next coin
     | some x, none | none, some x => if op.rule = .propagate then quietAlts f next coin else [.known x]
     | some _, some _ => [.bits (pattern next f.width fun _ => none)]
-  | .extremeIn _ _ _ f => [.bits (pattern next f.width fun _ => none)]
+  | .extremeIn _ _ _ f | .moded _ _ _ f => [.bits (pattern next f.width fun _ => none)]
 
 /-- The outcomes for the choice `coin`, or for each choice. -/
 def FPWide.selected (o : FPWide) (coin : Option Nat) (x y z : Nat) : List (Option Nat) :=
@@ -1324,6 +1324,7 @@ private theorem wide_mixed {ρ : List Bool} {next : Nat} (size : ρ.length = nex
     clear hx hy ht hu hv hw qu qv qw
     cases o with
     | extremeIn => exact .free size _
+    | moded => exact .free size _
     | fma f =>
       have nan : (f.isNaN x || f.isNaN y || f.isNaN t) = true := by
         rcases sym with s | s | s

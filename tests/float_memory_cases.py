@@ -3,7 +3,7 @@
 The expected results come from LangRef.md and GenericOpcode.md at the model pin, before any run. Each case is
 (old body, new body, expected). `BITS` has functions without a choice: `gmir diff` decides them, and strict replay accepts
 the evidence. `CHOICES` has functions with a conversion or arithmetic. tests/RegionFloatMemory.lean has a theorem with the
-name of each one, for each `FPEnv` and the memory contract of Phase 2.8. They get no function verdict (WAITS FOR 2.6 C2).
+name of each one, for each `FPEnv` and the memory contract of Phase 2.8. They also have a function verdict and strict replay.
 
 `$vgpr0` or `$vgpr0_vgpr1` has the value, `$vgpr2_vgpr3` the address of the source and `$vgpr4_vgpr5` the address of the
 result. All pointers are global (address space 1). The claim is about one execution context: no other agent changes or
@@ -186,20 +186,21 @@ CHOICES = {
     "joint_zero_memory": (subtracted("neg", "neg"), subtracted("sub", "neg"), False),
 }
 
-# Pairs that need a function verdict in another denormal mode. Now the import gives no program, and they have no verdict.
-# (old, new, expected, attribute of the function, reason). The fixture prints no `mode` in `machineFunctionInfo`, so the
-# attribute does not agree with it, and region_float.environment has a gap (integration/float_env.py). LangRef.md,
-# denormal_fpenv: `float:` gives the mode of the f32 operations only.
-FLUSH = "denormal_fpenv(float: preservesign)"
-MISMATCH = "fp-environment-mismatch: fp32-input-denormals is true, and denormal_fpenv gives preservesign"
-WAITS = {
-    # The two forms read the same modes, so they stay equal if the function flushes the subnormal f32 values.
-    **{f"env_{name}": (*pair, FLUSH, MISMATCH) for name, pair in equal().items()},
-    # 0x0001 in bf16 is 2^-133. This is a normal f64 value, but a subnormal f32 value, so the second step can read a zero.
-    "env_load_two_steps": (loaded("f64", "bf16")[1], extended(
-        load("%1", "bf16", "bf16"), "%2:_(f32) = G_FPEXT %1(bf16)", "%3:_(f64) = G_FPEXT %2(f32)", ty="f64"), False, FLUSH,
-        MISMATCH),
-}
+# The two accesses inherit exactly the same environment. Exercise the f32 override and the base mode independently.
+ENVIRONMENT = {f"{key}_{name}": (*pair, mode) for key, mode in (
+    ("env", "float: preservesign"), ("base", "preservesign, float: ieee")) for name, pair in equal().items()}
+
+# -2^-24 in f16 is 0x8001. Neither keeping the operand nor flushing it with preservesign permits +0.
+# The wrong expansion overrides only this operand, testing the sign independently of a target's choice to flush.
+ENVIRONMENT["env_load_wrong_sign"] = (
+    loaded("f32", "f16")[1], extended(*split_load(), "%4:_(i16) = G_BITCAST %1(f16)", "%5:_(i16) = G_CONSTANT i16 -32767",
+                                     "%6:_(i1) = G_ICMP intpred(eq), %4(i16), %5", "%7:_(f32) = G_FCONSTANT float 0.000000e+00",
+                                     "%8:_(f32) = G_SELECT %6(i1), %7, %3", result="%8"), False, "preservesign, float: ieee")
+
+# A two-step bf16 extension can match the direct operation under the widened reading. No unconditional R follows.
+TWO_STEPS = loaded("f64", "bf16")[1], extended(
+    load("%1", "bf16", "bf16"), "%2:_(f32) = G_FPEXT %1(bf16)", "%3:_(f64) = G_FPEXT %2(f32)", ty="f64")
+
 
 # Correct, but without a proof: the memory rules of Phase 2.8 do not join two equal instructions of the old side.
 OPEN = {"joint_neg_twice": (both("G_FNEG", "G_FNEG"), NEGATED)}

@@ -115,7 +115,7 @@ class Import(unittest.TestCase):
 
     def test_a_form_without_a_meaning_names_the_gap(self):
         names = [n for n, c in CASES.items() if (c[3] or "").startswith("fp-")]
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), 10)
         for name in names:
             with self.subTest(name):
                 self.assertTrue(any(u.startswith(CASES[name][3]) for u in unknowns(graph(CASES[name][1], CASES[name][4]))))
@@ -128,7 +128,7 @@ class Import(unittest.TestCase):
             with self.subTest(modes), self.assertRaises(region_program.Unsupported):
                 region_float.conversion(dict(ins, opKey="G_FMINIMUM:f32:" + modes))
         with self.assertRaises(region_program.Unsupported):
-            region_float.conversion(dict(ins, opKey="G_FMA:f32:ieee:preservesign"))
+            region_float.conversion(dict(ins, opKey="G_FMA:f32:ieee:dynamic"))
         # `FPWide.direct`: a program has the operation of bf16 in the default modes only.
         doc = graph(float_wide_cases.build()["fmaximum_zeros_bf16"][1])
         ins = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FMAXIMUM"))
@@ -215,7 +215,7 @@ class Production(Verdicts, unittest.TestCase):
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none. Strict replay gives the same answer."""
         self.assertEqual(set(self.rows), set(CASES))
-        for want, count in ((PROVED, 60), (REFUTED, 50)):
+        for want, count in ((PROVED, 62), (REFUTED, 50)):
             names = [n for n, c in CASES.items() if c[3] == want]
             self.assertEqual(len(names), count, want)
             self.decided(want, *names)

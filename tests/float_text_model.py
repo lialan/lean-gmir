@@ -147,6 +147,8 @@ class Run:
             reads.append(regs[name])
         values = [v for _, v in reads]
         count, lane = shape(out)
+        if op == "G_ICMP" and rest.startswith("intpred(eq)"):
+            return int(values[0] == values[1])
         if op == "G_BUILD_VECTOR":
             return tuple(values)
         if op == "G_EXTRACT_VECTOR_ELT":

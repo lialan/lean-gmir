@@ -1,5 +1,7 @@
 import GMIR.FPBlock
 import GMIR.MemoryFlow
+import GMIR.MemoryLoad
+import GMIR.MemorySummary
 import GMIR.MemoryRefute
 
 /-!
@@ -41,6 +43,8 @@ structure FPMemoryBlock where
   insts : List FPMemoryInst
   term : Jump
 
+def FPMemoryBlock.at (env : FPEnv) (b : FPMemoryBlock) : MemoryBlock := ⟨compileMemory env b.insts, b.term⟩
+
 structure FPMemoryProgram where
   blocks : List FPMemoryBlock
   closed : closedTerms (blocks.map FPMemoryBlock.term) = true
@@ -77,6 +81,15 @@ def FPMemoryProgram.Refuted (C : MemoryContract) (old new : FPMemoryProgram) : P
 theorem FPMemoryProgram.Refuted.not_refines {C : MemoryContract} {old new : FPMemoryProgram}
     (h : old.Refuted C new) : ¬ old.Refines C new :=
   fun r => h .none (r _)
+
+/-- The claim is false for each environment in which a rewrite flag of one instruction alone permits nothing
+    (`FPProgram.RefutedIdle`). -/
+def FPMemoryProgram.RefutedIdle (C : MemoryContract) (old new : FPMemoryProgram) : Prop :=
+  ∀ env : FPEnv, env.Idle → ¬ (old.at env).Refines C (new.at env)
+
+theorem FPMemoryProgram.RefutedIdle.not_refines {C : MemoryContract} {old new : FPMemoryProgram}
+    (h : old.RefutedIdle C new) : ¬ old.Refines C new :=
+  fun r => h .none FPEnv.none_idle (r _)
 
 theorem FPMemoryProgram.Refines.refl (C : MemoryContract) (p : FPMemoryProgram) : p.Refines C p :=
   fun env => MemoryProgram.Refines.refl C (p.at env)
@@ -415,5 +428,136 @@ def FPMemoryInst.json : FPMemoryInst → Json
 def FPMemoryProgram.json (p : FPMemoryProgram) : Json :=
   Json.mkObj [("schema", "LeanFPMemoryProgram/v1"), ("blocks", toJson (p.blocks.map fun b =>
     Json.mkObj [("insts", toJson (b.insts.map FPMemoryInst.json)), ("term", b.term.json)]))]
+
+/-! ## The registers that a list of instructions writes -/
+
+def MemoryInst.targets : MemoryInst → List (Nat × Nat)
+  | .pure i => [i.def]
+  | .access e => match e.kind with
+    | .store => []
+    | _ => [(e.w, e.reg)]
+
+theorem MemoryInst.run_keep {i : MemoryInst} {x y : World} {n : Nat} (h : i.run x n = some y) {w r : Nat}
+    (no : (w, r) ∉ i.targets) : y.regs w r = x.regs w r := by
+  cases i with
+  | pure i =>
+    obtain ⟨s, e, rfl⟩ := Option.map_eq_some_iff.1 (show (i.run x.regs n).map _ = some y from h)
+    exact ChoiceInst.run_keep e fun c => no (List.mem_singleton.2 c)
+  | access e =>
+    have run : e.run x = some y := h
+    by_cases k : e.kind = .store
+    · obtain ⟨_, _, _, same, _⟩ := MemoryEffect.run_store k run
+      rw [same]
+    · obtain ⟨_, _, _, _, _, _, keep, _⟩ := MemoryEffect.run_frame run
+      refine keep w r fun c => no ?_
+      have at_ : (w, r) = (e.w, e.reg) := by rw [c.2.1, c.2.2]
+      rw [at_]
+      show (e.w, e.reg) ∈ (match e.kind with | .store => [] | _ => [(e.w, e.reg)])
+      split
+      · next s => exact absurd s k
+      · exact List.mem_singleton.2 rfl
+
+theorem MemoryRuns.keep {A : List MemoryInst} {x : World} {r : Option World} (h : MemoryRuns A x r) :
+    ∀ {y : World}, r = some y → ∀ {w q : Nat}, (w, q) ∉ A.flatMap MemoryInst.targets → y.regs w q = x.regs w q := by
+  induction h with
+  | nil x => intro y e w q _; cases e; rfl
+  | trap _ => intro y e; cases e
+  | cons e _ ih =>
+    intro y er w q no
+    rw [List.flatMap_cons, List.mem_append, not_or] at no
+    rw [ih er no.2, MemoryInst.run_keep e no.1]
+
+/-- The facts that the instructions `A` do not change. -/
+def keepMemory (A : List MemoryInst) (F : List OldFact) : List OldFact :=
+  F.filter fun f => f.regs.all fun r => decide (r ∉ A.flatMap MemoryInst.targets)
+
+theorem FactsHold.keepMemory {env : FPEnv} {F : List OldFact} {A : List MemoryInst} {x y : World}
+    (h : FactsHold env F x.regs) (run : MemoryRuns A x (some y)) : FactsHold env (keepMemory A F) y.regs := by
+  intro f m
+  simp only [GMIR.keepMemory, List.mem_filter, List.all_eq_true, decide_eq_true_eq] at m
+  exact OldFact.holds_congr (h f m.1) fun r mr => run.keep rfl (m.2 r mr)
+
+/-! ## Simulation -/
+
+/-- `MemorySim` in one environment, with facts about the results of the old side before and after the step. -/
+def FPMemoryStep (env : FPEnv) (D : Rel) (F : List OldFact) (J : MemRel) (A B : List MemoryInst)
+    (D' : Rel) (F' : List OldFact) (J' : MemRel) : Prop :=
+  ∀ so sn mo mn, D.Holds so sn → FactsHold env F so → J.Holds so mo mn → ∀ r, MemoryRuns B ⟨sn, mn⟩ r →
+    MemoryRuns A ⟨so, mo⟩ none ∨ ∃ x y : World, MemoryRuns A ⟨so, mo⟩ (some x) ∧ r = some y ∧
+      D'.Holds x.regs y.regs ∧ FactsHold env F' x.regs ∧ J'.Holds x.regs x.mem y.mem
+
+theorem FPMemoryStep.nil (env : FPEnv) (D : Rel) (F : List OldFact) (J : MemRel) : FPMemoryStep env D F J [] [] D F J := by
+  intro so sn mo mn h f j r run
+  cases run
+  exact .inr ⟨_, _, .nil _, rfl, h, f, j⟩
+
+theorem FPMemoryStep.append {env : FPEnv} {D D₁ D₂ : Rel} {F F₁ F₂ : List OldFact} {J J₁ J₂ : MemRel}
+    {A B A' B' : List MemoryInst} (h : FPMemoryStep env D F J A B D₁ F₁ J₁)
+    (g : FPMemoryStep env D₁ F₁ J₁ A' B' D₂ F₂ J₂) : FPMemoryStep env D F J (List.append A A') (List.append B B') D₂ F₂ J₂ := by
+  intro so sn mo mn hd hf hj r run
+  rcases MemoryRuns.append_split run with ⟨b, _⟩ | ⟨y, b, b'⟩
+  · rcases h so sn mo mn hd hf hj none b with u | ⟨_, _, _, e, _⟩
+    · exact .inl (u.append_none A')
+    · cases e
+  · rcases h so sn mo mn hd hf hj (some y) b with u | ⟨x, y', a, e, d, f, j⟩
+    · exact .inl (u.append_none A')
+    · cases e
+      rcases g x.regs y.regs x.mem y.mem d f j r b' with u | ⟨x', y', a', e', rest⟩
+      · exact .inl (a.append u)
+      · exact .inr ⟨x', y', a.append a', e', rest⟩
+
+/-- **A step of the memory proof.** Each rule of `MemorySim` holds next to a site. -/
+theorem FPMemoryStep.memory {env : FPEnv} {D D' : Rel} {F : List OldFact} {J J' : MemRel} {A B : List MemoryInst}
+    (h : MemorySim D J A B D' J') : FPMemoryStep env D F J A B D' (keepMemory A F) J' := by
+  intro so sn mo mn hd hf hj r run
+  rcases h so sn mo mn hd hj r run with u | ⟨x, y, a, e, d, j⟩
+  · exact .inl u
+  · exact .inr ⟨x, y, a, e, d, FactsHold.keepMemory (x := ⟨so, mo⟩) hf a, j⟩
+
+/-- The relation of the memories after instructions without an access. It does not depend on the environment. -/
+def MemRel.forgetFP (J : MemRel) (A : List FPInst) : MemRel := A.foldl (fun J i => J.forget i.def) J
+
+/-- No range of different bytes needs a register that the instructions write. -/
+def MemRel.freeFP (J : MemRel) (A : List FPInst) : Bool := A.all fun i => J.free i.def
+
+theorem MemRel.Holds.forgetFP {env : FPEnv} : ∀ {A : List FPInst} {J : MemRel} {s t : Regs} {mo mn : MemoryState},
+    J.Holds s mo mn → Runs (compileAll env A) s (some t) → J.freeFP A = true → (J.forgetFP A).Holds t mo mn
+  | [], _, _, _, _, _, h, r, _ => by cases r; exact h
+  | i :: A, J, s, t, mo, mn, h, r, free => by
+    simp only [MemRel.freeFP, List.all_cons, Bool.and_eq_true] at free
+    cases (show Runs (i.compile env :: compileAll env A) s (some t) from r) with
+    | cons e rest =>
+      refine MemRel.Holds.forgetFP (A := A) (h.forget (fun w q no => ChoiceInst.run_keep e ?_) free.1) rest free.2
+      rw [compile_def]
+      exact no
+
+/-- **A step with a floating-point site.** It has no access, so both memories stay. -/
+theorem FPMemoryStep.sites {env : FPEnv} {D D' : Rel} {F F' : List OldFact} {J J' : MemRel} {A B : List FPInst}
+    (h : FPSim D F A B D' F') (ok : (J.freeFP A && (J.forgetFP A).implies J') = true) :
+    FPMemoryStep env D F J ((compileAll env A).map .pure) ((compileAll env B).map .pure) D' F' J' := by
+  simp only [Bool.and_eq_true] at ok
+  intro so sn mo mn hd hf hj r run
+  obtain ⟨m, rb, rfl⟩ := memoryRuns_pure.1 run
+  rcases h env so sn hd hf m rb with u | ⟨to, tn, a, e, ht, ft⟩
+  · exact .inl (memoryRuns_pure.2 ⟨none, u, rfl⟩)
+  · subst e
+    exact .inr ⟨⟨to, mo⟩, ⟨tn, mn⟩, memoryRuns_pure.2 ⟨some to, a, rfl⟩, rfl, ht, ft,
+      (hj.forgetFP a ok.1).weaken ok.2⟩
+
+/-- The steps of one block. A fact about a result holds in one block only, so there is none at the start. -/
+theorem FPMemoryStep.plain {env : FPEnv} {D D' : Rel} {F : List OldFact} {J J' : MemRel} {A B : List MemoryInst}
+    (h : FPMemoryStep env D [] J A B D' F J') : MemorySim D J A B D' J' := by
+  intro so sn mo mn hd hj r run
+  rcases h so sn mo mn hd (fun _ m => by cases m) hj r run with u | ⟨x, y, a, e, d, _, j⟩
+  · exact .inl u
+  · exact .inr ⟨x, y, a, e, d, j⟩
+
+/-! ## The accesses of a program
+
+They do not depend on the environment: a site is no access, and `compile` gives each access as it is. -/
+
+def FPMemoryProgram.states (p : FPMemoryProgram) (l : List (List (MemoryEffect × Nat))) : Bool := (p.at .none).states l
+
+def FPMemoryProgram.summary (p : FPMemoryProgram) (C : MemoryContract) : Json := (p.at .none).summary C
 
 end GMIR

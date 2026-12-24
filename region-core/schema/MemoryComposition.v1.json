@@ -291,6 +291,16 @@
          "list": "int"
         }
        },
+       "fp": {
+        "object": {
+         "rule": "str"
+        },
+        "optional": {
+         "first": "int",
+         "operand": "int",
+         "mate": "int"
+        }
+       },
        "context": {
         "object": {
          "conds": {
@@ -330,6 +340,6 @@
    }
   }
  },
- "revision": 10,
+ "revision": 11,
  "schema": "MemoryComposition/v1"
 }

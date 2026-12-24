@@ -100,6 +100,18 @@ def extremes(c, op, f, x, y, low, high):
 
 def wide(c, inst, xs, coin):
     op, f, modes = float_wide.parts(inst)
+    if modes and op in float_wide.COUNT:
+        i, o = modes
+        last = 1 if coin is None else coin[f.coins+1]
+        xs = xs[:float_wide.COUNT[op]]
+        for args in (xs, [flush(c, i, f, x) for x in xs]):
+            if op == "read":
+                bad, r = nan(c, f, args[0]), args[0]
+            else:
+                bad, r = root(c, f, *args) if op == "root" else arithmetic(c, f, op, *args)
+            yield 1 if coin is None else c.either(-last, coin[f.coins]), bad, r
+            yield last, bad, flush(c, o, f, r)
+        return
     if op == "fma":
         yield 1, *arithmetic(c, f, op, *xs)
         if f == BFLOAT:
@@ -123,9 +135,8 @@ def payloads(c, inst, xs):
     ieee = False
     if float_wide.is_wide(inst):
         op = float_wide.parts(inst)[0]
-        if op != "fma":
-            xs = xs[:2]
-            ieee = float_wide.RULES[op] == "ieee"
+        xs = xs[:float_wide.COUNT.get(op, 2)]
+        ieee = float_wide.RULES.get(op) == "ieee"
     for x in xs:
         yield nan(c, a, x), 1 if ieee else x[a.frac-1], align(x[:a.frac-1], f.frac-1)
 

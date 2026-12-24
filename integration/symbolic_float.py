@@ -214,10 +214,10 @@ def target_block(c, body, term, entry, row):
         yield guard, (term[1], [(w, max(r, rp.LOCATIONS-1), state.get((w, r), missing(w))) for w, r in term[2]])
 
 
-def execute(c, program, entry, selectors=None):
+def execute(c, program, entry, selectors=None, memory=None):
     """Guarded CFG paths. Index target choices by dynamic row and instruction."""
     order(program.blocks)
-    if selectors is not None and len(program.blocks) == 1:
+    if memory is None and selectors is not None and len(program.blocks) == 1:
         body, term = program.blocks[0]
         if term[0] == "ret" and factored(body):
             selectors.append([])
@@ -237,7 +237,7 @@ def execute(c, program, entry, selectors=None):
         # same continuation. Keep the union of their guards, including
         # every source choice. Other blocks retain the entire PHI state.
         remaining = {}
-        if term[0] == "ret":
+        if memory is None and term[0] == "ret":
             needed = set(term[2])
             for k in reversed(range(len(body))):
                 remaining[k] = sorted(needed)
@@ -245,9 +245,9 @@ def execute(c, program, entry, selectors=None):
                 needed.update(reads(body[k]))
         states = {tuple(regs.items()): guard}
         for k, inst in enumerate(body):
-            key = rp.target(inst)
+            key = None if inst[0] == "access" else rp.target(inst)
             coin = None
-            if selectors is not None and rp.is_site(inst):
+            if key is not None and selectors is not None and rp.is_site(inst):
                 width = region_float.formats(inst)[-1].coins + 2 if region_float.is_fp(inst) else key[0]
                 if len(row[k]) < width:
                     row[k] += c.word(width-len(row[k]))
@@ -258,6 +258,14 @@ def execute(c, program, entry, selectors=None):
                 raise Limit("floating-point path limit")
             for state, guard in states.items():
                 regs = dict(state)
+                if key is None:
+                    ok = memory.access_path(regs, inst[1], guard)
+                    yield c.both(guard, -ok), None
+                    path = c.both(guard, ok)
+                    if path != -1:
+                        after = tuple(regs.items())
+                        following[after] = c.either(following.get(after, -1), path)
+                    continue
                 # Every reached reading must satisfy the function range.
                 # A failing reading cannot simply be removed from the union.
                 if not rp.is_site(inst) and region_partial.limited(inst[2]):
@@ -283,7 +291,8 @@ def execute(c, program, entry, selectors=None):
         for state, guard in states.items():
             regs = dict(state)
             if term[0] == "ret":
-                yield guard, (term[1], [(w, max(r, rp.LOCATIONS-1), regs.get((w, r), missing(w))) for w, r in term[2]])
+                result = term[1], [(w, max(r, rp.LOCATIONS-1), regs.get((w, r), missing(w))) for w, r in term[2]]
+                yield guard, result if memory is None else (*result, regs.get("writes", ()))
                 continue
             if term[0] == "br":
                 edges = [(guard, *term[1:])]
@@ -359,6 +368,34 @@ def modeled_arms(target, selectors):
     return preferred
 
 
+def projected(c, paths, k):
+    """Existentially merge guards with identical observations of register k."""
+    guards = {}
+    for g, x in paths:
+        if g != -1:
+            key = None if x is None else (x[0], (x[1][k],))
+            guards[key] = c.either(guards.get(key, -1), g)
+    return [(g, x) for x, g in guards.items()]
+
+
+def separation(c, left, right):
+    """One target outcome must differ from every compatible source outcome."""
+    if len(left)*len(right) > 20000:
+        # A single distinguishing register suffices. Keep all paths, including
+        # UB, and require the original joint Lean check on the resulting model.
+        sizes = {len(x[1]) for paths in (left, right) for _, x in paths if x is not None}
+        if len(sizes) != 1 or min(sizes) < 2:
+            raise Limit("floating-point observation pairs")
+        goals = [separation(c, projected(c, left, k), projected(c, right, k)) for k in range(min(sizes))]
+        return c.any(g for g, _ in goals), goals[0][1]
+    clash_all = c.all(c.either(-c.both(g, h), clash(c, x, y))
+                      for g, x in left for h, y in right if g != -1 and h != -1)
+    returns = c.any(g for g, x in right if x is not None)
+    undefined = c.any(g for g, x in right if x is None)
+    goal = c.all((c.any(g for g, _ in left), clash_all, c.xor(returns, undefined)))
+    return goal, returns
+
+
 def solve(source, target, inputs, budget):
     if rp.shared_storage(name for name, _ in inputs):
         raise Unsupported("overlapping entry registers")
@@ -367,13 +404,7 @@ def solve(source, target, inputs, budget):
     regs = dict(entry.values())
     left = list(execute(c, source, regs))
     right = list(execute(c, target, regs, selectors))
-    if len(left)*len(right) > 20000:
-        raise Limit("floating-point observation pairs")
-    clash_all = c.all(c.either(-c.both(g, h), clash(c, x, y))
-                      for g, x in left for h, y in right if g != -1 and h != -1)
-    returns = c.any(g for g, x in right if x is not None)
-    undefined = c.any(g for g, x in right if x is None)
-    goal = c.all((c.any(g for g, _ in left), clash_all, c.xor(returns, undefined)))
+    goal, returns = separation(c, left, right)
     if goal == -1:
         return None
     model = c.solve(goal, budget, prefer=modeled_arms(target, selectors))

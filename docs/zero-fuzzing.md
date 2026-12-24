@@ -11,6 +11,33 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## Phase 2.9 Dcore
+
+These functions use the existing instruction families and solver. The paths in
+this table are under `integration/`. Evidence reconstruction starts from the
+snapshots. A solver model alone gives no verdict.
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `region_float_lanes.literals` | f | Copy the bits of a direct, earlier scalar literal in the same block. |
+| `region_float.compared`, `separate`, `expanded`, `written` | f | Lower the actual operands, preserving the instruction owner and common reads. |
+| `region_choice.sharing` | f | Check the consumer of a derived comparison read. |
+| `region_float_search.FloatComposer.values`, `rows`, `arrange` | f, a | Match definitions, choice positions, constants and extension operands. Lean checks every relation. |
+| `region_compose.Composer.facts`, `region_plan.Window.pair_outside` | f, a | Keep related physical lanes and match unique inputs by value number. Lean checks the frame and the rewritten window. |
+| `region_memory_search.Planner.block`, `Memory.forget`, `Memory.after` | f | Retain available site facts only until a conflicting write or the block end. |
+| `region_float_memory_search.pairing` | a, f | Match the two operation shapes or a proved flag weakening. |
+| `region_float_memory_search.extends` | a | Check the format and mode prerequisites of a round trip. |
+| `region_float_memory_search.steps` | a, f | Derive candidate steps from related inputs, prior conversions and equal results. Lean checks `FPMemoryStep`. |
+| `float_wide.number`, `outcomes`, `selected`, `choices` | b, g | Evaluate the mode readings and flush alternatives of the operands. Lean covers the union in `FPWide`. |
+| `symbolic_float_sites.wide`, `symbolic_float.execute` | b | Encode each rounding and execute guarded instructions with a shared register and write state. |
+| `symbolic_float.projected`, `separation`, `solve` | b, c | A disjoint projection suffices to propose a large vector clash. Lean checks the entire return. |
+| `symbolic_float_memory.SiteMemory.access_path`, `read`, `observe` | b | Guard Phase 2.8 accesses, aliasing, writes and observable bytes on the same path. |
+| `symbolic_memory.query`, `symbolic_float_memory.joint` | b, c | Solve for one entry state, target choices and byte probes separating joint outcomes. `FPMemoryProgram.refuted_of_refutes` checks the witness. |
+
+Named fixed regressions, the quantified Lean results and the exact symbolic
+constraints replace the draft request for generated comparisons. No search
+reads a regression input.
+
 ## P0 acceptance on 24 December 2026
 
 The pre-P0 revision is `cc0fd0c8158e7632417e56125bda991b3a58953b`.

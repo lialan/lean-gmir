@@ -54,14 +54,14 @@ def same4 : List FPInst := copies 32 [(0, q0), (1, q1), (2, q2), (3, q3), (q0, 0
 
 /-- `fmul %0, <x, y>`. -/
 def scaled (x y : BitVec 16) : List FPInst :=
-  copies 16 [(0, h0), (1, h1)] ++ det [⟨16, 2, .lit x⟩, ⟨16, 3, .lit y⟩] ++ copies 16 [(4, 2), (5, 3)] ++
+  copies 16 [(0, h0), (1, h1)] ++ det [⟨16, 2, .lit x⟩, ⟨16, 3, .lit y⟩] ++ det [⟨16, 4, .lit x⟩, ⟨16, 5, .lit y⟩] ++
     [.arith .mul .half 6 0 4, .arith .mul .half 7 1 5] ++ copies 16 [(h0, 6), (h1, 7)]
 
 /-- `fadd %0, <-0, -0, z, -0>`. -/
 def added (z : BitVec 32) : List FPInst :=
   copies 32 [(0, q0), (1, q1), (2, q2), (3, q3)] ++
     det [⟨32, 4, .lit 0x80000000⟩, ⟨32, 5, .lit 0x80000000⟩, ⟨32, 6, .lit z⟩, ⟨32, 7, .lit 0x80000000⟩] ++
-    copies 32 [(8, 4), (9, 5), (10, 6), (11, 7)] ++
+    det [⟨32, 8, .lit 0x80000000⟩, ⟨32, 9, .lit 0x80000000⟩, ⟨32, 10, .lit z⟩, ⟨32, 11, .lit 0x80000000⟩] ++
     [.arith .add .single 12 0 8, .arith .add .single 13 1 9, .arith .add .single 14 2 10,
      .arith .add .single 15 3 11] ++ copies 32 [(q0, 12), (q1, 13), (q2, 14), (q3, 15)]
 

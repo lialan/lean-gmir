@@ -43,7 +43,7 @@ class Entry:
         self.cells[key] = byte, read, write
         return self.cells[key]
 
-    def witness(self, model, old, new):
+    def witness(self, model, fuel, coins):
         cells, rows = {}, {}
         for (store, addr), (byte, read, write) in self.cells.items():
             key = store, value(model, addr)
@@ -51,7 +51,7 @@ class Entry:
             if read in model:
                 rows[key] = 2 if write in model else 1
         return dict(rows=[[*k, 1, v] for k, v in rows.items()], cells=[[*k, v] for k, v in cells.items()],
-                    probes=[list(k) for k in cells], fuel=old.fuel, coins=new.target_coins(model))
+                    probes=[list(k) for k in cells], fuel=fuel, coins=coins)
 
 
 class Memory:
@@ -104,7 +104,7 @@ class Memory:
 
 
 def query(graphs, contract, budget, check=True):
-    from symbolic_float_memory import WholeMemory, linear
+    from symbolic_float_memory import WholeMemory, linear, joint
 
     part = contract.get("memory", {})
     if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract) or contract["events"]
@@ -112,6 +112,13 @@ def query(graphs, contract, budget, check=True):
             or part.get("accesses") != "modeled" or part["premises"] or part["frames"]):
         raise Unsupported("memory contract, premises or placement")
     sides, _ = region_memory.programs(graphs, contract, refute=True)
+    if sides["old"].FLOATS:
+        result = joint(sides, contract, budget)
+        if check and result["status"] == "candidate":
+            inputs = result["inputs"]
+            result["facts"] = evaluate_for("check-model", inputs, lambda: region_memory.check_refutation(
+                graphs, inputs, result["ends"], result["memory"], contract))
+        return result
     for s, p in sides.items():
         if (any(i[0] != "access" and type(i[0]) is str for insts, _ in p.blocks for i in insts)
                 or any("lanes" in e for e in p.found.values()) or region_partial.joined_lanes(p, graphs[s])):
@@ -137,7 +144,7 @@ def query(graphs, contract, budget, check=True):
     model = c.solve(goal, budget, prefer=prefer)
     if model is None:
         return dict(status="none", reason="unsatisfiable memory witness constraint")
-    inputs, witness = registers(entry, model), ram.witness(model, old, new)
+    inputs, witness = registers(entry, model), ram.witness(model, old.fuel, new.target_coins(model))
     ends = dict(old=dict(kind="returns"), new=dict(kind="undefined" if new.ub in model else "returns"))
     facts = {}
     if check:

@@ -11,12 +11,11 @@ integration/float_ops.py has the three operations with an expression of their ow
   formats, as in `G_FPEXT:f16:f32`. In a denormal mode that is not the default one it also names the modes, as in
   `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee`. region_float.py gives them a site.
 * G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT also have a site, with a key such as `G_FADD:f32`. They never trap: a division
-  by zero has a result. They have a meaning in the default denormal modes only.
+  by zero has a result. The site records the denormal modes.
 * G_FMA and the eight minimum and maximum operations also have a site (float_wide.py). The key of a minimum or maximum operation
   names its modes, as in `G_FMINNUM:f32:preservesign:preservesign`. The pin does not say if the operation obeys them (the open point
   `flush-minmax` of docs/phase29/forms.json), so a claim holds for both readings. In `bf16` the legalizer makes three steps with
-  three flushes, so another mode is refused there (WAITS FOR 29-D). WAITS FOR 29-Dcore: other modes for G_FMA, G_FMAD and the
-  arithmetic.
+  three flushes, so another mode is refused there (WAITS FOR 29-D). The other formats use FPModed for arithmetic and G_FMA.
 * G_FMAD is G_FMUL and then G_FADD, with one rounding each (GenericOpcodes.td, `LegalizerHelper::lowerFMad`). So it becomes these
   two instructions (`fmad_steps` in GMIR/FPWideRules.lean). They read a register without a value one time: `ChoiceProgram.uses` in
   region_choice.py gives the sum the value that the product selected.
@@ -30,7 +29,7 @@ integration/float_ops.py has the three operations with an expression of their ow
   `G_SITOFP:i32:bf16` if the integer is too wide for them.
 
 A form without a stated meaning keeps an unknown effect, and its reason names the gap. So it blocks each verdict: a type
-without a format, an undef operand, an operation with a choice in a function with floating-point lanes, an environment that is
+without a format, an undef operand, an environment that is
 dynamic or not known (float_env.py), and an instruction that reads or changes the environment.
 """
 import float_arith
@@ -226,6 +225,10 @@ def wide_numbers(x, read):
 
 def wide_lean(x):
     f, given = FORMATS[x.a], [MODES[m] for m in modes(x)]
+    if given and x.op in float_wide.COUNT:
+        from region_float import moded
+        return (f"fun s n => siteValue₃ {x.w} ((FPWide.moded {' '.join(given)} {moded(x.op)} {f.lean}).run env) (n % 2 ^ {f.coins + 2}) "
+                f"{' '.join(f'(s {w} {r})' for w, r in wide_operands(x))}")
     op = f"(FPWide.{' '.join(['extremeIn', *given]) if given else 'extreme' if x.op != 'fma' else ''}{' .' * (x.op != 'fma')}{x.op} {f.lean})"
     return f"fun s n => siteValue₃ {x.w} ({op}.run env) (n % 2 ^ {f.coins + (x.op != 'fma') + bool(given)}) {' '.join(f'(s {w} {r})' for w, r in wide_operands(x))}"
 
@@ -272,7 +275,7 @@ FAMILY = Family(
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
            "test_float_minmax", "test_fastmath", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory",
-           "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
+           "test_float_joined", "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
            "tests/RegionFloatMemory.lean", "tests/RegionFused.lean", "tests/RegionFastMath.lean"),
     document="docs/families/floats.md",
@@ -280,7 +283,7 @@ FAMILY = Family(
             "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
             "GMIR/FPArithRules.lean", "GMIR/FPExtreme.lean", "GMIR/FPExtremeMode.lean", "GMIR/FPFused.lean", "GMIR/FPWide.lean",
             "GMIR/FPWideRules.lean", "GMIR/FPFlag.lean", "GMIR/FPFlagRules.lean", "GMIR/FPGuard.lean", "GMIR/ChoiceGhost.lean",
-            "GMIR/FPFacts.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
+            "GMIR/FPFacts.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean", "GMIR/FPMemoryRefute.lean", "GMIR/FPModed.lean"),
     lower=lower,
     project=project,
 )

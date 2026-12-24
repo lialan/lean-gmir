@@ -1,13 +1,12 @@
 """Floating-point values in sequential memory (Phase 2.9, D2: 29D05 to 29D08).
 
 `Model` compares each expected result with the independent interpreter of tests/float_text_model.py: it reads a fused access
-directly, and does not know the expansion of region_float_access.py. `Import` tests the reader. `Production` uses `gmir diff`,
-strict replay and changed evidence. `Lean` checks tests/RegionFloatMemory.lean.
+directly, and does not know the expansion of region_float_access.py. `Import` tests the reader. `Production` checks legality,
+`Replay` uses `gmir diff` and strict replay, and `Tampering` checks changed evidence. `Lean` checks tests/RegionFloatMemory.lean.
 """
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import tempfile
 import unittest
@@ -19,7 +18,7 @@ import region_fixtures as fx
 import region_float_access
 import region_memory
 from mir import Invalid
-from region_float import environment, Unsupported
+from region_float import Unsupported
 from region_float_memory import pair_of
 from region_replay import project
 from test_region_replay import edit, reseal
@@ -53,15 +52,36 @@ class Model(float_pairs.Model, unittest.TestCase):
         value = {"store_truncates_f16": 0x3F803000, "store_truncates_bf16": 0x3F80C000,
                  "joint_two_choices": 0x7FC00000, "joint_one_choice": 0x7FC00000,
                  "joint_zero": 0, "joint_zero_memory": 0}.get(name, 0x3F800000)
-        inputs = {"$vgpr0": value, "$vgpr0_vgpr1": 0x3FF0020000400000,
+        inputs = {"$vgpr0": value, "$vgpr0_vgpr1": 0x3FF0020008000000,
                   "$vgpr2_vgpr3": source, "$vgpr4_vgpr5": dest}
         return inputs, tuple(memory.items()), dict.fromkeys(memory, 2)
+
+    def test_access_modes(self):
+        """The exact normal 1 needs no rounding or flush in any of the five pairs of formats."""
+        import struct
+        ones = {"f16": struct.pack("<e", 1), "bf16": bytes.fromhex("803f"), "f32": struct.pack("<f", 1),
+                "f64": struct.pack("<d", 1)}
+        rights = {base + k: 2 for base in (0x1000, 0x2000) for k in range(8)}
+        for name, (old, new, want, _) in cases.ENVIRONMENT.items():
+            if want:
+                ty, narrow = name.split("_")[-2:]
+                word = int.from_bytes(ones[ty], "little")
+                inputs = {cases.PLACE[ty]: word, "$vgpr2_vgpr3": 0x1000, "$vgpr4_vgpr5": 0x2000}
+                bits = ones[narrow]
+            else:
+                # 0x8001 gives -2^-24 or -0 under preservesign. Neither is +0.
+                inputs, bits = {"$vgpr2_vgpr3": 0x1000}, bytes.fromhex("0180")
+                import float_model
+                self.assertEqual(set(float_model.convert("f16", "f32", 0x8001,
+                                     float_model.target_for("preservesign, float: ieee"))), {0x80000000})
+            memory = {**dict.fromkeys(rights, 0xaa), **dict(enumerate(bits, 0x1000))}
+            self.assertEqual(float_text_model.refines(old, new, inputs, memory, rights), want, name)
 
     def test_equal_registers_do_not_hide_the_memory(self):
         """29D07 and 29D08: the returned registers agree in each result, and a byte does not. Then the other way."""
         rights = dict((0x2000 + k, 2) for k in range(8))
         cells = tuple((0x2000 + k, 0) for k in range(8))
-        for name, value, part in (("store_rounds_twice", 0x3FF0020000400000, 1), ("joint_zero_memory", 0, 1), ("joint_zero", 0, 0)):
+        for name, value, part in (("store_rounds_twice", 0x3FF0020008000000, 1), ("joint_zero_memory", 0, 1), ("joint_zero", 0, 0)):
             old, new, _ = cases.CHOICES[name]
             place = "$vgpr0_vgpr1" if name == "store_rounds_twice" else "$vgpr0"
             state = dict([(place, value), ("$vgpr4_vgpr5", 0x2000)]), cells, rights
@@ -109,19 +129,11 @@ class Import(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(Unsupported, reason):
                 programs(lines, lines)
 
-    def test_a_pair_that_waits_has_a_reason(self):
-        """The function has another denormal mode. Without the attribute, the same text has a program."""
-        for name, (old, new, _, attribute, reason) in cases.WAITS.items():
-            for lines in (old, new):
-                text = fx.module({"f": lines})
-                if attribute:
-                    changed = text.replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ")
-                    self.assertNotEqual(changed, text)
-                    pair_of([text, text], "f")
-                    text = changed
-                with self.subTest(name=name), self.assertRaises(Unsupported) as gap:
-                    pair_of([text, text], "f")
-                self.assertRegex(environment(text, "f") if attribute else str(gap.exception), re.escape(reason))
+    def test_the_mode_must_agree_with_machine_function_info(self):
+        text = fx.module({"f": cases.TWO_STEPS[0]})
+        changed = text.replace("attributes #0 = { ", "attributes #0 = { denormal_fpenv(float: preservesign) ")
+        with self.assertRaisesRegex(Unsupported, "fp-environment-mismatch"):
+            pair_of([changed, changed], "f")
 
     def test_invalid_forms(self):
         for name, lines in cases.INVALID.items():
@@ -155,24 +167,10 @@ class Import(unittest.TestCase):
 class Production(float_pairs.Pairs, unittest.TestCase):
     CASES = cases
 
-    def test_verdicts_0(self):
-        self.share(0, 2)
+    def test_machine_verifier(self):
+        self.legal()
 
-    def test_verdicts_1(self):
-        self.share(1, 2)
-
-    def test_no_verdict_for_a_pair_that_waits(self):
-        """One run for each attribute, because the attribute belongs to the complete module."""
-        for attribute in sorted({c[3] for c in cases.WAITS.values()}):
-            pairs = {n: c[:3] for n, c in cases.WAITS.items() if c[3] == attribute}
-            with tempfile.TemporaryDirectory() as tmp:
-                rows = self.report(Path(tmp), pairs, attribute)
-            for name, row in rows.items():
-                with self.subTest(name=name):
-                    self.assertNotIn((row["function"] or {}).get("status"), float_pairs.DECIDED, row)
-                    self.assertNotIn(row["status"], (*float_pairs.DECIDED, "NO_GMIR_CHANGE"), row)
-
-    def test_no_verdict_for_a_choice_or_a_gap(self):
+    def test_no_verdict_for_a_gap(self):
         self.undecided(cases.copied("i32"))
 
 
@@ -245,6 +243,31 @@ class Tampering(float_pairs.Pairs, unittest.TestCase):
                     self.assertNotIn('"status": "ACCEPTED"', again.stdout)
                     # The rejection is about the graph of the old side, and not about a digest or a crash.
                     self.assertIn("graph.old.json", again.stdout + again.stderr)
+
+    def test_joint_certificate(self):
+        """The two different NaNs are essential. A common default choice cannot refute forwarding."""
+        pairs = {n: cases.CHOICES[n] for n in ("joint_two_choices", "joint_forward")}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            rows = self.report(d, pairs)
+            self.verdicts(rows, pairs)
+            for name, change, file in (
+                ("joint_two_choices", lambda doc: doc["memory"].update(probes=[]), "refutation.json"),
+                ("joint_two_choices", lambda doc: doc["memory"].update(coins=[
+                    [0] * len(row) for row in doc["memory"]["coins"]]), "refutation.json"),
+                ("joint_forward", lambda doc: next(s for s in doc["blocks"][0]["steps"] if "fp" in s)["fp"].update(
+                    rule="extend"), "memory.json")):
+                with self.subTest(name=name, file=file):
+                    copy = d / ("changed" + str(len(list(d.iterdir()))))
+                    shutil.copytree(d / "out", copy)
+                    path, = (copy / "evidence").glob("*-" + name)
+                    self.assertEqual(json.loads((path / "contract.json").read_text())["memory"]["interference"], "no-other-agent")
+                    edit(path, file, change)
+                    reseal(path)
+                    replay = gmir("replay", "--evidence", copy, "--strict")
+                    self.assertNotEqual(replay.returncode, 0, replay.stdout)
+                    self.assertNotIn("Traceback", replay.stdout + replay.stderr)
+                    self.assertNotIn('"status": "ACCEPTED"', replay.stdout)
 
     def test_changed_evidence_is_rejected(self):
         """The contract states what an observer sees and names the interference assumption."""

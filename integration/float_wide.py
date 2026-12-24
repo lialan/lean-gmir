@@ -3,8 +3,9 @@
 The search and the tests use it, and a proof never does. An outcome is a number, or None for a NaN of the operands. `outcomes`
 lists them for ALL readings of the open points `bf16-fused`, `minnum-zero`, `minnum-snan` and `flush-minmax` of
 docs/phase29/forms.json, so a result that depends on a reading has more than one outcome. `modes` is the input mode and the output
-mode of a minimum or maximum operation, or () for the default ones (`FPWide.extremeIn`). tests/test_region_fused.py and
-tests/test_float_minmax.py compare this file with an independent reference and with Lean.
+mode of a minimum or maximum operation, or () for the default ones (`FPWide.extremeIn`). The arithmetic operations and the operand of a
+comparison are here only with modes (`FPWide.moded`, GMIR/FPModed.lean). tests/test_region_fused.py, tests/test_float_minmax.py and
+tests/test_float_flush.py compare this file with an independent reference and with Lean.
 
 G_FMAD has no site: region_float.py writes it as G_FMUL and then G_FADD (`fmad_steps` in GMIR/FPWideRules.lean).
 """
@@ -18,6 +19,10 @@ WIDE = {"G_FMA": "fma", **EXTREMA}
 FUSED = ("G_FMA", "G_FMAD")     # They have three operands.
 # `FPExtreme.rule`: the treatment of a NaN.
 RULES = {"minnum": "num", "minnum_ieee": "ieee", "minimum": "propagate", "minimumnum": "number"}
+# The opcode -> the operation of `GMIR.FPModed`. `FP_READ` is the operand of a G_FCMP. Only families/floats.py writes it.
+READ = "FP_READ"
+MODED = {**float_arith.BINARY, "G_FSQRT": "root", "G_FMA": "fma", READ: "read"}
+COUNT = {**dict.fromkeys(float_arith.BINARY.values(), 2), "root": 1, "fma": 3, "read": 1}
 RULES |= {name.replace("min", "max", 1): rule for name, rule in RULES.items()}
 # `FPExtreme.relaxes`: the operation on the left can become the one on the right.
 RELAXED = {"minnum": "minimumnum", "maxnum": "maximumnum"}
@@ -58,14 +63,27 @@ def pick(f, maximum, x, y):
 
 def nan_operands(op, f, xs):
     """`FPWide.ins`: an IEEE operation first makes its NaN operands quiet."""
-    xs = xs if op == "fma" else xs[:2]
+    xs = xs[:COUNT.get(op, 2)]
     return [f.nan(f.sign(x), 1, f.payload(x)) if RULES.get(op) == "ieee" and f.is_nan(x) else x for x in xs]
+
+
+def number(op, f, xs):
+    """`FPModed.value`: the number for the operands, or None."""
+    xs = xs[:COUNT[op]]
+    if any(map(f.is_nan, xs)):
+        return None
+    if op == "read":
+        return xs[0]
+    return fused(f, *xs) if op == "fma" else float_arith.square_root(f, *xs) if op == "root" else float_arith.arithmetic(op, f, *xs)
 
 
 def outcomes(op, f, xs, low=True, high=True, last=True, modes=()):
     """`FPWide.outcomes`. `low` and `high` are the bits of a choice number that select a number, and `last` flushes a result."""
     if modes:
         given, out = modes
+        if op in COUNT:
+            read = [number(op, f, xs), number(op, f, [flushed(given, f, x) for x in xs])]
+            return [*([] if last and not high else read), *(v if v is None else flushed(out, f, v) for v in read if last)]
         read = outcomes(op, f, [flushed(given, f, x) for x in xs], low, high)
         return [*outcomes(op, f, xs, low, high), *read, *(v if v is None else flushed(out, f, v) for v in read if last)]
     x, y, z = xs
@@ -117,11 +135,16 @@ def choices(op, f, xs, modes=()):
         return range(1)
     count = len(float_arith.nans(f, nan_operands(op, f, xs)))
     small = [0, 1, *(8 * k + 2 * case + s for k in range(count) for case in (1, 2) for s in (0, 1))]
-    return [n | bit << f.coins for bit in range(1 if op == "fma" else 4 if modes else 2) for n in small]
+    return [n | bit << f.coins for bit in range(4 if modes else 1 if op == "fma" else 2) for n in small]
 
 
 def run(op, f, xs, n, modes=(), zeros=False, signaling=False, doubled=False, obeyed=False):
     """`FPWide.run` for a target without extra payloads, in one reading of the open points. `obeyed` is `FPEnv.flushed`."""
+    if modes and op in COUNT:
+        value = number(op, f, [flushed(modes[0], f, x) for x in xs] if obeyed else xs)
+        if value is None:
+            return nan_result(f, (), float_arith.nans(f, nan_operands(op, f, xs)), n % (1 << f.coins))
+        return flushed(modes[1], f, value) if n >> f.coins + 1 & 1 else value
     if modes and obeyed:
         value = run(op, f, [flushed(modes[0], f, x) for x in xs], n, (), zeros, signaling)
         return flushed(modes[1], f, value) if n >> f.coins + 1 & 1 else value

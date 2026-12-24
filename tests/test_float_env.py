@@ -72,19 +72,16 @@ class Environment(unittest.TestCase):
         for attribute in ("preservesign|ieee", "ieee|preservesign", "preservesign"):
             program(MODE_CASES["canonicalize_flush"][2], attribute)
 
-    def test_arithmetic_and_a_comparison_need_the_default_mode(self):
-        """The two sources agree, so only the mode is the gap. GMIR has no meaning for these operations in another mode."""
+    def test_arithmetic_and_comparisons_read_static_modes(self):
         root = wide("f32", "$vgpr0", "%1:_(f32) = G_FSQRT %0", result="%1")
         for lines in (test("f32", fcmp("f32", "oeq")), root, *(
                 binary("f32", op, "1.0") for op in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"))):
-            program(lines, "ieee|ieee")
-            for attribute in ("preservesign", "positivezero", "dynamic", "float: preservesign", "ieee|preservesign"):
+            for attribute in ("preservesign", "positivezero", "float: preservesign", "ieee|preservesign"):
                 with self.subTest(line=lines[-3], attribute=attribute):
-                    float_env.read(snapshot(lines, attribute), "f")
-                    with self.assertRaisesRegex(Unsupported, "fp-environment: a denormal mode"):
-                        program(lines, attribute)
-                    with self.assertRaises(Unsupported):
-                        Program(region_replay.project(snapshot(lines, attribute), "f", "old")[2].doc)
+                    doc = region_replay.project(snapshot(lines, attribute), "f", "old")[2].doc
+                    self.assertEqual(rf.FPProgram(doc).echo(), program(lines, attribute).echo())
+            with self.assertRaisesRegex(Unsupported, "dynamic"):
+                program(lines, "dynamic")
 
     def test_an_access_to_the_environment_has_no_program(self):
         """29A12: the import names the instruction. Nothing uses its result."""

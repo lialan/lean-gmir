@@ -131,8 +131,21 @@ def convert(src, dst, x, target):
 
 def arithmetic(op, fmt, xs, target):
     """The result of one operation, or each permitted NaN."""
-    found = ARITHMETIC[op](fmt, *xs)
-    return [found] if found != ref.NAN else nans(fmt, xs, target)
+    return in_mode(lambda ys: ARITHMETIC[op](fmt, *ys), fmt, xs, target)
+
+
+def read(fmt, x, target):
+    """LangRef.md, "denormal_fpenv": the operation reads a subnormal operand as a zero. No text says that each instruction of an
+    expansion does this, so it is a reading."""
+    return flush(target.modes(fmt)[1], fmt, x) if target.obeyed else x
+
+
+def in_mode(calculate, fmt, xs, target, extra=()):
+    """The results of an operation in the denormal modes of its format. A flush of the result is a permission."""
+    found = calculate([read(fmt, x, target) for x in xs])
+    if found == ref.NAN:
+        return nans(fmt, xs, target._replace(extra=target.extra + extra))
+    return list(dict.fromkeys([found, flush(target.modes(fmt)[0], fmt, found)]))
 
 
 def nans(fmt, xs, target):
@@ -151,14 +164,14 @@ def wide(op, fmt, xs, target):
     if op == "G_FMAD":
         return list(dict.fromkeys(y for p in arithmetic("G_FMUL", fmt, xs[:2], target) for y in arithmetic("G_FADD", fmt, [p, xs[2]], target)))
     if op == "G_FMA":
-        if any(nan(fmt, x) for x in xs):
-            found = ref.NAN
-        elif fmt == "bf16" and target.doubled:
-            found = ref.fma("f32", *(ref.convert("bf16", "f32", x) for x in xs))
-            found = found if found == ref.NAN else ref.convert("f32", "bf16", found)
-        else:
-            found = ref.fma(fmt, *xs)
-        return [found] if found != ref.NAN else nans(fmt, xs, target._replace(extra=target.extra + target.fused))
+        def fused(ys):
+            if any(nan(fmt, y) for y in ys):
+                return ref.NAN
+            if fmt == "bf16" and target.doubled:
+                found = ref.fma("f32", *(ref.convert("bf16", "f32", y) for y in ys))
+                return found if found == ref.NAN else ref.convert("f32", "bf16", found)
+            return ref.fma(fmt, *ys)
+        return in_mode(fused, fmt, xs, target, target.fused)
     if target.obeyed:
         # LangRef.md, "denormal_fpenv": a subnormal operand is a zero, and a subnormal result can become a zero.
         out, given = target.modes(fmt)
@@ -324,7 +337,7 @@ def outcomes(lines, entry, target, *, undef=None):
             elif WIDE.fullmatch(op):
                 values = wide(op, ty, [regs[a] for a in args], target)
             elif op == "G_FCMP":
-                values = [int(ref.compare(src, re.search(r"floatpred\((\w+)\)", code)[1], x, regs[args[1]]))]
+                values = [int(ref.compare(src, re.search(r"floatpred\((\w+)\)", code)[1], *(read(src, y, target) for y in (x, regs[args[1]]))))]
             elif op == "G_IS_FPCLASS":
                 values = [int(code.split(", ")[1]) >> ref.class_bit(src, x) & 1]
             elif op == "G_FCOPYSIGN":

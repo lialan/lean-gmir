@@ -165,10 +165,10 @@ module must not import a reference.
 
 ## Memory contract (29G05)
 
-The contract of Phase 2.8 is not accepted at this base. `memoryInterface` in the ledger freezes what this phase needs: exact
+Dcore reuses the accepted Phase 2.8 contract. `memoryInterface` in the ledger freezes what this phase needs: exact
 bytes, a joint observation of registers and memory from one execution, refused effects, and a named interference assumption.
 `G_FPEXTLOAD` is the load and `G_FPEXT`, and `G_FPTRUNCSTORE` is `G_FPTRUNC` and the store. There is no second storage
-model. The confirmation of the reuse has the status `WAITS FOR 2.8`, and stage 29-Dcore closes it.
+model. See [vectors and memory](vectors-memory.md) for the joint observation and strict replay tests.
 
 Only 29D05 to 29D08 need memory. 29A01 to 29C15, 29D01 to 29D04, 29D09 and 29D10 can proceed without it.
 
@@ -184,14 +184,14 @@ file, the line and the text of each marker.
 | 2.7 A, 2.7 | Stale when the formal stage 27-A is accepted | 29-C (8), 29-B (1) |
 | 2.9 A3 | Closed inside the phase | 29-A (9) |
 | 2.9 C1 | Closed inside the phase | 29-C (1) |
-| 2.9 D1, 2.9 D2 | Valid. D2 has no atomic operations | 29-Dcore (9 and 2) |
+| 2.9 D1, 2.9 D2 | Integrated. D2 has no atomic operations | 29-Dcore (9 and 2) |
 | 29G, a source for `bf16` fused operations | Closed here with the first open point | 29-G (2) |
 | 27 C | A marker of Phase 2.8 about vector stores | Not a part of this phase (4) |
 
-`openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. A comparison, an arithmetic
-operation, `G_FMA`, `G_FMAD` or an operation with a fast-math flag in another denormal mode than the default one has no verdict, and
-stage 29-Dcore closes it. Stage 29-D closes `G_FCANONICALIZE` and the minimum and maximum operations of `bf16` in such a mode, and
-the functions that need a fact and a rewrite of a flag.
+`openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. Dcore adds static
+denormal modes for comparisons and arithmetic, including separate product and sum sites for `G_FMAD`. Stage 29-D owns
+the remaining bf16 intermediate steps, non-default zero-sign rewrites, range proofs next to memory sites and functions
+that need both a fact and a flag rewrite.
 
 ## Rules for the later stages
 

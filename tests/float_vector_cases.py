@@ -5,7 +5,7 @@ The expected results come from LangRef.md and GenericOpcode.md at the model pin,
 
 `BITS` has functions without a choice. `gmir diff` decides them, and strict replay accepts the evidence. `CHOICES` has
 functions with a NaN choice or a rounding. tests/RegionFloatVector.lean has a theorem with the name of each one, for each
-`FPEnv`. They get no function verdict (WAITS FOR 2.6 C2). `WITNESS` has an input that separates each wrong pair of
+`FPEnv`. They also have a function verdict and strict replay. `WITNESS` has an input that separates each wrong pair of
 `CHOICES`: location -> value.
 """
 V2H, V2B, V2F = ("<2 x f16>", "$vgpr0"), ("<2 x bf16>", "$vgpr0"), ("<2 x f32>", "$vgpr0_vgpr1")

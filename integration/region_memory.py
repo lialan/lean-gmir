@@ -78,7 +78,8 @@ from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, unde
 from region_core import evidence, schema
 from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
-from region_core.storage import clashing
+from region_float import floating, is_fp
+from region_program import shared_storage
 from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
                             lean_list, lean_term, location, run_lean, target, triples, width)
 from target import byte_order
@@ -672,7 +673,10 @@ def programs(graphs, request, refute=False):
     memory, given = memory_contract([graphs["old"], graphs["new"]], ()), request.get("memory")
     require(memory and given and given.get("layout") == LAYOUT and "addressSpaces" in given, "contract.memory")
     require(dict(given, premises=[]) == dict(memory, layout=LAYOUT, addressSpaces=given["addressSpaces"]), "contract.memory")
-    return {s: MemoryProgram(region_bulk.reading(graphs[s], (s == "old") == refute), memory, whole=s == "old")
+    kind = MemoryProgram
+    if any(floating(graphs[s]) for s in ("old", "new")):
+        from region_float_memory import FPMemoryProgram as kind
+    return {s: kind(region_bulk.reading(graphs[s], (s == "old") == refute), memory, whole=s == "old")
             for s in ("old", "new")}, memory
 
 
@@ -685,6 +689,9 @@ def range_lines(sides):
     """The theorems that no execution of a side leaves the range of an operation, or no lines if no operation has one."""
     if not region_partial.needs_check(*sides.values()):
         return []
+    if sides["old"].FLOATS:
+        import region_float_memory
+        region_float_memory.require_total(sides)
     out = []
     for s in ("old", "new"):
         try:
@@ -733,7 +740,9 @@ RULES = {
     # GMIR/MemoryBulk.lean
     "passed": (1, 0), "safe": (0, 1), "distant": (0, 0), "rewrite": (1, 0), "between": (1, None),
     # GMIR/MemoryChoice.lean
-    "dead": (0, 0), "fadeBytes": (0, 0), "fill": (1, 0)}
+    "dead": (0, 0), "fadeBytes": (0, 0), "fill": (1, 0),
+    # GMIR/FPMemory.lean. region_float_memory.py has its fields, and region_float.py tests the numbers of instructions.
+    "fp": (None, None)}
 DECIDE = "(by decide +kernel)"
 
 
@@ -799,8 +808,13 @@ def lean_test(row):
 
 
 def lean_kinds(rows):
-    """`MemoryInst` terms of named instructions: (name, kind)."""
-    return [{"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind] for n, kind in rows]
+    """`MemoryInst` terms of named instructions: (name, kind). A floating-point site needs the environment `env`."""
+    return [{"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})", "fp": f".pure ({n}.compile env)"}[kind]
+            for n, kind in rows]
+
+
+def kind_of(inst):
+    return "access" if inst[0] == "access" else "fp" if is_fp(inst) else "site" if is_site(inst) else "pure"
 
 
 def equations(row, instruction):
@@ -997,7 +1011,9 @@ def lean_programs(sides, memory, stated=True):
     """Definitions of the contract, of each instruction and of both programs. An instruction has a name of its own.
 
     Without `stated`, the text does not say which accesses of MIR the programs have."""
-    out = [f"def contract : MemoryContract := {lean_contract(memory)}"]
+    out, floats = [f"def contract : MemoryContract := {lean_contract(memory)}"], sides["old"].FLOATS
+    if floats:
+        import region_float_memory
     for s in ("old", "new"):
         blocks = []
         for b, (insts, term) in enumerate(sides[s].blocks):
@@ -1007,6 +1023,10 @@ def lean_programs(sides, memory, stated=True):
                 if inst[0] == "access":
                     out.append(f"def {name} : MemoryEffect := {lean_effect(inst[1])}")
                     rows.append(f".access {name}")
+                elif floats:
+                    text, row = region_float_memory.definition(name, inst)
+                    out.append(text)
+                    rows.append(row)
                 elif is_site(inst):
                     out.append(f"def {name} : ChoiceInst := {lean_site(inst)}")
                     rows.append(f".pure {name}")
@@ -1015,7 +1035,7 @@ def lean_programs(sides, memory, stated=True):
                     rows.append(f".pure (.det {name})")
             blocks.append((rows, term))
         texts = [f"⟨{lean_list(rows)}, {lean_term(term)}⟩" for rows, term in blocks]
-        out.append(f"def {s} : MemoryProgram := ⟨{lean_list(texts)}, by decide +kernel, by decide +kernel⟩")
+        out.append(f"def {s} : {program_type(sides)} := ⟨{lean_list(texts)}, by decide +kernel, by decide +kernel⟩")
         if not stated:
             continue
         rows = [lean_list(f"({lean_effect(e)}, {t or 0})" for e, t in block) for block in sides[s].stated()]
@@ -1024,8 +1044,12 @@ def lean_programs(sides, memory, stated=True):
     return out
 
 
-def statement(memory, claim="Refines"):
-    return f"GMIR.MemoryProgram.{claim} {lean_contract(memory)} Memory.old Memory.new"
+def program_type(sides):
+    return "FPMemoryProgram" if sides["old"].FLOATS else "MemoryProgram"
+
+
+def statement(memory, claim="Refines", kind="MemoryProgram"):
+    return f"GMIR.{kind}.{claim} {lean_contract(memory)} Memory.old Memory.new"
 
 
 def require_proof_scope(graphs, sides):
@@ -1053,7 +1077,7 @@ def render(doc, graphs, request, certificates=None):
     ranges = range_lines(sides)
     # With an operation that has a range, the claim holds in each reading of a poison operand.
     head, out = proof_lines(doc, sides, memory, "Memory", certificates, bool(ranges), ranges)
-    claim = statement(memory, "RefinesInRange" if ranges else "Refines")
+    claim = statement(memory, "RefinesInRange" if ranges else "Refines", program_type(sides))
     out = [*head, *out, TRAILER.format(statement="_root_." + claim), SUMMARY]
     return "\n".join(out) + "\n", sides, memory, claim
 
@@ -1067,8 +1091,13 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
     count = len(sides["old"].blocks)
     require(all(len(x) == count for x in (sides["new"].blocks, doc["blocks"], doc["gamma"], doc["entry"])),
             "memory composition block count")
-    kinds = {s: [["access" if i[0] == "access" else "site" if is_site(i) else "pure" for i in insts]
-                 for insts, _ in sides[s].blocks] for s in ("old", "new")}
+    kinds = {s: [list(map(kind_of, insts)) for insts, _ in sides[s].blocks] for s in ("old", "new")}
+    # With a floating-point site, each theorem about a block holds for each environment `env`.
+    floats = sides["old"].FLOATS
+    given, applied = (" (env : FPEnv)", " env") if floats else ("", "")
+    if floats:
+        import region_float_memory
+        require(not each, "memory composition for each reading with a floating-point site")
 
     def instruction(at, kind):
         b, k = at
@@ -1105,7 +1134,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
     out.append(f"def L : Nat → MemRel := {region_reads.by_block(rows[1], '{}')}")
     def chain(b, block, at, now, name):
         """Write the theorem `name` about the rest of the block `b` from the positions `at`. Return its two lists of instructions."""
-        start, at, done, terms = now, dict(at), [], dict(old=[], new=[])
+        start, at, done, terms, facts = now, dict(at), [], dict(old=[], new=[]), "[]"
         for k, step in enumerate(block["steps"]):
             rule = step["rule"]
             require(rule in RULES, "memory step rule")
@@ -1118,6 +1147,9 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                 require(span.stop <= len(kinds[s][b]), "memory step range")
                 lists[s] = [(f"{s[0]}_{b}_{i}", kinds[s][b][i]) for i in span]
                 at[s] = span.stop
+            require(rule == "fp" and floats or all(kind != "fp" for x in lists.values() for _, kind in x),
+                    "memory step with a floating-point site")
+            require(("fp" in step) == (rule == "fp"), "memory step site")
             row = dict(step)
             if rule in ("pair", "again"):
                 # The operation of the old instruction, with the numbers 0, 1, ... as its operands.
@@ -1156,21 +1188,35 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                 lines, body = lean_contextual(*parts, guarded(certificates[step["certificate"]][1])) if "context" in step \
                     else lean_certified(*parts)
                 out.extend(lines)
+            elif rule == "fp":
+                insts = {s: sides[s].blocks[b][0][at[s] - take[s]:at[s]] for s in lists}
+                body, then = region_float_memory.site_step(row, insts, lists, facts, (*now, *to))
             else:
                 body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to))
             if each:
                 span = {s: sides[s].blocks[b][0][at[s] - take[s]:at[s]] for s in lists}
                 body = in_each_reading(rule, body, span, " ".join([row.get("template", ""), *(
                     lean_list(str(names(x, "operand")) for x in row[n]) for n in ("left", "right") if n in row)]))
-            out.append(f"theorem s_{name}_{k} : {'EachMemory' if each else 'MemorySim'} {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
-                       f"  {body}")
-            done.append(f"s_{name}_{k}")
+            if floats:
+                if rule != "fp":
+                    body, then = f"FPMemoryStep.memory ({body})", f"keepMemory {written['old']} {facts}"
+                out.extend([
+                    f"def F_{name}_{k} : List OldFact := {then}",
+                    f"theorem s_{name}_{k}{given} : FPMemoryStep env {now[0]} {facts} {now[1]} {written['old']} {written['new']} "
+                    f"{to[0]} F_{name}_{k} {to[1]} :=\n  {body}"])
+                facts = f"F_{name}_{k}"
+            else:
+                out.append(f"theorem s_{name}_{k} : {'EachMemory' if each else 'MemorySim'} {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
+                           f"  {body}")
+            done.append(f"s_{name}_{k}{applied}")
             for s in lists:
                 terms[s].append(written[s])
             now = to
-        whole = "(.nil _ _)"
+        whole = "(.nil _ _ _ _)" if floats else "(.nil _ _)"
         for step in reversed(done):
-            whole = f"({step}.append {whole})"
+            whole = f"(({step}).append {whole})" if floats else f"({step}.append {whole})"
+        if floats:
+            whole = f"(FPMemoryStep.plain {whole})"
         # `List.append` and not `++`: Lean needs much more time for the types of a long chain of `++`.
         lists = {s: f"{''.join(f'(List.append {x} ' for x in terms[s])}[]{')' * len(terms[s])}" for s in ("old", "new")}
 
@@ -1186,15 +1232,15 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                     "memory step division")
             rest = {s: lean_list(lean_kinds([(f"{s[0]}_{b}_{i}", kinds[s][b][i]) for i in range(at[s], len(kinds[s][b]))]))
                     for s in ("old", "new")}
-            out.append(f"theorem {name}c : {claim(now, rest)} :=\n  .overlap {lean_test(block['overlap'])} {found[1]} "
+            out.append(f"theorem {name}c{given} : {claim(now, rest)} :=\n  .overlap {lean_test(block['overlap'])} {found[1]} "
                        f"{found[2][3][0][1]} {DECIDE}")
             lists = {s: f"(List.append {lists[s]} {rest[s]})" for s in lists}
-            out.append(f"theorem {name} : {claim(start, lists)} :=\n  .after (D' := {now[0]}) (J' := {now[1]}) {whole} {name}c")
+            out.append(f"theorem {name}{given} : {claim(start, lists)} :=\n  .after (D' := {now[0]}) (J' := {now[1]}) {whole} ({name}c{applied})")
             return lists
         if "cases" not in block:
             for s in ("old", "new"):
                 require(at[s] == len(kinds[s][b]), "memory steps do not cover the block")
-            out.append(f"theorem {name} : {claim(start, lists)} :=\n  .mk (D' := {now[0]}) (J := {now[1]}) {whole} {DECIDE}")
+            out.append(f"theorem {name}{given} : {claim(start, lists)} :=\n  .mk (D' := {now[0]}) (J := {now[1]}) {whole} {DECIDE}")
             return lists
         rests = []
         for tag, part in zip("sa", (block["cases"][k] for k in ("same", "apart"))):
@@ -1202,10 +1248,10 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
             rests.append((begin, chain(b, part["chain"], at, begin, name + tag)))
         # Both cases have the same instructions. Their lists can have different parts.
         rest = rests[0][1]
-        out.append(f"theorem {name}c : {claim(now, rest)} :=\n  .cases (J₁ := {rests[0][0][1]}) (J₂ := {rests[1][0][1]}) "
-                   f"{lean_test(block['cases']['test'])} {DECIDE} {name}s {name}a")
+        out.append(f"theorem {name}c{given} : {claim(now, rest)} :=\n  .cases (J₁ := {rests[0][0][1]}) (J₂ := {rests[1][0][1]}) "
+                   f"{lean_test(block['cases']['test'])} {DECIDE} ({name}s{applied}) ({name}a{applied})")
         lists = {s: f"(List.append {lists[s]} {rest[s]})" for s in lists}
-        out.append(f"theorem {name} : {claim(start, lists)} :=\n  .after (D' := {now[0]}) (J' := {now[1]}) {whole} {name}c")
+        out.append(f"theorem {name}{given} : {claim(start, lists)} :=\n  .after (D' := {now[0]}) (J' := {now[1]}) {whole} ({name}c{applied})")
         return lists
     for b, block in enumerate(doc["blocks"]):
         # The relations at the entry of the block are the values of `G` and `L`.
@@ -1213,9 +1259,11 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
         chain(b, block, dict(old=0, new=0), begin, f"blk_{b}")
     spine = "(.nil _)"
     for b in reversed(range(count)):
-        spine = f"(.cons blk_{b} {spine})"
+        spine = f"(.cons (blk_{b}{applied}) {spine})"
     kind = "InEach" if each else ""
-    proved = f"old.Refines{kind} contract new := MemoryProgram.refines{kind}_of_blocks G L {DECIDE} {spine}"
+    one = "fun env => MemoryProgram.refines_of_blocks (old := old.at env) (new := new.at env)" if floats \
+        else f"MemoryProgram.refines{kind}_of_blocks"
+    proved = f"old.Refines{kind} contract new := {one} G L {DECIDE} {spine}"
     if ranges:
         out += ["theorem each : " + proved, *ranges, "theorem top : old.RefinesInRange contract new := ⟨each, range_old, range_new⟩"]
     else:
@@ -1307,6 +1355,12 @@ def require_whole_lanes(program, types, inputs):
             defined[written(inst)] = known(inst[2]) if type(inst[0]) is int else None
 
 
+def lean_witness(entry, permitted, coins, witness):
+    return (f"def witness : MemoryWitness := {{ regs := {rows_of(entry, 3, 'inputs')}, rows := {permitted}, "
+            f"cells := {rows_of(witness['cells'], 3, 'cells')}, fuel := {witness['fuel']}, coins := {coins}, "
+            f"probes := {rows_of(witness['probes'], 2, 'probes')} }}")
+
+
 def render_refutation(graphs, inputs, ends, witness, request):
     """Lean text that refutes the claim on one entry state. `witness` has the memory and the executions.
 
@@ -1322,7 +1376,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
     types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
     require(type(inputs) is dict and inputs.keys() <= types.keys(), "refutation inputs")
     # The lanes of one register in one shape are independent. Two views of one storage are not, so no state selects both.
-    shared = clashing([x for x in types if not region_pointer.described(x)])
+    shared = shared_storage([x for x in types if not region_pointer.described(x)])
     require(not shared, "a refutation cannot select registers that share storage: " + ", ".join(shared or ()))
     aligns = {f["object"]: region_pointer.described(f["object"])[3] for f in memory["frames"]}
     for name in types:
@@ -1349,6 +1403,13 @@ def render_refutation(graphs, inputs, ends, witness, request):
     ranges, traps = range_lines(sides), str(ends["new"]["kind"] == "undefined").lower()
     claim = statement(memory, "RefutedInRange") if ranges else "¬ " + statement(memory)
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
+    if sides["old"].FLOATS:
+        # The kernel runs both sides with symbolic bits (GMIR/FPMemoryRefute.lean), so no choice needs one result first.
+        import region_float_memory
+        require("through" not in witness, "memory witness")
+        claim = statement(memory, "RefutedIdle", "FPMemoryProgram")
+        return "\n".join([*HEAD, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
+                          region_float_memory.refutation(traps), "end Memory", TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     source, more = between(witness["through"], graphs, sides, memory, request, bool(ranges)) if "through" in witness \
         else (sides["old"], [])
@@ -1366,10 +1427,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
         some, rule = ("InSome", "not_refinesInSome" + ("_without" if idle else "_of_refutes")) if ranges else ("", rule)
         top = [f"theorem lower : ¬ Through.old.Refines{some} contract new := MemoryProgram.{rule}{kill} (w := witness) {DECIDE}",
                f"theorem top : {head} := MemoryProgram.{'refutedInRange' if ranges else 'not_refines'}_through Through.top lower{tail}"]
-    out = [*HEAD, *more, "namespace Memory", *lean_programs(sides, memory),
-           f"def witness : MemoryWitness := {{ regs := {rows_of(entry, 3, 'inputs')}, rows := {permitted}, "
-           f"cells := {rows_of(witness['cells'], 3, 'cells')}, fuel := {witness['fuel']}, coins := {coins}, "
-           f"probes := {rows_of(witness['probes'], 2, 'probes')} }}",
+    out = [*HEAD, *more, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
            *ranges, *top,
            f"theorem ends : MemoryProgram.traps contract new witness = {traps} := " + DECIDE,
            "end Memory", TRAILER.format(statement=claim.replace("GMIR.", "_root_.GMIR.", 1))]

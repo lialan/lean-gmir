@@ -89,7 +89,7 @@ class FloatComposer(PlannedComposer):
         def value(w, r):
             return known.get((w, r)) or (number("register", w, r), None)
         for insts, _ in (self.old if side == "old" else self.new).blocks:
-            row = []
+            row, picks = [], 0
             for inst in insts:
                 w, dst = target(inst)
                 key, before = number("site", w, dst), None
@@ -107,9 +107,16 @@ class FloatComposer(PlannedComposer):
                     if inst[0] == "wide" and (back := returned(inst, given)):
                         kept = sources[back[1]]
                     if side == "old" and kept:
+                        if above and folds(above[0], inst):
+                            self.given.add(target(above[0]))
                         row.append(key)
                         known[w, dst] = kept
                         continue
+                elif inst[0] == "pick":
+                    # A synthetic use has different numbers on the two sides.
+                    # Pair by occurrence. The planned step proves the relation.
+                    key = number("pick", w, len(found), picks)
+                    picks += 1
                 elif is_site(inst):
                     pass
                 elif inst[2][0] == "in":
@@ -187,6 +194,7 @@ class FloatComposer(PlannedComposer):
 
     def arrange(self):
         self.folded, self.single, self.lone, self.asked, self.joined = {}, set(), set(), set(), set()
+        self.given = set()  # Extensions eliminated by a later truncation have lower pairing priority.
         self.live = float_choice.live(self.old.blocks, self.merge)[0]
         self.fresh = self.exacts(self.new)
         if self.pair_inputs:
@@ -224,6 +232,10 @@ class FloatComposer(PlannedComposer):
             """Keep the order of both sides."""
             at = bisect.bisect(anchors, (a, c))
             before, after = anchors[at - 1] if at else (-1, -1), anchors[at] if at < len(anchors) else (len(olds), len(news))
+            # Congruence between distinct destinations loses the individual
+            # literal facts needed by a subsequent constant fold.
+            if self.pair_inputs and literal(olds[a]) is not None and target(olds[a]) != target(news[c]):
+                return False
             if self.apart and target(olds[a]) in self.exact and target(news[c]) in self.fresh:
                 return False
             if before[0] < a < after[0] and before[1] < c < after[1] and self.similar(olds[a], news[c]) and target(olds[a]) not in self.arms:
@@ -237,7 +249,8 @@ class FloatComposer(PlannedComposer):
                     some = [a for a, key in enumerate(left) if key == right[c]]
                     # An operation that the result needs is better, and then the same operation and not one that `relax` can replace.
                     any(add(a, c) for a in sorted(some, key=lambda a: (
-                        wanted and target(olds[a]) not in self.live, wanted and is_fp(olds[a]) and shape(olds[a]) != shape(inst))))
+                        wanted and target(olds[a]) not in self.live, wanted and is_fp(olds[a]) and shape(olds[a]) != shape(inst),
+                        wanted and target(olds[a]) in self.given)))
         if self.pair_inputs:
             self.follow(b, add, anchors)
         rows, i, j = [], 0, 0
@@ -436,6 +449,8 @@ def general(inst):
 
 def returned(inst, values):
     """The rule by which a site `wide` gives one of its operands back, and the position of the operand."""
+    if inst[0] == "wideIn":
+        return None
     return float_wide.returned(*float_wide.parts(inst)[:2], inst[-3:], values)
 
 

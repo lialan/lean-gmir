@@ -178,7 +178,7 @@ class Import(unittest.TestCase):
         self.assertFalse(float_ops.shape("G_FCMP:oeq", 1, (16, 32)))
 
     def test_environments(self):
-        """Arithmetic and comparisons need the default environment. A class and a sign operation do not."""
+        """Arithmetic and comparisons require consistent IR and machine modes. A class and a sign operation do not."""
         for attribute in ("strictfp", "denormal_fpenv(preservesign)"):
             for name, needed in NEEDS_ENVIRONMENT.items():
                 with self.subTest(name, attribute=attribute):
@@ -369,7 +369,7 @@ class Production(Verdicts, unittest.TestCase):
 @fx.real_library_check
 class Environments(unittest.TestCase):
     def test_no_verdict_with_another_mode(self):
-        """A flushed subnormal number compares as zero, so a comparison and arithmetic get no verdict. Strict replay agrees."""
+        """The inserted attribute contradicts the machine mode. Strict replay must also refuse the inconsistent environment."""
         texts = [text.replace(DEFAULT, DEFAULT + "denormal_fpenv(preservesign) ") for text in modules(
             {n: CASES[n] for n in NEEDS_ENVIRONMENT})]
         with tempfile.TemporaryDirectory() as tmp, slot():
@@ -385,7 +385,7 @@ class Environments(unittest.TestCase):
 
 @fx.real_library_check
 class Memory(unittest.TestCase):
-    """A comparison is a value of the memory program. An operation with a choice has no site there, so it gives no verdict."""
+    """The memory program imports addition. Its site rule requires related operands in the same order."""
 
     @staticmethod
     def body(*code, value):
@@ -401,7 +401,7 @@ class Memory(unittest.TestCase):
         pairs = dict(
             exchanged=(compare("ogt", "%1", "%2"), compare("olt", "%2", "%1"), PROVED),
             other_relation=(compare("ogt", "%1", "%2"), compare("olt", "%1", "%2"), REFUTED),
-            addition=(add("%1", "%2"), add("%2", "%1"), "UNSUPPORTED"))
+            addition=(add("%1", "%2"), add("%2", "%1"), "UNKNOWN"))
         texts = [float_cases.declared(memory_cases.module({n: p[side] for n, p in pairs.items()})) for side in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_legal(Path(tmp) / "0", texts)
@@ -409,7 +409,9 @@ class Memory(unittest.TestCase):
         for name, (_, _, want) in pairs.items():
             with self.subTest(name):
                 self.assertEqual((rows[name]["status"], replays[name]["claim"]["status"]), (want, want), rows[name])
-                if want != "UNSUPPORTED":
+                if want == "UNKNOWN":
+                    self.assertIn("no proof with these rules", rows[name]["function"]["reason"])
+                else:
                     self.assertIn("MemoryProgram.Refines", rows[name]["function"]["theorem"])
 
 

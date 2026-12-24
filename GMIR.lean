@@ -133,6 +133,7 @@ import GMIR.MemoryChoice
 import GMIR.MemorySummary
 import GMIR.FPLane
 import GMIR.FPMemory
+import GMIR.FPMemoryRefute
 import GMIR.MemoryProjection
 import GMIR.Above
 import GMIR.TruthFolds

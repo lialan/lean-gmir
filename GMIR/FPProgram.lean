@@ -101,8 +101,8 @@ def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.map (FPIns
 
 /-- The instruction has a meaning. `canonAt` is one operation. The pin calculates `G_FCANONICALIZE` of `bf16` as `G_FPEXT` to
     `f32`, `G_FCANONICALIZE` of `f32` and `G_FPTRUNC`, and each of the three can flush its result. `canonAt` does not have each
-    result of that path, so the form is refused in a denormal mode. Stage 29-D owns it. The same is true for a minimum or maximum
-    operation of `bf16` (`FPWide.direct`). -/
+    result of that path, so the form is refused in a denormal mode. Stage 29-D owns it. The same is true for a minimum, maximum
+    or arithmetic operation of `bf16` (`FPWide.direct`). -/
 def FPInst.direct : FPInst → Bool
   | .canonIn _ _ f _ _ => decide (f ≠ .bfloat)
   | .wide o _ _ _ _ => o.direct
@@ -1178,6 +1178,8 @@ def FPInst.json : FPInst → Json
       toJson a.name, toJson b.name, toJson dst, toJson src]
   | .canonIn i o f dst src => toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src]
   | .wide (.extremeIn i u op f) dst a b c =>
+    toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
+  | .wide (.moded i u op f) dst a b c =>
     toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
   | .wide o dst a b c =>
     toJson [toJson "wide", toJson o.name, toJson o.format.name, toJson dst, toJson a, toJson b, toJson c]

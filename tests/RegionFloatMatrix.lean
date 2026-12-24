@@ -71,14 +71,14 @@ def same (w : Nat) (rs : List Nat) : List FPInst := copies w (up 0 rs.length) rs
 /-- `op %0, c` with the constant `cs[k]` in the lane `k`. -/
 def constant (op : FPArithOp) (f : FPFormat) (rs cs : List Nat) : List FPInst :=
   let n := rs.length
-  copies f.width (up 0 n) rs ++ lits f.width (up n n) cs ++ copies f.width (up (2 * n) n) (up n n) ++
+  copies f.width (up 0 n) rs ++ lits f.width (up n n) cs ++ lits f.width (up (2 * n) n) cs ++
     ops op f (3 * n) 0 (2 * n) n ++ copies f.width rs (up (3 * n) n)
 
 /-- Three registers of 32 bits, and their low halves as f16 in the registers 6 to 8. -/
 def enter3 : List FPInst := copies 32 (up 0 3) w3 ++ low (up 3 3) (up 0 3) ++ copies 16 (up 6 3) (up 3 3)
 def same3 : List FPInst := enter3 ++ copies 16 (up 9 3) (up 6 3) ++ wide (up 12 3) (up 9 3) ++ copies 32 w3 (up 12 3)
 def constant3 (op : FPArithOp) (cs : List Nat) : List FPInst :=
-  enter3 ++ lits 16 (up 9 3) cs ++ copies 16 (up 12 3) (up 9 3) ++ ops op .half 15 6 12 3 ++ copies 16 (up 18 3) (up 15 3) ++
+  enter3 ++ lits 16 (up 9 3) cs ++ lits 16 (up 12 3) cs ++ ops op .half 15 6 12 3 ++ copies 16 (up 18 3) (up 15 3) ++
     wide (up 21 3) (up 18 3) ++ copies 32 w3 (up 21 3)
 
 /-- The lanes `xs` go to the registers `out`. -/

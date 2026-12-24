@@ -1,14 +1,16 @@
 """Fixed-length vectors with floating-point lanes (Phase 2.9, D1: 29D01 to 29D04).
 
 `Model` compares each expected result with the independent interpreter of tests/float_text_model.py. `Import` tests the reader and
-the executor of the product. `Production` uses `gmir diff` and strict replay. `Lean` checks tests/RegionFloatVector.lean.
+the executor of the product. `Production` checks legality and `Replay` runs strict replay. `Lean` checks tests/RegionFloatVector.lean.
 `Historical` replays the pair of 29A08 as a vector function. `Ledger` tests tests/float_core_ledger.py. The combinations of
 operation, format and number of lanes are in tests/test_float_matrix.py.
 """
+import hashlib
 import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 
 import float_cases
@@ -16,10 +18,11 @@ import float_matrix_cases
 import float_memory_cases
 import float_text_model
 import float_pairs
+import float_verdicts
 import float_vector_cases as cases
 import region_fixtures as fx
 import region_graph
-from float_core_ledger import AXIOM_LISTS, BITS, CASES, FROZEN, LEDGER, REFUSED, WAITS
+from float_core_ledger import AXIOM_LISTS, CASES, FROZEN, LEDGER, REFUSED
 from float_pairs import ROOT, lanes
 from mir import Invalid
 from region_choice import refines
@@ -98,6 +101,16 @@ class Model(float_pairs.Model, unittest.TestCase):
             values["$vgpr0"] = 0x7C01
         return ({r: values[r] for r in re.findall(r"= COPY (\$\w+)", "\n".join(old))},)
 
+    def test_mixed_add(self):
+        """One, a quiet NaN, negative zero and the least positive subnormal in the same input."""
+        inputs = {"$vgpr0_vgpr1_vgpr2_vgpr3": (0x3F800000, 0x7FC00001, 0x80000000, 1)}
+        old, same, _ = cases.CHOICES["add_zero_v4f32"]
+        changed, _, _ = cases.CHOICES["add_zero_lane_two"]
+        self.assertTrue(float_text_model.refines(old, same, inputs))
+        self.assertFalse(float_text_model.refines(changed, same, inputs))
+        self.assertEqual(returned(changed, inputs, 2), {0})
+        self.assertEqual(returned(same, inputs, 2), {0x80000000})
+
     def test_the_witnesses(self):
         """Each wrong pair with a choice has a stated input, and the wrong lane has a stated index."""
         self.assertEqual({n for n, c in cases.CHOICES.items() if not c[2]}, set(cases.WITNESS))
@@ -155,58 +168,61 @@ class Import(unittest.TestCase):
 class Production(float_pairs.Pairs, unittest.TestCase):
     CASES = cases
 
+    def test_machine_verifier(self):
+        self.legal()
+
+    def test_no_verdict_for_a_gap(self):
+        self.undecided(cases.masked(-1, -1), ("two_formats", "build_other_format", "undefined_operand"))
+
+
+class CheckedLanes(float_pairs.Pairs):
     def located(self, rows):
         """29D01: reconstruct the wrong lane and bits from the checked function inputs."""
         for name in rows.keys() & cases.WRONG_LANE.keys():
-            old, new, _ = cases.BITS[name]
+            old, new, _ = CASES[name]
             inputs = lanes(rows[name]["function"]["inputs"])
-            found = wrong_lanes(old, new, inputs)
-            self.assertEqual([k for k, _, _ in found], [cases.WRONG_LANE[name]], (name, inputs))
-            # Check the bits independently on the exact entry of the replayed function proof.
             results = []
             for lines in (old, new):
-                (kind, _, outputs), = behaviors(program(lines).at(Env()), entry(lines, inputs))
-                self.assertEqual(kind, "returns", name)
-                results.append([value for _, _, value in outputs])
-            self.assertEqual([(k, x, y) for k, (x, y) in enumerate(zip(*results, strict=True)) if x != y],
-                             found, (name, inputs))
-
-    def test_verdicts_0(self):
-        self.located(self.share(0, 3))
-
-    def test_verdicts_1(self):
-        self.located(self.share(1, 3))
-
-    def test_verdicts_2(self):
-        self.located(self.share(2, 3))
-
-    def test_no_verdict_for_a_choice_or_a_gap(self):
-        self.undecided(cases.masked(-1, -1))
+                expected = {float_text_model.flat(rs[0][1]) for rs, _ in float_text_model.outcomes(lines, inputs)}
+                actual = {tuple(v for _, _, v in out) for kind, _, out in behaviors(program(lines).at(Env()), entry(lines, inputs))
+                          if kind == "returns"}
+                self.assertEqual(actual, expected, (name, inputs))
+                results.append(list(map(set, zip(*expected, strict=True))))
+            wrong = [(k, x, y) for k, (x, y) in enumerate(zip(*results, strict=True)) if None not in x and not y <= x]
+            self.assertEqual([k for k, _, _ in wrong], [cases.WRONG_LANE[name]], (name, inputs))
+            k, left, right = wrong[0]
+            print(name, "lane", k, "source", sorted(map(hex, left)), "target", sorted(map(hex, right)))
 
 
 # Strict replay of each pair that `Production` decides. `Ledger` in tests/test_float_vectors.py tests that none is missing.
 @real_library_check
-class Replay0(float_pairs.Pairs, unittest.TestCase):
+class Replay0(CheckedLanes, unittest.TestCase):
     CASES, PART = cases, (0, 3)
 
     def test_strict_replay(self):
-        self.replayed(*self.PART)
+        rows = self.replayed(*self.PART)
+        if rows is not None:
+            self.located(rows)
 
 
 @real_library_check
-class Replay1(float_pairs.Pairs, unittest.TestCase):
+class Replay1(CheckedLanes, unittest.TestCase):
     CASES, PART = cases, (1, 3)
 
     def test_strict_replay(self):
-        self.replayed(*self.PART)
+        rows = self.replayed(*self.PART)
+        if rows is not None:
+            self.located(rows)
 
 
 @real_library_check
-class Replay2(float_pairs.Pairs, unittest.TestCase):
+class Replay2(CheckedLanes, unittest.TestCase):
     CASES, PART = cases, (2, 3)
 
     def test_strict_replay(self):
-        self.replayed(*self.PART)
+        rows = self.replayed(*self.PART)
+        if rows is not None:
+            self.located(rows)
 
 
 class Lean(float_pairs.Theorems, unittest.TestCase):
@@ -249,21 +265,43 @@ class Historical(unittest.TestCase):
         self.assertEqual(found["witness"]["%in0"][0][0], format(x, "04x"))
 
 
+@real_library_check
+class Capture(unittest.TestCase):
+    def test_both_directions(self):
+        """Use the complete original snapshots. In particular do not add a format or a terminator."""
+        if not CORPUS.is_dir():
+            import os
+            if os.environ.get("GMIR_TEST_FLOAT_REQUIRED"):
+                self.fail("mandatory corpus is missing")
+            self.skipTest("historical corpus unavailable")
+        # Frozen identities of 29G04, including all other functions in each snapshot.
+        texts = []
+        for side, digest in (("before", "b257af8b19973edab45619f79caa746c4bc927cd6b3cb1dca7be59d7f7a8f77b"),
+                             ("after", "2668bb77d99e6338b9e6ebb739d4fcf4e94150df785f84950e1faf9094347565")):
+            raw = (CORPUS / f"{side}.mir").read_bytes()
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
+            texts.append(raw.decode())
+        for text in texts:
+            self.assertIsNone(float_verdicts.rejected(text))
+        with tempfile.TemporaryDirectory() as tmp:
+            for direction, pair in (("forward", texts), ("reverse", texts[::-1])):
+                rows, again = float_verdicts.run_texts(Path(tmp) / direction, pair)
+                item, = [x for x in again if x["evidence"].endswith("-" + HISTORY)]
+                float_verdicts.unanswered(self, rows[HISTORY], item)
+                self.assertEqual(rows[HISTORY]["status"], "UNSUPPORTED")
+                self.assertIn("fp-format-unknown", rows[HISTORY]["reason"])
+
+
 class Ledger(unittest.TestCase):
     def test_the_rows(self):
         self.assertEqual(list(LEDGER), [f"29D{k:02}" for k in range(1, 9)])
-        decided = BITS
-        for key, row in LEDGER.items():
-            with self.subTest(key=key):
-                self.assertLessEqual(set(row["production"]), decided.keys())
-                self.assertLessEqual(set(row["functions"]), CASES.keys() - decided.keys())
-                # A row with a theorem but no verdict names the stage that is missing.
-                self.assertEqual(bool(row["functions"]), any(x.startswith("2.6 C2") for x in row["open"]))
-                self.assertEqual({CASES[n][2] for n in (*row["production"], *row["functions"])}, {True, False})
+        for row in LEDGER.values():
+            self.assertLessEqual(set(row["production"]), CASES.keys())
+            self.assertEqual({CASES[n][2] for n in row["production"]}, {True, False})
 
     def test_each_case_has_one_row(self):
-        self.assertEqual(sum(len(m.BITS) + len(m.CHOICES) for m in (cases, float_matrix_cases, float_memory_cases)), len(CASES))
-        for fields, names in (("production", "functions"), CASES), (("refused",), REFUSED), (("waits",), WAITS):
+        self.assertEqual(sum(len(float_pairs.table(m)) for m in (cases, float_matrix_cases, float_memory_cases)), len(CASES))
+        for fields, names in ((("production",), CASES), (("refused",), REFUSED)):
             found = [n for row in LEDGER.values() for f in fields for n in row[f]]
             self.assertEqual(len(found), len(set(found)))
             self.assertEqual(set(found), set(names))
@@ -286,14 +324,21 @@ class Ledger(unittest.TestCase):
             for kind, names in kinds.items():
                 with self.subTest(key=key, case=case, kind=kind):
                     self.assertTrue(names)
-                    self.assertEqual({(CASES.get(n) or WAITS[n])[2] for n in names}, {kind == "P"})
+                    self.assertEqual({CASES[n][2] for n in names}, {kind == "P"})
                     row = LEDGER[key]
-                    self.assertLessEqual(set(names), {*row["production"], *row["functions"], *row["waits"]})
+                    self.assertLessEqual(set(names), set(row["production"]))
         # Both directions of each mandatory form of a fused access.
         for kind, key in ("load", "29D06"), ("store", "29D07"):
             self.assertEqual(set(FROZEN[key, "equal"]["P"]), {
                 f"{way}_{kind}_{a}_{b}" for way in ("fuse", "split") for a, b in float_memory_cases.FORMS[kind]})
             self.assertEqual(len(float_memory_cases.FORMS[kind]), 5)
+            # Each direction also has the two static mode profiles in the strict replay set.
+            for prefix in ("base", "env"):
+                for name in FROZEN[key, "equal"]["P"]:
+                    mode = f"{prefix}_{name}"
+                    self.assertIn(mode, LEDGER[key]["production"])
+                    self.assertEqual(CASES[mode][:3], CASES[name])
+                    self.assertEqual(CASES[mode][3], "float: preservesign" if prefix == "env" else "preservesign, float: ieee")
 
     def test_each_theorem_exists(self):
         source = "\n".join((ROOT / "GMIR" / n).read_text() for n in ("FPLane.lean", "FPMemory.lean"))

@@ -1,8 +1,8 @@
-import GMIR.FPExtremeMode
-import GMIR.FPFused
+import GMIR.FPModed
 
 /-!
-The operations of B3 with a site: the eight minimum and maximum operations and G_FMA (Phase 2.9, 29B10 to 29B13).
+The operations of B3 with a site: the eight minimum and maximum operations and G_FMA (Phase 2.9, 29B10 to 29B13). The arithmetic
+operations in a denormal mode (GMIR/FPModed.lean) have the same rules, so they are here too.
 
 `FPWide` is one type for them, so that a function has one set of rules (GMIR/FPWideRules.lean) and one symbolic result
 (GMIR/FPRefute.lean). An operation with two operands has its second operand two times.
@@ -21,34 +21,39 @@ inductive FPWide where
   | fma (f : FPFormat)
   /-- A minimum or maximum operation with an input mode and an output mode. -/
   | extremeIn (i o : Flush) (op : FPExtreme) (f : FPFormat)
+  /-- An arithmetic operation, or the operand of a comparison, with an input mode and an output mode. -/
+  | moded (i o : Flush) (op : FPModed) (f : FPFormat)
   deriving DecidableEq
 
 namespace FPWide
 
 def format : FPWide → FPFormat
-  | extreme _ f | fma f | extremeIn _ _ _ f => f
+  | extreme _ f | fma f | extremeIn _ _ _ f | moded _ _ _ f => f
 
 def name : FPWide → String
-  | extreme op _ | extremeIn _ _ op _ => op.name | fma _ => "fma"
+  | extreme op _ | extremeIn _ _ op _ => op.name | fma _ => "fma" | moded _ _ op _ => op.name
 
 def key : FPWide → String
   | extreme op f => op.key ++ ":" ++ f.name | fma f => "G_FMA:" ++ f.name
   | extremeIn i o op f => op.key ++ ":" ++ f.name ++ ":" ++ i.name ++ ":" ++ o.name
+  | moded i o op f => op.key f ++ ":" ++ i.name ++ ":" ++ o.name
 
 def coins : FPWide → Nat
-  | extreme _ f => FPExtreme.coins f | fma f => f.coins | extremeIn _ _ _ f => FPExtreme.coinsIn f
+  | extreme _ f => FPExtreme.coins f | fma f => f.coins | extremeIn _ _ _ f | moded _ _ _ f => FPExtreme.coinsIn f
 
 /-- The instruction has a meaning in its mode. The path of a `bf16` operation in AMDGPULegalizerInfo.cpp depends on the operation and
     on the target: a packed `bf16` operation, a lowering, or G_FPEXT, the operation of `f32` and G_FPTRUNC. In the last path each step
-    can flush its own result. `extremeIn` does not have each result of that path, so `bf16` has no meaning in a denormal mode. -/
+    can flush its own result. `extremeIn` does not have each result of that path, so `bf16` has no meaning in a denormal mode. The
+    arithmetic operations of `bf16` are the same three steps. -/
 def direct : FPWide → Bool
-  | extremeIn _ _ _ f => decide (f ≠ .bfloat)
+  | extremeIn _ _ _ f | moded _ _ _ f => decide (f ≠ .bfloat)
   | _ => true
 
 def run (env : FPEnv) : FPWide → Nat → Nat → Nat → Nat → Nat
   | extreme op f, x, y, _, n => extremeRun env op f x y n
   | fma f, x, y, z, n => fmaRun env f x y z n
   | extremeIn i o op f, x, y, _, n => GMIR.extremeIn env i o op f x y n
+  | moded i o op f, x, y, z, n => op.run env i o f x y z n
 
 end FPWide
 
@@ -61,6 +66,7 @@ def FPFormat.quieten (f : FPFormat) (x : Nat) : Nat := if f.isNaN x then f.nan (
 def FPWide.ins : FPWide → Nat → Nat → Nat → List Nat
   | .extreme op f, x, y, _ | .extremeIn _ _ op f, x, y, _ => if op.rule = .ieee then [f.quieten x, f.quieten y] else [x, y]
   | .fma _, x, y, z => [x, y, z]
+  | .moded _ _ op _, x, y, z => op.ins x y z
 
 /-- One NaN `m` and the number `v`. -/
 def FPExtreme.single (op : FPExtreme) (f : FPFormat) (high : Bool) (m v : Nat) : List (Option Nat) :=
@@ -87,6 +93,11 @@ def FPWide.outcomes (low high last : Bool) : FPWide → Nat → Nat → Nat → 
     op.outcomes f low high x y ++ (read ++ if last then read.map (Option.map fun v => o.output f v 1) else [])
   | .fma f, x, y, z =>
     if f.isNaN x || f.isNaN y || f.isNaN z then [none] else [fmaValue false f x y z, fmaValue true f x y z]
+  | .moded i o op f, x, y, z =>
+    let read := [op.value f x y z, op.value f (i.input f x) (i.input f y) (i.input f z)]
+    -- Moded operations ignore the high bit. Use it to retain both alternatives
+    -- for universal coverage, but allow a fixed witness to select just a flush.
+    (if last && !high then [] else read) ++ if last then read.map (Option.map fun v => o.output f v 1) else []
 
 /-- The result for an outcome. `extra` are the extra payloads of the target. -/
 def outcomeResult (f : FPFormat) (extra : Nat → Bool) (ins : List Nat) (n : Nat) (v : Option Nat) : Nat :=
@@ -99,6 +110,7 @@ def FPWide.extra (env : FPEnv) : FPWide → Nat → Nat → Nat → Nat → Bool
   | .extreme op f, x, y, _ => op.extra env f [x, y]
   | .fma f, x, y, z => env.extra ("G_FMA:" ++ f.name) [x, y, z]
   | .extremeIn i _ op f, x, y, _ => if env.flushed then op.extra env f [i.input f x, i.input f y] else op.extra env f [x, y]
+  | .moded _ _ op f, x, y, z => env.extra (op.key f) (op.ins x y z)
 
 theorem FPFormat.nan_payload {f : FPFormat} (h : f ∈ all) {s q p : Nat} (hp : p < 2 ^ (f.frac - 1)) :
     f.payload (f.nan s q p) = p := by
@@ -249,6 +261,35 @@ theorem FPWide.run_outcome (env : FPEnv) {o : FPWide} (h : o.format ∈ FPFormat
           cases v with
           | some r => rfl
           | none => exact Flush.output_other (FPFormat.subnormal_nan h (nanResult_isNaN h _ _ _).1) 1
+  | moded i u op f =>
+    show ∃ v ∈ (moded i u op f).outcomes (n % 2 == 1) (n / 2 ^ f.coins % 2 == 1) (n / 2 ^ FPExtreme.coins f % 2 == 1) x y z,
+      op.run env i u f x y z (n % 2 ^ FPExtreme.coinsIn f) =
+        outcomeResult f (env.extra (op.key f) (op.ins x y z)) (op.ins x y z) (n % 2 ^ f.coins) v
+    rw [FPModed.run_mod]
+    -- The value of one reading of the operands, and then the choice of the output mode.
+    have one : ∀ r ∈ [op.value f x y z, op.value f (i.input f x) (i.input f y) (i.input f z)],
+        ∃ v ∈ (moded i u op f).outcomes (n % 2 == 1) (n / 2 ^ f.coins % 2 == 1) (n / 2 ^ FPExtreme.coins f % 2 == 1) x y z,
+          (match r with
+            | some v => u.output f v (n / 2 ^ FPExtreme.coins f)
+            | none => nanResult f (env.extra (op.key f) (op.ins x y z)) (f.nans (op.ins x y z)) (n % 2 ^ f.coins)) =
+          outcomeResult f (env.extra (op.key f) (op.ins x y z)) (op.ins x y z) (n % 2 ^ f.coins) v := by
+      intro r m
+      rcases Nat.mod_two_eq_zero_or_one (n / 2 ^ FPExtreme.coins f) with c | c
+      · refine ⟨r, List.mem_append.2 (.inl (by simpa [c] using m)), ?_⟩
+        cases r with
+        | none => rfl
+        | some v => exact Flush.output_even _ _ _ c
+      · refine ⟨r.map (fun v => u.output f v 1), List.mem_append.2 (.inr ?_), ?_⟩
+        · rw [c]; exact List.mem_map_of_mem (f := Option.map fun v => u.output f v 1) m
+        · cases r with
+          | none => rfl
+          | some v =>
+            show u.output f v _ = _
+            rw [u.output_mod, c]; rfl
+    unfold FPModed.run
+    cases env.flushed with
+    | false => exact one _ (.head _)
+    | true => exact one _ (.tail _ (.head _))
 
 theorem FPExtreme.single_every (op : FPExtreme) (f : FPFormat) (high : Bool) (a b : Nat) {v : Option Nat}
     (m : v ∈ op.single f high a b) : v ∈ op.single f true a b := by
@@ -293,5 +334,7 @@ theorem FPWide.outcomes_every (o : FPWide) (low high last : Bool) (x y z : Nat) 
       | true =>
         obtain ⟨w, k, e⟩ := List.mem_map.1 m
         exact .inr (List.mem_map.2 ⟨w, extreme_every op f low high _ _ k, e⟩)
+  | moded i u op f =>
+    cases high <;> cases last <;> simp [outcomes] at m ⊢ <;> grind
 
 end GMIR

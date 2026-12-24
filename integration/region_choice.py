@@ -592,6 +592,10 @@ def sharing(graph):
                 break
             (kind, at, result, position), reason = reads[0], None
             seen_by = readers(result, at, position) if kind == "place" else []
+            # A derived temporary read twice by the same MIR instruction
+            # still has just one consumer, with one choice for that register.
+            if key.startswith("FP_READ:") and owner == name and result and region_vector.owner(result) == region_vector.owner(owner):
+                reads = list(dict.fromkeys(reads))
             if len(reads) > 1:
                 reason = "several uses"
             elif at != block and repeats(out, at, block):

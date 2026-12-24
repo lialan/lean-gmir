@@ -16,7 +16,6 @@ import mode_cases
 FLUSH, PLUS, INPUT, OUTPUT = "preservesign", "positivezero", "ieee|preservesign", "preservesign|ieee"
 SUB, OTHER_SUB = 1, 2       # Two subnormal values of each format.
 WIDENED = "fp-environment-open: {} of bf16"
-DEFAULT_ONLY = "fp-environment: a denormal mode"
 
 
 def modes(c):
@@ -73,10 +72,10 @@ def modes(c):
     fold("mode_f32_default", "G_FMINIMUM", (SUB, ONE), SUB, PROVED, None)
     fold("mode_bf16_single", "G_FMINIMUM", (one("bf16"),) * 2, one("bf16"), WIDENED.format("G_FMINIMUM"), "float: preservesign", ty="bf16")
     fold("mode_dynamic", "G_FMINIMUM", (TWO, TWO), TWO, "fp-environment: a dynamic", "dynamic")
-    # The other operations of B3 have the default modes only.
+    # Both steps of G_FMAD inherit the mode.
     for op in ("G_FMA", "G_FMAD"):
         negated = ["%5:_(f32) = G_FNEG %1", "%6:_(f32) = G_FNEG %5"]
-        c[f"{short(op)}_mode"] = (), triple("f32", *negated, three(op, args="%0, %6, %2")), triple("f32", three(op)), DEFAULT_ONLY, FLUSH
+        c[f"{short(op)}_mode"] = (), triple("f32", *negated, three(op, args="%0, %6, %2")), triple("f32", three(op)), PROVED, FLUSH
 
 
 def undefined(c):

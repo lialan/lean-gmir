@@ -79,3 +79,84 @@ class WholeMemory(memory.Memory):
         else:
             self.writes.extend((st, addr, enabled, v) for st, addr, _, v in staged.writes)
         return ok
+
+
+class SiteMemory(memory.Memory):
+    """Carry the writes of each successful FP path with that path's registers."""
+
+    def access_path(self, regs, effect, guard):
+        from symbolic_float import abstract, free, Pattern
+
+        aw, w = effect["aw"], effect["w"]
+        key = w, effect["reg"]
+        if abstract(regs.get((aw, effect["addr"]), missing(aw)).word):
+            raise Unsupported("symbolic pattern as address")
+        self.writes = list(regs.get("writes", ()))
+        start = len(self.writes)
+        store = effect["kind"] == "store"
+        if store and regs.get(key, missing(w)).word is None:
+            data = {**regs, key: Value(free(w), regs[key].poison)}
+        else:
+            data = regs
+        ok = self.access(data, effect, guard)
+        if store:
+            # A path continuing past the store implies its guard and ok.
+            # The distinct byte offsets of this one store cannot alias.
+            offsets = tuple(a for _, a, _, _ in self.writes[start:])
+            self.writes[start:] = [(s, a, offsets, b) for s, a, _, b in self.writes[start:]]
+            regs["writes"] = tuple(self.writes)
+        else:
+            word, bad = regs[key]
+            if any(isinstance(b, tuple) for b in word):
+                regs[key] = Value(Pattern(word), bad)
+        return ok
+
+    def read(self, store, addr):
+        from symbolic_float import free
+        from symbolic_ops import choose
+
+        c = self.entry.c
+        result = Value(self.entry.cell(store, addr)[0])
+        for st, at, offsets, byte in self.writes:
+            if store != st:
+                continue
+            if addr == at:
+                result = byte
+            elif addr not in offsets:
+                if any(isinstance(b, tuple) for b in byte.word + result.word):
+                    # An unresolved alias cannot impose a literal equality.
+                    result = Value(free(8))
+                else:
+                    result = choose(c, c.equal(addr, at), byte, result)
+        return result
+
+    def observe(self, ends):
+        for guard, end in ends:
+            if end is None:
+                yield guard, None
+                continue
+            label, seen, self.writes = end
+            probes = [(8, i, self.read(st, a)) for i, (st, a) in enumerate(self.entry.cells)]
+            yield guard, (label, seen + probes)
+
+
+def joint(sides, contract, budget):
+    """Apply SEnd.clash once to the return and all observed memory bytes."""
+    from symbolic_bits import Circuit, value
+    from symbolic_float import execute, separation
+    from symbolic_program import initial, registers
+
+    c, selectors = Circuit(), []
+    entry, ram = initial(c, contract, []), memory.Entry(c)
+    old, new = SiteMemory(ram, False), SiteMemory(ram, True)
+    regs = dict(entry.values())
+    left = list(execute(c, sides["old"], regs, memory=old))
+    right = list(execute(c, sides["new"], regs, selectors, new))
+    goal, returns = separation(c, list(old.observe(left)), list(new.observe(right)))
+    model = c.solve(c.all((ram.valid, new.defined, goal)), budget, prefer=[returns, c.all(-v.poison for v in regs.values())])
+    if model is None:
+        return dict(status="none", reason="no joint memory witness")
+    coins = [[value(model, word) for word in row] for row in selectors]
+    witness = ram.witness(model, len(sides["old"].blocks), coins)
+    ends = dict(old=dict(kind="returns"), new=dict(kind="returns" if returns in model else "undefined"))
+    return dict(status="candidate", inputs=registers(entry, model), ends=ends, memory=witness, facts={})

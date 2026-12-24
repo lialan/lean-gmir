@@ -310,7 +310,7 @@ theorem store_truncates_bf16 : (function out32 (shortened .single .bfloat vgpr0 
 /-- 1 + 2⁻¹¹ + 2⁻³⁰ is above the middle of two `f16` values. In `f32` it becomes the middle, and then the even one wins.
     The register is equal, and the first byte of the memory is not. -/
 theorem store_rounds_twice : (function out64 direct).Refuted contract (function out64 twice) :=
-  refuted [(64, result, 0x2000), (64, vgpr0_vgpr1, 0x3FF0020000400000)] [(0, 0x2000, 2, 2)] [] (.byte 0 0x2000) 1 0
+  refuted [(64, result, 0x2000), (64, vgpr0_vgpr1, 0x3FF0020008000000)] [(0, 0x2000, 2, 2)] [] (.byte 0 0x2000) 1 0
     (by decide +kernel) (by decide +kernel) (fun _ => by kernel_rfl)
     fun _ _ => by kernel_rfl
 

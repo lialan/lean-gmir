@@ -145,3 +145,23 @@ def sizes(ty):
     if w is None:
         raise Unsupported("unmodeled-type")
     return 1, w
+
+
+def literals(graph, found):
+    """Carry the exact bits of a G_FCONSTANT into a constructed lane.
+
+    Only a direct COPY of an earlier literal in this block qualifies. In
+    particular never duplicate a conversion, a NaN choice or a flag.
+    """
+    by_id = {i["id"]: i for i in graph["instrs"]}
+    for block in graph["blocks"]:
+        constants = {}
+        for name in block["instrs"]:
+            ins = by_id[name]
+            if name in found and found[name][0] == "G_FCONSTANT" and ins["opKey"] == "const":
+                constants[name + "#0"] = ins
+            elif ":" in name and ins["opKey"] == "COPY" and not ins["flags"] and not ins["writes"] and not ins["effects"]:
+                source = constants.get(ins["reads"][0].get("def"))
+                if source and source["defs"] == ins["defs"]:
+                    by_id[name] = dict(ins, opKey="const", reads=source["reads"], valueIdentity="structural")
+    return dict(graph, instrs=[by_id[i["id"]] for i in graph["instrs"]])

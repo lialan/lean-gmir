@@ -10,6 +10,9 @@ import tempfile
 
 import region_fixtures as fx
 import float_text_model
+import float_cases
+import float_verdicts
+import mode_cases
 from test_regions import gmir
 
 ROOT = fx.ROOT
@@ -27,17 +30,27 @@ def lanes(inputs):
     return found
 
 
+def table(cases):
+    return {**cases.BITS, **cases.CHOICES, **getattr(cases, "ENVIRONMENT", {})}
+
+
+def snapshots(pairs):
+    """Declare every physical input and make the outputs explicit at the end of each block."""
+    def body(lines):
+        outputs = dict.fromkeys(m[1] for line in lines if (m := re.match(r"(\$\w+) = COPY ", line)))
+        return [*float_cases.live(lines)[0], "S_ENDPGM 0" + "".join(f", implicit {r}" for r in outputs)]
+    return [mode_cases.moded({n: (body(p[k]), p[3] if len(p) > 3 else None) for n, p in pairs.items()}) for k in (0, 1)]
+
+
 class Pairs:
-    """Verdicts for a table of pairs. A subclass gives `CASES`: BITS has verdicts, CHOICES and GAPS have none."""
+    """Verdicts for a table of pairs. A subclass gives `CASES`: BITS and CHOICES have verdicts."""
     CASES = None
 
-    def report(self, d, pairs, attribute=""):
-        """The rows of `gmir diff`. `attribute` is an attribute of each function."""
-        for k, side in enumerate(("before", "after")):
-            text = fx.module({n: p[k] for n, p in pairs.items()})
-            (d / (side + ".mir")).write_text(text.replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ") if attribute else text)
+    def report(self, d, pairs):
+        for side, text in zip(("before", "after"), snapshots(pairs), strict=True):
+            (d / (side + ".mir")).write_text(text)
         run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
-        self.assertTrue((d / "out/report.json").is_file(), run.stdout + run.stderr)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         rows = json.loads((d / "out/report.json").read_text())["functions"]
         self.assertEqual(rows.keys(), pairs.keys())
         return rows
@@ -47,21 +60,26 @@ class Pairs:
             with self.subTest(name=name):
                 want = "PROVED" if pairs[name][2] else "REFUTED"
                 self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
+                self.assertEqual(row["scope"], "Function")
                 if want == "PROVED":
                     self.assertLessEqual(set(row["function"]["axioms"]), AXIOMS)
 
-    def share(self, k, count):
-        pairs = dict([*self.CASES.BITS.items()][k::count])
+    def legal(self):
+        for text in snapshots(table(self.CASES)):
+            self.assertIsNone(float_verdicts.illegal(text))
+
+    def undecided(self, other, invalid=()):
+        """A gap gives no verdict. `other` is the new side of each gap."""
+        gaps = {"gap_" + n: (lines, other) for n, (lines, _) in self.CASES.GAPS.items()}
+        for n in invalid:
+            text = snapshots({n: gaps.pop("gap_" + n)})[0]
+            if float_verdicts.compiler() or os.environ.get("GMIR_TEST_FLOAT_REQUIRED"):
+                self.assertIsNotNone(float_verdicts.rejected(text), n)
+        pairs = {**getattr(self.CASES, "OPEN", {}), **gaps}
+        for text in snapshots(pairs):
+            self.assertIsNone(float_verdicts.illegal(text))
         with tempfile.TemporaryDirectory() as tmp:
             rows = self.report(Path(tmp), pairs)
-        self.verdicts(rows, pairs)
-        return rows
-
-    def undecided(self, other):
-        """A choice (WAITS FOR 2.6 C2) or a gap gives no verdict. `other` is the new side of each gap."""
-        gaps = {"gap_" + n: (lines, other) for n, (lines, _) in self.CASES.GAPS.items()}
-        with tempfile.TemporaryDirectory() as tmp:
-            rows = self.report(Path(tmp), {**self.CASES.CHOICES, **getattr(self.CASES, "OPEN", {}), **gaps})
         for name, row in rows.items():
             with self.subTest(name=name):
                 self.assertNotIn((row["function"] or {}).get("status"), DECIDED, row)
@@ -70,12 +88,13 @@ class Pairs:
     def replayed(self, k, count):
         """A run without the library cache, and strict replay, for each pair of `share(k, count)`.
 
-        The class of the caller has `real_library_check`. `whole_replay` tests that the classes give all pairs of BITS.
+        The class of the caller has `real_library_check`. `whole_replay` tests that the classes give all production pairs.
         """
-        pairs = dict([*self.CASES.BITS.items()][k::count])
+        pairs = dict(list(table(self.CASES).items())[k::count])
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            self.verdicts(self.report(d, pairs), pairs)
+            rows = self.report(d, pairs)
+            self.verdicts(rows, pairs)
             again = gmir("replay", "--evidence", d / "out", "--strict")
             self.assertEqual(again.returncode, 0, again.stdout[-3000:] + again.stderr[-3000:])
             answer = json.loads(again.stdout)
@@ -83,6 +102,7 @@ class Pairs:
             found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
             self.assertEqual(found, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
             self.assertEqual(len(answer["manifests"]), len(pairs))
+            return rows
 
 
 def whole_replay(module):
@@ -100,7 +120,7 @@ def whole_replay(module):
                 asked.append(part)
         Record("test_strict_replay").test_strict_replay()
         assert asked == [cls.PART], asked
-        found += [*cls.CASES.BITS][cls.PART[0]::count]
+        found += list(table(cls.CASES))[cls.PART[0]::count]
     return found
 
 

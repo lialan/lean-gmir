@@ -7,7 +7,7 @@ LegalizerHelper::fewerElementsVectorMultiEltType makes it.
 
 The expected results come from LangRef.md and GenericOpcode.md at the model pin, before any run. `BITS` has the pairs without
 a choice: `gmir diff` and strict replay. `CHOICES` has the others: tests/RegionFloatMatrix.lean has a theorem with the name
-of each one (WAITS FOR 2.6 C2). In each pair of `CHOICES` that is wrong, only the last lane is wrong.
+of each one. In each pair of `CHOICES` that is wrong, only the last lane is wrong.
 """
 FORMATS, LANES = ("f16", "f32"), (2, 3, 4)
 OPERATIONS = ("add", "mul", "compare_select", "convert")

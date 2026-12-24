@@ -241,7 +241,10 @@ class Composer:
             for unit in units:
                 if unit["kind"] in ("oldOnly", "newOnly", "region", "planned", "float") or \
                         unit["kind"] in ("site", "congruent") and unit["wo"] != unit["wn"]:
-                    self.kill.update(unit["wo"] + unit["wn"])
+                    # A lane of a physical register has no place in the kill set (`region_program.COMPACT`). It needs none if the
+                    # step itself relates the two values that it writes there (`frameOK` in GMIR/Simulation.lean).
+                    self.kill.update((w, r) for w, r in unit["wo"] + unit["wn"]
+                                     if r < region_program.COMPACT or (w, r, r) not in unit.get("outs", ()))
         for b in range(len(old.blocks)):
             for xs, ys in self.edges(b):
                 # A PHI on one side only makes no claim.

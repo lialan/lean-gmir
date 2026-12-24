@@ -265,15 +265,16 @@ two paths, and `gmir diff` refutes both directions.
 These forms give no verdict, with a reason:
 
 - An operation of `FPProgram` without a production rule, and each other floating-point operation (`unmodeled-opcode`).
-- An undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
+- An explicit undef operand (`fp-undef-operand`) or an unsupported vector shape. See [fixed lanes and memory](../phase29/vectors-memory.md).
 - A fast-math flag without a stated meaning on its operation (`fp-flags`). [fastmath.md](../phase29/fastmath.md) has the meaning of
   each flag and the other forms.
 - An operation with an approximate result (`fp-approximate`, section E of the assignment, [fastmath.md](../phase29/fastmath.md)).
 - For a conversion or `G_FCANONICALIZE`, an environment of the table above. Sign operations and constants have no environment.
 - For `G_FCANONICALIZE` and a minimum or maximum operation of `bf16`, each denormal mode of `bf16` or `f32` that is not `ieee`
   (`fp-environment-open`).
-- For a comparison and for other arithmetic, each environment that is not the default one (`fp-environment`), also a denormal mode that
-  a conversion accepts. The default one has `ieee|ieee` denormal modes, no `strictfp`, and the IEEE bit.
+- For arithmetic or a comparison on bf16, a non-default mode that needs an additional f32 step. Other formats
+  use the static modes of the instruction, with a separate rounding for each part of `G_FMAD`.
+- For `nsz`, a non-default denormal mode (`fp-flags`).
 - The new side adds a conversion that no old conversion covers, also if the operand is a constant number. `gmir diff` finds
   a counterexample if there is one.
 - A conditional block that becomes empty. This is a limit of the alignment for all operations.
