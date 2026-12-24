@@ -15,8 +15,9 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 
 The pre-P0 revision is `cc0fd0c8158e7632417e56125bda991b3a58953b`.
 Accept started from `cd4b34b2bbdb64bb1f7ede6e598647a34e4a4905`.
-The endpoint here is the uncommitted Accept patch. The driver assigns its
-commit. The local evidence root below is `.build/p0/` in the Accept clone.
+The product endpoint on `main` is `e3bf270`. The first public step is `bc229e8`
+and the reviewed Accept content is `1cf3452`. The local evidence root below is
+`.build/p0/` in the Accept clone. It is not in this repository.
 
 ### Discovery and checking
 
@@ -262,12 +263,30 @@ The saved verification times were 10.424 s and 5.922 s. Replay added
   stage archives, pinned toolchains and two historical compilers.
   The base matrix had 398/400 light and 146/146 heavy groups passing.
   The missing case-table registration and consumer-dependent history
-  group passed focused reruns after correction. The final matrix,
-  no-argument runtime gate, consumer setup test and release workflow
-  remain driver checks. The existing RD04 end-to-end test still skips
-  because the aligner does not produce its sync and half-phase plan.
-  Its relation tests ran separately. This report does not certify a full
-  gate pass.
+  group passed focused reruns after correction. The existing RD04
+  end-to-end test still skips because the aligner does not produce its sync
+  and half-phase plan. Its relation tests ran separately.
+
+### Final checks
+
+- **Matrix.** On `1cf3452`, 398 of 399 light groups and all 146 heavy groups
+  passed. The one failure, `test_replay_time_limit_splits`, was a defect: a
+  replay group that passed the shared time guard was refused and not split.
+  `e3bf270` corrects it. The five affected modules (pipeline, cut, phase26
+  fixes, region replay and region chunks) passed again on `e3bf270`. The
+  complete matrix did not run again on `e3bf270`.
+- **Gate.** `tests/no_fuzzing.py` without arguments, with its runtime part, passed.
+- **Release check.** The 57 suites that `integration/check.sh` names, its Lean files
+  and each command after the suites passed. They ran in two parts, not in one
+  call of the script. The suites of the instruction families did not run again
+  there, because the matrix runs them. `test_recheck` still expected the message
+  of the removed option `--lean-samples`. It now requires that the option does
+  not exist.
+- **Other segments.** Both historical compilers, the consumer groups, discovery,
+  the float inventory and captures, the Phase 2.8 workloads, the saved results,
+  the joined refutations and the timing run passed on `e3bf270`.
+- **Not complete.** The CI workflow is not on `main`, so the release test that reads
+  it fails in a checkout of `main`.
 
 ## Functions and regions
 

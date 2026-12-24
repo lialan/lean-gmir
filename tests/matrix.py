@@ -110,6 +110,7 @@ CONSUMER = {"test_" + m for m in (
     "test_logic_audit.LogicAudit.test_exact_domain", "test_logic_audit.LogicAudit.test_wrong_theorem",
     "test_pilot.Pilot.test_descriptors", "test_pilot.Pilot.test_direct_emission", "test_pilot.Pilot.test_domain",
     "test_pilot.Pilot.test_selection", "test_recheck.Recheck.test_fixed_compiler_inputs",
+    "test_recheck.Recheck.test_no_sample_option",
     "test_recheck.Recheck.test_replay_only", "test_recheck.Recheck.test_wrong_database"}
 # These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
 # module that a family declares needs no entry.

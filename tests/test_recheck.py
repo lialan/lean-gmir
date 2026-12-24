@@ -14,17 +14,23 @@ else:
 
 class Recheck(unittest.TestCase):
     def test_fixed_compiler_inputs(self):
-        cli = TOOL / "gi-rule-synth.py"
         verifier = TOOL.parent / "gisel-egraph/verify_rules.py"
-        for args in ([cli, "check-ops", "--lean-samples", "--update"],
-                     [TOOL / "eval_fp_conversions.py", "--lean-roundtrips", "--jobs", "1"],
+        for args in ([TOOL / "eval_fp_conversions.py", "--lean-roundtrips", "--jobs", "1"],
                      [TOOL / "eval_parallel.py", "--lean-pilot", "--jobs", "1"],
-                     [cli, "check-ops", "--lean-samples", "--seed", "0"],
                      [verifier, "--lean-subset", "--dump", "other"]):
             p = subprocess.run([sys.executable, "-S", *args], capture_output=True,
                                text=True, timeout=10)
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("without other options", p.stderr)
+
+    def test_no_sample_option(self):
+        """The option that compared Lean with sampled inputs does not exist, alone or with other options."""
+        cli = TOOL / "gi-rule-synth.py"
+        for more in ([], ["--update"], ["--seed", "0"]):
+            p = subprocess.run([sys.executable, "-S", cli, "check-ops", "--lean-samples", *more],
+                               capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("unrecognized arguments: --lean-samples", p.stderr)
 
     def test_wrong_database(self):
         cli = TOOL / "gi-rule-synth.py"
