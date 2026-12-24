@@ -1,7 +1,7 @@
 """Describe aligned natural loops. The result is structure, not a proof."""
 from collections import Counter
 
-from ..canon import digest, local_id
+from ..canon import digest, local_id, require
 from .relate import Correspondence, Steps
 
 KINDS = ("init", "guard", "body", "backedge", "progress", "exit", "frame")
@@ -192,8 +192,8 @@ def discharge(kind, x, composition, old):
     """Name the part of the checked composition that resolves one duty.
 
     The composition is the input of the kernel-checked function theorem. Each
-    duty points to the part that the theorem used: the relation at the loop
-    header, the steps of the loop blocks, the kill set, or the rank.
+    duty points to the part that the theorem used, including each incoming
+    or exiting edge and its successor relation.
     """
     index = {name: k for k, name in enumerate(old.blocks)}
     header = index[x["header"]["old"]]
@@ -209,17 +209,18 @@ def discharge(kind, x, composition, old):
 
     def proof(source, where, *parts):
         return dict(source=source, blocks=where, digest=digest(list(parts)))
-    if kind == "init":
-        return proof("composition.gamma", sorted(index[b] for b in x["entries"]["old"]), "entry", invariant)
-    if kind == "backedge":
-        return proof("composition.gamma", sorted(index[b] for b in x["latches"]["old"]), "backedge", invariant)
+    if kind in ("init", "backedge", "exit"):
+        incoming = "entries" if kind == "init" else "latches"
+        sources = inner if kind == "exit" else sorted(index[b] for b in x[incoming]["old"])
+        require(len(composition["edgeProofs"]) == len(old.blocks), "composition.edgeProofs")
+        transfers = [e for b in sources for e in composition["edgeProofs"][b] if [kind, header] in e["duties"]]
+        after = sorted({index[e["to"]["old"]] for e in x["exitMap"]}) if kind == "exit" else []
+        return proof("composition.edgeProofs", sorted({e["predecessor"] for e in transfers}),
+                     kind, invariant, transfers, [related(k) for k in after])
     if kind == "guard":
         return proof("composition.blocks", [header], invariant, blocks[header])
     if kind == "body":
         return proof("composition.blocks", inner, invariant, [blocks[k] for k in inner])
-    if kind == "exit":
-        after = sorted({index[e["to"]["old"]] for e in x["exitMap"]})
-        return proof("composition.gamma", after, invariant, [related(k) for k in after])
     if kind == "frame" and "entry" in composition:
         # A memory composition has no kill set. Its relations say what can differ at the entry of each block.
         return proof("composition.entry", inner, invariant, [related(k) for k in inner])

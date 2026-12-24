@@ -1,0 +1,72 @@
+{
+  "phase": "2.10",
+  "planSHA256": "62ad3a1ab9be45a7cc6c61b1eeb2c92a46b77e6842b5886a6ae75c38c6c206d2",
+  "idScheme": "210-L followed by the original plan line number",
+  "states": {
+    "pending": "No evidence recorded here",
+    "prepared": "Partial evidence only. Product acceptance remains open.",
+    "checked": "The stated row was checked."
+  },
+  "rows": [
+    {
+      "id": "210-L18",
+      "owner": "E",
+      "subject": "Region contracts",
+      "state": "prepared",
+      "evidence": [
+        "docs/phase210/edges.md",
+        "tests/test_edge_contract.py",
+        "tests/RegionEdgeContract.lean"
+      ]
+    },
+    {
+      "id": "210-L240",
+      "owner": "E",
+      "subject": "Semantic alignment",
+      "state": "prepared",
+      "evidence": [
+        "integration/region_edges.py",
+        "integration/region_program.py",
+        "integration/region_memory.py",
+        "GMIR/Bridge/Edge.lean"
+      ]
+    },
+    {
+      "id": "210-L241",
+      "owner": "E",
+      "subject": "Edge and loop obligations",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/EdgeContract.lean",
+        "integration/region_edges.py",
+        "region-core/python/region_core/graph/loopdoc.py",
+        "tests/test_region_lean_binding.py"
+      ]
+    },
+    {
+      "id": "210-L242",
+      "owner": "E",
+      "subject": "Premise-sensitive reuse",
+      "state": "prepared",
+      "evidence": [
+        "integration/regions.py",
+        "region-core/python/region_core/store/__init__.py",
+        "integration/region_chunks.py",
+        "tests/test_region_chunks.py",
+        "tests/test_edge_contract.py"
+      ]
+    },
+    {
+      "id": "210-L243",
+      "owner": "E",
+      "subject": "CFG and EXEC regressions",
+      "state": "prepared",
+      "evidence": [
+        "tests/test_edge_contract.py",
+        "tests/RegionEdgeContract.lean",
+        "tests/test_region_compose.py",
+        "tests/test_stores.py"
+      ]
+    }
+  ]
+}

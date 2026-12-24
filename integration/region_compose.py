@@ -21,6 +21,7 @@ from collections import Counter
 
 from region_core.canon import digest, expand
 
+import region_edges
 import region_partial
 import region_program
 import region_schedule
@@ -880,7 +881,8 @@ class Composer:
                 if not ((a, c) in facts[3] if self.exchanged(b) else self.related(facts, 1, a, c)):
                     fail("need-stronger-fact", f"the condition of block {b} has no relation")
             blocks.append(dict(steps=steps))
-        return dict(schema="Composition/v1", revision=5, conclusion=CONCLUSION,
+        return dict(schema="Composition/v1", revision=6, conclusion=CONCLUSION,
+                    edgeProofs=region_edges.obligations(self.old, self.new),
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
                     gamma=[rel(g) for g in gamma], blocks=blocks,

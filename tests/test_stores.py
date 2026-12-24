@@ -517,8 +517,8 @@ class Paths(StorePairs, unittest.TestCase):
         path = self.evidence("loop_apart")
         duties = {d["kind"]: d for d in json.loads((path / "relations.json").read_bytes())["obligations"]}
         self.assertEqual({k: d["evidence"]["source"] for k, d in duties.items()}, dict(
-            init="composition.gamma", guard="composition.blocks", body="composition.blocks", backedge="composition.gamma",
-            exit="composition.gamma", frame="composition.entry", progress="composition.synchronous-steps"))
+            init="composition.edgeProofs", guard="composition.blocks", body="composition.blocks", backedge="composition.edgeProofs",
+            exit="composition.edgeProofs", frame="composition.entry", progress="composition.synchronous-steps"))
         doc = json.loads((path / "memory.json").read_bytes())
         self.assertTrue(doc["memories"][doc["entry"][1]]["held"])
 

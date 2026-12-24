@@ -61,7 +61,7 @@
        "digest": "str",
        "source": {
         "enum": [
-         "composition.gamma",
+         "composition.edgeProofs",
          "composition.blocks",
          "composition.kill",
          "composition.entry",
@@ -181,6 +181,6 @@
    }
   }
  },
- "revision": 9,
+ "revision": 10,
  "schema": "RelationSet/v1"
 }

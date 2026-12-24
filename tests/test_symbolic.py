@@ -402,7 +402,7 @@ class Historical(unittest.TestCase):
         step = dict(kind="region", certificate="local", old=len(a), new=len(b), to=0,
                     ins=ins, outs=[[w, r, r] for w, r in end[2]], oldConst=[], newConst=[])
         kill = {(w, r) for w, r, _ in a + b if r < region_program.LOCATIONS}
-        doc = dict(schema="Composition/v1", revision=5, conclusion=rules["conclusion"],
+        doc = dict(schema="Composition/v1", revision=6, edgeProofs=[[]], conclusion=rules["conclusion"],
                    graphs={s: region_program.digest(g) for s, g in docs.items()},
                    names=dict(new=sides["new"].names), kill=[list(x) for x in sorted(kill)],
                    relations=[dict(pairs=[], oldConst=[], newConst=[])], gamma=[0], blocks=[dict(steps=[step])])

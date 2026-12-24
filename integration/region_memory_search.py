@@ -25,6 +25,7 @@ import region_alias_search as alias
 import region_bulk_search as bulk
 import region_float_memory_search as float_sites
 import region_flow_search as flow
+import region_edges
 import region_float_memory
 import region_free_search as free
 import region_load_search as loads
@@ -946,7 +947,9 @@ def search(graphs, request, records=(), contexts=(), sides=None):
             if carry and len(planner.old.blocks) == 1:
                 raise failed
             try:
-                return planner.document(carry, rooted)
+                doc = planner.document(carry, rooted)
+                doc["edgeProofs"] = region_edges.obligations(planner.old, planner.new)
+                return doc
             except Failure as exc:
                 failed = exc
             unrooted |= planner.unrooted

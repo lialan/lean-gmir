@@ -27,7 +27,7 @@ import region_plan
 import region_program
 import region_rank
 from dependencies import search_digest
-from mir import Invalid, Unsupported
+from mir import Invalid, Unsupported, header
 from region_graph import Syntax
 from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
 from region_core import binding, contract, evidence, instances, profiles, proofplan, schema, statement
@@ -989,6 +989,13 @@ class Case:
         return digest(record)
 
 
+def local_premises(text, policy, domains):
+    """The first 'given' outputs of this exact rewrite are hypotheses. No cut input is frozen."""
+    trapping, partial, given = header(text)
+    return dict(entryPolicy=policy, domains=sorted(domains), rewriteSHA256=sha256(text.encode()),
+                givenOutputs=given, undefinedDivision=trapping, partialResults=partial)
+
+
 class Batch:
     """Collect the goals of one command, prove them once and write evidence."""
 
@@ -1079,10 +1086,13 @@ class Batch:
         texts, submitted = [t for t in domains if t not in answers], set()
         if texts:
             # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
-            keys = {t: digest(dict(rewrite=t, domains=sorted(domains[t]), checkerDeps=proof.checker_digest())) for t in texts}
+            policy = requests[0][0].contract["entryPolicy"]
+            premises = {t: local_premises(t, policy, domains[t]) for t in texts}
+            keys = {t: digest(dict(premises=premises[t], checkerDeps=proof.checker_digest())) for t in texts}
             try:
                 with self.clock("cache_ms"):
-                    hits = {t: self.store.get(keys[t], dict(rewrite=t)) for t in sorted(texts, key=keys.get)}
+                    hits = {t: self.store.get(keys[t], dict(rewrite=t), premises=premises[t])
+                            for t in sorted(texts, key=keys.get)}
                 known = {t: hit["certificate"] for t, hit in hits.items() if hit}
                 with self.clock("prove_ms"):
                     rows = verify_batch(self.directory, texts, {}, known=known, submitted=submitted, regions=True)
@@ -1091,7 +1101,8 @@ class Batch:
                         data = (self.directory / answer["certificate"]).read_bytes()
                         answer["certificateSHA256"] = sha256(data)
                         if text not in known:
-                            self.store.put(keys[text], dict(rewrite=text), answer["status"], json.loads(data))
+                            self.store.put(keys[text], dict(rewrite=text), answer["status"], json.loads(data),
+                                           premises=premises[text])
                     answers[text] = answer
             finally:
                 self.store.release()
@@ -1159,11 +1170,12 @@ class Batch:
         with self.clock("cache_ms"):
             # The same universal statement can be checked once for several instances.
             # A cache hit must match every requesting contract, including its premises.
-            keys = {t: digest(dict(statement=case.key(rid), domains=sorted(domains[t])))
+            premises = {t: local_premises(t, policy, domains[t]) for t in owners}
+            keys = {t: digest(dict(statement=case.key(rid), premises=premises[t]))
                     for t, (case, rid) in owners.items()}
             for text in sorted(owners, key=lambda t: (keys[t], t)):
                 case, rid = owners[text]
-                hit = self.store.get(keys[text], case.statements[rid]["dag"])
+                hit = self.store.get(keys[text], case.statements[rid]["dag"], premises=premises[text])
                 if hit and hit["certificate"]["body"]["rewrite"] == text:
                     known[text] = hit["certificate"]
         local.extend(text for text, *_ in leaves)
@@ -1182,7 +1194,8 @@ class Batch:
                     answer["certificateSHA256"] = sha256(data)
                     if text in owners and text not in known:
                         case, rid = owners[text]
-                        self.store.put(keys[text], case.statements[rid]["dag"], answer["status"], json.loads(data))
+                        self.store.put(keys[text], case.statements[rid]["dag"], answer["status"], json.loads(data),
+                                       premises=premises[text])
         finally:
             self.store.release()
         return local, submitted

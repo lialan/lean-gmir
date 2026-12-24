@@ -27,6 +27,7 @@ import families
 import proof
 import region_context
 import region_pointer
+import region_edges
 import region_partial
 import region_reads
 import region_schedule
@@ -641,6 +642,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     count = len(sides["old"].blocks)
     require(len(sides["new"].blocks) == count and len(doc["blocks"]) == count and len(doc["gamma"]) == count,
             "composition block count")
+    region_edges.check(doc, sides)
     relations = doc["relations"]
     out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
            "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES]
@@ -944,8 +946,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             proofs.extend(lemmas)
             on = ("EachChoiceBlockOn" if choices else "EachBlockOn") if each else prefix + "BlockSimOn"
             claim, jump = f"{on} P G (P {b})", jump + " "
+        end = region_edges.jump(proofs, doc, sides, b, b, rel(current))
         proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
-                      f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
+                      f"{bodies['new'][-1]} := .mk {term} {jump}{end}")
     if facts:
         facts.joins.finish()
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists. `FPProgram` also has the

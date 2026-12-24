@@ -16,6 +16,23 @@
      "total_on_admissible_inputs"
     ]
    },
+   "edgeProofs": {
+    "list": {
+     "list": {
+      "object": {
+       "predecessor": "int",
+       "slot": "int",
+       "targetSlot": "int",
+       "successor": "int",
+       "guard": "any",
+       "targetGuard": "any",
+       "duties": {"list": "any"},
+       "oldPhi": {"list": "any"},
+       "newPhi": {"list": "any"}
+      }
+     }
+    }
+   },
    "gamma": {
     "list": "any"
    },
@@ -89,6 +106,6 @@
   }
  },
  "defs": {},
- "revision": 5,
+ "revision": 6,
  "schema": "Composition/v1"
 }

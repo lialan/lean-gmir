@@ -13,6 +13,7 @@ import unittest
 
 import region_fixtures as fx
 import region_compose
+import region_edges
 import region_program
 from region_core.canon import RegionError, canonical, digest, loads
 from region_replay import project
@@ -152,7 +153,12 @@ class LeanBinding(unittest.TestCase):
                 # An edge or a PHI is checked by Lean. A changed instruction in a step that the proposal
                 # calls shared, or a moved one, is found by the renderer: it compares the two lists itself.
                 by = "Lean" if name in ("F2_inverted_guard", "F3_phi_inputs") else "renderer"
-                self.lean_rejects(forged, dict(old=graphs["old"], new=bad), jobs, (by,))
+                pair = dict(old=graphs["old"], new=bad)
+                if by == "Lean":
+                    self.lean_rejects(forged, pair, jobs, ("renderer",))
+                    sides = region_program.steps_of(forged, pair, region_program.programs(pair))
+                    forged["edgeProofs"] = region_edges.obligations(sides["old"], sides["new"])
+                self.lean_rejects(forged, pair, jobs, (by,))
 
     def test_the_pipeline_never_proves_a_wrong_program(self):
         for name in self.wrong:

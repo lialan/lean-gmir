@@ -635,3 +635,14 @@ finite indices. A separate last index represents poison when requested.
 | `symbolic_float.solve`, `propose`, `region_float_search.refute_constants` | The FP separation constraint uses the same required register keys. The square bound uses a theorem for closed programs. |
 | `region_cycle.refute_choices`, `refute_integer`, `refute`, `regions.Case` and `region_memory_search.World.__init__`, `refutation` | Symbolic transfer constrains physical inputs before executing the two programs, including the vector-access fallback. |
 | `regions.Batch.prove_local`, `prove_group` | Partition existing proof requests by entry policy and statement. The same verifier checks each certificate. |
+
+## Phase 2.10 E
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `region_compose.Composer.document`, `region_memory_search.search`, `region_edges.obligations`, `check` | f | Enumerate aligned jump outcomes, predecessor PHI bundles and natural loop roles using the projected CFG. Reconstruct all rows on replay. |
+| `region_edges.jump` | a, f | Instantiate the Lean terminator rules on those outcomes and the actual final relation of the step chain. Kernel reduction checks every edge and guard. |
+| `core/graph/loopdoc.discharge` | f | Index the checked edge records by header and role for the evidence digest. |
+| `regions.local_premises`, `Batch.prove_local`, `Batch.prove_group`, `core/store.ProofCache.get`, `region_chunks.build` | f | Match the exact rewrite, premise record and cache key, or module text and imports. Every stored region certificate undergoes replay. |
+
+The new tests use named MIR regressions and Lean proofs for parallel PHIs, overflow and partial EXEC.

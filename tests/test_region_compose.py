@@ -467,8 +467,8 @@ pair),
     def test_each_loop_duty_names_the_evidence_that_resolves_it(self):
         """Review 2.3: a checked duty points to the part of the composition that the theorem used."""
         down = [spin(new, True) for new in (False, True)]
-        sources = dict(init="composition.gamma", guard="composition.blocks", body="composition.blocks",
-                       backedge="composition.gamma", exit="composition.gamma", frame="composition.kill")
+        sources = dict(init="composition.edgeProofs", guard="composition.blocks", body="composition.blocks",
+                       backedge="composition.edgeProofs", exit="composition.edgeProofs", frame="composition.kill")
         paths = {}
         for flags, progress, closed in (((), "composition.synchronous-steps", []),
                                         (("--total",), "composition.termination", ["missing-rank"])):

@@ -202,6 +202,8 @@ class Chunks(ChunkRun):
                           facts["transport"]["invalidated"])
 
         victim, other = chunks[:2]
+        victim.with_suffix(".premises").write_bytes(b"{}")
+        mismatch(run())
         saved = {x: victim.with_suffix(x).read_bytes() for x in (".olean", ".sha256")}
         # (i) The .olean of another module in place of a chunk: the entry is not used.
         shutil.copy(other, victim)

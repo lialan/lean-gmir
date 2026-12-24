@@ -19,6 +19,23 @@
      }
     }
    },
+   "edgeProofs": {
+    "list": {
+     "list": {
+      "object": {
+       "predecessor": "int",
+       "slot": "int",
+       "targetSlot": "int",
+       "successor": "int",
+       "guard": "any",
+       "targetGuard": "any",
+       "duties": {"list": "any"},
+       "oldPhi": {"list": "any"},
+       "newPhi": {"list": "any"}
+      }
+     }
+    }
+   },
    "gamma": {
     "list": "int"
    },
@@ -340,6 +357,6 @@
    }
   }
  },
- "revision": 11,
+ "revision": 12,
  "schema": "MemoryComposition/v1"
 }

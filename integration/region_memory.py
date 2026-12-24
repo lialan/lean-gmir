@@ -70,6 +70,7 @@ import re
 import proof
 import region_pointer   # It puts region-core on the path, so it comes before the other modules.
 import region_bulk
+import region_edges
 import region_partial
 import region_reads
 import region_unread
@@ -1120,6 +1121,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
     count = len(sides["old"].blocks)
     require(all(len(x) == count for x in (sides["new"].blocks, doc["blocks"], doc["gamma"], doc["entry"])),
             "memory composition block count")
+    region_edges.check(doc, sides)
     kinds = {s: [list(map(kind_of, insts)) for insts, _ in sides[s].blocks] for s in ("old", "new")}
     # With a floating-point site, each theorem about a block holds for each environment `env`.
     floats = sides["old"].FLOATS
@@ -1269,7 +1271,8 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
         if "cases" not in block:
             for s in ("old", "new"):
                 require(at[s] == len(kinds[s][b]), "memory steps do not cover the block")
-            out.append(f"theorem {name}{given} : {claim(start, lists)} :=\n  .mk (D' := {now[0]}) (J := {now[1]}) {whole} {DECIDE}")
+            end = region_edges.jump(out, doc, sides, b, name, *now)
+            out.append(f"theorem {name}{given} : {claim(start, lists)} :=\n  .mk (D' := {now[0]}) (J := {now[1]}) {whole} {end}")
             return lists
         rests = []
         for tag, part in zip("sa", (block["cases"][k] for k in ("same", "apart"))):

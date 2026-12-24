@@ -22,7 +22,7 @@ class ProofCache:
     def path(self, key):
         return self.root / (key + ".cert")
 
-    def get(self, key, dag, *, timeout=600):
+    def get(self, key, dag, *, premises=None, timeout=600):
         """Return the stored record. On a miss the caller owns the lock."""
         if self.root is None:
             self.misses += 1
@@ -32,8 +32,9 @@ class ProofCache:
         while True:
             if self.path(key).is_file():
                 record = loads(self.path(key).read_bytes())
-                if canonical(record.get("dag")) != canonical(dag):
-                    # Equal keys for different statements never share a proof.
+                if (record.get("key") != key or canonical(record.get("dag")) != canonical(dag)
+                        or canonical(record.get("premises")) != canonical(premises)):
+                    # Even a key collision must preserve the statement and its premises.
                     self.misses += 1
                     return None
                 self.hits += 1
@@ -74,11 +75,11 @@ class ProofCache:
         finally:
             os.close(handle)
 
-    def put(self, key, dag, status, certificate):
+    def put(self, key, dag, status, certificate, *, premises=None):
         """Store a decisive result. An open result depends on the budget."""
         if self.root is None or status not in ("PROVED", "REFUTED"):
             return
-        data = canonical(dict(dag=dag, status=status, certificate=certificate))
+        data = canonical(dict(key=key, dag=dag, premises=premises, status=status, certificate=certificate))
         handle, name = tempfile.mkstemp(dir=self.root)
         with os.fdopen(handle, "wb") as out:
             out.write(data)

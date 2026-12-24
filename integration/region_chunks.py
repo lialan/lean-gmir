@@ -34,6 +34,7 @@ import time
 import proof
 import region_program
 from region_core import profiles
+from region_core.canon import canonical
 from region_program import Rejected
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,10 +42,10 @@ TOP = "FnTop"
 SIZE = 1 << 19  # bytes of step text in a chunk module, about. GMIR_CHUNK_BYTES changes it.
 # A function with an operation of region_partial.py has `EachSim` steps (GMIR/Reading.lean), and its claim has the range.
 STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : (?:InstsSim|EachSim) (R\w+) (\S+) (\S+) (R\w+) :=")
-BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( \(by decide \+kernel\))$")
+BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( jump_\d+)$")
 OPTIONS = f"open GMIR\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n{region_program.SEQUENTIAL}\n"
 TAIL = ("def inputs ", "theorem restricted ", "def G ", "def oldBlock_", "def newBlock_", "def old ", "def new ", "def newAligned ", "def numbers ", "def written ",
-        "theorem blk_", "theorem reads", "theorem topAligned ", "theorem top ", "def T ", "theorem total ", "theorem range_old ", "theorem range_new ", "theorem inRange ")
+        "theorem edge_", "theorem jump_", "theorem blk_", "theorem reads", "theorem topAligned ", "theorem top ", "def T ", "theorem total ", "theorem range_old ", "theorem range_new ", "theorem inRange ")
 LOCAL = "attribute [local irreducible] BlockSim InstsSim Program.Refines\n"
 EACH = LOCAL[:-1] + " EachBlock EachSim Program.RefinesInEach\n"
 
@@ -228,11 +229,13 @@ def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, 
     """Compile the modules in `directory`, in waves of the import graph. Reuse an entry of `cache`
     only as the module docstring says. Return one row per module and the output of FnTop."""
     salt = sha(proof.checker_digest(), domain)
-    keys, depth = {}, {}
+    keys, depth, premises = {}, {}, {}
     for name, text in modules.items():
         deps = re.findall(r"^import (Fn\w+)$", text, re.M)
         own = sha(salt, name, text)
-        keys[name] = own, sha(own, *(keys[d][1] for d in deps))
+        imports = {d: keys[d][1] for d in deps}
+        keys[name] = own, sha(own, *imports.values())
+        premises[name] = canonical(dict(domain=domain, source=own, imports=imports))
         depth[name] = 1 + max((depth[d] for d in deps), default=0)
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
@@ -245,10 +248,10 @@ def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, 
         path.write_bytes(text)
         reason = "always" if name == TOP else "text-changed"
         if cache and name != TOP:
-            entry = {x: cache / (key + x) for x in (".lean", ".olean", ".sha256")}
+            entry = {x: cache / (key + x) for x in (".lean", ".olean", ".sha256", ".premises")}
             if all(p.exists() for p in entry.values()):
                 data = entry[".olean"].read_bytes()
-                if entry[".lean"].read_bytes() == text and \
+                if entry[".premises"].read_bytes() == premises[name] and entry[".lean"].read_bytes() == text and \
                         entry[".sha256"].read_text() == hashlib.sha256(data).hexdigest():
                     olean.write_bytes(data)
                     rows[name] = dict(reused=True)
@@ -270,6 +273,7 @@ def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, 
             store(cache / (key + ".olean"), data)
             store(cache / (key + ".sha256"), hashlib.sha256(data).hexdigest().encode())
             store(cache / (key + ".lean"), text)
+            store(cache / (key + ".premises"), premises[name])
             store(cache / (own + ".text"), b"")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:

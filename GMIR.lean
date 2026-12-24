@@ -6,6 +6,7 @@ import GMIR.X86
 import GMIR.Mips
 import GMIR.BitTest
 import GMIR.AMDGPUState
+import GMIR.Bridge.Edge
 import GMIR.FPRefine
 import GMIR.FloatScale
 import GMIR.WaveExit
@@ -113,6 +114,7 @@ import GMIR.MemorySim
 import GMIR.MemoryAlias
 import GMIR.MemoryMerge
 import GMIR.MemoryFlow
+import GMIR.EdgeContract
 import GMIR.MemoryContext
 import GMIR.MemoryRefute
 import GMIR.LoadFacts
