@@ -8,11 +8,13 @@
 tables are the output of `report.py corpus` and `report.py perf`. DIR of --workloads is the directory of workloads.py.
 
 Equal in both: the checker digest, each count of a verdict, each class of a changed verdict, and the number of claims with each
-condition. A time is never equal in two runs. So the performance must have the same workloads with a claim or an accepted
-replay on both sides, and a ratio of the CPU times that differs from the record by TOLERANCE or less.
+condition. A time is never equal in two runs, and it depends on the other jobs of the host. So the performance must have the same
+workloads with a claim or an accepted replay on both sides, and no ratio of the CPU times above LIMIT. A ratio that differs
+from the record by more than TOLERANCE is a note and no difference.
 
 `ledger` reads the ledger (key `memory` of docs/phase26/coverage.json) and the logs of the complete matrix (tests/matrix.py) below
-LOGS. Each test that a subcase cites must have a result `ok` in a log without a failure. A skipped test is no evidence.
+LOGS. Each test that a subcase cites must have a result `ok` in a log without a failure. A skipped test is no evidence. If a
+subcase cites a class or a module, one test must have passed, and each test that was not skipped.
 """
 import argparse
 from collections import Counter
@@ -22,7 +24,7 @@ import re
 import sys
 
 CLAIMS = ("PROVED", "REFUTED")
-TOLERANCE = 0.15
+TOLERANCE, LIMIT = 0.15, 1.5
 # A row of the history in the record, and the row of `report.py corpus`.
 HISTORY = {
     "Functions": "Total functions discovered",
@@ -80,7 +82,8 @@ def conditions(reports):
 
 
 def compare(record, corpus, corpus_table, perf_table, workloads):
-    bad = []
+    """(differences, notes)."""
+    bad, notes = [], []
 
     def same(what, want, got):
         if want != got:
@@ -131,12 +134,12 @@ def compare(record, corpus, corpus_table, perf_table, workloads):
             bad.append(f"{r[0]}: the results are {r[-2]} and {r[-1]}")
     for r in performance[1:]:
         name = WORKLOADS.get(r[0])
-        if name in ratios and abs(float(r[column]) - ratios[name]) > TOLERANCE:
-            bad.append(f"{r[0]}: the CPU ratio is {ratios[name]}, and the record has {r[column]}")
+        if name in ratios and (ratios[name] > LIMIT or abs(float(r[column]) - ratios[name]) > TOLERANCE):
+            (bad if ratios[name] > LIMIT else notes).append(f"{r[0]}: the CPU ratio is {ratios[name]}, and the record has {r[column]}")
     kept = [float(r[column]) for r in performance[1:]]
     claim = re.search(r"between (\d\.\d\d) and (\d\.\d\d) times", record)
     same("range of the CPU ratios", claim and [float(x) for x in claim.groups()], [min(kept), max(kept)])
-    return bad
+    return bad, notes
 
 
 def results(logs):
@@ -176,8 +179,9 @@ def ledger(memory, logs):
                 elif path.startswith("tests/test_"):
                     want = tuple([module, *name.split(".")] if name else [module])
                     ends = {k: end for k, end in found.items() if k[:len(want)] == want}
-                    wrong = sorted({end for end in ends.values() if end != "ok"}) if name.count(".") or not ends else \
-                        [] if "ok" in ends.values() else ["no test passed"]
+                    # A class or a module can have a skipped test. It is no evidence, and another test must have passed.
+                    whole = "ok" in ends.values() and not name.count(".")
+                    wrong = sorted({end for end in ends.values() if end != "ok" and not (whole and end == "skipped")})
                     if not ends or wrong:
                         bad.append(f"{s['id']}: {cited}: {', '.join(wrong) or 'no result in the logs'}")
                     passed |= {k for k, end in ends.items() if end == "ok"}
@@ -195,11 +199,13 @@ def main():
     args = ap.parse_args()
     if args.action == "ledger":
         memory = json.loads((Path(__file__).resolve().parents[2] / "docs/phase26/coverage.json").read_text())["memory"]
-        bad, count = ledger(memory, args.logs)
+        (bad, count), notes = ledger(memory, args.logs), []
         good = f"each citation of {len(memory['acceptance'])} items has a passed test: {count} tests"
     else:
-        bad = compare(args.record.read_text(), args.corpus, args.corpus_table.read_text(), args.perf_table.read_text(), args.workloads)
+        bad, notes = compare(args.record.read_text(), args.corpus, args.corpus_table.read_text(), args.perf_table.read_text(), args.workloads)
         good = "the record agrees with the run"
+    for x in notes:
+        print("NOTE", x)
     for x in bad:
         print("FAIL", x, file=sys.stderr)
     print(good if not bad else f"{len(bad)} differences")

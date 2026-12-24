@@ -76,6 +76,7 @@ def put(*numbers):
                    for k, x in enumerate(numbers))
 
 
+BYTES = "%v = load i8 %q\nstore i8 %v, %p\n%a = %q + 1\n%b = %p + 1\n%w = load i8 %a\nstore i8 %w, %b"
 TAIL = "%d4 = %p + 4\n%s4 = %q + 4\n"
 # %x and %y become defined bytes and a value that is poison for some inputs.
 # One unused constant. Without it both functions are the same text, and the tool reports NO_GMIR_CHANGE and no claim.
@@ -158,6 +159,11 @@ def build():
     pair("move_words", "move 8 %p, %q, align 4 4", loads_first(2), PROVED)
     pair("move_words_early", "move 8 %p, %q, align 4 4", words(2), REFUTED)
 
+    # Two bytes one after the other. With p = q + 1 the second load reads the byte of the first store.
+    pair("move_two_early", "move 2 %p, %q", BYTES, REFUTED)
+    # The same at a constant distance from the pointer.
+    pair("move_two_early_behind", "%g = %p + 4\nmove 2 %g, %q", "%g = %p + 4\n" + BYTES.replace("%p", "%g"), REFUTED)
+
     # 28D03: a copy permits fewer entry states than a move.
     pair("copy_to_move", "copy 8 %p, %q, align 4 4", "move 8 %p, %q, align 4 4", PROVED)
     pair("move_to_copy", "move 8 %p, %q, align 4 4", "copy 8 %p, %q, align 4 4", REFUTED)
@@ -238,6 +244,6 @@ ID = {
               "copy_same", "copy_itself", "copy_loaded*", "copy_first_byte", "copy_last_byte", "copy_short", "copy_long", "copy_behind*",
               "copy_moved", "copy_deleted", "copy_aligned", "copy_frame*", "copy_path*", "sure_copy", "unsure_*",
               "copy_known_source"),
-    "28D02": ("move_up*", "move_down*", "move_words*", "move_known_source"),
+    "28D02": ("move_up*", "move_down*", "move_words*", "move_two*", "move_known_source"),
     "28D03": ("copy_to_move", "move_to_copy*", "words_to_copy*"),
     "28D04": ("fill_*", "nothing_*", "unknown_*")}

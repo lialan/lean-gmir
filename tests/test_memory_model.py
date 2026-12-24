@@ -182,7 +182,7 @@ class Model(ModelPairs, unittest.TestCase):
         table = memory_cases.build()
         for name in ("effect_volatile_load", "effect_atomic_rmw", "effect_fence", "effect_no_operand"):
             pair = table[name]
-            texts = [memory_cases.module({name: x}) for x in pair[:2]]
+            texts = [store_cases.module({name: x}) for x in pair[:2]]
             rows = [region_replay.project(t, name, s, other=lambda o=o: o) for t, s, o in zip(texts, ("old", "new"), texts[::-1])]
             docs = [r[2].doc for r in rows]
             profiles = [r[1] for r in rows]

@@ -13,6 +13,7 @@ import region_graph
 import region_pointer
 import region_program
 import region_replay
+import store_cases
 import test_flags
 from flag_cases import OPEN, REFUTED
 from mir import Invalid
@@ -70,6 +71,7 @@ class Group:
 
 @fx.real_library_check
 class Production(test_flags.Pairs):
+    MODULE = staticmethod(store_cases.module)
     # Each shard rechecks the complete library two times. Separate classes run at the same time instead.
     SHARDS = 1
 
@@ -121,7 +123,7 @@ class Private(Production, unittest.TestCase):
 class Integers(Production, unittest.TestCase):
     CASES = Group("(round_trip|narrow_cast|wide_cast|views|buffer)_.*")
     # The layout of the target, which lists the non-integral spaces.
-    MODULE = staticmethod(lambda functions: fx.module(functions).replace(fx.LAYOUT, LAYOUT))
+    MODULE = staticmethod(lambda functions: store_cases.module(functions).replace(fx.LAYOUT, LAYOUT))
 
 
 @fx.real_library_check

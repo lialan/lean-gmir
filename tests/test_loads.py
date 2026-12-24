@@ -22,6 +22,7 @@ import region_memory
 import region_memory_search
 import region_program
 import region_replay
+import store_cases
 import test_memory
 from region_choice import lean_site
 from test_memory import FRAME, State, allowed, width
@@ -65,6 +66,8 @@ def run(lines, state, picks):
         line = lines[at]
         at += 1
         extra = next(picks) if free(line) else 0
+        if line.startswith("liveins:"):
+            continue
         if line.endswith(":"):
             came, block = block, line[:-1]
             continue
@@ -403,8 +406,8 @@ class Views(unittest.TestCase):
         plain = ["bb.0:", "%0:_(i64) = COPY $vgpr0_vgpr1", "%3:_(i32) = G_TRUNC %0(i64)", "$vgpr0 = COPY %3(i32)", self.RET]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "before.mir").write_text(memory_cases.module(dict(same=body(0), other=body(1))))
-            (root / "after.mir").write_text(memory_cases.module(dict(same=plain, other=plain)))
+            (root / "before.mir").write_text(store_cases.module(dict(same=body(0), other=body(1))))
+            (root / "after.mir").write_text(store_cases.module(dict(same=plain, other=plain)))
             done = gmir("diff", root / "before.mir", root / "after.mir", "--forward", "--output", root / "out", env=environment({}))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             rows = json.loads((root / "out/report.json").read_text())["functions"]

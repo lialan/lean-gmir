@@ -9,6 +9,7 @@ The name `x_back` is the pair `x` with its sides exchanged. `llc_*` are pairs in
 """
 import re
 
+import legal_pairs
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED
 
@@ -53,7 +54,7 @@ class Side(list):
 
 
 def module(functions):
-    """fx.module with the calling convention and the frame objects of each function, and the globals."""
+    """fx.module with the calling convention, the input registers and the frame objects of each function, and the globals."""
     side = next(iter(functions.values())).side
     # The largest object with a fixed address ends at 160 (AMDGPUMachineFunctionInfo.cpp:117-129).
     size = '"amdgpu-lds-size"="160" '
@@ -75,7 +76,7 @@ def module(functions):
             start = text.index(f"\nname:            {name}\n")
             at = text.index("\nbody:", start) + 1
             text = text[:at] + "stack:\n" + "".join(f"  - {{ {x} }}\n" for x in rows) + text[at:]
-    return text
+    return legal_pairs.declare(text)
 
 
 def frame(k, name, size, align, extra=""):

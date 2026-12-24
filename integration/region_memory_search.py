@@ -18,7 +18,7 @@ complete region, and region_bulk_search.py the steps for the test of a copy. Aft
 chains of steps.
 """
 from copy import copy
-from itertools import chain, islice, product
+from itertools import chain, islice, product, takewhile
 import random
 from types import SimpleNamespace
 
@@ -51,8 +51,10 @@ CLOSE = 96
 # The rules that keep a constant of the instructions that they take (`litsOf` in Lean). A certificate can read it.
 CONSTANT = {"newOnly", "again", "sums", "certified"}
 # Entry states for a counterexample. The last ones of the first group have close pointers, and the second group has numbers at
-# the constants of the functions.
+# the constants of the functions. Each state has its own seed, and the seed gives the kind.
 SAMPLES, NEAR = CLOSE + 64, 48
+# The states of `shifted` have the numbers from here.
+SHIFTED = SAMPLES + NEAR
 
 
 class Failure(Exception):
@@ -941,6 +943,10 @@ def search(graphs, request, records=(), contexts=(), sides=None):
 # Counterexamples
 
 
+def kind(seed):
+    return "random" if seed < CLOSE else "close" if seed < SAMPLES else "near" if seed < SHIFTED else "shifted"
+
+
 class Entry:
     """One entry state. `rows` has the permissions as in `GMIR.entryMemory`, and `cells` the bytes."""
 
@@ -950,11 +956,11 @@ class Entry:
     def byte(self, store, at):
         if store >= 16:
             return POISON
-        if self.seed >= SAMPLES and self.near:
+        if kind(self.seed) == "near" and self.near:
             # Each aligned word of 32 bits has one of the numbers.
             return random.Random(f"{self.seed}/{store}/{at // 4}").choice(self.near) >> 8 * (at % 4) & 255
         # Some states have one byte everywhere, because a random byte seldom is at the end of a range.
-        edge = {4: 0xff, 5: 0x80, 6: 0x7f, 7: 0}.get(self.seed % 8)
+        edge = {4: 0xff, 5: 0x80, 6: 0x7f, 7: 0}.get(self.seed % 8) if kind(self.seed) != "shifted" else None
         return random.Random(f"{self.seed}/{store}/{at}").randrange(256) if edge is None else edge
 
     def level(self, place, at):
@@ -1107,20 +1113,70 @@ def entries(request, seeds, numbers=()):
         for n, (name, w) in enumerate(names):
             if region_pointer.described(name):
                 regs[name] = 0      # `region_pointer.place` gives the objects one possible layout below its LIMIT.
-            elif k >= SAMPLES and numbers and name in integers and rng.randrange(4) < (1 if w == 64 else 3):
+            elif kind(k) == "near" and numbers and name in integers and rng.randrange(4) < (1 if w == 64 else 3):
                 # An input of 64 bits is mostly an address. The other inputs keep the usual choice below.
                 regs[name] = rng.choice(numbers) % (1 << w)
             elif w >= 32:
                 # Above each frame object, so that no input is an address of one.
                 place, near = 0x20000 * (n + 1), 0x20000 + 4 * rng.randrange(4)
                 regs[name] = place if k < 2 else rng.choice([place, place, near, 0, rng.randrange(1 << 8), rng.randrange(1 << w)])
-                if CLOSE <= k < SAMPLES:
+                if kind(k) == "close":
                     # Pointers that are equal or differ in a few bytes, and small numbers around zero.
                     page, few = 0x20000, rng.randrange(8)
                     regs[name] = rng.choice([page, page, page + gap, page + gap, few, (1 << w) - 1 - few])
             else:
                 regs[name] = rng.choice([0, 1, (1 << w) - 1, rng.randrange(1 << w)]) if k else 0
         yield k, region_pointer.place(regs)
+
+
+def bases(program, inputs):
+    """{"load": rows, "store": rows}, with a row (size of the access, input register of its address, constant that is added)."""
+    every = [i for insts, _ in program.blocks for i in insts]
+    made = {region_unread.defined(i) if is_site(i) else i[1]: i for i in every if i[0] != "access"}
+    found = dict(load=set(), store=set())
+    for e in (i[1] for i in every if i[0] == "access"):
+        seen, left = set(), [(e["addr"], 0)]
+        while left:
+            reg, more = left.pop()
+            if reg in inputs:
+                found[e["kind"]].add((e["size"], reg, more % (1 << e["aw"])))
+            if reg in seen or reg not in made:
+                continue
+            seen.add(reg)
+            reads = sorted(region_unread.operands(made[reg]))
+            fixed = {r: literal(made[r]) for r in reads if r in made and not is_site(made[r]) and literal(made[r]) is not None}
+            if not is_site(made[reg]) and made[reg][2][:2] == ("op", "G_ADD"):
+                more += sum(fixed.values())
+            left += [(r, more) for r in reads if r not in fixed]
+    return found
+
+
+def shifted(sides, request, limit=4):
+    """Yield states in which a stored range and a loaded range are a few bytes apart, in both directions.
+
+    Two ranges that overlap separate a move from accesses in a wrong order. `entries` has few such states with a distance that
+    is no multiple of 4. Here each distance is a power of two below the size of the larger access.
+    """
+    inputs = {location(x["location"]): (x["location"], width(x["type"])) for x in request["entry"]["inputs"]
+              if width(x["type"]) >= 32 and not region_pointer.described(x["location"])}
+    rows = [bases(p, inputs) for p in sides.values()]
+    loads, stores = (sorted(set().union(*(r[k] for r in rows)), reverse=True)[:64] for k in ("load", "store"))
+    # The largest accesses come first: the ranges of a move contain those of its expansion.
+    chosen = {}
+    for (one, a, more), (two, b, less) in sorted(product(stores, loads), key=lambda x: -max(x[0][0], x[1][0])):
+        if a != b and inputs[a][1] == inputs[b][1]:
+            chosen.setdefault((a, b, less - more), max(one, two))
+    seed = SHIFTED
+    for (a, b, apart), size in islice(chosen.items(), limit):
+        for k in takewhile(lambda k: k < size, (1 << n for n in range(5))):
+            for gap in (k, -k):
+                rng = random.Random(seed)
+                regs = {x["location"]: 0 if region_pointer.described(x["location"]) else rng.randrange(1 << width(x["type"]))
+                        for x in request["entry"]["inputs"]}
+                (name, w), page = inputs[a], 0x10000 if inputs[a][1] == 64 else 0x1000
+                regs[name], regs[inputs[b][0]] = (page + apart + gap) % (1 << w), page
+                yield seed, region_pointer.place(regs)
+                seed += 1
 
 
 def grant(program, regs, memory, limit, seed=0, near=()):
@@ -1164,11 +1220,12 @@ def refutation(graphs, request, samples=SAMPLES, limit=20000):
     source, more = through(graphs, request, sides["old"])
     sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(source.blocks)))
     near = constants(sides)
-    for seed, inputs in entries(request, [*range(samples), *(range(SAMPLES, SAMPLES + NEAR) if near else ())], near):
+    seeds = [*range(samples), *(range(SAMPLES, SAMPLES + NEAR) if near else ())]
+    for seed, inputs in chain(entries(request, seeds, near), shifted(sides, request)):
         types = {x["location"]: width(x["type"]) for x in request["entry"]["inputs"]}
         regs = {(types[n], location(n)): v for n, v in inputs.items()}
         try:
-            bytes_ = (seed, near) if seed >= SAMPLES else ()
+            bytes_ = (seed, near) if kind(seed) == "near" else ()
             needs = grant(sides["old"], regs, memory, limit, *bytes_)
             # Start with bytes that both sides can use, so that the final memory shows the difference. Then use only
             # the bytes that the old side needs, so that an additional access of the new side is undefined.

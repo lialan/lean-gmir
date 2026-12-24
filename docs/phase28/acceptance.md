@@ -12,14 +12,14 @@ commit whose Release gate passed.
   ([below](#mandatory-forms)).
 - The corpus has 224 function proofs, and the base of the phase had 130. No claim is lost, and none is contradicted.
 - Strict replay accepts each function claim of the corpus and of the Legalizer workloads.
-- CPU time against the base of the phase is between 0.98 and 1.06 times the old one for equal results.
+- CPU time against the base of the phase is between 1.00 and 1.06 times the old one for equal results.
 - The claims are about one execution context, at most one wave, and no other agent changes the memory
   ([verification-scope.md](../verification-scope.md)). No claim here is a claim about concurrent execution.
 
 The stage Release repaired the last findings of the phase in the product. So its gate runs the complete regression matrix, the
 workloads, the corpus and the performance runs again on the delivered source, and the stage has a commit only if this gate passes.
-[record.py](record.py) compares this page and the ledger with the output of the gate: the digest, each count, each condition, each ratio
-of the CPU times, and a passed test for each citation. The log is `.build/phase28/Release.gate.log`, which is not in the repository.
+[record.py](record.py) compares this page and the ledger with the output of the gate: the digest, each count, each condition, the limit of
+the CPU ratios, and a passed test for each citation. The log is `.build/phase28/Release.gate.log`, which is not in the repository.
 
 ## Identity
 
@@ -28,7 +28,7 @@ of the CPU times, and a passed test for each citation. The log is `.build/phase2
 | Base of the phase | `c7b6d980c8b2b49da5d8336c82a0f115148454dc` |
 | Base of stage D | `bdcce72070eb1e716ffc404a453fe13e6eb709f5` |
 | Base of the stage Release | `afb300c0c852ac81cf250780b7c79e83024feb5e` |
-| Checker digest | `4771be503afca17d6c396aba2e49d3f29e26c97f4446285b3a0a6b37093a6d38`. Each manifest of the runs below has it |
+| Checker digest | `cb2e58027ace97c1c09c6d6b4efdeb77a67873a7aefcf8186be324a6baddca61`. Each manifest of the runs below has it |
 | LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` |
 | `llc` for the real passes | SHA-256 `2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f`, `amdgcn-amd-amdhsa`, `gfx1250` |
 | Lean | `leanprover/lean4:v4.37.0`, no packages |
@@ -70,7 +70,8 @@ exact bits of floating-point numbers, and addresses below and behind an object o
 
 `memory.forms` of the ledger freezes 30 mandatory forms. `test_widths.Registry` reads the MIR of the case tables and requires a pair
 with `PROVED` and a pair with `REFUTED` for each cell. The production classes run each pair through `gmir diff` and strict replay, and
-[byte_model.py](../../tests/byte_model.py) or the model of the pointer tests gives the same answer without the pipeline.
+[byte_model.py](../../tests/byte_model.py) or the model of the pointer tests gives the same answer without the pipeline. MachineVerifier
+of LLVM accepts both sides of each pair (`Verifier` in `test_widths.py` and `test_stores.py`, and [test_memory_legal.py](../../tests/test_memory_legal.py)).
 
 | Forms | Cells | Cases |
 | --- | --- | --- |
@@ -169,32 +170,31 @@ time is the median. The peak is the largest process. With one to three runs, no 
 
 | Workload | Runs | Wall old, s | Wall new, s | CPU old, s | CPU new, s | CPU ratio | Peak old, MB | Peak new, MB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Small rewrite | 3 | 4.57 | 4.62 | 4.52 | 4.55 | 1.01 | 1603 | 1652 |
-| Arithmetic with flags | 3 | 7.33 | 7.55 | 7.7 | 7.72 | 1.00 | 1617 | 1664 |
-| Choices | 3 | 9.66 | 9.68 | 11.06 | 11.16 | 1.01 | 1622 | 1667 |
-| Two results | 3 | 8.13 | 7.68 | 11.64 | 11.75 | 1.01 | 1699 | 1767 |
-| Bit fields | 3 | 8.08 | 7.81 | 9.19 | 9.43 | 1.03 | 1720 | 1763 |
-| Several blocks | 3 | 5.56 | 5.17 | 4.92 | 4.99 | 1.01 | 1604 | 1644 |
-| Loop (`count_mask`) | 3 | 6.44 | 6.14 | 6.1 | 6.16 | 1.01 | 1620 | 1662 |
-| 512 instructions | 3 | 49.96 | 52.02 | 104.68 | 107.99 | 1.03 | 3391 | 3607 |
-| Local change, empty cache | 1 | 32.84 | 31.69 | 101.32 | 105.34 | 1.04 | 2450 | 2620 |
-| Local change, warm cache | 3 | 8.27 | 7.81 | 8.47 | 8.64 | 1.02 | 2459 | 2625 |
-| Strict replay: small rewrite | 1 | 2.87 | 2.59 | 2.37 | 2.4 | 1.01 | 1603 | 1626 |
-| Strict replay: flags | 1 | 3.92 | 4.09 | 3.83 | 3.79 | 0.99 | 1629 | 1677 |
-| Strict replay: choices | 1 | 5.23 | 4.17 | 4.63 | 4.56 | 0.98 | 1629 | 1664 |
-| Strict replay: two results | 1 | 6.26 | 5.96 | 7.67 | 7.49 | 0.98 | 1682 | 1740 |
-| Strict replay: bit fields | 1 | 6.95 | 6.69 | 5.26 | 5.57 | 1.06 | 1720 | 1749 |
-| Strict replay: several blocks | 1 | 3.08 | 2.6 | 2.68 | 2.71 | 1.01 | 1599 | 1599 |
-| Strict replay: loop | 1 | 3.75 | 3.22 | 3.23 | 3.25 | 1.01 | 1620 | 1659 |
-| Strict replay: 512 instructions | 1 | 53.35 | 55.04 | 96.59 | 102.39 | 1.06 | 3375 | 3569 |
+| Small rewrite | 3 | 3.87 | 3.89 | 4.39 | 4.44 | 1.01 | 1590 | 1635 |
+| Arithmetic with flags | 3 | 6.24 | 6.42 | 7.47 | 7.55 | 1.01 | 1633 | 1686 |
+| Choices | 3 | 7.83 | 8.06 | 10.59 | 10.73 | 1.01 | 1619 | 1674 |
+| Two results | 3 | 6.04 | 6.12 | 11.26 | 11.29 | 1.00 | 1718 | 1766 |
+| Bit fields | 3 | 6.6 | 6.73 | 8.62 | 8.83 | 1.02 | 1717 | 1761 |
+| Several blocks | 3 | 3.95 | 4.02 | 4.68 | 4.82 | 1.03 | 1608 | 1645 |
+| Loop (`count_mask`) | 3 | 4.99 | 5.12 | 6.02 | 6.2 | 1.03 | 1622 | 1674 |
+| 512 instructions | 3 | 34.06 | 35.54 | 118.16 | 124.83 | 1.06 | 3435 | 3623 |
+| Local change, empty cache | 1 | 25.95 | 26.19 | 110.01 | 113.05 | 1.03 | 2455 | 2619 |
+| Local change, warm cache | 3 | 7.19 | 7.68 | 8.27 | 8.57 | 1.04 | 2463 | 2630 |
+| Strict replay: small rewrite | 1 | 2.07 | 2.11 | 2.34 | 2.39 | 1.02 | 1593 | 1630 |
+| Strict replay: flags | 1 | 3.06 | 3.14 | 3.56 | 3.63 | 1.02 | 1620 | 1664 |
+| Strict replay: choices | 1 | 3.26 | 3.38 | 4.29 | 4.43 | 1.03 | 1617 | 1665 |
+| Strict replay: two results | 1 | 4.64 | 4.6 | 7.49 | 7.47 | 1.00 | 1683 | 1727 |
+| Strict replay: bit fields | 1 | 4.22 | 4.24 | 4.99 | 4.99 | 1.00 | 1717 | 1747 |
+| Strict replay: several blocks | 1 | 2.18 | 2.21 | 2.67 | 2.66 | 1.00 | 1600 | 1644 |
+| Strict replay: loop | 1 | 2.55 | 2.6 | 3.19 | 3.22 | 1.01 | 1620 | 1666 |
+| Strict replay: 512 instructions | 1 | 36.95 | 39.57 | 117.68 | 122.92 | 1.04 | 3334 | 3571 |
 
 - Each result is `PROVED` or `ACCEPTED` with both revisions.
 - Each workload ran alone, with both revisions at the same time.
-- The corpus needs 774 s of CPU time and not 427 s: 94 more functions have a proof, and 15 more get to the search. The largest
-  process has 1971 MB, and the base has 1730 MB. In these runs the check of the library by `leanchecker` used its saved result.
-- The chains of 29, 209, 10,009 and 100,009 instructions are `PROVED` in both modes. This run is of stage D, on the same host with other jobs, and
-  Release did not run it again. The longest one needs
-  364 s and 56.3 GB in one file, and 258 s and 50.3 GB in chunks (1 GB is 10^9 bytes).
+- The corpus needs 778 s of CPU time and not 423 s: 94 more functions have a proof, and 15 more get to the search. The largest
+  process has 1996 MB, and the base has 1749 MB. In these runs the check of the library by `leanchecker` used its saved result.
+- The chains of 29, 209, 10,009 and 100,009 instructions are `PROVED` in both modes, with this checker digest and on the same host with other jobs.
+  The longest one needs 390 s and 56.3 GB in one file, and 257 s and 50.3 GB in chunks (1 GB is 10^9 bytes).
 
 ## Trusted parts
 
@@ -317,6 +317,12 @@ Each deferred finding of Phase 2.8 has one of these results.
 | F28-073 | Fixed by Release: [record.py](record.py) compares this record with the gate, and `test_memory_record.py` shows that it finds a difference |
 | F28-074 | Fixed by Release: the message names the two registers that share storage |
 | F28-075 | Fixed by Release: the search tests the copy first, so the answer is `partly-undefined-copy` (`unsure_copy_other`, `join_copy_unsure_other`) |
+| F28-076 | Fixed by Release: each production pair of the pointer, load, memory, bulk and contract tables declares its input registers. `test_memory_legal.py` gives each side to MachineVerifier |
+| F28-077 | Fixed by Release: the search also tries a stored range and a loaded range that begin 1, 2, 4, 8 or 16 bytes apart, in both directions (`move_two_early`, `move_two_early_behind`) |
+| F28-078 | Fixed by Release: a cited class or module needs `ok` for each test that was not skipped (`test_memory_record.Ledger`) |
+| F28-079 | Fixed by Release: the load of the host changes only the times. A ratio that differs from the record is a note, and only a ratio above 1.5 stops the gate. No answer of the corpus names a time limit |
+| F28-080 | Fixed by Release: `region_unread.certain` reads each block that all paths to a return go through (`choice_later`) |
+| F28-081 | Fixed by Release: the long chains ran on the delivered checker ([performance](#performance)) |
 
 This stage also repaired two tests of stage B. `test_memory_context.py` changed a proof, and strict replay refused it because of a digest,
 before Lean read the proof. The helper now writes each digest again, and Lean refuses the proof.

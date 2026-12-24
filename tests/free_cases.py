@@ -63,6 +63,10 @@ def values():
     pair("choice_masked_right", narrow + "%r = and i32 %v, 255", "%r = zload i32 s8 %p", PROVED)
     pair("choice_join", join("%w = load i32 s16 %p\n%u = inreg i32 %w, 8"), join("%u = sload i32 s16 %p"), REFUTED)
     pair("choice_join_right", join("%w = load i32 s16 %p\n%u = inreg i32 %w, 8"), join("%u = sload i32 s8 %p"), PROVED)
+    # The same choice in a block after the entry that each path enters.
+    later = "bb.0:\nG_BR %bb.1\nbb.1:\n{}\nret"
+    pair("choice_later", later.format(narrow + "%r = and i32 %v, 255"), later.format("%r = sload i32 s8 %p"), REFUTED)
+    pair("choice_later_right", later.format(narrow + "%r = and i32 %v, 255"), later.format("%r = zload i32 s8 %p"), PROVED)
     # Two choices with an access between them and their reader. No rule moves such a choice.
     pair("choice_two_loads", narrow + "%w = load i32 s8 %p\n%u = xor i32 %v, %w\n%r = and i32 %u, 255", narrow + "%r = 1", OPEN)
 

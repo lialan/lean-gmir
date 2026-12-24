@@ -54,10 +54,13 @@ class Run(unittest.TestCase):
             write(cls.root / folder / "manifest.json", json.dumps(dict(checkerDeps=digest)))
 
     def differences(self, text=TEXT, corpus=None, perf=None):
+        return self.compared(text, corpus, perf)[0]
+
+    def compared(self, text=TEXT, corpus=None, perf=None):
         return record.compare(text, self.root / "corpus", corpus or self.corpus, perf or self.perf, self.root / "workloads")
 
     def test_equal_numbers(self):
-        self.assertEqual(self.differences(), [])
+        self.assertEqual(self.compared(), ([], []))
 
     def test_each_number_of_the_record_counts(self):
         def next_number(m):
@@ -80,6 +83,11 @@ class Run(unittest.TestCase):
             self.assertTrue(self.differences(perf=self.perf.replace(old, new, 1)), new)
         slow = re.sub(r"(\| large \|(?: 1 \|){6} )[\d.]+", r"\g<1>1.90", self.perf)
         self.assertTrue(any(x.startswith("512 instructions") for x in self.differences(perf=slow)))
+
+    def test_a_busy_host_gives_a_note(self):
+        busy = re.sub(r"(\| large \|(?: 1 \|){6} )[\d.]+", r"\g<1>1.40", self.perf)
+        bad, (note,) = self.compared(perf=busy)
+        self.assertEqual((bad, note.partition(":")[0]), ([], "512 instructions"))
 
 
 class Ledger(unittest.TestCase):
@@ -105,6 +113,20 @@ class Ledger(unittest.TestCase):
             with self.subTest(cited, log=log[-20:]):
                 self.assertEqual(len(self.faults(log, cited)[0]), 1)
         self.assertEqual(len(self.faults(self.PASSED, "tests/test_x.py:X.test_a", status="NOT RUN")[0]), 1)
+
+    def test_one_failed_log_of_a_class(self):
+        """The parts of a class have several logs. One passed test is not sufficient if another part failed."""
+        other = "test_c (test_x.X.test_c) ... {}\n\nRan 1 test in 1.000s\n\n{}\n"
+        for end, summary, count in (("ok", "OK", 0), ("skipped 'no llc'", "OK (skipped=1)", 0), ("FAIL", "FAILED (failures=1)", 1),
+                                    ("ok", "FAILED (errors=1)", 1)):
+            for cited in ("tests/test_x.py:X", "tests/test_x.py"):
+                with self.subTest(cited, end=end, summary=summary), tempfile.TemporaryDirectory() as tmp:
+                    for k, log in enumerate((self.PASSED, other.format(end, summary))):
+                        write(Path(tmp) / "main" / f"g12-test_x-{k}.log", log)
+                    memory = dict(acceptance=dict(X=dict(subcases=[dict(id="X.1", status="PASS", evidence=[cited])])))
+                    self.assertEqual(len(record.ledger(memory, Path(tmp))[0]), count)
+
+    def test_a_subcase_without_evidence(self):
         self.assertEqual(len(self.faults(self.PASSED)[0]), 1)
 
 

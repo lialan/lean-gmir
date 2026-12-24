@@ -85,8 +85,11 @@ def lines(text, result="%r", ty="i32", framed=False):
 def returned(result, ty):
     if result is None:
         return ["S_ENDPGM 0"]
-    place = PLACE[ty]
-    return [f"{place} = COPY {result}({ty})", f"S_ENDPGM 0, implicit {place}"]
+    place, wide = PLACE[ty], []
+    if ty in ("i8", "i16"):
+        # A physical register has 32 bits.
+        wide, result, ty = [f"%wide:_(i32) = G_ZEXT {result}({ty})"], "%wide", "i32"
+    return [*wide, f"{place} = COPY {result}({ty})", f"S_ENDPGM 0, implicit {place}"]
 
 
 def module(functions):

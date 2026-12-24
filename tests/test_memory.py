@@ -24,6 +24,7 @@ import region_memory
 import region_memory_search
 import region_program
 import region_replay
+import store_cases
 import test_flags
 from region_core import contract, evidence, proofplan
 from region_core.canon import RegionError, canonical, digest, loads
@@ -160,7 +161,7 @@ def outcomes(lines, inputs, cells, rights):
 @fx.real_library_check
 class MemoryPairs(test_flags.Pairs):
     """`IDS` selects the pairs of one class."""
-    MODULE = staticmethod(memory_cases.module)
+    MODULE = staticmethod(store_cases.module)
     SHARDS = 1
     IDS = ()
 
@@ -348,7 +349,7 @@ class Forged(unittest.TestCase):
             out = cls.root / name
             out.mkdir()
             for which, side in zip(("before", "after"), CASES[name]):
-                (out / (which + ".mir")).write_text(memory_cases.module({name: side}))
+                (out / (which + ".mir")).write_text(store_cases.module({name: side}))
             run = gmir("diff", out / "before.mir", out / "after.mir", "--forward", "--output", out / "out")
             if run.returncode:
                 raise AssertionError(run.stdout + run.stderr)

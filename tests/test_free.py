@@ -21,6 +21,7 @@ import region_fixtures as fx
 import region_free_search
 import region_memory
 import region_program
+import region_unread
 import test_loads
 import test_memory
 import test_stores
@@ -111,7 +112,7 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
             self.assertIn(rule, rules(self.document(name, "memory.json")), name)
 
     def test_a_large_choice_goes_through_another_program(self):
-        for name in ("choice_masked", "choice_join"):
+        for name in ("choice_masked", "choice_join", "choice_later"):
             witness = self.document(name, "refutation.json")["memory"]
             self.assertEqual(len(witness["through"]["sites"]), 1, name)
         # A choice of 8 bits has its enumeration, and an unread choice goes away.
@@ -140,6 +141,29 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
                 s["span"]["size"] += 1
         for name, change in (("choice_one", other), ("poison_lshr", shallow), ("poison_bytes", wider)):
             self.rejected(name, "memory.json", change, "Lean rejected")
+
+    def test_a_sure_choice_is_found_in_each_block(self):
+        """`region_unread.certain`. A refutation enumerates a choice if each path to a return goes through its block."""
+        def branch(a, b):
+            return "brcond", 90, a, [], b, []
+        ret, pick = ("ret", "end", [(32, 8)]), ("pick", 32, 8)
+        load, store = (("access", dict(kind=k, place=("space", 1), addr=0, w=8, reg=7)) for k in ("load", "store"))
+        extend = ("anyext", 8, 32, 8, 7)
+        for name, blocks, found in (
+                ("the entry", [([pick], ret)], [[0, 0]]),
+                ("the next block", [([], ("br", 1, [])), ([pick], ret)], [[1, 0]]),
+                ("one arm", [([], branch(1, 2)), ([pick], ("br", 2, [])), ([], ret)], []),
+                ("one of two returns", [([], branch(1, 2)), ([pick], ret), ([], ret)], []),
+                ("the join", [([], branch(1, 2)), ([], ("br", 2, [])), ([pick], ret)], [[2, 0]]),
+                ("a loop", [([], ("br", 1, [])), ([pick], branch(1, 2)), ([], ret)], [[1, 0]]),
+                ("a loaded byte", [([load], ("br", 1, [])), ([extend], ret)], [[1, 0]]),
+                ("a load after a store", [([store], ("br", 1, [])), ([load, extend], ret)], []),
+                ("a load before a store", [([load, store], ("br", 1, [])), ([extend], ret)], [[1, 0]]),
+                ("a store later in the loop", [([], ("br", 1, [])), ([load, extend, store], branch(1, 2)), ([], ret)], []),
+                ("another value", [([], ("br", 1, [])), ([extend], ret)], [])):
+            with self.subTest(name):
+                self.assertEqual(region_unread.certain(blocks, 14), found)
+                self.assertEqual(region_unread.certain(blocks, 32), [])
 
     def test_a_changed_counterexample_is_rejected(self):
         """The program between the two sides is a part of the evidence."""
@@ -170,6 +194,9 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
                                (proof, "memory steps do not cover the block"), (pair, "memory witness proof"),
                                (positive, "Lean did not confirm the counterexample")):
             self.rejected("choice_masked", "refutation.json", change, reason)
+        # The choice is in a later block of the source.
+        self.assertGreater(self.document("choice_later", "refutation.json")["memory"]["through"]["sites"][0][0], 0)
+        self.rejected("choice_later", "refutation.json", gone, "a refutation cannot enumerate a choice with more than 14 free bits")
 
 
 @fx.real_library_check

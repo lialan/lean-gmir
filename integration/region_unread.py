@@ -65,16 +65,39 @@ def large(blocks, bits):
             and defined(i) not in gone and (i[2] - i[1] if i[0] == "anyext" else i[1]) > bits]
 
 
-def certain(blocks, bits):
-    """The positions of `large` in the entry block that have each of their results in each entry state of a refutation.
+def following(term):
+    """The blocks that can come after a terminator."""
+    return {"br": term[1:2], "brcond": term[2:5:2]}.get(term[0], ())
 
-    The operand of an `anyext` can be poison, and then the site has one result. So its operand must be a load of the entry
-    memory: the witness gives each byte that a load can read, and no store is before the load.
+
+def reached(blocks, first, gone=None):
+    """The blocks that a path from the blocks `first` enters, if no path goes through the block `gone`."""
+    seen, left = set(), [b for b in first if b != gone]
+    while left:
+        if (b := left.pop()) not in seen:
+            seen.add(b)
+            left += [x for x in following(blocks[b][1]) if x != gone]
+    return seen
+
+
+def certain(blocks, bits):
+    """The positions of `large` that have each of their results in each entry state of a refutation.
+
+    Each path from the entry to a return must go through the block of the site. The operand of an `anyext` can be poison, and
+    then the site has one result. So its operand must be a load of the entry memory: the witness gives each byte that a load
+    can read, and no store is before the load on a path.
     """
-    insts, _ = blocks[0]
-    first = next((k for k, i in enumerate(insts) if i[0] == "access" and i[1]["kind"] == "store"), len(insts))
-    loaded = {(i[1]["w"], i[1]["reg"]) for i in insts[:first] if i[0] == "access" and i[1]["place"][0] == "space"}
-    return [[b, k] for b, k in large(blocks, bits) if b == 0 and (insts[k][0] == "pick" or (insts[k][1], insts[k][4]) in loaded)]
+    returns = {b for b, (_, term) in enumerate(blocks) if term[0] == "ret"}
+    stores = {b for b, (insts, _) in enumerate(blocks) if any(i[0] == "access" and i[1]["kind"] == "store" for i in insts)}
+    written, loaded = reached(blocks, [x for b in stores for x in following(blocks[b][1])]), set()
+    for insts, _ in (part for b, part in enumerate(blocks) if b not in written):
+        for i in insts:
+            if i[0] == "access" and i[1]["kind"] == "store":
+                break
+            if i[0] == "access" and i[1]["place"][0] == "space":
+                loaded.add((i[1]["w"], i[1]["reg"]))
+    return [[b, k] for b, k in large(blocks, bits) if not reached(blocks, [0], b) & returns
+            and (blocks[b][0][k][0] == "pick" or (blocks[b][0][k][1], blocks[b][0][k][4]) in loaded)]
 
 
 def lowered(blocks, sites):

@@ -22,11 +22,6 @@ from memory_cases import INPUTS, operand
 
 
 def lines(text, result="%r", ty="i32", framed=False):
-    if ty in ("i8", "i16"):
-        # A physical register has 32 bits.
-        tail = f"\n%wide:_(i32) = G_ZEXT {result}({ty})"
-        text = text[:-len("ret")].rstrip() + tail + "\nret" if text.rstrip().endswith("\nret") else text + tail
-        result, ty = "%wide", "i32"
     types, out = {**{n: t for n, (t, _) in INPUTS.items()}, "%s": "p5", "%t": "p5"}, []
     for line in filter(None, map(str.strip, text.splitlines())):
         if m := re.fullmatch(r"tstore (\w+) (s\d+) (%\w+), (%\w+)(?:, (.*))?", line):

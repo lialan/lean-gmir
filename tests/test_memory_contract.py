@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import unittest
 
+import legal_pairs
 import region_fixtures as fx
 import region_memory
 import region_memory_search
@@ -99,7 +100,7 @@ REASONS = dict(dict.fromkeys(("atomic", "atomic_scope", "atomic_removed", "fence
 
 def documents(name):
     """(graphs, profiles, contract) of a pair, as the pipeline makes them. No command and no Lean."""
-    texts = [fx.module({name: side}) for side in PAIRS[name]]
+    texts = [legal_pairs.text({name: side}) for side in PAIRS[name]]
     rows = [project(x, name, s, other=lambda o=o: o) for x, s, o in zip(texts, ("old", "new"), texts[::-1])]
     graphs, profiles = [r[2] for r in rows], [r[1] for r in rows]
     made = contracts.build(*graphs, profiles, semantic_profile(*graphs),
@@ -128,7 +129,7 @@ class Contract(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        cls.rows, cls.where = diff(cls.root, "all", [fx.module({n: p[k] for n, p in PAIRS.items()}) for k in (0, 1)])
+        cls.rows, cls.where = diff(cls.root, "all", [legal_pairs.text({n: p[k] for n, p in PAIRS.items()}) for k in (0, 1)])
 
     def part(self, name, where=None):
         return loads(((where or self.where)[name] / "contract.json").read_bytes()).get("memory")
@@ -188,7 +189,7 @@ class Contract(unittest.TestCase):
     def test_the_part_follows_the_target(self):
         """A space without a stated width, another target and a missing or a different layout have no interpretation."""
         # Two equal functions, so no command needs a proof. The contract is that of each other pair with these layouts.
-        text = [fx.module(dict(f=PAIRS["after_a_load"][0]))] * 2
+        text = [legal_pairs.text(dict(f=PAIRS["after_a_load"][0]))] * 2
 
         def part(change):
             name, a, b = change
@@ -311,7 +312,7 @@ class Replay(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.names = {}
         names = "after_a_load", "volatile_load", "store_removed", "add_zero", "add_one"
-        for name, (_, where) in zip(names, each(lambda n: diff(cls.root, n, [fx.module({n: x}) for x in PAIRS[n]]), names)):
+        for name, (_, where) in zip(names, each(lambda n: diff(cls.root, n, [legal_pairs.text({n: x}) for x in PAIRS[n]]), names)):
             cls.names[name] = where[name].name
 
     def forge(self, name, case):

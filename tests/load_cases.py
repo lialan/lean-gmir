@@ -109,6 +109,7 @@ bb.1:
 $vgpr0 = COPY %u(i32)
 G_BR %bb.2
 bb.2:
+liveins: $vgpr0
 S_ENDPGM 0, implicit $vgpr0
 stop"""
 
@@ -126,6 +127,7 @@ bb.2:
 $vgpr0 = COPY %x(i32)
 G_BR %bb.3
 bb.3:
+liveins: $vgpr0
 S_ENDPGM 0, implicit $vgpr0
 stop"""
 
@@ -304,8 +306,9 @@ def build():
     shared("each_path_wrong", WRITTEN.format(inside=small), WRITTEN.format(inside=plain), REFUTED)
     # Two correct pairs without a verdict: one path does not write the result, and a read in a later block.
     shared("stale", STALE.format(inside=mask), STALE.format(inside=plain), OPEN)
-    shared("read_later", EXITS.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%a = zload i32 s8 %w\n%u = and i32 %a, 255"),
-           EXITS.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%u = zload i32 s8 %w"), OPEN)
+    late = EXITS.replace("bb.1:\n", "bb.1:\nliveins: $vgpr0_vgpr1\n")
+    shared("read_later", late.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%a = zload i32 s8 %w\n%u = and i32 %a, 255"),
+           late.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%u = zload i32 s8 %w"), OPEN)
     return found
 
 
