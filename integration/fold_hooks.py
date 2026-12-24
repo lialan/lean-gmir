@@ -7,7 +7,7 @@ import subprocess
 from candidates import prove, prove_chunk
 from catalog import literal
 from fold_regions import FOLD_PROVER, fold_signatures
-from worker import ROOT, canonical, digest, require
+from worker import LEAN_GUARD, ROOT, canonical, digest, require, run_tree
 
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 FLOATS = (16, 32, 64)
@@ -100,8 +100,13 @@ def closed_results(jobs):
         require(not dag["inputs"] and dag["guard"] == ["true"], "not a closed fold")
         term = json.dumps(canonical(dag).decode())
         source.append(f"#eval IO.println (toJson ((gmir% {term}).observations Assignment.empty)).compress")
-    output = subprocess.check_output(["lake", "env", "lean", "--stdin"], cwd=ROOT, text=True,
-                                     input="\n".join(source))
+    try:
+        result = run_tree(["lake", "env", "lean", "--stdin"], cwd=ROOT, text=True, timeout=LEAN_GUARD,
+                          input="\n".join(source), stdout=subprocess.PIPE)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("verifier-timeout: Lean exceeded the time limit") from exc
+    result.check_returncode()
+    output = result.stdout
     return [json.loads(line) for line in output.splitlines()]
 
 

@@ -687,6 +687,28 @@ def folds(first, second):
         return False
 
 
+def literal_arms(old, new, results, selection):
+    """Match a folded alternative directly to a literal of the target.
+    The selected program still needs the fold and arm premises.
+    """
+    literals = {(target(i)[0], literal(i)) for body, _ in new for i in body if literal(i) is not None}
+    chosen = [list(row) for row in selection]
+    for row, (body, _) in zip(chosen, old):
+        picks, folded = {}, dict(results)
+        for k, inst in enumerate(body):
+            if float_choice.is_pick(inst):
+                picks[target(inst)] = k
+            if inst[0] == "hole":
+                source, = reads(inst)
+                folded[target(inst)] = folded.get(source)
+            if is_site(inst) or inst[2][:2] != ("op", "G_SELECT") or len(reads(inst)) != 3:
+                continue
+            cond, yes, _ = reads(inst)
+            if cond in picks and (yes[0], folded.get(yes)) in literals:
+                row[picks[cond]] = 1
+    return chosen
+
+
 def selected(graphs, attempt):
     """The first composition for a selection of the results of the flags of the old side (float_choice.py)."""
     sides, first = programs(graphs), None
@@ -697,8 +719,11 @@ def selected(graphs, attempt):
 
     if any(i[0] in MARKS for body, _ in sides["old"].blocks for i in body):
         found = joint_fold(sides["old"].blocks, sides["new"].blocks, {}, models)
-        if found and found[1:] not in candidates:
-            candidates.append(found[1:])
+        if found:
+            direct = literal_arms(sides["old"].blocks, sides["new"].blocks, *found[:2])
+            for candidate in (found[1:], (direct, found[2])):
+                if candidate not in candidates:
+                    candidates.append(candidate)
 
     def plans():
         for apart in (False, True):

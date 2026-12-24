@@ -426,7 +426,7 @@ pair),
     def test_past_the_budget_the_kernel_mode_reports_unknown(self):
         pair = [diamonds(40, new) for new in (False, True)]
         row, path = self.diff("diamonds", pair, env=dict(GMIR_LEAN_SECONDS="1"))
-        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-limit"))
+        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
         self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
         self.assertFalse((path / "function.json").exists())
         self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")

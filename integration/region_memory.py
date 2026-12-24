@@ -1277,6 +1277,36 @@ def require_frames(graphs, inputs, rows):
                 "refutation: other private memory is in the frame object " + name)
 
 
+def require_whole_lanes(program, types, inputs):
+    """Exclude AMB.BITCAST_PARTIAL_POISON on the target, including during replay.
+
+    Track definedness through copies only. The ordinary lane checker cannot
+    step memory instructions. Refuse joins whose operands we cannot classify.
+    """
+    places = region_partial.joined_lanes(program, program.graph)
+    if not places:
+        return
+    if len(program.blocks) != 1 or program.blocks[0][1][0] != "ret":
+        raise Unsupported("bitcast-poison: cannot establish whole lanes across memory blocks")
+    defined = {(width(t), location(n)): n in inputs for n, t in types.items()}
+
+    def known(expr):
+        if expr[0] == "in":
+            return defined.get((expr[2], expr[1]))
+        if expr[0] == "lit":
+            return True
+        return None
+
+    for k, inst in enumerate(program.blocks[0][0]):
+        if (0, k) in places:
+            flags = {known(arg) for arg in inst[2][3]}
+            if None in flags or len(flags) != 1:
+                raise Unsupported("bitcast-poison: cannot exclude joining poison and defined lanes")
+            defined[written(inst)] = flags.pop()
+        else:
+            defined[written(inst)] = known(inst[2]) if type(inst[0]) is int else None
+
+
 def render_refutation(graphs, inputs, ends, witness, request):
     """Lean text that refutes the claim on one entry state. `witness` has the memory and the executions.
 
@@ -1308,6 +1338,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
         w = width(types[name])
         require(type(value) is int and 0 <= value < 1 << w, "refutation input value")
         entry.append([w, location(name), value])
+    require_whole_lanes(sides["new"], types, inputs)
     require(type(witness["fuel"]) is int and 0 < witness["fuel"] <= FUEL, "refutation fuel")
     require(type(witness["coins"]) is list and 0 < len(witness["coins"]) <= FUEL, "refutation coins")
     permitted = rows_of(witness["rows"], 4, "rows")

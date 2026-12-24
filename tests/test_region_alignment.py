@@ -356,7 +356,7 @@ class Compiler(unittest.TestCase):
                 if row["status"] == "PROVED":
                     self.assertEqual((row["scope"], row["function"]["status"]), ("Function", "PROVED"))
                 else:
-                    self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-limit"))
+                    self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
                 if n <= 5000:
                     self.assertEqual(row["status"], "PROVED")
                 self.assertEqual([(r["oldOps"], r["newOps"], r["statementKey"]) for r in row["regions"]], [(3, 1, small)])
@@ -374,7 +374,7 @@ print(json.dumps([r.returncode, time.monotonic() - start, usage.ru_utime + usage
 class FixedMachine(unittest.TestCase):
     """The four chain lengths of S02 (29, 209, 10,009 and 100,009 instructions) must give PROVED.
 
-    Only on a machine that the owner fixed for this run: test_long_inputs allows UNKNOWN/verifier-limit
+    Only on a machine that the owner fixed for this run: test_long_inputs allows UNKNOWN/verifier-timeout
     for the longest chain, this test does not. Each length runs once in the single-file mode (the default)
     and once in the chunk mode (GMIR_CHUNK_CACHE). Each run starts with an empty region proof cache
     (GMIR_CACHE) and, in the chunk mode, an empty chunk cache. A fresh Python process runs each `gmir diff`

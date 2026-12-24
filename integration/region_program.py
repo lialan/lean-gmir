@@ -36,7 +36,7 @@ from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
 from region_core.storage import overlapping, view
-from worker import run_tree
+from worker import LEAN_GUARD, run_tree
 
 ROOT = Path(__file__).resolve().parents[1]
 # Definitions have the numbers below LOCATIONS and physical registers the others. A register of these classes has a number
@@ -1235,10 +1235,12 @@ class Rejected(Exception):
 
 
 def run_lean(source, timeout):
+    if timeout is None:
+        timeout = LEAN_GUARD
     # GMIR_LEAN_SECONDS lowers the budget. It never raises it.
     if "GMIR_LEAN_SECONDS" in os.environ:
         guard = int(os.environ["GMIR_LEAN_SECONDS"])
-        timeout = guard if timeout is None else min(timeout, guard)
+        timeout = min(timeout, guard)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "Composition.lean"
         path.write_text(source)
@@ -1248,7 +1250,7 @@ def run_lean(source, timeout):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            env={"LEAN_NUM_THREADS": "4", **os.environ})
         except subprocess.TimeoutExpired as exc:
-            raise Rejected("verifier-limit: Lean exceeded the time limit") from exc
+            raise Rejected("verifier-timeout: Lean exceeded the time limit") from exc
         return run, round(1000 * (time.monotonic() - start))
 
 

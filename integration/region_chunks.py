@@ -212,7 +212,7 @@ def compile_module(path, olean, directory, timeout):
         run = subprocess.run(argv, cwd=ROOT, env=env, timeout=timeout, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except subprocess.TimeoutExpired as exc:
-        raise Rejected("verifier-limit: Lean exceeded the time limit") from exc
+        raise Rejected("verifier-timeout: Lean exceeded the time limit") from exc
     return run.returncode, run.stdout
 
 
@@ -257,7 +257,7 @@ def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module):
                 reason = "import-changed"
         left = deadline - time.monotonic()
         if left <= 0:
-            raise Rejected("verifier-limit: Lean exceeded the time limit")
+            raise Rejected("verifier-timeout: Lean exceeded the time limit")
         start = time.monotonic()
         status, out = runner(path, None if name == TOP else olean, directory, left)
         if status:

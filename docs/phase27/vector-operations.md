@@ -71,13 +71,23 @@ each lane into equal pieces and joins them with `G_MERGE_VALUES`. `Cast.lower_so
   layout. The byte order comes from the data layout of the module and not from the host.
   With a big-endian layout, the result is `UNSUPPORTED` with the reason `vector-layout`.
   An operation that does not change the lane width does not depend on the layout.
-- **Poison.** A result lane is poison if one of its bits comes from a poison lane. The
-  other result lanes stay defined. This is the conservative reading of a point that the pin leaves open
-  (`AMB.BITCAST_PARTIAL_POISON` in [forms.md](forms.md)): a proof can use it, and a refutation must not depend on it. If the new
-  side of a counterexample puts poison and defined lanes in one lane, there is no verdict, and the reason is `bitcast-poison`
-  (`region_partial.require_whole_lanes`). Strict replay does this check again. So `c15_poison_spreads_back` and
+- **Poison in bitcasts and lane merges.** The model makes a result lane poison if any of
+  its bits comes from a poison lane. Other result lanes stay defined. For bitcasts and
+  vector regrouping through `G_MERGE_VALUES`, the pin leaves mixed lanes open
+  (`AMB.BITCAST_PARTIAL_POISON` in [forms.md](forms.md)). A proof can use this conservative
+  reading. A refutation cannot rely on it. For a target join, `region_partial.require_whole_lanes`
+  checks the execution, including the recorded target choices. For floating-point choices
+  the renderer rejects a join with missing inputs. On memory paths `region_memory.require_whole_lanes`
+  checks definedness through copies and literals in one returning block. An ambiguous join
+  blocks the refutation with `bitcast-poison`. Strict replay repeats these checks.
+  So `c15_poison_spreads_back` and
   `c15_same_group_is_poison_back`, which had a refutation before stage D, have no verdict now. Two outputs of LLVM's Legalizer need this rule:
   `shufflevector_v2s16_0_1` and `shufflevector_v2s16_1_0` replace a shuffle with a detour over an `i32`.
+- **Explicit integer packing.** LangRef poison propagation applies to scalar `G_AND`,
+  `G_SHL` and `G_OR`. A poison operand of `G_OR` makes the whole word poison.
+  In `merge_values` the target shifts and ORs two extended halves. One poison half
+  loses the bytes of the defined half. The same rule applies to the three packed
+  `v4s8` stores in the [P0 results](../zero-fuzzing.md#legalizer-workload-changes).
 - **Round trip.** A detour over wider lanes gives a vector without poison back
   (`Lanes.round_trip`). It does not give a vector with a poison lane back, because the
   neighbors of that lane are lost (`Lanes.round_trip_poison`). So the round trip can be

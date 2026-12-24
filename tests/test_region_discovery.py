@@ -452,7 +452,7 @@ class RD06(unittest.TestCase):
 
     def test_RD06_past_the_budget_the_local_evidence_stays(self):
         row = report("limit")["diamonds10"]
-        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-limit"))
+        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
         self.assertEqual(report("default")["diamonds10"]["function"]["status"], "PROVED")
         self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
         path = evidence_of("limit", "diamonds10")

@@ -21,7 +21,7 @@ from float_format import DOUBLE, HALF, SINGLE
 from library_check import STATS, Rejected, check_library, count, replay_limit
 from mir import INTRINSIC, Invalid, Unsupported, encode_inputs, replay_input, conditions, evaluate, group_inputs, read_rewrite, parse
 from verdict import equivalence
-from worker import HEADER, ROOT, call, canonical, digest, run_tree, toolchain, evaluate_for, validate_evaluation
+from worker import HEADER, LEAN_GUARD, ROOT, call, canonical, digest, run_tree, toolchain, evaluate_for, validate_evaluation
 
 import symbolic
 
@@ -696,6 +696,10 @@ def semantic_theorem(dag):
       simp [BitVec.msb_eq_decide]
       omega
     simp [carry_sign, Overflow.eval, uaddo, BitVec.uaddOverflow, BitVec.ofBool]"""
+    saturation = ""
+    if "G_USHLSAT" in ops:
+        saturation = """
+  all_goals try simp (disch := decide +kernel) only [sat_or_high, sat_high, BitVec.or_allOnes]"""
     if cases and {"G_SELECT", "G_UADDO", "G_IS_FPCLASS"} <= ops:
         # Splitting a guard can expose a sign operation or hide the only class
         # test in a hypothesis. Normalize again, or split the classes first.
@@ -721,7 +725,7 @@ theorem verified : rewrite.Valid := by
       simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
         extractBits, insertBits, requireBit, compareVal, FPBits.signOp, FPBits.copySign, FPBits.classify,
         FPBits.compare, FPBits.orderBit, BitVec.ult, BitVec.ule, BitVec.slt,
-        BitVec.sle, BitVec.ofBool] at hg ⊢{carries}
+        BitVec.sle, BitVec.ofBool] at hg ⊢{carries}{saturation}
   all_goals first | rfl | grind
 """
 
@@ -1156,7 +1160,7 @@ def namespaced(i, body, extra):
     return f"namespace Case{i}\n{body}\nend Case{i}\n"
 
 
-def run_cases(sources, timeout=None):
+def run_cases(sources, timeout=LEAN_GUARD):
     """Elaborate independent cases once. Return (printed lines, error) for each.
 
     An error in one case leaves the others intact. A caller that publishes a
@@ -1210,7 +1214,7 @@ def check_sources(sources, *, replaying, reuse=False):
 
 
 def elaborate(sources, *, replaying):
-    """Check complete proofs. A shared time limit splits the group and accepts nothing."""
+    """Check complete proofs. A stalled replay accepts nothing."""
     if len(sources) == 1:
         source = sources[0]
     else:
@@ -1224,17 +1228,11 @@ def elaborate(sources, *, replaying):
         start = time.monotonic()
         try:
             run = run_tree(["lake","env","lean",str(path)], cwd=ROOT, text=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=None)
-        except subprocess.TimeoutExpired:
-            if len(sources) < 2:
-                raise
-            run = None
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LEAN_GUARD)
+        except subprocess.TimeoutExpired as exc:
+            raise Rejected("verifier-timeout: Lean exceeded the time limit") from exc
         finally:
             count("lean_elab_ms", start)
-    if run is None:
-        mid = len(sources) // 2
-        return [report for part in (sources[:mid], sources[mid:])
-                for report in elaborate(part, replaying=replaying)]
     if replaying and run.returncode == 1 and "error:" in run.stdout:
         raise Rejected("Lean rejected proof: " + run.stdout[:1200])
     if run.returncode:
@@ -1356,6 +1354,8 @@ def prove_batch(items, traces=None):
                 event(traces[i], strategy(proof), "selected", "kernel checked")
                 results[i] = (source, dict(body=body, sha256=digest(body)))
                 del choices[i]
+            elif error == "time limit":
+                event(traces[i], strategy(proof), "budget", "verifier-timeout")
             elif "witness" in proof:
                 event(traces[i], "witness", "miss", "kernel did not confirm the witness")
             elif proof.get("steps") and proof["steps"][0] in ("binaryBoolean", "closed"):

@@ -140,9 +140,89 @@ def transfer(c, regs, inst, coin):
                 yield c.both(-poison, guard), Value(word)
 
 
+def target_results(c, alternatives):
+    """A fixed target coin determines one result. Merge disjoint word arms
+    with a multiplexer, keeping unknowns and free patterns as separate paths.
+    """
+    guard, result = -1, None
+    for path, item in alternatives:
+        if path == -1:
+            continue
+        if item is None or abstract(item.word):
+            yield path, item
+        else:
+            result = item if result is None else Value(c.select(path, item.word, result.word),
+                                                      c.mux(path, item.poison, result.poison))
+            guard = c.either(guard, path)
+    if result is not None:
+        yield guard, result
+
+
+def factored(body):
+    """Only operations whose arms are disjoint for a fixed target coin.
+    Mode unions and BF16 FMA can have several simultaneous results.
+    """
+    for inst in body:
+        if rp.is_site(inst):
+            if inst[0] not in ("arith", "hole", "rewrite", "pick", "flip") and inst[:3] != ("wide", "fma", "f32"):
+                return False
+        elif rp.can_trap(inst) or region_partial.limited(inst[2]):
+            return False
+    return True
+
+
+def target_block(c, body, term, entry, row):
+    """Factor a return block by def-use. Each register has a disjoint
+    guarded partition over the same symbolic entry and coin variables.
+    Only join the partitions read by the current instruction.
+    """
+    regs = {key: {v: 1} for key, v in entry.items()}
+    steps = 0
+
+    def join(keys):
+        nonlocal steps
+        states = [(1, {})]
+        for key in dict.fromkeys(keys):
+            if key not in regs:
+                continue
+            steps += len(states) * len(regs[key])
+            if steps > 16000:
+                raise Limit("floating-point path limit")
+            states = [(g, {**state, key: v}) for guard, state in states for v, h in regs[key].items()
+                      if (g := c.both(guard, h)) != -1]
+        return states
+
+    for inst in body:
+        key = rp.target(inst)
+        coin = None
+        if rp.is_site(inst):
+            coin = c.word(region_float.formats(inst)[-1].coins + 2 if region_float.is_fp(inst) else key[0])
+        row.append(coin or ())
+        arms = ((c.both(g, h), v) for g, state in join(() if inst[0] == "rewrite" else reads(inst))
+                for h, v in transfer(c, state, inst, coin))
+        parts = {}
+        # Arithmetic creates fresh independent bits for quiet/free results.
+        # Disjoint paths of this site can share those identities. A SELECT
+        # or a copy, in contrast, must preserve the identities it reads.
+        fresh = free(key[0]) if inst[0] == "arith" or inst[:2] == ("wide", "fma") else None
+        for guard, item in target_results(c, arms):
+            if fresh and isinstance(item.word, Pattern):
+                item = Value(Pattern(f if isinstance(b, tuple) else b for f, b in zip(fresh, item.word, strict=True)))
+            parts[item] = c.either(parts.get(item, -1), guard)
+        regs[key] = parts
+    for guard, state in join(term[2]):
+        yield guard, (term[1], [(w, max(r, rp.LOCATIONS-1), state.get((w, r), missing(w))) for w, r in term[2]])
+
+
 def execute(c, program, entry, selectors=None):
     """Guarded CFG paths. Index target choices by dynamic row and instruction."""
     order(program.blocks)
+    if selectors is not None and len(program.blocks) == 1:
+        body, term = program.blocks[0]
+        if term[0] == "ret" and factored(body):
+            selectors.append([])
+            yield from target_block(c, body, term, entry, selectors[0])
+            return
     todo = [(1, 0, 0, entry)]
     steps = 0
     while todo:
@@ -254,6 +334,31 @@ def clash(c, old, new):
     return bad
 
 
+def modeled_arms(target, selectors):
+    """Prefer explicit fast-math alternatives over the opaque rewrite arm.
+
+    A pick driving SELECT is an existential target choice. The preference
+    only splits the SAT obligation. No entry bit is fixed, and Circuit.solve
+    retains the unrestricted obligation on a miss or conflict limit.
+    """
+    if len(target.blocks) != 1 or not selectors:
+        return []
+    picks, opaque, preferred = {}, set(), []
+    for inst, coin in zip(target.blocks[0][0], selectors[0], strict=True):
+        if not rp.is_site(inst) and inst[2][:2] == ("op", "G_SELECT") and len(reads(inst)) == 3:
+            cond, yes, _ = reads(inst)
+            if cond in picks:
+                preferred.append(-picks[cond] if yes in opaque else picks[cond])
+        key = rp.target(inst)
+        opaque.discard(key)
+        picks.pop(key, None)
+        if inst[0] == "rewrite":
+            opaque.add(key)
+        elif inst[:2] == ("pick", 1):
+            picks[key] = coin[0]
+    return preferred
+
+
 def solve(source, target, inputs, budget):
     if rp.shared_storage(name for name, _ in inputs):
         raise Unsupported("overlapping entry registers")
@@ -271,7 +376,7 @@ def solve(source, target, inputs, budget):
     goal = c.all((c.any(g for g, _ in left), clash_all, c.xor(returns, undefined)))
     if goal == -1:
         return None
-    model = c.solve(goal, budget)
+    model = c.solve(goal, budget, prefer=modeled_arms(target, selectors))
     if model is None:
         return None
     coins = [[value(model, word) for word in row] for row in selectors]

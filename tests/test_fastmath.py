@@ -4,7 +4,7 @@
 gives each function to the MachineVerifier of LLVM. `Lean` runs tests/RegionFastMath.lean. `Production` runs `gmir diff` and strict
 replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Ranges` has some pairs together with an
 operation that has a range. `Combiner` has the output of a pass of the pinned llc. `Forgery` and `OtherEvidence` change evidence
-and expect a rejection. `Statements` runs `gmir verify`. `Random` and `Regressions` check fixed rewrite and evidence regressions.
+and expect a rejection. `Statements` runs `gmir verify`. `Regressions` checks fixed rewrite and evidence regressions.
 """
 import json
 from pathlib import Path
@@ -821,8 +821,8 @@ class Statements(unittest.TestCase):
 
 
 @fx.real_library_check
-class Random(unittest.TestCase):
-    """Fixed flagged pairs under their historical Phase 29 ledger name."""
+class Regressions(unittest.TestCase):
+    """Fixed flagged pairs and their evidence checks."""
 
     def check_pairs(self, cases):
         with tempfile.TemporaryDirectory() as tmp, slot():
@@ -893,9 +893,6 @@ class Random(unittest.TestCase):
         self.assertGreater(sum(w == REFUTED for w, _ in fm.LONG_CHAINS.values()), 2)
         self.check_pairs(cases)
 
-
-@fx.real_library_check
-class Regressions(unittest.TestCase):
     def test_a_verdict_without_evidence_is_an_error(self):
         """For a function verdict, each part of the evidence is necessary, and a row without a verdict has no claim."""
         test, case = unittest.TestCase(), CASES["nsz_plus_zero"]

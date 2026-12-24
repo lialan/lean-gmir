@@ -1,14 +1,10 @@
 """Static loops and whole-range copies in the MemoryWitness solver."""
 from types import SimpleNamespace
 
-import region_memory
-import region_partial
-import symbolic
 import symbolic_memory as memory
-from region_core import contract as rules
-from symbolic_bits import Circuit, Limit, Unsupported, bits
-from symbolic_ops import Value, mismatch
-from symbolic_program import Execution, difference, initial, missing, registers
+from symbolic_bits import Limit, Unsupported, bits
+from symbolic_ops import Value
+from symbolic_program import missing
 from symbolic_float import atom, deterministic
 
 
@@ -83,41 +79,3 @@ class WholeMemory(memory.Memory):
         else:
             self.writes.extend((st, addr, enabled, v) for st, addr, _, v in staged.writes)
         return ok
-
-
-def query(graphs, contract, budget):
-    part = contract.get("memory", {})
-    copied = part.get("copied")
-    if not copied:
-        try:
-            return memory.query(graphs, contract, budget)
-        except Unsupported as exc:
-            if str(exc) != "cyclic control flow":
-                raise
-    elif (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract) or contract["events"]
-          or contract["admissible"] != {"and": []} or contract.get("placement")
-          or part.get("accesses") != "modeled" or part["premises"] or part["frames"]):
-        raise Unsupported("memory contract, premises or placement")
-    sides, _ = region_memory.programs(graphs, contract, refute=True)
-    for s, p in sides.items():
-        if (any(i[0] != "access" and type(i[0]) is str for body, _ in p.blocks for i in body)
-                or any("lanes" in e for e in p.found.values()) or region_partial.joined_lanes(p, graphs[s])):
-            raise Unsupported("memory choices or vector accesses")
-    c = Circuit()
-    entry, ram = initial(c, contract, []), memory.Entry(c)
-    left, right = WholeMemory(ram, False), WholeMemory(ram, True)
-    old, new = [Execution(c, sides[s] if copied else linear(c, sides[s], entry), graphs[s], entry, state)
-                for s, state in (("old", left), ("new", right))]
-    changed = c.any(mismatch(c, left.read(st, a), right.read(st, a)) for st, a in ram.cells)
-    goal = c.all((ram.valid, right.defined, difference(c, old, new, changed)))
-    model = c.solve(goal, budget)
-    if model is None:
-        return dict(status="none", reason="unsatisfiable memory witness constraint")
-    given, witness = registers(entry, model), ram.witness(model, old, new)
-    ends = dict(old=dict(kind="returns"), new=dict(kind="undefined" if new.ub in model else "returns"))
-    facts = region_memory.check_refutation(graphs, given, ends, witness, contract)
-    return dict(status="candidate", inputs=given, ends=ends, memory=witness, facts=facts)
-
-
-def refute(graphs, contract, *, budget):
-    return symbolic.attempt(query, graphs, contract, budget)

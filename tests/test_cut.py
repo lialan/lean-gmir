@@ -94,6 +94,49 @@ class Cut(unittest.TestCase):
                 self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
             self.assertFalse(solver.mock_calls)
 
+    def test_rejected_facts_preserve_expansion(self):
+        with patch.object(fx, "prove_local"), patch.object(regions.Case, "report"):
+            case, _ = fx.extract(tuple(ended(t, "%s") for t in PLAIN))
+        previous = dict(status="REGIONS_PROVED", reason="composition: need-stronger-fact")
+        case.function = previous
+        case.release = [(1, 1)]
+        divided = case.divided = Mock()
+
+        def reject(batch, proposal):
+            self.assertEqual((case.release, case.divided), ([], None))
+            case.function = dict(status="UNKNOWN", reason="injected rejection")
+
+        with patch.object(case, "compose_regions", side_effect=reject) as checked:
+            case.compose_context(None, Mock(), {})
+        checked.assert_called_once()
+        self.assertIs(case.function, previous)
+        self.assertIs(case.divided, divided)
+        self.assertEqual(case.release, [(1, 1)])
+        self.assertTrue(case.wants_other_plan())
+
+    def test_stalled_lean_is_inconclusive(self):
+        import subprocess
+        import fold_hooks
+        from worker import LEAN_GUARD
+
+        timeout = subprocess.TimeoutExpired("lean", LEAN_GUARD)
+        for owner, error, action in (
+                (region_program, region_program.Rejected, lambda: region_program.run_lean("", None)),
+                (proof, proof.Rejected, lambda: proof.elaborate(["import GMIR\n"], replaying=True)),
+                (fold_hooks, RuntimeError, lambda: fold_hooks.closed_results([]))):
+            with self.subTest(module=owner.__name__), patch.object(owner, "run_tree", side_effect=timeout) as call:
+                with self.assertRaisesRegex(error, "verifier-timeout"):
+                    action()
+                self.assertEqual(call.call_args.kwargs["timeout"], LEAN_GUARD)
+        text = (fx.ROOT / "examples/add-zero.mir").read_text()
+        item = (text, *proof.read_rewrite(text))
+        traces = [[]]
+        with patch.object(proof, "run_tree", side_effect=timeout) as call:
+            (_, certificate), = proof.prove_many([item], traces)
+            self.assertIsNone(certificate)
+            self.assertEqual(proof.unknown(traces[0]), dict(status="UNKNOWN", reason="verifier-timeout"))
+            self.assertEqual(call.call_args.kwargs["timeout"], LEAN_GUARD)
+
     def test_diagram_exhaustion_does_not_close_the_search(self):
         from region_choice import Exhausted
         from region_plan import WORK_LIMIT
@@ -173,6 +216,47 @@ class Cut(unittest.TestCase):
             self.assertIn("internal error", row["reason"])
             for file in ("refutation.json", "function.json"):
                 self.assertTrue((path / file).is_file())
+
+    def test_reproducible_evidence(self):
+        import json
+        import os
+        import subprocess
+        import sys
+
+        # gmir uses -E. Start its Python entry directly so PYTHONHASHSEED takes effect.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = tuple(ended(t, "%s") for t in PLAIN)
+            bad = fx.pairs()["add_nuw"]
+            paths = root / "before.mir", root / "after.mir"
+            for i, path in enumerate(paths):
+                path.write_text(fx.module(dict(good=good[i], bad=bad[i])))
+            baseline = None
+            for seed, jobs in (("1", "1"), ("77", "2")):
+                env = dict(os.environ, PYTHONHASHSEED=seed, GMIR_COMPOSERS=jobs, GMIR_CACHE=str(root / seed))
+                for mode in ("cold", "warm"):
+                    out = root / (seed + mode)
+                    subprocess.run([sys.executable, "-B", "-s", "-S", fx.ROOT / "integration/cli.py",
+                                    "diff", *paths, "--forward", "--output", out], cwd=fx.ROOT,
+                                   env=env, check=True, stdout=subprocess.PIPE)
+                    report = json.loads((out / "report.json").read_bytes())
+                    self.assertEqual(report["counts"], {"PROVED": 1, "REFUTED": 1})
+                    self.assertEqual(bool(report["cache"]["hits"]), mode == "warm")
+                    self.assertEqual(bool(report["cache"]["misses"]), mode == "cold")
+                    self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
+                    claims = {k: (r["direction"], r["status"], r["basis"], r["semanticKey"],
+                                  [s["statementKey"] for s in r["regions"]])
+                              for k, r in report["functions"].items()}
+                    files = {p.relative_to(out): p.read_bytes() for p in out.rglob("*")
+                             if p.suffix == ".gmir" or p.name in ("function.json", "refutation.json",
+                                                                  "proof-plan.json", "instances.json")}
+                    self.assertTrue(any(p.suffix == ".gmir" for p in files))
+                    if baseline is None:
+                        baseline = claims, files
+                    self.assertEqual(claims, baseline[0])
+                    self.assertEqual(files.keys(), baseline[1].keys())
+                    for path, data in files.items():
+                        self.assertTrue(data == baseline[1][path], (seed, mode, path))
 
     def test_old_budget_and_cache(self):
         from region_core import evidence, schema
@@ -297,6 +381,15 @@ class Captures(unittest.TestCase):
             self.assertEqual((control["status"], control["basis"]), ("PROVED", "function-theorem"))
             if build == "fix":
                 self.assertEqual(report["counts"], {"NO_GMIR_CHANGE": 14, "PROVED": 1})
+            else:
+                self.assertEqual(report["counts"], {"REFUTED": 11, "PROVED": 4})
+                for name in ("ushlsat_or_1", "ushlsat_or_2", "ushlsat_or_3"):
+                    claim = report["functions"][name]
+                    self.assertEqual((claim["status"], claim["scope"], claim["basis"]),
+                                     ("PROVED", "Function", "function-theorem"))
+                    replay, = [m for m in strict["manifests"] if m["evidence"].endswith("-" + name)]
+                    self.assertEqual(replay["function"]["status"], "PROVED")
+                    self.assertEqual(replay["function"]["theorem"], claim["function"]["theorem"])
             row = report["functions"]["ushlsat_and_2"]
             self.assertEqual((row["status"], row["direction"]), (expected, "new_refines_old"))
             manifest, = [m for m in strict["manifests"] if m["evidence"].endswith("-ushlsat_and_2")]

@@ -197,8 +197,11 @@ class Symbolic(unittest.TestCase):
         accesses = [("access", dict(kind="load", addr=r, aw=w, align=1, size=1, reg=2, w=8, place=("space", 1)))
                     for w, r in Transfer(inputs).entry]
         p = SimpleNamespace(blocks=[(accesses, ("ret", "done", []))])
-        with self.assertRaisesRegex(Exhausted, "address"):
-            World(inputs, [], [p]).solve(p, p)
+        world = World(inputs, [], [p])
+        for _, bits in world.inputs.values():
+            self.assertEqual(len(set(bits)), 64)
+            self.assertTrue(all(bit > 1 for bit in bits))
+        self.assertIsNone(world.solve(p, p))
 
     def test_full_multiplier_domain(self):
         from region_cycle import Transfer

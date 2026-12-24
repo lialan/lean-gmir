@@ -111,7 +111,7 @@ imported programs and for each `FPEnv`. [test_arith_sites.py](../../tests/test_a
 | --- | --- |
 | [float_reference.py](../../tests/float_reference.py), exact fractions | The arithmetic, the comparisons and the classes of the product. The square root for each pattern of `f16` and `bf16` |
 | [float_model.py](../../tests/float_model.py), an executor of the MIR text | The expected verdict of each pair, for four targets |
-| The Lean definitions, in the kernel | The Python functions, for boundary patterns and random ones, with each choice number |
+| The Lean definitions, in the kernel | Named operations in `arithmetic_cases`. The earlier generated comparisons are archived. |
 | The arithmetic of the host processor: `HostArithmetic`, `HostRoot` and `HostCompare` in [test_arith_sites.py](../../tests/test_arith_sites.py) | The executor. It uses exact fractions, so the two have no common rounding code |
 
 The host has no `bf16` and no `f16` arithmetic. The host reference calculates in binary64 and rounds once more. The significand

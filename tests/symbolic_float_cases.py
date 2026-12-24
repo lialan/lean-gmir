@@ -72,7 +72,7 @@ def check(task):
             answer = symbolic_float.query(graphs, contract, 50000)
         else:
             from test_memory import documents
-            from symbolic_float_memory import query
+            from symbolic_memory import query
             answer = query(*documents(name, *row[:2]), 50000)
         result["status"] = answer["status"]
         result["reason"] = answer.get("reason", "")

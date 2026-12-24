@@ -7,7 +7,7 @@ from worker import evaluate_for
 from region_core import contract as rules
 from symbolic_bits import Circuit, Limit, Unsupported, bits, value
 from symbolic_ops import Value, choose, mismatch
-from symbolic_program import Execution, difference, initial, missing, registers
+from symbolic_program import Execution, difference, initial, missing, order, registers
 
 
 class Entry:
@@ -104,10 +104,12 @@ class Memory:
 
 
 def query(graphs, contract, budget, check=True):
+    from symbolic_float_memory import WholeMemory, linear
+
     part = contract.get("memory", {})
     if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract) or contract["events"]
             or contract["admissible"] != {"and": []} or contract.get("placement")
-            or part.get("accesses") != "modeled" or part["premises"] or part["frames"] or part.get("copied")):
+            or part.get("accesses") != "modeled" or part["premises"] or part["frames"]):
         raise Unsupported("memory contract, premises or placement")
     sides, _ = region_memory.programs(graphs, contract, refute=True)
     for s, p in sides.items():
@@ -116,7 +118,14 @@ def query(graphs, contract, budget, check=True):
             raise Unsupported("memory choices or vector accesses")
     c = Circuit()
     entry, ram = initial(c, contract, []), Entry(c)
-    left, right = Memory(ram, False), Memory(ram, True)
+    for s, program in sides.items():
+        try:
+            order(program.blocks)
+        except Unsupported as exc:
+            if str(exc) != "cyclic control flow":
+                raise
+            sides[s] = linear(c, program, entry)
+    left, right = WholeMemory(ram, False), WholeMemory(ram, True)
     old = Execution(c, sides["old"], graphs["old"], entry, left)
     new = Execution(c, sides["new"], graphs["new"], entry, right)
     # Everywhere else both final arrays equal the shared entry array.

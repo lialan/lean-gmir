@@ -258,3 +258,5 @@ end RegionShifts
 #print axioms RegionShifts.introduce_nsw
 #print axioms RegionShifts.introduce_exact
 #print axioms RegionShifts.masked_amount_is_stronger
+#print axioms GMIR.sat_high
+#print axioms GMIR.sat_or_high

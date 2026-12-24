@@ -173,21 +173,19 @@ class Table(unittest.TestCase):
                 missing.append(row)
         self.assertEqual(missing, [])
 
-    # The Phase 29 ledgers still reference these three method names. Each
-    # checks named operands only, with no whole-domain coverage claim.
-    def test_all_f16_operands(self):
+    def test_f16_negative_limit(self):
         """Signed i8 truncation accepts -128.875, but -129 is poison or saturates to -128."""
         self.assertEqual(rc.apply("G_FPTOSI", FORMATS["f16"], 8, 0xd807), 0x80)
         self.assertIsNone(rc.apply("G_FPTOSI", FORMATS["f16"], 8, 0xd808))
         self.assertEqual(rc.apply("G_FPTOSI_SAT", FORMATS["f16"], 8, 0xd808), 0x80)
 
-    def test_all_bf16_operands(self):
+    def test_bf16_negative_limit(self):
         """Unsigned truncation accepts -0.99609375, but -1 is poison or saturates to zero."""
         self.assertEqual(rc.apply("G_FPTOUI", FORMATS["bf16"], 8, 0xbf7f), 0)
         self.assertIsNone(rc.apply("G_FPTOUI", FORMATS["bf16"], 8, 0xbf80))
         self.assertEqual(rc.apply("G_FPTOUI_SAT", FORMATS["bf16"], 8, 0xbf80), 0)
 
-    def test_random_operands(self):
+    def test_integer_sign_bit(self):
         """The same i1 bit denotes -1 when signed and +1 when unsigned."""
         self.assertEqual(rc.apply("G_SITOFP", FORMATS["f64"], 1, 1), 0xbff0000000000000)
         self.assertEqual(rc.apply("G_UITOFP", FORMATS["f64"], 1, 1), 0x3ff0000000000000)

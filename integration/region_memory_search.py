@@ -1008,32 +1008,14 @@ class World(Transfer):
             for i in reversed(insts):
                 if defined(i) in addresses and i[0] != "access":
                     addresses.update(used(i))
-        # A packed range of N bytes with alignment A needs at most N+A-1
-        # bytes. Sum those bounds, include null and all constant displacements.
-        # Solve for bases in that interval, without fixing order, separation
-        # or overlap. This sufficient domain can miss non-affine addresses.
-        extent = 1 + sum(e["size"] + e["align"] - 1 for tag, e, *_ in insts if tag == "access")
-        for inst in insts:
-            if not is_site(inst) and defined(inst) in addresses and inst[2][0] == "lit":
-                v = int(inst[2][2], 16)
-                extent += min(v, (1 << inst[0]) - v)
         objects = {frame["object"] for frame in frames}
-        # A single input base needs no packing for relative placements.
-        bases = {(w, location(n)) for n, w in inputs if n not in objects} & addresses
         for name, w in inputs:
             if name in objects:
                 continue
             if region_pointer.described(name) or name.startswith(region_pointer.FIXED):
                 raise Failure("a memory refutation cannot select the address " + name)
             key = w, location(name)
-            if key in addresses:
-                size = min(w, extent.bit_length()) if len(bases) > 1 else w
-                if size < w:
-                    self.limits.add("packed address bound")
-                ok, bits = self.fresh(size, False, -2)
-                word = ok, bits + (0,) * (w - size)
-            else:
-                word = self.fresh(w, False)
+            word = self.fresh(w, False, -2 if key in addresses else 1)
             self.inputs[name] = self.entry[key] = word
         self.frames, self.cells = frames, {}
         # Interleave like bits of loaded lanes for lane-wise arithmetic.
@@ -1149,8 +1131,17 @@ class World(Transfer):
                     probes=[list(k) for k in sorted(cells)])
 
 
-def refutation(graphs, request):
+def refutation(graphs, request, *, budget=50000):
     """One model of the joint register, permission and byte difference, for check_refutation."""
+    answer = symbolic_memory.refute(graphs, request, budget=budget, check=False)
+    if answer["status"] == "candidate":
+        return answer["inputs"], answer["ends"], answer["memory"]
+    if answer["status"] == "none":
+        return None
+    if answer["status"] == "limit":
+        raise Failure(answer["reason"])
+    # Only shapes outside the finite-array encoding need diagram transfer,
+    # for example frame placement, vector accesses and source choices.
     sides, memory = region_memory.programs(graphs, request, refute=True)
     source, more = through(graphs, request, sides["old"])
     source = SimpleNamespace(blocks=region_unread.without(source.blocks))
@@ -1168,20 +1159,15 @@ def refutation(graphs, request):
 
 
 def refute_memory(graphs, request, *, budget):
-    """Confirm a diagram witness or use Solve's independent full-address query."""
+    """Check a single model of the original memory programs."""
     try:
-        found = refutation(graphs, request)
+        found = refutation(graphs, request, budget=budget)
     except Failure as exc:
-        reason = str(exc)
-    else:
-        if found is None:
-            return dict(status="none", reason="no separating memory path")
-        checked = symbolic.attempt(region_memory.check_refutation, graphs, *found, request)
-        if "theorem" in checked:
-            given, ends, witness = found
-            return dict(status="candidate", inputs=given, ends=ends, memory=witness, facts=checked)
-        reason = checked["reason"]
-    answer = symbolic_memory.refute(graphs, request, budget=budget)
-    if answer["status"] != "candidate":
-        return dict(status="limit", reason=f"{reason}. SAT {answer['status']}: {answer['reason']}")
-    return answer
+        return dict(status="limit", reason=str(exc))
+    if found is None:
+        return dict(status="none", reason="no separating memory path")
+    checked = symbolic.attempt(region_memory.check_refutation, graphs, *found, request)
+    if "theorem" not in checked:
+        return checked
+    given, ends, witness = found
+    return dict(status="candidate", inputs=given, ends=ends, memory=witness, facts=checked)

@@ -104,7 +104,7 @@ MODULES = dict(
 # integration/build.sh makes from it. That is another repository, and the matrix does not make it. The report lists
 # each one, so nobody can read it as a pass. integration/check.sh runs them.
 CONSUMER = {"test_" + m for m in (
-    "borrow choices dominance fact_implication joint mibench ordinary ordinary_check predicates readback recipes results "
+    "borrow choices dominance fact_implication history joint mibench ordinary ordinary_check predicates readback recipes results "
     "roundtrips siblings synthesis vectors inventory joint_check setup oracle_boundary choice_windows").split()} | {
     "test_discovery.Search.test_joint_search", "test_discovery.Search.test_parallel_emission",
     "test_logic_audit.LogicAudit.test_exact_domain", "test_logic_audit.LogicAudit.test_wrong_theorem",

@@ -25,6 +25,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PART = 12
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250"]
 CLAIMS = ("PROVED", "REFUTED")
+# These stores pack partly poison lanes with G_AND, G_SHL and G_OR.
+# Poison spreads to the entire word, losing a byte the vector store defines.
+PACKED_STORES = {
+    "test_store_global_v4s8_align1",
+    "test_store_global_v4s8_align2",
+    "test_store_global_v4s8_align4",
+}
 
 
 def registry():
@@ -161,6 +168,7 @@ def judge(out):
     index, rows, bad = json.loads((out / "index.json").read_text()), [], []
     for name, file in index["files"].items():
         count, reasons, claims, excluded = Counter(), Counter(), 0, Counter()
+        expected = PACKED_STORES.copy() if name == "legalize-store" else set()
         for part in file["parts"]:
             where = out / "captures" / name
             sides = [functions((where / f"{part['name']}.{side}.mir").read_text())[1] for side in ("before", "after")]
@@ -181,9 +189,18 @@ def judge(out):
             claimed = {n: x["status"] for n, x in found.items() if x["status"] in CLAIMS}
             for n, x in found.items():
                 count[x["status"]] += 1
-                # The registry expects PROVED for each changed function whose forms are all mandatory, and no REFUTED.
                 if x["status"] == "REFUTED":
-                    bad.append(f"{n}: REFUTED")
+                    if n not in expected:
+                        bad.append(f"{name}/{n}: unexpected REFUTED")
+                        continue
+                    expected.remove(n)
+                    claim = x.get("function") or {}
+                    lanes = [k for k in claim.get("inputs", {}) if k.endswith(":4xi32]")]
+                    if (claim.get("status") != "REFUTED" or x.get("basis") != "function-refutation" or x.get("scope") != "Function"
+                            or x.get("direction") != "new_refines_old"
+                            or claim.get("theorem") != "¬ GMIR.MemoryProgram.Refines ⟨[]⟩ Memory.old Memory.new"
+                            or not 0 < len(lanes) < 4):
+                        bad.append(f"{name}/{n}: expected a function refutation on a partly poison vector")
                 elif x["status"] not in ("PROVED", "NO_GMIR_CHANGE"):
                     why = outside(sides[0][n]) or outside(sides[1][n])
                     excluded[why] += 1
@@ -201,6 +218,8 @@ def judge(out):
                 claims += answers.get(n) == status
                 if answers.get(n) != status:
                     bad.append(f"{n}: {status} and strict replay has {answers.get(n)}. {(again / 'stderr').read_text()[-300:]}")
+        for n in sorted(expected):
+            bad.append(f"{name}/{n}: missing expected REFUTED")
         rows.append({"name": name, "source": file["source"], "before": file["before"], "after": file["after"],
                      "functions": dict(sorted(count.items())), "replayed": claims, "reasons": dict(reasons.most_common()),
                      "outside": {str(k): n for k, n in excluded.most_common()}})

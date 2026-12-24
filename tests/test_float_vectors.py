@@ -156,7 +156,7 @@ class Production(float_pairs.Pairs, unittest.TestCase):
     CASES = cases
 
     def located(self, rows):
-        """29D01: the counterexample of the report shows the wrong lane and its bits."""
+        """29D01: reconstruct the wrong lane and bits from the checked function inputs."""
         for name in rows.keys() & cases.WRONG_LANE.keys():
             old, new, _ = cases.BITS[name]
             inputs = lanes(rows[name]["function"]["inputs"])

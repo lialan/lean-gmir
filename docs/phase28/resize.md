@@ -65,9 +65,8 @@ wrong, and Lean rejects the proposals.
 ## Limits
 
 - One `weave` step has at most 40 new instructions and goes at most 8 definitions back.
-- A new store of a value with two poison sources in place of two stores has no verdict
-  (`merge_values`): one poison half would make the other half poison. This rewrite is
-  wrong if a half is poison, and the entry registers have no poison in a refutation.
+- The P0 checker refutes `merge_values`. A missing input denotes poison.
+  A merged store can therefore poison a half that a separate store leaves defined.
 - A load of one part before a wide load that was poison has no verdict (`part_load`).
 - Two aligned accesses that exclude each other make an execution undefined
   (`part_aligned`). No rule uses this.
@@ -85,7 +84,7 @@ it, from P to G: the first expectation for `part_load` was wrong.
 | 28C10 | `forward`, `forward_back`, `forward_frame`, `forward_local`, `forward_path` P, `forward_deleted`, `forward_wrong` R |
 | 28C11 | The bits of the part T. `part_word`, `part_any`, `part_two`, `part_over`, `part_load_join`, `part_load_split` P, `part_word_swapped`, `part_word_deleted`, `part_any_high`, `part_two_swapped`, `part_over_stale`, `part_over_place`, `part_load_offset`, `part_load_join_swapped`, `part_load_join_stale`, `part_load_split_wrong` R, `part_load`, `part_aligned` G |
 | 28C12 | `split` T. `dead_full`, `dead_wide`, `dead_two*`, `dead_read_forward`, `dead_read_apart`, `dead_paths`, `dead_loop`, `dead_over` P, `dead_part`, `dead_over_part`, `dead_first_kept`, `dead_read`, `dead_read_any`, `dead_paths_skipped`, `dead_paths_part`, `dead_loop_part` R |
-| 28C13 | Alignment, permission and end of the range T. `merge_halves`, `merge_halves_order`, `merge_halves_back`, `merge_bytes*`, `merge_constants`, `merge_local`, `merge_between_apart`, `merge_paths` P, `merge_hole`, `merge_two_objects`, `merge_load_beyond`, `merge_load_hole`, `merge_weak_aligned`, `merge_halves_swapped`, `merge_constants_order`, `merge_between`, `merge_paths_skipped` R, `merge_weak`, `merge_weak_local`, `merge_values` G |
+| 28C13 | Alignment, permission and end of the range T. `merge_halves`, `merge_halves_order`, `merge_halves_back`, `merge_bytes*`, `merge_constants`, `merge_local`, `merge_between_apart`, `merge_paths` P, `merge_hole`, `merge_two_objects`, `merge_load_beyond`, `merge_load_hole`, `merge_weak_aligned`, `merge_halves_swapped`, `merge_constants_order`, `merge_between`, `merge_paths_skipped`, `merge_values` R, `merge_weak`, `merge_weak_local` G |
 | 28A13 vector store | `MemoryEffect.vector_store_runs` T, the pairs of 28C04 |
 | 28A14 vector store | `new_store`, `new_range` R by the new bytes, `align_stronger` R by the complete range, `gap_*` G, `test_a_smaller_effect_is_rejected` |
 | 28A15 with C | `forward*`, `dead_*`, `merge_*`: the two sides have different numbers of accesses |

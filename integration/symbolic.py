@@ -15,7 +15,7 @@ def attempt(fn, *args):
     except (Limit, subprocess.TimeoutExpired, RecursionError) as exc:
         return dict(status="limit", reason=str(exc))
     except (region_program.Rejected, region_program.Unsupported) as exc:
-        if "verifier-limit" in str(exc):
+        if "verifier-limit" in str(exc) or "verifier-timeout" in str(exc):
             return dict(status="limit", reason=str(exc)[:400])
         prefix = "checker rejection: " if isinstance(exc, region_program.Rejected) else ""
         return dict(status="unsupported", reason=prefix + str(exc)[:400])

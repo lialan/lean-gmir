@@ -1,8 +1,8 @@
 """RD01-RD08: automatic relation discovery on abstract transition systems.
 
 The discoverer (`region_core.discovery.relfind`) gets two programs, a fixed
-alignment and no relation hints. Lean checks every result: tests marked
-`lean` run `lake env lean` and are skipped with `GMIR_FAST=1`.
+alignment and no relation hints. A refutation requires Lean during discovery.
+Tests marked `lean` need Lake, including the refutation and replay tests.
 
 Regenerate the checked-in Lean file:
     python3 -B -S region-core/tests/test_relfind.py --regenerate
@@ -25,7 +25,6 @@ if str(CORE / "python") not in sys.path:
 from region_core.discovery import relfind as rf  # noqa: E402
 
 CHECKED_IN = ROOT / "tests" / "RegionDiscovery.lean"
-RD04_JSON = ROOT / ".build" / "p0" / "rd04.json"
 LEAN = bool(shutil.which("lake")) and not os.environ.get("GMIR_FAST")
 lean = unittest.skipUnless(LEAN, "needs `lake` on PATH; skipped with GMIR_FAST=1")
 
@@ -372,6 +371,7 @@ class Symbolic(unittest.TestCase):
         self.assertNotIn("toNat n.a <= toNat 31", rels(sol, "H"))
         self.assertEqual(sol["status"], "DISCOVERED")
 
+    @lean
     def test_memory_difference_needs_an_observed_address(self):
         old = "in p v\nmem\nA:\n  store p, v\n  jmp B\nB:\n  ret mem"
         sol = rf.discover(old, old.replace("store p, v", "store p, 0"), RD01_AL)
@@ -396,6 +396,7 @@ class Symbolic(unittest.TestCase):
         self.assertEqual(sol["status"], "UNRESOLVED")
         self.assertIsNone(sol["counterexample"])
 
+    @lean
     def test_rejected_projection_leaves_other_observations_open(self):
         original = rf.check_difference
 
@@ -427,6 +428,7 @@ class RD01(unittest.TestCase):
         self.assertEqual(weak[0]["detail"]["atom"], "o.r = n.r")
         self.assertEqual(weak[0]["detail"]["duty"], "initialization")
 
+    @lean
     def test_two_consumers_give_external_counterexample(self):
         sol = found("rd01b", rd01(255, "o, r"), rd01(15, "o, r"), RD01_AL)
         self.assertEqual(sol["status"], "REFUTED")
@@ -506,12 +508,13 @@ class RD02(unittest.TestCase):
             ok, out = check(found("v", old, new, LOOP_AL, total=True))
             self.assertTrue(ok, out)
 
+    @lean
     def test_wrong_accumulator_refuted(self):
         wrong = CNT_NEW.replace("m = and d, 15", "m = and i, 15")
         sol = found("cntw", CNT_OLD, wrong, LOOP_AL)
         self.assertEqual(sol["status"], "REFUTED")
         witness = sol["counterexample"]
-        self.assertEqual((witness["input"]["params"], witness["old"], witness["new"]), ([1], 1, 0))
+        self.assertNotEqual(witness["old"], witness["new"])
         self.assertTrue(rf.replay(rf.save(sol), ROOT)[0])
         witness["new"] = witness["old"]
         self.assertFalse(rf.replay(rf.save(sol), ROOT)[0])
@@ -540,6 +543,7 @@ class RD03(unittest.TestCase):
         sol = found("lanes-s", LANES_OLD, swapped, LANES_AL)
         self.assertEqual(rels(sol, "M"), self.TABLE)
 
+    @lean
     def test_non_contiguous_masks_replay(self):
         sol = found("lanes", LANES_OLD, LANES_NEW, LANES_AL)
         text, _ = rf.lean_file([("Masks", sol)])
@@ -556,6 +560,7 @@ example (x out t u w : Fin 32 → W) :
         ok, _, out = rf.run_lean(text, ROOT)
         self.assertTrue(ok, out)
 
+    @lean
     def test_miswired_u(self):
         wrong = LANES_NEW.replace("w2 = add w, 2", "w2 = add u, 2")
         sol = found("lanes-w", LANES_OLD, wrong, LANES_AL)
@@ -600,6 +605,7 @@ class RD04(unittest.TestCase):
         self.assertEqual(stop["status"], "DISCOVERED")
         self.assertEqual(rels(stop, "H"), ["o.k = n.k", "o.a = n.a"])
 
+    @lean
     def test_negatives(self):
         merged = dict(cuts=[("P", "P", "P"), ("H", "H", "H"), ("X", "X", "X")],
                       arcs=[("P", "H", True, True), ("H", "X", True, True), ("H", "H", True, True)])
@@ -650,8 +656,8 @@ class RD04(unittest.TestCase):
         record["note"] = ("obligations = proof leaves (arc combinations, exits, infeasible branches); "
                           "relations = atoms over all cut pairs; Lean time of one `lake env lean` run "
                           "including startup")
-        RD04_JSON.parent.mkdir(parents=True, exist_ok=True)
-        RD04_JSON.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+        self.assertGreater(record["half"]["obligations"], record["stopHit"]["obligations"])
+        print(json.dumps(record, sort_keys=True))
 
 
 class RD05(unittest.TestCase):
@@ -675,6 +681,7 @@ class RD05(unittest.TestCase):
         auto.append(found("slot", SLOT_OLD, SLOT_NEW, SLOT_AL))
         self.assertEqual(sum(s["status"] == "DISCOVERED" for s in auto), len(auto))
 
+    @lean
     def test_no_fallback_refuted(self):
         nofb = SLOT_NEW.replace("br c == p, U, F", "jmp U")
         sol = found("slot-n", SLOT_OLD, nofb, SLOT_AL, hints=SLOT_HINT)

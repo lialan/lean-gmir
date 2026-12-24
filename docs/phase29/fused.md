@@ -120,7 +120,7 @@ Each of the eight operations has a proof, a refutation and an open pair in a mod
 | `fmaf` of the C library for `f32`, `math.fma` for `f64`, and an exact product with a sum rounded to odd for `f16` | `G_FMA`, and two operations of the host processor for `G_FMAD` |
 | Host comparison of values and signs, and a table from the texts of the pin for NaN operands | The minimum and maximum operations of the executor, in each format and each reading |
 | The executor of [region_float.py](../../integration/region_float.py), also with extra NaN payloads | The expected verdict of each pair |
-| The Lean definitions, in the kernel | The Python functions, with random choice numbers and readings |
+| The Lean definitions, in the kernel | The fixed readings and choices in `site_cases`. The earlier generated comparisons are archived. |
 | The MachineVerifier of `llc` | Both sides of each pair, also of the pairs with another environment. `run_legal` in [float_verdicts.py](../../tests/float_verdicts.py) checks the text itself before `gmir diff` reads it. The function and its entry block declare each live-in |
 
 ## Limits

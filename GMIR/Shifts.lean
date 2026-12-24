@@ -1,4 +1,5 @@
 import GMIR.Bounds
+import GMIR.Overflow
 
 namespace GMIR
 open Expr
@@ -137,5 +138,26 @@ def shifts :=
    doubleRight 32 (by decide) (by decide) (by decide),
    doubleRight 64 (by decide) (by decide) (by decide)] ++
   [8,16,32,64].flatMap fun w => [maskedRight w w,maskedLeft w]
+
+theorem sat_high {w : Nat} (x : Int) (h : 2 * (2 : Int)^(w-1) - 1 ≤ x) :
+    sat w false x = BitVec.allOnes w := by
+  have hp : 0 < (2 : Int)^(w-1) := Int.pow_pos (by decide)
+  simp only [sat, Bool.false_eq_true, ↓reduceIte, Int.min_eq_right h,
+    Int.max_eq_right (by omega : (0 : Int) ≤ 2 * 2^(w-1) - 1)]
+  cases w with
+  | zero => exact Subsingleton.elim _ _
+  | succ w =>
+    simp only [Nat.succ_sub_one]
+    rw [show (2 : Int) * 2^w - 1 = 2^(w+1) - 1 by rw [Int.pow_succ, Int.mul_comm]]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_ofInt, BitVec.toNat_allOnes, show (2 : Int)^(w+1) = ↑((2 : Nat)^(w+1)) by simp]
+    have pos : 0 < 2^(w+1) := Nat.two_pow_pos _
+    rw [Int.emod_eq_of_lt (by omega) (by omega)]
+    omega
+
+theorem sat_or_high {w : Nat} (x y : Nat) (k : Int) (hk : 0 ≤ k)
+    (h : 2 * (2 : Int)^(w-1) - 1 ≤ y * k) :
+    sat w false (↑(x ||| y) * k) = BitVec.allOnes w :=
+  sat_high _ (Int.le_trans h (Int.mul_le_mul_of_nonneg_right (Int.ofNat_le.mpr Nat.right_le_or) hk))
 
 end GMIR

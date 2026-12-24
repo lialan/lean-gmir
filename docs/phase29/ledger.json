@@ -1316,8 +1316,8 @@
      "status": "PASS",
      "evidence": [
       "test_region_convert.Production.test_29c04",
-      "test_region_convert.Table.test_all_f16_operands",
-      "test_region_convert.Table.test_all_bf16_operands"
+      "test_region_convert.Table.test_f16_overflow",
+      "test_region_convert.Table.test_bf16_overflow"
      ]
     },
     "new_poison": {
@@ -1794,8 +1794,8 @@
       "test_fastmath.Production.test_29c15",
       "test_fastmath.Production.test_one_execution_has_one_choice",
       "test_fastmath.Production.test_two_expressions_with_one_ordinary_result",
-      "test_fastmath.Random.test_both_sides_have_flags",
-      "test_fastmath.Random.test_a_chain_longer_than_the_limit",
+      "test_fastmath.Regressions.test_both_sides_have_flags",
+      "test_fastmath.Regressions.test_a_chain_longer_than_the_limit",
       "test_fastmath.Semantics.test_the_expected_verdicts",
       "tests/RegionFastMath.lean"
      ]

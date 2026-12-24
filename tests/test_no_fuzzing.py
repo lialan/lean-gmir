@@ -13,6 +13,17 @@ else:
 
 
 class NoFuzzing(unittest.TestCase):
+    def test_stale_command_reports_missing_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "tests" / "no_fuzzing.py"
+            script.parent.mkdir()
+            script.write_bytes(Path(gate.__file__).read_bytes())
+            result = subprocess.run([sys.executable, "-B", "-S", script, "--stale"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("integration/borrow.py:0: stale exception", result.stderr)
+            self.assertIn("<missing source>", result.stderr)
+
     def test_lean_roots(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Commands.lean"
@@ -21,6 +32,7 @@ class NoFuzzing(unittest.TestCase):
             for source in [
                 prefix + "#guard table.all (fun x => rule.eval x == x)",
                 prefix + "#reduce table.map rule.eval",
+                prefix + "#guard_expr table.map rule.eval =ₛ results",
                 prefix + "set_option pp.all true in #eval [0#8,1#8,255#8].map rule.eval",
                 prefix + "run_meta " + loop, prefix + "run_cmd " + loop,
                 prefix + "run_elab " + loop, prefix + "initialize " + loop,
@@ -105,6 +117,9 @@ class NoFuzzing(unittest.TestCase):
 
             launcher.write_text("import subprocess\nclass Driver:\n def invoke(self,*args): subprocess.run(args)\n")
             caller.write_text("def test(client):\n for v in range(4): client.invoke('gmir', 'eval', v)\n")
+            self.assertIn("CLI eval", str(gate.inspect_sources([caller, launcher])))
+
+            caller.write_text("def test(client):\n cmd = 'eval'\n for v in range(4): client.invoke(cmd, v)\n")
             self.assertIn("CLI eval", str(gate.inspect_sources([caller, launcher])))
 
             launcher = Path(tmp) / "worker.py"
@@ -581,6 +596,25 @@ call("evalBatch", [dict(dag=d, samples=list(rows_for(d)))])"""),
                     data.write_text(raw.replace("7", "9"))
                     with self.assertRaisesRegex(RuntimeError, "forbidden"):
                         gate.audited([command, *args], env)
+
+    def test_memory_model_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = gate.interpreter(root)
+            (root / "region_memory_search.py").write_text(
+                'def refutation(): return {"x": 1}, {}, {}\n')
+            (root / "worker.py").write_text(
+                "def evaluate_for(purpose, inputs, action): return action()\n")
+            script = root / "search.py"
+            start = ("from worker import evaluate_for\nfrom region_memory_search import refutation\n"
+                     "inputs, _, _ = refutation()\n")
+            check = 'evaluate_for("check-model", inputs, lambda: None)\n'
+            command = ["python3", "-E", "-s", "-S", script]
+            script.write_text(start + check)
+            gate.audited(command, env)
+            script.write_text(start + 'inputs["x"] = 2\n' + check)
+            with self.assertRaisesRegex(RuntimeError, "forbidden"):
+                gate.audited(command, env)
 
     def test_model_binding(self):
         with tempfile.TemporaryDirectory() as tmp:

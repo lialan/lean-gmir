@@ -104,7 +104,12 @@ def candidates(old, new):
         paired.append([None] * len(body))
     neutral, constants = zeros(old.blocks)
     signs = {k: neutral.get(k, (v, v)) for k, v in constants.items()}
+    # Dropping rewrite permissions retains the original expression. Keep
+    # shared unknown rewrites paired, and take the ordinary arm elsewhere.
+    ordinary = [[None if bit is None else 0 for bit in row] for row in chosen]
     found = [(chosen, neutral)]
+    if ordinary != chosen:
+        found.append((ordinary, neutral))
     if signs != neutral:
         found.append((chosen, signs))
     if chosen != paired or neutral:

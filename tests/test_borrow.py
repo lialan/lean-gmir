@@ -38,7 +38,9 @@ class Borrow(unittest.TestCase):
     def test_replay(self):
         report = check_borrow(self.source)
         refuted, = report["results"]["G_UADDO"]["body"]["certificates"]
-        self.assertEqual(refuted["observed"]["outputs"],[["80000000","80000000"],["1","0"]])
+        result, flags = refuted["observed"]["outputs"]
+        self.assertEqual(result[0], result[1])
+        self.assertEqual(flags, ["1", "0"])
         report["results"]["G_USUBO"]["proofs"][0]["dag"]["outputs"].reverse()
         with self.assertRaisesRegex(ValueError,"changed sibling evidence"):
             check_borrow(self.source,report)
@@ -78,9 +80,10 @@ class VectorBorrow(unittest.TestCase):
         from borrow import check_vector_borrow
         result = check_vector_borrow(self.source)
         cert, = result["refutation"]["body"]["certificates"]
-        self.assertEqual(cert["observed"]["outputs"], [
-            ["0000","0000"],["8000","8000"],["0","0"],["1","0"],
-            ["0000","0000"],["0001","0000"]])
+        lo, hi, *flags = cert["observed"]["outputs"]
+        self.assertEqual(lo[0], lo[1])
+        self.assertEqual(hi[0], hi[1])
+        self.assertEqual(flags, [["0","0"],["1","0"],["0000","0000"],["0001","0000"]])
         dag = result["proofs"][0]["dag"]
         self.assertEqual(dag["inputs"],[16]*4)
         self.assertEqual(len(dag["outputs"]),6)

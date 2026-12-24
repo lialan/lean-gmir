@@ -8,6 +8,7 @@ from pathlib import Path
 from applications import BASELINE, CASES, OUT, digest
 from candidates import proof_identity, prove
 from replay import binding
+from symbolic_bits import Circuit, value
 from vectors import lower_pairs, ops
 from siblings import schedules, sibling, verify
 from worker import canonical, issue, load, replay, require, unique
@@ -54,13 +55,28 @@ def bind(rows, pair):
     return x,y
 
 
+def borrow_witness(dag, saved):
+    """Isolate a flag error in the last lane, preserving all wrapped results."""
+    if saved is not None:
+        cert, = saved["body"]["certificates"]
+        return cert["witness"]
+    widths = dag["inputs"]
+    c = Circuit()
+    words = [c.word(w) for w in widths]
+    lanes = len(words) // 2
+    goals = []
+    for i, (x, y) in enumerate(zip(words[:lanes], words[lanes:], strict=True)):
+        diff, borrow = c.add(x, y, sub=True)
+        total, carry = c.add(x, y)
+        goals.extend((c.equal(diff, total), borrow if i == lanes - 1 else -borrow, -carry))
+    model = c.solve(c.all(goals), 50000)
+    require(model is not None, "no borrow model")
+    return [binding(len(word), value(model, word)) for word in words]
+
+
 def check_borrow(source, saved=None):
     rows, pair = extract(source)
     x,y = bind(rows,pair)
-    # The wrapped result agrees for both candidates. Only the flag distinguishes them.
-    w, _ = pair.inst.vw
-    # Solve 2*y = 0 mod 2^w and y > x with x = 0. Borrow is set and carry is clear.
-    witness = [binding(w,0),binding(w,1 << (w-1))]
     results = {}
     for op in ("G_UADDO","G_USUBO"):
         args = (pair.inst.vw,pair.inst.expr,pair.sibs,(op,32,x,y),((op+"#1",1,x,y),),
@@ -70,6 +86,7 @@ def check_borrow(source, saved=None):
             results[op] = verify(*args,saved=prior)
         else:
             _, (dag,) = schedules(*args)
+            witness = borrow_witness(dag, prior)
             jobs = [dict(dag=dag, witness=witness)]
             evidence = issue(jobs) if prior is None else prior
             cert, = replay(jobs,evidence)
@@ -150,9 +167,7 @@ def check_vector_borrow(source, saved=None):
     require(before == other, "different vector source")
     correct = vector_dag(before,pair,good,"G_USUBO")
     wrong = vector_dag(before,pair,bad,"G_UADDO")
-    # Apply the same borrow equation to the last lane.
-    *rest, w = wrong["inputs"]
-    witness = [binding(width,0) for width in rest] + [binding(w,1 << (w-1))]
+    witness = borrow_witness(wrong, None if saved is None else saved["refutation"])
     jobs = [dict(dag=wrong,witness=witness)]
     refutation = issue(jobs) if saved is None else saved["refutation"]
     cert, = replay(jobs,refutation)

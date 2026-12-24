@@ -43,7 +43,6 @@ from region_core.storage import ALIAS
 from region_core.store import ProofCache
 
 import symbolic
-import symbolic_memory
 from worker import evaluate_for
 
 STAGES = ("parse_ms", "graph_ms", "seeds_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
@@ -400,6 +399,7 @@ class Case:
         except region_compose.Failure as exc:
             self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=f"facts: {exc}"[:400])
             return
+        release, divided = self.release, self.divided
         self.compose(batch, doc)
         if self.composed:
             for row in self.rows:
@@ -407,6 +407,7 @@ class Case:
                     row["context"] = "PROVED"
         else:
             self.function = kept
+            self.release, self.divided = release, divided
 
     def compose(self, batch, proposal=None):
         """Try the theorem about the whole function. Lean decides it.
@@ -506,7 +507,7 @@ class Case:
             else:
                 checked = region_program.check(doc, graphs, jobs, contract=self.contract)
         except (region_rank.NoRank, region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
-            limit = str(exc).startswith("verifier-limit")
+            limit = str(exc).startswith(("verifier-limit", "verifier-timeout"))
             self.release = list(getattr(exc, "release", ()))
             if not self.release and isinstance(exc, region_compose.Failure) and exc.args[:1] == ("try-other-cut",):
                 # A shared definition between two members can form a cycle
@@ -601,6 +602,8 @@ class Case:
 
     @staticmethod
     def refused(exc, step):
+        if str(exc).startswith("verifier-timeout"):
+            return dict(status="UNKNOWN", reason=str(exc)[:400])
         known = isinstance(exc, region_program.Unsupported)
         return dict(status="UNSUPPORTED" if known else "UNKNOWN", reason=("" if known else step + ": ") + str(exc)[:400])
 
@@ -723,7 +726,6 @@ class Case:
             if self.queried_function:
                 return
             self.queried_function = True
-            yield lambda: symbolic_memory.refute(graphs, self.contract, budget=50000, check=False)
             yield lambda: region_memory_search.refutation(graphs, self.contract)
             return
         cyclic = any(g.loops or g.irreducible for g in (self.old, self.new))
@@ -828,9 +830,10 @@ class Case:
             return "PROVED", None
         if self.refuted:
             return "REFUTED", None
-        if self.function and self.function["status"] == "UNKNOWN" and self.function["reason"].startswith(
-                "verifier-limit"):
-            return "UNKNOWN", "verifier-limit"
+        if self.function and self.function["status"] == "UNKNOWN":
+            reason = self.function["reason"].partition(":")[0]
+            if reason in ("verifier-limit", "verifier-timeout"):
+                return "UNKNOWN", reason
         if not self.planner:
             return self.problem, self.reason
         if self.unchanged:
@@ -877,7 +880,7 @@ class Case:
         """Only the exact composition or refutation can decide the function."""
         status, reason = self.summary()
         # Keep local status available to realignment until all strategies have run.
-        if self.diagram_limit and not (self.composed or self.refuted):
+        if status != "UNSUPPORTED" and self.diagram_limit and not (self.composed or self.refuted):
             status, reason = "UNKNOWN", self.diagram_limit
         basis = (None if self.composed and self.refuted else "function-theorem" if self.composed else "function-refutation" if self.refuted
                  else "regions" if self.rows else None)

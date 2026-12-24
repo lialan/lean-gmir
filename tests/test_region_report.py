@@ -192,15 +192,15 @@ class Basis(unittest.TestCase):
     def test_time_limit(self):
         # distinct_32: the older path skips the chain, and the theorem stops at the Lean time limit.
         row, _, replayed = self.agree("limit", "distinct_32", "UNKNOWN", "regions", TOTAL)
-        self.assertEqual(row["reason"], "verifier-limit")
+        self.assertEqual(row["reason"], "verifier-timeout")
         self.assertEqual(row["function"]["status"], "UNKNOWN")
-        self.assertTrue(row["function"]["reason"].startswith("verifier-limit"), row["function"])
+        self.assertTrue(row["function"]["reason"].startswith("verifier-timeout"), row["function"])
         self.assertFalse((Path(replayed["evidence"]) / "function.json").exists())
         row, run, _ = self.entry("limit", "changed_48")
         if row["function"]["status"] == "UNKNOWN":
-            self.assertTrue(row["function"]["reason"].startswith("verifier-limit"), row["function"])
+            self.assertTrue(row["function"]["reason"].startswith("verifier-timeout"), row["function"])
             self.agree("limit", "changed_48", "UNKNOWN", "regions", TOTAL)
-            self.assertEqual(row["reason"], "verifier-limit")
+            self.assertEqual(row["reason"], "verifier-timeout")
         else:
             self.agree("limit", "changed_48", "PROVED", "function-theorem", TOTAL)
         self.assertEqual(self.reports["limit"]["basisCounts"], dict(Counter(

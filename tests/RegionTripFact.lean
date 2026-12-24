@@ -9,7 +9,7 @@ The programs are the import of the pair `guarded_trip`, and of the pair `guarded
 tests/convert_cases.py. tests/test_region_fastmath.py compares them. The fact is the edge fact of GMIR/Facts.lean
 (Phase 2.7 A, copied without a change), and `FPConvert.trip_bounded` uses it. There is no second known-bits analysis.
 
-WAITS FOR 2.7 A: the search for the fact and strict replay in the production path.
+The production tests check fact discovery and strict replay.
 -/
 
 namespace RegionTripFactTest

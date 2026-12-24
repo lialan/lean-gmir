@@ -593,6 +593,18 @@ def documents(name, source=None, target=None, text=None):
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
+    def test_partial_lane_bitcast(self):
+        prefix = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(<8 x s16>) = COPY $vgpr2_vgpr3_vgpr4_vgpr5"]
+        old = prefix + ["G_STORE %1(<8 x s16>), %0(p1) :: (store (<8 x s16>), addrspace 1)"]
+        new = prefix + ["%2:_(<4 x s32>) = G_BITCAST %1(<8 x s16>)",
+                        "G_STORE %2(<4 x s32>), %0(p1) :: (store (<4 x s32>), addrspace 1)"]
+        graphs, request = documents("cast", old, new)
+        program = region_memory.programs(graphs, request, refute=True)[0]["new"]
+        types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
+        region_memory.require_whole_lanes(program, types, set(types))
+        with self.assertRaisesRegex(region_memory.Unsupported, "bitcast-poison"):
+            region_memory.require_whole_lanes(program, types, {"$vgpr2_vgpr3_vgpr4_vgpr5[0:8xi16]"})
+
     def test_omitted_register_is_poison(self):
         import byte_model
         state = State({"$vgpr1": 0, "$vgpr2[0:2xi16]": 7}, {}, {(0, 0): 2})

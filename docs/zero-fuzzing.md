@@ -11,6 +11,264 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## P0 acceptance on 24 December 2026
+
+The pre-P0 revision is `cc0fd0c8158e7632417e56125bda991b3a58953b`.
+Accept started from `cd4b34b2bbdb64bb1f7ede6e598647a34e4a4905`.
+The endpoint here is the uncommitted Accept patch. The driver assigns its
+commit. The local evidence root below is `.build/p0/` in the Accept clone.
+
+### Discovery and checking
+
+`Accept-table.md` inventories the functions, sources, constraints and checks
+across the joined stages. The deletion tables below include the former entry
+banks, veto, concrete alignment and loop proposals, row selection, operand
+tables and layout search. Developer comparisons use supplied regression
+inputs. The developer tool `borrow_witness` encodes the wrapped difference,
+carry and borrow equations by hand for this operation pair. It takes lane
+widths from the DAG and solves the equations with SAT. It does not derive
+them from both DAGs. With saved evidence it replays the recorded witness.
+Literal FP classification reduces the expression before checking its equality.
+
+A DAG or path query relates definedness, bit vectors, guards, PHIs and
+observations under the parsed contract. Integer choices and cyclic paths
+use transfer diagrams. FP choices use guarded symbolic results, including
+payload identity and the shared observations of a choice. The target may
+choose a separating behavior only if every permitted source behavior fails
+to match. A guarded split can prioritize a disjunct. The unrestricted
+constraint remains available. The former FP class search and packed
+address bound are gone. Scalar and bulk memory share one symbolic array
+query. Diagrams handle shapes outside that encoding, including frames and
+choices. All address bits remain symbolic. A finite-array query returning
+`none` or `limit` leaves that strategy inconclusive. The single-encoding
+rule precludes retrying the same shape with diagrams. This can miss a
+witness available only to diagram transfer.
+
+Both discovery and strict replay apply the Python `require_whole_lanes`
+checks to target vector regrouping. The Lean theorem states refinement
+under the model's poison rule. It does not include this extra restriction.
+The memory check tracks copies and literals in one returning block and
+declines unclassified joins. Explicit arithmetic packing follows the
+[integer rules](phase27/vector-operations.md#bit-conversions).
+
+Proof composition precedes the function query. An unconfirmed model, an
+unchecked UNSAT result or a resource limit cannot prove refinement. A
+rejected composition with contextual facts restores the original expansion
+and cut state. The previously unbounded Lean subprocesses have a 3600 s
+stall guard. A wall timeout reports `verifier-timeout`. Structural limits
+retain `verifier-limit`. The planner keeps the existing `verifier-limit`
+failure category and records the specific reason in the attempt detail.
+Solver conflicts and diagram work have separate
+deterministic budgets. The developer tools `integration/egraph.py` and
+`integration/candidates.py` retain their shorter 90 s and 180 s limits.
+
+### Historical compiler runs
+
+The two runs used the same input and the original `amdgpu6.00` target.
+Each `gmir pass` invocation produced its own before and after frames.
+`verified/parent` and `verified/fix` contain `pass`, the separate
+`diff --forward --no-cache` result, strict replay of both and the captured
+compiler and log hashes. Each run accepted 15 indexed manifests in each
+replay. The unchanged manifests have no function theorem.
+
+| Compiler | PROVED | REFUTED | NO_GMIR_CHANGE | Pass / diff verification seconds |
+|---|---:|---:|---:|---:|
+| Parent `d2de796c607c7a765acd01ae60190267dd23a427` | 4 | 11 | 0 | 19.180 / 18.563 |
+| Fix `1d35b66c0787bd424819a5f2bbb00eb9ab7d149a` | 1 | 0 | 14 | 4.733 / 4.314 |
+
+| Functions | Parent result and cause | Fix |
+|---|---|---|
+| `ushlsat_and_1`, `ushlsat_and_2`, `ushlsat_and_3` | REFUTED. Masking between saturating shifts can discard a bit that triggers saturation in the combined shift. | Unchanged |
+| `ushlsat_xor` | REFUTED. XOR changes the value tested for saturation. | Unchanged |
+| `sshlsat_and_1`, `sshlsat_and_2`, `sshlsat_and_3` | REFUTED. Masking can change the signed range before clamping. | Unchanged |
+| `sshlsat_or_1`, `sshlsat_or_2`, `sshlsat_or_3`, `sshlsat_xor` | REFUTED. Bitwise operations and signed clamping do not commute for these operands. | Unchanged |
+| `ushlsat_or_1`, `ushlsat_or_2`, `ushlsat_or_3` | PROVED. OR supplies a lower bound that forces unsigned saturation. | Unchanged |
+| `shl_and_positive_control` | PROVED. The ordinary shift distributes over the mask. | PROVED |
+
+For `ushlsat_and_2`, the solver selected `$sgpr0 = 0x04fffffe`.
+The first shift gives `0x9fffffc0`, the mask leaves `0x1fffffc0` and
+the second shift gives `0xfffffe00`. Combining the shifts saturates first
+and gives `0xffffff00` after masking. The evidence under
+`verified/parent/diff/evidence/0009-ushlsat_and_2` has basis
+`function-refutation`. Strict replay checks the original directional
+statement and input. No test requires this particular model.
+`GMIR.sat_high` and `GMIR.sat_or_high` apply at general widths.
+`shift-axioms.log` lists only propext, Classical.choice and Quot.sound.
+
+### Saved reports and losses
+
+The comparison reads the Phase 2.8 D reports and hashed MIR snapshots and
+the saved Phase 2.9 C program texts. The shift subset comprises the 15
+pair names containing shift, shl or shr. It overlaps the first two rows.
+Times sum each batch's verification wall time, so parallel work overlaps.
+Strict counts here include accepted local and unchanged manifests.
+The remaining 119 corpus functions have no evidence. Saved FP timing
+and old replay times were unavailable.
+
+| Set | Functions | PROVED | REFUTED | UNKNOWN | UNSUPPORTED | Local P / R | Unchanged | Timeout / failure | Strict | Verify / replay s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 81 pairs saved | 771 | 224 | 10 | 27 | 291 | 1 / 0 | 218 | 0 / 0 | 652 | 1044.553 / — |
+| 81 pairs Accept | 771 | 229 | 13 | 22 | 292 | 1 / 1 | 213 | 0 / 0 | 652 | 1030.665 / 350.154 |
+| Shifts saved | 123 | 61 | 10 | 11 | 8 | 0 / 0 | 33 | 0 / 0 | 121 | 764.175 / — |
+| Shifts Accept | 123 | 64 | 11 | 7 | 8 | 0 / 0 | 33 | 0 / 0 | 121 | 535.819 / 97.843 |
+| Flagged FP saved | 316 | 248 | 68 | 0 | 0 | 0 / 0 | 0 | 0 / 0 | 316 | — / — |
+| Flagged FP Accept | 316 | 248 | 68 | 0 | 0 | 0 / 0 | 0 | 0 / 0 | 316 | 566.821 / 430.616 |
+
+Timeout and failure count interrupted commands. UNKNOWN includes exhausted
+proof budgets. In the 81 pairs, the old and new counts of Lean budget
+exhaustion are two and three respectively. Each run has 14 unproved
+memory blocks. Open bounded goals fell from 11 to five.
+
+`Accept-result.json` contains the case-level comparison and times.
+No saved function proof or refutation was lost. The 14 changed rows
+include four improved shift results, two FP proofs, two FP refutations,
+one local counterexample for `sext_inreg_v2i32_8_and_neg255` and five
+unchanged-to-unsupported diagnostics in `combine-fdiv-sqrt-to-rsq`.
+The five AFN rewrites carry side-specific opaque result identities. Their
+identical text cannot identify the two choices. The local result does
+not establish a reachable difference at function entry.
+
+The two new FP refutations concern `combine-foldable-fneg`. At LLVM
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`, `llvm/docs/LangRef.md` line
+4480 permits `nsz` to flip zero **inputs**. The combiner accepts the flag
+on the inner arithmetic operation (`AMDGPUCombinerHelper.cpp` line 250).
+Both witnesses use nonzero binary32 operands and preserve subnormals.
+Exact cancellation produces +0. The original outer negation gives −0,
+while the replacement gives +0. These claims depend on that pinned rule.
+
+| Function | x (`$vgpr0`) | y (`$vgpr1`) | Old | New |
+|---|---|---|---|---|
+| `test_fadd` | `0x80000010` | `0x00000010` | `-(x + y)` | `(-y) - x` |
+| `test_fsub` | `0x80000010` | `0x80000010` | `-(x - y)` | `y - x` |
+
+### Legalizer workload changes
+
+The 701-function Phase 2.8 workload run is separate. Both sides have 260
+unchanged and 32 noncomparable functions. The old and new counts are 81
+and 81 PROVED, zero and three REFUTED, 32 and 60 UNKNOWN, 292 and 265
+UNSUPPORTED, four and zero local refutations. Strict replay accepted
+81 and 84 function claims. Verification totaled 124.720 and 200.325 s.
+There were no interrupted commands. The UNKNOWN for
+`test_load_global_v32s1_align4` reached the structural `instructionsPerSide`
+limit with 160 target operations. Replay duration was not recorded.
+
+The tracked `docs/phase28/workloads.py read` passed on `legalizer-final`.
+It checks the frozen captures and counts, mandatory proofs, exact set of
+refuted stores and strict replay. The following provisional classification
+covers all changes in the four load workloads and `legalize-store`.
+
+- The 31 loads formerly blocked by `memory-effect` (18) or `unowned-node`
+  (13) now reach the memory composer. Its rules leave the block 0 proof
+  open. Four local differences depend on a free port across a
+  nondeterministic padding lane. They establish no reachable
+  function difference. The loss ledger includes these four local changes.
+- The three store witnesses require a **partly poison vector**. Lane 0 is
+  zero and lanes 1 through 3 are poison. The old vector store defines byte
+  0. Packing with `G_AND`, `G_SHL` and `G_OR` poisons the entire new word.
+  This says nothing about a miscompile on a fully defined input. The
+  `bitcast-poison` restriction still blocks the ambiguous `v8s16` bitcast.
+
+| Function | Saved | Accept | Cause |
+|---|---|---|---|
+| `test_load_constant_s128_align1` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_constant_s128_align16` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_constant_s128_align4` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_constant_s256_align32` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_constant_v3s16_align8` | REGIONS_REFUTED | UNSUPPORTED | Implicit-def padding lane |
+| `test_load_constant_v8s8_align8` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_constant_v8s16_align8` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_constant_v2s128_align32` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_constant_v4s128_align32` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_global_s128_align1` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_global_s128_align16` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_global_s128_align4` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_global_s256_align32` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_global_v16s8_align16` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_global_v3s16_align8` | REGIONS_REFUTED | UNSUPPORTED | Implicit-def padding lane |
+| `test_load_global_v8s8_align8` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_global_v8s16_align16` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_global_v8s16_align8` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_global_v2s128_align32` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_local_s128_align1` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_local_s128_align16` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_local_s128_align2` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_local_s128_align4` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_local_s128_align8` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_local_v16s8_align16` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_local_v8s8_align8` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_local_v3s16_align8` | REGIONS_REFUTED | UNSUPPORTED | Implicit-def padding lane |
+| `test_load_private_s128_align1` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_private_s128_align16` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_private_s128_align2` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_private_s128_align4` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_private_s128_align8` | UNSUPPORTED | UNKNOWN | `memory-effect` resolved, block 0 memory proof open |
+| `test_load_private_v16s8_align16` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_private_v8s8_align8` | UNSUPPORTED | UNKNOWN | `unowned-node` resolved, block 0 memory proof open |
+| `test_load_private_v3s16_align8` | REGIONS_REFUTED | UNSUPPORTED | Implicit-def padding lane |
+| `test_store_global_v4s8_align1` | UNKNOWN | REFUTED | Scalar packing spreads poison |
+| `test_store_global_v4s8_align2` | UNKNOWN | REFUTED | Scalar packing spreads poison |
+| `test_store_global_v4s8_align4` | UNKNOWN | REFUTED | Scalar packing spreads poison |
+
+### Other regression checks
+
+- The separate `seventeen_live_ins` regression retains a local refutation
+  in the first alignment round. Widening the two chains needs 17 inputs.
+  The 16-input limit leaves UNKNOWN. The ledger includes this local change.
+  Both variable `nusw` doubling cases now have replayable function proofs.
+- The 1,243 distinct Search cases include all 83 and 30 additional keys.
+  All were REFUTED with strict replay in `verified-union`. The 24 focused
+  Refute selections in `refutations` also passed, including the 179
+  restored refutations. These sets overlap the production suites.
+- The seven production classes for joins, fused operations, arithmetic,
+  floating-point operations, modes, min/max and arithmetic sites passed
+  with all verdict assertions enabled. Including the choice, floating-point
+  and combiner classes in `test_joins`, all 67 tests passed without skips.
+  See `round2-float`. This run preceded the timeout diagnostic change.
+
+The low-load serial checks in `measured.log` took 18.062 s and 6.390 s
+for `combine-shift-of-shifted-logic-shlsat` and `combine-or-s64-s32`.
+The saved verification times were 10.424 s and 5.922 s. Replay added
+13.372 s and 4.345 s respectively. Both verification times increased.
+`test_memory_kernel.Kernel` took 115.37 s with peak RSS 1,669,924 KiB.
+`test_stores.Real` took 68.60 s with peak RSS 1,669,164 KiB.
+
+### Scope and outstanding checks
+
+- The CFG phase template recognizes a two-to-one step ratio. Its extra
+  backward pass uses the phase budget. A failed template leaves an open
+  goal. The discovery research model treats an old `free` as a universal
+  input. That result cannot justify existential source-choice semantics.
+  The discovery axiom parser rejects a wrapped list conservatively.
+- Source-choice transfer stops above eight universal bits. This excludes
+  some 9 through 16 bit cases and the 32-bit `implicit_def`. The unsigned
+  carry lemma handles doubling. The shared-freeze byte assertion applies
+  to `choice_split`, where the register and memory must agree on one pick.
+- Gate digests cover exact statements. Timing and planner field names
+  still cause false positives. A digest of a finite-domain caller alone
+  cannot detect every edit to its helper. Static resolution of dynamic
+  receiver aliases, Lean indirection and closed literal construction is
+  incomplete. The runtime audit observes the exercised launches. A gate
+  pass alone cannot establish the provenance of all future search code.
+- `test_cut`, symbolic, discovery and replay checks cover rejection,
+  old caches, direction, path reachability, replay without search and
+  normalized certificates across hash seeds, job counts and cold and
+  warm caches. `verified/minimal` holds the XOR and weak guard checks.
+  The pinned consumer is `a7472983dd51748e8c1a8669f1335991f7c5cd4b`.
+  `arith/axioms.log` audits 93 external declarations. Five have the
+  recorded native dependencies and remain outside the GMIR trust boundary.
+  The two old arithmetic generators were excluded. The frozen inventory
+  and 7,470 compiler captures were checked separately.
+- The driver command is `bash .build/p0/check-Accept.sh` with the local
+  stage archives, pinned toolchains and two historical compilers.
+  The base matrix had 398/400 light and 146/146 heavy groups passing.
+  The missing case-table registration and consumer-dependent history
+  group passed focused reruns after correction. The final matrix,
+  no-argument runtime gate, consumer setup test and release workflow
+  remain driver checks. The existing RD04 end-to-end test still skips
+  because the aligner does not produce its sync and half-phase plan.
+  Its relation tests ran separately. This report does not certify a full
+  gate pass.
+
 ## Functions and regions
 
 | File | Entry point | Old role | Disposition and source | Obligation and check |
@@ -254,7 +512,7 @@ Composition runs first. A successful function proof ends the search.
 incompatible evidence. Realignment can change a path query. It reuses
 the full-function query for the same programs and contract.
 
-## Complete domains in semantic tests
+## Properties without a complete check and restored domain proofs
 
 The locations below refer to cc0fd0c. Paths are relative to tests/ unless
 shown otherwise. Duplicate entries for different stages refer to the same
