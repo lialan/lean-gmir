@@ -26,6 +26,10 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
   (`LaneOp.lower_traps`). A lane that the function does not use counts too.
 * GenericOpcodes.td, G_UADDO to G_SSUBE, G_UMULO, G_SMULO, G_UDIVREM and G_SDIVREM: the values have one type, and the
   carries have one type. No source says what a carry with another number of lanes than the values means.
+* GenericOpcode.md, G_ICMP and G_SELECT: a truth value is zero or non-zero, and the target decides the content of a lane.
+  `setBooleanVectorContents(ZeroOrOneBooleanContent)` in SIISelLowering.cpp makes it 0 or 1 for AMDGPU, as for a scalar.
+  AArch64 has 0 or all ones for a lane, and a consumer that reads another value has no single meaning. So the rules of
+  families/truths.py apply to each lane only if `Values.truth` is true. Without it such a form stays opaque.
 * A G_SELECT with a scalar condition selects one of the two vectors (MachineVerifier.cpp,
   "Scalar condition select on a vector is valid").
 * GenericOpcode.md, "Integer/bitwise reductions": the reduction uses the element type. If the
@@ -88,6 +92,18 @@ def paired(ins):
     return ins["opKey"] in PAIRS
 
 
+def wide_carry(ins):
+    """The operation has two results, and a lane of the second one is a truth value of more than one bit."""
+    return ins["opKey"] in PAIRS - DIVREM and (rv.shape(ins["defs"][-1]) or (0, 1))[1] > 1
+
+
+def results(ins, n):
+    """The lanes of each result of an operation with two results."""
+    name = ins["id"]
+    return [[f"{name}:{k}#0" for k in range(n)],
+            [f"{name}:{n + k}#0" if wide_carry(ins) else f"{name}:{k}#1" for k in range(n)]]
+
+
 def reinterprets(ins):
     """The operation joins or splits lanes, so the result depends on the layout."""
     op, types = ins["opKey"].partition(" ")[0], [*ins["defs"], *(r["type"] for r in ins["reads"])]
@@ -103,6 +119,8 @@ def emit(ins, known, out):
     op = ins["opKey"].partition(":")[0]
     if op in ("G_UBFX", "G_SBFX") and len(ins["defs"]) == 1 and len(ins["reads"]) == 3 and rv.scalar(ins["defs"][0]) and \
             ins["reads"][0]["type"] == ins["defs"][0]:
+        if ins["reads"][1]["type"] != ins["reads"][2]["type"]:      # GenericOpcodes.td: both are `type1`.
+            raise Invalid(f"{op} offset and size types differ: {rv.typed(ins)}")
         raise Unsupported("operand-type")
     if op in SCALAR_ONLY:
         raise Invalid(f"{op} has no vector form: {rv.typed(ins)}")
@@ -139,6 +157,11 @@ def lanewise(op, ins, known, out):
             raise Unsupported("operand-type")
         invalid("operands need the same number of lanes")
     elements = [f"i{s[1]}" if s else t for s, t in zip(shapes, types)]
+    # The place of a truth value in `types`: the result of a comparison, or the condition of a selection.
+    at = {"G_ICMP": 0, "G_SELECT": 1}.get(op)
+    wide = at is not None and shapes[at] and shapes[at][1] > 1 and known.truth and elements[at]
+    if wide:
+        elements[at] = "i1"
     if op == "G_ANYEXT":
         if len(types) != 2 or ins["flags"]:
             raise Unsupported("unmodeled-opcode")
@@ -152,6 +175,12 @@ def lanewise(op, ins, known, out):
         check_operands(ins["opKey"], elements[:1], elements[1:])
     reads = [[r] * lanes if s is None else known.lanes(r) for r, s in zip(ins["reads"], shapes[1:])]
     for k in range(lanes):
+        if wide and op == "G_ICMP":
+            bit = out.add(f"{ins['id']}:b{k}", ins["opKey"], "i1", [r[k] for r in reads], flags=ins["flags"])
+            out.lane(k, "G_ZEXT", wide, bit)
+            continue
+        if wide:
+            reads[0][k] = out.aux(f"t{k}", "TRUTH", "i1", reads[0][k])
         out.lane(k, ins["opKey"], elements[0], *(r[k] for r in reads), flags=ins["flags"],
                  unknowns=[rv.NONDETERMINISTIC] if op == "G_ANYEXT" else None)
         if op in TRAPS:
@@ -171,13 +200,18 @@ def two_results(op, ins, known, out, invalid):
     if rv.shape(values[0]) is None:
         raise Unsupported("unmodeled-type")
     n, w = rv.shape(values[0])
-    if carries and carries[0] != f"<{n} x i1>":
+    if carries and (rv.shape(carries[0]) or (0,))[0] != n or wide_carry(ins) and not known.truth:
         raise Unsupported("operand-type")
     second = f"i{w}" if op in DIVREM else "i1"
     check_operands(op, [f"i{w}", second], [f"i{w}"] * 2 + ["i1"] * (op in CARRY))
     lanes = [known.lanes(r) for r in reads]
     for k in range(n):
-        out.lane(k, op, f"i{w}", *(row[k] for row in lanes), also=[second])
+        row = [x[k] for x in lanes]
+        if wide_carry(ins):
+            row[2:] = [out.aux(f"t{k}", "TRUTH", "i1", x) for x in row[2:]]
+        bit = dict(out.lane(k, op, f"i{w}", *row, also=[second]), type=second, **{"def": f"{ins['id']}:{k}#1"})
+        if wide_carry(ins):
+            out.lane(n + k, "G_ZEXT", f"i{rv.shape(carries[0])[1]}", bit)
         if op in DIVREM:
             out.out[-1].update(effects=dict(ins["effects"], unknowns=[], mayTrap=True))
 

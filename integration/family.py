@@ -216,7 +216,8 @@ class Family:
 
 # What `lower` and `project` can read: the text of the snapshot, the function, the side, and other() -> the text of the
 # other side. `other` is None if the caller has no other side.
-Source = namedtuple("Source", "text function side other")
+# `revision` is the LLVM commit of the compiler that wrote the snapshot, or None if the capture does not name one.
+Source = namedtuple("Source", "text function side other revision", defaults=(None,))
 
 
 # The certificate forms of proof.py. A strategy or a step cannot have one of these names.
@@ -252,7 +253,7 @@ def check(family, name):
              "a derived operation needs the hook `lower` or `project`, or it names the family that has it")
         texts = op.lean if type(op.lean) is tuple else (op.lean,)
         want((op.lean is not None) + bool(op.copy) + bool(op.expand) == 1, "set exactly one of lean, expand and copy")
-        want(op.lean is None or all(callable(x) or type(x) is str and x for x in texts), "lean is missing")
+        want(op.lean is None or texts and all(callable(x) or type(x) is str and x for x in texts), "lean is missing")
         want(not (op.outs and (op.flags or op.expand)), "an operation with several results has no flag and no expansion")
         want(not (op.expand and op.flags), "an operation with an expansion states no flag")
         want(type(op.transparent) is bool, "transparent must be bool")
@@ -262,9 +263,10 @@ def check(family, name):
              "immediate must be a family.Immediate with the place first or last")
     for x in (*family.choices, *family.sites, *family.strategies, *family.steps):
         for field in fields(x):
-            # Only IMPLICIT_DEF has no site of its own: each use of its register has one.
-            need(getattr(x, field.name) is not None or type(x) is Choice and field.name == "site",
-                 f"{type(x).__name__}: {field.name} is missing")
+            # IMPLICIT_DEF has no site of its own: each use of its register has one. The hook `lower` of a family gives an
+            # opcode without a site another key, which has one.
+            need(getattr(x, field.name) is not None or type(x) is Choice and field.name == "site" and
+                 (x.name == "IMPLICIT_DEF" or family.lower), f"{type(x).__name__}: {field.name} is missing")
     for x in (*family.strategies, *family.steps):
         need(type(x.name) is str and x.name.isidentifier() and x.name not in RESERVED, f"proof name {x.name!r}")
     for x in family.strategies:

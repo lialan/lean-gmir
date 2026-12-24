@@ -28,7 +28,7 @@ import region_rank
 from dependencies import search_digest
 from mir import Invalid, Unsupported
 from region_graph import Syntax
-from region_replay import context_failure, function_key, identity, project, raw_record, semantic_profile, statement_failure
+from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
 from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
 from region_core.alignment import align
@@ -151,6 +151,8 @@ class Case:
         self.files, self.local = {"capture.json": capture}, {}
         self.identity = identity(comparison, capture["pairing"])
         self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
+        self.contextual = []    # The statements of `add_facts`, for the counts in the report.
+        self.turns = set()      # The alignments that had a try with facts.
         self.plan = None
         self.sampled = 0
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
@@ -168,7 +170,8 @@ class Case:
         graphs, self.functions, self.profiles = [], [], []
         with clock("parse_ms"):
             for side, text, other in zip(("old", "new"), self.texts, self.texts[::-1], strict=True):
-                function, profile, graph = project(text, self.name, side, other=lambda text=other: text)
+                function, profile, graph = project(text, self.name, side, other=lambda text=other: text,
+                                                   revision=revision(self.capture))
                 self.functions.append(function)
                 self.profiles.append(profile)
                 self.files.update({f"profile.{side}.json": profile, f"graph.{side}.json": graph.doc})
@@ -232,7 +235,13 @@ class Case:
     def sample(self, count, boundary=False):
         """Run both functions on shared inputs. The result is never trusted."""
         try:
-            found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000,
+            # A register that the counterexample does not list is poison (`entryRegs`). The total conclusion is about
+            # defined inputs, and a counterexample with an object or an aperture has its own rule for a missing register.
+            names = [x["location"] for x in self.contract["entry"]["inputs"]]
+            if self.contract["conclusion"] == contract.TOTAL or any(
+                    region_pointer.described(x) or x.startswith(region_pointer.FIXED) for x in names):
+                names = []
+            found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000, poison=names,
                                  boundary=boundary, prefer=region_program.decisive(
                                      {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}, self.contract))
         except NotExecutable:
@@ -377,7 +386,12 @@ class Case:
             return None
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
         try:
-            return region_facts.propose(graphs, self.files["coverage.json"], self.records)
+            found = region_facts.propose(graphs, self.files["coverage.json"], self.records)
+            # Strict replay applies these limits to each contextual statement, so a proof of a larger one is of no use.
+            if bad := next(filter(None, (context_failure(t, self.capture, self.budget) for t in found.texts())), None) if found else None:
+                self.planner.log("compose", failure="verifier-limit", source="structure", detail=f"facts: {bad['reason']} {bad['detail']}")
+                return None
+            return found
         except (region_compose.Failure, region_program.Unsupported, RegionError) as exc:
             self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=f"facts: {exc}"[:400])
         except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
@@ -664,16 +678,32 @@ class Case:
         wider = self.release and self.planner.expansions < self.budget["maxExpansions"]
         return bool(self.divided or wider or self.planner.others)
 
-    def note_round(self, reused=None, fresh=None):
-        """One line of the alignment search for the report. The contract digest never changes."""
+    def note_round(self, reused=None, fresh=None, **more):
+        """One line of the alignment search for the report. The contract digest never changes. `more` can have `facts`: a
+        plan can fail without the facts of the old program and then have a try with them."""
         f = self.function or {}
         self.rounds.append(dict(
             round=len(self.rounds), alignment=self.planner.plan.doc["id"], contract=digest(self.contract),
             status=f.get("status"), reason=f.get("reason"), regions=len(self.regions),
-            reusedLocalProofs=reused, newLocalProofs=fresh))
+            reusedLocalProofs=reused, newLocalProofs=fresh, **more))
 
-    def realign(self):
-        """Take the next plan of the aligner after a failed composition. Return the state to go back to.
+    def tied(self):
+        """The plans with as few gaps as the first one that did not have a turn, if the function has no verdict.
+
+        The order of such plans is a guess: two arms of a branch can be similar both ways. A wrong pair of arms gives a
+        local counterexample, and the facts of the old program can then only help another plan.
+        """
+        p = self.planner
+        if (not p or self.unchanged or self.witness or self.composed or self.refuted or transport() != "kernel-chunks"
+                or contract.observes_memory(self.contract) or contract.target_gaps(self.contract)
+                or contract.capture_gaps(self.capture) or set(self.blocking()) - {region_choice.REASON}):
+            return []
+        self.turns |= {p.plan.doc["id"], p.plan.doc.get("parent")}
+        few = len(p.plans[0].doc["gaps"])
+        return [x for x in p.plans if x.doc["id"] not in self.turns and len(x.doc["gaps"]) == few]
+
+    def realign(self, plan=None):
+        """Take the next plan of the aligner after a failed composition, or `plan`. Return the state to go back to.
 
         The contract, the observation and the direction stay as they are: only the plan changes.
         """
@@ -681,9 +711,13 @@ class Case:
         kept = dict({k: getattr(self, k) for k in self.KEPT}, plan=p.plan, closed=p.closed, local=p.local,
                     failed=p.failed)
         before = digest(self.contract)
-        reason = self.function["reason"][:300] if self.function else "local-counterexample"
+        reason = (self.function.get("reason") or "")[:300] if self.function else "local-counterexample"
         p.failed = {}
-        if self.divided:
+        if plan:
+            p.log("realign", failure="try-other-cut", detail="a plan with as few gaps")
+            p.plan = plan
+            p.retry()
+        elif self.divided:
             # A region has instructions in two blocks, or an operation with a range whose operands need their own
             # proof. Each part becomes a region with a port between them.
             p.log("divide", failure="try-other-cut", detail=self.function["reason"][:300])
@@ -851,7 +885,9 @@ class Case:
             uniqueGoals=len(keys), localRewrite=dict(oldOps=sum(r["oldOps"] for r in self.rows),
                                                      newOps=sum(r["newOps"] for r in self.rows), uniqueProofs=len(done)),
             maxGoalOps=max((len(self.statements[k]["dag"]["nodes"]) for k in self.texts_of), default=0),
-            maxGoalBytes=max((len(t.encode()) for t in self.texts_of.values()), default=0),
+            maxGoalBytes=max((len(t.encode()) for t in (*self.texts_of.values(), *self.contextual)), default=0),
+            **(dict(contextGoals=dict(requests=len(self.contextual), distinct=len(set(self.contextual)), proved=sum(
+                self.answers[t]["status"] == "PROVED" for t in set(self.contextual)))) if self.contextual else {}),
             contextBlocks=len(covered["contextBlocks"]),
             coveredEdges=sum(len(covered["edges"][s]["context"]) for s in ("old", "new")), gaps=covered["gaps"],
             bindingChecks=len(self.records), visitedNodes=stats["visitedNodes"], visitedEdges=stats["visitedEdges"],
@@ -910,7 +946,7 @@ class Batch:
         self.cases, self.leaves = [], []
         root = os.environ.get("GMIR_CACHE") if cache else None
         self.store = ProofCache(root, proof.checker_digest())
-        self.answers = {}
+        self.answers, self.rewrites, self.later = {}, {}, {}
 
     def add(self, texts, name, capture, comparison, put, limit=None):
         """Queue one function. `put` receives its finished report row."""
@@ -922,26 +958,56 @@ class Batch:
         """A supplied region has exactly one goal and no enclosing function claim."""
         self.leaves.append((text, name, source, put))
 
-    def add_facts(self):
+    def turn(self):
+        """Give each function without a verdict its other plans with as few gaps, also with facts. See `Case.tied`."""
+        first = {}
+        for _ in range(self.budget["maxAlignments"] - 1):
+            found = [(case, plans[0]) for case, *_ in self.cases if (plans := case.tied())]
+            if not found:
+                break
+            for case, plan in found:
+                if not case.rounds:
+                    case.note_round()
+                first.setdefault(id(case), (case, case.realign(plan)))
+            again = [case for case, _ in found]
+            fresh = self.prove_more(again)
+            for case in again:
+                case.settle(self.answers)
+            self.plan_choices(again)
+            with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
+                list(pool.map(lambda case: case.compose(self.directory), again))
+            self.add_facts(again)
+            for case in again:
+                goals = {t for _, t in case.goals()}
+                case.note_round(len(goals - fresh), len(goals & fresh), facts=True)
+        for case, kept in first.values():
+            if not (case.composed or case.refuted):
+                case.restore(kept)
+                case.witness = case.planner.witness = None      # `tied` needs a function without a witness.
+
+    def add_facts(self, cases=None):
         """Give each function without a verdict one more try, with the facts of its old side."""
-        cases = [case for case, *_ in self.cases]
+        cases = [case for case, *_ in self.cases] if cases is None else cases
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             found = [(c, p) for c, p in zip(cases, pool.map(lambda case: case.propose_context(), cases)) if p]
-        self.prove_texts(t for _, p in found for t in p.texts())
+        for case, proposal in found:
+            case.contextual += proposal.texts()
+        self.prove_texts([t for _, p in found for t in p.texts()], "context")
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             list(pool.map(lambda x: x[0].compose_context(self.directory, x[1], self.answers), found))
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
-        return self.prove_texts(t for case in cases for _, t in case.goals())
+        return self.prove_texts([t for case in cases for _, t in case.goals()], "realigned")
 
     def plan_choices(self, cases):
         """Prove the statements about choices of all functions together: each batch checks the library once."""
-        self.prove_texts([t for case in cases for t in case.plan_choices()])
+        self.prove_texts([t for case in cases for t in case.plan_choices()], "choices")
 
-    def prove_texts(self, texts):
+    def prove_texts(self, requests, kind):
+        """Prove the statements that have no answer yet. `kind` names the row of the counts in `rewrites`."""
         from verify import verify_batch
-        texts = list(dict.fromkeys(t for t in texts if t not in self.answers))
+        texts, submitted = list(dict.fromkeys(t for t in requests if t not in self.answers)), set()
         if texts:
             # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
             keys = {t: digest(dict(rewrite=t, checkerDeps=proof.checker_digest())) for t in texts}
@@ -950,7 +1016,7 @@ class Batch:
                     hits = {t: self.store.get(keys[t], dict(rewrite=t)) for t in sorted(texts, key=keys.get)}
                 known = {t: hit["certificate"] for t, hit in hits.items() if hit}
                 with self.clock("prove_ms"):
-                    rows = verify_batch(self.directory, texts, {}, known=known, submitted=set(), regions=True)
+                    rows = verify_batch(self.directory, texts, {}, known=known, submitted=submitted, regions=True)
                 for text, answer in zip(texts, rows, strict=True):
                     if answer.get("certificate"):
                         data = (self.directory / answer["certificate"]).read_bytes()
@@ -960,6 +1026,12 @@ class Batch:
                     self.answers[text] = answer
             finally:
                 self.store.release()
+        if requests:
+            # A later alignment round can ask again, so the counts of one kind are sums. `distinct` counts a text once.
+            asked, sent = self.later.setdefault(kind, ([], set()))
+            asked += requests
+            sent |= submitted
+            self.rewrites[kind] = rewrite_stats(asked, sent)
         return set(texts)
 
     def realign(self):
@@ -1050,6 +1122,7 @@ class Batch:
             list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))
         self.realign()
         self.add_facts()
+        self.turn()
         for k, (case, put, limit) in enumerate(self.cases):
             row = case.report()
             # The capture written as evidence decides the restriction, as in strict replay

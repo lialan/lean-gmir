@@ -41,6 +41,7 @@ import sys
 import tempfile
 from unittest.mock import patch
 
+import form_index
 import region_fixtures as fx
 from region_graph import Invalid, Unsupported
 import region_program
@@ -77,6 +78,8 @@ MEASUREMENT = dict(
 # text       the rewrite, if it is not made from the body. None: a rewrite cannot have the form
 # illegal    the error of MachineVerifier, if the form is not legal in the pin
 Probe = namedtuple("Probe", "form name inputs body outputs text illegal blocks", defaults=("", "", False))
+NOW = "`now` in each form, and `now` of the inventory with the accepted types, are the answers of the last measurement (stage D of Phase 2.7). " \
+      "`measured` and the tables `widths`, `rewriteWidths` and `shapes` stay the baseline F0, so the two denominators are the same."
 
 
 def bits(ty):
@@ -511,7 +514,8 @@ def shaped(form, op, n, w):
                      (("r", v), ("s", b)))
     if form == "PRES.VECTOR.division":
         both = op.endswith("DIVREM")
-        made = f"%k:_({t}) = G_CONSTANT {t} 3\n%d:_({v}) = G_BUILD_VECTOR " + ", ".join(["%k"] * n) + "\n"
+        # The divisor must be a constant of its type: `i1 3` is no legal text.
+        made = f"%k:_({t}) = G_CONSTANT {t} {3 if w > 1 else 'true'}\n%d:_({v}) = G_BUILD_VECTOR " + ", ".join(["%k"] * n) + "\n"
         return Probe(form, name, (v,), f"{made}%r:_({v})" + (f", %s:_({v})" if both else "") + f" = {name} %x, %d",
                      (("r", v), ("s", v)) if both else (("r", v),))
     if op in ("SEXT_INREG", "ASSERT_SEXT", "ASSERT_ZEXT"):
@@ -661,10 +665,9 @@ def domains(doc):
 
 
 def tracked(text):
-    """The same function with live-ins. Without liveness MachineVerifier has no live-out sets and reports each G_PHI."""
-    inputs = ", ".join(f"$vgpr{k}" for k in range(48))
-    return (text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
-            .replace("  bb.0:\n", f"  bb.0:\n    liveins: {inputs}\n"))
+    """The same function with liveness. Without it MachineVerifier has no live-out sets and reports each G_PHI."""
+    assert "tracksRegLiveness: true\n" in text and ("= COPY $" not in text or "    liveins: $" in text), text
+    return text
 
 
 def compiler(llc):
@@ -791,33 +794,34 @@ def measurement(args):
 
 
 def compare(doc, found):
-    """Each difference between a measurement and the inventory, as text."""
-    saved = {f"{f['id']}/{name}": row for f in doc["forms"] for name, row in f.get("measured", {}).items()}
+    """Each difference between a measurement and the last one in the inventory, as text."""
+    saved = {f"{f['id']}/{name}": row for f in doc["forms"] for name, row in f.get("now", {}).items()}
     for name in sorted(saved.keys() | found.keys()):
         if saved.get(name) != found.get(name):
             yield f"{name}: the inventory has {saved.get(name)}, the measurement has {found.get(name)}"
 
 
 def compare_domains(doc, found):
+    saved = doc["now"]
     for what, table in found.items():
-        for form in sorted(doc[what].keys() | table.keys()):
-            for op in sorted(doc[what].get(form, {}).keys() | table.get(form, {}).keys()):
-                x, y = doc[what].get(form, {}).get(op), table.get(form, {}).get(op)
+        for form in sorted(saved[what].keys() | table.keys()):
+            for op in sorted(saved[what].get(form, {}).keys() | table.get(form, {}).keys()):
+                x, y = saved[what].get(form, {}).get(op), table.get(form, {}).get(op)
                 if x != y:
                     yield f"{what} {form}/{op}: the inventory has {x}, the reader has {y}"
 
 
 def record(doc, found, tool):
-    """Write a measurement without a fault to the inventory."""
-    doc["measurement"] = dict(MEASUREMENT, compiler=tool)
+    """Write a measurement without a fault to the inventory. `measured` and the tables beside it are the baseline F0, which nobody changes."""
+    doc["measurement"]["now"] = NOW
     for f in doc["forms"]:
-        f.pop("measured", None)
+        f.pop("now", None)
         if own := {k.partition("/")[2]: row for k, row in found.items() if k.partition("/")[0] == f["id"]}:
-            f["measured"] = own
+            f["now"] = own
     if lost := {k.partition("/")[0] for k in found} - {f["id"] for f in doc["forms"]}:
         raise SystemExit(f"the inventory has no form {sorted(lost)}")
-    doc |= domains(doc)
-    INVENTORY.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    doc["now"] = dict(compiler=tool, **domains(doc))
+    form_index.write(doc)
     TABLE.write_text(table(doc))
 
 
@@ -825,9 +829,9 @@ TITLES = {"mandatory": "Mandatory forms: the denominator", "preserved": "Preserv
           "version-inapplicable": "Version-inapplicable forms", "ambiguous": "Ambiguous forms"}
 
 
-def summary(form, path):
+def summary(form, path, when="measured"):
     """The number of probes for each status, for example `4 PROVED, 2 UNSUPPORTED`. A probe of no path has none."""
-    found = Counter(row[path].partition(" ")[0] for row in form.get("measured", {}).values() if path in row)
+    found = Counter(row[path].partition(" ")[0] for row in form.get(when, {}).values() if path in row)
     return ", ".join(f"{n} {status}" for status, n in sorted(found.items())) or "-"
 
 
@@ -835,7 +839,8 @@ def table(doc):
     """The view of the inventory that people read. Nobody edits it."""
     out = ["# F0 forms of Phase 2.7", "",
            "`python3 -B -S tests/form_probes.py table` makes this file from [coverage.json](../phase26/coverage.json), and",
-           "[test_forms.py](../../tests/test_forms.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.", "",
+           "[test_forms.py](../../tests/test_forms.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.",
+           "`F0` is the baseline of the phase, and `F1` is the measurement of stage D. An answer about a probe is no acceptance of a form.", "",
            "| Class | Forms | Opcodes with this first class |", "| --- | --- | --- |"]
     order = list(TITLES)
     first = {}
@@ -848,12 +853,12 @@ def table(doc):
     for kind, title in TITLES.items():
         forms = [f for f in doc["forms"] if f["classification"] == kind]
         mandatory = kind == "mandatory"
-        out += ["", f"## {title}", "", "| Form | Opcodes | " + ("Package | Acceptance" if mandatory else "Reason") + " | Function probes | Rewrite probes |",
-                "| --- | --- | --- | --- | --- |" + (" --- |" if mandatory else "")]
+        out += ["", f"## {title}", "", "| Form | Opcodes | " + ("Package | Acceptance" if mandatory else "Reason") + " | Function, F0 | Function, F1 | Rewrite, F0 | Rewrite, F1 |",
+                "| --- | --- | --- | --- | --- | --- | --- |" + (" --- |" if mandatory else "")]
         for f in forms:
             ops = " ".join(op.removeprefix("G_") for op in f["opcodes"]) or f["scope"]
             why = f"{f['package']} | {', '.join(f['acceptance'])}" if mandatory else f["reason"].replace("|", "\\|")
-            out.append(f"| `{f['id']}` | {ops} | {why} | {summary(f, 'function')} | {summary(f, 'rewrite')} |")
+            out.append(f"| `{f['id']}` | {ops} | {why} | " + " | ".join(summary(f, path, when) for path in ("function", "rewrite") for when in ("measured", "now")) + " |")
     return "\n".join(out) + "\n"
 
 

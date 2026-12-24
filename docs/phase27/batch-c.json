@@ -1180,13 +1180,19 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0_vgpr1_vgpr2_vgpr3[0:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[1:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[2:4xi32]": 0,
+    "$vgpr0_vgpr1_vgpr2_vgpr3[3:4xi32]": 0,
+    "$vgpr8": 0
+   },
    "joins": 0,
    "reason": null,
-   "scope": "ValueSlice",
-   "status": "REGIONS_REFUTED",
-   "theorem": null
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
   },
   "c05_bounded_same_index": {
    "conclusion": "behavioral_refinement",
@@ -5324,15 +5330,13 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "REFUTED",
-   "inputs": {
-    "$vgpr12": 0
-   },
+   "expected": "OPEN",
+   "inputs": null,
    "joins": 0,
-   "reason": null,
-   "scope": "Function",
-   "status": "REFUTED",
-   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+   "reason": "refutation: bitcast-poison: the counterexample puts poison and defined lanes in one lane, and LLVM does not say what it is then",
+   "scope": "ValueSlice",
+   "status": "REGIONS_REFUTED",
+   "theorem": null
   },
   "c15_rotate_is_shuffle": {
    "conclusion": "behavioral_refinement",
@@ -5422,15 +5426,13 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "REFUTED",
-   "inputs": {
-    "$vgpr12": 0
-   },
+   "expected": "OPEN",
+   "inputs": null,
    "joins": 0,
-   "reason": null,
-   "scope": "Function",
-   "status": "REFUTED",
-   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+   "reason": "refutation: bitcast-poison: the counterexample puts poison and defined lanes in one lane, and LLVM does not say what it is then",
+   "scope": "ValueSlice",
+   "status": "REGIONS_REFUTED",
+   "theorem": null
   },
   "c15_scalar_round_trip": {
    "conclusion": "behavioral_refinement",
@@ -5718,15 +5720,15 @@
   },
   "choice_joint_kept": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
-   "expected": "VALID",
+   "expected": "PROVED",
    "inputs": null,
-   "joins": 0,
-   "reason": "composition: need-stronger-fact: no plan for the choices of block 3",
-   "scope": "ValueSlice",
-   "status": "REGIONS_REFUTED",
-   "theorem": null
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.ChoiceProgram.Refines Composition.old Composition.new"
   },
   "choice_joint_split": {
    "conclusion": "behavioral_refinement",
@@ -5744,15 +5746,15 @@
   },
   "choice_joint_zero": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 1,
    "direction": "new_refines_old",
-   "expected": "VALID",
+   "expected": "PROVED",
    "inputs": null,
-   "joins": 0,
-   "reason": "composition: need-stronger-fact: no plan for the choices of block 3",
-   "scope": "ValueSlice",
-   "status": "REGIONS_REFUTED",
-   "theorem": null
+   "joins": 2,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.ChoiceProgram.Refines Composition.old Composition.new"
   },
   "choice_shared": {
    "conclusion": "behavioral_refinement",

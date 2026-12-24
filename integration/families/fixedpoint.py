@@ -34,7 +34,7 @@ def range_candidate(dag, layout):
     """The folds of GMIR/RangeFolds.lean. Each input adds a poison case."""
     from mir import is_partial     # mir.py reads the families.
     return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
-            and any(is_partial(op, args) or op in ("G_SMULFIXSAT:0", "G_UMULFIXSAT:0")
+            and any(is_partial(op, args) or fixed_point.exact(op)
                     for op, _, args in dag["nodes"]))
 
 

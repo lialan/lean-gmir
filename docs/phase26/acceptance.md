@@ -371,8 +371,8 @@ grows by 2.5 and by 2.8, so neither version is linear in the number of blocks. I
   the function theorem grows faster than the number of blocks. This changes no verdict
   below the time limit of 600 s.
 - **Memory of very long functions.** The proof of 100,009 instructions needs the memory
-  that the [table](#performance) shows. Phase 2.7, stage D, has the work for this limit
-  and for the previous one.
+  that the [table](#performance) shows. Phase 2.7, stage D, [removed](../phase27/acceptance.md#long-functions)
+  this limit and the previous one.
 - **Memory, floating point, vectors and most target instructions** have no function
   model. These are non-goals of this phase (spec section 14). `no observable output`
   (167 functions) and `unmodeled-opcode` (170) are the most frequent reasons in the

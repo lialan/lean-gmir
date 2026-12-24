@@ -233,6 +233,8 @@ def back(*names, gap=UNMATCHED):
 @fx.real_library_check
 class Frames(Production, unittest.TestCase):
     CASES = Group("frame_.*")
+    # The MIR parser of LLVM rejects a frame index without its object.
+    ILLEGAL = ("frame_undeclared",)
     GAPS = dict(back("frame_exchanged", "frame_exchanged_index", "frame_moved", "frame_added_before", "frame_added_after",
                      "frame_added_between"), **back("frame_distance", "frame_end", gap=NEAR),
                 **back("frame_constant", gap=PLACE), frame_mask_weak=PLACE, frame_apart=NEAR, frame_declared_twice=UNMATCHED,

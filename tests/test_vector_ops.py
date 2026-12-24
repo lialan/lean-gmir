@@ -479,12 +479,15 @@ class Import(unittest.TestCase):
             with self.subTest(code=code, types=types), self.assertRaises((Unsupported, region_program.Unsupported)):
                 self.program(types, code, to)
 
-    def test_a_wide_predicate_has_no_program(self):
-        """The scalar rule (families/truths.py) does not change a lane. test_truths.py has the forms with a scalar condition."""
+    def test_a_wide_predicate_has_one_bit_in_the_program(self):
+        """The rule of families/truths.py for each lane. test_truths.py has the verdicts."""
         v, wide = self.V, "<4 x i8>"
-        for types, code, to in (([v, v], "G_ICMP intpred(ult), %o0, %o1", wide), ([wide, v, v], "G_SELECT %o0, %o1, %o2", v)):
-            with self.subTest(code=code, to=to), self.assertRaises((Unsupported, region_program.Unsupported)):
+        for types, code, to, want in (([v, v], "G_ICMP intpred(ult), %o0, %o1", wide, ["G_ICMP:ult", "G_ZEXT"]),
+                                      ([wide, v, v], "G_SELECT %o0, %o1, %o2", v, ["TRUTH", "G_SELECT"])):
+            with self.subTest(code=code, to=to):
                 self.program(types, code, to)
+                keys = [i["opKey"] for i in graph(function_of(types, code, to))["instrs"] if ":" in i["id"]]
+                self.assertEqual(keys, want * 4)
 
     def test_two_spellings_of_one_lane_type(self):
         """MachineVerifier.cpp compares the kinds of the two types, so `<2 x s16>` to `<2 x i16>` is a legal G_BITCAST."""
@@ -574,8 +577,8 @@ class Import(unittest.TestCase):
                               ([v, v], "G_UADDE", (v, b)), ([v, v, "<2 x i1>"], "G_SSUBE", (v, b)), ([v, v, b], "G_SMULO", (v, b))):
             with self.subTest(op=op, types=types, to=to), self.assertRaises(Invalid):
                 region_program.Program(graph(pair_code(types, op, to)))
-        # A carry of another shape has no meaning at the pin, and a wide carry has no value for its high bits.
-        for types, op, to in (([v, v], "G_UADDO", (v, "i1")), ([v, v], "G_UADDO", (v, "<2 x i1>")), ([v, v], "G_SMULO", (v, v)),
+        # A carry of another shape has no meaning at the pin.
+        for types, op, to in (([v, v], "G_UADDO", (v, "i1")), ([v, v], "G_UADDO", (v, "<2 x i1>")), ([v, v], "G_SMULO", (v, "<2 x i32>")),
                               (["i32", "i32"], "G_USUBO", ("i32", b)), ([v, v, "i1"], "G_UADDE", (v, "i1"))):
             with self.subTest(op=op, types=types, to=to), self.assertRaises((Unsupported, region_program.Unsupported)):
                 region_program.Program(graph(pair_code(types, op, to)))
@@ -633,11 +636,17 @@ class Import(unittest.TestCase):
             rows[name] = graph(fx.number([f"%v:_({self.V}) = COPY $vgpr0_vgpr1_vgpr2_vgpr3", f"%h:_({half}) = COPY $vgpr4_vgpr5",
                                           *([code] if code else []), "S_ENDPGM 0, " + result]))
             with self.subTest(name):
-                self.assertEqual(region_vector.returned(rows[name]), {want})
+                self.assertEqual(region_vector.returned(rows[name]), [want])
                 region_vector.check_returns(rows[name], rows[name])
         for old, new in (("vector", "parts"), ("scalars", "whole"), ("whole", "scalars")):
             with self.subTest(old=old, new=new), self.assertRaisesRegex(Unsupported, "return-shape"):
                 region_vector.check_returns(rows[old], rows[new])
+        # Two exits: each one has its own shape, so an exchange of the shapes of the two exits is a change (F27-042).
+        def exits(*names):
+            return dict(instrs=[i for n in ("scalars", "whole") for i in rows[n]["instrs"]], exits=[x for n in names for x in rows[n]["exits"]])
+        region_vector.check_returns(exits("scalars", "whole"), exits("scalars", "whole"))
+        with self.assertRaisesRegex(Unsupported, "return-shape"):
+            region_vector.check_returns(exits("scalars", "whole"), exits("whole", "scalars"))
 
     def test_a_large_vector_stays_opaque(self):
         many = region_vector.MAX_LANES
@@ -683,9 +692,12 @@ class Production(test_vector.Production):
             bad = [p for p in points if not good(p)]
             with self.subTest(name):
                 if expected == flag_cases.OPEN:
-                    # Only a poison input shows the difference.
+                    # Only a poison lane shows the difference.
                     self.assertTrue(bad)
-                    self.assertTrue(all(None in flat(x) for p in bad for x in [[y for z in p.values() for y in flat(z)]]))
+                    if name in vector_ops_cases.OWN_POISON:
+                        self.assertTrue(any("G_SHL" in s for side in (source, target) for s in side))
+                    else:
+                        self.assertTrue(all(None in flat(x) for p in bad for x in [[y for z in p.values() for y in flat(z)]]))
                 else:
                     self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
                 if expected == flag_cases.REFUTED:

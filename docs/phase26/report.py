@@ -206,14 +206,15 @@ def perf(args):
         for runs in (old, new):
             found = [r for n, r in runs.items() if n == name or n.rpartition("-")[0] == name and n.rpartition("-")[2].isdigit()]
             result = {json.dumps(r.get("counts") or r.get("replay") or f"exit {r['code']}") for r in found}
-            cells.append((min(r["seconds"] for r in found), statistics.median(r["cpu"] for r in found),
+            cells.append(((min(r["seconds"] for r in found), max(r["seconds"] for r in found)), statistics.median(r["cpu"] for r in found),
                           max(r["peakKB"] for r in found) / 1000, len(found), ", ".join(sorted(result)).replace('"', ""))
                          if found else None)
         if None in cells:
             sys.exit(f"{name} is not in both runs")
         (w0, c0, m0, n0, r0), (w1, c1, m1, n1, r1) = cells
-        rows.append((name, min(n0, n1), w0, w1, f"{w1 / w0:.2f}", c0, c1, f"{c1 / c0:.2f}", round(m0), round(m1), r0, r1))
-    table(("Workload", "Runs", "Wall old, s", "Wall new, s", "Ratio", "CPU old, s", "CPU new, s", "Ratio", "Peak old, MB",
+        (w0, _), (w1, last) = w0, w1
+        rows.append((name, min(n0, n1), w0, w1, f"{w1 / w0:.2f}", last, c0, c1, f"{c1 / c0:.2f}", round(m0), round(m1), r0, r1))
+    table(("Workload", "Runs", "Wall old, s", "Wall new, s", "Ratio", "Slowest new, s", "CPU old, s", "CPU new, s", "Ratio", "Peak old, MB",
            "Peak new, MB", "Result old", "Result new"), rows)
     return False
 

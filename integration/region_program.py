@@ -28,6 +28,7 @@ import proof
 import region_context
 import region_pointer
 import region_partial
+import region_reads
 import region_schedule
 import traps
 from family import PARTS, Flagged, atom_width
@@ -478,6 +479,11 @@ STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "p
 CERTIFIED = ("region", "planned")      # These steps name a local certificate.
 
 
+# Lean elaborates each proof in its own task by default. With many small theorems between definitions, the time and the
+# memory for these tasks grow faster than the text. The kernel does the same checks in both modes.
+SEQUENTIAL = "set_option Elab.async false"
+
+
 def table(pairs, size):
     """A permutation of the first `size` numbers that holds `pairs`, as the `Shifts` tree of its shifted intervals."""
     there = dict(pairs)
@@ -493,34 +499,6 @@ def table(pairs, size):
         half = len(rows) // 2
         return f"(.node {rows[half][0]} {tree(rows[:half])} {tree(rows[half:])})"
     return tree(leaves)
-
-
-def written(prog):
-    """Virtual registers as bit sets: for each width, and at the entry of each block on every path."""
-    def mask(insts):
-        return sum(1 << d for d in {target(i)[1] for i in insts if target(i)[1] < LOCATIONS})
-    widths, arrive = {}, {}
-    for b, (insts, term) in enumerate(prog.blocks):
-        edges = [(term[1], term[2])] if term[0] == "br" else [(term[2], term[3]), (term[4], term[5])] \
-            if term[0] == "brcond" else []
-        for w, d in map(target, [*insts, *(i for _, phis in edges for i in phis)]):
-            if d < LOCATIONS:
-                widths[w] = widths.get(w, 0) | 1 << d
-        for to, phis in edges:
-            arrive.setdefault(to, []).append((b, mask(insts) | mask(phis)))
-    full = 0
-    for m in widths.values():
-        full |= m
-    entry, changed = [0] + [full] * (len(prog.blocks) - 1), True
-    while changed:
-        changed = False
-        for b in range(1, len(entry)):
-            now = full
-            for a, m in arrive.get(b, ()):
-                now &= entry[a] | m
-            if now != entry[b]:
-                entry[b], changed = now, True
-    return sorted(widths.items()), entry
 
 
 def triples(rows, size, name):
@@ -575,6 +553,28 @@ def lean_facts(row):
             f"ctr := {'none' if ctr is None else f'some ({ctr[0]}, {ctr[1]})'}" + " }")
 
 
+def steps_of(doc, graphs, real):
+    """The two programs as the steps of the document read them. `real` has the programs of the claim."""
+    # The steps read the new side in the block order of the old side and with the register numbers of the
+    # document. `Program.relabel` and `Program.rename` go back to the program of the claim.
+    order = doc.get("blockOrder")
+    require(order is None or order != sorted(order), "composition.blockOrder is the identity")
+    sides = dict(old=real["old"], new=type(real["new"])(graphs["new"], doc["names"]["new"], order))
+    # The steps can be about the old side with one result for each choice of a flag (`FPProgram.choose`).
+    selection = doc.get("selection")
+    if selection is not None:
+        require(real["old"].FLOATS, "composition.selection without a floating-point site")
+        sides["old"] = real["old"].chosen(selection)
+    # The steps can also read the instructions of a block in another order (`Program.reorder`,
+    # `ChoiceProgram.reorder`).
+    schedule = doc.get("schedule")
+    if schedule is not None:
+        require(not real["old"].FLOATS, "composition.schedule with a floating-point site")
+        require(type(schedule) is dict and schedule.keys() == {"old", "new"}, "composition.schedule")
+        sides = {s: region_schedule.arranged(sides[s], schedule[s]) for s in ("old", "new")}
+    return sides
+
+
 def render(doc, graphs, certificates, compiled=False, contract=None):
     """Lean source for one composition. `certificates` maps a name to (data, rewrite).
 
@@ -625,23 +625,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     aligned = doc["names"]["new"]
     require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
             "composition.names range")
-    # The steps read the new side in the block order of the old side and with the register numbers of the
-    # document. `Program.relabel` and `Program.rename` go back to the program of the claim.
-    order = doc.get("blockOrder")
-    require(order is None or order != sorted(order), "composition.blockOrder is the identity")
-    sides = dict(old=real["old"], new=type(real["new"])(graphs["new"], aligned, order))
-    # The steps can be about the old side with one result for each choice of a flag (`FPProgram.choose`).
-    selection = doc.get("selection")
-    if selection is not None:
-        require(floats, "composition.selection without a floating-point site")
-        sides["old"] = real["old"].chosen(selection)
-    # The steps can also read the instructions of a block in another order (`Program.reorder`,
-    # `ChoiceProgram.reorder`).
-    schedule = doc.get("schedule")
-    if schedule is not None:
-        require(not floats, "composition.schedule with a floating-point site")
-        require(type(schedule) is dict and schedule.keys() == {"old", "new"}, "composition.schedule")
-        sides = {s: region_schedule.arranged(sides[s], schedule[s]) for s in ("old", "new")}
+    order, schedule, selection = doc.get("blockOrder"), doc.get("schedule"), doc.get("selection")
+    sides = steps_of(doc, graphs, real)
     numbers = {sides["new"].names[k]: n for k, n in real["new"].names.items()}
     renamed = any(a != b for a, b in numbers.items())
     count = len(sides["old"].blocks)
@@ -661,6 +646,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(body.replace(proof.AUDIT, ""))
     # Without this the elaborator reduces a theorem type through `BlockSim` and runs the whole
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
+    out.append(SEQUENTIAL)
     out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines"
                + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices
                + " FPBlockSim FPSim FPProgram.Refines" * floats
@@ -689,8 +675,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     def rel(i):
         require(type(i) is int and 0 <= i < len(relations), "composition relation index")
         return f"R{i}"
-    arms = " ".join(f"| {b} => {rel(i)}" for b, i in enumerate(doc["gamma"]))
-    out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => {rel(doc['gamma'][0])}")
+    out.append(f"def G : Nat → Rel := {region_reads.by_block(map(rel, doc['gamma']), rel(doc['gamma'][0]))}")
     # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean, GMIR/ChoiceFacts.lean and
     # GMIR/FPFacts.lean).
     facts = region_context.Facts(doc, sides["old"].blocks, lean_inst, {
@@ -701,7 +686,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     def mapped(name):
         """A list of ordinary instructions in the program of the claim."""
         return name if not choices else f"({name if name != '[]' else '([] : List Inst)'}.map ChoiceInst.det)"
-    bodies, proofs = dict(old=[], new=[]), []
+    bodies, proofs, pieces = dict(old=[], new=[]), [], []
     for b, block in enumerate(doc["blocks"]):
         at, current = dict(old=0, new=0), doc["gamma"][b]
         parts, chain, sites_of = dict(old=[], new=[]), [], []
@@ -936,10 +921,11 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             out.extend(lines)
         for side in ("old", "new"):
             require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
-            body = "[]"
-            for name in reversed(parts[side]):
-                body = f"({name} ++ {body})"
-            bodies[side].append(f"⟨{body}, {lean_term(sides[side].blocks[b][1])}⟩")
+            # A program is a list of names. One literal with all blocks costs more than linear time.
+            bodies[side].append(f"{side}Block_{b}")
+            out.append(f"def {side}Block_{b} : {prefix}Block := "
+                       f"⟨{region_reads.joined(parts[side])}, {lean_term(sides[side].blocks[b][1])}⟩")
+        pieces.append(list(zip(parts["old"], [step["old"] for step in block["steps"]], strict=True)))
         term = f"(.nil _{' _' * (bool(facts) + floats)})"
         for name in reversed(chain):
             term = f"({name}.append {term})"
@@ -973,7 +959,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                    f"{lean_list(map(str, back))} {lean_list(map(str, order))}")
     if renamed:
         size = max([*numbers, *numbers.values(), *real["old"].names.values()]) + 1
-        widths, entry = written(real["old"])
+        # `Refines.rename` is about the program of the steps, and this is the selected one if there is a selection.
+        reader = real["old"] if selection is None else sides["old"]
+        there, base = region_reads.layout(reader, size)
+        out.append(f"def written : Layout := {there}")
         out.append(f"def numbers : Shifts := {table(numbers, size)}")
         out.append(f"def new : {kind} := new{stages[-2]}.rename (tableMap {size} numbers)")
     out.extend(proofs)
@@ -994,9 +983,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                    f"{kind}.{refines}.relabel topAligned (by decide +kernel)")
     if renamed:
         # The kernel checks that the table is injective, and that the old side reads no unwritten register.
+        out.extend(region_reads.theorems(reader, pieces if schedule is None else None, base, "old" + chosen))
         out.append(f"theorem top{chosen} : old{chosen}.{refines} new := {kind}.{refines}.rename top{stages[-2]} "
-                   f"(W := {lean_list(f'({w}, {hex(m)})' for w, m in widths)}) "
-                   f"(G := {lean_list(map(hex, entry))}) (by decide +kernel) (by decide +kernel)")
+                   "(by decide +kernel) reads rfl")
     if selection is not None:
         choice = lean_list(lean_list("none" if k is None else f"some {k}" for k in row) for row in selection)
         out.append(f"def old : {kind} := {real['old'].lean()}")
@@ -1018,8 +1007,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 and len(term["facts"]) == count, "composition.termination")
         require(term["inputs"] == [list(x) for x in ins], "composition.termination.inputs")
         given = lean_list(f"({w}, {i})" for w, i in ins)
-        arms = " ".join(f"| {b} => {lean_facts(row)}" for b, row in enumerate(term["facts"]))
-        out.append(f"def T : Nat → TermFacts := fun pc => match pc with {arms} | _ => {{}}")
+        out.append(f"def T : Nat → TermFacts := {region_reads.by_block(map(lean_facts, term['facts']), '{}')}")
         out.append(f"theorem total : old.Total new (DefinedOn {given}) := "
                    "Program.total_of_certificate (Γ := T) top (by decide +kernel) (by decide +kernel)")
         statement, proved = f"Program.Total Composition.old Composition.new (GMIR.DefinedOn {given})", "total"
@@ -1083,7 +1071,8 @@ def lean_ending(end):
 
 
 def decisive(graphs, contract):
-    """Return a test of the inputs of a counterexample: is each operation with a range decided there on both sides?
+    """Return a test of the inputs of a counterexample: is each operation with a range decided there on both sides, and does the
+    new side join no poison lane with a defined one?
 
     It only helps the search. `render_refutation` decides. The programs are built at the first use.
     """
@@ -1093,13 +1082,16 @@ def decisive(graphs, contract):
         if not found:
             try:
                 sides = [Program(graphs[s]) for s in ("old", "new")]
-                found.append(sides if region_partial.needs_check(*sides) else [])
+                found.extend((sides if region_partial.needs_check(*sides) else [], sides[1:]))
             except (Unsupported, RegionError):
-                found.append([])
+                found.extend(([], []))
         types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
+        entry = {(width(types[n]), location(n)): v for n, v in inputs.items()}
         try:
             for side in found[0]:
-                region_partial.require_decided(side, {(width(types[n]), location(n)): v for n, v in inputs.items()})
+                region_partial.require_decided(side, entry)
+            for side in found[1]:
+                region_partial.require_whole_lanes(side, graphs["new"], entry)
         except (LookupError, Unsupported):
             return False
         return True
@@ -1159,6 +1151,13 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
+    try:
+        if not (choices and floats):
+            region_partial.require_whole_lanes(sides["new"], graphs["new"], state, ends["new"]["coins"] if choices else None)
+        elif types.keys() - inputs.keys() and region_partial.joined_lanes(sides["new"], graphs["new"]):
+            raise LookupError("no evaluator follows a poison lane through a floating-point program")
+    except LookupError as exc:
+        raise Unsupported(f"bitcast-poison: {exc}") from exc
     ranges = {}
     if each:
         try:
@@ -1192,8 +1191,8 @@ def render_refutation(graphs, inputs, ends, contract):
         elif each:
             # The same execution refutes the claim in each reading, because each operand in it is in its range.
             statement = f"GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.{start[1:]} {coins}"
-            out.append(f"theorem top : old.RefutedInRange new {start} {coins} := ⟨ChoiceProgram.not_refinesInSome "
-                       f"(z := {start}) (fuel := fun _ _ => {fuel}) (coins := fun _ _ => {coins}) (by decide +kernel), "
+            out.append(f"theorem top : old.RefutedInRange new {start} {coins} := ⟨ChoiceProgram.not_allowsInSomeAt "
+                       f"(fuel := {fuel}) (by decide +kernel), "
                        f"ChoiceProgram.decidedAt_of_decides (fuel := {fuel}) (by decide +kernel), "
                        "by decide +kernel, by decide +kernel⟩")
         else:
@@ -1221,10 +1220,11 @@ def render_refutation(graphs, inputs, ends, contract):
         given_ends = f"(eo := {evidence['old']}) (ends := fun _ => {evidence['new']})"
         decided = ", ".join("ChoiceProgram.decidedAt_of_decides (fuel := {}) (by decide +kernel)".format(
             ends[s].get("fuel", 1)) for s in ("old", "new"))
-        kind, given, lemma = "RefutedInRange", "", f"Program.not_refinesInSome (z := entryRegs {lean_list(entry)}) {given_ends}"
+        kind, given, lemma = "RefutedInRange", "", f"Program.not_refinesInSomeAt {given_ends}"
         if contract["conclusion"] == TOTAL:
             given = f"(GMIR.DefinedOn {lean_list(f'({w}, {i})' for w, i in admissible(contract))}) "
-            kind, lemma = "Total" + kind, f"Program.not_totalInSome (xs := {lean_list(entry)}) {given_ends} (by decide +kernel)"
+            kind = "Total" + kind
+            lemma = f"DefinedOn.of_entryRegs (by decide +kernel), Program.not_totalInSomeAt {given_ends}"
         out.append(f"theorem top : old.{kind} new {given.replace('GMIR.', '')}{start} := "
                    f"⟨{lemma} (by decide +kernel), {decided}⟩")
         statement = f"GMIR.Program.{kind} Refutation.old Refutation.new {given}(GMIR.{start[1:]}"

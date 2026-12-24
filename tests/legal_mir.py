@@ -4,7 +4,7 @@ The case tables have the short form: a block can read a physical register that i
 come from a 32-bit register. LLVM accepts neither. `valid` changes only the way in which the inputs arrive:
 
 - each physical register that the function reads is a live-in register of the entry block;
-- a COPY from a physical register has the width of the register, and a G_TRUNC gives a narrower value;
+- a COPY from or to a physical register has the width of the register. A G_TRUNC gives a narrower value, and a G_ANYEXT extends one;
 - a table entry without an end returns its output registers.
 
 `module` writes a snapshot before the legalizer, because AMDGPU has no legal operation on 2 or 8 bits there, and it turns
@@ -20,6 +20,7 @@ import tempfile
 import region_fixtures as fx
 
 READ = re.compile(r"(%\w+)(:\w+)\((i\d+)\) = COPY (\$\w+)")
+WRITE = re.compile(r"(\$[a-z]+\d+(?:_[a-z]+\d+)*) = COPY (%\w+)\((i\d+)\)")
 
 
 def width(register):
@@ -27,14 +28,18 @@ def width(register):
     return 32 * len(register.split("_"))
 
 
-def wide(lines):
-    """The same function with full copies of its input registers."""
+def wide(lines, extend="G_ANYEXT"):
+    """The same function with full copies from and to its physical registers. `extend` fills the register of a narrow result."""
     out, new = [], 1 + max((int(n) for s in lines for n in re.findall(r"%(\d+)\b", s)), default=-1)
     for s in lines:
         m = READ.fullmatch(s)
         if m and int(m[3][1:]) != width(m[4]):
             full = f"i{width(m[4])}"
             out += [f"%{new}{m[2]}({full}) = COPY {m[4]}", f"{m[1]}{m[2]}({m[3]}) = G_TRUNC %{new}({full})"]
+            new += 1
+        elif (m := WRITE.fullmatch(s)) and int(m[3][1:]) < width(m[1]):
+            full = f"i{width(m[1])}"
+            out += [f"%{new}:_({full}) = {extend} {m[2]}({m[3]})", f"{m[1]} = COPY %{new}({full})"]
             new += 1
         else:
             out.append(s)
@@ -60,22 +65,7 @@ def readable(lines):
 
 
 def module(functions):
-    text = fx.module({n: valid(lines) for n, lines in functions.items()}, legalized=False)
-    return text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
-
-
-def read_first(lines):
-    """The 32-bit registers that a function reads before it writes them, in the order of the text."""
-    written, found = set(), {}
-    for s in (x.strip() for x in lines):
-        if s.startswith(("liveins:", "successors:")):
-            continue
-        left, equal, code = s.partition(" = ")
-        for name in re.findall(r"\$(vgpr\d+(?:_vgpr\d+)*)", code if equal else s):
-            found.update(dict.fromkeys(f"${part}" for part in name.split("_") if part not in written))
-        if equal and left.startswith("$"):
-            written.update(left[1:].split("_"))
-    return list(found)
+    return fx.module({n: valid(lines) for n, lines in functions.items()}, legalized=False)
 
 
 def declared(functions):
@@ -88,14 +78,13 @@ def declared(functions):
             lines.insert(0, "bb.0:")
         end = next((k for k, s in enumerate(lines) if k and s.startswith("bb.")), len(lines))
         entry = [s for s in lines[1:end] if not s.startswith("liveins:")]
-        used = read_first(lines)
+        used = fx.read_first(lines)
         if used:
             entry.insert(int(entry[0].startswith("successors:")), "liveins: " + ", ".join(used))
         bodies[name] = [lines[0], *entry, *lines[end:]]
         inputs.append("liveins:\n" + "".join(f"  - {{ reg: '{r}' }}\n" for r in used) if used else "liveins:         []\n")
     rows = iter(inputs)
-    mark = "isSSA:           true\n"
-    text = re.sub(f"(?m)^{mark}", lambda m: f"{mark}tracksRegLiveness: true\n{next(rows)}", fx.module(bodies, legalized=False))
+    text = re.sub("(?m)^tracksRegLiveness: true\n", lambda m: m[0] + next(rows), fx.module(bodies, legalized=False))
     assert next(rows, None) is None, "a function without its live-in registers"
     return text
 

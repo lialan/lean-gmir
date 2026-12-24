@@ -3,9 +3,8 @@
 The format and the four expectations are those of flag_cases.py. An OPEN pair must get no verdict:
 constant operands are outside the range that LLVM gives, nothing proves that operands from registers are inside it,
 or the verdict depends on the meaning of a poison operand.
-READS_MORE is also OPEN: the new side reads one more input. The local statement is false, because this input can
-be poison. The default contract of a function also permits poison at the entry, so the function does not refine
-either. The search uses defined entry values only, so the tool gives no function verdict.
+READS_MORE has pairs in which the new side reads one more input. This input can be poison, and then the merged or inserted value
+is poison (docs/phase26/bit-composition.md). The counterexample has this poison input, and no defined input is one (F27-045).
 """
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID, add
@@ -37,7 +36,7 @@ def build():
     out = {}
     # 27B04: G_EXTRACT. The first and the last offset, one inside, and an offset that is wrong by one bit.
     both(out, "extract_low", WIDE + "%r = G_EXTRACT %w(i64), 0", "%r = G_XOR %x, #0", PROVED)
-    both(out, "extract_high", WIDE + "%r = G_EXTRACT %w(i64), 32", "%r = G_XOR %y, #0", PROVED, OPEN)
+    both(out, "extract_high", WIDE + "%r = G_EXTRACT %w(i64), 32", "%r = G_XOR %y, #0", PROVED, REFUTED)
     both(out, "extract_high_off_by_one", WIDE + "%r = G_EXTRACT %w(i64), 31", "%r = G_XOR %y, #0", REFUTED)
     for at in (0, 8, 24):
         field = f"%e:_(i8) = G_EXTRACT %x(i32), {at}\n%r = G_ZEXT %e(i8)"
@@ -51,14 +50,14 @@ def build():
     both(out, "extract_i7_i24", odd.format(17), "%a = G_LSHR %x, #17\n%r = G_AND %a, #127", PROVED)
     both(out, "extract_i7_i24_off_by_one", odd.format(16), "%a = G_LSHR %x, #17\n%r = G_AND %a, #127", REFUTED)
     three = "%w:_(i96) = G_MERGE_VALUES %x(i32), %y(i32), %x(i32)\n%r = G_EXTRACT %w(i96), {}"
-    both(out, "extract_i96", three.format(32), "%r = G_XOR %y, #0", PROVED, OPEN)
+    both(out, "extract_i96", three.format(32), "%r = G_XOR %y, #0", PROVED, REFUTED)
     both(out, "extract_i96_off_by_one", three.format(33), "%r = G_XOR %y, #0", REFUTED)
     # 27B04: G_INSERT. Insertion then extraction gives the field, and the bits outside do not change.
     insert = BYTE + "%i = G_INSERT %x, %b(i8), {}\n"
     read = "%e:_(i8) = G_EXTRACT %i(i32), {}\n%r = G_ZEXT %e(i8)"
     field, given = "%r = G_ZEXT %b(i8)", "%e:_(i8) = G_EXTRACT %x(i32), {}\n%r = G_ZEXT %e(i8)"
     for at in (0, 8, 24):
-        both(out, f"insert_extract_{at}", insert.format(at) + read.format(at), BYTE + field, PROVED, OPEN)
+        both(out, f"insert_extract_{at}", insert.format(at) + read.format(at), BYTE + field, PROVED, REFUTED)
     both(out, "insert_extract_off_by_one", insert.format(8) + read.format(9), BYTE + field, REFUTED)
     for name, at in (("below", 0), ("above", 16), ("top", 24)):
         both(out, f"insert_keeps_{name}", insert.format(8) + read.format(at), given.format(at), PROVED)

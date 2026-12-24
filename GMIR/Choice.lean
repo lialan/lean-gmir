@@ -1150,26 +1150,47 @@ def ChoiceProgram.refutes (old new : ChoiceProgram) (z : Regs) (fuel : Nat)
   | .undef => old.allDoneB (fun _ => true) fuel (Program.init z)
   | .next _ => false
 
-theorem ChoiceProgram.not_refines_of_refutes {old new : ChoiceProgram} {z : Regs} {fuel : Nat}
-    {coins : List (List Nat)} (h : old.refutes new z fuel coins = true) : ¬ old.Refines new := by
+/-- The behavior that the execution with the choices `coins` from `z` shows. It has none if the choices end first. -/
+def ChoiceProgram.Shows (p : ChoiceProgram) (z : Regs) (coins : List (List Nat)) (t : Outcome Empty Obs) : Prop :=
+  match p.follow coins (Program.init z) with
+  | .done o => t = .ret [] o
+  | .undef => t = .ub []
+  | .next _ => False
+
+theorem ChoiceProgram.Shows.behavior {p : ChoiceProgram} {z : Regs} {coins : List (List Nat)} {t : Outcome Empty Obs}
+    (h : p.Shows z coins t) : p.machine.behaviors (Program.init z) t := by
+  unfold ChoiceProgram.Shows at h
+  cases e : p.follow coins (Program.init z) with
+  | next _ => rw [e] at h; exact h.elim
+  | done o => rw [e] at h; cases h; exact ChoiceProgram.follow_done e
+  | undef => rw [e] at h; cases h; exact ChoiceProgram.follow_undef e
+
+/-- The execution with the choices `coins` from `z` shows a behavior of the target that no source execution allows. -/
+theorem ChoiceProgram.shows_of_refutes {old new : ChoiceProgram} {z : Regs} {fuel : Nat} {coins : List (List Nat)}
+    (h : old.refutes new z fuel coins = true) :
+    ∃ t, new.Shows z coins t ∧ ∀ s, old.machine.behaviors (Program.init z) s → ¬ s.Allows ObsRefines t := by
   unfold ChoiceProgram.refutes at h
+  unfold ChoiceProgram.Shows
   cases e : new.follow coins (Program.init z) with
   | next _ => rw [e] at h; cases h
   | done o' =>
     rw [e] at h
-    intro r
-    obtain ⟨s, hs, al⟩ := (r z True.intro).2 (.ret [] o') (ChoiceProgram.follow_done e)
+    refine ⟨.ret [] o', rfl, fun s hs al => ?_⟩
     obtain ⟨o, eq, no⟩ := (ChoiceProgram.allDoneB_sound h).returns s hs
     rw [eq] at al
     obtain ⟨_, rel⟩ : ([] : List Empty) = [] ∧ ObsRefines o o' := al
     simp [Obs.refinesB_of rel] at no
   | undef =>
     rw [e] at h
-    intro r
-    obtain ⟨s, hs, al⟩ := (r z True.intro).2 (.ub []) (ChoiceProgram.follow_undef e)
+    refine ⟨.ub [], rfl, fun s hs al => ?_⟩
     obtain ⟨o, eq, _⟩ := (ChoiceProgram.allDoneB_sound h).returns s hs
     rw [eq] at al
     exact al
+
+theorem ChoiceProgram.not_refines_of_refutes {old new : ChoiceProgram} {z : Regs} {fuel : Nat}
+    {coins : List (List Nat)} (h : old.refutes new z fuel coins = true) : ¬ old.Refines new := by
+  obtain ⟨t, shown, bad⟩ := ChoiceProgram.shows_of_refutes h
+  exact not_behaviorRefines trivial shown.behavior bad
 
 /-! ## Report
 

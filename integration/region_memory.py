@@ -71,6 +71,7 @@ import proof
 import region_pointer   # It puts region-core on the path, so it comes before the other modules.
 import region_bulk
 import region_partial
+import region_reads
 import region_unread
 from region_context import guarded
 from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
@@ -78,7 +79,7 @@ from region_core import evidence, schema
 from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
 from region_core.storage import clashing
-from region_program import (AXIOMS, PLACES, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
+from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
                             lean_list, lean_term, location, run_lean, target, triples, width)
 from target import byte_order
 
@@ -1084,6 +1085,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
         cases[name] = f"Case{k}"
         local.append(proof.namespaced(k, certificate_source(*certificates[name]), "").replace(proof.AUDIT, ""))
     head = [*HEAD[:2], proof.bitwise.BIT_TACTICS, *HEAD[2:], *local] if used else HEAD
+    head = [*head, SEQUENTIAL]
     out = [f"namespace {space}", *lean_programs(sides, memory, space == "Memory"),
            # Each register that MIR defines makes a claim only if a pair lists it.
            f"def K : Nat := {hex((1 << highest) - 1)}"]
@@ -1098,10 +1100,9 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
     def named(letter, table, k):
         require(type(k) is int and 0 <= k < len(table), "memory composition relation index")
         return f"{letter}{k}"
-    arms = " ".join(f"| {b} => {named('R', doc['relations'], k)}" for b, k in enumerate(doc["gamma"]))
-    out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => ⟨K, [], [], [], []⟩")
-    arms = " ".join(f"| {b} => {named('J', doc['memories'], k)}" for b, k in enumerate(doc["entry"]))
-    out.append(f"def L : Nat → MemRel := fun pc => match pc with {arms} | _ => {{}}")
+    rows = [named("R", doc["relations"], k) for k in doc["gamma"]], [named("J", doc["memories"], k) for k in doc["entry"]]
+    out.append(f"def G : Nat → Rel := {region_reads.by_block(rows[0], '⟨K, [], [], [], []⟩')}")
+    out.append(f"def L : Nat → MemRel := {region_reads.by_block(rows[1], '{}')}")
     def chain(b, block, at, now, name):
         """Write the theorem `name` about the rest of the block `b` from the positions `at`. Return its two lists of instructions."""
         start, at, done, terms = now, dict(at), [], dict(old=[], new=[])

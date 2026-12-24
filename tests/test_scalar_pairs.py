@@ -7,7 +7,9 @@ pipeline.
 import functools
 import itertools
 import json
+from pathlib import Path
 import re
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -142,9 +144,80 @@ test_fields.REFERENCES.update(
     G_ASSERT_ALIGN=promise(lambda bits, n: zeros(bits) >= min(n.bit_length() - 1, len(bits))))
 
 
+def changed(source, target):
+    """The opcodes of the old side that take part in the change: no instruction of the new side has the same operation on the same values.
+
+    A value is the term of its operations. An addition or a subtraction of zero, G_XOR with zero and a COPY do not change a value, so
+    an operation behind such an instruction does not take part. An operation whose result nobody reads does not take part either.
+    If an operation has several results, the place that observes each of them is a part of the change.
+    """
+    def terms(lines):
+        found, out, ends = {}, [], []
+        for line in lines:
+            left, equal, code = line.partition(" = ")
+            names = re.findall(r"(%\w+):", left)
+            if not equal or not names:
+                ends += [found[x] for x in re.findall(r"%\w+", line) if x in found]
+                continue
+            term = re.sub(r"%\w+(?:\([^()]*\))?", lambda m: str(found.get(re.match(r"%\w+", m[0])[0], m[0])), code)
+            parts = re.fullmatch(r"(COPY|G_ADD|G_SUB|G_XOR) (<\d+>)(?:, (<\d+>))?", term)
+            zero = next((k for t, k in out if t == "G_CONSTANT i32 0"), None)
+            if parts and (parts[1] == "COPY" or parts[3] == zero):
+                found[names[0]] = parts[2]
+                continue
+            key = next((k for t, k in out if t == term), f"<{len(out)}>")
+            if key == f"<{len(out)}>":
+                out.append((term, key))
+            for slot, name in enumerate(names):
+                found[name] = key if len(names) == 1 else f"{key}#{slot}"
+        # Write each reference with its complete term, so the two sides have one language.
+        whole = {}
+        for term, key in out:
+            whole[key] = re.sub(r"<\d+>", lambda m: "(" + whole[m[0]] + ")", term)
+        code, read = {k: t for t, k in out}, set()
+        places = {f"{whole[x.partition('#')[0]]} {x.partition('#')[2]} at {k}" for k, x in enumerate(ends) if "#" in x}
+        while ends:
+            one = ends.pop()
+            if one not in read:
+                read.add(one)
+                ends += re.findall(r"<\d+>(?:#\d+)?", code[one.partition("#")[0]])
+        # `#1` after a term is its second result, so a read of the other result is a change too.
+        return {whole[k.partition("#")[0]] + k.partition("#")[1] + k.partition("#")[2] for k in read} | places
+    old, new = (terms(x.splitlines() if isinstance(x, str) else x) for x in (source, target))
+    return {op for term in old - new for op in re.findall(r"^(?:[a-z]+ )*(G_[A-Z0-9_]+)", term)}
+
+
+# The function pipeline has no statement about the rounding direction of a quotient, so its proofs change an operand of the quotient
+# only. The arithmetic itself has the lowering theorems of GMIR/FixedDivision.lean and GMIR/FixedWide.lean, in a standalone rewrite.
+STANDALONE = {"G_SDIVFIX": "sdivfix", "G_UDIVFIX": "udivfix-zero", "G_SDIVFIXSAT": "sdivfix16", "G_UDIVFIXSAT": "udivfixsat"}
+
+
 class Inventory(unittest.TestCase):
+    def test_what_takes_part(self):
+        """An operation behind an addition of zero does not take part, and an exchange of its operands does."""
+        def pair(a, b):
+            return changed(*(fx.block(x + "\n%r = G_SDIVFIX %a, %b, 2", "%r") for x in (a, b)))
+        same = "%a = COPY %x(i32)\n%b = COPY %y(i32)"
+        self.assertEqual(pair("%a = G_ADD %x, #0\n%b = COPY %y(i32)", same), set())
+        self.assertEqual(pair("%a = G_MUL %x, %y\n%b = COPY %y(i32)", same), {"G_MUL", "G_SDIVFIX"})
+        self.assertEqual(pair("%a = COPY %y(i32)\n%b = COPY %x(i32)", same), {"G_SDIVFIX"})
+
+    @fx.real_library_check
+    def test_the_arithmetic_of_a_quotient_has_a_direct_proof(self):
+        """Each of the four operations against its lowering to a wider division, through `gmir verify`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [fx.ROOT / f"examples/{n}.mir" for n in STANDALONE.values()]
+            for op, path in zip(STANDALONE, paths):
+                old, _, new = path.read_text().partition("=>")
+                self.assertRegex(old, op + r"\b")
+                self.assertNotIn("DIVFIX", new)
+            run = gmir("verify", *paths, "--output", Path(tmp) / "out")
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            rows = json.loads((Path(tmp) / "out/report.json").read_text())["results"]
+            self.assertEqual([x["status"] for x in rows], [flag_cases.PROVED] * 4)
+
     def test_each_supported_opcode_has_a_proof_and_a_refutation(self):
-        """The changed operation is in the old side of a PROVED pair and of a REFUTED pair."""
+        """The operation takes part in the change of a PROVED pair and of a REFUTED pair."""
         found = {}
         multiple = {n: (*pair, flag_cases.PROVED if n in test_multi_result.PROVED else flag_cases.REFUTED
                         if n in test_multi_result.REFUTED else flag_cases.OPEN)
@@ -158,16 +231,14 @@ class Inventory(unittest.TestCase):
             for source, target, expected in cases.values():
                 if source == target:
                     continue  # An identity is no evidence for an opcode.
-                # The last XOR is the common end of the two sides.
-                for op in re.findall(r"G_[A-Z0-9_]+", source if isinstance(source, str) else " ".join(source)):
-                    found.setdefault(expected, set()).add(op)
+                found.setdefault(expected, set()).update(changed(source, target))
         # test_joins.py runs these pairs. They count for the three assertions only.
         for source, _, expected in join_cases.build().values():
             found[expected] |= {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
         ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
         self.assertLessEqual(PAIRS, ops)
         newer = {"G_" + op for op in scalar_cases.NEWER}
-        self.assertEqual(ops - found[flag_cases.PROVED], newer)
+        self.assertEqual(ops - found[flag_cases.PROVED], newer | STANDALONE.keys())
         self.assertLessEqual(newer, found[flag_cases.VALID])
         self.assertEqual(ops - found[flag_cases.REFUTED], set())
         proved = " ".join(s for a, _, want in scalar_cases.pinned().values() if want == flag_cases.PROVED for s in a)

@@ -14,22 +14,22 @@ T needs [RegionScalars.lean](../../tests/RegionScalars.lean), [RegionReading.lea
 
 | ID | State | Outcomes | Proved | Refuted | No verdict | Theorems | Tests |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 27B01 | PASS | PRGI | 238 | 170 | 39 | - | `test_scalar_forms.Forms`, `test_scalar_pairs.Inventory`, `test_bits.Functions` |
+| 27B01 | PASS | PRGI | 240 | 172 | 39 | - | `test_scalar_forms.Forms`, `test_scalar_pairs.Inventory`, `test_bits.Functions` |
 | 27B02 | PASS | PRGTI | 39 | 45 | 96 | `GMIR.ChoiceProgram.inRange_of_rangesOK`, `GMIR.EachSim.region` | `test_bcore_semantics.Oracle` |
 | 27B03 | PASS | GTI | 0 | 0 | 64 | `RegionRange.bound_too_large` | `test_fields.Forms` |
-| 27B04 | PASS | PRGI | 29 | 28 | 5 | - | `test_fields.Meaning`, `test_fields.Forms` |
+| 27B04 | PASS | PRI | 29 | 33 | 0 | - | `test_fields.Meaning`, `test_fields.Forms` |
 | 27B05 | PASS | PRGTI | 20 | 22 | 28 | `RegionRange.product`, `RegionRange.product_too_large` | `test_fixed_point.Meaning`, `test_fixed_point.RoundingMeaning` |
 | 27B06 | PASS | PRGTI | 20 | 34 | 2 | `RegionRange.quotient`, `RegionReading.quotient_overflow` | `test_fixed_point.Meaning`, `test_fixed_point.RoundingMeaning`, `test_fixed_point.Standalone` |
 | 27B07 | PASS | PRI | 35 | 49 | 0 | - | `test_fixed_point.RoundingMeaning`, `test_bcore_semantics.Oracle` |
-| 27B08 | PASS | PRGTI | 51 | 34 | 14 | `RegionScalars.truth_values`, `RegionScalars.truth_needs_the_bound`, `GMIR.TruthFolds.sltSame` | `test_truths.Reference`, `test_truths.Reader`, `test_shared_choices` |
+| 27B08 | PASS | PRGTI | 58 | 37 | 15 | `RegionScalars.truth_values`, `RegionScalars.truth_needs_the_bound`, `GMIR.TruthFolds.sltSame` | `test_truths.Reference`, `test_truths.Reader`, `test_shared_choices` |
 | 27B09 | PASS | PRI | 16 | 7 | 0 | - | `test_scalar_domains` |
 | 27B10 | PASS | PRGI | 6 | 10 | 2 | - | `test_scalar_domains` |
 | 27B11 | PASS | PRGI | 24 | 21 | 18 | - | `test_scalar_domains` |
 | 27B12 | PASS | PRGI | 19 | 17 | 6 | - | `test_scalar_domains` |
-| 27B13 | PASS | PRGTI | 71 | 60 | 7 | `GMIR.TruthFolds.umulLoss`, `GMIR.TruthFolds.smulLoss`, `GMIR.WordFolds.exactAddLoss`, `GMIR.WordFolds.exactSubLoss` | `test_multi_result.Semantics` |
+| 27B13 | PASS | PRGTI | 91 | 70 | 11 | `GMIR.TruthFolds.umulLoss`, `GMIR.TruthFolds.smulLoss`, `GMIR.WordFolds.exactAddLoss`, `GMIR.WordFolds.exactSubLoss` | `test_multi_result.Semantics` |
 | 27B14 | PASS | PRGTI | 56 | 43 | 5 | `GMIR.WordFolds.addSpec`, `GMIR.WordFolds.subSpec`, `RegionScalars.carry_of_the_low_word` | `test_bits.Import` |
 | 27B15 | PASS | PRI | 7 | 2 | 0 | - | - |
-| 27B16 | PASS | PRGI | 44 | 31 | 1 | - | `test_scalar_forms.Forms`, `test_flags.Production` |
+| 27B16 | PASS | PRI | 44 | 32 | 0 | - | `test_scalar_forms.Forms`, `test_flags.Production` |
 | 27B17 | PASS | - | 0 | 0 | 0 | - | `test_scalar_domains`, `test_bcore_semantics`, `test_bits.Semantics`, `test_multi_result.Semantics` |
 | 27B18 | PASS | PRGI | 41 | 19 | 50 | - | `test_integer_flows.RealLegalizer`, `test_integer_flows.RealCarry` |
 
@@ -41,4 +41,4 @@ T needs [RegionScalars.lean](../../tests/RegionScalars.lean), [RegionReading.lea
 | [legalizer-integer](../../tests/gmir/fixtures/24.0.0git/legalizer-integer) | 18 | 10 | `add_i8`, `add_nuw_i8`, `ashr_i8`, `freeze_i8`, `lshr_i8`, `mul_i8`, `shl_i8`, `sub_i8` | 9 |
 | [legalizer-carry](../../tests/gmir/fixtures/24.0.0git/legalizer-carry) | 7 | 5 | `test_add_s7`, `test_add_v3s16` | 1 |
 
-1216 cases: 7 NO_COMPARABLE_GMIR, 24 NO_GMIR_CHANGE, 529 PROVED, 445 REFUTED, 76 REGIONS_PROVED, 19 REGIONS_REFUTED, 34 UNKNOWN, 82 UNSUPPORTED.
+1265 cases: 7 NO_COMPARABLE_GMIR, 24 NO_GMIR_CHANGE, 558 PROVED, 465 REFUTED, 81 REGIONS_PROVED, 14 REGIONS_REFUTED, 34 UNKNOWN, 82 UNSUPPORTED.

@@ -101,7 +101,8 @@ class Realign(unittest.TestCase):
         # Only the plan changes between the rounds.
         self.assertEqual(len({x["contract"] for x in rounds}), 1)
         self.assertEqual(rounds[0]["contract"], digest(loads((path / "contract.json").read_bytes())))
-        self.assertEqual(len({x["alignment"] for x in rounds}), len(rounds))
+        # A plan that failed without the facts of the old program can have one more try with them.
+        self.assertEqual(len({(x["alignment"], x.get("facts", False)) for x in rounds}), len(rounds))
         # The evidence is the one of the first plan, with its local proof.
         self.assertEqual(row["function"]["reason"], rounds[0]["reason"])
         self.assertEqual(loads((path / "alignment.json").read_bytes())["id"], rounds[0]["alignment"])

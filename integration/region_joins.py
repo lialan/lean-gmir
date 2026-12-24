@@ -5,13 +5,16 @@ A value fact is `["value", w, r, op, n]`. It says that register `r` of width `w`
     G_AND   each bit that is zero in `n` is zero in `r`     G_OR    each bit that is one in `n` is one in `r`
     G_UMIN  `r` is at most `n`, as an unsigned number       G_UMAX  `r` is at least `n`
 
+With the operation `COPY`, `n` is the number of another register of the same width, and `r` is equal to it. Two lanes that
+come from one frozen value have this relation after a PHI: each lane alone can have every value.
+
 It holds also for poison, so it does not say that `r` is defined. No value fact is believed. Each edge that writes `r`
 with a PHI needs its own reason in `composition.joins`:
 
     from, slot         the block of the jump, and 0 for the only or the true edge, 1 for the false edge
     fact               the value fact
     defs, conds, base  the facts before the jump, or of the edge itself, that the local statement uses
-    certificate        the certificate of the local statement, or null if the PHI reads a literal
+    certificate        the certificate of the local statement, or null if both sides of the equation are one term
 
 At a loop header, the edge from outside is the entry case and the backedge is the induction step. Lean checks each
 reason with `FactFlow.deduce` (GMIR/JoinFacts.lean). An edge without a reason has no proof of the block.
@@ -29,6 +32,9 @@ def instruction(ref):
     require(len(ref) == 5, "composition value fact")
     _, w, r, op, n = ref
     require(type(w) is int and w > 0 and type(r) is int and r >= 0, "composition value fact register")
+    if op == "COPY":
+        require(type(n) is int and n >= 0 and n != r, "composition value fact register")
+        return w, r, ("in", n, w)
     require(op in OPERATIONS, "composition value fact operation")
     require(type(n) is str and re.fullmatch("[0-9a-f]+", n) and len(n) == (w + 3) // 4 and int(n, 16) >> w == 0,
             "composition value fact literal")
@@ -90,8 +96,8 @@ class Joins:
         head = f"theorem {theorem} : FactFlow {facts.list(before)} [] {facts.option(edge)} {phis} [{fact}] := "
         out = [f"def {x} : Context := {facts.context(row)}"]
         if row["certificate"] is None:
-            # Both sides of the equation are literals, so the kernel computes them.
-            require(used == [] and row["base"] == [], "composition.joins without a certificate")
+            # The two sides of the equation are one term under the definitions, or two literals. The kernel compares them.
+            require(row["conds"] == [], "composition.joins without a certificate")
             gives = "(fun _ _ _ => rfl)"
         else:
             case, text = self.cases[row["certificate"]]
@@ -102,7 +108,7 @@ class Joins:
             proved = f"b{theorem} ▸ {case}.verified"
             out.append(f"theorem b{theorem} : {shown} = {case}.rewrite := rfl")
             gives = f"(.of_rule ({f'guardRule_valid.1 ({proved})' if guard else f'.plain ({proved})'}))"
-        return [*out, f"{head}.deduce [{', '.join(str(pool.index(r)) for r in used)}] rfl {gives}"]
+        return [*out, f"{head}.deduce (C := {x}) [{', '.join(str(pool.index(r)) for r in used)}] rfl {gives}"]
 
     def block(self, b, term, before):
         """Theorems for the edges of a block, and the proof of `Jump.Carries`."""

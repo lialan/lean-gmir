@@ -18,6 +18,7 @@ import unittest
 import region_fixtures as fx
 import families
 import flag_cases
+import legal_mir
 import legal_pairs
 import region_program
 import region_replay
@@ -323,8 +324,10 @@ SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 1
 class Pairs:
     """Run the pairs of `CASES` through `gmir diff` and strict replay, and compare them with `run`."""
     CASES = None
-    # Gives the text of one side for {name: lines}.
-    MODULE = staticmethod(fx.module)
+    # Gives the text of one side for {name: lines}. A narrow input is a full copy and a G_TRUNC.
+    MODULE = staticmethod(lambda functions: fx.module({n: legal_mir.wide(x) for n, x in functions.items()}))
+    # The functions that LLVM rejects. The test of the class that has one says why it is there.
+    ILLEGAL = ()
     SAMPLES = SAMPLES
     SHARDS = SHARDS
     # `gmir offline` writes the name of the comparison before the name of the function.
@@ -389,6 +392,23 @@ class Pairs:
                     self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row)
                     self.assertEqual((function["status"], again["function"]["status"]), (expected, expected))
                     self.assertEqual(function["axioms"], AXIOMS)
+
+    def test_machine_verifier_accepts_each_input(self):
+        """The two files of each shard are MIR that LLVM accepts."""
+        if not fx.LLC:
+            self.skipTest("needs llc")
+        # The name of a shard is a number. Another test of the class can write illegal inputs to its own directory.
+        texts = {str(p.relative_to(self.root)): p.read_text() for p in sorted(self.root.glob("[0-9]*/*.mir"))}
+        if self.ILLEGAL:
+            self.assertLessEqual(set(self.ILLEGAL), set(self.cases))
+            for name in self.ILLEGAL:
+                with self.subTest(name):
+                    self.assertTrue(any(legal_mir.errors(fx.LLC, self.MODULE({name: self.cases[name][k]})) for k in (0, 1)))
+            texts = {str(k): self.MODULE({n: c[k] for n, c in self.cases.items() if n not in self.ILLEGAL}) for k in (0, 1)}
+        self.assertTrue(texts)
+        for name, said in zip(texts, each(lambda x: legal_mir.errors(fx.LLC, x), texts.values()), strict=True):
+            with self.subTest(name):
+                self.assertIsNone(said)
 
     def test_the_verdicts_agree_with_langref(self):
         """`run` interprets the MIR text and uses nothing of the pipeline."""

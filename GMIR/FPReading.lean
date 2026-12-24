@@ -90,16 +90,16 @@ theorem FPProgram.RefinesInEach.relabel {old new : FPProgram} {order inv : List 
   rw [e]
   exact ChoiceProgram.RefinesInEach.relabel (h env) _
 
-theorem FPProgram.RefinesInEach.rename {old new : FPProgram} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK N T = true)
-    (reads : old.readsOK ⟨N, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap N T)) := by
+theorem FPProgram.RefinesInEach.rename {old new : FPProgram} {N : Nat} {T : Shifts} {x : Layout}
+    (h : old.RefinesInEach new) (ok : renamingOK N T = true) (reads : old.readsOK x = true)
+    (all : x.lim = N) : old.RefinesInEach (new.rename (tableMap N T)) := by
   intro env
   have e : (new.rename (tableMap N T)).at env = (new.at env).rename (tableMap N T) := by
     refine ChoiceProgram.ext ?_
     simp only [FPProgram.at, FPProgram.rename, ChoiceProgram.rename, List.map_map]
     exact List.map_congr_left fun b _ => b.rename_at env _
   rw [e]
-  exact ChoiceProgram.RefinesInEach.rename (h env) ok ((old.readsOK_at _ _ env).trans reads)
+  exact ChoiceProgram.RefinesInEach.rename (h env) ok ((old.readsOK_at _ env).trans reads) all
 
 /-! ## Steps -/
 

@@ -3,6 +3,7 @@ from collections import deque
 import json
 import re
 
+import fixed_point
 from families import OPERATIONS, modeled
 from float_format import DOUBLE, HALF, SINGLE
 from worker import call, canonical, unique
@@ -551,10 +552,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None
                 if re.fullmatch("[0-9]+", args[2]):
                     args[2] = "i32 " + args[2]
             elif op in MULFIX:
-                expect(len(args) == 3 and re.fullmatch("0|[1-9][0-9]{0,2}", args[2]),
+                expect(len(args) == 3 and re.fullmatch(OPERATIONS[op].immediate.pattern, args[2]),
                        "expected fixed multiplication operands and scale")
                 op += ":" + args.pop()
-                if not op.endswith(":0"):
+                if not fixed_point.exact(op):
                     raise Unsupported("rounding direction of " + op)
             elif op.partition(":")[0] in MULFIX:
                 raise Invalid("expected a separate scale")
@@ -588,7 +589,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None
                 expect(pred, f"expected {kind} predicate")
                 op += ":" + pred[1]
             elif op in ASSERTIONS:
-                expect(len(args) == 2 and len(defs) == 1 and args[0].startswith("%"), "invalid assertion")
+                # The operand can be a literal: a statement with facts writes the value of a constant register (region_facts.py).
+                expect(len(args) == 2 and len(defs) == 1, "invalid assertion")
                 n, _ = assertion_size(op, widths[0], args.pop())
                 op += ":" + str(n)
             elif op.partition(":")[0] in ASSERTIONS:
@@ -645,7 +647,7 @@ PARTIAL = "partial results"
 def is_partial(op, args):
     """A bit field with an operand from a register, a fixed-point product without saturation, or a wide truth value."""
     return op == "TRUTH" or op in ("G_SBFX", "G_UBFX") and any(type(a) is not list or a[0] != "lit" for a in args[1:]) or \
-        op in ("G_SMULFIX:0", "G_UMULFIX:0")
+        fixed_point.exact(op) and not fixed_point.parse(op)[2]
 
 
 def statement_lines(text):
@@ -808,8 +810,9 @@ def guard(g, inputs, limit=MAX_GUARDS, expanded=False):
     return result
 
 
-DIVFIX = {"G_SDIVFIX", "G_UDIVFIX", "G_SDIVFIXSAT", "G_UDIVFIXSAT"}
-MULFIX = {"G_SMULFIX", "G_UMULFIX", "G_SMULFIXSAT", "G_UMULFIXSAT"}
+# integration/fixed_point.py has the names and the rule for an exact form, for this file and for families/fixedpoint.py.
+DIVFIX = {op for op in fixed_point.NAMES if fixed_point.divides(op + ":0")}
+MULFIX = set(fixed_point.NAMES) - DIVFIX
 MINMAX3 = {"G_AMDGPU_"+op+"3": "G_"+op for op in ("SMIN", "SMAX", "UMIN", "UMAX")}
 OPS = {"G_" + op for op in """
 AND OR XOR ADD SUB MUL SDIV UDIV SREM UREM SDIVREM UDIVREM SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR

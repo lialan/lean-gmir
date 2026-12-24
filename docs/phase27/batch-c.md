@@ -16,7 +16,7 @@ named tests. 27C19 has only functions that must have no claim. MachineVerifier o
 | 27C02 | PASS | PRTI | 8 | 5 | 4 | `GMIR.VectorOp.lower_sound` | - |
 | 27C03 | PASS | PRTI | 15 | 10 | 5 | `GMIR.Lanes.freeze_splat_to_splat_freeze`, `GMIR.Lanes.splat_freeze_to_freeze_splat` | - |
 | 27C04 | PASS | PRTI | 7 | 5 | 0 | `GMIR.Lanes.subvector_concat` | - |
-| 27C05 | PASS | PRTI | 18 | 6 | 1 | `GMIR.Lanes.extract_insert`, `GMIR.Lanes.extract_insert_other` | - |
+| 27C05 | PASS | PRTI | 18 | 7 | 0 | `GMIR.Lanes.extract_insert`, `GMIR.Lanes.extract_insert_other` | - |
 | 27C06 | PASS | PRGTI | 20 | 14 | 0 | `GMIR.Lanes.extract_outside` | `test_vector.Import` |
 | 27C07 | PASS | PRGTI | 6 | 2 | 0 | `GMIR.Lanes.subvector_insert`, `GMIR.Lanes.insertSubvector_outside` | `test_vector.Import` |
 | 27C08 | PASS | PRTI | 16 | 4 | 2 | `GMIR.Lanes.shuffle_shuffle` | - |
@@ -26,9 +26,9 @@ named tests. 27C19 has only functions that must have no claim. MachineVerifier o
 | 27C12 | PASS | PRGTI | 13 | 4 | 0 | `GMIR.LaneOp.lower_sound` | `test_vector_ops.Import` |
 | 27C13 | PASS | PRTI | 44 | 25 | 0 | `GMIR.LaneOp.lower_sound`, `GMIR.Program.refines_of_factBlocks` | - |
 | 27C14 | PASS | PRTI | 88 | 48 | 0 | `GMIR.Reduction.lower_sound`, `GMIR.Lanes.reduce_perm`, `GMIR.Lanes.reduce_poison` | - |
-| 27C15 | PASS | PRTI | 12 | 5 | 2 | `GMIR.Cast.lower_sound`, `GMIR.Lanes.round_trip`, `GMIR.Lanes.round_trip_poison` | - |
+| 27C15 | PASS | PRTI | 12 | 3 | 4 | `GMIR.Cast.lower_sound`, `GMIR.Lanes.round_trip`, `GMIR.Lanes.round_trip_poison` | - |
 | 27C16 | PASS | PRGTI | 13 | 4 | 1 | `GMIR.Cast.lower_sound` | `test_vector_ops.Production.test_a_big_endian_module_has_no_claim` |
-| 27C17 | PASS | PRGTI | 6 | 10 | 2 | `GMIR.ChoiceProgram.refines_of_factBlocks`, `GMIR.ChoiceProgram.Refines.reorder`, `RegionVectors.splat_lanes_equal`, `RegionVectors.split_lanes_differ` | `test_vector_flow.Production` |
+| 27C17 | PASS | PRGTI | 8 | 10 | 0 | `GMIR.ChoiceProgram.refines_of_factBlocks`, `GMIR.ChoiceProgram.Refines.reorder`, `RegionVectors.splat_lanes_equal`, `RegionVectors.split_lanes_differ` | `test_vector_flow.Production` |
 | 27C18 | PASS | PRGTI | 9 | 9 | 4 | `GMIR.Program.refines_of_factBlocks` | `test_vector_flow.Passes` |
 | 27C19 | PASS | GI | 0 | 0 | 28 | - | `test_vector.Import`, `test_vector_ops.Import` |
 | 27C20 | PASS | PRGTI | 50 | 61 | 21 | `GMIR.LaneOp.lower_sound` | `test_vector_flow.Scalar` |
@@ -52,4 +52,4 @@ LLVM test is such a change. The lanes are those of the interpreter of the tests 
 | `mutant_v2s16_trunc_different_bitcast_lshr16` | new | `$vgpr0[0:2xi16]` = 1, `$vgpr0[1:2xi16]` = 0 | [1, 0] | [1, 1] | [1] |
 | `mutant_v2s16_trunc_same_bitcast_lshr16` | new | `$vgpr0[0:2xi16]` = 1, `$vgpr0[1:2xi16]` = 0 | [1, 0] | [1, 1] | [1] |
 
-768 cases: 7 INVALID_INPUT, 13 NO_GMIR_CHANGE, 403 PROVED, 289 REFUTED, 8 REGIONS_REFUTED, 7 UNKNOWN, 41 UNSUPPORTED. 8 function theorems use a contextual statement.
+768 cases: 7 INVALID_INPUT, 13 NO_GMIR_CHANGE, 405 PROVED, 288 REFUTED, 7 REGIONS_REFUTED, 7 UNKNOWN, 41 UNSUPPORTED. 10 function theorems use a contextual statement.

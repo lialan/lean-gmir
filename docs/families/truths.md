@@ -42,6 +42,7 @@ A claim about a program with `TRUTH` also says that no execution reads a value t
 ## Limits
 
 - A wide truth value has at most 256 bits.
-- This family does not change a lane of a vector. One wide scalar condition can select between two vectors.
+- A lane of a vector has the same rule on AMDGPU ([lanes](../phase27/vector-operations.md#lanes-of-truth-values)). On AArch64 a true
+  lane is all ones, and the reader keeps its gap. One wide scalar condition can select between two vectors on both targets.
 
 `tests/test_truths.py` has the tests. The pairs are in `tests/truth_cases.py`.

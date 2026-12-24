@@ -68,7 +68,7 @@ Without another file name, a test class is in
 | F26-055 | An axiom test compared only a prefix | Fixed | `Rendered` in `test_bits.py` compares the full set |
 | F26-056 | The corpus comparison accepted missing replay records | Fixed | `GateTools.test_a_missing_record_stops_the_comparison` |
 | F26-057 | The parity test did not replay each output or compare the theorem of a refutation | Fixed | `test_entry_parity.py` |
-| F26-058 | Memory and time of the register number check for very long functions | Moved | Phase 2.7, stage D, by a decision of the user on 2026-12-22. A performance limit; [measured](acceptance.md#performance) |
+| F26-058 | Memory and time of the register number check for very long functions | Moved | Phase 2.7, stage D, by a decision of the user on 2026-12-22. A performance limit; [measured](acceptance.md#performance). That stage [closed it](../phase27/acceptance.md#long-functions) |
 | F26-059 | The corpus comparison ignored a failed command of the baseline | Fixed | `GateTools.test_a_missing_record_stops_the_comparison` |
 | F26-060 | Parallel replays in one process share the counter of library checks | Not a defect | [Below](#findings-that-are-not-defects) |
 | F26-061 | The text about choices gave limits that no longer exist | Fixed | [choices.md](choices.md#production) |

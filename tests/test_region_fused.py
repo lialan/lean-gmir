@@ -561,7 +561,7 @@ class Snapshots(unittest.TestCase):
     def test_a_read_without_a_live_in_is_rejected(self):
         """The checks see the defects that they are for, and no such text comes to `gmir diff`."""
         lines = [s for s in CASES["fuse"][1] if not s.startswith("liveins")]
-        without = fx.module({"f": lines}, legalized=False)
+        without = fx.module({"f": lines}, legalized=False, inputs=False)
         self.assertIn("Using an undefined physical register", rejected(without))
         # The MachineVerifier accepts a function that has the live-ins in its entry block only.
         entry = fx.module({"f": CASES["fuse"][1]}, legalized=False)

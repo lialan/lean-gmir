@@ -743,7 +743,7 @@ class Verifier(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def verify(text):
                 path = Path(tmp) / "input.mir"
-                path.write_text(text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n"))
+                path.write_text(text)
                 return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
                                       capture_output=True, text=True)
             for side in (0, 1):

@@ -12,6 +12,7 @@ Short forms, with %p and %q in space 1, %s and %t for the frame objects 0 and 1,
 """
 import re
 
+import legal_mir
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED
 
@@ -93,8 +94,9 @@ def returned(result, ty):
 
 
 def module(functions):
-    """fx.module with the frame objects and the allocas of each function."""
-    bodies = {n: [x for x in body if not x.startswith("stack: ")] for n, body in functions.items()}
+    """fx.module with the frame objects and the allocas of each function. A narrow result fills its register with
+    zeros. G_ANYEXT would add a choice that these pairs do not test."""
+    bodies = {n: legal_mir.wide([x for x in body if not x.startswith("stack: ")], "G_ZEXT") for n, body in functions.items()}
     text = fx.module(bodies)
     for name, body in functions.items():
         rows = [x.removeprefix("stack: ") for x in body if x.startswith("stack: ")]

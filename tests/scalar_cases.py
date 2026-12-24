@@ -214,3 +214,20 @@ def several():
     pair("implicit_def_low_part", "%t:_(i8) = G_TRUNC %x(i32)\n%u:_(i8) = G_IMPLICIT_DEF\n%m:_(i16) = G_MERGE_VALUES %t(i8), %u(i8)\n"
          "%r = G_ZEXT %m(i16)", "%r = G_AND %x, #15", REFUTED)
     return out
+
+
+def copies():
+    """A COPY of 16 bits from a 32-bit register (`BRIDGE.COPY.class`). A register class of AMDGPU has both, so LLVM accepts it.
+
+    The other tables have full copies. `AMB.COPY_PHYS_BITS`: the pin does not say which bits of the register the value has. Both sides read the
+    register with one type, so they have one value, and no verdict here depends on its place.
+    """
+    out = {}
+    for bank, name in (("vgpr", "$vgpr0"), ("sgpr", "$sgpr0")):
+        def side(*code, name=name):
+            return ["bb.0:", f"%0:_(i16) = COPY {name}", *code, "$vgpr1 = COPY %3(i32)", "S_ENDPGM 0, implicit $vgpr1"]
+        extended = side("%3:_(i32) = G_ZEXT %0(i16)")
+        masked = side("%1:_(i32) = G_ANYEXT %0(i16)", "%2:_(i32) = G_CONSTANT i32 65535", "%3:_(i32) = G_AND %1, %2")
+        out[f"class_{bank}"] = extended, masked, PROVED
+        out[f"class_{bank}_wrong"] = extended, side("%3:_(i32) = G_SEXT %0(i16)"), REFUTED
+    return out

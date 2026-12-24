@@ -41,12 +41,14 @@ def table : Shifts := .node 1 (.leaf 0 0) (.node 3 (.leaf 1 2) (.leaf 3 1))
 
 theorem table_ok : renamingOK 4 table = true := by decide +kernel
 theorem table_at : [0, 1, 2, 3, 4].map (tableMap 4 table) = [0, 2, 3, 1, 4] := by decide +kernel
-theorem reads_ok : old.readsOK ⟨4, [(32, 3)]⟩ [0] = true := by decide +kernel
+/-- The registers 0 and 1 have width 32, and block 0 writes them. Nothing writes 2 and 3. -/
+def written : Layout := ⟨4, 4, .node 2 (.leaf (33, 0)) (.leaf (0, 0)), .leaf ⟨0, 0, 0, 2, 0⟩⟩
+theorem reads_ok : old.readsOK written = true := by decide +kernel
 
 theorem same_program : aligned.rename (tableMap 4 table) = new := rfl
 
 /-- The proof is about the program of the claim. -/
-theorem proof_new : old.Refines new := same_program ▸ proof_aligned.rename table_ok reads_ok
+theorem proof_new : old.Refines new := same_program ▸ proof_aligned.rename table_ok reads_ok rfl
 
 /-- The refutation check is false on the same two programs, for each entry value of a small sample. -/
 theorem no_refutation : ([0, 1, 15, 16, 77, 4294967295].all fun n =>
@@ -91,7 +93,14 @@ theorem pipeline_location : place 1048576 = some 1048576 ∧ place 1048575 = non
 
 /-- The source reads register 1, and nothing wrote it. -/
 def unwritten : Program := ⟨[⟨[], .ret "ret" [(32, 1)]⟩], by decide⟩
-theorem unwritten_read : unwritten.readsOK ⟨4, [(32, 2)]⟩ [0] = false := by decide +kernel
+theorem unwritten_read : unwritten.readsOK ⟨4, 4, .leaf (33, 0), .leaf ⟨0, 0, 0, 2, 0⟩⟩ = false ∧
+    unwritten.readsOK ⟨4, 0, .leaf (33, 0), .leaf ⟨0, 0, 0, 0, 0⟩⟩ = false := by decide +kernel
+
+/-- A layout cannot say that a register is written at the entry of the function: not by a PHI, not by an
+    earlier block and not in the bit set. -/
+theorem nothing_before_the_entry : unwritten.readsOK ⟨4, 4, .leaf (33, 0), .leaf ⟨0, 0, 2, 2, 0⟩⟩ = false ∧
+    unwritten.readsOK ⟨4, 4, .leaf (33, 0), .leaf ⟨1, 0, 0, 2, 0⟩⟩ = false ∧
+    unwritten.readsOK ⟨4, 0, .leaf (33, 0), .leaf ⟨0, 0, 0, 0, 2⟩⟩ = false := by decide +kernel
 
 /-- Why that check is there: the claim holds, and it does not hold after a renaming. -/
 theorem check_needed : unwritten.Refines unwritten ∧
@@ -102,13 +111,42 @@ theorem check_needed : unwritten.Refines unwritten ∧
 /-- A register that only one of two paths writes is not written at the join. -/
 def oneSided : Program := ⟨[⟨[⟨1, 0, .input loc⟩], .brcond 0 1 [] 2 []⟩, ⟨[⟨32, 1, .lit 3⟩], .br 2 []⟩,
   ⟨[], .ret "ret" [(32, 1)]⟩], by decide +kernel⟩
-theorem one_sided_read : oneSided.readsOK ⟨4, [(1, 1), (32, 2)]⟩ [0, 1, 3] = false ∧
-    oneSided.readsOK ⟨4, [(1, 1), (32, 2)]⟩ [0, 1, 1] = false := by decide +kernel
+def oneSidedWidths : Index (Nat × Nat) := .node 1 (.leaf (2, 0)) (.leaf (33, 1))
+def oneSidedBlocks (last : Home) : Index Home := .node 1 (.leaf ⟨0, 0, 0, 1, 0⟩) (.node 2 (.leaf ⟨1, 1, 1, 2, 0⟩) (.leaf last))
+/-- The join says that block 1 ran, or it does not. Then the bit set does the same for each register. -/
+theorem one_sided_read : oneSided.readsOK ⟨4, 4, oneSidedWidths, oneSidedBlocks ⟨3, 0, 0, 0, 0⟩⟩ = false ∧
+    oneSided.readsOK ⟨4, 4, oneSidedWidths, oneSidedBlocks ⟨1, 0, 0, 0, 0⟩⟩ = false ∧
+    oneSided.readsOK ⟨4, 0, oneSidedWidths, .node 1 (.leaf ⟨0, 0, 0, 0, 0⟩) (.node 2 (.leaf ⟨0, 0, 0, 0, 1⟩)
+      (.leaf ⟨0, 0, 0, 0, 3⟩))⟩ = false := by decide +kernel
+/-- With the read in block 1 itself, and with a PHI on each edge, all reads are written. The last block
+    reads a register of block 0, so its layout must say that block 0 ran. -/
+def bothSides : Program := ⟨[⟨[⟨1, 0, .input loc⟩], .brcond 0 1 [] 2 [⟨32, 2, .lit 4⟩]⟩,
+  ⟨[⟨32, 1, .lit 3⟩], .br 2 [⟨32, 2, .input 1⟩]⟩, ⟨[⟨32, 3, .input 2⟩], .ret "ret" [(32, 3), (1, 0)]⟩], by decide +kernel⟩
+theorem both_sides : bothSides.readsOK ⟨4, 4, oneSidedWidths, oneSidedBlocks ⟨0, 2, 3, 4, 0⟩⟩ = false ∧
+    bothSides.readsOK ⟨4, 4, .node 1 (.leaf (2, 0)) (.node 2 (.leaf (33, 1)) (.leaf (33, 2))),
+      oneSidedBlocks ⟨1, 2, 3, 4, 0⟩⟩ = true := by decide +kernel
+/-- A PHI that one edge does not write is not written in its block. -/
+def missingPhi : Program := ⟨[⟨[⟨1, 0, .input loc⟩], .brcond 0 1 [] 2 []⟩,
+  ⟨[⟨32, 1, .lit 3⟩], .br 2 [⟨32, 2, .input 1⟩]⟩, ⟨[], .ret "ret" [(32, 2)]⟩], by decide +kernel⟩
+theorem missing_phi : missingPhi.readsOK ⟨4, 4, .node 1 (.leaf (2, 0)) (.node 2 (.leaf (33, 1)) (.leaf (33, 2))),
+    oneSidedBlocks ⟨1, 2, 3, 3, 0⟩⟩ = false := by decide +kernel
 
 /-- A write of width 1 does not define the register of width 32 with the same number. -/
 def otherWidth : Program := ⟨[⟨[⟨1, 1, .input loc⟩], .ret "ret" [(32, 1)]⟩], by decide +kernel⟩
-theorem other_width : otherWidth.readsOK ⟨4, [(1, 2), (32, 2)]⟩ [0] = false ∧
-    otherWidth.readsOK ⟨4, [(1, 2)]⟩ [0] = false := by decide +kernel
+theorem other_width : otherWidth.readsOK ⟨4, 4, .node 1 (.leaf (0, 0)) (.leaf (2, 0)), .leaf ⟨0, 1, 1, 2, 0⟩⟩ = false ∧
+    otherWidth.readsOK ⟨4, 4, .node 1 (.leaf (0, 0)) (.leaf (33, 0)), .leaf ⟨0, 1, 1, 2, 0⟩⟩ = false := by decide +kernel
+
+/-- A gap: a register between two written ones that has a width is not skipped, and one without a width is. -/
+def gap : Program := ⟨[⟨[⟨32, 0, .input loc⟩, ⟨32, 2, .input 0⟩], .ret "ret" [(32, 2)]⟩], by decide +kernel⟩
+theorem gaps : gap.readsOK ⟨4, 4, .leaf (33, 0), .leaf ⟨0, 0, 0, 3, 0⟩⟩ = false ∧
+    gap.readsOK ⟨4, 4, .node 1 (.leaf (33, 0)) (.node 2 (.leaf (0, 0)) (.leaf (33, 0))),
+      .leaf ⟨0, 0, 0, 3, 0⟩⟩ = true := by decide +kernel
+
+/-- The check in two parts gives the same fact. A part with a wrong end is not accepted. -/
+def second : List Inst := [⟨32, 1, .bin .and (.input 0) (.lit 15)⟩]
+theorem in_parts : readsInsts written 0 0 (fun _ _ => true) ([⟨32, 0, .input loc⟩] ++ (second ++ [])) 0 0 = true :=
+  readsInsts_cut (n' := 1) (M' := 0) (.cons .nil) (by decide +kernel) (by decide +kernel)
+theorem wrong_end : readsInsts written 0 0 (ends 2 0) ([⟨32, 0, .input loc⟩] ++ []) 0 0 = false := by decide +kernel
 
 end RegionRename
 

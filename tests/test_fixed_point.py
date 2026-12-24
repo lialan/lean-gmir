@@ -19,6 +19,7 @@ import region_fixtures as fx
 import fixed_cases
 import fixed_point
 import flag_cases
+import legal_mir
 import legal_pairs
 import mir
 import models
@@ -243,6 +244,19 @@ class Choices(unittest.TestCase):
         errors = [e for name in CHOICES for e in compare(name)]
         self.assertEqual(errors, [])
 
+    def test_the_legal_form_of_each_pair(self):
+        """MachineVerifier accepts the legal form, and it has the results of the model input for the same low bits."""
+        sides = [{n: fixed_cases.legal(c[k]) for n, c in CHOICES.items()} for k in (0, 1)]
+        if fx.LLC:
+            self.assertEqual([legal_mir.errors(fx.LLC, fx.module(x)) for x in sides], [None, None])
+        for name in ("smulfix_floor", "udivfixsat_2_same", "sdivfix_1_scale", "umulfix_twice_to_once"):
+            for small, full in zip(CHOICES[name][:2], (x[name] for x in sides)):
+                low, high = program(small), program(full)
+                for entry in entries(small):
+                    given = {n: (32, None if v is None else v | 0xabcd0) for n, (_, v) in entry.items()}
+                    with self.subTest(name, entry=entry):
+                        self.assertEqual(plain(behaviors(high, registers(given))), plain(behaviors(low, registers(entry))))
+
     def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
         for name in fixed_point.NAMES:
             found = {expected for source, target, expected in CHOICES.values()
@@ -422,9 +436,10 @@ class Standalone(unittest.TestCase):
 
     @staticmethod
     def fits(signed, w, scale, x, y):
+        """The floor fits, and the ceiling fits. LLVM permits both results."""
         x, y = ((v - (1 << w) if signed and v >> (w - 1) else v) for v in (x, y))
         low, high = (-(1 << (w - 1)), (1 << (w - 1)) - 1) if signed else (0, (1 << w) - 1)
-        return y == 0 or low <= (x << scale) // y <= high
+        return (True, True) if y == 0 else tuple(low <= q <= high for q in ((x << scale) // y, -(-(x << scale) // y)))
 
     def accepted(self, *args):
         try:
@@ -447,10 +462,12 @@ class Standalone(unittest.TestCase):
                     # `signedConstant` needs a scale, and a divisor that is a multiple of it.
                     forms += [(0, models.lit(w, b), full, (b,)) for b in full if scale and b and b % (1 << scale) == 0]
                 for lhs, rhs, xs, ys in forms:
-                    want = all(self.fits(signed, w, scale, x, y) for x in xs for y in ys)
+                    # GMIR/FixedBoth.lean has the theorem: in each accepted form the ceiling fits too.
+                    want, both = (all(row[k] for row in rows) for rows in ([self.fits(signed, w, scale, x, y) for x in xs for y in ys],)
+                                  for k in (0, 1))
                     term = self.accepted(op, w, scale, lhs, rhs)
                     with self.subTest(op=op, w=w, scale=scale, lhs=lhs, rhs=rhs):
-                        self.assertEqual(term is not None, want)
+                        self.assertEqual((term is not None, term is not None), (want, want and both))
                     seen.add((signed, term and term.split()[0].partition(".")[2]))
         self.assertEqual(seen, {(False, None), (True, None), (False, "unsignedZeroFits"), (False, "maskedFits"), (True, "maskedFits"),
                                 (True, "signedExtendFits"), (True, "signedConstantFits")})

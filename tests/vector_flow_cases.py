@@ -125,8 +125,8 @@ def choices(out):
         return diamond("i2", define + points, op("s", f"COPY %w({C2})", C2), op("t", "G_XOR %w, %k", C2), phi("v", C2) + read + end)
     joint, zero = op("r", "G_XOR %l0, %l1", "i2"), op("r", "G_CONSTANT i2 0", "i2")
     named = [x.replace("%v:", "%w:") for x in (source, target, apart)]
-    out["choice_joint_kept"] = lanes(named[0], joint), lanes(named[1], op("r", "G_SUB %l0, %l1", "i2")), VALID
-    out["choice_joint_zero"] = lanes(named[0], joint), lanes(named[0], zero), VALID
+    out["choice_joint_kept"] = lanes(named[0], joint), lanes(named[1], op("r", "G_SUB %l0, %l1", "i2")), PROVED
+    out["choice_joint_zero"] = lanes(named[0], joint), lanes(named[0], zero), PROVED
     out["choice_joint_split"] = lanes(named[0], joint), lanes(named[2], joint), REFUTED
 
 

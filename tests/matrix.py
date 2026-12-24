@@ -60,6 +60,7 @@ MODULES = dict(
     test_region_replay=(10, 5),
     test_region_hardening=(10, 3),
     test_memory_contract=(10, 3),
+    test_acceptance_27=(10, 1),
     test_forgery=(10, 1),
     test_hardening=(10, 1),
     test_region_isolated_core=(11, 1),
@@ -90,6 +91,8 @@ MODULES = dict(
     test_facts=(12, 1),
     test_fact_directions=(12, 2),
     test_entry_parity=(12, 1),
+    test_deferred_27=(12, 1),
+    test_form_evidence=(12, 1),
     test_legalizer=(14, 1),
     test_live_pr=(15, 3),
 )
@@ -111,6 +114,7 @@ WHOLE = {("test_" + m, c) for m, c in (
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
     ("facts", "Production"), ("float_modes", "Limits"), ("float_modes", "Forgery"), ("fastmath", "OtherEvidence"),
     ("region_convert", "Contexts"),
+    *(("acceptance_27", x) for x in ("Entries", "Tampering", "Cache")),
     ("legalizer", "Legalizer"), ("memory_contract", "Contract"), ("memory_contract", "Replay"),
     *(("pointers", x) for x in ("Global", "Private", "Integers", "Each", "Spaces")),
     *(("objects", x) for x in ("Frames", "Printed", "Globals", "Alignment", "Casts", "Local")),
@@ -129,7 +133,7 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Kernel", "Real")),
     ("shared_choices", "Forgery"), ("fixed_point", "Rounding"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"), ("scalar_pairs", "Production"),
     *(("range_facts", x) for x in ("Production", "Conversions", "Modes", "Fused", "Integers", "Memory", "Transfers", "Orders")),
-    *(("integer_flows", x) for x in ("Wide", "Legalizer", "Combiner", "RealLegalizer", "RealCarry")))}
+    *(("integer_flows", x) for x in ("Wide", "Legalizer", "Copies", "Combiner", "RealLegalizer", "RealCarry")))}
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)
@@ -141,6 +145,8 @@ P0_LEAN = {"RegionBehavior", "RegionFlags", "RegionShifts", "RegionDivisions", "
 # TrustProbe.lean shows that the audit finds bad proofs, so its output names `sorryAx`: the gate runs it directly.
 # Veir.lean needs the VeIR checkout of integration/veir.sh and is not run.
 OTHER_LEAN = {"Reflection", "TrustProbe", "Veir"}
+# test_readings.Lean runs these files and compares the axioms of each theorem that they print, so they have no job of their own.
+AUDITED = {"RegionReading", "RegionRange", "RegionScalars"}
 TARGET_LEAN = {"RegionLoop": 7, "RegionTotal": 7, "RegionComposition": 3, "RegionDiscovery": 5, "RegionDiscoveryGiven": 5}
 
 
@@ -165,7 +171,7 @@ def jobs():
     """Yield (name, what). `what` is a Lean file, the modules for leanchecker or unittest names."""
     libraries = ("GMIR", "RegionCore", "AMDGCN")
     yield "leanchecker-g01", " ".join(libraries)     # run_groups.py knows this command by its name.
-    for path in sorted(p for p in HERE.glob("*.lean") if p.stem not in OTHER_LEAN):
+    for path in sorted(p for p in HERE.glob("*.lean") if p.stem not in OTHER_LEAN | AUDITED):
         group = 12 if path.stem in p0_lean() else TARGET_LEAN.get(path.stem, 1)
         yield f"g{group:02d}-lean-{path.stem}", f"tests/{path.name}"
     for name in ("Context", "Intrinsic", "VectorIndex"):     # The Lean files of integration/check.sh

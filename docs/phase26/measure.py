@@ -83,8 +83,12 @@ def workloads():
     """Name to {function: (old lines, new lines)}. The text is fixed here, so both checkouts get the same input."""
     import bit_cases
     import choice_flows
+    import fact_cases
+    import join_cases
+    import legal_mir
     import region_fixtures as fx
     import test_multi_result
+    import vector_ops_cases
     from test_region_compose import diamonds
     from test_regions import cases, chain
     old = cases()
@@ -101,7 +105,13 @@ def workloads():
         blocks={"f": (diamonds(2, False), diamonds(2, True))},
         loop={"f": old["count_mask"]},
         large={"f": chain(512, lambda k: 15)})
-    return {n: tuple(fx.module({f: p[k] for f, p in group.items()}) for k in (0, 1)) for n, group in pairs.items()}
+    texts = {n: tuple(fx.module({f: p[k] for f, p in group.items()}) for k in (0, 1)) for n, group in pairs.items()}
+    # Forms of Phase 2.7. An older checkout has no verdict for them, so its time is no baseline.
+    facts = some(fact_cases.build(), "extend_ult_128") | some(join_cases.build(), "join_and_63", "join_umin_63")
+    vectors = some(vector_ops_cases.build(), "c10_add", "c12_ult", "c15_round_trip")
+    texts |= {n: tuple(make({f: p[k] for f, p in group.items()}) for k in (0, 1)) for n, make, group in (
+        ("facts", legal_mir.module, facts), ("vectors", legal_mir.declared, vectors))}
+    return texts
 
 
 def perf(args):

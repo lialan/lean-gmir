@@ -91,8 +91,8 @@ def rewrite(doc, form, renamed=None):
         exits=[dict(x, observes=[dict(o, read=read(o["read"])) for o in x["observes"]]) for x in doc["exits"]])
 
 
-def lower(doc, little=None, index=region_vector.INDEX_WIDTH):
-    """`little` is the byte order of the data layout and `index` the width of VectorIdxTy, as in `region_vector.lower`."""
+def lower(doc, little=None, index=region_vector.INDEX_WIDTH, pinned=True, truth=False):
+    """The options are those of `region_vector.lower`, because the lanes of a function with memory get their values here."""
     if not any(ins["effects"] and ins["effects"]["events"] for ins in doc["instrs"]):
         return doc
-    return region_vector.lower(rewrite(doc, indexed, "1"), index, little)
+    return region_vector.lower(rewrite(doc, indexed, "1"), index, little, pinned, truth)

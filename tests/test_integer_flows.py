@@ -15,13 +15,17 @@ from pathlib import Path
 import random
 import re
 import tempfile
+import types
 import unittest
 
+import legal_mir
 import legal_pairs
 import legalizer_cases
 import region_fixtures as fx
 import region_capture
+import scalar_cases
 import test_flags
+import test_multi_result
 import wide_cases
 from flag_cases import PROVED, REFUTED
 from region_core.exec import POISON
@@ -109,8 +113,9 @@ def run(lines, given, choose=lambda w: 0):
         out = [w for _, w in defs]
         if op == "COPY" and names[0][0] == "$":
             values = [state[r] for r in parts(names[0])]
-            assert out == [32 * len(values)], line
-            result = [None if None in values else sum(v << 32 * k for k, v in enumerate(values))]
+            # A narrow value has the low bits here (`scalar_cases.copies`).
+            assert out[0] <= 32 * len(values), line
+            result = [None if None in values else sum(v << 32 * k for k, v in enumerate(values)) & (1 << out[0]) - 1]
         elif op == "G_CONSTANT":
             result = [int(code.split()[-1]) % (1 << out[0])]
         elif op == "G_IMPLICIT_DEF":
@@ -311,6 +316,13 @@ class Reference(unittest.TestCase):
         given = dict(v0=0xffffffff, v1=0, v2=0, v3=1, v4=0, v5=0)
         self.assertEqual(run(source, given), dict(v0=0, v1=1, v2=0))
         self.assertEqual(run(target, given), run(source, given))
+        # The same example with 64 bits. The correct chain gives the high word 1, and the chain without the carry gives 0.
+        given = dict(v0=0xffffffff, v1=0, v2=1, v3=0)
+        for name, high in (("wide_add", 1), ("broken_add", 0)):
+            source, target = (legal_mir.wide(x) for x in test_multi_result.cases()[name])
+            with self.subTest(name):
+                self.assertEqual([*run(source, given).values()], [0, 1])
+                self.assertEqual([*run(target, given).values()], [0, high])
 
 
 class Pairs(legal_pairs.Verified, test_flags.Pairs):
@@ -340,6 +352,14 @@ class Wide(Pairs, unittest.TestCase):
 class Legalizer(Pairs, unittest.TestCase):
     CASES = legalizer_cases
     SHARDS = 4
+
+
+@fx.real_library_check
+class Copies(Pairs, unittest.TestCase):
+    """27B01: a COPY of a narrow value from a register."""
+    CASES = types.SimpleNamespace(build=scalar_cases.copies)
+    MODULE = staticmethod(lambda functions: legal_pairs.text(functions, full=False))
+    SHARDS = 1
 
 
 @fx.real_library_check

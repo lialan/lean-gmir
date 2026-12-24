@@ -81,8 +81,11 @@ end RegionReading
 #print axioms GMIR.EachSim.plain
 #print axioms GMIR.EachSim.region
 #print axioms GMIR.Program.refinesInEach_of_blocks
-#print axioms GMIR.Program.not_refinesInSome
-#print axioms GMIR.Program.not_totalInSome
+#print axioms GMIR.Program.not_refinesInSomeAt
+#print axioms GMIR.Program.not_totalInSomeAt
+#print axioms GMIR.Program.RefutedInRange.not_refines
+#print axioms GMIR.Program.TotalRefutedInRange.not_total
+#print axioms GMIR.ChoiceProgram.RefutedInRange.not_refines
 #print axioms RegionReading.unused_product
 #print axioms RegionReading.unused_field
 #print axioms RegionReading.quotient_overflow

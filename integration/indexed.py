@@ -12,6 +12,8 @@ The result is a proof attempt. Lean can reject it, and then the next strategy ru
 SCALAR = {"G_AND": "&&&", "G_OR": "|||", "G_XOR": "^^^", "G_ADD": "+", "G_SUB": "-"}
 MAX_CASES = 160
 MAX_NODES = 400
+# The number of ends of the case split in one theorem, with the poison cases.
+MAX_LEAVES = 1280
 # The number of operations in one term. A shared node counts at each use.
 MAX_TERM = 64
 MEANING = ("choose, compareVal, requireBit, shift, strict, add, sub, band, bor, bxor, resizeVal, "
@@ -139,7 +141,51 @@ def candidate(dag, layout):
     cases = len(dag["outputs"])
     for _, _, points, *_ in found:
         cases *= len(points) + 1
-    return cases <= MAX_CASES
+    return cases <= MAX_CASES and leaves(dag, conditions(dag)[1], found, MAX_LEAVES // len(dag["outputs"])) is not None
+
+
+def leaves(dag, inputs, rows, limit):
+    """The number of ends in the text of `inputs_of`, or None if there are more than `limit`.
+
+    A condition that reads many inputs has few numbers, but each poison input starts one more branch.
+    """
+    free, spent = outside(dag), 0
+    todo = [(0, tuple(rows))]
+    while todo:
+        k, left = todo.pop()
+        spent += 1
+        if spent > limit:
+            return None
+        if k == len(inputs):
+            spent += ends(left)
+        else:
+            todo.append((k + 1, left))
+            after = without(left, inputs[k])
+            if k + 1 < len(inputs) and (after or free.intersection(inputs[k + 1:])):
+                todo.append((k + 1, after))
+    return spent if spent <= limit else None
+
+
+def ends(rows):
+    """The number of ends in the text of `split`."""
+    total = 0
+    for _, _, points, *_ in reversed(rows):
+        total = (len(points) + 1) * (1 + total)
+    return total or 1
+
+
+def without(rows, i):
+    """The numbers that do not read input `i`."""
+    return tuple(r for r in rows if f"v{i}" not in r[0].replace("(", " ").replace(")", " ").split())
+
+
+def outside(dag):
+    """The inputs that something else than a condition reads: an operation, the value of a selection or an output."""
+    nodes, _ = conditions(dag)
+    refs = [a for k, (op, _, args) in enumerate(dag["nodes"]) if k not in nodes
+            for a in (args[1:] if op == "G_SELECT" else args)]
+    refs += [r for o in dag["outputs"] for r in o if type(r) in (list, tuple) and r and r[0] == "in"]
+    return {a[1] for a in refs if a[0] == "in"}
 
 
 def computed(dag, limit=2):
@@ -213,9 +259,10 @@ def inputs_of(script, inputs, rows, pad):
     i, rest = inputs[0], inputs[1:]
     out = [f"{pad}cases e.read {dag['inputs'][i]} {i} with", f"{pad}| poison =>", f"{pad}  first",
            f"{pad}  | {finish([])}"]
-    if rest:
-        # No number reads this input after that, so the split on it is left out.
-        left = [r for r in rows if f"v{i}" not in r[0].replace("(", " ").replace(")", " ").split()]
+    # No number reads this input after that, so the split on it is left out. If no number is left, each condition is poison.
+    # Then a case of another input helps only if something else reads that input.
+    left = without(rows, i)
+    if rest and (left or outside(dag).intersection(rest)):
         out += [f"{pad}  | skip", *inputs_of(script, rest, left, pad + "    ")]
     return [*out, f"{pad}| val v{i} =>", *inputs_of(script, rest, rows, pad + "  ")]
 

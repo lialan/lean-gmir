@@ -72,8 +72,7 @@ def live(rows):
 
 
 def module(functions):
-    text = memory_cases.module(functions).replace("legalized:       true\n", "legalized:       false\n")
-    return text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
+    return memory_cases.module(functions).replace("legalized:       true\n", "legalized:       false\n")
 
 
 # %i is the condition of the branch. The block 1 has the load.

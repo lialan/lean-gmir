@@ -17,7 +17,7 @@
   "G_ASSERT_ALIGN:256": {"limits": [{"widths": [[16], [16]], "samples": 13, "poison": 10, "undefined": 0}]},
   "G_ASSERT_ALIGN:32768": {"limits": [{"widths": [[16], [16]], "samples": 13, "poison": 11, "undefined": 0}]},
   "G_ASSERT_ALIGN:4294967296": {"limits": [{"widths": [[64], [64]], "samples": 13, "poison": 10, "undefined": 0}]},
-  "G_ASSERT_ALIGN:4611686018427387904": {"limits": [{"widths": [[64], [64]], "samples": 13, "poison": 11, "undefined": 0}, {"widths": [[128], [128]], "samples": 13, "poison": 10, "undefined": 0}, {"widths": [[128], [128]], "samples": 13, "poison": 10, "undefined": 0}]},
+  "G_ASSERT_ALIGN:4611686018427387904": {"limits": [{"widths": [[64], [64]], "samples": 13, "poison": 11, "undefined": 0}, {"widths": [[128], [128]], "samples": 13, "poison": 10, "undefined": 0}]},
   "G_ASSERT_ALIGN:65536": {"limits": [{"widths": [[32], [32]], "samples": 13, "poison": 10, "undefined": 0}]},
   "G_ASSERT_SEXT:1": {"complete": [{"widths": [[8], [8]], "samples": 257, "poison": 255, "undefined": 0}], "limits": [{"widths": [[16], [16]], "samples": 13, "poison": 11, "undefined": 0}, {"widths": [[32], [32]], "samples": 13, "poison": 11, "undefined": 0}, {"widths": [[64], [64]], "samples": 13, "poison": 11, "undefined": 0}, {"widths": [[128], [128]], "samples": 13, "poison": 11, "undefined": 0}]},
   "G_ASSERT_SEXT:127": {"limits": [{"widths": [[128], [128]], "samples": 13, "poison": 7, "undefined": 0}]},

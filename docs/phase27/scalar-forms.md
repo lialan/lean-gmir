@@ -83,8 +83,8 @@ a negative number, gives no verdict.
 If an operand is poison, the complete result is poison. Thus the replacement of a direct use of `%b`
 by an insertion of `%b` and an extraction is not a refinement of the local statement, because the new code also reads
 the base value. The default contract of a function permits poison in an input register, so the function does not
-refine either. The search uses defined entry values only. The state is then `REGIONS_REFUTED`, and the tool gives no
-verdict for the function (`READS_MORE` in [field_cases.py](../../tests/field_cases.py)).
+refine either. It is `REFUTED` with a [poison input](facts.md#poison-inputs) (`READS_MORE` in
+[field_cases.py](../../tests/field_cases.py)).
 
 ## Tests
 

@@ -10,6 +10,7 @@ the case tables there do not have all of their functions with the same attribute
 - a command behind another program, for example a Python process that measures it, and `integration/cli.py` in Python;
 - a pair that a test gives to `fx.extract` or `gisel.diff` in its own process;
 - the rewrites that it gives to `verify_batch`, `prove_batch`, `prove_many`, `fx.check_slice`, or `Batch.local` and `finish`.
+  With `reverse_diagnostics` the request has the option `--reverse-diagnostics` (tests/reverse_requests.py).
 No answer of this run is used, so its commands make no library check: `run` puts a false `lake` for `leanchecker` on
 their PATH. `verdicts.py record` makes the answers later, with the usual checks.
 
@@ -41,6 +42,7 @@ BINARY = ROOT / ".lake/build/bin/gmir"
 # The answers to the requests of these modules are compared with those of the other checkout. One in each line. A test
 # module that a family declares needs no line (`compared`).
 COMPARED = """
+    test_acceptance_27
     test_analysis
     test_bits
     test_bulk
@@ -51,6 +53,7 @@ COMPARED = """
     test_cli_automatic
     test_composition
     test_control
+    test_deferred_27
     test_divisions
     test_entry_parity
     test_fact_directions
@@ -121,9 +124,9 @@ EXCLUDED = dict(
     bench_wordsym="A benchmark, not a test.",
 )
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
-OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
+OWN = dict(acceptance_cases_27="test_acceptance_27", mixed_cases="test_deferred_27", memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
            historical_cases="test_historical_loads", store_cases="test_stores", resize_cases="test_resize",
-           summary_cases="test_summary", bulk_cases="test_bulk", composition_cases="test_composition",
+           summary_cases="test_summary", discovery_cases="test_region_discovery", bulk_cases="test_bulk", composition_cases="test_composition",
            free_cases="test_free", acceptance_cases="test_memory_acceptance", width_cases="test_widths")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
@@ -141,7 +144,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_c batch_b bench_library_cache bench_regions bench_wordsym byte_model fastmath_random float_captures float_pairs float_reference form_probes legal_mir legal_pairs library_isolation live_repo matrix production_requests "
+TOOLS = set("batch_a batch_c batch_b batch_results form_evidence form_index pr_capture bench_library_cache bench_regions bench_wordsym byte_model fastmath_random float_captures float_pairs float_reference form_probes legal_mir legal_pairs library_isolation live_repo matrix production_requests reverse_requests "
             "float_verdicts region_fixtures run_groups slots support verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}
@@ -268,6 +271,7 @@ class Recorder:
         import library_check
         import proof
         import regions
+        import verdicts
         import verify
 
         def popen(this, args, *rest, **kw):
@@ -306,11 +310,11 @@ class Recorder:
             (tmp / "rewrite.mir").write_text(row["obligation"])
             return ["verify", tmp / "rewrite.mir", "--equiv"]
 
-        def rewrites(tmp, texts, equiv=False):
+        def rewrites(tmp, texts, equiv=False, reverse=False):
             files = [tmp / f"{k}.mir" for k in range(len(texts))]
             for file, text in zip(files, texts, strict=True):
                 file.write_bytes(text.encode())
-            return files and ["verify", *files, *(["--equiv"] if equiv else [])]
+            return files and ["verify", *files, *(["--equiv"] if equiv else [verdicts.REVERSE] if reverse else [])]
 
         def called(tmp, args):
             return ["diff", args.before, args.after] + ["--" + x.replace("_", "-") for x in ("forward", "diff_only", "no_cache")
@@ -318,9 +322,10 @@ class Recorder:
         also(fx, "extract", pair)
         also(fx, "check_slice", rewrite)
         also(gisel, "diff", called)
-        also(verify, "verify_batch", lambda tmp, directory, texts, cache, *, equiv=False, **kw: rewrites(tmp, texts, equiv), True)
+        also(verify, "verify_batch", lambda tmp, directory, texts, cache, *, equiv=False, reverse_diagnostics=False, **kw: rewrites(
+            tmp, texts, equiv, reverse_diagnostics), True)
         # `Batch.local` puts a rewrite into the batch, and `finish` proves all of them.
-        also(regions.Batch, "finish", lambda tmp, batch: rewrites(tmp, [x[0] for x in batch.leaves], batch.equiv), True)
+        also(regions.Batch, "finish", lambda tmp, batch: rewrites(tmp, [x[0] for x in batch.leaves], batch.equiv, batch.reverse_diagnostics), True)
         for name in ("prove_batch", "prove_many"):
             also(proof, name, lambda tmp, items, *a, **kw: rewrites(tmp, [x[0] for x in items]), True)
 

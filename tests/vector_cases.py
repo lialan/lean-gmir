@@ -122,9 +122,9 @@ def build():
     both("c05_constant_same", insert("a", "%x", "#2") + extract("v", "#2"), same.format("x"), PROVED, PROVED)
     both("c05_constant_other", insert("a", "%x", "#2") + extract("v", "#1"), extract("a", "#1"), PROVED, PROVED)
     add("c05_constant_lost", insert("a", "%x", "#2") + extract("v", "#2"), extract("a", "#2"), REFUTED)
-    # The index can be poison. Then the element is poison, so the reverse direction is not correct. No defined
-    # input shows this, so the function has no counterexample. With the same poison on both sides it is correct.
-    both("c05_bounded_same", AND3 + insert("a", "%x", "%i") + extract("v", "%i"), same.format("x"), PROVED, OPEN)
+    # The index can be poison. Then the element is poison, so the reverse direction is not correct. The counterexample
+    # has a poison index and no defined input shows it. With the same poison on both sides the pair is correct.
+    both("c05_bounded_same", AND3 + insert("a", "%x", "%i") + extract("v", "%i"), same.format("x"), PROVED, REFUTED)
     both("c05_bounded_same_index", AND3 + insert("a", "%x", "%i") + extract("v", "%i"),
          AND3 + "%n = G_XOR %i, %i\n%r = G_XOR %x, %n", PROVED, PROVED)
     other = "%j = G_XOR %i, #1\n"

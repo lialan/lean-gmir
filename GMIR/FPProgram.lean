@@ -252,42 +252,60 @@ def FPProgram.rename (p : FPProgram) (f : Nat → Nat) : FPProgram :=
   ⟨p.blocks.map (FPBlock.rename f), p.rename_closed f, p.rename_direct f⟩
 
 /-- The test of `ChoiceProgram.readsOK`. It reads no environment. -/
-def FPProgram.readsOK (p : FPProgram) (x : Widths) (G : List Nat) : Bool := (p.at .none).readsOK x G
+def FPProgram.readsOK (p : FPProgram) (x : Layout) : Bool := (p.at .none).readsOK x
 
-theorem FPProgram.readsOK_at (p : FPProgram) (x : Widths) (G : List Nat) (env : FPEnv) :
-    (p.at env).readsOK x G = p.readsOK x G := by
-  have insts : ∀ (k : Nat → Bool) (A : List FPInst) (M : Nat),
-      readsSites x k (compileAll env A) M = readsSites x k (compileAll .none A) M := by
-    intro k A
+/-- One theorem for each block, as for a `ChoiceProgram`. -/
+theorem FPProgram.readsOK_of_blocks {p : FPProgram} {x : Layout} (fresh : x.fresh = true)
+    (all : ReadsAllSites x 0 (p.at .none).blocks) : p.readsOK x = true :=
+  ChoiceProgram.readsOK_of_blocks fresh all
+
+/-- As `readsSites_cut`, for the compiled lists of a block with floating-point sites. -/
+theorem readsFP_cut {x : Layout} {B f n M n' M' : Nat} {k : Nat → Nat → Bool} {env : FPEnv} {g r w : List FPInst}
+    (cut : Cut g r w) (part : readsSites x B f (ends n' M') (compileAll env g) n M = true)
+    (rest : readsSites x B f k (compileAll env r) n' M' = true) :
+    readsSites x B f k (compileAll env w) n M = true := by
+  have all : compileAll env w = compileAll env g ++ (compileAll env r ++ []) := by
+    rw [cut.eq, compileAll, List.map_append, List.append_nil]; rfl
+  rw [all]
+  have whole : Cut (compileAll env g ++ []) (compileAll env r ++ []) (compileAll env g ++ (compileAll env r ++ [])) :=
+    .cons .nil
+  exact readsSites_cut whole (by rwa [List.append_nil]) (by rwa [List.append_nil])
+
+theorem FPProgram.readsOK_at (p : FPProgram) (x : Layout) (env : FPEnv) :
+    (p.at env).readsOK x = p.readsOK x := by
+  have insts : ∀ (B f : Nat) (k : Nat → Nat → Bool) (A : List FPInst) (n M : Nat),
+      readsSites x B f k (compileAll env A) n M = readsSites x B f k (compileAll .none A) n M := by
+    intro B f k A
     induction A with
-    | nil => intro M; rfl
+    | nil => intro n M; rfl
     | cons i A ih =>
-      intro M
-      show readsSites x k (i.compile env :: compileAll env A) M = readsSites x k (i.compile .none :: compileAll .none A) M
-      rw [readsSites_cons, readsSites_cons, ih]
+      intro n M
+      show readsSites x B f k (i.compile env :: compileAll env A) n M =
+        readsSites x B f k (i.compile .none :: compileAll .none A) n M
+      simp only [readsSites, force_eq, ih]
       cases i <;> simp only [FPInst.compile, ChoiceInst.readsOK, ChoiceInst.def]
-  have blocks : ∀ (bs : List FPBlock) (n : Nat), readsChoiceBlocks x G n (bs.map (FPBlock.at env)) =
-      readsChoiceBlocks x G n (bs.map (FPBlock.at .none)) := by
+  have blocks : ∀ (bs : List FPBlock) (n : Nat), readsChoiceBlocks x n (bs.map (FPBlock.at env)) =
+      readsChoiceBlocks x n (bs.map (FPBlock.at .none)) := by
     intro bs
     induction bs with
     | nil => intro n; rfl
     | cons b bs ih =>
       intro n
       simp only [List.map_cons, readsChoiceBlocks, ih]
-      exact congrArg (· && _) (insts _ b.insts _)
+      exact congrArg (· && _) (insts _ _ _ b.insts _ _)
   simp only [FPProgram.readsOK, ChoiceProgram.readsOK, FPProgram.at, blocks]
 
 /-- The claim does not depend on the register numbers of the new side. -/
-theorem FPProgram.Refines.rename {old new : FPProgram} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.Refines new) (ok : renamingOK N T = true)
-    (reads : old.readsOK ⟨N, W⟩ G = true) : old.Refines (new.rename (tableMap N T)) := by
+theorem FPProgram.Refines.rename {old new : FPProgram} {N : Nat} {T : Shifts} {x : Layout}
+    (h : old.Refines new) (ok : renamingOK N T = true) (reads : old.readsOK x = true)
+    (all : x.lim = N) : old.Refines (new.rename (tableMap N T)) := by
   intro env
   have e : (new.rename (tableMap N T)).at env = (new.at env).rename (tableMap N T) := by
     refine ChoiceProgram.ext ?_
     simp only [FPProgram.at, FPProgram.rename, ChoiceProgram.rename, List.map_map]
     exact List.map_congr_left fun b _ => b.rename_at env _
   rw [e]
-  exact (h env).rename ok ((old.readsOK_at _ _ env).trans reads)
+  exact (h env).rename ok ((old.readsOK_at _ env).trans reads) all
 
 /-! ## Sites -/
 

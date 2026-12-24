@@ -5,31 +5,17 @@ bits is legal there. The function and its entry block declare each physical regi
 `declare` does the same for the text of another writer. `Verified` runs MachineVerifier on the files that the product read. A test
 class puts it before `test_flags.Pairs`.
 """
-from concurrent.futures import ThreadPoolExecutor
 import re
 import unittest
 
 import legal_mir
 import region_fixtures as fx
+from slots import each
 
 STAGE = re.compile(r"^legalized: +true$", re.M)
 SSA = "isSSA:           true\n"
 TRACKED = "tracksRegLiveness: true\n"
 LISTED = re.compile(r"^liveins:.*\n(?:  - \{.*\}\n)*", re.M)
-
-
-def read_first(lines):
-    """`legal_mir.read_first` for vector and scalar registers: the 32-bit registers that a function reads before it writes them."""
-    written, found = set(), {}
-    for s in (x.strip() for x in lines):
-        if s.startswith(("liveins:", "successors:")):
-            continue
-        left, equal, code = s.partition(" = ")
-        for name in re.findall(r"\$([sv]gpr\d+(?:_[sv]gpr\d+)*)", code if equal else s):
-            found.update(dict.fromkeys(f"${part}" for part in name.split("_") if part not in written))
-        if equal and left.startswith("$"):
-            written.update(left[1:].split("_"))
-    return list(found)
 
 
 def declare(text):
@@ -43,7 +29,7 @@ def declare(text):
         top = LISTED.sub("", top)
         assert mark and SSA in top and "\nliveins:" not in top, "another form of a function"
         rows = body.splitlines()
-        used = read_first([s.strip() for s in rows if s.strip() != "..."])
+        used = fx.read_first([s.strip() for s in rows if s.strip() != "..."])
         end = next((k for k, s in enumerate(rows) if k and s.startswith("  bb.")), len(rows))
         entry = [s for s in rows[1:end] if not s.strip().startswith("liveins:")]
         if used:
@@ -54,10 +40,11 @@ def declare(text):
     return "".join(out)
 
 
-def text(functions):
-    """The snapshot of a case table: name -> the lines or the text of one side."""
+def text(functions, full=True):
+    """The snapshot of a case table: name -> the lines or the text of one side. Without `full` a narrow COPY stays."""
     rows = {n: x.splitlines() if isinstance(x, str) else x for n, x in functions.items()}
-    return declare(fx.module({n: legal_mir.valid([s.strip() for s in x if s.strip()]) for n, x in rows.items()}))
+    change = legal_mir.valid if full else list
+    return declare(fx.module({n: change([s.strip() for s in x if s.strip()]) for n, x in rows.items()}))
 
 
 def faults(source):
@@ -69,7 +56,7 @@ def faults(source):
         entry = re.split(r"(?m)^  bb\.", body)[1]
         listed = re.findall(r"^  - \{ reg: '(\$\w+)' \}$", top, re.M)
         blocks = [x.split(", ") for x in re.findall(r"^ +liveins: (.*)$", entry, re.M)]
-        read = read_first(body.splitlines()[1:])
+        read = fx.read_first(body.splitlines()[1:])
         if len(re.findall(r"^liveins:", top, re.M)) != 1 or sorted(listed) != sorted(read) or blocks != [listed] * bool(listed):
             out.append(f"{name}: reads {read}, the function declares {listed} and the entry block {blocks}")
         if STAGE.search(top) or TRACKED.strip() not in top:
@@ -96,7 +83,6 @@ class Verified:
             texts = [p.read_text() for p in files]
             names = [n for x in texts for n in re.findall(r"^name: +(\S+)$", x, re.M)]
             self.assertEqual(sorted(names), sorted(self.cases))
-            with ThreadPoolExecutor(4) as pool:
-                for path, said in zip(files, pool.map(rejected, texts), strict=True):
-                    with self.subTest(str(path.relative_to(self.root))):
-                        self.assertEqual(said, [])
+            for path, said in zip(files, each(rejected, texts), strict=True):
+                with self.subTest(str(path.relative_to(self.root))):
+                    self.assertEqual(said, [])

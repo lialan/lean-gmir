@@ -110,11 +110,10 @@ stay arbitrary. The result is a proof attempt that Lean checks.
 - [vector-operations.md](vector-operations.md) has the lane-wise operations, reductions and bit conversions
   (C4 to C6). [vector-flow.md](vector-flow.md) has the facts and choices across blocks (C7).
 - The rules of an operation are those of the model pin. An undefined mask element was not poison in each older
-  LLVM revision. The check `opcode-not-revision-stable` reads the scalar instructions of the lanes, so it does not
-  see the vector operation. Use snapshots of the pinned compiler.
-- A refinement can depend on an index that is not poison. The refutation search uses
-  inputs, and an input does not always show such a difference
-  (`c05_bounded_same_back`).
+  LLVM revision. If a capture names a compiler of another revision, the reader refuses such an operation before it
+  writes the scalar instructions of the lanes (`region_vector.revision_dependent`, reason `opcode-not-revision-stable`).
+- A refinement can depend on an index that is not poison. The refutation then has a poison index
+  (`c05_bounded_same_back`, [poison inputs](facts.md#poison-inputs)).
 
 ## The access under a branch
 

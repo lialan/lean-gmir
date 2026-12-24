@@ -71,6 +71,8 @@ class Loops(ModelPairs, unittest.TestCase):
 class Refusals(ModelPairs, unittest.TestCase):
     """28D07: no value goes past an unknown or a synchronizing effect, and no such effect is deleted."""
     TABLE, IDS = composition_cases, ("28D07",)
+    # MachineVerifier needs a memory operand. These texts test only that the reader does not guess one.
+    ILLEGAL = tuple(n for n in CASES if n.endswith("_no_operand"))
 
     def test_each_effect_is_named(self):
         self.reasons({f"{way}_{name}": reason for way in ("past", "gone", "kept")

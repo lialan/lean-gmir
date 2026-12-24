@@ -215,6 +215,8 @@ def prepare(directory, adapter):
         x["status"] == "PROVED" or x["regionId"] in contextual for x in records))
     # The proof plan names the contextual statements, so they are checked before it.
     demand(complete or not contexts, "function.json", "a region is not proved")
+    if contextual:
+        adapter.context_check(composition, dict(old=old.doc, new=new.doc), regions)
     proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations, composition)
     again = proofplan.build(plan, contract, coverage, regions, relations, records,
                             theorem=proved["theorem"] if proved else None, composition=composition)

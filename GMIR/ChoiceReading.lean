@@ -13,8 +13,10 @@ A fixed-point operation with an inexact result chooses its rounding direction, s
   operation gives the neighbour that fits (`FixOp.fits`).
 
 `ChoiceProgram.read e r` is the program for one answer to both questions. The rendered program has the
-answer `false` everywhere. `ChoiceProgram.RefinesInEach` is the claim of a proof and
-`ChoiceProgram.RefinesInSome` is the claim that a refutation denies.
+answer `false` everywhere. `ChoiceProgram.RefinesInEach` is the claim of a proof.
+`ChoiceProgram.RefinesInSome` is the contract for one answer, and a refutation of a function with floating-point
+operations or memory denies it. `ChoiceProgram.AllowsInSomeAt` is about one entry state and one target execution, and
+the other refutations deny it.
 
 A step of a composition uses one of these rules:
 
@@ -170,6 +172,18 @@ def ChoiceProgram.RefinesInEach (old new : ChoiceProgram) : Prop :=
 def ChoiceProgram.RefinesInSome (old new : ChoiceProgram) : Prop :=
   ∃ e r, (old.read e r).Refines (new.read e r)
 
+/-- For one answer, a source execution from `z` allows the behavior that the target execution with the choices `coins`
+    from `z` shows. A refutation denies this. -/
+def ChoiceProgram.AllowsInSomeAt (old new : ChoiceProgram) (z : Regs) (coins : List (List Nat)) : Prop :=
+  ∃ e r, ∀ t, (new.read e r).Shows z coins t →
+    ∃ s, (old.read e r).machine.behaviors (Program.init z) s ∧ s.Allows ObsRefines t
+
+/-- The contract for one answer gives this for each entry state and each execution, so its denial denies the contract. -/
+theorem ChoiceProgram.RefinesInSome.allows {old new : ChoiceProgram} (h : old.RefinesInSome new) (z : Regs)
+    (coins : List (List Nat)) : old.AllowsInSomeAt new z coins := by
+  obtain ⟨e, r, g⟩ := h
+  exact ⟨e, r, fun t shown => (g z trivial).2 t shown.behavior⟩
+
 theorem ChoiceProgram.RefinesInEach.refines {old new : ChoiceProgram} (h : old.RefinesInEach new) :
     old.Refines new := by
   have g := h false ⟨false, false⟩
@@ -217,28 +231,33 @@ theorem ChoiceProgram.read_rename (p : ChoiceProgram) (f : Nat → Nat) (e : Boo
   congr 1
   exact List.map_congr_left fun i _ => ChoiceInst.read_rename f e r i
 
-theorem readsSites_read (x : Widths) (k : Nat → Bool) (e : Bool) (r : Reading) : ∀ (xs : List ChoiceInst) (M : Nat),
-    readsSites x k ((xs.map (ChoiceInst.atEdge e)).map (ChoiceInst.read r)) M = readsSites x k xs M
-  | [], _ => rfl
-  | i :: xs, M => by
-    rw [List.map_cons, List.map_cons, readsSites_cons, readsSites_cons, readsSites_read x k e r xs]
+theorem Expr.atEdge_reads (e : Bool) (ok : Nat → Nat → Bool) {w : Nat} (x : Expr w) :
+    (x.atEdge e).reads ok = x.reads ok := by
+  rw [← Expr.monoOn_eq_reads, ← Expr.monoOn_eq_reads, Expr.atEdge_mono]
+
+theorem readsSites_read (x : Layout) (B f : Nat) (k : Nat → Nat → Bool) (e : Bool) (r : Reading) :
+    ∀ (xs : List ChoiceInst) (n M : Nat),
+      readsSites x B f k ((xs.map (ChoiceInst.atEdge e)).map (ChoiceInst.read r)) n M = readsSites x B f k xs n M
+  | [], _, _ => rfl
+  | i :: xs, n, M => by
+    simp only [List.map_cons, readsSites, force_eq, readsSites_read x B f k e r xs]
     cases i with
     | det i =>
       simp only [ChoiceInst.atEdge, ChoiceInst.read, ChoiceInst.onDet, ChoiceInst.readsOK, ChoiceInst.def,
-        Inst.readsOK, Inst.atEdge, Inst.read, Expr.read_mono, Expr.atEdge_mono]
+        Inst.atEdge, Inst.read, Expr.read_reads, Expr.atEdge_reads]
     | _ => rfl
 
-theorem readsChoiceBlocks_read (x : Widths) (G : List Nat) (e : Bool) (r : Reading) : ∀ (bs : List ChoiceBlock) (n : Nat),
-    readsChoiceBlocks x G n (bs.map (ChoiceBlock.read e r)) = readsChoiceBlocks x G n bs
+theorem readsChoiceBlocks_read (x : Layout) (e : Bool) (r : Reading) : ∀ (bs : List ChoiceBlock) (n : Nat),
+    readsChoiceBlocks x n (bs.map (ChoiceBlock.read e r)) = readsChoiceBlocks x n bs
   | [], _ => rfl
   | b :: bs, n => by
-    simp only [List.map_cons, readsChoiceBlocks, readsChoiceBlocks_read x G e r bs, ChoiceBlock.read, readsSites_read]
+    simp only [List.map_cons, readsChoiceBlocks, readsChoiceBlocks_read x e r bs, ChoiceBlock.read, readsSites_read]
 
-theorem ChoiceProgram.RefinesInEach.rename {old new : ChoiceProgram} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK N T = true)
-    (reads : old.readsOK ⟨N, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap N T)) := fun e r => by
+theorem ChoiceProgram.RefinesInEach.rename {old new : ChoiceProgram} {N : Nat} {T : Shifts} {x : Layout}
+    (h : old.RefinesInEach new) (ok : renamingOK N T = true) (reads : old.readsOK x = true)
+    (all : x.lim = N) : old.RefinesInEach (new.rename (tableMap N T)) := fun e r => by
   rw [ChoiceProgram.read_rename]
-  refine (h e r).rename (W := W) (G := G) ok ?_
+  refine (h e r).rename (x := x) ok ?_ all
   simpa only [ChoiceProgram.readsOK, ChoiceProgram.read, readsChoiceBlocks_read] using reads
 
 /-! ## Steps -/
@@ -408,21 +427,22 @@ theorem ChoiceProgram.refinesInEach_of_blocks {old new : ChoiceProgram} (Γ : Na
 
 /-! ## Refutation -/
 
-/-- One entry state refutes the claim for each answer. `fuel` bounds the source executions and `coins` has the
-    choices of the target execution, both for each answer. -/
-def ChoiceProgram.refutesInEach (old new : ChoiceProgram) (z : Regs) (fuel : Bool → Reading → Nat)
-    (coins : Bool → Reading → List (List Nat)) : Bool :=
+/-- One entry state and the target execution with the choices `coins` refute the claim for each answer. `fuel` bounds the
+    source executions. -/
+def ChoiceProgram.refutesInEach (old new : ChoiceProgram) (z : Regs) (fuel : Nat) (coins : List (List Nat)) : Bool :=
   [false, true].all fun e => [⟨false, false⟩, ⟨false, true⟩, ⟨true, false⟩, ⟨true, true⟩].all fun r =>
-    (old.read e r).refutes (new.read e r) z (fuel e r) (coins e r)
+    (old.read e r).refutes (new.read e r) z fuel coins
 
-theorem ChoiceProgram.not_refinesInSome {old new : ChoiceProgram} {z : Regs} {fuel : Bool → Reading → Nat}
-    {coins : Bool → Reading → List (List Nat)} (h : old.refutesInEach new z fuel coins = true) :
-    ¬ old.RefinesInSome new := by
+theorem ChoiceProgram.not_allowsInSomeAt {old new : ChoiceProgram} {z : Regs} {fuel : Nat} {coins : List (List Nat)}
+    (h : old.refutesInEach new z fuel coins = true) : ¬ old.AllowsInSomeAt new z coins := by
   rintro ⟨e, r, g⟩
-  refine ChoiceProgram.not_refines_of_refutes (z := z) (fuel := fuel e r) (coins := coins e r) ?_ g
-  simp only [ChoiceProgram.refutesInEach, List.all_eq_true] at h
-  refine h e (by cases e <;> simp) r ?_
-  obtain ⟨a, b⟩ := r
-  cases a <;> cases b <;> simp
+  have one : (old.read e r).refutes (new.read e r) z fuel coins = true := by
+    simp only [ChoiceProgram.refutesInEach, List.all_eq_true] at h
+    refine h e (by cases e <;> simp) r ?_
+    obtain ⟨a, b⟩ := r
+    cases a <;> cases b <;> simp
+  obtain ⟨t, shown, bad⟩ := ChoiceProgram.shows_of_refutes one
+  obtain ⟨s, hs, al⟩ := g t shown
+  exact bad s hs al
 
 end GMIR

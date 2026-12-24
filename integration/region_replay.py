@@ -47,18 +47,18 @@ def raw_record(function, graph):
     return describe
 
 
-def project(text, name, side, compiler=None, other=None):
+def project(text, name, side, compiler=None, other=None, revision=None):
     """Parse one snapshot and build the profile and the graph of one function.
 
     Generation and strict replay start here, so both read a floating-point bit operation in one way.
-    `other()` gives the snapshot of the other side. It decides which objects the two sides share.
+    `other()` gives the snapshot of the other side. It decides which objects the two sides share. `revision` is in `family.Source`.
     """
     functions = read_functions(text)
     if name not in functions:
         raise Unsupported("function missing from snapshot: " + name)
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
-    source = Source(text, name, side, other)
+    source = Source(text, name, side, other, revision)
     graph = build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), source)
     keys = opcodes(graph)       # A hook can change the graph in place.
     for family in families.FAMILIES:
@@ -78,9 +78,14 @@ def semantic_profile(old, new):
     return ("gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1") + more
 
 
+def revision(capture):
+    """The LLVM commit of the compiler that the capture names, or None."""
+    return (capture["captureCompiler"] or {}).get("commit")
+
+
 def statement_failure(dag, text, capture, budget):
     """Reproducible pre-solver decisions for the projected GMIR statement."""
-    if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"]:
+    if revision(capture) != HEADER["llvm"]:
         for op, *_ in dag["nodes"]:
             if op == "not":
                 op = "G_XOR"
@@ -98,7 +103,7 @@ def context_failure(text, capture, budget):
     return statement_failure(dict(nodes=[]), text, capture, budget) or (
         next((dict(status="UNSUPPORTED", reason="opcode-not-revision-stable", detail=x) for x in names
               if x not in families.OPERATIONS or not families.OPERATIONS[x].stable), None)
-        if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"] else None)
+        if revision(capture) != HEADER["llvm"] else None)
 
 
 class Adapter:
@@ -170,7 +175,8 @@ class Adapter:
         try:
             function, profile, graph = project(
                 text, ident["function"], side,
-                other=lambda: self.text(directory, capture, ident, "new" if side == "old" else "old"))
+                other=lambda: self.text(directory, capture, ident, "new" if side == "old" else "old"),
+                revision=revision(capture))
         except ValueError as exc:
             raise BindingError(f"graph.{side}.json: {exc}") from exc
         return profile, graph, raw_record(function, graph)
@@ -185,6 +191,16 @@ class Adapter:
             return region_program.check(composition, graphs, jobs, contract=contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("function.json: " + str(exc)[:600]) from exc
+
+    @staticmethod
+    def context_check(composition, graphs, regions):
+        """Each contextual step belongs to the region that it names."""
+        import region_context
+        import region_program
+        try:
+            region_context.owned(composition, graphs, regions)
+        except (region_program.Unsupported, RegionError) as exc:
+            raise BindingError("composition.contexts[].region: " + str(exc)[:600]) from exc
 
     def refutation_check(self, graphs, inputs, ends, contract, memory=None):
         """Let the kernel check the recorded ending of both functions again."""

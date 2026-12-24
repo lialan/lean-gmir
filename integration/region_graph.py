@@ -16,6 +16,7 @@ if str(ROOT / "region-core/python") not in sys.path:
 
 import analysis  # noqa: E402
 import families  # noqa: E402
+import region_asserts  # noqa: E402
 import region_pointer  # noqa: E402
 import region_vector  # noqa: E402
 import region_vector_ops  # noqa: E402
@@ -192,6 +193,7 @@ class Builder:
         # `spelled` has the declared type of each register. `floats` has the registers of a scalar
         # floating-point type; `types` has the integer type of their width.
         self.floats, self.spelled = {}, {}
+        self.banks = {}     # The register bank or class of each register, as in the text.
         self.locations = {}
         self.written = set()
         self.lacking, self.first = {}, 0
@@ -273,7 +275,7 @@ class Builder:
                             raise Unsupported("multiple definitions of " + m[1])
                         self.regs[m[1]] = f"{ident}#{j}"
                         self.types[m[1]] = scalar(m[3]) if m[3] else "class:" + m[2]
-                        self.spelled[m[1]] = m[3]
+                        self.spelled[m[1]], self.banks[m[1]] = m[3], m[2]
                         if m[3] in FLOATS:
                             self.floats[m[1]] = m[3]
                             self.types[m[1]] = payload(m[3])
@@ -520,6 +522,12 @@ class Builder:
                 check_operands(key, record["defs"], [r["type"] for r in reads])
                 if decl.declared and (wrong := decl.declared(spelled)):
                     raise Invalid(wrong)
+                if op in region_asserts.EXTENSIONS:
+                    banks = [self.banks[re.search(r"%\w+", x)[0]] for x in (left[0], args[0])]
+                    if (kept := region_asserts.keeps_bank(*banks)) is None:
+                        raise Unsupported(f"register bank of {op} at {ident}")
+                    if not kept:
+                        raise Invalid(f"{op} cannot change the register bank or class")
             except Invalid as exc:
                 raise Invalid(f"{exc} at {ident}") from exc
             if decl.traps:
@@ -819,6 +827,18 @@ def architecture(text):
 def index_width(text):
     """The width of VectorIdxTy of the target (`region_vector.lower`), or None if it is not known."""
     return region_vector.INDEX_WIDTH if architecture(text).startswith(("amdgcn", "amdgpu", "r600")) else None
+
+
+# The first part of the triple. A true lane is 1 there (SIISelLowering.cpp). It is all ones for AArch64 and R600.
+LANE_ZERO_OR_ONE = ("amdgcn", "amdgpu")
+
+
+def lane_rules(source):
+    """The options of `region_vector.lower` for a `family.Source`. The families `loads` and `vectors` both give a lane its value."""
+    if source is None:
+        return dict(index=None, little=None)
+    return dict(index=index_width(source.text), little=little_endian(source.text),
+                pinned=source.revision in (None, HEADER["llvm"]), truth=architecture(source.text).startswith(LANE_ZERO_OR_ONE))
 
 
 def pointers(text, name, other=None):

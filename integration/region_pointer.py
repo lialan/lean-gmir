@@ -428,7 +428,7 @@ def independent(graphs, witness, types, semantics):
     corners = [list(dict.fromkeys([given[x], *(v % (1 << int(types[x][1:])) for v in (0, 1, -1, (1 << 32) - 1))])) for x in free]
     for values in product(*corners):
         row = {**{x: v for x, v in given.items() if x not in omitted}, **dict(zip(free, values, strict=True))}
-        old, new = (run(g, {**row, **dict.fromkeys(omitted, POISON)}, semantics, limit=2000) for g in graphs)
+        old, new = (run(g, {**dict.fromkeys(types, POISON), **row}, semantics, limit=2000) for g in graphs)
         if old["status"] == new["status"] == "done" and old["observed"].keys() == new["observed"].keys() and \
                 POISON not in new["observed"].values():
             for slot, x in old["observed"].items():

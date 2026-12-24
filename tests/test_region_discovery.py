@@ -16,6 +16,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import discovery_cases
+import flag_cases
+import legal_mir
 import region_fixtures as fx
 import bulk_cases
 import region_schedule
@@ -127,11 +130,11 @@ $sgpr0 = COPY %17(s32)
 S_ENDPGM 0, implicit $sgpr0"""
 
 
-def run_diff(name, functions, *flags, env=None, module=fx.module):
+def run_diff(name, functions, *flags, env=None, module=fx.module, **form):
     """Run `gmir diff --forward` in a fresh directory. Return the output directory."""
     root = Path(tempfile.mkdtemp(dir=STATE["root"], prefix=name + "-"))
     for k, which in enumerate(("before", "after")):
-        (root / (which + ".mir")).write_text(module({n: p[k] for n, p in functions.items()}))
+        (root / (which + ".mir")).write_text(module({n: p[k] for n, p in functions.items()}, **form))
     out = root / "out"
     run = gmir("diff", root / "before.mir", root / "after.mir", "--forward", *flags, "--output", out,
                env=env and {**os.environ, **env})
@@ -302,12 +305,37 @@ class RD02(unittest.TestCase):
                 self.assertNotIn("blockOrder", loads((evidence_of(run, "cm_order_both") / "composition.json").read_bytes()))
 
 
-class RD03(unittest.TestCase):
+class Tables(unittest.TestCase):
+    """The pairs of discovery_cases.py. MachineVerifier accepts both sides, and strict replay gives the same answer."""
+    def run_table(self, name, table):
+        texts = [fx.module({n: p[k] for n, p in table.items()}, legalized=False) for k in (0, 1)]
+        if fx.LLC:
+            self.assertEqual([legal_mir.errors(fx.LLC, x) for x in texts], [None, None])
+        out = run_diff(name, table, legalized=False)
+        rows = json.loads((out / "report.json").read_bytes())["functions"]
+        again, reason = replay(out)
+        self.assertIsNone(reason)
+        found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in again["manifests"]}
+        self.assertEqual(found, {n: x["status"] for n, x in rows.items()})
+        for n, (*_, expected) in table.items():
+            with self.subTest(n):
+                if expected == flag_cases.VALID:
+                    self.assertIn(rows[n]["status"], ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED"))
+                else:
+                    self.assertEqual((rows[n]["status"], rows[n]["function"]["status"]), (expected, expected))
+        return rows
+
+
+class RD03(Tables):
     def test_RD03_per_lane_masked_writes(self):
-        # The lanes of an LLVM vector have a model (test_vector.py). The lanes of a wave are another thing (docs/verification-scope.md).
+        """The lanes of a fixed-length vector have separate values, and a mask selects the lanes that a write changes.
+
+        This is the mask of LLVM lanes. A write under EXEC, the mask of the hardware lanes, stays out of scope: no generic
+        opcode of the pin has it, so it is no GMIR value (docs/verification-scope.md). The abstract case is RD03 of
+        region-core/tests/test_relfind.py.
+        """
+        self.run_table("rd03", discovery_cases.masks())
         self.assertFalse([k for k in opcode_table()["operations"] if "EXEC" in k or k.startswith(("V_", "S_CMOV"))])
-        self.skipTest("a write under the EXEC mask of a wave is outside the scope of docs/verification-scope.md, and no generic "
-                      "opcode has it; see region-core/tests/test_relfind.py RD03")
 
 
 class RD04(unittest.TestCase):
@@ -324,7 +352,7 @@ class RD04(unittest.TestCase):
                       "see region-core/tests/test_relfind.py RD04")
 
 
-class RD05(unittest.TestCase):
+class RD05(Tables):
     """The new side reads a slot before a store, and it reads the slot again if the value there is another one after the store."""
     READ = "%d = load i32 %q\nstore i32 %x, {to}\n%e = load i32 %q\n%i:_(i1) = G_ICMP intpred(eq), %e(i32), %d\n"
     # Block 1 uses the value of the first read, and block 2 reads again. The old side reads again on each path.
@@ -347,6 +375,10 @@ class RD05(unittest.TestCase):
         STATE["out"]["slot"] = run_diff("slot", functions, module=store_cases.module)
 
     def test_RD05_slot_fallback(self):
+        """A target that keeps the old value of the slot without a second read is wrong. The correct fallback has no proof rule."""
+        self.run_table("rd05", discovery_cases.slots())
+
+    def test_RD05_order_of_a_store_and_a_read(self):
         rows = report("slot")
         want = dict(no_fallback="REFUTED", other_space="PROVED", moved="PROVED", moved_wrong="REFUTED")
         self.assertEqual({n: (rows[n]["status"], rows[n]["scope"]) for n in want}, {n: (x, "Function") for n, x in want.items()})

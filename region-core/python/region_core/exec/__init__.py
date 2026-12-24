@@ -307,7 +307,36 @@ def refines(old, new):
     return old == POISON or old == new
 
 
-def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, boundary=False, prefer=None):
+def difference(x, y):
+    """The slot and the two values at which the target run `y` breaks the contract with the source run `x`, or None."""
+    if x["status"] != "done" or y["status"] == "limit":
+        return None
+    if y["status"] != "done":
+        return dict(old=str(x["observed"]), new=y["status"], slot=None)
+    bad = next((s for s, v in x["observed"].items() if s not in y["observed"] or not refines(v, y["observed"][s])), None)
+    return None if bad is None else dict(slot=bad[1], old=x["observed"][bad], new=y["observed"].get(bad))
+
+
+def poison_witness(old, new, inputs, names, semantics, prefer, limit=2000):
+    """A difference that needs a poison input, or None. The witness does not list this input.
+
+    `names` has the inputs that can be poison. One input is poison at a time, and the others have some simple values. The
+    inputs come first that a changed operation reads.
+    """
+    at = {x["location"]: 1 << bits(x["type"]) for x in inputs}
+    simple = [lambda k: 0, lambda k: 1, lambda k: 2, lambda k: -1, lambda k: 2 * k + 3]
+    for i in related_inputs(inputs, (old, new), count=4):
+        name = inputs[i]["location"]
+        for value in simple if name in names else ():
+            row = {x: value(k) % size for k, (x, size) in enumerate(at.items()) if x != name}
+            x, y = (run(g, {**row, name: POISON}, semantics, limit=limit) for g in (old, new))
+            found = difference(x, y)
+            if found and (prefer is None or prefer(row)):
+                return dict(found, inputs=row)
+    return None
+
+
+def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, boundary=False, prefer=None, poison=()):
     """Run both graphs on one input set. Return witness, banks and counts.
 
     The witness is the first difference for which `prefer(inputs)` is true, or else the first difference.
@@ -316,6 +345,8 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
 
     A bank gives each value one entry for each kept row, in one order for both sides. The entry is None
     if the value has no definition on this row, so use `common` to compare two values.
+
+    `poison` names inputs that can be poison. They are tried last, so a witness with defined inputs always wins.
 
     `stalled` lists the rows on which exactly one side used all its steps.
     Such a row is no witness. It only says where to look for a cycle.
@@ -372,25 +403,16 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
     for row, (x, y) in zip(rows, outcomes, strict=True):
         if (x["status"], y["status"]) in (("done", "limit"), ("limit", "done"), ("limit", "undefined")):
             result["stalled"].append((row, x, y))
-        if x["status"] != "done" or y["status"] == "limit":
-            continue
-        result["completed"] += 1
-        if y["status"] != "done":
-            found = dict(inputs=row, old=str(x["observed"]), new=y["status"], slot=None)
-            if prefer is None or prefer(row):
-                result["witness"] = found
-                break
-            first = first or found
-            continue
-        bad = next((s for s, v in x["observed"].items() if s not in y["observed"] or
-                    not refines(v, y["observed"][s])), None)
-        if bad is not None:
-            found = dict(inputs=row, slot=bad[1], old=x["observed"][bad], new=y["observed"].get(bad))
+        result["completed"] += x["status"] == "done" and y["status"] != "limit"
+        if found := difference(x, y):
+            found = dict(found, inputs=row)
             if prefer is None or prefer(row):
                 result["witness"] = found
                 break
             first = first or found
     result["witness"] = result["witness"] or first
+    if poison and not result["witness"]:
+        result["witness"] = poison_witness(old, new, inputs, set(poison), semantics, prefer)
     return result
 
 

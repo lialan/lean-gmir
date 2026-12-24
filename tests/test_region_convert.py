@@ -482,7 +482,7 @@ class Compiler(unittest.TestCase):
     def test_a_read_without_a_live_in_is_rejected(self):
         """The check sees the defect that it is for."""
         lines = [s for s in CASES["trip_f16_f32"][1] if not s.startswith("liveins")]
-        self.assertIn("Using an undefined physical register", rejected(fx.module({"f": lines}, legalized=False)))
+        self.assertIn("Using an undefined physical register", rejected(fx.module({"f": lines}, legalized=False, inputs=False)))
 
 
 class Search(unittest.TestCase):

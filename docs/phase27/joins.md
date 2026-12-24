@@ -177,12 +177,10 @@ it rejects one, or if it accepts one of the two illegal forms.
 
 ## Limits
 
-- A value fact is about a PHI of the old program. Its literal comes from bits and an unsigned interval, so a relation
-  between two registers is not found.
-- If a pass inverts the branch before two similar arms, the aligner can pair the arms the wrong way. The result is then a
-  region status and never a verdict of the function (`masked_join_inverted`). The other pairing is a candidate too, but
-  the plans have equal gaps, and `align` keeps the first one. A second criterion, for example fewer changed instructions,
-  would select it.
+- A value fact is about a PHI of the old program. Its literal comes from bits and an unsigned interval. The only relation
+  between two registers is that two PHIs of one block have equal values on each edge.
+- If a pass inverts the branch before two similar arms, the aligner can pair the arms the wrong way. A plan with equal gaps
+  gets a turn after the first one, also with facts (`masked_join_inverted` is `PROVED`).
 - An interval at a loop header goes to the next power of two after three rounds.
 - An unused instruction that stays between the instructions of a changed region can stop the composition ("interleaved with
   other code"). The result is then `REGIONS_PROVED` and not a verdict of the function.

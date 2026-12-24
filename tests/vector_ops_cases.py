@@ -1,7 +1,8 @@
 """MIR pairs for lane-wise operations, reductions and bit conversions (acceptance cases 27C10 to 27C16).
 
-The format and the expectations are those of vector_cases.py. OPEN is a wrong pair without a defined
-counterexample: only a poison lane of an input shows the difference. `unspecified` has the pairs with a
+The format and the expectations are those of vector_cases.py. OPEN is a wrong pair without a decided
+counterexample: only a poison lane next to a defined one shows the difference, and LLVM does not say how far it spreads
+(`AMB.BITCAST_PARTIAL_POISON`). `unspecified` has the pairs with a
 nondeterministic value, and `build` contains them. `unmodeled` has the pairs with another gap, and `unstable` has
 the right pairs whose meaning depends on the LLVM revision. The function pipeline must give these two no verdict.
 """
@@ -254,12 +255,12 @@ def casts(add, both):
     dead = (op("u", "G_TRUNC %x(i32)", "i8") + op("k", "G_CONSTANT i8 8", "i8") + op("z", "G_SHL %u, %k(i8)", "i8") +
             join("u", "u", "u", "z", ty="i8", name="v"))
     again = op("i", "G_BITCAST %v(<4 x i8>)") + op("r", "G_BITCAST %i(i32)", B4)
-    both("c15_poison_spreads", dead + again, dead + op("r", "COPY %v(<4 x i8>)", B4), PROVED, REFUTED, B4)
+    both("c15_poison_spreads", dead + again, dead + op("r", "COPY %v(<4 x i8>)", B4), PROVED, OPEN, B4)
     pairs = dead + op("w", "G_BITCAST %v(<4 x i8>)", H2)
     low = op("n", "G_EXTRACT_VECTOR_ELT %w(<2 x i16>), #{}", "i16") + op("r", "G_ZEXT %n(i16)")
     scalar = op("m", "G_AND %x, #255") + op("t", "G_SHL %m, #8") + op("r", "G_OR %m, %t")
     both("c15_other_group_stays", pairs + low.format(0), scalar, PROVED, PROVED)
-    both("c15_same_group_is_poison", pairs + low.format(1), scalar, PROVED, REFUTED)
+    both("c15_same_group_is_poison", pairs + low.format(1), scalar, PROVED, OPEN)
     # The same size and another structure.
     swap = op("i", "G_BITCAST %e(<2 x i16>)") + op("m", "G_SHL %i, #16") + op("n", "G_LSHR %i, #16") + op("j", "G_OR %m, %n") + \
         op("r", "G_BITCAST %j(i32)", H2)
@@ -292,6 +293,9 @@ def casts(add, both):
     add("c16_high_half", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 0, W2), REFUTED)
     both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, OPEN)
 
+
+# The OPEN pairs whose poison lane comes from a shift and not from an input.
+OWN_POISON = "c15_poison_spreads_back", "c15_same_group_is_poison_back"
 
 # `Operation.stable`: an LLVM revision can give these opcodes another meaning. A proof needs a capture of the pinned
 # compiler, for a scalar as for a vector (stage B4). A refutation does not need it.
@@ -408,4 +412,4 @@ def pairs(rows):
     return out
 
 
-__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]
+__all__ = ["OPEN", "OWN_POISON", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]

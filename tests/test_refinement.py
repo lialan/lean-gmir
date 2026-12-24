@@ -381,11 +381,12 @@ class Refinement(unittest.TestCase):
         leaf, start, image = re.search(r"\(\.leaf (\d+) (\d+)\)", tree).group(0, 1, 2)
         moved = tree.replace(leaf, f"(.leaf {start} {int(image) + 1})", 1)
         self.assertIn(region_program.PLACES, source.splitlines())
-        entry = re.search(r"\(G := \[(0x0)\]\)", source)
-        self.assertIsNotNone(entry)
+        layout = re.search(r"^def written : Layout := (.*)$", source, re.M)[1]
+        # The width of a register (33 is 32 + 1), and the blocks that ran before the entry block.
+        home = re.search(r"\.leaf ⟨0x0, 0, 0, \d+, 0x0⟩", layout)[0]
         for old, new in ((f"Shifts := {tree}", f"Shifts := {moved}"), (region_program.PLACES, "example : firstLocation = 1099511627776 := rfl"),
-                         ("(G := [0x0])", "(G := [0x1])"),
-                         ("(W := [(32, ", "(W := [(31, ")):
+                         ("(.leaf (33, 0))", "(.leaf (32, 0))"),
+                         (home, home.replace("⟨0x0,", "⟨0x1,"))):
             with self.subTest(new[:20]), self.assertRaises(region_program.Rejected):
                 self.assertIn(old, source)
                 region_program.audited(source.replace(old, new), sides, 300, theorem, "")

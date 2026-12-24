@@ -141,6 +141,8 @@ For 27C20, the verdicts of the scalar suites (`test_flags`, `test_shifts`,
   one block. The result is a region status and never a verdict of the function.
 - A vector load or store is not a part of this stage. The lane-wise value of an access belongs to Phase 2.8
   ([forms.md](../phase28/forms.md), [resize.md](../phase28/resize.md)).
+- A choice plan covers one block. `choice_joint_kept` and `choice_joint_zero` have a proof, because the two PHIs of the join
+  have equal values on each edge, and this is a fact ([joins.md](joins.md)). Another relation of two PHIs is not found.
 - A volatile or atomic vector access has no verdict. Phase 2.8 gives the other vector loads and
   stores a meaning ([forms.md](../phase28/forms.md), [stores.md](../phase28/stores.md)).
 - A refutation of a function with choices examines each choice of the old side. The pairs

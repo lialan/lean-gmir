@@ -18,7 +18,19 @@ import sys
 import family as protocol
 from family import Invalid
 
-HERE = Path(__file__).resolve().parent
+def home(root):
+    """The directory `root`/families. It and its __init__.py must be real files of the repository, not links."""
+    directory = root / "families"
+    for path in (directory, directory / "__init__.py"):
+        if path.is_symlink() or path.resolve() != path:
+            raise Invalid(f"{path} is a link, or it comes from outside the repository")
+    return directory
+
+
+# family.py stands next to the directory. The path of this file cannot say where the directory should be.
+HERE = home(Path(protocol.__file__).resolve().parent)
+if Path(__file__).resolve() != HERE / "__init__.py":
+    raise Invalid(f"the families come from {__file__}")
 
 
 def names(directory):

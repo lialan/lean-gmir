@@ -8,11 +8,14 @@ Without saturation, LLVM gives a result only if the exact value fits. A proof ne
 the pairs with the operands %x and %y are OPEN, and the pairs with 16 bits in each factor are PROVED.
 
 `choices` has pairs with a width of at most five bits for the Lean model of GMIR/Choice.lean. Each entry is
-name: (source, target, expected), and `expected` says if the target refines the source in all readings.
+name: (source, target, expected), and `expected` says if the target refines the source in all readings. These bodies are inputs
+of the model and no MIR of a target: a register of 32 bits gives a value of four bits, so all states of the inputs can be
+enumerated. `legal` gives the same function as MIR that LLVM accepts.
 """
 import re
 
 from flag_cases import OPEN, PROVED, REFUTED, TAIL, add
+import legal_mir
 
 
 def both(out, name, source, target, expected, back=None):
@@ -76,6 +79,11 @@ def body(w, *code, inputs="xy", output="%r"):
               for c in code]
     lines += [f"$vgpr0 = COPY {output}(i{w})", "S_ENDPGM 0, implicit $vgpr0"]
     return [re.sub(r"%(?!bb\b)\w+", lambda m: ids.setdefault(m[0], f"%{len(ids)}"), x) for x in lines]
+
+
+def legal(lines):
+    """A body of `choices` with full copies of the physical registers: G_TRUNC after a read and G_ZEXT before a write."""
+    return legal_mir.wide(lines, "G_ZEXT")
 
 
 def choices():

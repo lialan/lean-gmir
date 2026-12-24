@@ -53,7 +53,7 @@ def vector(kind, n, w, space, more):
 
 
 def module(functions):
-    """memory_cases.module with the live-in registers of each function and of its entry block, before the legalizer."""
+    """memory_cases.module, before the legalizer, and each function also has the list of its live-in registers."""
     text = memory_cases.module(functions).replace("\nlegalized:       true\n", "\nlegalized:       false\n")
     head, *parts = re.split(r"(?m)^(?=---\nname:)", text)
     for k, part in enumerate(parts):
@@ -62,7 +62,6 @@ def module(functions):
         if read:
             rows = "".join(f"  - {{ reg: '{x}' }}\n" for x in read)
             part = part.replace("\nbody:", f"\nliveins:\n{rows}body:", 1)
-            part = part.replace("  bb.0:\n", f"  bb.0:\n    liveins: {', '.join(read)}\n", 1)
         parts[k] = part
     return head + "".join(parts)
 

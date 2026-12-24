@@ -225,6 +225,9 @@ class Bytes(LoadPairs, unittest.TestCase):
 class Operands(LoadPairs, unittest.TestCase):
     """28B04: missing, contradictory, unknown and multiple memory operands, and each address space."""
     IDS = ("28B04",)
+    # The gaps that LLVM rejects. The pipeline names them too, because it reads the text and does not run MachineVerifier.
+    ILLEGAL = tuple(f"operand_{n}{s}" for s in ("", "_new") for n in
+                    ("missing", "two", "two_different", "store_operand", "equal_size", "too_wide", "unknown_size"))
     REASON = dict(missing="missing-memory-operand", two="multiple-memory-operands", two_different="multiple-memory-operands",
                   other_space="contradictory-memory-operand", no_space="contradictory-memory-operand",
                   store_operand="contradictory-memory-operand", equal_size="contradictory-memory-operand",
@@ -251,6 +254,8 @@ class Shared(LoadPairs, unittest.TestCase):
 
     The condition `Builder.separate` applies to each function, so there are pairs with several blocks, two exits and a loop."""
     IDS = ("views",)
+    # A physical register is live into a block of the loop. No pass before register allocation writes this: no verdict.
+    ILLEGAL = ("shared_loop_late",)
 
     def test_the_reasons(self):
         for name in ("late", "loop_late", "read_later", "stale"):

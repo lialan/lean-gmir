@@ -72,7 +72,12 @@ each lane into equal pieces and joins them with `G_MERGE_VALUES`. `Cast.lower_so
   With a big-endian layout, the result is `UNSUPPORTED` with the reason `vector-layout`.
   An operation that does not change the lane width does not depend on the layout.
 - **Poison.** A result lane is poison if one of its bits comes from a poison lane. The
-  other result lanes stay defined.
+  other result lanes stay defined. This is the conservative reading of a point that the pin leaves open
+  (`AMB.BITCAST_PARTIAL_POISON` in [forms.md](forms.md)): a proof can use it, and a refutation must not depend on it. If the new
+  side of a counterexample puts poison and defined lanes in one lane, there is no verdict, and the reason is `bitcast-poison`
+  (`region_partial.require_whole_lanes`). Strict replay does this check again. So `c15_poison_spreads_back` and
+  `c15_same_group_is_poison_back`, which had a refutation before stage D, have no verdict now. Two outputs of LLVM's Legalizer need this rule:
+  `shufflevector_v2s16_0_1` and `shufflevector_v2s16_1_0` replace a shuffle with a detour over an `i32`.
 - **Round trip.** A detour over wider lanes gives a vector without poison back
   (`Lanes.round_trip`). It does not give a vector with a poison lane back, because the
   neighbors of that lane are lost (`Lanes.round_trip_poison`). So the round trip can be
@@ -85,7 +90,8 @@ with the rules of [choices.md](../phase26/choices.md) (`unspecified` in the case
 
 | Form | Reason |
 | --- | --- |
-| A carry with another number of lanes than the values, or with more than one bit | No meaning at the pin |
+| A carry with another number of lanes than the values | No meaning at the pin |
+| A lane of a comparison result, a condition or a carry with more than one bit, on a target other than AMDGPU | A true lane is all ones on AArch64, and a consumer that reads another value has no single meaning |
 | Vector forms of other operations, for example `G_PTRTOINT` and `G_INTTOPTR` | The importer has no lane-wise form of them |
 | `G_BITCAST` between two vectors, or `G_UNMERGE_VALUES` of a vector to parts of another width, if an element or a part is not a whole number of bytes | The sources at the pin do not say how far a poison lane spreads |
 | `G_BITCAST` with more than 8 pieces in a lane, if the number of pieces has a prime factor above 8 | The importer joins at most 8 pieces in each step (`region_vector_ops.FAN`) |
@@ -99,11 +105,18 @@ These operations stay opaque, so a function with one gets no verdict. A form tha
 `LLC` names. This compiler can be a later build than the model pin. The stage gate prints
 its revision (`4991ea572754f3b9411c6ec4afc8ccf506369633` when this document was written).
 
-## Items that wait for another stage
+## Lanes of truth values
 
-| Item | Waits for | Interface now | Closed by |
-| --- | --- | --- | --- |
-| Lanes of a comparison result, a condition or a carry with more than one bit. The flag `samesign` on lanes, and one scalar condition with more than one bit for a complete vector, are ready (`lanes_*` in truth_cases.py) | Stage 27-D. The scalar rule is ready ([truths](../families/truths.md)) | `lower` of the scalar rule does not change a lane, so each lane stays refused. There is no verdict (`test_a_wide_predicate_has_no_program`) | Stage 27-D. The shape rule is in `lanewise` already. `two_results` accepts only an `i1` carry |
+A comparison result, a condition or a carry can have lanes with more than one bit. `SITargetLowering` calls
+`setBooleanVectorContents(ZeroOrOneBooleanContent)`, so a lane has the rule of a scalar ([truths](../families/truths.md)):
+
+- A result lane is the zero extension of the one-bit result.
+- An operand lane is `TRUTH`: bit 0 of a value that must be 0 or 1. Without a proof of this there is no verdict.
+- `lanewise` and `two_results` in [region_vector_ops.py](../../integration/region_vector_ops.py) write both for each lane.
+
+The pairs are `lanes_*` and `*_lanes` in [truth_cases.py](../../tests/truth_cases.py), and `vector_*_wide_*` in
+[shared_choice_cases.py](../../tests/shared_choice_cases.py) for an undefined register that one instruction reads two times.
+Stage 27-D closed this item. No item of this page waits for another stage.
 
 ## Acceptance cases
 

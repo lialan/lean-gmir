@@ -13,6 +13,7 @@ import legal_mir
 import legal_pairs
 import region_fixtures as fx
 import region_capture
+import region_program
 import region_replay
 import test_flags
 import truth_cases
@@ -67,6 +68,8 @@ def apply(code, outs, args, sizes):
     if any(type(a) is tuple for a in args):
         if op == "G_UNMERGE_VALUES":
             return list(args[0])
+        if op == "G_SHUFFLE_VECTOR":
+            return [tuple((args[0] + args[1])[int(k)] for k in re.search(r"shufflemask\((.*)\)", code)[1].split(","))]
         # Each lane alone. A scalar condition is the condition of each lane.
         count, = {len(a) for a in args if type(a) is tuple}
         rows = [apply(code, outs, [a[k] if type(a) is tuple else a for a in args], sizes) for k in range(count)]
@@ -189,10 +192,24 @@ class Reader(unittest.TestCase):
         cases = truth_cases.build()
         for name, side, want in (("select_compared", 0, ["TRUTH", "G_ZEXT"]), ("select_compared", 1, []),
                                  ("branch_compared", 0, ["TRUTH", "G_ZEXT"]), ("branch_compared", 1, []),
-                                 ("uadde", 0, ["TRUTH", "G_ZEXT"]), ("uaddo", 0, ["G_ZEXT"])):
+                                 ("uadde", 0, ["TRUTH", "G_ZEXT"]), ("uaddo", 0, ["G_ZEXT"]),
+                                 ("lanes_icmp", 0, ["G_ZEXT"] * 2), ("lanes_select_each", 0, ["TRUTH", "G_ZEXT"] * 2),
+                                 ("uadde_lanes", 0, ["TRUTH", "G_ZEXT"] * 2)):
             keys = [x["opKey"] for x in self.graph(cases[name][side])["instrs"]]
             with self.subTest(name, side=side):
                 self.assertEqual(sorted(k for k in keys if k in ("TRUTH", "G_ZEXT")), sorted(want))
+
+    def test_a_lane_needs_the_vector_content_of_the_target(self):
+        """AArch64ISelLowering.cpp: a true lane is all ones there, and a true scalar is 1. So only the scalar has a rule."""
+        arm = dict(triple="aarch64-unknown-linux-gnu", cpu="generic", features="")
+        cases = truth_cases.build()
+        for name in ("lanes_icmp", "lanes_select_each", "uaddo_lanes", "uadde_lanes"):
+            with self.subTest(name):
+                graph = self.graph(cases[name][0], **arm)
+                self.assertNotIn("TRUTH", [x["opKey"] for x in graph["instrs"]])
+                with self.assertRaises(region_program.Unsupported):
+                    region_program.Program(graph)
+        self.assertIn("TRUTH", [x["opKey"] for x in self.graph(cases["select_masked"][0], **arm)["instrs"]])
 
     def test_a_target_without_the_boolean_content_has_a_gap(self):
         """The reader knows the content for AMDGPU and AArch64. For another target a wide condition has no meaning."""

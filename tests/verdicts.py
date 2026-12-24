@@ -55,6 +55,10 @@ PAIRS = {"diff", "offline", "pass", "review", "validate"}
 CLAIMS = {"PROVED", "REFUTED", "REGIONS_PROVED", "REGIONS_REFUTED"}
 # Each status that states a proof or a refutation, also of a region.
 CLAIM = re.compile(r"([A-Z]+_)*(PROVED|REFUTED)")
+# The last name of a field that states an answer. Each other string is text of the input or a name, for example of a file.
+STATES = re.compile(r"(\w*[a-z])?(status|verdict|answer|result|context|outcome|conclusion|equivalence)", re.I)
+# A request with the mode of `verify --pr`. tests/reverse_requests.py runs it, because the command line has no such option.
+REVERSE = "--reverse-diagnostics"
 # The options of a command with a value that is not an input of the comparison.
 VALUED = {"--llc", "--base-llc", "--head-llc", "--run", "--certificate", "--inputs", "--output"}
 # The basis of each claim about a function, and the field of the manifest with the digest of its evidence.
@@ -245,7 +249,8 @@ def certified(row, raw, text):
         body = package["body"]
         if digest(body) != package["sha256"] or body["rewrite"].encode() != text:
             return ["the certificate is not that of the rewrite"]
-        same = [row["status"] == body["status"]]
+        one = "reverse" in row and row.get("conclusion") == "rewrite_refinement"
+        same = [row["status"] == (body["forward"] if one else body)["status"]]
         for k in ("forward", "reverse"):
             if k in row:
                 same += [row[k]["direction"] == k, row[k]["status"] == body[k]["status"],
@@ -259,8 +264,16 @@ def certified(row, raw, text):
 
 
 def stated(value):
-    """The path of each claim in a document."""
-    return [path for path, x in leaves(value) if isinstance(x, str) and CLAIM.fullmatch(x)]
+    """The path of each claim in a document: a field that states an answer, also at a place that nobody knows."""
+    def states(path):
+        name = next((k for k in reversed(path) if type(k) is not int), "status")
+        return STATES.fullmatch(name)
+    return [path for path, x in leaves(value) if isinstance(x, str) and CLAIM.fullmatch(x) and states(path)]
+
+
+def total(row):
+    """The status of a row with two directions. With the mode REVERSE the claim is the forward one."""
+    return row["forward"]["status"] if row.get("conclusion") == "rewrite_refinement" else verdict.equivalence(row["forward"], row["reverse"])
 
 
 def stray(kind, report):
@@ -374,7 +387,7 @@ def copies(kind, answer, report, own, texts):
     if report["summary"] != verdict.summary(rows, "supplied rewrites" if kind == "verify" else "requested comparison directions"):
         found.append("no answers for the summary")
     for name, row in enumerate(rows) if kind == "verify" else table.items():
-        if "forward" in row and "reverse" in row and row["status"] != verdict.equivalence(row["forward"], row["reverse"]):
+        if "forward" in row and "reverse" in row and row["status"] != total(row):
             found.append(f"{name}: the directions have another answer")
     return found
 
@@ -551,7 +564,11 @@ def plan(jobs, source, replay):
         rest = [str(source / x) if x.endswith(".mir") and "{" not in x else x.replace("{in}", str(source)) for x in rest]
         output = ["--output", "{out}"] if kind in PAIRS | {"verify"} else []
         settings = [f"{k}={v}" for k, v in job.get("env", {}).items()]
-        commands[name] = dict(argv=[*(["env", *settings] if settings else []), ".lake/build/bin/gmir", kind, *rest, *output])
+        program = [".lake/build/bin/gmir", kind]
+        if REVERSE in rest:
+            rest.remove(REVERSE)
+            program = [sys.executable, "-B", "-S", str(ROOT / "tests/reverse_requests.py")]
+        commands[name] = dict(argv=[*(["env", *settings] if settings else []), *program, *rest, *output])
         if replay and kind in PAIRS | {"verify"} and "--diff-only" not in rest:
             commands[name + ".replay"] = dict(argv=[".lake/build/bin/gmir", "replay", "--evidence", f"{{out:{name}}}", "--strict"],
                                               after=name)

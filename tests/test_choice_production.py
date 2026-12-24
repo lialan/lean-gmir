@@ -14,6 +14,7 @@ import unittest
 
 import choice_cases
 import choice_flows
+import legal_mir
 import region_fixtures as fx
 import region_replay
 from region_core import proofplan
@@ -35,7 +36,7 @@ REFUSED = {**dict.fromkeys(("c15_operand_mixed", "c15_operand_mixed_back"), "imp
 
 def run_pairs(here, cases, **form):
     """`gmir diff` and strict replay of the pairs: the report rows and the replayed manifests. `form` is for `fx.module`."""
-    return run_texts(here, [fx.module({n: c[side] for n, c in cases.items()}, **form) for side in (0, 1)])
+    return run_texts(here, [fx.module({n: legal_mir.wide(c[side]) for n, c in cases.items()}, **form) for side in (0, 1)])
 
 
 def run_texts(here, texts):
@@ -392,7 +393,6 @@ class Verifier(unittest.TestCase):
 
         The model pin checks the liveness of physical registers by default. An older llc needs the explicit property.
         """
-        tracked = "isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n"
         cases = choice_flows.build()
         with tempfile.TemporaryDirectory() as tmp:
             def verify(text):
@@ -401,7 +401,7 @@ class Verifier(unittest.TestCase):
                 return subprocess.run([LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
                                       capture_output=True, text=True)
             for side in (0, 1):
-                text = fx.module({n: c[side] for n, c in cases.items()}).replace(*tracked)
+                text = fx.module({n: c[side] for n, c in cases.items()})
                 self.assertEqual(text.count("tracksRegLiveness: true"), len(cases))
                 run = verify(text)
                 self.assertEqual(run.returncode, 0, run.stderr[:3000])

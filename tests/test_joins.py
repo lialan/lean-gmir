@@ -36,7 +36,7 @@ from flag_cases import OPEN, PROVED, REFUTED
 from mir import Invalid, assertion_size
 from region_core.canon import RegionError
 from region_graph import check_operands
-from slots import each
+from slots import each, slot
 from test_control import AXIOMS, run
 from test_flags import SAMPLES, TRAP, allowed, registers
 from test_region_choice import Reference, reference_allows, shared_entries
@@ -194,9 +194,19 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 self.assertTrue(reasons)
                 for found in reasons.values():
                     self.assertEqual(sorted(found), blocks)
-        # The edge condition `x < 16` is in the reason of one edge only.
-        rows = self.load("join_edge_and_mask")[0]["joins"]
-        self.assertTrue(any(r["conds"] for r in rows) or any(r["defs"] for r in rows))
+        # F27-066: `x & 63` gives the fact on the edge from bb.1, and the condition `x < 16` that is true gives it on the edge from bb.2.
+        doc, graphs, _ = self.load("join_edge_and_mask")
+        keys = {x["id"]: x["opKey"] for x in graphs["old"]["instrs"]}
+        rows = {r["from"]: r for r in doc["joins"]}
+        self.assertEqual((len(doc["joins"]), sorted(rows)), (2, [1, 2]))
+        (kind, condition, taken), = rows[2]["conds"]
+        self.assertEqual((rows[1]["conds"], kind, taken), ([], "edge", True))
+        # A register has the number of its instruction here, because each instruction before the branch has one result.
+        self.assertEqual(graphs["old"]["instrs"][condition]["opKey"], "G_ICMP:ult")
+        defs = {b: {(x[1], keys[f"bb.{x[1]}/{x[2]}"]) for x in r["defs"]} for b, r in rows.items()}
+        self.assertIn((1, "G_AND"), defs[1])     # A definition that the statement does not need can stand beside it.
+        self.assertLessEqual({(0, "G_ICMP:ult"), (2, "COPY")}, defs[2])
+        self.assertNotIn((1, "G_AND"), defs[2])
         for name in ("upstream_two", "assert_in_arm", "assert_align_in_arm"):
             self.assertTrue(any(self.load(name)[0]["facts"]), name)
 
@@ -532,13 +542,16 @@ class Combiner(unittest.TestCase):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
                 doc, graphs, jobs = evidence(self.path(name))
-                self.assertEqual(region_program.check(doc, graphs, jobs)["theorem"], region_program.THEOREM)
+                with slot():      # `each` gave its slots back, and Lean is one more job.
+                    checked = region_program.check(doc, graphs, jobs)
+                self.assertEqual(checked["theorem"], region_program.THEOREM)
                 instances = json.loads((self.path(name) / "instances.json").read_text())["instances"]
                 self.assertIsNone(combiner_cases.missing_context(name, row, doc, instances, graphs["old"]))
 
-    def test_an_inverted_branch_gives_no_wrong_verdict(self):
-        """The aligner can pair two similar arms the wrong way. The change is correct, so it is never refuted."""
-        self.assertNotEqual(self.rows["masked_join_inverted"]["status"], REFUTED)
+    def test_an_inverted_branch_is_proved(self):
+        """The aligner can pair two similar arms the wrong way. The other pairing has equal gaps, and it gets a turn (F27-064)."""
+        row = self.rows["masked_join_inverted"]
+        self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
 
     def test_the_combiner_keeps_a_mask_that_counts(self):
         text = (self.root / "out/0-head.mir").read_text()

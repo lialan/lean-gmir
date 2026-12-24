@@ -177,8 +177,7 @@ def build():
         add(f"samesign_added_{ty}", REFUTED, cmp("ult", ""), cmp("ult"))
         add(f"samesign_signed_{ty}", PROVED, cmp("ult"), cmp("slt"))
         add(f"samesign_signed_plain_{ty}", REFUTED, cmp("ult", ""), cmp("slt", ""))
-    # Lanes: `samesign` is about each lane, and one wide scalar condition selects a complete vector. A lane of a condition with
-    # more than one bit has no rule.
+    # Lanes: `samesign` is about each lane, and one wide scalar condition selects a complete vector.
     lanes = ("%a:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\n%b:_(<2 x i32>) = G_BUILD_VECTOR %y(i32), %z(i32)\n")
     both_lanes = "\n%r:_(i32), %s:_(i32) = G_UNMERGE_VALUES %v(<2 x i32>)"
     order = lanes + "%c:_(<2 x i1>) = {}G_ICMP intpred({}), %a(<2 x i32>), %b\n%v:_(<2 x i32>) = G_ZEXT %c(<2 x i1>)" + both_lanes
@@ -190,6 +189,38 @@ def build():
     add("lanes_select_wrong", REFUTED, lanes + wide + whole.format("i32", "a", "b"), lanes + bit + whole.format("i1", "b", "a"), "%r", "%s")
     add("lanes_select_free", OPEN, lanes + "%c:_(i32) = COPY %z(i32)\n" + whole.format("i32", "a", "b"),
         lanes + "%c:_(i1) = G_TRUNC %z(i32)\n" + whole.format("i1", "a", "b"), "%r", "%s")
+    # A lane of more than one bit is 0 or 1 on AMDGPU, as a scalar (SIISelLowering.cpp, setBooleanVectorContents).
+    pairs_ = lanes + "%ones:_(<2 x i32>) = G_BUILD_VECTOR %one(i32), %one(i32)\n"
+    tested = "%c:_(<2 x {}>) = G_ICMP intpred(ult), %a(<2 x i32>), %b\n"
+    lane_wide, lane_bit = pairs_ + tested.format("i32"), pairs_ + tested.format("i1")
+    as_is, extended_ = "%v:_(<2 x i32>) = COPY %c(<2 x i32>)" + both_lanes, "%v:_(<2 x i32>) = G_{}EXT %c(<2 x i1>)" + both_lanes
+    both("lanes_icmp", lane_wide + as_is, lane_bit + extended_.format("Z"), "%r", "%s")
+    add("lanes_icmp_sign_extended", REFUTED, lane_wide + as_is, lane_bit + extended_.format("S"), "%r", "%s")
+    add("lanes_icmp_i16", PROVED, pairs_ + tested.format("i16") + "%v:_(<2 x i32>) = G_ZEXT %c(<2 x i16>)" + both_lanes,
+        lane_bit + extended_.format("Z"), "%r", "%s")
+    each = "%v:_(<2 x i32>) = G_SELECT %c(<2 x {}>), %{}, %{}" + both_lanes
+    both("lanes_select_each", lane_wide + each.format("i32", "a", "b"), lane_bit + each.format("i1", "a", "b"), "%r", "%s")
+    add("lanes_select_each_wrong", REFUTED, lane_wide + each.format("i32", "a", "b"), lane_bit + each.format("i1", "b", "a"), "%r", "%s")
+    turned = tested.format("i1").replace("%c:", "%d:") + "%c:_(<2 x i1>) = G_SHUFFLE_VECTOR %d(<2 x i1>), %d, shufflemask(1, 0)\n"
+    add("lanes_select_each_other_lane", REFUTED, lane_wide + each.format("i32", "a", "b"), pairs_ + turned + each.format("i1", "a", "b"),
+        "%r", "%s")
+    low, narrow_ = "%c:_(<2 x i32>) = G_AND %b, %ones\n", "%c:_(<2 x i1>) = G_TRUNC %b(<2 x i32>)\n"
+    both("lanes_select_each_masked", pairs_ + low + each.format("i32", "a", "b"), pairs_ + narrow_ + each.format("i1", "a", "b"), "%r", "%s")
+    add("lanes_select_each_free", OPEN, pairs_ + "%c:_(<2 x i32>) = COPY %b(<2 x i32>)\n" + each.format("i32", "a", "b"),
+        pairs_ + narrow_ + each.format("i1", "a", "b"), "%r", "%s")
+    for kind in KINDS:
+        name, chain = f"{kind.lower()}_lanes", kind.endswith("E")
+        # The observed value has both results in different places.
+        use = "%t:_(<2 x i32>) = G_{}\n%m:_(<2 x i32>) = G_MUL %t, %b\n%v:_(<2 x i32>) = G_XOR %w, %m" + both_lanes
+        head = pairs_ + ("%u:_(<2 x i32>) = G_AND %b, %ones\n" if chain else "")
+        old = head + f"%w:_(<2 x i32>), %o:_(<2 x i32>) = G_{kind} %a, %b{', %u' if chain else ''}\n" + use.format("ADD %o, %ones")
+        one = head + ("%i:_(<2 x i1>) = G_TRUNC %u(<2 x i32>)\n" if chain else "")
+        one += f"%w:_(<2 x i32>), %p:_(<2 x i1>) = G_{kind} %a, %b{', %i' if chain else ''}\n%o:_(<2 x i32>) = G_{{}}EXT %p(<2 x i1>)\n"
+        both(name, old, one.format("Z") + use.format("ADD %o, %ones"), "%r", "%s")
+        add(name + "_sign_extended", REFUTED, old, one.format("S") + use.format("ADD %o, %ones"), "%r", "%s")
+        if chain:
+            add(name + "_free_carry", OPEN, old.replace("G_AND %b, %ones", "COPY %b(<2 x i32>)"), one.format("Z").replace(
+                "%u:_(<2 x i32>) = G_AND %b, %ones\n", "").replace("%u(", "%b(") + use.format("ADD %o, %ones"), "%r", "%s")
 
     # The metadata is about speed only.
     hint = bit + "%r:_(i32) = {}G_SELECT %c(i1), %{}, %{}"

@@ -13,9 +13,10 @@ function is thus a claim about its executions in the range, and it must say why 
   behavior that LLVM states, so it is not an operand outside the range.
 * `Program.RefinesInRange` and `ChoiceProgram.RefinesInRange` are the claims of a proof: the contract in
   each reading of a poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean), and `InRange` for BOTH sides.
-* `Program.RefutedInRange` and `ChoiceProgram.RefutedInRange` are the claims of a refutation: the contract
-  holds in no reading, and in the counterexample each such operation of BOTH sides has defined operands
-  in the range. So no unspecified result takes part in it.
+* `Program.RefutedInRange` and `ChoiceProgram.RefutedInRange` are the claims of a refutation. They name the entry state of
+  the counterexample, and with choices also the target execution: the contract for this state holds in no reading, and in
+  the counterexample each such operation of BOTH sides has defined operands in the range. So no unspecified result
+  takes part in it. Each claim denies the contract for all states (`Program.RefutedInRange.not_refines`).
 
 `rangesOK` decides `InRange` with a certificate: for each block, bounds of registers and comparisons that
 hold at its entry. The search proposes them. The kernel computes the bounds after each instruction, also
@@ -137,11 +138,29 @@ theorem ChoiceProgram.RefinesInRange.refines {old new : ChoiceProgram} (h : old.
 
 /-- The claim of a refutation at the entry state `z`. -/
 def Program.RefutedInRange (old new : Program) (z : Regs) : Prop :=
-  ¬ old.RefinesInSome new ∧ old.withChoices.DecidedAt z ∧ new.withChoices.DecidedAt z
+  ¬ old.RefinesInSomeAt new z ∧ old.withChoices.DecidedAt z ∧ new.withChoices.DecidedAt z
 
 /-- The claim of a refutation of the total conclusion. `z` is an admissible input. -/
 def Program.TotalRefutedInRange (old new : Program) (adm : Regs → Prop) (z : Regs) : Prop :=
-  ¬ old.TotalInSome new adm ∧ old.withChoices.DecidedAt z ∧ new.withChoices.DecidedAt z
+  adm z ∧ ¬ old.TotalInSomeAt new z ∧ old.withChoices.DecidedAt z ∧ new.withChoices.DecidedAt z
+
+/-- A counterexample at one entry state denies the contract in each reading. -/
+theorem Program.RefutedInRange.not_refines {old new : Program} {z : Regs} (h : old.RefutedInRange new z) (r : Reading) :
+    ¬ (old.read r).Refines (new.read r) := fun g => h.1 ⟨r, by
+  intro x e
+  cases e
+  exact g _ trivial⟩
+
+theorem Program.TotalRefutedInRange.not_total {old new : Program} {adm : Regs → Prop} {z : Regs}
+    (h : old.TotalRefutedInRange new adm z) (r : Reading) : ¬ (old.read r).Total (new.read r) adm := fun g => h.2.1 ⟨r, by
+  refine ⟨?_, ?_⟩
+  · refine ⟨⟨z, rfl⟩, ?_⟩
+    intro x e
+    cases e
+    exact g.1.2 _ h.1
+  · intro x e
+    cases e
+    exact g.2 _ h.1⟩
 
 /-! ## Bounds and comparisons -/
 
@@ -855,8 +874,12 @@ where
       | some t => alongInsts A ns.tail t
 
 /-- The claim of a refutation at the entry state `z`. Each source execution is examined, and the target
-    execution with the choices `coins`. -/
+    execution with the choices `coins`. No source execution allows what this target execution shows. -/
 def ChoiceProgram.RefutedInRange (old new : ChoiceProgram) (z : Regs) (coins : List (List Nat)) : Prop :=
-  ¬ old.RefinesInSome new ∧ old.DecidedAt z ∧ new.plainEdges = true ∧ new.decidedAlong coins (Program.init z) = true
+  ¬ old.AllowsInSomeAt new z coins ∧ old.DecidedAt z ∧ new.plainEdges = true ∧
+    new.decidedAlong coins (Program.init z) = true
+
+theorem ChoiceProgram.RefutedInRange.not_refines {old new : ChoiceProgram} {z : Regs} {coins : List (List Nat)}
+    (h : old.RefutedInRange new z coins) : ¬ old.RefinesInSome new := fun g => h.1 (g.allows z coins)
 
 end GMIR

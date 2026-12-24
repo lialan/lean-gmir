@@ -28,6 +28,8 @@ from region_program import can_trap, is_site, programs, signature, target
 
 # The size of one local statement. More facts than this do not help a proof that needs a few of them.
 DEFINITIONS, CONDITIONS = 24, 8
+# The number of PHIs that are compared with another PHI of their block, and how often the groups of equal PHIs can split.
+EQUAL, SPLITS = 64, 4
 
 
 class Available:
@@ -57,6 +59,57 @@ class Available:
                 self.add(ref, [r])
         if any(self.values.values()):
             self.start = self.solve()
+        self.equal_phis()
+
+    def equal_phis(self):
+        """Add the facts that a PHI is equal to an earlier PHI of its block.
+
+        The first guess is that all PHIs of one width are equal. An edge that gives two of them different terms divides
+        their group. The facts of the guess hold at a backedge, so the result is an induction like that of the ranges.
+        """
+        into, leader = {}, {}
+        for b in range(len(self.blocks)):
+            for slot, (to, phis, _) in enumerate(self.edges(b)):
+                into.setdefault(to, []).append((b, slot))
+                first = {}
+                for w, dst, _ in phis:
+                    if (w, dst) not in leader:
+                        leader[w, dst] = first.setdefault(w, dst), to
+        follow = {r: x for r, x in leader.items() if x[0] != r[1]}
+        if not 0 < len(follow) <= EQUAL:
+            return
+        plain = {r: self.values.get(r, []) for r in follow}
+        for rest in range(SPLITS, -1, -1):
+            for r, (other, _) in follow.items():
+                ref = "value", *r, "COPY", other
+                self.add(ref, [r, (r[0], other)])
+                self.values[r] = [ref, *plain[r]]
+            self.start = self.solve()
+            wrong = [r for r, (other, to) in follow.items()
+                     if not all(self.joint(b, slot, r, other)[0] for b, slot in into[to])]
+            if not wrong:
+                return
+            heads = {}
+            for r in wrong:
+                self.values[r] = plain[r]
+                other, to = follow.pop(r)
+                head = heads.setdefault((r[0], other, to), r[1])
+                if head != r[1] and rest:
+                    follow[r] = head, to
+        # The last guess was wrong somewhere, and a fact that stays can rest on it.
+        for r in follow:
+            self.values[r] = plain[r]
+        self.start = self.solve()
+
+    def joint(self, b, slot, r, other):
+        """Whether an edge gives two PHIs one term, with the definitions and the inputs of this term."""
+        _, phis, edge = self.edges(b)[slot]
+        atoms = [next(x[2] for x in phis if x[:2] == (r[0], n)) for n in (r[1], other)]
+        defs, _ = self.context(b, len(self.blocks[b][0]), [(a[2], a[1]) for a in atoms if a[0] == "in"], edge)
+        terms, state = Expressions(), {}
+        terms.run(map(self.instruction, defs), state)
+        one, two = (("lit", f"i{a[1]}", a[2]) if a[0] == "lit" else state.get((a[2], a[1]), ("in", (a[2], a[1]))) for a in atoms)
+        return one == two, defs, [list(x) for x in dict.fromkeys(statement.walk(terms.table, [one])[1])]
 
     def add(self, ref, registers):
         if ref not in self.number:
@@ -131,7 +184,11 @@ class Available:
             size = sum(x is not None for x in defined.values()) + sum(x[0] == "value" for x in order)
             if found is None or size >= limit:
                 defined[r] = None
-                order.extend(x for x in self.values.get(r, ()) if x in here)
+                found = [x for x in self.values.get(r, ()) if x in here]
+                for x in found:
+                    if x[3] == "COPY":
+                        close((r[0], x[4]), limit)      # The facts of the other PHI are then facts of this one.
+                order.extend(found)
                 return
             defined[r] = found
             for x in reads(self.instruction(found)):
@@ -140,16 +197,8 @@ class Available:
         for r in registers:
             close(r, DEFINITIONS)
         conditions, rest = [], sorted((x for x in here if x[0] == "edge"), key=lambda x: self.number[x])
-        while len(conditions) < CONDITIONS:
-            # A condition matters if it shares a register that is no constant with the rest of the statement.
-            known = {r for r, x in defined.items() if x is None or literal(self.instruction(x)) is None}
-            found = next((x for x in rest if self.below((1, x[1]), here) & known), None)
-            if found is None:
-                break
-            rest.remove(found)
-            conditions.append(found)
-            close((1, found[1]), 2 * DEFINITIONS)
-        # No execution arrives here if two conditions contradict each other. This matters for each statement.
+        # No execution arrives here if two conditions contradict each other. This matters for each statement, so these
+        # conditions come before the limit.
         for c, taken in self.ranges.contradiction([x[1:] for x in rest]):
             conditions.append(("edge", c, taken))
             rest.remove(conditions[-1])
@@ -185,6 +234,11 @@ class Available:
         if key not in self.reasons:
             _, phis, edge = self.edges(b)[slot]
             _, w, r, op, n = ref
+            if op == "COPY":
+                _, defs, base = self.joint(b, slot, (w, r), n)
+                self.reasons[key] = {"from": b, "slot": slot, "fact": list(ref), "defs": [list(x) for x in defs], "conds": [],
+                                     "base": base, "certificate": None}, None
+                return self.reasons[key]
             atom = next(x[2] for x in phis if x[:2] == (w, r))
             row = {"from": b, "slot": slot, "fact": list(ref), "defs": [], "conds": [], "base": [], "certificate": None}
             text = None

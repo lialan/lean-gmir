@@ -10,9 +10,10 @@ document says so (`FactFlow.mk`), and that each contextual statement is the stat
 * `composition.joins`             the reasons for the facts about PHIs (region_joins.py)
 * `composition.contexts`          the certificates of these local statements
 """
-from region_core.canon import require
+from region_core.canon import expand, require
 
 import region_joins
+import region_reads
 from mir import conditions
 
 FIELDS = {"region", "defs", "conds", "base"}
@@ -88,8 +89,7 @@ class Facts:
         """The equation of each named instruction, and the facts at the start of each block."""
         out = [f"def {name} : Inst := {self.lean_inst(self.blocks[b][0][k])}" for (b, k), name in sorted(self.names.items())]
         out += [f"def {name} : Inst := {self.lean_inst(region_joins.instruction(ref))}" for ref, name in self.values.items()]
-        arms = " ".join(f"| {b} => {self.list(refs)}" for b, refs in enumerate(self.start))
-        return [*out, f"def P : Nat → List Inst := fun pc => match pc with {arms} | _ => []"]
+        return [*out, f"def P : Nat → List Inst := {region_reads.by_block(map(self.list, self.start), '[]')}"]
 
     @staticmethod
     def origins(before, after, made=lambda ref: None, edge=None):
@@ -183,7 +183,38 @@ def certificates(doc):
     listed = doc.get("contexts", [])
     require(("facts" in doc) == ("contexts" in doc), "composition.contexts")
     names = [x["certificate"] for x in listed]
-    used = {s["context"]["region"]: s["certificate"] for b in doc["blocks"] for s in b["steps"] if "context" in s}
+    steps = [s for b in doc["blocks"] for s in b["steps"] if "context" in s]
+    used = {s["context"]["region"]: s["certificate"] for s in steps}
+    require(len(used) == len(steps), "composition.contexts names a region of two steps")
     used.update(region_joins.certificates(doc))
     require(used == {x["region"]: x["certificate"] for x in listed} and len(listed) == len(used), "composition.contexts")
     return names
+
+
+def owned(doc, graphs, regions):
+    """Check that each step with facts belongs to the region that it names.
+
+    Lean checks the instructions of a step and not the name. The step can have no instruction of another region, and it must
+    have an instruction or an output of its own. `region_facts.peel` and `absorb` can move an instruction out of a region or
+    give it one that no region has, so the lists are not equal.
+    """
+    import region_program    # It imports this file.
+    sides = region_program.steps_of(doc, graphs, region_program.programs(graphs))
+    owner = {side: {i: r["id"] for r in regions for i in expand(r[key]["coveredIds"], len(graphs[side]["instrs"]))}
+             for side, key in (("old", "source"), ("new", "target"))}
+    places = {side: {at: item[0] for item, at in prog.where.items()} for side, prog in sides.items()}
+
+    def number(side, name):
+        return region_program.location(name[6:]) if name.startswith("entry/") else sides[side].names[name]
+    outputs = {r["id"]: {(region_program.width(p["type"]), number("old", p["old"]), number("new", p["new"]))
+                         for x in r["exits"] for p in x["outputs"]} for r in regions}
+    for b, block in enumerate(doc["blocks"]):
+        at = dict(old=0, new=0)
+        for step in block["steps"]:
+            found = {owner[s].get(places[s].get((b, k))) for s in at for k in range(at[s], at[s] + step[s])} - {None}
+            at = {s: at[s] + step[s] for s in at}
+            if "context" in step:
+                name = step["context"]["region"]
+                require(name in outputs and found <= {name}, "composition step context.region has code of another region")
+                require(found or outputs[name] & set(map(tuple, step["outs"])),
+                        "composition step context.region has no code and no output of the region")

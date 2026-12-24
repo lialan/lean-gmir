@@ -249,6 +249,8 @@ class Indexed(FormPairs, unittest.TestCase):
 class Vectors(FormPairs, unittest.TestCase):
     """The vector loads of 28A13 to 28A15, and the sizes that no row supports."""
     IDS = ("28A13.vector", "28A14.vector", "28B04.odd")
+    # MachineVerifier rejects a load with two memory operands.
+    ILLEGAL = ("vector_gap_two", "vector_gap_two_new")
     REASON = dict(volatile="volatile-effect", atomic="atomic-effect", two="multiple-memory-operands",
                   invariant="unmodeled-memory-attribute")
 

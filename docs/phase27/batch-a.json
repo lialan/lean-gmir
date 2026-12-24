@@ -1313,13 +1313,15 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 0
+   },
    "joins": 0,
    "reason": null,
-   "scope": "ValueSlice",
-   "status": "REGIONS_REFUTED",
-   "theorem": null
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
   },
   "power_or_zero": {
    "conclusion": "behavioral_refinement",
@@ -1880,13 +1882,15 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr1": 0
+   },
    "joins": 0,
    "reason": null,
-   "scope": "ValueSlice",
-   "status": "REGIONS_REFUTED",
-   "theorem": null
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
   },
   "zext_and_127": {
    "conclusion": "behavioral_refinement",

@@ -7,12 +7,13 @@ MIR instructions as several graph instructions, and all of them must read this v
 
     same     the new side has the result of the old side for each choice. Independent values for the two reads could give another one
     differs  one shared value gives another result
+    free     the pair is correct, also for independent values. It shows that the form has a proof
     refused  the reader refuses the form, because the graph does not keep the relation of the reads, or because the pin does not
              say how many values the readers of its result see
 
 OPEN: the pair is correct where the instruction has a meaning. A condition or a carry input of 32 bits that is neither 0 nor 1 has
 none (docs/families/truths.md), and the same is true for a field outside its register. An undefined register can have such a
-value. So no proof exists, and no refutation may exist.
+value. So no proof exists, and no refutation may exist. The same answer is for a correct pair with a division by such a register.
 """
 import region_fixtures as fx
 
@@ -62,6 +63,22 @@ def build():
     merge = "%r:_(i32) = G_MERGE_VALUES {0}(i16), {0}(i16)"
     add("merge_same", PROVED, half + merge.format("%u"), half + frozen.format("i16") + merge.format("%f"))
     add("merge_differs", REFUTED, half + merge.format("%u"))
+    # A division reads the register as the dividend and as the divisor. The value 0 is undefined behavior, on both sides of the
+    # correct pair. This pair has no proof: a region with a choice needs a new side without a trap (`need-stronger-fact`). A result
+    # pair with two readers is refused, as for a carry.
+    for sign in "US":
+        code_, key = f"%s:_(i32), %c:_(i32) = G_{sign}DIVREM {{0}}, {{0}}\n", f"{sign.lower()}divrem"
+        quotient = "%r:_(i32) = G_XOR %s, %z"
+        add(f"{key}_quotient_same", OPEN, f"{U32}\n{zero}\n" + code_.format("%u") + quotient,
+            f"{U32}\n{zero}\n{frozen.format('i32')}" + code_.format("%f") + quotient)
+        add(f"{key}_quotient_differs", REFUTED, f"{U32}\n{zero}\n" + code_.format("%u") + quotient)
+        add(f"{key}_both_refused", REFUSED, f"{U32}\n" + code_.format("%u") + "%r:_(i32) = G_ADD %s, %c")
+    # The parts of a value. The reader writes one shift and one truncation for each part, and all of them read one value.
+    halves = "%s:_(i16), %c:_(i16) = G_UNMERGE_VALUES {}(i32)\n"
+    first = "%r:_(i32) = G_ZEXT %s(i16)"
+    add("unmerge_free", PROVED, f"{U32}\n{halves.format('%u')}{first}", f"{U32}\n{frozen.format('i32')}{halves.format('%f')}{first}")
+    add("unmerge_differs", REFUTED, f"{U32}\n{halves.format('%u')}{first}")
+    add("unmerge_both_refused", REFUSED, f"{U32}\n{halves.format('%u')}%r:_(i32) = G_MERGE_VALUES %s(i16), %c(i16)")
     # Fields. Bit x of the number x is 0 for each x below 32, and the low x bits of it are x.
     add("field_same", OPEN, f"{U32}\n{one}\n%r:_(i32) = G_UBFX %u, %u(i32), %o")
     add("field_differs", REFUTED, f"{U32}\n{zero}\n%r:_(i32) = G_UBFX %u, %z(i32), %u")
@@ -77,6 +94,16 @@ def build():
     add("vector_and_differs", REFUTED, f"{VEC}\n%r:_(<2 x i32>) = G_AND %u, %u", two, "<2 x i32>")
     add("vector_element_differs", REFUTED, f"{U32}\n{two.replace('%r', '%v')}\n%r:_(<2 x i32>) = G_INSERT_VECTOR_ELT %v, %u(i32), %u(i32)",
         two, "<2 x i32>")
+    # Lanes of a truth value with 32 bits: one graph instruction for the condition or the comparison, and one that uses it.
+    ones = f"{one}\n%w:_(<2 x i32>) = G_BUILD_VECTOR %o(i32), %o(i32)"
+    zeros = two.replace("%r", "%v")
+    picked = f"{VEC}\n{zeros}\n{ones}\n%r:_(<2 x i32>) = G_SELECT %u(<2 x i32>), {{}}, %u"
+    add("vector_select_wide_same", OPEN, picked.format("%v"), two, "<2 x i32>")
+    add("vector_select_wide_differs", REFUTED, picked.format("%w"), two, "<2 x i32>")
+    for op, end, want in (("UADDE", "same", OPEN), ("USUBE", "differs", REFUTED)):
+        add(f"vector_{op.lower()}_wide_{end}", want, f"{VEC}\n%s:_(<2 x i32>), %r:_(<2 x i32>) = G_{op} %u, %u, %u", two, "<2 x i32>")
+    for end, predicate, want in (("same", "ne", PROVED), ("differs", "eq", REFUTED)):
+        add(f"vector_icmp_wide_{end}", want, f"{VEC}\n%r:_(<2 x i32>) = G_ICMP intpred({predicate}), %u(<2 x i32>), %u", two, "<2 x i32>")
     # A cast compares the pointer with null and also moves it, and `nusw` reads the address and the offset two times. The reader gives
     # a pointer register without a value no meaning. The graph has a COPY for G_INTTOPTR and for a promise about 1 byte, and a COPY is no
     # use of its operand, so these forms have a gap.

@@ -21,11 +21,76 @@ for p in ("integration", "region-core/python"):
 LAYOUT = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
 
 
+REGISTER = re.compile(r"\$([a-z]+\d+(?:_[a-z]+\d+)*)\b")
+
+
+def uses(line):
+    """(registers that the line reads, registers that it writes), one name for each part of a tuple."""
+    left, equal, code = line.partition(" = ")
+    if line.startswith(("liveins:", "successors:", ";")):
+        return [], []
+    # The registers that a call or a return defines are no inputs.
+    read = re.sub(r"\b(?:implicit-def|def)(?: dead)? \$\w+", "", code if equal else line)
+    # A half such as $vgpr0_lo16 needs the complete register.
+    return ([f"${x}" for name in REGISTER.findall(text) for x in name.split("_") if x not in ("lo16", "hi16")] for text in (read, left if equal else ""))
+
+
+def live_ins(lines):
+    """The registers that each block of a function needs from its predecessors or from the caller: label -> list."""
+    blocks, order = {}, []
+    for s in (x.strip() for x in lines):
+        if m := re.match(r"(bb\.\d+)[^:]*:$", s):
+            order.append(m[1])
+            blocks[m[1]] = []
+        else:
+            blocks[order[-1]].append(s)
+    reads, writes, after = {}, {}, {}
+    for k, name in enumerate(order):
+        found, done = {}, set()
+        for s in blocks[name]:
+            read, written = uses(s)
+            found.update(dict.fromkeys(x for x in read if x not in done))
+            done.update(written)
+        reads[name], writes[name] = found, done
+        code = [s for s in blocks[name] if not s.startswith(("liveins:", "successors:", ";"))]
+        after[name] = [x for s in blocks[name] if s.startswith(("successors:", "G_BR")) for x in re.findall(r"%(bb\.\d+)", s)]
+        if not (code and code[-1].startswith(("G_BR ", "S_ENDPGM", "SI_RETURN"))) and k + 1 < len(order):
+            after[name].append(order[k + 1])
+    while True:
+        size = sum(map(len, reads.values()))
+        for name in reversed(order):
+            for x in after[name]:
+                reads[name].update(dict.fromkeys(r for r in reads.get(x, ()) if r not in writes[name]))
+        if sum(map(len, reads.values())) == size:
+            return {name: list(x) for name, x in reads.items()}
+
+
+def read_first(lines):
+    """The registers that a function reads before it writes them on some path."""
+    return next(iter(live_ins(lines if lines[0].strip().startswith("bb.") else ["bb.0:", *lines]).values()))
+
+
+def with_inputs(lines):
+    """The body with the live-in registers of each block, as MachineVerifier needs them. A list in the text stays."""
+    lines, lists, out = [s.strip() for s in lines], live_ins(lines), []
+    starts = [k for k, s in enumerate(lines) if s.startswith("bb.")]
+    for a, b in zip(starts, [*starts[1:], len(lines)]):
+        head, own = lines[a], lines[a + 1:b]
+        used = lists[re.match(r"bb\.\d+", head)[0]]
+        if used and not any(s.startswith("liveins:") for s in own):
+            own.insert(int(bool(own) and own[0].startswith("successors:")), "liveins: " + ", ".join(used))
+        out += [head, *own]
+    return out
+
+
 def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amdgcn-amd-amdhsa", banked=False,
-           legalized=True):
+           legalized=False, inputs=True):
     """`functions` maps a name to body lines. The printed form equals llc.
 
-    `legalized` says that the snapshot comes from after the legalizer, so AMDGPU has each operation in its legal form.
+    `legalized` says that the snapshot comes from after the legalizer, so AMDGPU has each operation in its legal form. The
+    tables have narrow additions and integer divisions, which the legalizer does not keep, so the default is a snapshot before it.
+    The entry block declares each physical register that the function reads. `inputs=False` leaves this list out: such a
+    text is no legal MIR, and only a test of the reader uses it.
     """
     ir = "".join(f"  define void @{n}() #0 {{\n    unreachable\n  }}\n" for n in functions)
     text = (f'--- |\n  target datalayout = "{LAYOUT}"\n  target triple = "{triple}"\n{ir}'
@@ -34,9 +99,12 @@ def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amd
         lines = lines.strip("\n").splitlines() if isinstance(lines, str) else lines
         if not lines[0].lstrip().startswith("bb."):
             lines = ["bb.0:", *lines]
+        if inputs:
+            lines = with_inputs(lines)
         body = "".join(("  " if s.lstrip().startswith("bb.") else "    ") + s.strip() + "\n" for s in lines)
         text += (f"---\nname:            {name}\nlegalized:       {str(legalized).lower()}\nregBankSelected: {str(banked).lower()}\n"
-                 f"selected:        false\nfailedISel:      false\nisSSA:           true\nbody:             |\n{body}...\n")
+                 f"selected:        false\nfailedISel:      false\nisSSA:           true\n{'tracksRegLiveness: true' + chr(10) if inputs else ''}"
+                 f"body:             |\n{body}...\n")
     return text
 
 
@@ -301,7 +369,9 @@ def projected():
     small = pairs()
     sources = {"SA01/chain": saved("chain-n10"), "SA01/count_mask": saved("count-mask")}
     for case, name in (("two_consumers", "two_consumers_wrong"), ("suffix", "suffix_mask")):
-        sources["SA04/" + case] = {k: module(dict(f=small[name][i])) for i, k in enumerate(("before", "after"))}
+        # The public files have a frozen digest. They keep the text that they were made from.
+        sources["SA04/" + case] = {k: module(dict(f=small[name][i]), legalized=True, inputs=False)
+                                   for i, k in enumerate(("before", "after"))}
     for path, texts in sources.items():
         for side, key in (("old", "before"), ("new", "after")):
             name = re.search(r"^name: +(\S+)", texts[key], re.M)[1]

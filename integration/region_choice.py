@@ -395,12 +395,12 @@ def lean_plan(expr, w):
         require(type(a) is list and len(a) in (3, 4), "composition plan operand")
         # The width is the second field of a literal and the third field of the others.
         texts.append(lean_plan(a, a[1] if a[0] == "lit" else a[2]))
-    name, _, slot = key.partition("#")
+    name, numbered, slot = key.partition("#")
     op, extra = declared(key)
     require(families.exact(name) and len(texts) == op.operands, "composition plan operation")
     # No integer of this model has an offset of more than three digits.
     require(not extra.isdecimal() or len(extra) <= 3, "composition plan operation")
-    if "#" in key:
+    if numbered:        # `G_UADDO#` without a number is not the result 0.
         # Lean compares the rule with the certificate, so a slot that the operation does not have fails there too.
         # An empty slot is an error and not slot 0.
         slots = len(op.lean) if type(op.lean) is tuple else PARTS

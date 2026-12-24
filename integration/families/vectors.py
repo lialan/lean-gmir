@@ -11,9 +11,7 @@ from family import Family, Strategy
 def lower(graph, source):
     import region_graph     # Both read the families.
     import region_vector
-    if source is None:
-        return region_vector.lower(graph, index=None, little=None)
-    return region_vector.lower(graph, region_graph.index_width(source.text), region_graph.little_endian(source.text))
+    return region_vector.lower(graph, **region_graph.lane_rules(source))
 
 
 def pair(old, new):

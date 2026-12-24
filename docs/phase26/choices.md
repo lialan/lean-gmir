@@ -168,7 +168,10 @@ has no fixed value, because its operand can be poison or have no value.
   does not cover a target that diverges.
 - The simulation has one source block for each target block. It does not prove a
   freeze that moves from one block to a later block.
-- Vector, pointer and floating-point sites are not modeled.
+- A site is a bit pattern with an integer width. `G_IMPLICIT_DEF`, `G_FREEZE`, `IMPLICIT_DEF` and an `undef` operand can have a
+  scalar floating-point register: the site gives its bits, and no floating-point rule is used. A vector has one site for each lane
+  ([vectors.md](../phase27/vectors.md)). A pointer has no site. A free result of floating-point arithmetic, for example the bits of a
+  NaN, is another kind of site ([floats.md](../families/floats.md)).
 
 ## Production
 

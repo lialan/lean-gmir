@@ -76,3 +76,30 @@ def evaluate(key, w):
             back = a & mask(key, w)
         return a if a == back else None
     return run
+
+
+EXTENSIONS = ("G_ASSERT_ZEXT", "G_ASSERT_SEXT")
+BANKS = ("sgpr", "vgpr", "agpr", "vcc")     # AMDGPURegisterBanks.td
+
+
+def bank(name):
+    """The register bank of a bank or a register class in the MIR text. None for `_`, and `?` if this file does not know it."""
+    if name == "_":
+        return None
+    m = re.match(r"(sgpr|sreg|vgpr|vreg|agpr|areg)_", name)
+    return name if name in BANKS else m[1][0] + "gpr" if m else "?"
+
+
+def keeps_bank(to, source):
+    """The rule of MachineVerifier.cpp for the banks and classes of an extension assertion, or None if it is not known.
+
+    Only the source can have a bank alone. A result with a class needs the same class. A class of the source and its bank
+    for the result is legal.
+    """
+    if to in ("_", source):
+        return True
+    a, b = bank(to), bank(source)
+    if b is None or to not in BANKS and a != "?":
+        return False
+    # A scalar class can be in the bank SGPR or VCC. The type decides that.
+    return None if "?" in (a, b) or source not in BANKS and {a, b} == {"sgpr", "vcc"} else a == b

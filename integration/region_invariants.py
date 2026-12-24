@@ -165,35 +165,62 @@ class Values:
                     self.range[r], changed = now, True
                     self.known.clear()
 
-    def value(self, atom, known, depth=0, path=()):
-        """The range of an operand where the conditions `known` hold. None: no path reaches it yet."""
-        if atom[0] == "lit":
-            return exact(int(atom[2], 16))
-        w, r = atom[2], (atom[2], atom[1])
-        if not known and r in self.known:
-            return self.known[r]
-        if r in self.sources:
-            x = self.range.get(r)
-            if x is None:
-                return None
-        elif r in self.definition and r not in path:
-            expr = self.definition[r]
-            if expr[0] != "op":
-                x = self.value(expr, known, depth, (*path, r))
-            else:
-                args = [self.value(a, known if depth else (), max(depth - 1, 0), (*path, r)) for a in expr[3]]
-                if None in args:
-                    return None
-                x = transfer(expr[1], w, args, [a[2] if a[0] == "in" else a[1] for a in expr[3]])
-            if x is None:
-                return None
+    def value(self, atom, known, depth=0):
+        """The range of an operand where the conditions `known` hold. None: no path reaches it yet.
+
+        The conditions go through at most `depth` operations. Each level below them is in the table of `plain`, so the
+        length of a chain of definitions does not limit this function.
+        """
+        if atom[0] == "in" and not known:
+            return self.plain((atom[2], atom[1]))
+        copies = {}
+        while atom[0] == "in":
+            w, r = atom[2], (atom[2], atom[1])
+            expr = None if r in self.sources or r in copies else self.definition.get(r)
+            copies[r] = None
+            if expr is None:
+                x = self.range.get(r) if r in self.sources else full(w)
+                break
+            if expr[0] == "op":
+                x = self.applied(expr, w, [self.value(a, known if depth else (), max(depth - 1, 0)) for a in expr[3]])
+                break
+            atom = expr
         else:
-            x = full(w)
-        for c, taken in known:
-            x = self.refine(x, r, c, taken)
-        if not known:
-            self.known[r] = x
+            x = exact(int(atom[2], 16))
+        for r in reversed(copies):
+            if x is None:
+                return None
+            for c, taken in known:
+                x = self.refine(x, r, c, taken)
         return x
+
+    @staticmethod
+    def applied(expr, w, args):
+        return None if None in args else transfer(expr[1], w, args, [a[2] if a[0] == "in" else a[1] for a in expr[3]])
+
+    def plain(self, r):
+        """The range of a register without a condition. It has its own stack, because a function can have a long chain."""
+        todo, open_ = [r], set()
+        while todo:
+            at = todo[-1]
+            if at not in self.known:
+                expr = None if at in self.sources else self.definition.get(at)
+                args = [] if expr is None else expr[3] if expr[0] == "op" else [expr]
+                below = [(a[2], a[1]) for a in args if a[0] == "in"]
+                wait = [x for x in below if x not in self.known and x not in open_ and x != at]
+                if wait:
+                    open_.add(at)
+                    todo += wait
+                    continue
+                if expr is None:
+                    self.known[at] = self.range.get(at) if at in self.sources else full(at[0])
+                else:
+                    # A register that waits for this one is in a cycle without a PHI, so nothing is known about it.
+                    rows = [exact(int(a[2], 16)) if a[0] == "lit" else self.known.get((a[2], a[1]), full(a[2])) for a in args]
+                    self.known[at] = self.applied(expr, at[0], rows) if expr[0] == "op" else rows[0]
+                open_.discard(at)
+            todo.pop()
+        return self.known[r]
 
     def refine(self, x, r, c, taken):
         """Use the condition register `c` if it compares `r` with a constant."""
@@ -215,7 +242,8 @@ class Values:
                     yield (one[2], one[1]), p if taken else INVERSE[p], n
 
     def contradiction(self, known):
-        """Conditions that cannot hold together, because they leave no value for one register."""
+        """At most three conditions that cannot hold together, because they leave no value for one register: one for each
+        end of the interval and one for a hole. Without such a register the list is empty."""
         table = {}
         for c, taken in known:
             for r, pred, n in self.compared(c, taken):
@@ -223,15 +251,19 @@ class Values:
         for r, rows in table.items():
             m = (1 << r[0]) - 1
             x = self.value(("in", r[1], r[0]), ()) or full(r[0])
-            low, high, holes = x.low, x.high, set()
-            for _, pred, n in rows:
+            low, high, holes, left, right = x.low, x.high, {}, None, None
+            for condition, pred, n in rows:
                 if pred == "ne":
-                    holes.add(n)
+                    holes.setdefault(n, condition)
                     continue
                 a, b = dict(ult=(0, n - 1), ule=(0, n), ugt=(n + 1, m), uge=(n, m), eq=(n, n))[pred]
-                low, high = max(low, a), min(high, b)
-            if low > high or low == high and low in holes:
-                return list(dict.fromkeys(x for x, _, _ in rows))
+                if a > low:
+                    low, left = a, condition
+                if b < high:
+                    high, right = b, condition
+            hole = low == high and low in holes
+            if low > high or hole:
+                return [x for x in dict.fromkeys((left, right, holes[low] if hole else None)) if x]
         return []
 
     def literal(self, atom):

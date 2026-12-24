@@ -599,6 +599,43 @@ class Records(unittest.TestCase):
         found = verdicts.verdicts(dict(both=dict(answer=answer), one=dict(answer=one), text=dict(answer="text")))
         self.assertEqual([x for x, _ in found.values()], ["PROVED", "PROVED", "PROVED", "REFUTED", "PROVED", "UNKNOWN", None])
 
+    @fx.real_library_check
+    def test_the_text_of_an_input_is_no_claim(self):
+        """The file of a debug location, a function or a comment can have the name PROVED."""
+        text = dict(functions=dict(PROVED=dict(name="PROVED", body=[dict(text="PROVED", sourceLocations=[dict(file="PROVED", line=12)])])))
+        self.assertEqual(verdicts.stated(text), [])
+        self.assertEqual(verdicts.faults("analyze", Path("none"), dict(text, status="ANALYZED"), None), [])
+        for name in ("status", "newStatus", "finalVerdict"):
+            text["functions"]["PROVED"]["body"][0][name] = "PROVED"
+            self.assertEqual(verdicts.stated(text), [("functions", "PROVED", "body", 0, name)])
+            self.assertTrue(verdicts.faults("analyze", Path("none"), text, None))
+            del text["functions"]["PROVED"]["body"][0][name]
+        self.assertEqual(verdicts.stated(["PROVED"]), [(0,)])
+
+    @fx.real_library_check
+    def test_the_mode_of_a_pull_request(self):
+        """`--reverse-diagnostics` keeps the forward claim and a certificate for both directions, and each has evidence."""
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            (top / "in").mkdir()
+            for name in ("add-zero", "drop-nuw"):
+                shutil.copy(ROOT / f"examples/{name}.mir", top / "in" / f"{name}.mir")
+            (top / "in/jobs.json").write_text(json.dumps(dict(
+                one=dict(command=["verify", "{in}/add-zero.mir", "{in}/drop-nuw.mir", verdicts.REVERSE]))))
+            run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(ROOT), str(top / "in"),
+                                  str(top / "out"), "--replay"], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            rows = json.loads((top / "out/verdicts.json").read_text())["one"]["answer"]["results"]
+            self.assertEqual([(x["status"], x["forward"]["status"], x["reverse"]["status"], x["conclusion"]) for x in rows],
+                             [("PROVED", "PROVED", "PROVED", "rewrite_refinement"), ("PROVED", "PROVED", "REFUTED", "rewrite_refinement")])
+            path = top / "out/one/out/report.json"
+            doc = json.loads(path.read_text())
+            doc["results"][1]["status"] = "REFUTED"
+            path.write_text(json.dumps(doc))
+            read = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "read", str(top / "in"), str(top / "out"),
+                                   str(top / "again"), "--replay"], capture_output=True, text=True)
+            self.assertEqual(read.returncode, 1, read.stdout + read.stderr)
+
     def test_a_record_has_the_answers_of_both_commands(self):
         """`gmir diff` and `gmir verify` write a report.json with different content."""
         stub = ("#!{}\nimport json, pathlib, sys\nout = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
@@ -772,7 +809,7 @@ class Requests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             top, keys = Path(tmp), []
             body = {"f": fx.block("%r = G_ADD %x, %y", "%r")}
-            for k, (options, mode, header) in enumerate(((dict(), [], ""), (dict(legalized=False), [], ""), (dict(cpu="gfx900"), [], ""),
+            for k, (options, mode, header) in enumerate(((dict(), [], ""), (dict(legalized=True), [], ""), (dict(cpu="gfx900"), [], ""),
                                                          (dict(), ["--total"], ""), (dict(), [], "amdgpu_kernel "))):
                 (top / str(k)).mkdir()
                 for side in ("a.mir", "b.mir"):
@@ -814,6 +851,12 @@ class All(unittest.TestCase):
         batch = regions.Batch(self.root, "verify", equiv=True)
         batch.local(SWAP.replace("ADD", "OR"), "f", "f", lambda row: None)
         batch.finish()
+    def test_reverse(self):
+        for text in ("SUB", "SHL"):
+            batch = regions.Batch(self.root, "verify", reverse_diagnostics=True)
+            batch.local(SWAP.replace("ADD", text), "f", "f", lambda row: None)
+            batch.finish()
+        verify_batch(self.root, [SWAP.replace("ADD", "MUL")], {}, reverse_diagnostics=True)
     def test_prove(self):
         proof.prove_batch([(SWAP.replace("ADD", "XOR"),)])
     def test_unseen(self):
@@ -849,6 +892,7 @@ print(json.dumps(dict(ok=done.wasSuccessful(), jobs=sorted(r.jobs.values(), key=
         self.assertEqual([(x["command"], x["env"]) for x in found["jobs"]], [
             (["check", "{in}/0/a.mir"], dict(GMIR_CHUNK_CACHE="{out}.chunks")), (["check", "{in}/0/a.mir"], {}),
             (["eval", "{in}/0/a.mir"], {}), (["verify", "{in}/0/0.mir", "--equiv"], {}),
+            *[(["verify", "{in}/0/0.mir", verdicts.REVERSE], {})] * 3,
             (["verify", "{in}/0/0.mir", "{in}/1/1.mir", "--equiv"], {}), (["verify", "{in}/0/0.mir"], {})])
         self.assertEqual(sum(found["skipped"].values()), 2)
         self.assertEqual([x[:2] for x in found["unseen"]], [["test_paths_example", "All.test_unseen"]])

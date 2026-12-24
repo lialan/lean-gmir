@@ -31,6 +31,7 @@ import sys
 import tempfile
 
 import batch_a
+import batch_results
 import flag_cases
 from flag_cases import OPEN, PROVED, REFUTED
 import legal_mir
@@ -233,7 +234,7 @@ def measure(args):
 def document(rows):
     ledger = {n: dict(cases=cases_of(n, rows), theorems=x["theorems"].split(), refusals=x.get("refusals", "").split()) for n, x in LEDGER.items()}
     for x in ledger.values():
-        x.update(outcomes=batch_a.outcomes(x, rows), scope="production function", state="PASS")
+        x.update(outcomes=batch_a.outcomes(x, rows), scope="production function", state=None)
     cases = batch_a.stable(rows)
     for n, r in rows.items():
         if "lanes" in r:
@@ -277,6 +278,11 @@ def table(doc):
     return "\n".join(out) + "\n"
 
 
+def settled(rows, folders):
+    """The record, with the state of each ID from the logs of the tests. Without them an ID that names a test is NOT RUN."""
+    return batch_results.fill(document(rows), folders, "refusals", (AUDIT,))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -288,6 +294,7 @@ def main():
         for x in ("inputs", "outputs", "read"):
             p.add_argument(x, type=Path)
         p.add_argument("--record", type=Path, default=RECORD)
+        p.add_argument("--tests", type=Path, nargs="*", default=[], help="directories with the logs of the named tests and Lean files")
     args = parser.parse_args()
     if args.command == "inputs":
         make_inputs(args.inputs, args.llc)
@@ -296,16 +303,13 @@ def main():
     args.read.mkdir(parents=True, exist_ok=True)
     (args.read / "cases.json").write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n")
     if not wrong and args.command == "record":
-        doc = document(rows)
+        doc = settled(rows, args.tests)
         args.record.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
         args.record.with_suffix(".md").write_text(table(doc))
     elif args.command == "check":
         saved = json.loads(args.record.read_text())
-        now = document(rows) if rows else {}
-        for part in ("ledger", "cases"):
-            for name in sorted(saved[part].keys() | now.get(part, {}).keys()):
-                if saved[part].get(name) != now.get(part, {}).get(name):
-                    wrong.append(f"{name}: the record has {json.dumps(saved[part].get(name))}, this run has {json.dumps(now.get(part, {}).get(name))}")
+        now = settled(rows, args.tests) if rows else {}
+        wrong += batch_results.faults(saved, now, args.tests)
     for x in wrong:
         print("FAIL", x[:1500])
     print(f"batch C: {len(rows)} cases, {len(wrong)} faults")

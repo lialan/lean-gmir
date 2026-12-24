@@ -162,13 +162,18 @@ def decided(expr, values):
     return form[1] and y == 0 or region_ranges.fits(form, w, x, y)
 
 
-def follow(program, entry, coins=None, limit=100000):
-    """Run one side. Say if each operation with a range that runs is decided.
+def examined(inst, regs, place):
+    from region_choice import read
+    return is_site(inst) or not limited(inst[2]) or decided(inst[2], [read(regs, a) for a in inst[2][3]])
+
+
+def follow(program, entry, coins=None, limit=100000, good=examined):
+    """Run one side. Say if each operation with a range that runs is decided, or another condition `good` holds.
 
     `coins` has the choices of one execution of a program with choices. Without it the program has none. Raise
     `LookupError` if the run repeats a state or is too long, because the kernel needs its end.
     """
-    from region_choice import jump, read, run_one
+    from region_choice import jump, run_one
     at, regs, seen = 0, dict(entry), set()
     for n in range(limit if coins is None else len(coins)):
         row = [] if coins is None else coins[n]
@@ -176,10 +181,12 @@ def follow(program, entry, coins=None, limit=100000):
         if coins is None:
             state = at, frozenset(regs.items())
             if state in seen:
+                if good is not examined:
+                    return True     # The run has no new operands after this. Only the ranges need an end for the kernel.
                 raise LookupError("a side of the counterexample does not end, and it has an operation with a range")
             seen.add(state)
         for k, inst in enumerate(insts):
-            if not is_site(inst) and limited(inst[2]) and not decided(inst[2], [read(regs, a) for a in inst[2][3]]):
+            if not good(inst, regs, (at, k)):
                 return False
             regs = run_one(inst, regs, row[k] if k < len(row) else 0)
             if regs is None:
@@ -189,6 +196,33 @@ def follow(program, entry, coins=None, limit=100000):
             return True
         _, at, regs = result
     raise LookupError("the run of the counterexample is too long to examine its operands")
+
+
+def joined_lanes(program, graph):
+    """The places of the instructions that put bits of several vector lanes in one lane (`region_vector_ops.regroup`)."""
+    def of_lanes(ins):
+        reads = [r.get("def") or r.get("loc") or "" for r in ins["reads"]]
+        return ":" in ins["id"] or any("<" in t for t in ins["origin"]["types"]) or any(c in r for r in reads for c in ":~[")
+    rows = graph["instrs"]
+    return {at for (k, slot), at in program.where.items() if slot == 0 and rows[k]["opKey"] == "G_MERGE_VALUES" and of_lanes(rows[k])}
+
+
+def require_whole_lanes(program, graph, entry, coins=None):
+    """Raise `LookupError` if the new side of a counterexample puts poison and defined lanes in one lane.
+
+    `AMB.BITCAST_PARTIAL_POISON` of docs/phase26/coverage.json: the model makes the complete result poison. LangRef.md has this rule for
+    the byte type, and for integers it says only `as if the value had been stored to memory and read back`. A proof can use the
+    model, because it gives the new side less. A refutation must not depend on it. On the old side the rule only
+    permits more, so a refutation holds with each other rule too.
+    """
+    from region_choice import read
+    places = joined_lanes(program, graph)
+
+    def whole(inst, regs, place):
+        poison = [read(regs, a) == POISON for a in inst[2][3]] if place in places else [False]
+        return all(poison) or not any(poison)
+    if places and not follow(program, entry, coins, good=whole):
+        raise LookupError("the counterexample puts poison and defined lanes in one lane, and LLVM does not say what it is then")
 
 
 def require_decided(program, entry, coins=None):

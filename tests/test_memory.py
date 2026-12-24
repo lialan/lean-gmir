@@ -310,6 +310,8 @@ class Effects(MemoryPairs, unittest.TestCase):
     """28A13 and 28A14: each space, a branch, a loop, and each effect without a model."""
     SHARDS = 6
     IDS = ("28A13", "28A14")
+    # MachineVerifier needs a memory operand. The reader does not guess one.
+    ILLEGAL = ("effect_no_operand", "effect_no_operand_new")
     REASON = dict(
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
         atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",

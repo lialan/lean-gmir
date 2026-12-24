@@ -18,8 +18,8 @@ families, and `Program.read` is the program in that reading. The rendered progra
 reading `⟨false, false⟩` (`Program.read_plain`).
 
 * `Program.RefinesInEach` is the claim of a proof: the contract holds in each reading.
-* `Program.RefinesInSome` and `Program.TotalInSome` are the claims that a refutation denies: the
-  contract holds in no reading.
+* `Program.RefinesInSomeAt` and `Program.TotalInSomeAt` are the claims that a refutation denies: the
+  contract for the entry state of the counterexample holds in no reading.
 
 A program without such an operation is the same in each reading (`Program.read_of_plain`), so
 `Program.Refines` is then the complete claim.
@@ -162,12 +162,13 @@ theorem Program.read_of_plain {p : Program} (h : p.plain = true) (r : Reading) :
 /-- The contract holds in each reading. -/
 def Program.RefinesInEach (old new : Program) : Prop := ∀ r, (old.read r).Refines (new.read r)
 
-/-- The contract holds in one of the readings. A refutation denies this. -/
-def Program.RefinesInSome (old new : Program) : Prop := ∃ r, (old.read r).Refines (new.read r)
+/-- The contract for the entry state `z` holds in one of the readings. A refutation denies this. -/
+def Program.RefinesInSomeAt (old new : Program) (z : Regs) : Prop :=
+  ∃ r, (old.read r).RefinesOn (new.read r) (· = z)
 
-/-- The optional conclusion holds in one of the readings. -/
-def Program.TotalInSome (old new : Program) (adm : Regs → Prop) : Prop :=
-  ∃ r, (old.read r).Total (new.read r) adm
+/-- The optional conclusion for `z` holds in one of the readings. -/
+def Program.TotalInSomeAt (old new : Program) (z : Regs) : Prop :=
+  ∃ r, (old.read r).Total (new.read r) (· = z)
 
 theorem Program.RefinesInEach.refines {old new : Program} (h : old.RefinesInEach new) : old.Refines new := by
   have g := h ⟨false, false⟩
@@ -213,24 +214,27 @@ theorem Program.read_rename (p : Program) (f : Nat → Nat) (r : Reading) :
   refine List.map_congr_left fun i _ => ?_
   simp only [Function.comp_apply, Inst.read, Inst.rename, Expr.read_subst]
 
-theorem readsInsts_read (x : Widths) (k : Nat → Bool) (r : Reading) : ∀ (xs : List Inst) (M : Nat),
-    readsInsts x k (xs.map (Inst.read r)) M = readsInsts x k xs M
-  | [], _ => rfl
-  | i :: xs, M => by
-    rw [List.map_cons, readsInsts_cons, readsInsts_cons, readsInsts_read x k r xs]
-    simp only [Inst.readsOK, Inst.read, Expr.read_mono]
+theorem Expr.read_reads (r : Reading) (ok : Nat → Nat → Bool) {w : Nat} (x : Expr w) :
+    (x.read r).reads ok = x.reads ok := by
+  rw [← Expr.monoOn_eq_reads, ← Expr.monoOn_eq_reads, Expr.read_mono]
 
-theorem readsBlocks_read (x : Widths) (G : List Nat) (r : Reading) : ∀ (bs : List Block) (n : Nat),
-    readsBlocks x G n (bs.map (Block.read r)) = readsBlocks x G n bs
+theorem readsInsts_read (x : Layout) (B f : Nat) (k : Nat → Nat → Bool) (r : Reading) : ∀ (xs : List Inst) (n M : Nat),
+    readsInsts x B f k (xs.map (Inst.read r)) n M = readsInsts x B f k xs n M
+  | [], _, _ => rfl
+  | i :: xs, n, M => by
+    simp only [List.map_cons, readsInsts, force_eq, readsInsts_read x B f k r xs, Inst.read, Expr.read_reads]
+
+theorem readsBlocks_read (x : Layout) (r : Reading) : ∀ (bs : List Block) (n : Nat),
+    readsBlocks x n (bs.map (Block.read r)) = readsBlocks x n bs
   | [], _ => rfl
   | b :: bs, n => by
-    simp only [List.map_cons, readsBlocks, readsBlocks_read x G r bs, Block.read, readsInsts_read]
+    simp only [List.map_cons, readsBlocks, readsBlocks_read x r bs, Block.read, readsInsts_read]
 
-theorem Program.RefinesInEach.rename {old new : Program} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK N T = true)
-    (reads : old.readsOK ⟨N, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap N T)) := fun r => by
+theorem Program.RefinesInEach.rename {old new : Program} {N : Nat} {T : Shifts} {x : Layout}
+    (h : old.RefinesInEach new) (ok : renamingOK N T = true) (reads : old.readsOK x = true)
+    (all : x.lim = N) : old.RefinesInEach (new.rename (tableMap N T)) := fun r => by
   rw [Program.read_rename]
-  refine (h r).rename (W := W) (G := G) ok ?_
+  refine (h r).rename (x := x) ok ?_ all
   simpa only [Program.readsOK, Program.read, readsBlocks_read] using reads
 
 theorem Inst.independent_read (r : Reading) (i j : Inst) :
@@ -583,13 +587,12 @@ theorem Program.refutesInEach_at {old new : Program} {z : Regs} {eo : Ending} {e
   obtain ⟨a, b⟩ := r
   cases a <;> cases b <;> simp
 
-theorem Program.not_refinesInSome {old new : Program} {z : Regs} {eo : Ending} {ends : Reading → Ending}
-    (h : old.refutesInEach new z eo ends = true) : ¬ old.RefinesInSome new :=
-  fun ⟨r, g⟩ => Program.not_refines_of_refutes (Program.refutesInEach_at h r) g
+theorem Program.not_refinesInSomeAt {old new : Program} {z : Regs} {eo : Ending} {ends : Reading → Ending}
+    (h : old.refutesInEach new z eo ends = true) : ¬ old.RefinesInSomeAt new z :=
+  fun ⟨r, g⟩ => Program.not_refinesOn_of_refutes (A := (· = z)) rfl (Program.refutesInEach_at h r) g
 
-theorem Program.not_totalInSome {old new : Program} {ins : List (Nat × Nat)} {xs : List (Nat × Nat × Nat)}
-    {eo : Ending} {ends : Reading → Ending} (d : definedOnB ins xs = true)
-    (h : old.refutesInEach new (entryRegs xs) eo ends = true) : ¬ old.TotalInSome new (DefinedOn ins) :=
-  fun ⟨r, g⟩ => Program.not_total_of_refutes d (Program.refutesInEach_at h r) g
+theorem Program.not_totalInSomeAt {old new : Program} {z : Regs} {eo : Ending} {ends : Reading → Ending}
+    (h : old.refutesInEach new z eo ends = true) : ¬ old.TotalInSomeAt new z :=
+  fun ⟨r, g⟩ => Program.not_refinesOn_of_refutes (A := (· = z)) rfl (Program.refutesInEach_at h r) g.2
 
 end GMIR

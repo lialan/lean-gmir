@@ -201,12 +201,14 @@ def settled(doc):
 
 
 def returned(doc):
-    """The number of lanes of each value that an exit observes. A scalar has 1.
+    """The number of lanes of each value that an exit observes, one row for each exit in their order. A scalar has 1.
+
+    The contract connects the exits of the two sides in this order (`contract.observations`).
 
     `leave` gives each lane its own slot, so a vector and as many scalars have equal lists of types. One operation
     can have several results, and the lanes of two results are not one vector.
     """
-    lanes, rows = {i["id"]: lanes_in(i) for i in doc["instrs"]}, set()
+    lanes, rows = {i["id"]: lanes_in(i) for i in doc["instrs"]}, []
     for x in doc["exits"]:
         row = []
         for o in x["observes"]:
@@ -218,7 +220,7 @@ def returned(doc):
                 row[-1] = at, row[-1][1] + 1
             else:
                 row.append((at, 1))
-        rows.add(tuple(n for _, n in row))
+        rows.append(tuple(n for _, n in row))
     return rows
 
 
@@ -445,11 +447,12 @@ class Values:
     """The lanes of each vector value, and the constants.
 
     `index` is the width of VectorIdxTy, or None. `little` is True for a little-endian data layout, False for another
-    one, and None if it is not known.
+    one, and None if it is not known. `truth` says that a lane with a truth value is 0 or 1 on the target.
     """
 
-    def __init__(self, instrs, index=INDEX_WIDTH, little=None):
+    def __init__(self, instrs, index=INDEX_WIDTH, little=None, truth=False):
         self.table, self.source, self.index, self.little, self.undefined = {}, {}, index, little, frozenset()
+        self.truth = truth
         for ins in instrs:
             if len(ins["defs"]) == 1 and len(ins["reads"]) == 1 and not ins["writes"] and ins["opKey"] in ("const", "COPY"):
                 self.source[ins["id"] + "#0"] = ins["reads"][0]
@@ -509,22 +512,47 @@ def declared(doc):
     return {ins["id"]: ins for ins in region_float.declared(doc)["instrs"]}
 
 
-def lower(doc, index=INDEX_WIDTH, little=None):
+def revision_dependent(ins, known):
+    """The operation has a meaning at the model pin that another LLVM revision does not have to share.
+
+    The lanes are scalar instructions, and `region_replay.statement_failure` checks those. It cannot see these rules:
+
+    * an undefined mask element gives poison. Older revisions gave an undefined value;
+    * an index outside the vector gives poison. A constant index inside the vector does not use this rule;
+    * the verifier permits G_SPLAT_VECTOR with a fixed-length result;
+    * the high bits of a reduction with a wider result are unspecified.
+    """
+    op = ins["opKey"].partition(" ")[0]
+    if op == "G_SHUFFLE_VECTOR":
+        return re.search(r"undef|-", ins["opKey"].partition(" ")[2]) is not None
+    if op in ("G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"):
+        at = known.constant(ins["reads"][-1]) if ins["reads"] else None
+        n = (shape(ins["reads"][0]["type"]) or (0,))[0] if ins["reads"] else 0
+        return at is None or at >= n
+    if op in region_vector_ops.REDUCTIONS:
+        source = shape(ins["reads"][0]["type"]) if ins["reads"] else None
+        return not source or ins["defs"] != [f"i{source[1]}"]
+    return op == "G_SPLAT_VECTOR"
+
+
+def lower(doc, index=INDEX_WIDTH, little=None, pinned=True, truth=False):
     """The document with one value for each lane. A document without vectors does not change.
 
     `index` is the width of VectorIdxTy. None means that it is not known for the target: then an index register of
     another width is no error, and the operation stays opaque.
     `little` says if the data layout is little-endian. None means that it is not known: then an operation that depends on
     it stays opaque.
+    `pinned` is false if the capture names a compiler of another LLVM revision than the model pin.
+    `truth` says that a true lane of a comparison is 1 on the target. Else a truth value of more than one bit stays opaque.
     """
     def types(ins):
         return [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
     if not any(shape(t) for ins in doc["instrs"] for t in types(ins)):
         return doc
-    from region_choice import implicit_definitions, undefined_values    # It imports region_graph.py, which imports this file.
+    from region_choice import implicit_definitions, pure_choice, undefined_values    # It imports region_graph.py, which imports this file.
     # The lanes do not read a constant index or an IMPLICIT_DEF register, so the order of these definitions is checked here.
     Graph(doc)
-    known, plans, gone, typed = Values(doc["instrs"], index, little), {}, set(), declared(doc)
+    known, plans, gone, typed = Values(doc["instrs"], index, little, truth), {}, set(), declared(doc)
     known.undefined = implicit_definitions(doc)
     # A register that has no value on some paths only, or through a PHI that stays a PHI. No rule here reads it.
     partial = frozenset().union(*undefined_values(doc)) - known.undefined
@@ -534,10 +562,12 @@ def lower(doc, index=INDEX_WIDTH, little=None):
             plans[ins["id"]] = "opaque" if how == "structure" and any(r.get("def") in partial for r in ins["reads"]) else how
             if little is False and (region_vector_ops.reinterprets(ins) or region_float_lanes.reinterprets(ins)):
                 raise Unsupported(f"vector-layout: {ins['opKey']} needs a little-endian data layout at {ins['id']}")
+            if not pinned and how == "structure" and revision_dependent(ins, known):
+                raise Unsupported(f"opcode-not-revision-stable: {ins['opKey']} at {ins['id']}")
     # The names of all lanes come first, because a PHI reads forward.
     for ins in doc["instrs"]:
         how, name = plans.get(ins["id"]), ins["id"]
-        if how == "opaque" or how == "structure" and not lowers(typed[name], index, little):
+        if how == "opaque" or how == "structure" and not lowers(typed[name], index, little, truth):
             plans[name] = "opaque"
             slot = 0
             for k, ty in enumerate(ins["defs"]):
@@ -548,7 +578,7 @@ def lower(doc, index=INDEX_WIDTH, little=None):
             mark, n = "~" if how in ("copy", "phi") else ":", (shape(ins["defs"][0]) or (None,))[0]
             for j in range(len(ins["defs"])):
                 if region_vector_ops.paired(ins):
-                    known.table[f"{name}#{j}"] = [f"{name}:{k}#{j}" for k in range(n)]
+                    known.table[f"{name}#{j}"] = region_vector_ops.results(ins, n)[j]
                 else:
                     known.table[f"{name}#{j}"] = [f"{name}{mark}{j * n + k}#0" for k in range(n)] if n else f"{name}:{j}#0"
     instrs, parts = [], {}
@@ -560,14 +590,18 @@ def lower(doc, index=INDEX_WIDTH, little=None):
     region_vector_ops.settle(instrs)
     edges, exits = [edge(e, known) for e in doc["edges"]], [leave(x, known) for x in doc["exits"]]
     # The operations have their own values now, so an IMPLICIT_DEF register, a lane of one or a copy of it can be without a
-    # reader. It has no value and no effect, so its definition goes away.
+    # reader. It has no value and no effect, so its definition goes away. A definition with a flag or with another gap
+    # stays: the reader of the program refuses it.
+    def removable(i):
+        return i["opKey"] in ("IMPLICIT_DEF", "COPY") and not i["flags"] and not i["writes"] and (
+            i["opKey"] == "COPY" or pure_choice(i))
     ends = [t["value"] for e in edges for t in e["transfer"]] + [e["condition"]["read"] for e in edges if e["condition"]]
     ends += [o["read"] for x in exits for o in x["observes"]]
     size = None
     while size != len(instrs):
         size = len(instrs)
         seen = {r.get("def") for r in [*ends, *(r for i in instrs for r in [*i["reads"], *(w["value"] for w in i["writes"])])]}
-        instrs = [i for i in instrs if i["opKey"] not in ("IMPLICIT_DEF", "COPY") or i["id"] + "#0" in seen
+        instrs = [i for i in instrs if not removable(i) or i["id"] + "#0" in seen
                   or owner(i["id"]) + "#0" not in known.undefined]
     left = {i["id"] for i in instrs}
     blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i] if x in left]) for b in doc["blocks"]]
@@ -587,13 +621,13 @@ def remaining(gap, gone):
     return dict(gap, detail=ty) if ty in FLOATS else None
 
 
-def lowers(ins, index=INDEX_WIDTH, little=None):
+def lowers(ins, index=INDEX_WIDTH, little=None, truth=False):
     """The operation has a form that `structural` accepts. An illegal form raises `Invalid`."""
     class Names(Values):
         def lanes(self, read):
             return [dict(read, type=lane_type(read["type"]))] * shape(read["type"])[0]
     try:
-        structural(ins, Names([], index, little))
+        structural(ins, Names([], index, little, truth))
     except Unsupported:
         return False
     except Invalid as exc:

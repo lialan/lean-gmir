@@ -159,7 +159,7 @@ class Certificate(unittest.TestCase):
 @fx.real_library_check
 class Search(unittest.TestCase):
     def gmir(self, *args):
-        p = subprocess.run([fx.ROOT / ".lake/build/bin/gmir", *args], capture_output=True, text=True, timeout=1800)
+        p = subprocess.run([fx.ROOT / ".lake/build/bin/gmir", *args], capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
         self.assertIn(p.returncode, (0, 3), (p.stdout[-800:], p.stderr[-800:]))
         return json.loads(p.stdout)
 

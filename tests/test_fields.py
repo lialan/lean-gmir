@@ -364,12 +364,11 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             if row["status"] == "REGIONS_PROVED":
                 self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"}, name)
 
-    def test_a_local_counterexample_with_poison_is_not_a_function_refutation(self):
+    def test_a_counterexample_can_need_a_poison_input(self):
+        """F27-045: the counterexample does not list the input that is poison (`Cases` shows that no defined input is one)."""
         for name in field_cases.READS_MORE:
             row = self.rows[name]
-            self.assertEqual((row["status"], row["witnesses"], row.get("function")), ("REGIONS_REFUTED", [], None), name)
-            values = [v[0] for r in row["regions"] for v in r["counterexample"]["witness"].values()]
-            self.assertIn("poison", values, name)
+            self.assertEqual((row["status"], row["function"]["inputs"].keys()), ("REFUTED", {"$vgpr1"}), name)
 
     def test_the_operation_is_in_the_theorem(self):
         for name, want in dict(real_insert_s64_s32_16=".insert 16", extract_i96=".extract 32").items():

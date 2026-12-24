@@ -313,11 +313,12 @@ def swap : Shifts :=
 def loopMoved : ChoiceProgram := (loopNew.relabel [0, 2, 1] [0, 2, 1]).rename (tableMap 16 swap)
 
 theorem loop_moved : loopOld.Refines loopMoved :=
-  (loop_refines.relabel (by decide +kernel)).rename (W := [(32, 0x6ff), (1, 0x100)])
-    (G := [0, 0x407, 0x7ff]) (by decide +kernel) (by decide +kernel)
+  (loop_refines.relabel (by decide +kernel)).rename (x := ⟨16, 0, .node 8 (.leaf (33, 0)) (.node 9 (.leaf (2, 0))
+    (.node 11 (.leaf (33, 0)) (.leaf (0, 0)))), .node 1 (.leaf ⟨0, 0, 0, 0, 0⟩) (.node 2 (.leaf ⟨0, 0, 0, 0, 0x407⟩)
+      (.leaf ⟨0, 0, 0, 0, 0x7ff⟩))⟩) (by decide +kernel) (by decide +kernel) rfl
 
 /-- A program that reads an unwritten register does not pass the test. -/
-example : freezeOld.readsOK ⟨2 ^ 4, [(32, 0x3)]⟩ [0] = false := by decide +kernel
+example : freezeOld.readsOK ⟨16, 0, .leaf (33, 0), .leaf ⟨0, 0, 0, 0, 0⟩⟩ = false := by decide +kernel
 
 /-! ## Refutation at real widths
 

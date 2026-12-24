@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 
+import batch_results
 import combiner_cases
 import context_choice_cases
 import fact_cases
@@ -41,6 +42,7 @@ import verdicts
 
 RECORD = fx.ROOT / "docs/phase27/batch-a.json"
 TABLE = fx.ROOT / "docs/phase27/batch-a.md"
+LEAN = ("RegionFacts", "RegionJoins")     # The Lean files that print the axioms of the theorems.
 GROUP = 12      # The pairs of one command.
 SHARED = ("real", "snapshots", "reachable", "mutant")     # The commands on the snapshots of the real pass.
 MODULES = dict(facts=fact_cases, joins=join_cases, choices=context_choice_cases)
@@ -107,7 +109,7 @@ def cases_of(number):
 def unknown_names():
     """Each theorem of LEDGER that no Lean test file audits, and each test that does not exist."""
     audited = set()
-    for name in ("RegionFacts", "RegionJoins"):
+    for name in LEAN:
         for x in re.findall(r"^#print axioms (\S+)$", (fx.ROOT / f"tests/{name}.lean").read_text(), re.M):
             audited.add(x if x.startswith(("GMIR.", name + ".")) else f"{name}.{x}")
     for number, x in LEDGER.items():
@@ -315,7 +317,7 @@ def outcomes(x, rows):
 def document(rows):
     ledger = {n: dict(cases=cases_of(n), theorems=x["theorems"].split(), refusals=x.get("refusals", "").split()) for n, x in LEDGER.items()}
     for x in ledger.values():
-        x.update(outcomes=outcomes(x, rows), scope="production function", state="PASS")
+        x.update(outcomes=outcomes(x, rows), scope="production function", state=None)
     return dict(batch="A", tool="tests/batch_a.py", evidence="tests/batch_a.py `inputs`, tests/verdicts.py `record --replay`",
                 scope="Production function, one direction (the new program refines the old one), with strict replay",
                 ledger=ledger, cases=stable(rows))
@@ -344,6 +346,11 @@ def table(doc):
     return "\n".join(out) + "\n"
 
 
+def settled(rows, folders):
+    """The record, with the state of each ID from the logs of the tests. Without them an ID that names a test is NOT RUN."""
+    return batch_results.fill(document(rows), folders, "refusals", LEAN)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -355,6 +362,7 @@ def main():
         for x in ("inputs", "outputs", "read"):
             p.add_argument(x, type=Path)
         p.add_argument("--record", type=Path, default=RECORD)
+        p.add_argument("--tests", type=Path, nargs="*", default=[], help="directories with the logs of the named tests and Lean files")
         p.add_argument("--times", type=Path, help="the directory of the capture with COMMAND.json")
     args = parser.parse_args()
     if args.command == "inputs":
@@ -367,16 +375,13 @@ def main():
             x["commandSeconds"] = json.loads((args.times / f"{x['command']}.json").read_text())["seconds"]
     (args.read / "cases.json").write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n")
     if not wrong and args.command == "record":
-        doc = document(rows)
+        doc = settled(rows, args.tests)
         args.record.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
         args.record.with_suffix(".md").write_text(table(doc))
     elif args.command == "check":
         saved = json.loads(args.record.read_text())
-        now = document(rows) if rows else {}
-        for part in ("ledger", "cases"):
-            for name in sorted(saved[part].keys() | now.get(part, {}).keys()):
-                if saved[part].get(name) != now.get(part, {}).get(name):
-                    wrong.append(f"{name}: the record has {json.dumps(saved[part].get(name))}, this run has {json.dumps(now.get(part, {}).get(name))}")
+        now = settled(rows, args.tests) if rows else {}
+        wrong += batch_results.faults(saved, now, args.tests)
     for x in wrong:
         print("FAIL", x[:1500])
     print(f"batch A: {len(rows)} cases, {len(wrong)} faults")

@@ -248,7 +248,7 @@ class Probes(unittest.TestCase):
 
     def test_no_ambiguous_or_deferred_form_has_a_claim(self):
         """No recorded claim about the function or the rewrite, and the present function reader refuses each one except the vector
-        G_IMPLICIT_DEF. This also covers later stages. REGIONS_PROVED and REGIONS_REFUTED are certificates for the region of the
+        G_IMPLICIT_DEF and the wide vector carries. This also covers later stages. REGIONS_PROVED and REGIONS_REFUTED are certificates for the region of the
         other instruction only."""
         for name, p in PROBES.items():
             if FORMS[p.form]["classification"] in ("ambiguous", "deferred", "version-inapplicable"):
@@ -257,9 +257,11 @@ class Probes(unittest.TestCase):
                     self.assertIn(status(row["function"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_PROVED"))
                     self.assertIn(status(row["mutant"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_REFUTED"))
                     self.assertNotIn(status(row.get("rewrite")), ("PROVED", "REFUTED"))
-                    if p.form == "DEF.IMPLICIT_DEF.vector":
+                    if p.form in ("DEF.IMPLICIT_DEF.vector", "AMB.CARRY_WIDE"):
                         # Not in the denominator, but package C has a function model: one undefined value for each lane
-                        # (docs/phase27/vectors.md). The record above is the baseline and does not change.
+                        # (docs/phase27/vectors.md). And the target of the probes is AMDGPU, where a true lane is 1, so stage D has
+                        # a model for part 4 of the other form (docs/phase27/vector-operations.md). The record above is the baseline
+                        # and does not change.
                         self.assertIsNone(self.reader[name])
                     else:
                         self.assertIsNotNone(self.reader[name])
@@ -284,6 +286,7 @@ class Domains(unittest.TestCase):
     """The rewrite reader. Lean decodes each graph, and no proof runs."""
     def test_no_support_of_the_rewrite_path_is_lost(self):
         found = form_probes.domains(DOC)
+        self.assertEqual(list(form_probes.compare_domains(DOC, found)), [])     # The last measurement is about this reader.
         for form, row in DOC["rewriteWidths"].items():
             for op, widths in row.items():
                 self.assertLessEqual(set(widths.split()), set(found["rewriteWidths"][form][op].split()), op)
@@ -293,16 +296,20 @@ class Domains(unittest.TestCase):
                 self.assertLessEqual(form_probes.unfolded(shapes), form_probes.unfolded(found["shapes"][form][op]), (form, op))
         proved = [form_probes.rewrite(p) for p in PROBES.values()
                   if status(FORMS[p.form]["measured"][p.name].get("rewrite")) in ("PROVED", "REFUTED")]
-        self.assertEqual([t for t in proved if t not in form_probes.accepted(proved)], [])
+        self.assertGreater(len(proved), 100)
+        self.assertEqual(set(proved) - form_probes.accepted(proved), set())
 
     def test_the_shapes_have_the_boundaries_of_the_support_table(self):
         for form, op, inside, outside in (
                 ("PRES.VECTOR.elementwise", "G_BSWAP", (3, 16), (3, 8)), ("PRES.VECTOR.elementwise", "G_FSHL", (4, 32), (8, 32)),
-                ("PRES.VECTOR.elementwise", "G_SCMP", (8, 7), (8, 1)), ("PRES.VECTOR.division", "G_UDIV", (16, 8), (2, 1)),
+                ("PRES.VECTOR.elementwise", "G_SCMP", (8, 7), (8, 1)), ("PRES.VECTOR.division", "G_SDIV", (16, 8), (2, 1)),
                 ("V.SELECT.lane", "G_SELECT", (4, 32), (8, 32)), ("V.WRAP", "G_ADD", (8, 128), (16, 8))):
-            shapes = form_probes.unfolded(DOC["shapes"][form][op])
+            shapes = form_probes.unfolded(DOC["now"]["shapes"][form][op])
             self.assertIn(inside, shapes, op)
             self.assertNotIn(outside, shapes, op)
+        # With one bit, only the unsigned divisions have a divisor that no operand makes undefined.
+        for op in ("G_UDIV", "G_UREM", "G_UDIVREM"):
+            self.assertIn((2, 1), form_probes.unfolded(DOC["now"]["shapes"]["PRES.VECTOR.division"][op]), op)
 
 
 class Verifier(unittest.TestCase):
@@ -390,12 +397,6 @@ class Reader(unittest.TestCase):
     """`form_probes.measurement` on a small output of the product: each kind of answer, and then each fault."""
     NAMES = ("S.WRAP/G_ADD", "S.BARRIER/G_CONSTANT_FOLD_BARRIER", "V.REDUCE.wide/G_VECREDUCE_ADD", "S.ANYEXT/G_ANYEXT-terminal-wrong",
              "AMB.SINGLE_PIECE/G_MERGE_VALUES", "INAPP.BFX.vector/G_UBFX", "DEF.EFFECT/G_READCYCLECOUNTER")
-    # The record of F0 is older than the function model of the packages B and C. These are the present answers of the function path.
-    # The answers of the rewrite path did not change.
-    BFX = "INVALID_INPUT (G_UBFX has no vector form: [<2 x i32>, i32, i32 -> <2 x i32>] at bb.0/8)"
-    LATER = {"V.REDUCE.wide/G_VECREDUCE_ADD": dict(function="PROVED", mutant="REFUTED"),
-             "S.BARRIER/G_CONSTANT_FOLD_BARRIER": dict(function="PROVED", mutant="REFUTED"),
-             "INAPP.BFX.vector/G_UBFX": dict(function=BFX, mutant=BFX)}
 
     @classmethod
     def setUpClass(cls):
@@ -421,7 +422,7 @@ class Reader(unittest.TestCase):
     def test_the_output_gives_the_answers_of_the_inventory(self):
         found, wrong, text = self.read()
         self.assertEqual(wrong, [], text)
-        self.assertEqual(found, {n: FORMS[PROBES[n].form]["measured"][PROBES[n].name] | self.LATER.get(n, {}) for n in self.NAMES})
+        self.assertEqual(found, {n: FORMS[PROBES[n].form]["now"][PROBES[n].name] for n in self.NAMES})
         self.assertEqual({status(x) for row in found.values() for x in row.values()} & {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"},
                          {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"})
 

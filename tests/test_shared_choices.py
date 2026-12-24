@@ -21,6 +21,7 @@ import region_memory
 import region_program
 import region_replay
 import shared_choice_cases
+import store_cases
 import test_flags
 from shared_choice_cases import OPEN, PROVED, REFUSED, REFUTED
 from test_choice_production import run_texts
@@ -48,6 +49,10 @@ class NoMeaning(Exception):
     """The pin gives the operation no single meaning for these operands."""
 
 
+class Undefined(Exception):
+    """Undefined behavior."""
+
+
 def size(ty):
     return int(re.fullmatch(r"(?:<2 x )?(?:i|f|bf)(\d+)>?", ty)[1])
 
@@ -66,8 +71,8 @@ def compare(ty, predicate, a, b):
     return int(number(a) < number(b) if predicate == "olt" else number(a) == number(b))
 
 
-def apply(code, outs, sizes, args, types):
-    """The results of one instruction. A vector is a tuple of its lanes, and None is poison."""
+def apply(code, outs, sizes, args, types, up=0):
+    """The results of one instruction. A vector is a tuple of its lanes, and None is poison. `up` is a rounding direction."""
     op = re.match(r"(?:[a-z]+ )*([A-Z_0-9]+)", code)[1]
     if op in ("COPY", "G_FREEZE"):
         assert None not in args
@@ -78,7 +83,7 @@ def apply(code, outs, sizes, args, types):
         vector, value, index = args
         return [tuple(value if k == index else x for k, x in enumerate(vector)) if index < len(vector) else (None,) * len(vector)]
     if any(type(a) is tuple for a in args):
-        return [tuple(apply(code, outs, sizes, list(row), types)[0] for row in zip(*args, strict=True))]
+        return [tuple(x) for x in zip(*(apply(code, outs, sizes, list(row), types) for row in zip(*args, strict=True)))]
     if op == "G_CONSTANT":
         return [int(code.split()[-1]) % (1 << outs[0])]
     if op == "G_FCMP":
@@ -91,23 +96,27 @@ def apply(code, outs, sizes, args, types):
             return [args[1] if args[0] else args[2]]
         exact = args[0] + args[1] + args[2] if op == "G_UADDE" else args[0] - args[1] - args[2]
         return [exact % (1 << outs[0]), int(not 0 <= exact < 1 << outs[0])]
-    if op in ("G_UBFX", "G_SBFX") and args[1] + args[2] > sizes[0]:
+    if op in ("G_UBFX", "G_SBFX") and (args[1] + args[2] > sizes[0] or not args[2]):
         raise NoMeaning(code)
     key = op
     if op == "G_ICMP":
         key += ":" + re.search(r"intpred\((\w+)\)", code)[1]
     elif "MULFIX" in op:
-        # A saturating operation has an edge in its key (`fixed_point`). The product has no fraction, or the direction is down.
+        # A saturating operation has an edge in its key (`fixed_point`).
         scale = int(code.rpartition(", ")[2])
         w, signed = sizes[0], op[2] == "S"
         a, b = (test_flags.signed(x, w) if signed else x for x in args)
         low, high = (-(1 << w - 1), (1 << w - 1) - 1) if signed else (0, (1 << w) - 1)
-        return [min(max(a * b >> scale, low), high) % (1 << w)]
-    return list(reference(key, sizes, outs, args))
+        return [min(max(-(-a * b >> scale) if up else a * b >> scale, low), high) % (1 << w)]
+    found = reference(key, sizes, outs, args)
+    if found == test_flags.TRAP:
+        raise Undefined(code)
+    return list(found)
 
 
-def run(lines, choose):
-    """The output of a body. `choose(line, operand)` gives the value of a register without a value for this operand."""
+def run(lines, choose, up=lambda line: 0):
+    """The output of a body. `choose(line, operand, register, lane)` gives the value of a register without a value for this operand,
+    and `up(line)` the rounding direction of a product."""
     regs, types, lacking = {}, {}, {}
     for at, line in enumerate(lines):
         target, _, code = line.partition(" = ")
@@ -120,32 +129,81 @@ def run(lines, choose):
         names, args = re.findall(r"%\w+", code), []
         for k, n in enumerate(names):
             if n in lacking:
-                value = choose(at, k) % (1 << size(lacking[n]))
-                args.append((value, value) if lacking[n].startswith("<") else value)
+                row = tuple(choose(at, k, n, lane) % (1 << size(lacking[n])) for lane in lanes(lacking[n]))
+                args.append(row if lacking[n].startswith("<") else row[0])
             else:
                 args.append(regs[n])
         if target.startswith("$"):
             return args[0]
         kinds = [types[n] for n in names]
-        found = apply(code, [size(t) for _, t in defs], [size(t) for t in kinds], args, kinds)
+        found = apply(code, [size(t) for _, t in defs], [size(t) for t in kinds], args, kinds, up(at))
         for (n, ty), value in zip(defs, found, strict=True):
             regs[n], types[n] = value, ty
     raise AssertionError("no output")
 
 
+def lanes(ty):
+    return range(2 if ty.startswith("<") else 1)
+
+
 def results(lines, shared=True):
-    """The results of a body for the values of VALUES. All reads of one instruction have one value, or each read has its own one."""
-    reads = {(at, k) for at, line in enumerate(lines) for k, n in enumerate(re.findall(r"%\w+", line.partition(" = ")[2]))
-             if any(x.startswith(n + ":") and x.endswith(" = IMPLICIT_DEF") for x in lines)}
-    keys = sorted({at if shared else (at, k) for at, k in reads})
+    """The results of a body for the values of VALUES and for each rounding direction. TRAP is undefined behavior.
+
+    An instruction has one value for each register that it reads and for each lane of it. Two registers are independent. Without
+    `shared` each operand has its own value.
+    """
+    lacking = {m[1]: m[2] for x in lines if (m := re.fullmatch(r"(%\w+):\w+\((.*)\) = IMPLICIT_DEF", x))}
+
+    def key(at, k, n, lane):
+        return at, n if shared else k, lane
+    keys = list(dict.fromkeys(key(at, k, n, lane) for at, line in enumerate(lines)
+                              for k, n in enumerate(re.findall(r"%\w+", line.partition(" = ")[2])) if n in lacking for lane in lanes(lacking[n])))
+    turns = [at for at, line in enumerate(lines) if "MULFIX" in line]
     found = set()
-    for row in itertools.product(VALUES, repeat=len(keys)):
+    # Only an instruction with a value for each operand has more than four keys. The test looks for one wrong result of it.
+    assert shared or len(keys) <= 6
+    values = VALUES if shared or len(keys) <= 4 else (0, 1, 2, 0x7fffffff, 0xffffffff)
+    for row in itertools.product(values, repeat=len(keys)):
         given = dict(zip(keys, row))
-        try:
-            found.add(run(lines, lambda at, k: given[at if shared else (at, k)]))
-        except NoMeaning:
-            pass
+        for ups in itertools.product((0, 1), repeat=len(turns)):
+            try:
+                found.add(run(lines, lambda *x: given[key(*x)], lambda at: dict(zip(turns, ups)).get(at, 0)))
+            except NoMeaning:
+                pass
+            except Undefined:
+                found.add(test_flags.TRAP)
     return found
+
+
+def permitted(new, old):
+    """Undefined behavior of the old side permits each result."""
+    return test_flags.TRAP in old or new <= old
+
+
+def witness(path):
+    """The result of the new side with the choices that the counterexample in the evidence `path` has, or TRAP.
+
+    The names of the sites say which MIR instruction makes the choice: `bb.0/3!bb.0/0#0` is the value that instruction 3 reads from
+    the register of instruction 0, `bb.0/3:d1#0` its lane 1, and `bb.0/3!up` the rounding direction of instruction 3.
+    """
+    graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
+    program = region_program.programs(graphs)["new"]
+    names = {n: k for k, n in program.names.items()}
+    row, = json.loads((path / "refutation.json").read_text())["ends"]["new"]["coins"]
+    values, ups = {}, {}
+    # The list ends at an instruction with undefined behavior.
+    assert len(row) <= len(program.blocks[0][0])
+    for inst, coin in zip(program.blocks[0][0], row):
+        if not region_program.is_site(inst):
+            assert not coin, inst
+            continue
+        at, kind = re.fullmatch(r"bb\.0/(\d+)([:!].*)", names[inst[2]]).groups()
+        if kind == region_program.UP:
+            ups[int(at) + 1] = coin
+        else:
+            lane = re.fullmatch(r":d(\d)#0", kind)
+            values[int(at) + 1, int(lane[1]) if lane else 0] = coin
+    return values, ups
 
 
 class Reference(unittest.TestCase):
@@ -156,12 +214,27 @@ class Reference(unittest.TestCase):
             if want == REFUSED:
                 continue
             with self.subTest(name):
-                old, new = results(source), results(target)
+                old, new, end = results(source), results(target), name.rpartition("_")[2]
                 self.assertTrue(old and new)
-                self.assertEqual(new <= old, want != REFUTED)
-                self.assertEqual(name.rpartition("_")[2], "differs" if want == REFUTED else "same")
-                if want != REFUTED:
-                    self.assertFalse(results(target, shared=False) <= old)
+                self.assertEqual(permitted(new, old), want != REFUTED)
+                self.assertIn(end, ("differs",) if want == REFUTED else ("same", "free"))
+                # A division by a value that can be 0 is undefined behavior on the old side, which permits each result.
+                if end == "same" and test_flags.TRAP not in old:
+                    self.assertFalse(permitted(results(target, shared=False), old))
+
+    def test_two_registers_and_two_lanes_are_independent(self):
+        """The interpreter gives each register and each lane its own value, and one instruction one value for each of them."""
+        two = f"{shared_choice_cases.U32}\n{shared_choice_cases.U32.replace('%u', '%v')}\n%r:_(i32) = G_XOR %u, "
+        self.assertEqual(results(shared_choice_cases.code(two + "%u")), {0})
+        self.assertGreater(len(results(shared_choice_cases.code(two + "%v"))), len(VALUES))
+        lanes_ = results(shared_choice_cases.code(f"{shared_choice_cases.VEC}\n%r:_(<2 x i32>) = G_AND %u, %u", "<2 x i32>"))
+        self.assertEqual(lanes_, set(itertools.product(VALUES, repeat=2)))
+        # An empty field has no meaning, and a product has both directions.
+        zero = shared_choice_cases.constant(0, "%z")
+        self.assertEqual(results(shared_choice_cases.code(f"{zero}\n%r:_(i32) = G_UBFX %z, %z(i32), %z")), set())
+        product = "%a:_(i32) = G_CONSTANT i32 {}\n%b:_(i32) = G_CONSTANT i32 1\n%r:_(i32) = G_SMULFIXSAT %a, %b, 4"
+        self.assertEqual(results(shared_choice_cases.code(product.format(17))), {1, 2})
+        self.assertEqual(results(shared_choice_cases.code(product.format(-17))), {(1 << 32) - 1, (1 << 32) - 2})
 
 
 class Reader(unittest.TestCase):
@@ -173,7 +246,8 @@ class Reader(unittest.TestCase):
         """The program has one site for the register, and more than one of the instructions behind it reads this site."""
         cases = shared_choice_cases.build()
         for name, readers in (("select_false_arm_same", 2), ("select_arm_differs", 2), ("uadde_carry_same", 3), ("usube_carry_differs", 3),
-                              ("icmp_wide_same", 1), ("usubo_same", 2), ("merge_same", 1), ("fcmp_wide_same", 1)):
+                              ("icmp_wide_same", 1), ("usubo_same", 2), ("merge_same", 1), ("fcmp_wide_same", 1),
+                              ("udivrem_quotient_same", 2), ("sdivrem_quotient_same", 2), ("unmerge_free", 2)):
             graph = self.graph(cases[name][1])
             (insts, _), = region_program.programs(dict(old=graph, new=graph))["new"].blocks
             with self.subTest(name):
@@ -204,6 +278,13 @@ class Reader(unittest.TestCase):
                     doc = region_replay.project(module, "f", "new")[2].doc
                     with self.subTest(text + code):
                         check("ambiguous-undefined-value", str(region_memory.gap(doc, doc, ())))
+        # The value and the offset of an indexed store, before and after the access.
+        for order in ("pre", "post"):
+            for text, check in (("%u:vreg_64(i64) = IMPLICIT_DEF\n", self.assertIn), ("%u:_(i64) = G_PTRTOINT %q(p1)\n", self.assertNotIn)):
+                lines = store_cases.lines(f"{text}%a = istore {order} i64 %u, %p, %u", "%x")
+                doc = region_replay.project(store_cases.module({"f": lines}), "f", "new")[2].doc
+                with self.subTest(order=order, text=text):
+                    check("ambiguous-undefined-value", str(region_memory.gap(doc, doc, ())))
 
     def test_a_lost_use_has_a_gap(self):
         cases = shared_choice_cases.build()
@@ -260,14 +341,24 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     self.assertEqual((function["status"], again["function"]["status"]), (want, want))
                     self.assertEqual(function["axioms"], AXIOMS)
 
+    def evidence(self, name):
+        path, = self.root.glob(f"*/out/evidence/*-{name}")
+        return path
+
     def test_the_verdicts_agree_with_langref(self):
-        """A refutation has a target result that no source has. Batch B calls this test with its own rows."""
+        """The choices of the counterexample give a target result that no source has. Batch B calls this test with its own rows and evidence."""
         for name in self.rows:
             source, target, want = self.cases[name]
             if want == REFUTED:
                 with self.subTest(name):
                     self.assertFalse(self.rows[name]["function"]["inputs"])
-                    self.assertFalse(results(target) <= results(source))
+                    values, ups = witness(self.evidence(name))
+                    self.assertTrue(values)
+                    try:
+                        found = run(target, lambda at, k, n, lane: values[at, lane], lambda at: ups.get(at, 0))
+                    except Undefined:
+                        found = test_flags.TRAP
+                    self.assertFalse(permitted({found}, results(source)), (found, values, ups))
 
 
 @fx.real_library_check

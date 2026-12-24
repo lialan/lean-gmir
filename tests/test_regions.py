@@ -163,7 +163,8 @@ class Batch(unittest.TestCase):
         # G_UNMERGE_VALUES is modeled (M02, docs/phase26/bit-composition.md): the high half is not the low half.
         self.expect("multi_result_wrong_slot", "REFUTED", 1, "REGION_REFUTED")
         self.expect("and_zero_forward", "PROVED", 1)
-        self.expect("and_zero_exchanged", "REGIONS_REFUTED", 1, "REGION_REFUTED")
+        # The new side reads %x, which can be poison. The function has the same counterexample as the region (F27-045).
+        self.expect("and_zero_exchanged", "REFUTED", 1, "REGION_REFUTED")
         self.assertIn("poison", json.dumps(self.region("and_zero_exchanged")["counterexample"]["witness"]))
 
     def test_masked_suffix(self):
@@ -230,8 +231,12 @@ class Batch(unittest.TestCase):
         self.assertEqual((row["uniqueGoals"], row["localRewrite"]["uniqueProofs"], row["bindingChecks"]), (1, 1, 256))
         self.assertEqual(len({r["instanceKey"] for r in row["regions"]}), 256)
         self.assertEqual(self.expect("distinct_32", "PROVED", 32)["uniqueGoals"], 32)
-        self.assertLessEqual(self.report["libraryChecks"], 2)
-        self.assertLessEqual(self.report["leanProcesses"], 8)
+        # One round of proofs has two library checks: before the new certificates and before their replay. Only a function
+        # without a verdict gets another round, for its other plans (F27-064). Here this is one function, one time.
+        more = {n: len(r["alignmentRounds"]) - 1 for n, r in self.rows.items() if r.get("alignmentRounds")}
+        self.assertEqual(more, {"seventeen_live_ins": 1})
+        self.assertLessEqual(self.report["libraryChecks"], 2 + 2)
+        self.assertLessEqual(self.report["leanProcesses"], 8 + 2)
 
     def test_samples(self):
         # E28

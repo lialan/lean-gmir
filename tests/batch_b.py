@@ -23,6 +23,7 @@ import sys
 from unittest import mock
 
 import batch_a
+import batch_results
 import bit_cases
 import division_cases
 import field_cases
@@ -69,14 +70,14 @@ TABLES = dict(
     fixed=(fixed_cases.build, "test_fixed_point.Production"), rounding=(rounding_cases.build, "test_fixed_point.Rounding"),
     wide=(wide_cases.build, "test_integer_flows.Wide"), legalizer=(legalizer_cases.build, "test_integer_flows.Legalizer"),
     truth=(truth_cases.build, "test_truths.Production"), multi=(multiple, None), bit=(bit_cases.build, None),
-    remainder=(remainders, "test_divisions.Production"), shared=(shared, "test_shared_choices.Production"))
+    remainder=(remainders, "test_divisions.Production"), copy=(scalar_cases.copies, "test_integer_flows.Copies"), shared=(shared, "test_shared_choices.Production"))
 CAPTURES = dict(combiner=flows.Combiner, legalizer=flows.RealLegalizer, carry=flows.RealCarry)
 OFFLINE = "base.after_refines_base.before:"
 # A saved directory of these cases has no patched compiler. The report must say so. It must also say which functions did not change.
 NO_PATCH, ABSENT, SAME = "patched.after_refines_patched.before", "NO_COMPARABLE_GMIR", "NO_GMIR_CHANGE"
 # ID -> the cases, the theorems that a Lean test file audits, and the tests that show a refusal or an exhaustive comparison.
 LEDGER = {
-    "27B01": dict(cases=r"(scalar|several|pinned|bit|remainder):\w+ shared:u(add|sub)sat_\w+",
+    "27B01": dict(cases=r"(scalar|several|pinned|bit|remainder|copy):\w+ shared:u(add|sub)sat_\w+",
                   tests="test_scalar_forms.Forms test_scalar_pairs.Inventory test_bits.Functions"),
     "27B02": dict(cases=r"field:([us]bfx|field|dynamic_field|real_[us]bfx)_\w+ shared:field_\w+",
                   theorems="GMIR.ChoiceProgram.inRange_of_rangesOK GMIR.EachSim.region", tests="test_bcore_semantics.Oracle"),
@@ -166,7 +167,7 @@ def make_inputs(out, llc):
         names = list(cases)
         for k in range(0, len(names), GROUP):
             part = names[k:k + GROUP]
-            before, after = (legal_pairs.text({n: cases[n][s] for n in part}) for s in (0, 1))
+            before, after = (legal_pairs.text({n: cases[n][s] for n in part}, kind != "copy") for s in (0, 1))
             if kind != "pinned":
                 pair(f"{kind}-{k // GROUP}", before, after, part)
                 continue
@@ -224,9 +225,9 @@ def parts(kind):
     return [names[k:k + PART] for k in range(0, len(names), PART)]
 
 
-def interpreted(kind, found, names=None):
-    """Compare a table (its functions `names`) or a capture with an interpreter. `found` is function -> input of its refutation.
-    Return each fault."""
+def interpreted(kind, found, places, names=None):
+    """Compare a table (its functions `names`) or a capture with an interpreter. `found` is function -> input of its refutation, and
+    `places` is function -> evidence directory. Return each fault."""
     if kind.startswith("mutant-"):
         cls = CAPTURES[kind.partition("-")[2]]
         before = flows.functions(cls.DIRECTORY / "before.mir")
@@ -242,6 +243,7 @@ def interpreted(kind, found, names=None):
     module, cls = name.split(".")
     test = getattr(importlib.import_module(module), cls)("test_the_verdicts_agree_with_langref")
     test.cases, test.rows = cases, {n: dict(function=dict(inputs=x)) for n, x in found.items()}
+    test.evidence = places.__getitem__      # The choices of a counterexample are there (test_shared_choices.py).
     try:
         test.debug()
     except AssertionError as error:
@@ -257,13 +259,14 @@ def measure(args):
     if not answers:
         return rows, wrong
     if not wrong:       # Else a refutation can have no input.
-        found = {}
+        found, places = {}, {}
         for case, x in expected.items():
             if x == REFUTED:
                 kind, _, name = case.partition(":")
                 found.setdefault(kind, {})[name] = rows[case]["inputs"]
+                places.setdefault(kind, {})[name] = args.outputs / rows[case]["evidence"]
         with ProcessPoolExecutor(8) as pool:
-            runs = [pool.submit(interpreted, kind, x, part) for kind, x in found.items() for part in parts(kind)]
+            runs = [pool.submit(interpreted, kind, x, places[kind], part) for kind, x in found.items() for part in parts(kind)]
             wrong += [x for run in runs for x in run.result()]
     named = {number: cases_of(number, expected) for number in LEDGER}
     wrong += [f"{number}: no case" for number, x in named.items() if not x and LEDGER[number]["cases"]]
@@ -279,7 +282,7 @@ def document(rows):
         states = Counter(rows[n]["status"] for n in cases)
         letters = dict(P=states[PROVED], R=states[REFUTED], G=sum(states.values()) - states[PROVED] - states[REFUTED], T=theorems, I=cases)
         ledger[number] = dict(cases=cases, theorems=theorems, tests=tests, outcomes="".join(k for k, has in letters.items() if has),
-                              scope="production function" if cases else "independent comparison", state="PASS")
+                              scope="production function" if cases else "independent comparison", state=None)
     return dict(batch="B", tool="tests/batch_b.py", evidence="tests/batch_b.py `inputs`, tests/verdicts.py `record --replay`",
                 scope="Production function, one direction (the new program refines the old one), with strict replay", ledger=ledger,
                 cases={n: {k: v for k, v in x.items() if v} for n, x in batch_a.stable(rows).items()})
@@ -321,6 +324,11 @@ def written(doc):
     return json.dumps(head, indent=1)[:-2] + ',\n "cases": {\n' + body + "\n }\n}\n"
 
 
+def settled(rows, folders):
+    """The record, with the state of each ID from the logs of the tests. Without them an ID that names a test is NOT RUN."""
+    return batch_results.fill(document(rows), folders, "tests", AUDITS)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -332,6 +340,7 @@ def main():
         for x in ("inputs", "outputs", "read"):
             p.add_argument(x, type=Path)
         p.add_argument("--record", type=Path, default=RECORD)
+        p.add_argument("--tests", type=Path, nargs="*", default=[], help="directories with the logs of the named tests and Lean files")
     args = parser.parse_args()
     if args.command == "inputs":
         make_inputs(args.inputs, args.llc)
@@ -340,16 +349,13 @@ def main():
     args.read.mkdir(parents=True, exist_ok=True)
     (args.read / "cases.json").write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n")
     if not wrong and args.command == "record":
-        doc = document(rows)
+        doc = settled(rows, args.tests)
         args.record.write_text(written(doc))
         args.record.with_suffix(".md").write_text(table(doc))
     elif args.command == "check":
         saved = json.loads(args.record.read_text())
-        now = document(rows) if rows else {}
-        for part in ("ledger", "cases"):
-            for name in sorted(saved[part].keys() | now.get(part, {}).keys()):
-                if saved[part].get(name) != now.get(part, {}).get(name):
-                    wrong.append(f"{name}: the record has {json.dumps(saved[part].get(name))}, this run has {json.dumps(now.get(part, {}).get(name))}")
+        now = settled(rows, args.tests) if rows else {}
+        wrong += batch_results.faults(saved, now, args.tests)
     for x in wrong:
         print("FAIL", x[:1500])
     print(f"batch B: {len(rows)} cases, {len(wrong)} faults")

@@ -117,9 +117,9 @@ def shapes():
         for w in (8,) if small else (16, 32, 64, 128):
             yield "G_BITCAST", (w,), (w,), name
             for op in ASSERTIONS:
-                for n in sorted({1, w // 2, w - 1}):
-                    # An alignment is a power of two.
-                    yield f"{op}:{1 << min(n, 62) if op == 'G_ASSERT_ALIGN' else n}", (w,), (w,), name
+                # An alignment is a power of two, and its largest value has the exponent 62.
+                for n in sorted({1 << min(n, 62) if op == "G_ASSERT_ALIGN" else n for n in (1, w // 2, w - 1)}):
+                    yield f"{op}:{n}", (w,), (w,), name
         for w in small or wide:
             for op in FIELDS:
                 yield op, (w, *((3, 3) if small else (32, 32))), (w,), name
