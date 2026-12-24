@@ -1214,7 +1214,7 @@ def check_sources(sources, *, replaying, reuse=False):
 
 
 def elaborate(sources, *, replaying):
-    """Check complete proofs. A stalled replay accepts nothing."""
+    """Check complete proofs. A shared time limit splits the group and accepts nothing."""
     if len(sources) == 1:
         source = sources[0]
     else:
@@ -1230,9 +1230,15 @@ def elaborate(sources, *, replaying):
             run = run_tree(["lake","env","lean",str(path)], cwd=ROOT, text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=LEAN_GUARD)
         except subprocess.TimeoutExpired as exc:
-            raise Rejected("verifier-timeout: Lean exceeded the time limit") from exc
+            if len(sources) < 2:
+                raise Rejected("verifier-timeout: Lean exceeded the time limit") from exc
+            run = None
         finally:
             count("lean_elab_ms", start)
+    if run is None:
+        mid = len(sources) // 2
+        return [report for part in (sources[:mid], sources[mid:])
+                for report in elaborate(part, replaying=replaying)]
     if replaying and run.returncode == 1 and "error:" in run.stdout:
         raise Rejected("Lean rejected proof: " + run.stdout[:1200])
     if run.returncode:
