@@ -362,6 +362,10 @@ class Several(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=scalar_cases.several)
     SHARDS = 1
 
+    def evidence(self, name):
+        path, = self.root.glob(f"*/out/evidence/*-{name}")
+        return path
+
     def test_the_verdicts_agree_with_langref(self):
         references = several()
         self.assertEqual(references.keys(), self.cases.keys())
@@ -376,7 +380,7 @@ class Several(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     # entryRegs maps an omitted declared input to poison. Check the
                     # declaration and the actual certificate before using that rule.
                     if "$vgpr0" not in given:
-                        path, = self.root.glob(f"*/out/evidence/*-{name}")
+                        path = self.evidence(name)
                         contract = json.loads((path / "contract.json").read_text())
                         self.assertIn("$vgpr0", {x["location"] for x in contract["entry"]["inputs"]})
                         self.assertEqual(given, json.loads((path / "refutation.json").read_text())["inputs"])

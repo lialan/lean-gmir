@@ -356,6 +356,13 @@ class Mixed(test_flags.Pairs, unittest.TestCase):
 
 
 class Results(unittest.TestCase):
+    def test_missing_live_ins_across_an_edge(self):
+        lines = ["bb.0:", "liveins: $vgpr0", "G_BR %bb.1", "bb.1:", "%0:_(s32) = COPY $vgpr0",
+                 "%1:_(s64) = COPY $sgpr2_sgpr3", "S_ENDPGM 0"]
+        body = fx.with_inputs(lines)
+        self.assertEqual(body[1], "liveins: $vgpr0, $sgpr2, $sgpr3")
+        self.assertEqual(fx.with_inputs(body), body)
+
     def test_a_named_test_without_a_result_is_not_a_pass(self):
         """F27-069: the state of a row comes from the logs of the gate."""
         name = "test_deferred_27.Families"
@@ -373,8 +380,12 @@ class Results(unittest.TestCase):
             self.assertEqual(state(), "NOT RUN")
             said("ok")
             self.assertEqual(state(), "NOT RUN")
+            (top / "g12-lean-RegionFacts.log").write_text("")
+            self.assertEqual(state(), "NOT RUN")
             (top / "g12-lean-RegionFacts.log").write_text("'T' does not depend on any axioms\n")
             self.assertEqual(state(), "PASS")
+            (top / "g02-test_deferred_27-0.log").write_text(f"x ({tests[0]}) ... ok\n")
+            self.assertEqual(state(), "NOT RUN")
             said("FAIL", "FAILED (failures=4)")
             self.assertEqual(state(), "FAIL")
             said("skipped 'no llc'", "OK (skipped=4)")

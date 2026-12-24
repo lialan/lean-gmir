@@ -71,13 +71,19 @@ def read_first(lines):
 
 
 def with_inputs(lines):
-    """The body with the live-in registers of each block, as MachineVerifier needs them. A list in the text stays."""
+    """Complete each block's live-ins, preserving explicit registers and their order."""
     lines, lists, out = [s.strip() for s in lines], live_ins(lines), []
     starts = [k for k, s in enumerate(lines) if s.startswith("bb.")]
     for a, b in zip(starts, [*starts[1:], len(lines)]):
         head, own = lines[a], lines[a + 1:b]
         used = lists[re.match(r"bb\.\d+", head)[0]]
-        if used and not any(s.startswith("liveins:") for s in own):
+        declared = next((k for k, s in enumerate(own) if s.startswith("liveins:")), None)
+        if declared is not None:
+            present = {"$" + r for name in REGISTER.findall(own[declared]) for r in name.split("_")}
+            missing = [r for r in used if r not in present]
+            if missing:
+                own[declared] += (", " if present else " ") + ", ".join(missing)
+        elif used:
             own.insert(int(bool(own) and own[0].startswith("successors:")), "liveins: " + ", ".join(used))
         out += [head, *own]
     return out

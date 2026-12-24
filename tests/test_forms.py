@@ -1,6 +1,6 @@
 """The F0 forms of docs/phase26/coverage.json: their shape, the pinned LLVM source, the probes and the baseline (Phase 2.7).
 
-`Forms`, `Probes` and `Verifier` need no tool. `Domains` starts the Lean decoder, but no proof. `Pinned` reads the pinned
+`Forms` and `Probes` need no tool. `Verifier` checks the mutant with llc. `Domains` starts the Lean decoder, but no proof. `Pinned` reads the pinned
 revision from the llvm-project repository in LLVM_SRC (default ~/llvm-project) and skips itself without it. `Reader` and
 `Production` run the product.
 """
@@ -315,6 +315,14 @@ class Domains(unittest.TestCase):
 class Verifier(unittest.TestCase):
     """`disagreements` finds each kind of failure of MachineVerifier."""
     PLACES = {"legal": dict(illegal=""), "wrong": dict(illegal="No"), "text": {}}
+
+    @unittest.skipUnless(fx.LLC, "set LLC for MachineVerifier")
+    def test_a_bad_mutant_is_not_hidden_by_a_legal_source(self):
+        name = "S.WRAP/G_ADD"
+        with mock.patch.dict(form_probes.SIDES, wrong="%n2:_(i32) = G_AND %n, %missing"):
+            result = form_probes.verified(fx.LLC, {name: PROBES[name]})
+        self.assertTrue(list(form_probes.disagreements({name: dict(illegal="")}, result)))
+        self.assertTrue(result["probes"][name]["log"].startswith("wrong: "))
 
     def kinds(self, **changes):
         rows = {"legal": dict(code=0, errors=[], log=""), "wrong": dict(code=1, errors=["No"], log="x")}

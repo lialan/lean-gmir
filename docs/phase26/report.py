@@ -204,10 +204,11 @@ def corpus(args):
     if args.csv:
         with args.csv.open("w", newline="") as out:
             writer = csv.writer(out, lineterminator="\n")
-            writer.writerow(("fixture", "function", "old", "old reason", "new", "new reason", "class"))
+            writer.writerow(("fixture", "function", "old", "old reason", "new", "new reason", "class", "new theorem", "semantic key"))
             for name, f, x, y in rows:
                 if (x["status"], reason(x)) != (y["status"], reason(y)):
-                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), kinds[name, f]))
+                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), kinds[name, f],
+                                     (y.get("function") or {}).get("theorem"), y.get("semanticKey")))
     return bool(args.check and (lost or unfounded or commands or failed or len(replays) == len(empty)))
 
 

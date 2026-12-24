@@ -12,7 +12,7 @@ runs the product and strict replay on it, and docs/phase26/report.py compares tw
 `account` starts no product command. For each function it reads the two texts, the verdict in report.json and the answer of strict
 replay. The scope of a function comes from its text and the inventory (tests/form_index.py) and never from its verdict:
 
-    unchanged      the two texts are equal
+    unchanged      the product reports NO_GMIR_CHANGE. Equal text can still contain independent choices.
     in-scope       each generic instruction has a mandatory or a preserved integer form
     out-of-scope   memory, pointers, floating point, target instructions or another deferred form
     unclassified   the text has no body on one side, or an opcode that the inventory does not have

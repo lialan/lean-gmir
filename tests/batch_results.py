@@ -23,15 +23,19 @@ class Results:
         for path in (p for folder in folders for p in sorted(Path(folder).rglob("*.log"))):
             text = path.read_text(errors="replace")
             if m := re.search(r"-lean-(?:integration-)?(\w+)$", path.stem):
-                self.lean[m[1]] = not LAST.search(text)
+                if text.strip():
+                    self.lean[m[1]] = not LAST.search(text)
                 continue
             # A line of the test itself can stand between its name and `ok`, so the end of the log decides about the others.
-            clean = re.search(r"^Ran \d+ tests? in .*\n\nOK$", text, re.M)
+            if not re.search(r"^Ran \d+ tests? in .*\n\n(?:OK|FAILED)\b", text, re.M):
+                continue
+            clean = re.search(r"^OK$", text, re.M)
             for m in RESULT.finditer(text):
-                self.tests[m[1]] = m[2] == "ok"
+                if m[2] == "ok" or m[2].startswith(("skipped", "FAIL", "ERROR", "unexpected success", "expected failure")):
+                    self.tests[m[1]] = m[2] == "ok"
             if clean:
                 for name in re.findall(r"^\w+ \(([\w.]+)\)", text, re.M):
-                    self.tests[name] = True
+                    self.tests.setdefault(name, True)
 
     def files(self, names):
         """The states of Lean files. test_readings.Lean runs the files that the matrix leaves out."""

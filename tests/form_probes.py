@@ -681,16 +681,24 @@ def compiler(llc):
 def verified(llc, probes):
     """The exit code and the errors of `llc -run-pass=none -verify-machineinstrs` for each probe. `disagreements` judges them."""
     with tempfile.TemporaryDirectory() as tmp:
-        def one(name):
+        def one(name, side):
             path = Path(tmp) / f"{identifier(name)}.mir"
-            path.write_text(tracked(module({"probe": probes[name]}, "before")))
+            path.write_text(tracked(module({"probe": probes[name]}, side)))
             done = subprocess.run([llc, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", "/dev/null"],
                                   capture_output=True, text=True)
             errors = re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M)
             errors += ["parser: " + x for x in re.findall(r"error: (.*)$", done.stderr, re.M)]
             return dict(code=done.returncode, errors=sorted(set(errors)), log=done.stderr[-600:].replace(tmp, "TMP") if done.returncode else "")
+        def check(name):
+            results = {side: one(name, side) for side in SIDES}
+            for side, row in results.items():
+                if list(disagreements({name: dict(illegal=probes[name].illegal)}, dict(probes={name: row}))):
+                    row["log"] = f"{side}: " + row["log"]
+                    return row
+            return results["before"]
+
         with ThreadPoolExecutor(8) as pool:
-            return dict(compiler=compiler(llc), probes=dict(zip(probes, pool.map(one, probes))))
+            return dict(compiler=compiler(llc), probes=dict(zip(probes, pool.map(check, probes))))
 
 
 def disagreements(places, found):

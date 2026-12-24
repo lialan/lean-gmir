@@ -46,7 +46,7 @@ ISSUES = dict(
              recommendation="Close for fixed-length integer vectors. Keep DEF.SCALABLE open."),
     X02=dict(title="The pin, the upstream difference and G_ORC_B", forms=r"INAPP\..*", ids="",
              open="None. `upstream` and `outsideUniverse` have the records: G_SMULL and G_UMULL are not in the pin, and G_ORC_B is no generic opcode there.",
-             recommendation="Close. The evidence is test_forms.Pin and not a proof."),
+             recommendation="Close. test_forms.Pinned checks the LLVM revision."),
     D01=dict(title="Memory", forms=r"DEF\.(MEMORY|ATOMIC|ADDRESS).*", ids="", open="Phase 2.8 owns it.", recommendation="Keep open."),
     D02=dict(title="Memory in historical combines", forms=r"DEF\.MEMORY.*", ids="", open="Phase 2.8 owns it.", recommendation="Keep open."),
     F01=dict(title="Floating point", forms=r"DEF\.FP.*|PRES\.FP.*", ids="", open="Phase 2.9 owns it.", recommendation="Keep open."),
@@ -106,11 +106,11 @@ def batch(folder, which, index):
             yield case, row, index.scope(*sides)[2].keys(), sum(len(x.splitlines()) for x in sides), [*map(sha, sides)]
 
 
-def numbered():
+def numbered(records=ROOT / "docs/phase27"):
     """{case: its acceptance IDs}, {ID: its state} from the three records."""
     of, states = {}, {}
     for which in BATCHES:
-        doc = json.loads((ROOT / f"docs/phase27/batch-{which}.json").read_text())
+        doc = json.loads((records / f"batch-{which}.json").read_text())
         for number, row in doc["ledger"].items():
             states[number] = row["state"]
             for case in row["cases"]:
@@ -118,9 +118,9 @@ def numbered():
     return of, states
 
 
-def measure(doc, folder, accounts):
+def measure(doc, folder, accounts, records=ROOT / "docs/phase27"):
     """`f1` of the inventory."""
-    index, (ids, states) = form_index.Index(doc), numbered()
+    index, (ids, states) = form_index.Index(doc), numbered(records)
     forms = {f["id"]: dict(cases=Counter(), acceptance=set(), definedness=0, evaluated=0, corpus=Counter(), best={}) for f in doc["forms"]}
     absent, total = [], Counter()
     for which in BATCHES:
@@ -137,11 +137,11 @@ def measure(doc, folder, accounts):
                     continue
                 own["acceptance"] |= {*ids[which, case]}
                 own["definedness"] += bool({*ids[which, case]} & {*DEFINEDNESS})
-                own["evaluated"] += bool(row["inputs"])
+                own["evaluated"] += status == "REFUTED" and row["inputs"] is not None
                 if status not in own["best"] or (size, case) < own["best"][status][0]:
                     found = dict(batch=which.upper(), case=case, acceptance=ids[which, case], expected=row["expected"], observed=status,
                                  theorem=row["theorem"], bodies=digests)
-                    own["best"][status] = (size, case), found | (dict(inputs=row["inputs"]) if row["inputs"] else {})
+                    own["best"][status] = (size, case), found | (dict(inputs=row["inputs"]) if status == "REFUTED" and row["inputs"] is not None else {})
     for account in accounts.values():
         for name, row in account["forms"].items():
             forms[name]["corpus"].update(row)
@@ -181,10 +181,10 @@ def measure(doc, folder, accounts):
         corpora={n: {k: v for k, v in x.items() if k != "forms"} for n, x in accounts.items()})
 
 
-def faults(doc):
+def faults(doc, records=ROOT / "docs/phase27"):
     """What is wrong in the inventory itself. An issue cannot close because an instruction can be read."""
     f1, wrong = doc["f1"], []
-    states = numbered()[1]
+    states = numbered(records)[1]
     for f in doc["forms"]:
         row = f1["forms"].get(f["id"])
         if row is None:

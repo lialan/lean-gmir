@@ -28925,7 +28925,7 @@
     "human": {
      "title": "The pin, the upstream difference and G_ORC_B",
      "open": "None. `upstream` and `outsideUniverse` have the records: G_SMULL and G_UMULL are not in the pin, and G_ORC_B is no generic opcode there.",
-     "recommendation": "Close. The evidence is test_forms.Pin and not a proof."
+     "recommendation": "Close. test_forms.Pinned checks the LLVM revision."
     },
     "measured": {
      "forms": [

@@ -1,6 +1,6 @@
 """F1 of Phase 2.7: the evidence of each form in docs/phase26/coverage.json (27D09, 27D12).
 
-The gate of stage D compares `f1` with new outputs of the batches (`form_evidence.py check`). These tests start no product
+The gate of stage D compares `f1` with new outputs of the batches (`batch_d.py close`). These tests start no product
 command. They examine the record itself, and they show that a changed word in it cannot make a result.
 """
 import copy
@@ -88,6 +88,23 @@ class Changed(unittest.TestCase):
         doc = copy.deepcopy(DOC)
         edit(doc)
         self.assertIn(text, "\n".join(form_evidence.faults(doc)))
+
+    def test_the_refutation_may_change_its_input_but_must_keep_its_claim(self):
+        import batch_d
+        theorem = "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 0, 1)])"
+        row = dict(status="REFUTED", theorem=theorem, inputs={"$vgpr0": 1}, direction="new_refines_old")
+        old = dict(ledger={"27B01": dict(state="PASS")}, cases={"f": row})
+        new = copy.deepcopy(old)
+        new["cases"]["f"].update(inputs={"$vgpr0": 2}, theorem=theorem.replace(", 1)", ", 2)"))
+        self.assertEqual(batch_d.compare_batch(old, new), [])
+        for field, value in (("theorem", theorem.replace("InRange", "")), ("status", "PROVED"), ("direction", "old_refines_new")):
+            changed = copy.deepcopy(new)
+            changed["cases"]["f"][field] = value
+            self.assertTrue(batch_d.compare_batch(old, changed))
+        new["ledger"]["27B01"]["state"] = "NOT RUN"
+        self.assertTrue(batch_d.compare_batch(old, new))
+        del new["cases"]["f"]
+        self.assertTrue(batch_d.compare_batch(old, new))
 
     def test_a_mandatory_form_needs_its_stages(self):
         self.says("S.BFX: mandatory, and no proof", lambda d: d["f1"]["forms"]["S.BFX"]["stages"].update(proof=False))

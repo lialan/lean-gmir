@@ -431,6 +431,8 @@ def bound(row, here, entry, hashes):
     if row["status"] in name and own.get("status") != row["status"] or own.get("status") in name and (
             own.get("theorem"), row["conclusion"]) != tuple(docs.get(name[own["status"]], {}).get(k) for k in ("theorem", "conclusion")):
         found.append("the evidence is for another theorem")
+    if own.get("status") == "REFUTED" and own.get("inputs") != docs.get("refutation.json", {}).get("inputs"):
+        found.append("the reported counterexample differs from the refutation")
     states = {x["regionId"]: "REGION_" + x["status"] for x in docs.get("instances.json", {}).get("instances", ())}
     if any(CLAIM.fullmatch(x["status"]) and states.get(x["id"]) != x["status"] for x in row.get("regions") or ()):
         found.append("a region has another answer")
