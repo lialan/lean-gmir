@@ -1,0 +1,227 @@
+--- |
+  target datalayout = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
+  target triple = "amdgcn-amd-amdhsa"
+  define void @shift9() #0 {
+    unreachable
+  }
+  define void @swap01() #0 {
+    unreachable
+  }
+  define void @mask254() #0 {
+    unreachable
+  }
+  define void @strict_nsw() #0 {
+    unreachable
+  }
+  define void @freeze_lanes() #0 {
+    unreachable
+  }
+  define void @freeze_word() #0 {
+    unreachable
+  }
+  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
+...
+---
+name:            shift9
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+isSSA:           true
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $vgpr4, $vgpr5
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i32) = COPY $vgpr2
+    %2:_(i32) = COPY $vgpr3
+    %3:_(i32) = COPY $vgpr4
+    %4:_(i32) = COPY $vgpr5
+    %5:_(i32) = G_CONSTANT i32 255
+    %6:_(i32) = G_AND %1, %5
+    %7:_(i32) = G_AND %2, %5
+    %8:_(i32) = G_CONSTANT i32 9
+    %9:_(i32) = G_SHL %7, %8
+    %10:_(i32) = G_OR %6, %9
+    %11:_(i32) = G_AND %3, %5
+    %12:_(i32) = G_CONSTANT i32 16
+    %13:_(i32) = G_SHL %11, %12
+    %14:_(i32) = G_OR %10, %13
+    %15:_(i32) = G_AND %4, %5
+    %16:_(i32) = G_CONSTANT i32 24
+    %17:_(i32) = G_SHL %15, %16
+    %18:_(i32) = G_OR %14, %17
+    G_STORE %18(i32), %0(p1) :: (store (i32), align 1, addrspace 1)
+...
+---
+name:            swap01
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+isSSA:           true
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $vgpr4, $vgpr5
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i32) = COPY $vgpr2
+    %2:_(i32) = COPY $vgpr3
+    %3:_(i32) = COPY $vgpr4
+    %4:_(i32) = COPY $vgpr5
+    %5:_(i32) = G_CONSTANT i32 255
+    %6:_(i32) = G_AND %2, %5
+    %7:_(i32) = G_AND %1, %5
+    %8:_(i32) = G_CONSTANT i32 8
+    %9:_(i32) = G_SHL %7, %8
+    %10:_(i32) = G_OR %6, %9
+    %11:_(i32) = G_AND %3, %5
+    %12:_(i32) = G_CONSTANT i32 16
+    %13:_(i32) = G_SHL %11, %12
+    %14:_(i32) = G_OR %10, %13
+    %15:_(i32) = G_AND %4, %5
+    %16:_(i32) = G_CONSTANT i32 24
+    %17:_(i32) = G_SHL %15, %16
+    %18:_(i32) = G_OR %14, %17
+    G_STORE %18(i32), %0(p1) :: (store (i32), align 1, addrspace 1)
+...
+---
+name:            mask254
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+isSSA:           true
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $vgpr4, $vgpr5
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i32) = COPY $vgpr2
+    %2:_(i32) = COPY $vgpr3
+    %3:_(i32) = COPY $vgpr4
+    %4:_(i32) = COPY $vgpr5
+    %5:_(i32) = G_CONSTANT i32 254
+    %6:_(i32) = G_AND %1, %5
+    %7:_(i32) = G_CONSTANT i32 255
+    %8:_(i32) = G_AND %2, %7
+    %9:_(i32) = G_CONSTANT i32 8
+    %10:_(i32) = G_SHL %8, %9
+    %11:_(i32) = G_OR %6, %10
+    %12:_(i32) = G_AND %3, %7
+    %13:_(i32) = G_CONSTANT i32 16
+    %14:_(i32) = G_SHL %12, %13
+    %15:_(i32) = G_OR %11, %14
+    %16:_(i32) = G_AND %4, %7
+    %17:_(i32) = G_CONSTANT i32 24
+    %18:_(i32) = G_SHL %16, %17
+    %19:_(i32) = G_OR %15, %18
+    G_STORE %19(i32), %0(p1) :: (store (i32), align 1, addrspace 1)
+...
+---
+name:            strict_nsw
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+isSSA:           true
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $vgpr4, $vgpr5
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i32) = COPY $vgpr2
+    %2:_(i32) = COPY $vgpr3
+    %3:_(i32) = COPY $vgpr4
+    %4:_(i32) = COPY $vgpr5
+    %5:_(i32) = G_CONSTANT i32 1
+    %6:_(i32) = nsw G_ADD %2, %5
+    %7:_(i32) = G_CONSTANT i32 255
+    %8:_(i32) = G_AND %1, %7
+    %9:_(i32) = G_AND %6, %7
+    %10:_(i32) = G_CONSTANT i32 8
+    %11:_(i32) = G_SHL %9, %10
+    %12:_(i32) = G_OR %8, %11
+    %13:_(i32) = G_AND %3, %7
+    %14:_(i32) = G_CONSTANT i32 16
+    %15:_(i32) = G_SHL %13, %14
+    %16:_(i32) = G_OR %12, %15
+    %17:_(i32) = G_AND %4, %7
+    %18:_(i32) = G_CONSTANT i32 24
+    %19:_(i32) = G_SHL %17, %18
+    %20:_(i32) = G_OR %16, %19
+    G_STORE %20(i32), %0(p1) :: (store (i32), align 1, addrspace 1)
+...
+---
+name:            freeze_lanes
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+isSSA:           true
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $vgpr4, $vgpr5
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i32) = COPY $vgpr2
+    %2:_(i32) = COPY $vgpr3
+    %3:_(i32) = COPY $vgpr4
+    %4:_(i32) = COPY $vgpr5
+    %5:_(i32) = G_CONSTANT i32 1
+    %6:_(i32) = nsw G_ADD %2, %5
+    %7:_(i32) = G_FREEZE %1
+    %8:_(i32) = G_FREEZE %6
+    %9:_(i32) = G_FREEZE %3
+    %10:_(i32) = G_FREEZE %4
+    %11:_(i32) = G_CONSTANT i32 255
+    %12:_(i32) = G_AND %7, %11
+    %13:_(i32) = G_AND %8, %11
+    %14:_(i32) = G_CONSTANT i32 8
+    %15:_(i32) = G_SHL %13, %14
+    %16:_(i32) = G_OR %12, %15
+    %17:_(i32) = G_AND %9, %11
+    %18:_(i32) = G_CONSTANT i32 16
+    %19:_(i32) = G_SHL %17, %18
+    %20:_(i32) = G_OR %16, %19
+    %21:_(i32) = G_AND %10, %11
+    %22:_(i32) = G_CONSTANT i32 24
+    %23:_(i32) = G_SHL %21, %22
+    %24:_(i32) = G_OR %20, %23
+    G_STORE %24(i32), %0(p1) :: (store (i32), align 1, addrspace 1)
+...
+---
+name:            freeze_word
+legalized:       false
+regBankSelected: false
+selected:        false
+failedISel:      false
+isSSA:           true
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3, $vgpr4, $vgpr5
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i32) = COPY $vgpr2
+    %2:_(i32) = COPY $vgpr3
+    %3:_(i32) = COPY $vgpr4
+    %4:_(i32) = COPY $vgpr5
+    %5:_(i32) = G_CONSTANT i32 1
+    %6:_(i32) = nsw G_ADD %2, %5
+    %7:_(i32) = G_CONSTANT i32 255
+    %8:_(i32) = G_AND %1, %7
+    %9:_(i32) = G_AND %6, %7
+    %10:_(i32) = G_CONSTANT i32 8
+    %11:_(i32) = G_SHL %9, %10
+    %12:_(i32) = G_OR %8, %11
+    %13:_(i32) = G_AND %3, %7
+    %14:_(i32) = G_CONSTANT i32 16
+    %15:_(i32) = G_SHL %13, %14
+    %16:_(i32) = G_OR %12, %15
+    %17:_(i32) = G_AND %4, %7
+    %18:_(i32) = G_CONSTANT i32 24
+    %19:_(i32) = G_SHL %17, %18
+    %20:_(i32) = G_OR %16, %19
+    %21:_(i32) = G_FREEZE %20
+    G_STORE %21(i32), %0(p1) :: (store (i32), align 1, addrspace 1)
+...

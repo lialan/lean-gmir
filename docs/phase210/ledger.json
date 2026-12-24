@@ -1,0 +1,694 @@
+{
+  "phase": "2.10",
+  "planSHA256": "62ad3a1ab9be45a7cc6c61b1eeb2c92a46b77e6842b5886a6ae75c38c6c206d2",
+  "idScheme": "210-L followed by the original plan line number",
+  "states": {
+    "pending": "No evidence recorded here",
+    "prepared": "Partial evidence only. Product acceptance remains open.",
+    "checked": "The stated row was checked."
+  },
+  "rows": [
+    {
+      "id": "210-L15",
+      "owner": "A",
+      "subject": "Versioned profiles",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L16",
+      "owner": "B",
+      "subject": "Unified entry",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L17",
+      "owner": "C",
+      "subject": "Packed stores and strict replay",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L18",
+      "owner": "E",
+      "subject": "Region contracts",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L19",
+      "owner": "F",
+      "subject": "Machine interface and cross-layer refinement",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L20",
+      "owner": "D",
+      "subject": "Release acceptance",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L43",
+      "owner": "A",
+      "subject": "Representation",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L44",
+      "owner": "A",
+      "subject": "TargetProfile",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L45",
+      "owner": "A",
+      "subject": "SemanticProfile",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L46",
+      "owner": "A",
+      "subject": "ComparisonContract",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L47",
+      "owner": "A",
+      "subject": "Proof fragment",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L55",
+      "owner": "A",
+      "subject": "GMIR to GMIR",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L56",
+      "owner": "F",
+      "subject": "GMIR to Machine",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L57",
+      "owner": "F",
+      "subject": "Machine to Machine",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L65",
+      "owner": "A",
+      "subject": "Register representations",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L66",
+      "owner": "B",
+      "subject": "Physical inputs",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L67",
+      "owner": "B",
+      "subject": "Poison and undef",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L68",
+      "owner": "F",
+      "subject": "Integer operations and shifts",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L69",
+      "owner": "C",
+      "subject": "Vector memory",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L70",
+      "owner": "A",
+      "subject": "Floating point environment",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L71",
+      "owner": "F",
+      "subject": "EXEC, VCC and SCC",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L79",
+      "owner": "F",
+      "subject": "BehaviorRefines",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L80",
+      "owner": "B",
+      "subject": "Program.RefinesOn and Total",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L81",
+      "owner": "B",
+      "subject": "ChoiceProgram.RefinesOn",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L82",
+      "owner": "B",
+      "subject": "MemoryProgram entry",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L83",
+      "owner": "B",
+      "subject": "FPProgram entry",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L84",
+      "owner": "F",
+      "subject": "Selected MIR adapter",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L85",
+      "owner": "A",
+      "subject": "TargetProfile provenance",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L86",
+      "owner": "A",
+      "subject": "Comparison contract schema",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L87",
+      "owner": "F",
+      "subject": "Target compatibility",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L88",
+      "owner": "A",
+      "subject": "Replay reconstruction",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L146",
+      "owner": "A",
+      "subject": "Shared resolver and target compatibility",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L147",
+      "owner": "A",
+      "subject": "Reviewed combinations and explicit requests",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L148",
+      "owner": "A",
+      "subject": "Contract and cache identities",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L149",
+      "owner": "A",
+      "subject": "Preserve or refuse v1",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L159",
+      "owner": "B",
+      "subject": "Physical live-ins",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L160",
+      "owner": "B",
+      "subject": "COPY from physical",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L161",
+      "owner": "B",
+      "subject": "COPY from virtual",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L162",
+      "owner": "B",
+      "subject": "Implicit definitions and explicit undef",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L163",
+      "owner": "B",
+      "subject": "Dynamic freeze sharing",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L164",
+      "owner": "B",
+      "subject": "Region and PHI boundaries",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L165",
+      "owner": "B",
+      "subject": "Aliased storage",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L171",
+      "owner": "B",
+      "subject": "Bindings from both snapshots",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L172",
+      "owner": "B",
+      "subject": "Entry and restriction of full-domain proofs",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L173",
+      "owner": "B",
+      "subject": "Memory, FP and choice quantifiers",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L174",
+      "owner": "B",
+      "subject": "Witness admissibility",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L175",
+      "owner": "B",
+      "subject": "Symbolic and fallback agreement",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L176",
+      "owner": "B",
+      "subject": "Internal poison",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L190",
+      "owner": "Pack",
+      "subject": "i8 offsets 0 through 3",
+      "state": "checked",
+      "evidence": [
+        "tests/RegionPacking.lean"
+      ],
+      "expected": "42, poison, 17, 99"
+    },
+    {
+      "id": "210-L191",
+      "owner": "Pack",
+      "subject": "i16 offset 0",
+      "state": "checked",
+      "evidence": [
+        "tests/RegionPacking.lean"
+      ],
+      "expected": "poison"
+    },
+    {
+      "id": "210-L192",
+      "owner": "Pack",
+      "subject": "i16 offset 2",
+      "state": "checked",
+      "evidence": [
+        "tests/RegionPacking.lean"
+      ],
+      "expected": "0x6311"
+    },
+    {
+      "id": "210-L193",
+      "owner": "Pack",
+      "subject": "i32 offset 0",
+      "state": "checked",
+      "evidence": [
+        "tests/RegionPacking.lean"
+      ],
+      "expected": "poison"
+    },
+    {
+      "id": "210-L194",
+      "owner": "Pack",
+      "subject": "Vector reload",
+      "state": "checked",
+      "evidence": [
+        "tests/RegionPacking.lean"
+      ],
+      "expected": "<42, poison, 17, 99>"
+    },
+    {
+      "id": "210-L209",
+      "owner": "Pack",
+      "subject": "Four arbitrary words",
+      "state": "checked",
+      "evidence": [
+        "GMIR/Packing.lean#extract_pack",
+        "tests/packing/Store.lean"
+      ]
+    },
+    {
+      "id": "210-L210",
+      "owner": "C",
+      "subject": "Store semantics and composition",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Packing.lean#store_runs",
+        "GMIR/Packing.lean#footprints",
+        "GMIR/Packing.lean#whole_iff",
+        "tests/packing/Store.lean"
+      ]
+    },
+    {
+      "id": "210-L211",
+      "owner": "Pack",
+      "subject": "Capture gfx1250 at each alignment",
+      "state": "checked",
+      "evidence": [
+        "tests/test_store_packing.py",
+        "tests/gmir/fixtures/memory/packing/real.before.mir",
+        "tests/gmir/fixtures/memory/packing/real.after.mir"
+      ]
+    },
+    {
+      "id": "210-L212",
+      "owner": "C",
+      "subject": "Reject old witnesses and update workloads with certificates",
+      "state": "prepared",
+      "evidence": [
+        "docs/phase210/packing.md#previous-refutations"
+      ]
+    },
+    {
+      "id": "210-L216",
+      "owner": "C",
+      "subject": "Real align 1",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/real.before.mir",
+        "tests/gmir/fixtures/memory/packing/real.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "PROVED",
+      "packingCases": [
+        "test_store_global_v4s8_align1"
+      ]
+    },
+    {
+      "id": "210-L217",
+      "owner": "C",
+      "subject": "Real align 2",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/real.before.mir",
+        "tests/gmir/fixtures/memory/packing/real.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "PROVED",
+      "packingCases": [
+        "test_store_global_v4s8_align2"
+      ]
+    },
+    {
+      "id": "210-L218",
+      "owner": "C",
+      "subject": "Real align 4",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/real.before.mir",
+        "tests/gmir/fixtures/memory/packing/real.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "PROVED",
+      "packingCases": [
+        "test_store_global_v4s8_align4"
+      ]
+    },
+    {
+      "id": "210-L219",
+      "owner": "C",
+      "subject": "Shift 9, swap elements 0 and 1, mask 254",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/controls.before.mir",
+        "tests/gmir/fixtures/memory/packing/controls.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "REFUTED",
+      "packingCases": [
+        "shift9",
+        "swap01",
+        "mask254"
+      ]
+    },
+    {
+      "id": "210-L220",
+      "owner": "C",
+      "subject": "Internal nsw overflow",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/controls.before.mir",
+        "tests/gmir/fixtures/memory/packing/controls.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "REFUTED",
+      "packingCases": [
+        "strict_nsw"
+      ]
+    },
+    {
+      "id": "210-L221",
+      "owner": "C",
+      "subject": "Freeze each lane",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/controls.before.mir",
+        "tests/gmir/fixtures/memory/packing/controls.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "PROVED",
+      "packingCases": [
+        "freeze_lanes"
+      ]
+    },
+    {
+      "id": "210-L222",
+      "owner": "C",
+      "subject": "Freeze packed word",
+      "state": "prepared",
+      "evidence": [
+        "tests/gmir/fixtures/memory/packing/controls.before.mir",
+        "tests/gmir/fixtures/memory/packing/controls.after.mir",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "REFUTED",
+      "packingCases": [
+        "freeze_word"
+      ]
+    },
+    {
+      "id": "210-L240",
+      "owner": "E",
+      "subject": "Semantic alignment",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L241",
+      "owner": "E",
+      "subject": "Edge and loop obligations",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L242",
+      "owner": "E",
+      "subject": "Premise-sensitive reuse",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L243",
+      "owner": "E",
+      "subject": "CFG and EXEC regressions",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L268",
+      "owner": "F",
+      "subject": "VGPR mapping",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L269",
+      "owner": "F",
+      "subject": "All EXEC masks and effects",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L270",
+      "owner": "F",
+      "subject": "Wrong mapping, clobber and gaps",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L271",
+      "owner": "F",
+      "subject": "Machine renaming and output bug",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L277",
+      "owner": "D",
+      "subject": "Profile and entry tampering",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L278",
+      "owner": "D",
+      "subject": "ISA and observation tampering",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L279",
+      "owner": "D",
+      "subject": "Resealed cross-profile misuse",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L280",
+      "owner": "D",
+      "subject": "Inconclusive solver",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L281",
+      "owner": "D",
+      "subject": "Timeout and rejected witness",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L282",
+      "owner": "D",
+      "subject": "Unsupported semantics",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L283",
+      "owner": "D",
+      "subject": "Legal refutation and strict replay",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L321",
+      "owner": "D",
+      "subject": "Three store archives",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L322",
+      "owner": "D",
+      "subject": "Per-function transitions",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L323",
+      "owner": "D",
+      "subject": "Positive, negative, tamper and history checks",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L324",
+      "owner": "D",
+      "subject": "Entry, cache and replay coverage",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L325",
+      "owner": "D",
+      "subject": "Comparable performance",
+      "state": "pending",
+      "evidence": []
+    },
+    {
+      "id": "210-L326",
+      "owner": "D",
+      "subject": "Design, CLI and acceptance records",
+      "state": "pending",
+      "evidence": []
+    }
+  ]
+}
