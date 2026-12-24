@@ -923,7 +923,9 @@ def compose(graphs, request, records=(), contexts=()):
 
     Raises Failure or region_program.Unsupported.
     """
-    region_memory.require_proof_scope(graphs, region_memory.programs(graphs, request)[0])
+    from families.loads import packing
+    sides, _ = region_memory.programs(graphs, request)
+    region_memory.require_proof_scope(graphs, sides)
     if contexts:
         # The search without them had no proof (region_memory_facts.py).
         return search(graphs, request, records, contexts)
@@ -933,7 +935,12 @@ def compose(graphs, request, records=(), contexts=()):
         except Failure:
             # The steps of a certificate can use the search limit, and their constants exclude other steps.
             pass
-    return search(graphs, request)
+    try:
+        return search(graphs, request)
+    except Failure:
+        if not region_partial.needs_check(*sides.values()) and packing.plan(sides, request):
+            return packing.document(graphs, sides, request)
+        raise
 
 
 def search(graphs, request, records=(), contexts=(), sides=None):

@@ -11,6 +11,19 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## Phase 2.10 C
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `integration/region_memory_search.compose` | a, f | After the ordinary search fails, apply the vector-to-word theorem to the reconstructed programs. |
+| `integration/families/_packing.plan` | f | Check store shapes, sizes, alignment, address space, return and access expansion. |
+| `_packing.lane_proofs` and its `resolve`, `binary`, `literal` helpers | a, f | Follow def-use, width, mask and shift constants. Only a required entry slot or a freeze supplies defined bits. |
+| `_packing.document`, `_packing.render` | a, f | Rebuild a single complete step. Lean checks both instruction prefixes, each target choice and all observable bytes. |
+
+The existing exact symbolic memory solver finds refutation candidates.
+Lean checks the entry, executions and observations. Named regressions and
+quantified theorems replace sampling.
+
 ## Phase 2.10 A
 
 | Function | Source | Constraint or check |
@@ -204,6 +217,8 @@ covers all changes in the four load workloads and `legalize-store`.
   0. Packing with `G_AND`, `G_SHL` and `G_OR` poisons the entire new word.
   This says nothing about a miscompile on a fully defined input. The
   `bitcast-poison` restriction still blocks the ambiguous `v8s16` bitcast.
+  [Phase 2.10 C](phase210/packing.md) requires three new proofs under the defined
+  physical entry and no-other-agent assumptions. The table below retains the P0 run.
 
 | Function | Saved | Accept | Cause |
 |---|---|---|---|

@@ -176,19 +176,20 @@ Each input is in a lasting test, and strict replay accepts each claim.
 ### Legalizer workloads
 
 [workloads.py](workloads.py) runs LLVM's `Legalizer` on the 17 files of the inventory that had no capture, compares each function
-and reads the results. The files have 701 functions.
+and reads the results. The files have 701 functions. The table gives the Phase 2.10 C
+expectation with the same inventory and only the three packing changes applied. CI pending.
 
 | Result | Functions |
 | --- | --- |
-| `PROVED` | 81 |
-| `REFUTED` | 3 |
+| `PROVED` | 84 |
 | `NO_GMIR_CHANGE` | 260 |
 | `NO_COMPARABLE_GMIR` | 32 |
 | `UNSUPPORTED` | 265 |
 | `UNKNOWN` | 60 |
 
-Of the 409 comparable changes, 62 use only mandatory forms. All 62 are proved. The other 347 include 19 more proofs and
-three refutations. Strict replay matched all 84 function claims. There were no local-only results or tool failures.
+The historical Phase 2.8 run had 81 proofs and three refutations. Strict replay matched all 84 claims.
+Of the 409 comparable changes, 62 used only mandatory forms. All 62 were proved. The other 347 included
+19 more proofs and the three refutations. There were no local-only results or tool failures.
 
 The reader compares the same indexed captures with D. It reports each of the 38 changes with its own diagnostics.
 
@@ -198,7 +199,10 @@ The reader compares the same indexed captures with D. It reports each of the 38 
 - In this historical run `test_store_global_v4s8_align1`, `align2` and `align4` changed from `UNKNOWN` to
   `REFUTED`. Packing propagated three poison input lanes to the entire word and lost byte zero.
   [Phase 2.10](../phase210/packing.md#previous-refutations) withdraws these witnesses under `gmir-entry-v2`.
-  A new function proof is required for each store.
+  Each now requires a function-level `PROVED` with strict replay. Shared defined ordinary physical
+  inputs supply all four elements. The sequential memory proof assumes no other agent interferes
+  and preserves alignments 1, 2 and 4 respectively. The `legalize-store` expectation changes from
+  ten proofs and three refutations to thirteen proofs. The denominator and replay count stay fixed.
 
 ### Claims with a condition
 

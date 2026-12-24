@@ -55,7 +55,7 @@ theorem byte_strictPack (x : Fin 4 → Value 32) (defined : ∀ i, x i ≠ .pois
 def lanes (x : Fin 4 → Value 32) : List (Value 8) :=
   List.ofFn fun i => resizeVal false (x i)
 
-private theorem load_one (m : MemoryState) (st a : Nat) :
+theorem load_one (m : MemoryState) (st a : Nat) :
     m.load st a 1 false 8 = m.bytes st a := by
   change (match joinBytes [m.bytes st a] with
     | none => Value.poison | some n => Value.val (BitVec.ofNat 8 n)) = _

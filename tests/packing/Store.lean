@@ -1,4 +1,4 @@
-import GMIR.Packing
+import GMIR.PackedStore
 import GMIR.Flags
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
@@ -6,7 +6,8 @@ import Lean.Elab.Command
 open Lean GMIR GMIR.Packing
 
 run_cmd do
-  for name in [``extract_pack, ``byte_strictPack, ``store_pack, ``whole_iff, ``footprints, ``store_runs] do
+  for name in [``extract_pack, ``byte_strictPack, ``store_pack, ``whole_iff, ``footprints, ``store_runs,
+               ``firstByte, ``appendByte, ``packed, ``Bytes.permits, ``Packing.refines] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
@@ -20,6 +21,12 @@ private def regs (a : Nat) : Regs := fun w _ => .val (if w = 64 then BitVec.ofNa
 
 private def memory (a : Nat) : MemoryState :=
   ⟨fun _ _ => .poison, fun v b => if v = 1 ∧ a ≤ b ∧ b < a + 4 then 2 else 0⟩
+
+-- The same successful states below meet both parts of the function premise.
+example (d : EntryContract) (a : Nat) :
+    EntryContract.Holds d (regs a) ∧ MemoryContract.Entry ⟨[]⟩ (memory a) := by
+  refine ⟨fun _ _ _ => ⟨_, rfl⟩, ?_⟩
+  constructor <;> simp [memory]
 
 example (a : Nat) (h : a = 1 ∨ a = 2 ∨ a = 4) :
     ∃ u, MemoryRuns ((vector 0 a).laneInsts 1 0 [(1, 0), (2, 1), (3, 2), (4, 3)] ++

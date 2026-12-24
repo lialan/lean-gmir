@@ -1,9 +1,11 @@
-# Phase 2.10.3 packing preparation
+# Phase 2.10.3 byte packing
 
-Stage Pack uses trunk `5edee96e850e054964a4fd222a1f4f6e7f57a612` and Lean 4.37.0.
-It makes no new function claim. Stage C owns integration, function certificates,
-strict replay and changes to [the workload expectations](../phase28/workloads.py).
-The [ledger](ledger.json) identifies each checkbox and table row by original plan line.
+Stage C builds on trunk `46559b6a3a8346329d2f376d517ccc43d2e6aedf` with Lean 4.37.0.
+The [C ledger](ledger-C.json) uses the original plan line numbers.
+The table records the expectations set before the run. **CI pending.**
+The focused development diagnostic on the six controls produced one function
+proof and five function refutations before the general prefix extension.
+The matrix checks the final product, strict replay and tampering.
 
 ## Expected results
 
@@ -41,8 +43,35 @@ permission in view 1 for precisely the four bytes. `footprints` covers each
 lane and the optional range load. `store_runs` connects
 `MemoryEffect.vector_store_runs` to `MemoryEffect.run`, including failure,
 unchanged permissions, store 0 in little-endian order and all untouched bytes.
-The source and target register files must already hold the corresponding
-truncations and packed result. Proving those bindings from MIR remains with C.
+These Pack lemmas assume that registers hold the expected values.
+
+[PackedStore.lean](../../GMIR/PackedStore.lean) discharges the binding in
+`Packing.refines` with [the loads family](../../integration/families/_packing.py).
+The function theorem is
+`GMIR.MemoryProgram.RefinesOn ⟨[]⟩ Memory.old Memory.new (GMIR.EntryContract.Holds Memory.inputs)`.
+Strict replay rebuilds the inputs from the two snapshots, checks the composition
+and re-elaborates the same proposition. A refutation proves its negation.
+
+The rule requires one return block without output registers, one global
+vector store of byte elements, and a same-size scalar store with the original
+alignment. It follows the target's left-associated OR tree through shifts
+and low-byte masks. The direct four-word proof uses `byte_strictPack`.
+For other supported word sizes, `firstByte` and `appendByte` prove that
+bits above each prefix are clear and a shift can add the next byte.
+The two-byte regression exercises this rule. Both paths use the complete
+instruction lists, with the actual destination registers and access origins.
+Lean checks the expansion, source and target prefix executions and identical
+pointer values by definitional equality. Every target choice list is quantified.
+Each freeze reads its own instruction's choice. The rule introduces no new
+expansion of undefined operands.
+
+If the whole source access fails, the source has undefined behavior. On
+success the target checks the same cell and write permission. `Bytes.permits`
+preserves every defined source byte, including its offset within the word,
+and all bytes outside the write. This permits early freeze to define a
+formerly poison element. The unchanged symbolic refuter checks for a
+separating observation when the proof fails. A rejected proof proposal
+alone gives no refutation.
 
 [The observation examples](../../tests/RegionPacking.lean) agree with all five plan rows.
 After storing `<42, poison, 17, 99>`, the individual byte loads and vector reload
@@ -57,7 +86,18 @@ and `llvm/docs/GlobalISel/GenericOpcode.md` lines 122–128.
 The compatible lean-rj-arith checkout is `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914`.
 Its `Scalar/Pack.lean` combines halfwords and `Amdgpu/Conversion/Byte.lean`
 converts floating point. This proof uses the integer and byte primitives
-already in GMIR. It adds no dependency or discovery routine.
+already in GMIR. The compatible lean-rj-isa revision is
+`df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5`. This GMIR-only change
+introduces no machine instruction or dependency.
+
+For the independent IR comparison the available local Alive2 source was
+`f984ca4bc09abb1189ff8698ec86b2de6f90afab`. The requested
+`7c4326d3000950809b87610e21b9c5e8c80d5042` was absent locally.
+In the available revision `ir/type.cpp:1013–1035` converts each element,
+`ir/memory.cpp:647–685` extracts both the value and non-poison mask per byte,
+and lines 744–775 reassemble bytes before applying the load type.
+This agrees with the five little-endian observations above for whole-byte
+integer elements. The GMIR proof separately checks its own operations.
 
 ## Previous refutations
 
@@ -75,13 +115,26 @@ The vector tuple is `$vgpr2_vgpr3_vgpr4_vgpr5`. Unlisted inputs in
 | `test_store_global_v4s8_align4` | 0006 | The same missing elements poison the word. Offset 0 was zero even at natural alignment |
 
 Those inputs violate the new physical entry premise. Excluding them alone
-would leave UNKNOWN without a proof. Pack leaves the earlier verdicts intact.
+would leave UNKNOWN without a proof. The [withdrawn executions](../../tests/gmir/fixtures/memory/packing/withdrawn.json)
+preserve inputs, endings, permissions, cells, choices and probes. The test
+rebinds each execution to the current graphs and contract and requires
+strict replay to reach Lean and reject it. The workload reader now requires
+a new restricted function certificate and accepted replay for each alignment.
+
+The five historical control refutations also omitted physical inputs.
+Their replacements require all five physical values. The diagnostic found
+the shifted and swapped byte difference with element 1 equal to 128, and
+the bad mask with element 0 equal to 1. Both overflow cases used element 1
+equal to `0x7fffffff`. In the late-freeze case the chosen word was 128
+and the source first byte was zero. Tests check the observed difference
+on the certificate input, without requiring a particular solver model.
 
 ## Reproduction
 
 The [snapshots](../../tests/gmir/fixtures/memory/packing) use the Phase 2.8
 `llc` with SHA-256 `2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f`.
-[The test](../../tests/test_store_packing.py) reads the pinned
+[The test](../../tests/test_store_packing.py) checks the hashes of both snapshots.
+With the original compiler and `LLVM_SRC` it also reads the pinned
 `llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir` with `git show`
 and pipes it to `llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=PASS -x mir - -o -`.
 For `none` and `legalizer` it keeps the original module header and the three
@@ -91,14 +144,21 @@ which defaults to 4. The test regenerates the controls, checks all four files
 with MachineVerifier and imports both sides through the production graph and
 memory readers.
 
-From the repository root with `LLVM_SRC` pointing to a local checkout containing
-the pin and `LLC` to the pinned executable, run the following commands.
+From the repository root with the pinned `llc` on PATH, run
 
 ```sh
-export LLVM_SRC=/home/nod/llvm-project LLC=/home/nod/llvm-project/build/bin/llc
-lake build GMIR.Packing
+lake build
 lake env lean tests/RegionPacking.lean
-lake env lean tests/packing/Store.lean
 PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_store_packing
-GMIR_LLC="$LLC" python3.13 -B tests/no_fuzzing.py
+python3.13 -B tests/no_fuzzing.py
+for pair in real controls; do
+  root=tests/gmir/fixtures/memory/packing
+  out=.build/phase20/packing-$pair
+  .lake/build/bin/gmir diff "$root/$pair.before.mir" "$root/$pair.after.mir" --forward --output "$out"
+  .lake/build/bin/gmir replay --evidence "$out" --strict
+done
 ```
+
+The family registers both matrix jobs. The Python tests also run
+`lake env lean tests/packing/Store.lean` to audit theorems and check
+nonempty successful executions at addresses 1, 2 and 4.

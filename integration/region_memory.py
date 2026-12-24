@@ -1102,12 +1102,19 @@ def render(doc, graphs, request, certificates=None):
     require_proof_scope(graphs, sides)
     ranges = range_lines(sides)
     # With an operation that has a range, the claim holds in each reading of a poison operand.
-    head, out = proof_lines(doc, sides, memory, "Memory", certificates, bool(ranges), ranges)
     name, kind = "RefinesInRange" if ranges else "Refines", program_type(sides)
     claim = statement(memory, name, kind)
-    out += ["namespace Memory", *lean_entry(request),
-            f"theorem restricted : old.{name}On contract new (EntryContract.Holds inputs) := {kind}.{name}.restrict top",
-            "end Memory"]
+    if any(step["rule"] == "packBytes" for block in doc["blocks"] for step in block["steps"]):
+        from families.loads import packing
+        require(not ranges, "packed store with partial operations")
+        head = [*HEAD, SEQUENTIAL]
+        out = ["namespace Memory", *lean_programs(sides, memory), *lean_entry(request),
+               *packing.render(doc, graphs, sides, request), "end Memory"]
+    else:
+        head, out = proof_lines(doc, sides, memory, "Memory", certificates, bool(ranges), ranges)
+        out += ["namespace Memory", *lean_entry(request),
+                f"theorem restricted : old.{name}On contract new (EntryContract.Holds inputs) := {kind}.{name}.restrict top",
+                "end Memory"]
     out = [*head, *out, TRAILER.format(statement="_root_." + claim).replace("Memory.top", "Memory.restricted"), SUMMARY]
     return "\n".join(out) + "\n", sides, memory, claim
 

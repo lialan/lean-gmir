@@ -15,3 +15,7 @@ Scalar loads and vector accesses need no rewrite: `region_memory.py` gives them 
 [Stores](../phase28/stores.md)). The proofs are in
 `GMIR/MemoryForms.lean` and `GMIR/MemoryVector.lean`. [Forms](../phase28/forms.md) has the rules, the limits and the acceptance.
 [Resize](../phase28/resize.md) has vector stores.
+
+[Byte packing](../phase210/packing.md) uses [the family rule](../../integration/families/_packing.py)
+and `GMIR/PackedStore.lean` to compare a vector store with a masked, shifted scalar store.
+The sequential proof uses the defined physical entry contract and excludes interference by other agents.

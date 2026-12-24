@@ -25,13 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PART = 12
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250"]
 CLAIMS = ("PROVED", "REFUTED")
-# These stores pack partly poison lanes with G_AND, G_SHL and G_OR.
-# Poison spreads to the entire word, losing a byte the vector store defines.
-PACKED_STORES = {
-    "test_store_global_v4s8_align1",
-    "test_store_global_v4s8_align2",
-    "test_store_global_v4s8_align4",
-}
+# Original MMO alignment, including the implicit natural alignment of the third store.
+PACKED_STORES = {f"test_store_global_v4s8_align{a}": a for a in (1, 2, 4)}
+PACKED_THEOREM = "GMIR.MemoryProgram.RefinesOn ⟨[]⟩ Memory.old Memory.new (GMIR.EntryContract.Holds Memory.inputs)"
 
 
 def registry():
@@ -195,12 +191,34 @@ def packed_difference(path, claim, replay):
         lane <= inputs.keys() and [0, address + i] in proof["memory"]["probes"] for i, lane in enumerate(lanes))
 
 
+def packed_proof(path, row, replay, align):
+    """Match the report and replay to the same restricted function proof and access."""
+    if not all((path / name).is_file() for name in ("function.json", "memory.json", "contract.json")):
+        return False
+    proof = json.loads((path / "function.json").read_bytes())
+    contract = (path / "contract.json").read_bytes().rstrip()
+    memory = (path / "memory.json").read_bytes().rstrip()
+    request = json.loads(contract)
+    accesses = json.loads(memory)["summary"]["new"][0]["accesses"]
+    return (row.get("basis") == replay["claim"].get("basis") == "function-theorem"
+            and row.get("scope") == replay["function"].get("scope") == "Function"
+            and all(x.get("entryPolicy") == "gmir-entry-v2" and x.get("direction") == "new_refines_old"
+                    for x in (row, replay, request))
+            and row.get("contractHash") == replay.get("contractHash") == proof.get("contractHash") == sha(contract)
+            and row["memory"] == replay["function"]["memory"] == request["memory"]
+            and row["memory"]["interference"] == "no-other-agent"
+            and all(x and x.get("status") == "PROVED" and x.get("theorem") == PACKED_THEOREM
+                    for x in (row.get("function"), replay["function"]))
+            and proof.get("theorem") == PACKED_THEOREM and proof.get("composition") == sha(memory)
+            and len(accesses) == 1 and accesses[0]["write"] and accesses[0]["align"] == align and accesses[0]["size"] == 4)
+
+
 def judge(out):
     """The row of each workload, and the faults. It starts no product command and writes nothing."""
     index, rows, bad = json.loads((out / "index.json").read_text()), [], []
     for name, file in index["files"].items():
         count, reasons, claims, excluded = Counter(), Counter(), 0, Counter()
-        expected = PACKED_STORES.copy() if name == "legalize-store" else set()
+        expected = set(PACKED_STORES) if name == "legalize-store" else set()
         for part in file["parts"]:
             where = out / "captures" / name
             sides = [functions((where / f"{part['name']}.{side}.mir").read_text())[1] for side in ("before", "after")]
@@ -221,16 +239,12 @@ def judge(out):
             claimed = {n: x["status"] for n, x in found.items() if x["status"] in CLAIMS}
             for n, x in found.items():
                 count[x["status"]] += 1
-                if x["status"] == "REFUTED":
-                    if n not in expected:
-                        bad.append(f"{name}/{n}: unexpected REFUTED")
-                        continue
+                if n in expected:
                     expected.remove(n)
-                    claim = x.get("function") or {}
-                    if (claim.get("status") != "REFUTED" or x.get("basis") != "function-refutation" or x.get("scope") != "Function"
-                            or x.get("direction") != "new_refines_old"
-                            or claim.get("theorem") != "¬ GMIR.MemoryProgram.Refines ⟨[]⟩ Memory.old Memory.new"):
-                        bad.append(f"{name}/{n}: expected a function refutation")
+                    if x["status"] != "PROVED":
+                        bad.append(f"{name}/{n}: expected PROVED, got {x['status']}")
+                elif x["status"] == "REFUTED":
+                    bad.append(f"{name}/{n}: unexpected REFUTED")
                 elif x["status"] not in ("PROVED", "NO_GMIR_CHANGE"):
                     why = outside(sides[0][n]) or outside(sides[1][n])
                     excluded[why] += 1
@@ -247,15 +261,15 @@ def judge(out):
                         path = where / "out/evidence" / Path(x["evidence"]).name
                         n = path.name.split("-", 1)[1]
                         answers[n] = x["claim"]["status"]
-                        if n in PACKED_STORES and answers[n] == "REFUTED" and not packed_difference(
-                                path, found[n]["function"], x["function"]):
-                            bad.append(f"{name}/{n}: no observed byte lost to a poison lane")
+                        if n in PACKED_STORES and (answers[n] != "PROVED" or not packed_proof(
+                                path, found[n], x, PACKED_STORES[n])):
+                            bad.append(f"{name}/{n}: missing matching packed store proof")
             for n, status in claimed.items():
                 claims += answers.get(n) == status
                 if answers.get(n) != status:
                     bad.append(f"{n}: {status} and strict replay has {answers.get(n)}. {(again / 'stderr').read_text()[-300:]}")
         for n in sorted(expected):
-            bad.append(f"{name}/{n}: missing expected REFUTED")
+            bad.append(f"{name}/{n}: missing expected PROVED")
         rows.append({"name": name, "source": file["source"], "before": file["before"], "after": file["after"],
                      "functions": dict(sorted(count.items())), "replayed": claims, "reasons": dict(reasons.most_common()),
                      "outside": {str(k): n for k, n in excluded.most_common()}})
@@ -267,7 +281,7 @@ def changes(saved, out):
     index = json.loads((out / "index.json").read_text())
     if not index["files"] or json.loads((saved / "index.json").read_text()) != index:
         raise ValueError("different or empty workload index")
-    for file in index["files"].values():
+    for workload, file in index["files"].items():
         for part in file["parts"]:
             path = Path("out") / part["name"] / "out/report.json"
             old, new = (json.loads((root / path).read_text())["functions"] for root in (saved, out))
@@ -277,10 +291,21 @@ def changes(saved, out):
                 after = new[name]
                 if before["status"] == after["status"]:
                     continue
-                if before["status"] in CLAIMS:
+                reason = after.get("reason")
+                if workload == "legalize-store" and name in PACKED_STORES and after["status"] == "PROVED":
+                    reason = "gmir-entry-v2 defines physical input lanes. Byte packing preserves each stored byte."
+                    if before["status"] == "REFUTED":
+                        folder, = (saved / path.parent / "evidence").glob(f"*-{name}")
+                        replay = json.loads((saved / "out" / (part["name"] + ".replay") / "stdout").read_text())
+                        prior, = [m for m in replay["manifests"] if Path(m["evidence"]).name == folder.name]
+                        if (replay["status"] != "ACCEPTED" or prior["status"] != "ACCEPTED"
+                                or before["function"]["theorem"] != "¬ GMIR.MemoryProgram.Refines ⟨[]⟩ Memory.old Memory.new"
+                                or not packed_difference(folder, before["function"], prior["function"])):
+                            raise ValueError(f"{part['name']}/{name}: unrecognized previous refutation")
+                elif before["status"] in CLAIMS:
                     raise ValueError(f"{part['name']}/{name}: lost {before['status']}")
                 yield dict(test=part["name"], case=name, old=before["status"], new=after["status"],
-                           reason=after.get("reason"), functionReason=(after.get("function") or {}).get("reason"))
+                           reason=reason, functionReason=(after.get("function") or {}).get("reason"))
 
 
 def read(out, saved=None):

@@ -1667,7 +1667,7 @@
     "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir",
     "use": "Store",
     "owner": "28C",
-    "expected": "PROVED for each changed function whose forms are all mandatory rows. REFUTED only for test_store_global_v4s8_align1, test_store_global_v4s8_align2 and test_store_global_v4s8_align4 because scalar packing spreads poison across lanes.",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. PROVED with strict replay for test_store_global_v4s8_align1, test_store_global_v4s8_align2 and test_store_global_v4s8_align4 under gmir-entry-v2. No REFUTED.",
     "capture": {
      "command": "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=legalizer %s -o -",
      "compiler": "historical",
@@ -1675,7 +1675,7 @@
      "before": "fbd363a16046ad32897bd96307ed0d313523c2cdc3cd64266d8fe6bc3a35d517",
      "after": "488820be96c5d525a293c6eb5463e56a0ebbc22e8a96347e364c9c85dfd93d50"
     },
-    "result": {"functions": {"NO_COMPARABLE_GMIR": 3, "NO_GMIR_CHANGE": 10, "PROVED": 10, "REFUTED": 3, "UNSUPPORTED": 8}, "replayed": 13}
+    "result": {"functions": {"NO_COMPARABLE_GMIR": 3, "NO_GMIR_CHANGE": 10, "PROVED": 13, "UNSUPPORTED": 8}, "replayed": 13}
    },
    {
     "name": "legalize-addrspacecast",
