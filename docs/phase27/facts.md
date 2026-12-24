@@ -156,7 +156,7 @@ fact, edge, point, order or certificate is rejected
 | Item | Status | Owner |
 | --- | --- | --- |
 | A fact about one lane of a vector | Closed by stage 27-C: each lane is a register of the program model ([vector-flow.md](vector-flow.md)) | - |
-| Facts in a function with `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE`. `FPSim` has no form with facts | WAITS FOR 29-C | 29C07 needs it |
+| Facts in a function with a floating-point choice, for example `G_FPEXT` or `G_FADD` | Closed by stage 29-C: `FPSimOn` ([FPFacts.lean](../../GMIR/FPFacts.lean)) | - |
 
 ## Reproduction
 

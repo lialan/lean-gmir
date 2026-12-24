@@ -3,7 +3,8 @@
 %halfway:_(f32) = G_FPTRUNC i64 0x3ff0000010000000
 %wide:_(f64) = G_FPEXT %halfway
 %signed:_(i8) = G_FPTOSI_SAT i32 0x7f800000
-%unsigned:_(i8) = G_FPTOUI_SAT i16 0x7e00
+%nan:_(f16) = G_BITCAST i16 0x7e00
+%unsigned:_(i8) = G_FPTOUI_SAT %nan
 ret %sum, %carry, %bad, %wide, %signed, %unsigned
 
 =>

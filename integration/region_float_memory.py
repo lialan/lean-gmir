@@ -52,9 +52,9 @@ def sites_of(text, name, side, other):
         modes = float_env.read(text, name)
     except Gap as exc:
         modes = str(exc)
-    graph, licence = region_float.with_sites(graph_of(text, name, side, other=lambda: other).doc, modes,
-                                             region_float.environment(text, name), architecture(text) == "amdgcn")
-    if licence:
+    graph = region_float.with_sites(graph_of(text, name, side, other=lambda: other).doc, modes,
+                                    region_float.environment(text, name), architecture(text) == "amdgcn")
+    if any(ins["opKey"].startswith((region_float.HOLE, region_float.PICK)) for ins in graph["instrs"]):
         raise Unsupported("fp-flags")  # The claim has no rule for a rewrite flag.
     return graph
 

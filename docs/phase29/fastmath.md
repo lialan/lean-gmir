@@ -1,0 +1,166 @@
+# Fast-math flags, and the boundary to approximate arithmetic (29C08 to 29C15, section E)
+
+Declaration: [floats.py](../../integration/families/floats.py). Family page: [floats.md](../families/floats.md).
+Expected results and status: [ledger.json](ledger.json). Cases: [fastmath_cases.py](../../tests/fastmath_cases.py), and more pairs in
+[region_fastmath_cases.py](../../tests/region_fastmath_cases.py). Evidence for each ID: [flag_ledger.py](../../tests/flag_ledger.py).
+The conversions of batch C (29C01 to 29C07) are in [conversions.md](../families/conversions.md) and [floats.md](../families/floats.md).
+
+Source: LangRef.md at the model pin, "Fast-Math Flags" and "Rewrite-based flags", and the text of each operation.
+
+## Meaning
+
+[float_flags.py](../../integration/float_flags.py) writes a flag as other instructions of the program. Thus each flag is a part of the program,
+of the claim and of the evidence. No flag is dropped to get a verdict.
+
+| Flag | Meaning | In the program |
+| --- | --- | --- |
+| `nnan`, `ninf` | Poison if an operand or the result is a NaN, or an infinity. For `G_SELECT` only the result counts | A class test, and a `G_SELECT` with a condition that is poison (`guard_select`) |
+| `nneg` on `G_UITOFP` | Poison if the operand is negative | A comparison, and the same `G_SELECT` |
+| `nsz` | Each operand that is a zero can have the other sign | `FP_FLIP`: one choice for each execution of the instruction (`flipRun`) |
+| `contract` | `a * b + c`, `a * b - c` and `c - a * b` with one rounding | The rewritten form, and `FP_PICK` |
+| `reassoc` | `(a + b) + c` as `a + (b + c)` and as `b + (a + c)`. The same for products | The rewritten form, and `FP_PICK` |
+| `arcp` | `a / b` as `a * (1 / b)`, `a / (b / c)` as `a * (c / b)`, and the other direction of both | The rewritten form, and `FP_PICK` |
+| `afn` | The pin gives no accuracy | `FP_HOLE` only |
+| Each other rewrite of the last four flags | The pin permits it and does not list it | `FP_HOLE` (`holeRun`) |
+
+- A rewrite needs the flag on **each** instruction of its expression. A flag on one of two instructions permits nothing.
+- The result of a rewrite has the flags that all instructions of the expression have. Different flags do not add up: `contract arcp` and
+  `contract reassoc` give `contract`.
+- A rewrite changes the result of its own expression only. Each other user of an intermediate value sees the ordinary value.
+- A value flag is a condition of the original value. If a rewrite can change the operand of a test, the program calculates the original
+  value again.
+- One execution of a flagged instruction makes one choice. All users of its result see the same sign and the same rewrite.
+
+`FP_HOLE` has a licence: the opcode, the flags, and the flags that permit a rewrite in this function (`Licence`). Its results are the
+fields `passive` and `active` of `FPEnv`. A proof holds for each value of these fields, so the new function cannot have a
+permission that the old one does not have (`Licence.covers`). A refutation never uses an active hole of the old side. For a flag that
+permits nothing in the function, it uses only environments in which the flag does nothing (`FPEnv.Idle`).
+
+## Proofs
+
+The old side has a set of results, and a proof selects one of them. The composition has the entry `selection`: one number for each selected
+choice. `FPProgram.choose_refines` proves that the old program refines to the program with these results, and
+`FPProgram.Refines.chosen` joins this with the rest of the proof. So a wrong selection cannot give a wrong proof. It gives a
+statement that is false.
+
+| Rule | Use | Theorem |
+| --- | --- | --- |
+| `mark` | A flagged instruction on both sides. The old licence covers the new one | `FPSim.mark` |
+| `constantMark` | A `FP_FLIP` of a constant zero with the sign that the new side needs | `FPSim.constantMark` |
+| `arm` | A selected rewrite or the ordinary result | `FPSim.arm`, `FPSim.arms` |
+| `old`, `new` | No later instruction needs the result | `FPSim.newMark` |
+
+`fpGuard` ([FPGuard.lean](../../GMIR/FPGuard.lean)) splits a statement at the poison condition of a value flag.
+
+## Evidence
+
+A pair can belong to two IDs. Strict replay repeats each verdict.
+
+| ID | Proofs | Refutations | No verdict | Examples of refutations |
+| --- | --- | --- | --- | --- |
+| 29C08 `nnan` | 5 | 6 | 0 | `x == x` as true without the flag, at a NaN. A new `nnan` |
+| 29C09 `ninf` | 3 | 4 | 0 | A finite sum without the flag, at an overflow |
+| 29C10 `nsz` | 3 | 6 | 0 | `x + +0` as `x` without the flag, at −0. The two signs for two users of one result |
+| 29C11 `contract` | 4 | 5 | 1 | `G_FMA` with the flag on one of the two operations, or on none |
+| 29C12 `reassoc` | 6 | 7 | 1 | `(2^24 + 1) - 2^24` as 1 without the flag. A second user of the first sum |
+| 29C13 `arcp` | 9 | 4 | 1 | `a * (1 / b)` without the flag, in `f16`, `f32` and `f64` |
+| 29C14 `afn` | 1 | 1 | 2 | A new value without the flag |
+| 29C15 | 11 | 3 | 7 | `contract` on one operation and `arcp` on the other one |
+
+| Test | Content |
+| --- | --- |
+| `Semantics` | [fastmath_model.py](../../tests/fastmath_model.py) executes the text and enumerates the permitted results. It has no code of the product. It agrees with each expected verdict |
+| `Snapshots` | The MachineVerifier of LLVM accepts both sides of each pair |
+| `Forgery` | A changed selection, sign, condition or input of a refutation. Strict replay rejects it, and Lean also rejects it without the first checks |
+| `OtherEvidence`, `Environments` | Evidence with one flag less, another denormal mode or one more observed register is rejected |
+
+### Demonstrations
+
+`Combiner` runs `amdgpu-prelegalizer-combiner` of the pinned `llc`.
+
+| Input | Output of the pass | Result |
+| --- | --- | --- |
+| `contract G_FMUL`, `contract G_FADD` | `contract G_FMA` | `PROVED`, `f32` and `f16`, replay `ACCEPTED` |
+| The same input without the flags, with this output | - | `REFUTED`. The operands give two results for one rounding and for two |
+| No flag, or the flag on the sum only | No change | `NO_GMIR_CHANGE` |
+
+Signed zero: `nsz G_FADD %a, +0` to `%a` is `PROVED` (`nsz_plus_zero`). Without `nsz` it is `REFUTED`, with the input `0x80000000`. In
+`1 / (a + +0)` the flag on the sum permits both infinities (`nsz_division`), and it permits nothing for another zero
+(`nsz_other_zero`).
+
+## Facts of branches (29C07)
+
+[FPFacts.lean](../../GMIR/FPFacts.lean) has the function theorem with facts for a function with floating-point operations
+(`FPProgram.refines_of_factBlocks`). A fact is an equation about the old side ([facts.md](../phase27/facts.md)). It is never a fact
+about the result of a floating-point choice. The entry block has no fact, so the inputs stay free.
+
+- `guarded_trip`: an integer below 2^24 on an edge goes to `f32` and back. `PROVED`.
+- `guarded_trip_wide`: the bound is 2^25. The region has a counterexample. No sample of the function reaches it, so the answer is
+  `REGIONS_REFUTED`, and there is no function verdict.
+- [RegionTripFact.lean](../../tests/RegionTripFact.lean): the same two pairs as function theorems with the edge fact of
+  [Facts.lean](../../GMIR/Facts.lean) and `trip_bounded`. With the bound 2^25 the pair is false at 2^24 + 1.
+- `test_joins.Floats`: a fact of a join or of a loop, in a function that also has a conversion or a sum.
+
+## Approximate operations (section E)
+
+These operations have no meaning here, so there is no verdict. `afn` changes nothing, and an equal operation on both sides changes
+nothing. A region that does not contain the operation keeps its own answer.
+
+| Class | Operations | Reason |
+| --- | --- | --- |
+| Functions without an error bound | `G_FSIN`, `G_FCOS`, `G_FTAN`, `G_FASIN`, `G_FACOS`, `G_FATAN`, `G_FATAN2`, `G_FSINH`, `G_FCOSH`, `G_FTANH`, `G_FSINCOS`, `G_FEXP`, `G_FEXP2`, `G_FEXP10`, `G_FLOG`, `G_FLOG2`, `G_FLOG10`, `G_FPOW`, `G_FPOWI` | `fp-approximate: OPCODE` |
+| Instructions of AMDGPU with an error in ULP | `llvm.amdgcn.rcp`, `rsq`, `sqrt`, `sin`, `cos`, `log`, `exp2` | `fp-approximate: INTRINSIC` |
+| Deferred operations | `G_FREM`, `G_FMODF`, `G_FLDEXP`, `llvm.amdgcn.div.fixup` | `unmodeled-opcode` |
+
+`APPROXIMATE` in `fastmath_cases.py` has 38 pairs for these operations. Each one is valid MIR, and each one is refused. Phase 2.9 defines
+no error bound and no interval arithmetic.
+
+[float_boundary.py](../../integration/float_boundary.py) gives one class to each floating-point operation of
+`integration/opcodes.txt` that has no model, and to some AMDGPU operations. A class is not a semantics. `gmir diff` shows the
+classes in `floatBoundary`.
+
+| Class | Operations | Why there is no verdict |
+| --- | --- | --- |
+| `approximate` | The first two rows of the table above, and others | The pin gives no accuracy limit |
+| `strict` | `G_STRICT_*`, `G_INTRINSIC_FPTRUNC_ROUND` | The result depends on a rounding mode or an exception state |
+| `environment` | `G_GET_FPENV`, `G_SET_FPMODE` and others | They read or write the environment. An unused one stays an effect |
+| `exact` | `G_FREM`, `G_FLDEXP`, `G_FFLOOR` and others | The pin defines one value. No stage has a model |
+| `vector` | `G_VECREDUCE_F*` | A reduction has no model. Lane-wise operations: [vectors-memory.md](vectors-memory.md) |
+| `memory` | `G_FPEXTLOAD` or `G_FPTRUNCSTORE` on a vector | No source says that it converts each lane. Scalar accesses: [vectors-memory.md](vectors-memory.md) |
+| `memory` | `G_ATOMICRMW_F*` | No model of concurrent atomics. [Deferred to multi-wave verification](../verification-scope.md#deferred-to-multi-wave-verification) |
+| `target` | `G_AMDGPU_FMED3`, `llvm.amdgcn.div.fixup` and others | AMDGPU rules |
+
+## Limits
+
+These forms have no meaning, and the reason starts with `fp-flags`:
+
+| Form | Cause |
+| --- | --- |
+| `reassoc` on `G_FCMP` | The pin says that the flag has an effect, and it does not say which one |
+| `nsz` on a minimum, a maximum, `G_SELECT` or `G_FCOPYSIGN` | The pin has a different text, or two texts |
+| `nnan`, `ninf` or `nsz` on `G_FMAD` | No text says if the flag applies to the intermediate result |
+| `nofpexcept`, and each unknown word | It is no flag of LangRef.md |
+| A flag on an undefined operand | Several instructions read the operand, and one execution must have one value |
+
+These correct pairs have no verdict. `OPEN` in `fastmath_cases.py` has the reason for each one:
+
+- `contract` in `bf16`. The pin does not name the rounding of a fused `bf16` operation.
+- A new value that only `afn`, or an approximate reciprocal with `arcp`, can give.
+- `x * 0` to `0` with `nnan nsz`, because the sign that the proof needs depends on `x`.
+- An extension with `nnan` and the truncation back.
+- An ordinary result that only needs a fact about a copy (`reassociate_2_24_kept`).
+
+`WAITS FOR 29-Dcore`: a flagged operation in a denormal mode that is not the default one. `WAITS FOR 29-D`: a function that needs a fact of
+a branch and also a rewrite of a flag. The theorem exists, and the search does not (`openForms` in the ledger).
+
+`gmir verify FILE` has its own reader. It has a meaning for `nnan` and `ninf` on some operations, and it refuses each other flag. It
+gives no verdict for an operation whose 16-bit type names no format. This corrects the defect `statement-s16-proved`.
+
+## Commands
+
+```sh
+lake env lean tests/RegionFastMath.lean
+lake env lean tests/RegionTripFact.lean
+python3 -B -S -m unittest discover -s tests -p test_region_fastmath.py
+GMIR_TEST_FLOAT_LLC=LLC GMIR_TEST_FLOAT_REQUIRED=1 PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_fastmath
+```

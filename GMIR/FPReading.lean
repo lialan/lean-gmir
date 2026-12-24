@@ -10,8 +10,9 @@ do not depend on each other (`FPProgram.read_at`).
 
 * `FPProgram.RefinesInRange` is the claim of a proof: for each environment and each answer the contract holds, and no
   execution of either side leaves the range.
-* `FPProgram.RefutedInRange` is the claim of a refutation: for each environment the contract holds for no answer, and no
-  execution of either side leaves the range. So only a poison operand can have more than one answer, and no answer helps.
+* `FPProgram.RefutedInRange` is the claim of a refutation: for each environment in which a rewrite flag of one instruction
+  alone permits nothing (`FPEnv.Idle`) the contract holds for no answer, and no execution of either side leaves the
+  range. So only a poison operand can have more than one answer, and no answer helps.
 -/
 
 namespace GMIR
@@ -72,13 +73,13 @@ def FPProgram.RefinesInRange (old new : FPProgram) : Prop := old.RefinesInEach n
 
 /-- The claim of a refutation. -/
 def FPProgram.RefutedInRange (old new : FPProgram) : Prop :=
-  (∀ env, ¬ (old.at env).RefinesInSome (new.at env)) ∧ old.InRange ∧ new.InRange
+  (∀ env : FPEnv, env.Idle → ¬ (old.at env).RefinesInSome (new.at env)) ∧ old.InRange ∧ new.InRange
 
 theorem FPProgram.RefinesInRange.refines {old new : FPProgram} (h : old.RefinesInRange new) : old.Refines new :=
   fun env => ChoiceProgram.RefinesInEach.refines (h.1 env)
 
 theorem FPProgram.RefutedInRange.not_refinesInRange {old new : FPProgram} (h : old.RefutedInRange new) :
-    ¬ old.RefinesInRange new := fun g => h.1 .none ⟨false, ⟨false, false⟩, g.1 .none false ⟨false, false⟩⟩
+    ¬ old.RefinesInRange new := fun g => h.1 .none FPEnv.none_idle ⟨false, ⟨false, false⟩, g.1 .none false ⟨false, false⟩⟩
 
 theorem FPProgram.RefinesInEach.relabel {old new : FPProgram} {order inv : List Nat}
     (h : old.RefinesInEach new) (ok : new.relabelOK order inv = true) :
@@ -218,9 +219,9 @@ theorem FPProgram.refutedInRange {old new : FPProgram} {z : List (Nat × Nat × 
     {coins : List (List Nat)} (h : old.refutesInEach new z fuel coins = true) (ho : old.InRange) (hn : new.InRange) :
     old.RefutedInRange new := by
   refine ⟨?_, ho, hn⟩
-  rintro env ⟨e, r, g⟩
+  rintro env idle ⟨e, r, g⟩
   rw [← FPProgram.read_at, ← FPProgram.read_at] at g
-  refine FPProgram.refuted_of_refutes (z := z) (fuel := fuel) (coins := coins) ?_ env g
+  refine FPProgram.refuted_of_refutes (z := z) (fuel := fuel) (coins := coins) ?_ env idle g
   simp only [FPProgram.refutesInEach, List.all_eq_true] at h
   refine h e (by cases e <;> simp) r ?_
   obtain ⟨a, b⟩ := r

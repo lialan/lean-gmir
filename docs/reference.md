@@ -816,7 +816,7 @@ function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict. `G_FPEXT`
 rounding, the denormal modes and the reasons for strict operations.
 [Vectors and memory](phase29/vectors-memory.md) defines floating-point lanes, loads and stores.
 A function with them can get a verdict if it has no conversion and no arithmetic.
-[Fast-math flags](phase29/fast-math.md) defines the seven flags and `nneg`, and the class of
+[Fast-math flags](phase29/fastmath.md) defines the seven flags and `nneg`, and the class of
 each floating-point operation without a model (`floatBoundary` in a report).
 Entries in `witnesses` come from a Python interpreter, so
 they have `trusted: false`. A function with such a witness is never
@@ -1292,7 +1292,9 @@ by the word width gives source poison, so the replacement may use a
 defined value there. Changing the carry to zero yields a refutation with
 the empty input assignment. The same tuple checks a binary64 halfway
 value rounded to binary32 and widened back, plus saturating conversions
-of positive infinity and NaN.
+of positive infinity and NaN. The bitcast names the format of the NaN:
+`0x7e00` is a finite number in `bf16`, so a conversion of `i16 0x7e00`
+has no verdict.
 
 For a `required` guard the search also asks Lean for a nonzero value
 allowed by the mask. For example,

@@ -466,10 +466,23 @@ class Rejected(unittest.TestCase):
             self.assertEqual((code, '"ACCEPTED"' in text), (0, True), text[-2000:])
 
             def graph(side, flag):
+                # The importer writes each flag as instructions (integration/float_flags.py). The change removes the part of one flag.
+                bit = dict(nnan=3, ninf=516).get(flag, 0)
+                part = "519" if bit else "FP_FLIP" if flag == "nsz" else "FP_HOLE"
+
                 def drop(doc):
-                    row, = [x for x in doc["instrs"] if x["flags"]]
-                    self.assertEqual(row["flags"], sorted(flags))
-                    row["flags"].remove(flag)
+                    row = next(x for x in doc["instrs"] if part in x["opKey"])
+                    before = row["opKey"]
+                    if flag == "nsz":
+                        row.update(opKey="COPY", valueIdentity="structural", effects=None)
+                    elif bit:
+                        row["opKey"] = before.replace(part, str(519 - bit))
+                    else:
+                        # The hole has a list of flags, and a list of the flags that permit a rewrite here with their expression.
+                        *head, given, active = before.split(":")
+                        row["opKey"] = ":".join([*head, ",".join(f for f in given.split(",") if f != flag),
+                                                 ",".join(x for x in active.split(",") if not x.startswith(flag))])
+                    self.assertNotEqual(row["opKey"], before)
                 return lambda path: edit(path, f"graph.{side}.json", drop)
 
             def stored(side, flag):

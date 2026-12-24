@@ -117,7 +117,7 @@ because `bf16` and `f32` have the same subnormal range. So it has no verdict.
 
 - The exception flags, a dynamic rounding mode and a dynamic denormal mode have no
   semantics here.
-- FP flags: [fast-math.md](fast-math.md). Vectors: WAITS FOR 2.9 D1.
+- FP flags: [fastmath.md](fastmath.md). Vectors: WAITS FOR 2.9 D1.
 
 ## Commands
 

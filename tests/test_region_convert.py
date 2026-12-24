@@ -185,7 +185,7 @@ class Table(unittest.TestCase):
         self.assertEqual(guarded, {name: want for name, (*_, want) in convert_cases.GUARDED.items()})
 
     def test_each_case_of_the_ledger_has_a_pair(self):
-        """The IDs of the pairs are those of the ledger. Only the pair with the fact of an edge is in another stage."""
+        """The IDs of the pairs are those of the ledger. `Contexts` has the pair with the fact of an edge."""
         rows = {f"{i}.{c}": set(row["kind"].split()) for i, item in LEDGER.items() if re.fullmatch("29C0[1-7]", i)
                 for c, row in item["cases"].items()}
         found = {}
@@ -329,8 +329,8 @@ class Import(unittest.TestCase):
         self.assertEqual((self.keys(lines).count("G_FPTOSI"), self.reasons(lines)), (2, set()))
 
     def test_a_flag_or_an_undef_operand_is_refused(self):
-        # `nneg` has a meaning (integration/float_flags.py). The flag `contract` has none for a conversion.
-        lines = ["%0:_(i32) = COPY $vgpr0", "%1:_(f32) = contract G_UITOFP %0(i32)", "$vgpr0 = COPY %1(f32)"]
+        # `nneg` and `contract` have a meaning (integration/float_flags.py). The flag `nofpexcept` has none.
+        lines = ["%0:_(i32) = COPY $vgpr0", "%1:_(f32) = nofpexcept G_UITOFP %0(i32)", "$vgpr0 = COPY %1(f32)"]
         self.assertTrue(any(r.startswith("fp-flags") for r in self.reasons(lines)))
         lines[1] = "%1:_(f32) = G_UITOFP undef %0(i32)"
         self.assertTrue(any(r.startswith("fp-undef-operand") for r in self.reasons(lines)))
@@ -662,7 +662,7 @@ class Production(Verdicts, unittest.TestCase):
 
 @fx.real_library_check
 class Contexts(unittest.TestCase):
-    """Pairs with their own environment, and the pairs of stage 29-C."""
+    """Pairs with their own environment, and the pairs with a bound from a branch."""
 
     @classmethod
     def setUpClass(cls):
@@ -694,8 +694,18 @@ class Contexts(unittest.TestCase):
                     self.assertNotIn((row["function"] or {}).get("status"), (PROVED, REFUTED), row)
                     self.assertTrue(row["reason"].startswith(want), row)
 
+    def test_a_trip_with_a_bound_from_a_branch(self):
+        """29C07.guarded: the fact of the edge proves the function. With one bit more, a region has a counterexample. No sample of the
+        function reaches it, so the function has no verdict (docs/phase29/fastmath.md, "Open forms")."""
+        row, again = self.rows["guarded_trip"], self.replays["guarded_trip"]
+        self.assertEqual((row["status"], row["scope"], again["status"], again["function"]["status"]), (PROVED, "Function", "ACCEPTED", PROVED), row)
+        self.assertEqual(row["function"]["axioms"], AXIOMS)
+        wide, again = self.rows["guarded_trip_wide"], self.replays["guarded_trip_wide"]
+        self.assertEqual((wide["status"], again["status"], again["claim"]["status"]), ("REGIONS_REFUTED", "ACCEPTED", "REGIONS_REFUTED"), wide)
+        self.assertFalse(wide.get("function"))
+
     def test_a_guarded_trip_has_no_wrong_verdict(self):
-        """29C07.guarded WAITS FOR 29-C. Until then the pair can have no verdict, and it never has the opposite one."""
+        """29C07.guarded: no pair has the opposite verdict, and the pairs with a PHI have none."""
         for name, (*_, want) in convert_cases.GUARDED.items():
             with self.subTest(name):
                 self.assertNotEqual(self.rows[name]["status"], REFUTED if want == PROVED else PROVED)

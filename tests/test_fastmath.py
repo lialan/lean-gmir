@@ -1,0 +1,493 @@
+"""Fast-math flags, `nneg` and the boundary to approximate arithmetic (Phase 2.9, 29C08 to 29C15 and section E).
+
+`Semantics` compares the expected results with an executor that has no code of the product. `Import` uses Python only. `Snapshots`
+gives each function to the MachineVerifier of LLVM. `Lean` runs tests/RegionFastMath.lean. `Production` runs `gmir diff` and strict
+replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Combiner` has the output of a pass of
+the pinned llc. `Forgery` and `OtherEvidence` change evidence and expect a rejection. `Statements` runs `gmir verify`.
+"""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import fastmath_cases as fm
+import fastmath_model
+import float_env
+import float_flags
+import float_model
+import float_reference as ref
+import region_capture
+import region_replay
+from float_cases import live
+from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, run_texts
+from region_core.canon import RegionError
+from slots import each, slot
+from test_flags import environment, gmir, replay
+from test_float_inventory import compiler, need
+from test_region_convert import in_environment
+from test_region_replay import edit, reseal
+
+IDS = [f"29C{k:02d}" for k in range(8, 16)]
+DOCS = fx.ROOT / "docs/phase29"
+LEDGER = json.loads((DOCS / "ledger.json").read_text())
+PLAIN = re.compile(rf"(?<== )(?:(?:{'|'.join(fastmath_model.FLAGS)}) )+(?=G_)")
+
+
+def without(lines):
+    """The function without its flags."""
+    return [PLAIN.sub("", s) for s in lines]
+
+
+# A form without a meaning on the old side, and the operation without the flag on the new side.
+GAPS = {"gap_" + n: (("29C15.unknown",), *live(lines, without(lines)), reason) for n, (lines, reason) in fm.GAPS.items()}
+# Section E. The operation is the reason. G_FREM, G_FMODF, G_FLDEXP and the steps of a division are deferred, and not approximate.
+APPROXIMATE = {"approx_" + n: (("E",), old, new, float_env.limit(key) or "unmodeled-") for n, (key, old, new) in (
+    (n, (re.search(r"G_INTRINSIC intrinsic\([^)]*\)", "\n".join(c[1]))[0] if c[0] == "G_INTRINSIC" else c[0], *c[1:]))
+    for n, c in fm.APPROXIMATE.items())}
+CASES = {**fm.CASES, **fm.OPEN, **GAPS, **APPROXIMATE}
+
+
+def keys(lines):
+    return [i["opKey"] for i in graph_of("f", lines)["instrs"]]
+
+
+def unknowns(lines):
+    return {u for i in graph_of("f", lines)["instrs"] for u in (i["effects"] or {}).get("unknowns", ())} - {"nondeterministic-value"}
+
+
+class Semantics(unittest.TestCase):
+    def test_the_expected_verdicts(self):
+        """Each expected verdict by fastmath_model.py. An open pair is correct there, or it needs a rewrite without a text."""
+        for name, (_, old, new, want) in fm.CASES.items():
+            with self.subTest(name):
+                self.assertEqual(fastmath_model.verdict(old, new), want)
+        self.assertEqual({n: fastmath_model.verdict(*c[1:3]) for n, c in fm.OPEN.items()}, dict(
+            fuse_bf16=PROVED, afn_added=PROVED, nnan_nsz_times_zero=PROVED, reassociate_2_24_kept=PROVED, nnan_extend_trip=PROVED,
+            # The executor has no result for the text "approximate", so its answer is no verdict for these two.
+            afn_other_value=REFUTED, arcp_approximate=REFUTED))
+
+    def test_a_wrong_expectation_is_found(self):
+        """The flag is the only difference between these pairs, and the executor gives the opposite answers."""
+        for a, b in ("nnan_self", "nnan_self_without"), ("ninf_sum", "ninf_sum_without"), ("nsz_plus_zero", "nsz_plus_zero_without"), (
+                "fuse", "fuse_without"), ("reassociate", "reassociate_without"), ("reciprocal", "reciprocal_without"):
+            with self.subTest(a):
+                self.assertEqual((without(CASES[a][1]), CASES[a][2]), CASES[b][1:3])
+                self.assertEqual((CASES[a][3], CASES[b][3]), (PROVED, REFUTED))
+
+    def test_the_vectors_of_the_ledger(self):
+        """Each frozen number of 29C08 to 29C15, and the constants of the cases that name it."""
+        rows = [r for r in LEDGER["vectors"] if r[0].split(".")[0] in IDS]
+        self.assertEqual(len(rows), 10)
+        for item, op, (ty, *xs), want in rows:
+            with self.subTest(item, op=op):
+                got = getattr(ref, dict(add="add", mul="mul", div="div")[op])(ty, *(int(x, 16) for x in xs))
+                self.assertEqual(got, want if want == "nan" else int(want, 16))
+
+        def constants(name):
+            return [int(x, 16) for x in re.findall(r"G_FCONSTANT float f0x(\w+)", "\n".join(CASES[name][1]))]
+        for name, want in dict(nnan_result=(0x7F800000, 0xFF800000), ninf_overflow=(0x7F7FFFFF,) * 2, ninf_overflow_without=(0x7F7FFFFF,) * 2,
+                               reassociate_2_24=(0x4B800000, 0x3F800000, 0xCB800000), nsz_plus_zero=(0,), nsz_division=(0, 0x3F800000)).items():
+            self.assertEqual(constants(name), list(want), name)
+        # The reciprocal of the subnormal divisor overflows, and the divisor is subnormal.
+        self.assertEqual((ref.div("f32", 0x3F800000, fm.TINY), fm.TINY >> 23), (0x7F800000, 0))
+
+
+class Import(unittest.TestCase):
+    def test_every_case_of_the_ledger(self):
+        """Each case has a pair for each direction that its kind names, and no pair names another case."""
+        found = {}
+        for ids, _, _, want in CASES.values():
+            for x in set(ids) - {"E"}:
+                found.setdefault(x, set()).add(want if want in (PROVED, REFUTED) else None)
+        cases = {f"{i}.{c}": set(row["kind"].split()) for i in IDS for c, row in LEDGER["items"][i]["cases"].items()}
+        del cases["29C15.replay"]           # `Forgery` and `OtherEvidence`.
+        self.assertEqual(set(found), set(cases))
+        for name, kinds in cases.items():
+            self.assertLessEqual({dict(P=PROVED, R=REFUTED, G=None)[k] for k in kinds}, found[name], name)
+
+    def test_a_form_without_a_meaning_names_the_gap(self):
+        """29C15.unknown: a flag that has no stated meaning on this operation."""
+        self.assertEqual(len(GAPS), 5)
+        for name, (_, old, new, want) in GAPS.items():
+            with self.subTest(name):
+                self.assertTrue(any(u.startswith(want) for u in unknowns(old)), unknowns(old))
+                self.assertEqual(unknowns(new), set())
+
+    def test_an_unknown_word_is_no_flag(self):
+        """The reader has no meaning for a flag that it does not know, and it does not drop it."""
+        for word in ("exact", "nuw", "nomerge", "reassociate", "fast"):
+            lines = [s.replace("= G_FADD", f"= {word} G_FADD") for s in without(CASES["nsz_drop"][1])]
+            with self.subTest(word):
+                try:
+                    found = unknowns(lines)
+                except (RegionError, ValueError) as exc:
+                    found = {str(exc)}
+                self.assertTrue(found)
+
+    def test_the_flags_of_the_text(self):
+        """`fast` is seven flags in MIR. Each one is a part of the program."""
+        self.assertEqual(set(fm.FAST.split()), set(float_flags.FAST))
+        self.assertEqual(len(float_flags.FAST), 7)
+        found = keys(CASES["fuse_fast"][1])
+        self.assertEqual(sum(k.startswith("FP_FLIP") for k in found), 4)
+        self.assertIn("G_IS_FPCLASS:519", found)
+        self.assertIn("FP_PICK", found)
+        holes = [k.split(":") for k in found if k.startswith("FP_HOLE:f32:G_FADD:")]
+        self.assertEqual([h[3] for h in holes], ["contract,reassoc,arcp,afn"])
+        for flag in float_flags.FAST:
+            lost = keys([s.replace(f" {flag} ", " ") for s in CASES["fuse_fast"][1]])
+            self.assertNotEqual(lost, found, flag)
+
+    def test_the_licence_is_the_intersection(self):
+        """29C15.no_union: the flag of one instruction permits no rewrite, and a rewritten form has the common flags only."""
+        for name in ("fuse_only_mul", "fuse_only_add", "no_union", "no_union_reassociate", "reassociate_inner", "reassociate_outer"):
+            with self.subTest(name):
+                self.assertNotIn("FP_PICK", keys(CASES[name][1]))
+        forms = [k for k in keys(CASES["intersection"][1]) if k.startswith("FP_HOLE:f32:G_FMA:")]
+        self.assertEqual(forms, ["FP_HOLE:f32:G_FMA:contract:"])
+
+    def test_the_flags_read_the_environment(self):
+        """29C15.replay: a denormal mode that is not the default one has no meaning for the arithmetic of a flag."""
+        for name in ("fuse", "nsz_plus_zero", "reciprocal", "nsz_negate_twice"):
+            doc = region_replay.project(in_environment("f32_flush", CASES[name][1]), "f", "old")[2].doc
+            found = {u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())}
+            self.assertTrue(any(u.startswith(("fp-environment", "fp-flags: nsz with a denormal mode")) for u in found), (name, found))
+
+    def test_section_e_is_classified(self):
+        """Each approximate operation has a reason with its name. The deferred ones have no meaning either."""
+        for name, (_, old, _, want) in APPROXIMATE.items():
+            with self.subTest(name):
+                self.assertTrue(any(u.startswith(want) for u in unknowns(old)), unknowns(old))
+        named = {w.partition(": ")[2] for *_, w in APPROXIMATE.values() if w.startswith("fp-approximate: ")}
+        self.assertEqual({x for x in named if x.startswith("G_")}, float_env.APPROXIMATE)
+        self.assertEqual({x.rpartition(".")[2] for x in named if not x.startswith("G_")}, {"rcp", "rsq", "sqrt", "sin", "cos", "log", "exp2"})
+        deferred = json.loads((DOCS / "forms.json").read_text())["deferredOpcodes"]
+        self.assertFalse(float_env.APPROXIMATE & set(deferred))
+
+
+class Snapshots(unittest.TestCase):
+    def test_the_snapshots_are_valid_mir(self):
+        """The MachineVerifier of the model pin accepts each function before the legalizer."""
+        need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        names = list(CASES)
+        parts = [{n: CASES[n] for n in names[k:k + 16]} for k in range(0, len(names), 16)]
+        texts = {(k, side): text for k, part in enumerate(parts) for side, text in enumerate(modules(part))}
+        # llc stops at the first function that it rejects. The error names the function.
+        self.assertEqual({k: v for k, v in each(lambda k: (k, rejected(texts[k])), texts) if v}, {})
+
+
+class Lean(unittest.TestCase):
+    def test_theorems(self):
+        """29C08 to 29C15: the theorems, the limits of a licence, and their axioms."""
+        self.assertEqual(run_lean(self, "tests/RegionFastMath.lean").strip(), "6 theorems here, 24 in the library")
+
+
+@fx.real_library_check
+class Production(Verdicts, unittest.TestCase):
+    cases, shards = CASES, 12
+
+    def test_no_wrong_verdict(self):
+        """Each pair has its expected verdict, and each other pair has none."""
+        self.assertEqual(set(self.rows), set(CASES))
+        for want in (PROVED, REFUTED):
+            self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
+        self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
+        self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(fm.OPEN))
+
+    def item(self, item, proved, refuted, undecided=0):
+        """All pairs of a ledger item. The numbers are written here, so a lost pair is an error."""
+        for want, count in ((PROVED, proved), (REFUTED, refuted), (None, undecided)):
+            names = [n for n, c in CASES.items() if (c[3] == want or want is None and c[3] not in (PROVED, REFUTED)) and any(
+                x.startswith(item + ".") for x in c[0])]
+            self.assertEqual(len(names), count, (item, want))
+            self.refused(*names) if want is None else self.decided(want, *names)
+
+    def test_29c08(self):
+        self.item("29C08", 5, 6)
+
+    def test_29c09(self):
+        self.item("29C09", 3, 4)
+
+    def test_29c10(self):
+        """The refutation without the flag has -0 as its input."""
+        self.item("29C10", 3, 6)
+        self.assertEqual(self.rows["nsz_plus_zero_without"]["witnesses"][0]["inputs"], {"$vgpr0": 0x80000000})
+
+    def test_29c11(self):
+        """The refutation without the flag has operands for which one rounding and two differ."""
+        self.item("29C11", 4, 5, 1)
+        for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
+            inputs = self.rows[name]["witnesses"][0]["inputs"]
+            bits = [inputs[f"$vgpr{k}"] for k in range(3)]
+            self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
+
+    def test_29c12(self):
+        self.item("29C12", 6, 7, 1)
+
+    def test_29c13(self):
+        self.item("29C13", 9, 4, 1)
+
+    def test_29c14(self):
+        self.item("29C14", 1, 1, 2)
+
+    def test_29c15(self):
+        self.item("29C15", 11, 3, 7)
+
+    def test_section_e(self):
+        """No approximate operation has a verdict, also with `afn` and with the same operation on both sides."""
+        self.assertEqual(len(APPROXIMATE), 38)
+        self.refused(*APPROXIMATE)
+
+    def test_the_rules(self):
+        """Each rule of a flag has a production case."""
+        for name, rules in dict(nsz_plus_zero={"constantMark", "keep"}, fuse={"old", "arm"}, intersection={"mark"}).items():
+            with self.subTest(name):
+                self.assertLessEqual(rules, set(self.steps(name)))
+
+
+@fx.real_library_check
+class Combiner(unittest.TestCase):
+    """The AMDGPU prelegalizer combiner of the pinned llc: its input, its output, `gmir diff` and strict replay."""
+    CODE = {
+        "fuse_f32": ("float", "abc", "%m = fmul contract float %a, %b\n  %r = fadd contract float %m, %c"),
+        "fuse_f16": ("half", "abc", "%m = fmul contract half %a, %b\n  %r = fadd contract half %m, %c"),
+        "separate_f32": ("float", "abc", "%m = fmul float %a, %b\n  %r = fadd float %m, %c"),
+        "only_add_f32": ("float", "abc", "%m = fmul float %a, %b\n  %r = fadd contract float %m, %c")}
+    PASS = "amdgpu-prelegalizer-combiner"
+
+    def test_the_fusion_of_the_combiner(self):
+        """With `contract` on both operations the combiner makes a G_FMA, and the change is a refinement. Without it nothing changes.
+        The fused output is not permitted for the function without the flags."""
+        llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        ir = "".join(f"define {t} @{n}({', '.join(f'{t} %{x}' for x in args)}) {{\n  {code}\n  ret {t} %r\n}}\n"
+                     for n, (t, args, code) in self.CODE.items())
+
+        def stopped(side):
+            run = subprocess.run([llc, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx90a", "-global-isel", f"-stop-{side}={self.PASS}", "-o", "-", "-"],
+                                 input=ir, capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            return run.stdout
+        old, new = each(stopped, ("before", "after"))
+        self.assertEqual([old.count(" = contract G_FMA "), new.count(" = contract G_FMA ")], [0, 2])
+        lost = old.replace(" contract G_F", " G_F")
+        self.assertEqual([rejected(x) for x in (old, new, lost)], [None] * 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            def job(k):
+                with slot():
+                    return run_texts(Path(tmp) / str(k), [(old, new), (lost, new)][k])
+            found = each(job, range(2))
+        for (rows, manifests), want in zip(found, (PROVED, REFUTED), strict=True):
+            replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+            for name in ("fuse_f32", "fuse_f16"):
+                with self.subTest(name, want=want):
+                    self.assertEqual((rows[name]["status"], replays[name]["status"], replays[name]["function"]["status"]), (want, "ACCEPTED", want), rows[name])
+        rows = found[0][0]
+        self.assertEqual([rows[n]["status"] for n in ("separate_f32", "only_add_f32")], ["NO_GMIR_CHANGE"] * 2)
+
+
+@fx.real_library_check
+class Environments(unittest.TestCase):
+    def test_no_verdict_in_another_environment(self):
+        """29C15.replay: a pair that is proved in the default environment has no verdict in another one."""
+        jobs = [(name, mode) for name in ("fuse", "nsz_plus_zero") for mode in ("f32_flush", "strictfp")]
+        self.assertEqual({CASES[n][3] for n, _ in jobs}, {PROVED})
+        with tempfile.TemporaryDirectory() as tmp:
+            def job(item):
+                name, mode = item
+                with slot():
+                    return run_legal(Path(tmp) / "-".join(item), [in_environment(mode, CASES[name][k], name) for k in (1, 2)])
+            for (name, mode), (rows, (again,)) in zip(jobs, each(job, jobs), strict=True):
+                with self.subTest(name, mode=mode):
+                    self.assertEqual((rows[name]["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2, rows[name])
+                    self.assertRegex(rows[name]["reason"], "^fp-(environment|flags)")
+
+
+@fx.real_library_check
+class Forgery(Forged, unittest.TestCase):
+    """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
+    cases = CASES
+
+    @staticmethod
+    def picks(doc):
+        return [(b, k) for b, row in enumerate(doc["selection"]) for k, x in enumerate(row) if x == 1]
+
+    def test_forged_selection(self):
+        """29C11: the proof uses the fused form only because the old side selects it."""
+        def other_form(doc):
+            (b, k), = self.picks(doc)
+            doc["selection"][b][k] = 0
+
+        def another_choice(doc):
+            (b, k), = self.picks(doc)
+            doc["selection"][b][k] = 2
+
+        def no_choice(doc):
+            """The selection of a multiplication."""
+            doc["selection"][0][doc["selection"][0].index(0) - 1] = 0
+
+        def nothing(doc):
+            del doc["selection"]
+        self.forged("fuse", "composition.json", other_form, another_choice, no_choice, nothing, lean=(other_form,))
+
+    def test_forged_sign(self):
+        """29C10: the sign of the zero, and the value that the sum keeps."""
+        def same_sign(doc):
+            self.step(doc, "constantMark")["choice"] = 0
+
+        def other_number(doc):
+            self.step(doc, "constantMark")["result"] = 1
+
+        def other_mate(doc):
+            self.step(doc, "keep")["mate"] += 1
+
+        def as_constant(doc):
+            self.step(doc, "constantMark")["rule"] = "constant"
+        self.forged("nsz_plus_zero", "composition.json", same_sign, other_number, other_mate, as_constant, lean=(same_sign, other_number, other_mate))
+
+    def test_forged_condition(self):
+        """29C15: the condition of a selection."""
+        def other_condition(doc):
+            self.step(doc, "arm")["value"] = 0
+
+        def as_equal(doc):
+            step = self.step(doc, "arm")
+            step["rule"] = "arms"
+            del step["value"]
+        self.forged("intersection", "composition.json", other_condition, as_equal, lean=(other_condition,))
+
+    def test_forged_refutation(self):
+        def one_sum(doc):
+            """2 * 3 + 4 has one result for one rounding and for two."""
+            doc["inputs"] = dict(zip(sorted(doc["inputs"]), (0x40000000, 0x40400000, 0x40800000)))
+        self.forged("fuse_only_mul", "refutation.json", one_sum, lean=(one_sum,))
+
+
+@fx.real_library_check
+class OtherEvidence(unittest.TestCase):
+    """29C15.replay: the evidence of a pair is no evidence for other flags, another denormal mode or another observation."""
+    NAMES = "fuse", "nsz_plus_zero", "nnan_sum_drop", "fuse_only_mul"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+
+        def job(name):
+            with slot():
+                run_legal(cls.root / name, modules({name: CASES[name]}))
+        each(job, (*cls.NAMES, "fuse_keeps_flag"))
+
+    def attempt(self, name, change=None):
+        root = Path(tempfile.mkdtemp(dir=self.root)) / "out"
+        shutil.copytree(self.root / name / "out", root)
+        path, = (root / "evidence").iterdir()
+        if change:
+            change(root, path)
+            reseal(path)
+        try:
+            with slot():
+                return region_replay.strict(path)["status"]
+        except (RegionError, region_replay.proof.Rejected) as exc:
+            return f"REJECTED: {exc}"
+
+    def variants(self, name):
+        """(kind, side) -> the other text of one snapshot."""
+        _, *sides, _ = CASES[name]
+        for k, lines in enumerate(sides):
+            other = without(lines)
+            if other != lines:
+                yield ("flags", k), modules({name: ((), other, other)})[0]
+                for n, line in enumerate(lines):
+                    if PLAIN.search(line):
+                        part = [*lines[:n], *without([line]), *lines[n + 1:]]
+                        yield (f"flag-{n}", k), modules({name: ((), part, part)})[0]
+            yield ("mode", k), in_environment("f32_flush", lines, name)
+            more = [*lines, "$vgpr7 = COPY %a(f32)"]
+            yield ("observation", k), modules({name: ((), more, more)})[0]
+
+    def test_another_snapshot(self):
+        jobs = [(name, None, None) for name in self.NAMES] + [(name, key, text) for name in self.NAMES for key, text in self.variants(name)]
+        self.assertGreater(len(jobs), 24)
+        self.assertEqual({k: v for k, v in each(lambda j: (j[:2], j[2] and rejected(j[2])), jobs) if v}, {})
+
+        def run(job):
+            name, key, text = job
+
+            def change(root, path):
+                def move(doc):
+                    row = doc["snapshots"][("base.before", "base.after")[key[1]]]
+                    sha = region_capture.store(root, text.encode())
+                    self.assertNotEqual(sha, row["sha256"])
+                    row["sha256"] = sha
+                edit(path, "capture.json", move)
+            return self.attempt(name, change if key else None)
+        for (name, key, _), result in zip(jobs, each(run, jobs), strict=True):
+            with self.subTest(name, change=key):
+                if key is None:
+                    self.assertEqual(result, "ACCEPTED")
+                else:
+                    self.assertRegex(result, r"^REJECTED: .*(profile|graph|contract)(\.(old|new))?\.json")
+
+    def test_the_proof_of_another_pair(self):
+        """The new side keeps the flag in one pair, and it has none in the other one."""
+        def change(root, path):
+            other, = (self.root / "fuse_keeps_flag/out/evidence").iterdir()
+            (path / "composition.json").write_bytes((other / "composition.json").read_bytes())
+        self.assertRegex(self.attempt("fuse", change), "^REJECTED: ")
+
+
+@fx.real_library_check
+class Statements(unittest.TestCase):
+    """`gmir verify FILE` has its own reader. It has a meaning for `nnan` and `ninf` on some operations, and it refuses the other flags."""
+    CAST = "inputs %x:_({0})\n%r:_({1}) = {2} %x\nret %r\n=>\n%w:_({3}) = {4} %x\n%r:_({1}) = {2} %w\nret %r\n"
+    TO_INT = "inputs %x:_({0})\n%r:_({1}) = {2} %x\nret %r\n=>\n%r:_({1}) = {2}_SAT %x\nret %r\n"
+    TEST = "inputs %x:_({0})\n%r:_(i1) = G_IS_FPCLASS %x, 3\nret %r\n=>\n%r:_(i1) = G_FCMP floatpred(uno), %x, %x\nret %r\n"
+    PAIR = "inputs %x:_(f32), %y:_(f32)\n%r:_(f32) = {} %x, %y\nret %r\n=>\n%r:_(f32) = {} %x, %y\nret %r\n"
+    ONE = "inputs %x:_(f32)\n%r:_(f32) = {} %x\nret %r\n=>\n%r:_(f32) = {} %x\nret %r\n"
+    LITERAL = "{}%r:_(i8) = G_FPTOUI_SAT {}\nret %r\n=>\nret i8 0\n"
+    FORMAT = "fp-format-unknown"
+    TEXTS = dict(
+        # The defect `statement-s16-proved` of the ledger, for each operation that needs a format.
+        s16_signed=(CAST.format("s16", "s16", "G_SITOFP", "s32", "G_SEXT"), "UNSUPPORTED", FORMAT),
+        s16_unsigned=(CAST.format("s16", "s16", "G_UITOFP", "s32", "G_ZEXT"), "UNSUPPORTED", FORMAT),
+        f16_signed=(CAST.format("s16", "f16", "G_SITOFP", "s32", "G_SEXT"), PROVED, ""),
+        s16_to_int=(TO_INT.format("s16", "s32", "G_FPTOSI"), "UNSUPPORTED", FORMAT),
+        f16_to_int=(TO_INT.format("f16", "i32", "G_FPTOSI"), PROVED, ""),
+        # 0x7e00 is a NaN in f16, and a number above 255 in bf16.
+        i16_literal=(LITERAL.format("", "i16 0x7e00"), "UNSUPPORTED", FORMAT),
+        f16_literal=(LITERAL.format("%n:_(f16) = G_BITCAST i16 0x7e00\n", "%n"), PROVED, ""),
+        bf16_literal=(LITERAL.format("%n:_(bf16) = G_BITCAST i16 0x7e00\n", "%n"), None, ""),
+        s16_test=(TEST.format("s16"), "UNSUPPORTED", FORMAT), i16_test=(TEST.format("i16"), None, ""), f16_test=(TEST.format("f16"), PROVED, ""),
+        # Flags. A flag without a meaning in this reader gives no verdict. The search does not try an infinity (`ninf_add`).
+        nsz_sum=(PAIR.format("nsz G_FADD", "G_FADD"), "UNSUPPORTED", "unmodeled floating-point flag nsz"),
+        contract_sum=(PAIR.format("contract G_FADD", "G_FADD"), "UNSUPPORTED", "unmodeled floating-point flag contract"),
+        nnan_drop=(ONE.format("nnan G_FNEG", "G_FNEG"), PROVED, ""), nnan_add=(ONE.format("G_FNEG", "nnan G_FNEG"), REFUTED, ""),
+        ninf_drop=(ONE.format("ninf G_FNEG", "G_FNEG"), PROVED, ""), ninf_add=(ONE.format("G_FNEG", "ninf G_FNEG"), None, ""))
+
+    def test_statements(self):
+        with tempfile.TemporaryDirectory() as tmp, slot():
+            paths, out = [], Path(tmp) / "out"
+            for name, (text, *_) in self.TEXTS.items():
+                paths.append(Path(tmp) / (name + ".txt"))
+                paths[-1].write_text(text)
+            run = gmir("verify", *paths, "--output", out, env=environment({}))
+            self.assertTrue((out / "report.json").is_file(), run.stderr)
+            rows = {Path(r["file"]).stem: r for r in json.loads((out / "report.json").read_text())["results"]}
+            code, _, err = replay(out)
+        self.assertEqual(code, 0, err)
+        for name, (_, want, reason) in self.TEXTS.items():
+            with self.subTest(name):
+                if want is None:
+                    self.assertNotEqual(rows[name]["status"], PROVED, rows[name])
+                    continue
+                self.assertEqual(rows[name]["status"], want, rows[name])
+                self.assertTrue((rows[name].get("reason") or "").startswith(reason), rows[name])
+
+
+if __name__ == "__main__":
+    unittest.main()

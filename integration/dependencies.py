@@ -24,7 +24,7 @@ CHECKER = (
     f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")
 SEARCH = (
     *(f"integration/{n}" for n in (
-        "cfg.py", "cli.py", "compilers.py", "gisel.py", "live_ir.py", "live_pr.py", "live_slices.py", "offline.py",
+        "cfg.py", "cli.py", "compilers.py", "float_choice.py", "gisel.py", "live_ir.py", "live_pr.py", "live_slices.py", "offline.py",
         "region_alias_search.py", "region_bulk_search.py", "region_compose.py", "region_cycle.py", "region_facts.py", "region_float_search.py", "region_flow_search.py", "region_invariants.py", "region_load_search.py", "region_memory_facts.py", "region_memory_search.py", "region_plan.py", "region_rank.py", "region_summary.py", "region_weave_search.py", "regions.py", "slices.py", "verify.py")),
     *(f"{CORE}/{n}/*.py" for n in ("alignment", "closure", "discovery", "exec", "keys", "planner", "store")))
 OTHER = (

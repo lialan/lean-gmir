@@ -150,6 +150,22 @@ def operands(x):
     return [(FORMATS[x.a].width, r) for r in ((x.x, x.y) if hasattr(x, "op") else (x.src,))]
 
 
+def mark_run(x, read, number):
+    """One result of an instruction that stands for a flag, for a target without a rewrite. Only tests execute a site."""
+    f, value = FORMATS[x.a], read(FORMATS[x.a].width, x.src)
+    if value != POISON and not hasattr(x, "active") and number & 1 and not value % f.signbit:
+        return value ^ f.signbit
+    return value
+
+
+def mark_lean(x):
+    from region_float import lean_mark      # It reads the families.
+    f = FORMATS[x.a]
+    inst = ("hole", x.op, x.flags, x.active, x.a, x.w, x.dst, x.src) if hasattr(x, "active") else ("flip", x.a, x.w, x.dst, x.src)
+    coins = 4 + f.width if hasattr(x, "active") else 1
+    return f"fun s n => siteValue {x.w} (FPMark.run env {lean_mark(inst)}) (n % 2 ^ {coins}) (s {x.w} {x.src})"
+
+
 def arith_run(x, read, number):
     """One result for a target without extra payloads. Only tests execute a site."""
     values = [read(w, r) for w, r in operands(x)]
@@ -231,18 +247,24 @@ FAMILY = Family(
         Site("castIn", ("given", "wide", "mid", "out", "a", "b", "w", "dst", "src"), lambda x: [(FORMATS[x.a].width, x.src)],
              lean_value, 2, run, numbers),
         Site("canonIn", ("given", "out", "a", "w", "dst", "src"), lambda x: [(x.w, x.src)], lean_value, 2, run, numbers),
-        call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
+        call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c"),
+        # `nsz` for one operand, and the rewrite flags of one result (`FPInst.mark`).
+        Site("flip", ("a", "w", "dst", "src"), lambda x: [(x.w, x.src)], mark_lean, 2, mark_run, lambda x, read: range(2)),
+        Site("hole", ("op", "flags", "active", "a", "w", "dst", "src"), lambda x: [(x.w, x.src)], mark_lean, 2, mark_run,
+             lambda x, read: range(1)),
+    ),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
-           "test_float_minmax", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory", "test_arith_sites",
-           "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
+           "test_float_minmax", "test_fastmath", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory",
+           "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
-           "tests/RegionFloatMemory.lean", "tests/RegionFused.lean"),
+           "tests/RegionFloatMemory.lean", "tests/RegionFused.lean", "tests/RegionFastMath.lean"),
     document="docs/families/floats.md",
     lemmas=("GMIR/FPSemantics.lean", "GMIR/FPMode.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean",
             "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
             "GMIR/FPArithRules.lean", "GMIR/FPExtreme.lean", "GMIR/FPExtremeMode.lean", "GMIR/FPFused.lean", "GMIR/FPWide.lean",
-            "GMIR/FPWideRules.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
+            "GMIR/FPWideRules.lean", "GMIR/FPFlag.lean", "GMIR/FPFlagRules.lean", "GMIR/FPGuard.lean", "GMIR/ChoiceGhost.lean",
+            "GMIR/FPFacts.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
     lower=lower,
     project=project,
 )

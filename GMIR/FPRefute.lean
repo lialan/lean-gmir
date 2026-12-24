@@ -1414,6 +1414,91 @@ theorem wideAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z :
       | known c => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
       | bits ls => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
 
+/-! ### The instructions of the fast-math flags -/
+
+/-- `flip` has at most two results. A hole gives its operand if the choice selects it, or if its flags permit nothing in
+    this function (`FPEnv.Idle`). Nothing is known about each other result of a hole. -/
+def markAlts (m : FPMark) (coin : Option Nat) (v : SVal) : List SVal :=
+  match v, m with
+  | .poison, _ => [.poison]
+  | v, .hole L _ => if L.active.isEmpty || coin.any (· % 2 ^ m.coins % 2 == 0) then [v] else [.unknown]
+  | .known x, .flip f => match coin with
+    | none => [.known (flipRun f (x % 2 ^ f.width) 0), .known (flipRun f (x % 2 ^ f.width) 1)]
+    | some n => [.known (flipRun f (x % 2 ^ f.width) (n % 2 ^ m.coins))]
+  | .bits ls, .flip f => if quietLits f ls then [.bits ls] else [.unknown]
+  | .unknown, .flip _ => [.unknown]
+
+theorem FPFormat.nan_not_zero {f : FPFormat} {x : Nat} (h : f.isNaN x = true) : f.isZero x = false := by
+  cases z : f.isZero x with
+  | false => rfl
+  | true =>
+    simp only [FPFormat.isNaN, FPFormat.isZero, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h z
+    omega
+
+theorem markAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z : ρ[0]? = some false) {m : FPMark}
+    (h : m.format ∈ FPFormat.all) {env : FPEnv} (idle : env.Idle) {x : Value m.format.width} {v : SVal}
+    (g : v.Holds ρ x) (n : Nat) {coin : Option Nat} (hc : coin = none ∨ coin = some n) :
+    Described ρ next (siteValue m.format.width (m.run env) (n % 2 ^ m.coins) x) (markAlts m coin v) := by
+  have poison : v = .poison → Described ρ next (siteValue m.format.width (m.run env) (n % 2 ^ m.coins) x)
+      (markAlts m coin v) := by
+    rintro rfl
+    cases (show x = .poison from g)
+    exact .plain size (List.mem_singleton.2 rfl) rfl
+  -- The instruction keeps the operand.
+  have keep : (∀ y, m.run env y (n % 2 ^ m.coins) = y) →
+      v.Holds ρ (siteValue m.format.width (m.run env) (n % 2 ^ m.coins) x) := by
+    intro same
+    have e : siteValue m.format.width (m.run env) (n % 2 ^ m.coins) x = x := by
+      cases x with
+      | poison => rfl
+      | val b => simp only [siteValue, same, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+    exact e.symm ▸ g
+  cases m with
+  | hole L f =>
+    by_cases p : v = .poison
+    · exact poison p
+    have alts : markAlts (.hole L f) coin v =
+        if L.active.isEmpty || coin.any (· % 2 ^ (FPMark.hole L f).coins % 2 == 0) then [v] else [.unknown] := by
+      cases v <;> first | exact absurd rfl p | rfl
+    rw [alts]
+    split
+    · next c =>
+      refine .plain size (List.mem_singleton.2 rfl) (keep fun y => ?_)
+      rcases Bool.or_eq_true _ _ ▸ c with c | c
+      · exact holeRun_idle idle (List.isEmpty_iff.1 c) y _
+      · rcases hc with rfl | rfl
+        · cases c
+        · exact holeRun_even env L y (eq_of_beq c)
+    · exact .plain size (List.mem_singleton.2 rfl) True.intro
+  | flip f =>
+    cases v with
+    | poison => exact poison rfl
+    | unknown => exact .plain size (List.mem_singleton.2 rfl) True.intro
+    | known y =>
+      cases (show x = .val (BitVec.ofNat f.width y) from g)
+      have value : ∀ k, siteValue f.width (flipRun f) k (.val (BitVec.ofNat f.width y)) =
+          .val (BitVec.ofNat f.width (flipRun f (y % 2 ^ f.width) k)) := fun k => by
+        simp only [siteValue, BitVec.toNat_ofNat]
+      rcases hc with rfl | rfl
+      · have two : n % 2 ^ 1 = 0 ∨ n % 2 ^ 1 = 1 := by omega
+        rcases two with e | e
+        · exact .plain size (List.mem_cons_self ..) ((congrArg (fun k => siteValue f.width (flipRun f) k _) e).trans (value 0))
+        · exact .plain size (List.mem_cons_of_mem _ (List.mem_singleton.2 rfl))
+            ((congrArg (fun k => siteValue f.width (flipRun f) k _) e).trans (value 1))
+      · exact .plain size (List.mem_singleton.2 rfl) (value _)
+    | bits ls =>
+      show Described _ _ _ (if quietLits f ls then [.bits ls] else [.unknown])
+      split
+      · next q =>
+        obtain ⟨b, rfl, ok⟩ := g
+        have nan := (quietLits_ok z h ok q).1
+        refine .plain size (List.mem_singleton.2 rfl) ⟨b, ?_, ok⟩
+        have same : ∀ (c : BitVec f.width) (k : Nat), f.isNaN c.toNat = true →
+            siteValue f.width (flipRun f) k (.val c) = .val c := fun c k nan => by
+          simp only [siteValue, flipRun_other (FPFormat.nan_not_zero nan), BitVec.ofNat_toNat, BitVec.setWidth_eq]
+        exact same b _ nan
+      · exact .plain size (List.mem_singleton.2 rfl) True.intro
+
 /-- An arbitrary value. One bit has its two values as separate results: an operation with a range needs a known direction
     of the rounding (GMIR/FPReading.lean). -/
 def anyAlts (next w : Nat) : Option Nat → List SVal
@@ -1562,7 +1647,7 @@ def FPInst.alts (σ : SRegs) (next : Nat) (coin : Option Nat) (i : FPInst) : Lis
   | .castIn i w u o a b _ s => (FPOp.castIn i w u o a b).alts next coin (σ a.width s)
   | .canonIn i o f _ s => (FPOp.canonIn i o f).alts next coin (σ f.width s)
   | .wide o _ a b c => wideAlts o next coin (σ o.format.width a) (σ o.format.width b) (σ o.format.width c)
-  | .flip .. => [.unknown]
+  | .mark m _ s => markAlts m coin (σ m.format.width s)
 
 def FPInst.modeled : FPInst → Bool
   | .cast a b _ _ => (FPOp.cast a b).modeled
@@ -1572,7 +1657,8 @@ def FPInst.modeled : FPInst → Bool
   | .canonIn i o f _ _ => (FPOp.canonIn i o f).modeled
   | .arith _ f _ _ _ | .root f _ _ => decide (f ∈ FPFormat.all)
   | .wide o _ _ _ _ => decide (o.format ∈ FPFormat.all)
-  | .base _ | .flip .. => true
+  | .base _ => true
+  | .mark m _ _ => decide (m.format ∈ FPFormat.all)
 
 /-- `k` holds for each result of the instructions, and `u` for undefined behavior. The list `coins`
     fixes the choices. Without it, `k` holds for all choices. -/
@@ -1587,7 +1673,7 @@ def symInsts (u : Bool) (k : SRegs → Nat → Bool) : List FPInst → Option (L
     (i.alts σ next (coins.map (·.headD 0))).all fun v =>
       v.force fun v => symInsts u k rest (coins.map List.tail) (σ.set i.def.1 i.def.2 v) (next + i.def.1)
 
-theorem symInsts_ok {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ {A : List FPInst} {coins : Option (List Nat)}
+theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Nat → Bool} : ∀ {A : List FPInst} {coins : Option (List Nat)}
     {ns : List Nat} {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs}, (coins = none ∨ coins = some ns) →
     St ρ next σ s → symInsts u k A coins σ next = true →
       (runWith (compileAll env A) ns s = none ∧ u = true) ∨
@@ -1613,7 +1699,7 @@ theorem symInsts_ok {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ 
         show runWith (i.compile env :: compileAll env A) ns s = _
         simp only [runWith, run]
       rw [split]
-      rcases symInsts_ok (env := env) tails st e with x | ⟨t', ρ', σ', a, b, c, d⟩
+      rcases symInsts_ok idle tails st e with x | ⟨t', ρ', σ', a, b, c, d⟩
       · exact .inl x
       · exact .inr ⟨t', ρ', σ', a, g.trans b, c, d⟩
     -- A site: one result of the list describes the value.
@@ -1655,6 +1741,9 @@ theorem symInsts_ok {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ 
       simp only [symInsts, Bool.and_eq_true] at e
       exact site rfl (wideAlts_ok h.size h.zero (of_decide_eq_true e.1) env (h.holds o.format.width a)
         (h.holds o.format.width b) (h.holds o.format.width c) _ heads) e.2
+    | mark m d x =>
+      simp only [symInsts, Bool.and_eq_true] at e
+      exact site rfl (markAlts_ok h.size h.zero (of_decide_eq_true e.1) idle (h.holds m.format.width x) _ heads) e.2
     | base c =>
       by_cases det : ∃ j, c = .det j
       · obtain ⟨j, rfl⟩ := det
@@ -1679,9 +1768,6 @@ theorem symInsts_ok {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ 
         cases c with
         | det j => exact absurd rfl (no j)
         | _ => simp only [symInsts, Bool.and_eq_true] at e; exact e.2
-    | _ =>
-      simp only [symInsts, Bool.and_eq_true] at e
-      exact site rfl (.plain (v := .unknown) h.size (List.mem_singleton.2 rfl) trivial) e.2
 
 /-! ## The end of a block -/
 
@@ -1797,7 +1883,7 @@ theorem FPProgram.at_get {p : FPProgram} {pc : Nat} {b : FPBlock} (e : p.blocks[
   show (p.blocks.map _)[pc]? = _
   rw [List.getElem?_map, e]; rfl
 
-theorem symNew_ok {env : FPEnv} {p : FPProgram} {K : SEnd → Nat → Bool} : ∀ {coins : List (List Nat)} {pc : Nat}
+theorem symNew_ok {env : FPEnv} (idle : env.Idle) {p : FPProgram} {K : SEnd → Nat → Bool} : ∀ {coins : List (List Nat)} {pc : Nat}
     {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs}, St ρ next σ s → symNew p K coins pc σ next = true →
       ∃ e ρ', K e ρ'.length = true ∧ Grows ρ ρ' ∧ e.Behaves ρ' (p.at env) ⟨pc, s⟩
   | [], _, _, _, _, _, _, e => by cases e
@@ -1808,12 +1894,12 @@ theorem symNew_ok {env : FPEnv} {p : FPProgram} {K : SEnd → Nat → Bool} : �
     · next b eb =>
       have get := p.at_get eb env
       have run := runs_runWith (compileAll env b.insts) ns s
-      rcases symInsts_ok (env := env) (ns := ns) (.inr rfl) h e with ⟨x, u⟩ | ⟨t, ρ', σ', x, g, st, k⟩
+      rcases symInsts_ok idle (ns := ns) (.inr rfl) h e with ⟨x, u⟩ | ⟨t, ρ', σ', x, g, st, k⟩
       · refine ⟨.undef, ρ, h.size ▸ u, .refl ρ, SEnd.behaves_step (r := .undef) (.inr ⟨_, none, get, x ▸ run, rfl⟩) rfl⟩
       · have step : (p.at env).StepTo ⟨pc, s⟩ (b.term.exec t) := .inr ⟨_, some t, get, x ▸ run, rfl⟩
         rcases symJump_ok st k with ⟨end', ke, he⟩ | ⟨pc', τ, t', go, ex, st'⟩
         · exact ⟨end', ρ', ke, g, SEnd.behaves_step step he⟩
-        · obtain ⟨end', ρ2, ke, g2, be⟩ := symNew_ok (env := env) st' go
+        · obtain ⟨end', ρ2, ke, g2, be⟩ := symNew_ok idle st' go
           rw [ex] at step
           exact ⟨end', ρ2, ke, g.trans g2, SEnd.behaves_next step be⟩
 
@@ -1826,7 +1912,7 @@ def symOld (p : FPProgram) (K : SEnd → Bool) : Nat → Nat → SRegs → Nat �
     | some b => symInsts false (fun σ' next' => symJump (fun e => match e with | .undef => false | e => K e)
         (fun pc' τ => symOld p K n pc' τ next') σ' b.term) b.insts none σ next
 
-theorem symOld_ok {env : FPEnv} {p : FPProgram} {K : SEnd → Bool} {P : Obs → Prop} {ρ0 : List Bool}
+theorem symOld_ok {env : FPEnv} (idle : env.Idle) {p : FPProgram} {K : SEnd → Bool} {P : Obs → Prop} {ρ0 : List Bool}
     (hK : ∀ ρ, Grows ρ0 ρ → ∀ tag xs o, K (.done tag xs) = true → o.tag = tag → SeenHold ρ xs o.values → P o) :
     ∀ {n pc : Nat} {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs}, Grows ρ0 ρ → St ρ next σ s →
       symOld p K n pc σ next = true → (p.at env).AllDone P n ⟨pc, s⟩
@@ -1844,7 +1930,7 @@ theorem symOld_ok {env : FPEnv} {p : FPProgram} {K : SEnd → Bool} {P : Obs →
         · rw [get] at q; cases q
         · rw [get] at q; cases q
           obtain ⟨ns, en⟩ := runs_iff.1 run
-          rcases symInsts_ok (env := env) (ns := ns) (.inl rfl) h e with ⟨_, u⟩ | ⟨t, ρ', σ', x, g, st, k⟩
+          rcases symInsts_ok idle (ns := ns) (.inl rfl) h e with ⟨_, u⟩ | ⟨t, ρ', σ', x, g, st, k⟩
           · cases u
           · have em : m = some t := en.symm.trans x
             subst em
@@ -1855,7 +1941,7 @@ theorem symOld_ok {env : FPEnv} {p : FPProgram} {K : SEnd → Bool} {P : Obs →
               | done tag xs =>
                 obtain ⟨o, eo, a, c⟩ := he
                 exact .inl ⟨o, er.trans eo, hK ρ' (g0.trans g) tag xs o ke a c⟩
-            · exact .inr ⟨_, er.trans ex, symOld_ok hK (g0.trans g) st' go⟩
+            · exact .inr ⟨_, er.trans ex, symOld_ok idle hK (g0.trans g) st' go⟩
       refine ⟨fun st => ?_, fun o st => ?_, fun d st => ?_⟩
       · rcases step _ st with ⟨_, q, _⟩ | ⟨_, q, _⟩ <;> cases q
       · rcases step _ st with ⟨_, q, a⟩ | ⟨_, q, _⟩ <;> cases q
@@ -2033,22 +2119,22 @@ theorem symEntry_ok (z : List (Nat × Nat × Nat)) : St [false] 1 (symEntry z) (
 def FPProgram.refutes (old new : FPProgram) (z : List (Nat × Nat × Nat)) (fuel : Nat) (coins : List (List Nat)) : Bool :=
   symNew new (fun en next => symOld old (fun eo => eo.clash en) fuel 0 (symEntry z) next) coins 0 (symEntry z) 1
 
-/-- **Soundness of refutation**, for each `FPEnv`. -/
+/-- **Soundness of refutation**, for each `FPEnv` in which a rewrite flag of one instruction alone permits nothing. -/
 theorem FPProgram.refuted_of_refutes {old new : FPProgram} {z : List (Nat × Nat × Nat)} {fuel : Nat}
     {coins : List (List Nat)} (h : old.refutes new z fuel coins = true) : old.Refuted new := by
-  intro env
+  intro env idle
   have st := symEntry_ok z
-  obtain ⟨en, ρ, src, g, be⟩ := symNew_ok (env := env) st h
+  obtain ⟨en, ρ, src, g, be⟩ := symNew_ok idle st h
   have st' : St ρ ρ.length (symEntry z) (entryRegs z) :=
     ⟨rfl, g.get st.zero, fun w i => (st.holds w i).grow g⟩
   cases en with
   | undef =>
     refine ChoiceProgram.not_refines_of_allDone (z := entryRegs z) (n := fuel) (t := .ub []) ?_ be
-    exact symOld_ok (ρ0 := ρ) (fun _ _ _ _ _ _ _ _ al => al) (.refl ρ) st' src
+    exact symOld_ok idle (ρ0 := ρ) (fun _ _ _ _ _ _ _ _ al => al) (.refl ρ) st' src
   | done tag ys =>
     obtain ⟨o', bn, et, hy⟩ := be
     refine ChoiceProgram.not_refines_of_allDone (z := entryRegs z) (n := fuel) (t := .ret [] o') ?_ bn
-    refine symOld_ok (ρ0 := ρ) (fun ρ' g' tag' xs o c eo hx al => ?_) (.refl ρ) st' src
+    refine symOld_ok idle (ρ0 := ρ) (fun ρ' g' tag' xs o c eo hx al => ?_) (.refl ρ) st' src
     have al : ([] : List Empty) = [] ∧ ObsRefines o o' := al
     exact SEnd.clash_ok (g'.get st'.zero) eo hx et (hy.grow g') c al.2
 

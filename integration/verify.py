@@ -3,7 +3,7 @@ import hashlib
 import json
 
 from gisel import output_dir, record_answer
-from mir import PARTIAL, Invalid, Unsupported, partial_text, read_rewrite
+from mir import PARTIAL, Invalid, Unsupported, partial_text, read_rewrite, require_formats
 from proof import assumptions, checked_results, equivalences, prove_batch, semantic_key, unknown
 
 
@@ -11,6 +11,12 @@ def require_range(text):
     """Refuse a statement that holds only for operands in the range of LLVM. Only a function claim can show the range."""
     if partial_text(text):
         raise Unsupported(f"unspecified-result: a rewrite with the line {PARTIAL!r} has no proof of the operand ranges")
+
+
+def require_complete(text):
+    """Refuse a statement of a user that leaves something open: the range of an operand, or the format of a value."""
+    require_range(text)
+    require_formats(text)
 
 
 def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=False,
@@ -33,7 +39,7 @@ def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=F
         item = cache[key] = dict(rewrite=path.name)
         try:
             if not regions:
-                require_range(text)
+                require_complete(text)
             names, dag, layout = read_rewrite(text)
             pending[key] = (text, names, dag, layout)
             item["semanticKey"] = semantic_key(dag, layout, "equivalence" if equiv else "rewrite_refinement")

@@ -342,8 +342,8 @@ def functions(c):
     c["other_format_arith"] = (), *(narrow(ty, f"%2:_({ty}) = G_FMUL %1, %1", result="%2") for ty in ("f16", "bf16")), REFUTED
     c["compare_of_sum"] = (), *(pair(add, fcmp("f32", *x, to="%9"), "%10:_(i32) = G_ZEXT %9(i1)", results=())
                                 + ["$vgpr0 = COPY %10(i32)"] for x in (("olt", "%4", "%0"), ("ogt", "%0", "%4"))), PROVED
-    # Forms without a meaning in this stage
-    c["flag_add"] = (), pair(add.replace("G_", "nsz G_")), pair(add), "fp-flags"
+    # Forms without a meaning. tests/fastmath_cases.py has the flags with one.
+    c["flag_add"] = (), pair(add.replace("G_", "nofpexcept G_")), pair(add), "fp-flags"
     c["flag_compare"] = (), test("f32", fcmp("f32", "oeq").replace("G_", "reassoc G_")), test("f32", TRUE), "fp-flags"
     c["undef_add"] = (), pair("%4:_(f32) = G_FADD %0, undef %7:_(f32)"), pair(add), "fp-undef-operand"
     c["untyped_add"] = (), narrow("s16", "%2:_(s16) = G_FADD %1, %1", result="%2"), keep("s16"), "fp-format-unknown"

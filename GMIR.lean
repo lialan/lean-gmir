@@ -86,6 +86,7 @@ import GMIR.VectorCast
 import GMIR.VectorPairs
 import GMIR.Reorder
 import GMIR.ChoiceReorder
+import GMIR.ChoiceGhost
 import GMIR.Indexed
 import GMIR.FPCompare
 import GMIR.FPFold
@@ -93,14 +94,16 @@ import GMIR.FPArith
 import GMIR.FPArithRules
 import GMIR.FPExtreme
 import GMIR.FPExtremeMode
+import GMIR.FPFlag
+import GMIR.FPFlagRules
+import GMIR.FPFacts
+import GMIR.FPGuard
 import GMIR.FPFused
 import GMIR.FPWide
 import GMIR.FPWideRules
 import GMIR.FPInteger
 import GMIR.ChoiceFacts
 import GMIR.ChoiceReading
-import GMIR.FPFlags
-import GMIR.FPLicence
 import GMIR.MemoryEffect
 import GMIR.MemoryProgram
 import GMIR.MemoryProjection

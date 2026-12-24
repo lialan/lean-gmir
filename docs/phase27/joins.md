@@ -189,5 +189,5 @@ it rejects one, or if it accepts one of the two illegal forms.
 - A region that changes several blocks, and a definition that contains a division, give no contextual proof.
 - The program model has scalar registers only. Each lane of a vector is such a register, so a fact is about one lane
   ([vector-flow.md](vector-flow.md)).
-- A function with `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` gets no proof with facts, because `FPSim` has no form with
-  facts (WAITS FOR 29-C, see [facts.md](facts.md)). Its other proofs and refutations are as before.
+- A function with a floating-point choice can have a proof with facts ([FPFacts.lean](../../GMIR/FPFacts.lean)), but not if it also
+  needs a rewrite that a fast-math flag permits ([fastmath.md](../phase29/fastmath.md)).

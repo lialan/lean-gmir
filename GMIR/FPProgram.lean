@@ -1,7 +1,8 @@
 import GMIR.ChoiceRegion
 import GMIR.FPRoundTrip
 import GMIR.FPFusedSite
-import GMIR.FPFlip
+import GMIR.FPArith
+import GMIR.FPFlag
 import GMIR.FPMode
 import GMIR.FPWide
 
@@ -29,8 +30,8 @@ the old side: the result of an earlier site, which the old side selected.
 | `via` | the extension kept each bit of `x`, so the truncation can give `x` back |
 | `result`, `result₂`, `wide` | the register has a permitted result, so an equal site can select it again |
 
-The operation `flip` belongs to a later stage (C2). The production path has no proof step for it, so a function with it gets
-no verdict.
+An `FPMark` stands for a fast-math flag that gives an instruction more results (GMIR/FPFlag.lean). GMIR/FPFlagRules.lean has its
+rules.
 -/
 
 namespace GMIR
@@ -48,8 +49,6 @@ inductive FPInst where
   | arith (op : FPArithOp) (f : FPFormat) (dst a b : Nat)
   /-- G_FSQRT. -/
   | root (f : FPFormat) (dst src : Nat)
-  /-- The choice of `nsz` for one operand: a zero can have the other sign (GMIR/FPFlags.lean). -/
-  | flip (f : FPFormat) (dst src : Nat)
   /-- `G_SITOFP` or `G_UITOFP` from `v` bits to format `f`. -/
   | int (s : Bool) (v : Nat) (f : FPFormat) (dst src : Nat)
   /-- `cast` with the input mode `i` of `a` and the output mode `o` of `b`. See `castAt` for `w` and `u`. The mode is a part
@@ -60,6 +59,8 @@ inductive FPInst where
   /-- `G_FMA` on the registers `a`, `b` and `c`, or one of the eight minimum and maximum operations on `a` and `b`. Then `c`
       is `b`. -/
   | wide (o : FPWide) (dst a b c : Nat)
+  /-- An instruction that stands for a fast-math flag (GMIR/FPFlag.lean). -/
+  | mark (m : FPMark) (dst src : Nat)
 
 def modeKey (ms : List Flush) : String := String.join (ms.map fun m => ":" ++ m.name)
 
@@ -70,12 +71,12 @@ def FPInst.compile (env : FPEnv) : FPInst → ChoiceInst
   | .int s v f dst src => .call (intKey s v f) v f.width 0 (fun x _ => intValue s v f x) dst src
   | .arith op f dst a b => .call₂ (arithKey op f) f.width f.width f.coins (arithRun env op f) dst a b
   | .root f dst src => .call ("G_FSQRT:" ++ f.name) f.width f.width f.coins (rootRun env f) dst src
-  | .flip f dst src => .call ("nsz:" ++ f.name) f.width f.width 1 (flipRun f) dst src
   | .castIn i w u o a b dst src =>
     .call (castKey a b ++ modeKey [i, w, u, o]) a.width b.width b.coins (GMIR.castIn env i w u o a b) dst src
   | .canonIn i o f dst src =>
     .call ("G_FCANONICALIZE:" ++ f.name ++ modeKey [i, o]) f.width f.width f.coins (GMIR.canonIn env i o f) dst src
   | .wide o dst a b c => .call₃ o.key o.format.width o.format.width o.coins (o.run env) dst a b c
+  | .mark m dst src => .call m.key m.format.width m.format.width m.coins (m.run env) dst src
 
 def FPInst.rename (f : Nat → Nat) : FPInst → FPInst
   | .base i => .base (i.rename f)
@@ -83,11 +84,11 @@ def FPInst.rename (f : Nat → Nat) : FPInst → FPInst
   | .canon g d s => .canon g (f d) (f s)
   | .arith op g d a b => .arith op g (f d) (f a) (f b)
   | .root g d s => .root g (f d) (f s)
-  | .flip g d s => .flip g (f d) (f s)
   | .int g v h d s => .int g v h (f d) (f s)
   | .castIn i w u o a b d s => .castIn i w u o a b (f d) (f s)
   | .canonIn i o g d s => .canonIn i o g (f d) (f s)
   | .wide o d a b c => .wide o (f d) (f a) (f b) (f c)
+  | .mark m d s => .mark m (f d) (f s)
 
 theorem FPInst.compile_rename (env : FPEnv) (f : Nat → Nat) (i : FPInst) :
     (i.rename f).compile env = (i.compile env).rename f := by cases i <;> rfl
@@ -150,14 +151,18 @@ def FPProgram.at (p : FPProgram) (env : FPEnv) : ChoiceProgram where
 /-- The claim about two functions with floating-point sites. -/
 def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refines (new.at env)
 
-/-- The claim is false for each environment. This is stronger than `¬ old.Refines new`. -/
-def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
+/-- The claim is false for each environment in which a rewrite flag of one instruction alone permits nothing
+    (`FPEnv.Idle`). This is stronger than `¬ old.Refines new`. -/
+def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env : FPEnv, env.Idle → ¬ (old.at env).Refines (new.at env)
 
 /-- An environment, for tests that do not depend on it. -/
-def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false, false, false⟩
+def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false, false, false,
+  fun _ _ x _ => x, fun _ _ x _ => x⟩
+
+theorem FPEnv.none_idle : FPEnv.none.Idle := fun _ _ _ _ => rfl
 
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
-  fun r => h .none (r _)
+  fun r => h .none FPEnv.none_idle (r _)
 
 theorem FPProgram.Refines.refl (p : FPProgram) : p.Refines p := fun _ => .refl _
 
@@ -373,7 +378,7 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .castIn i w u o a b dst src => some (siteRegs a.width b.width (GMIR.castIn env i w u o a b) dst src s (n % 2 ^ b.coins))
   | .canonIn i o f dst src => some (siteRegs f.width f.width (GMIR.canonIn env i o f) dst src s (n % 2 ^ f.coins))
   | .wide o dst a b c => some (siteRegs₃ o.format.width o.format.width (o.run env) dst a b c s (n % 2 ^ o.coins))
-  | .flip f dst src => some (siteRegs f.width f.width (flipRun f) dst src s (n % 2 ^ 1))
+  | .mark m dst src => some (siteRegs m.format.width m.format.width (m.run env) dst src s (n % 2 ^ m.coins))
   | .int g v f dst src => some (siteRegs v f.width (fun x _ => intValue g v f x) dst src s (n % 2 ^ 0))
 
 theorem FPInst.step_run (env : FPEnv) (i : FPInst) (s : Regs) (n : Nat) :
@@ -438,10 +443,11 @@ def OldFact.regs : OldFact → List (Nat × Nat)
 def FPInst.def : FPInst → Nat × Nat
   | .base i => i.def
   | .cast _ b dst _ => (b.width, dst)
-  | .canon f dst _ | .canonIn _ _ f dst _ | .root f dst _ | .flip f dst _ | .int _ _ f dst _ => (f.width, dst)
+  | .canon f dst _ | .canonIn _ _ f dst _ | .root f dst _ | .int _ _ f dst _ => (f.width, dst)
   | .castIn _ _ _ _ _ b dst _ => (b.width, dst)
   | .arith _ f dst _ _ => (f.width, dst)
   | .wide o dst _ _ _ => (o.format.width, dst)
+  | .mark m dst _ => (m.format.width, dst)
 
 theorem compile_def (env : FPEnv) (i : FPInst) : (i.compile env).def = i.def := by cases i <;> rfl
 
@@ -1068,7 +1074,7 @@ theorem FPProgram.refuted_of_block {A B : List FPInst} {ja jb : Jump}
     (H : ∀ env, ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
       ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
     (⟨[⟨A, ja⟩], ha, da⟩ : FPProgram).Refuted ⟨[⟨B, jb⟩], hb, db⟩ :=
-  fun env => FPProgram.not_refines_of_block z (H env)
+  fun env _ => FPProgram.not_refines_of_block z (H env)
 
 /-! ## Programs without a site
 
@@ -1111,7 +1117,7 @@ theorem fpProgram_det {old new : Program} : old.withFP.Refines new.withFP ↔ ol
 theorem fpProgram_det_refuted {old new : Program} : old.withFP.Refuted new.withFP ↔ ¬ old.Refines new := by
   constructor
   · exact fun h r => h.not_refines (fpProgram_det.2 r)
-  · intro h env r
+  · intro h env _ r
     rw [Program.withFP_at, Program.withFP_at] at r
     exact h (Program.withChoices_refines.1 r)
 
@@ -1143,7 +1149,6 @@ def FPInst.json : FPInst → Json
   | .canon f dst src => toJson [toJson "canon", toJson f.name, toJson dst, toJson src]
   | .arith op f dst a b => toJson [toJson "arith", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b]
   | .root f dst src => toJson [toJson "root", toJson f.name, toJson dst, toJson src]
-  | .flip f dst src => toJson [toJson "flip", toJson f.name, toJson dst, toJson src]
   | .int s v f dst src => toJson [toJson "int", toJson s, toJson v, toJson f.name, toJson dst, toJson src]
   | .castIn i w u o a b dst src => toJson [toJson "castIn", toJson i.name, toJson w.name, toJson u.name, toJson o.name,
       toJson a.name, toJson b.name, toJson dst, toJson src]
@@ -1152,6 +1157,9 @@ def FPInst.json : FPInst → Json
     toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
   | .wide o dst a b c =>
     toJson [toJson "wide", toJson o.name, toJson o.format.name, toJson dst, toJson a, toJson b, toJson c]
+  | .mark (.flip f) dst src => toJson [toJson "flip", toJson f.name, toJson dst, toJson src]
+  | .mark (.hole L f) dst src => toJson [toJson "hole", toJson L.op, toJson (L.flags.map FPPermit.name),
+      toJson (L.active.map fun a => [a.1.name, a.2]), toJson f.name, toJson dst, toJson src]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

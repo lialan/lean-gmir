@@ -47,6 +47,7 @@ class Terms:
     def __init__(self, seed=1):
         self.ids, self.rows, self.widths, self.values = {}, [], [], []
         self.random = random.Random(seed)
+        self.special = lambda w: ()     # More values of an input, for example the infinities of a format.
 
     def node(self, w, *key):
         if (w, key) not in self.ids:
@@ -71,7 +72,7 @@ class Terms:
         if not coin and pick < 0.2:
             return POISON
         if pick < 0.6:
-            return self.random.choice((0, 1, top, top >> 1, 1 << w - 1)) & top
+            return self.random.choice((0, 1, top, top >> 1, 1 << w - 1, *self.special(w))) & top
         return self.random.getrandbits(w)
 
     def evaluate(self, w, key):
@@ -119,6 +120,7 @@ class Window:
         self.terms, self.base, self.next = Terms(), base, base
         self.ca, self.cb, self.missing, self.budget = {}, {}, set(), STEPS
         self.used = []      # Each outside register that the old side reads is an input of the rule.
+        self.spare = lambda w, a, taken: None      # A new register for an old one without a partner (GMIR/ChoiceGhost.lean).
 
     def coin(self):
         self.next += 1
@@ -372,8 +374,13 @@ class Window:
             # A mask replaces a coin by its operand, so the rule needs the coin as an input.
             for coin, _ in self.tracks:
                 ref(coin)
-        if self.missing & set(inputs):
-            return None
+        ghosts = {}
+        for x in [x for x in inputs if x in self.missing]:
+            _, a, b, _ = t.rows[x]
+            y = self.spare(t.widths[x], a, ghosts.values()) if b is None else None
+            if y is None:
+                return None
+            ghosts[x] = y
         dag = dict(inputs=[f"i{t.widths[x]}" for x in inputs], nodes=nodes, outputs=outputs)
         if gap := limit_gap(LIMITS, dag):
             fail("need-stronger-fact", "verifier-limit: {limit} {value}".format(**gap))
@@ -381,10 +388,10 @@ class Window:
         given = [f"%x{k} defined" for k, x in enumerate(inputs) if t.rows[x][3]]
         if given:
             lines.insert(1, "pre " + " && ".join(given))
-        slots = [[t.widths[x], *t.rows[x][1:3]] for x in inputs]
+        slots = [[t.widths[x], t.rows[x][1], ghosts.get(x, t.rows[x][2])] for x in inputs]
         return dict(
-            text="\n".join(lines), slots=slots, ins=[tuple(s) for s, x in zip(slots, inputs) if not t.rows[x][3]],
-            plans=plans, coins=coins, masks=masks, outs=[tuple(o) for o in self.outs],
+            text="\n".join(lines), slots=slots, ins=[tuple(s) for s, x in zip(slots, inputs) if not t.rows[x][3] and x not in ghosts],
+            ghosts=[s for s, x in zip(slots, inputs) if x in ghosts], plans=plans, coins=coins, masks=masks, outs=[tuple(o) for o in self.outs],
             ca=[(w, r, v) for (w, r), v in sorted(self.ca.items())],
             cb=[(w, r, v) for (w, r), v in sorted(self.cb.items())])
 
@@ -578,6 +585,7 @@ class PlannedComposer(region_compose.Composer):
         if key not in self.solved:
             numbers = [n for p in (self.old, self.new) for n in p.names.values() if n < LOCATIONS]
             window = Window(olds, news, outs, self.constant, self.paired, max(numbers, default=0) + 1)
+            self.prepare(window, b, start)
             if self.guesses:
                 self.relate(window)
             self.solved[key] = window.solve()
@@ -586,6 +594,9 @@ class PlannedComposer(region_compose.Composer):
             return None
         lits = [[(*target(i), literal(i)) for i in insts if literal(i) is not None] for insts in (olds, news)]
         return [dict(found, kind="planned", old=len(olds), new=len(news), wo=wo, wn=wn, lo=lits[0], ln=lits[1])]
+
+    def prepare(self, window, b, start):
+        """A subclass can set `window.spare` and `window.terms.special`."""
 
     def relate(self, window):
         window.guess()
@@ -659,9 +670,13 @@ def anchored(kind, graphs, coverage, instances, guesses, first):
 
 def compose(graphs, coverage, instances):
     """Return the document and the statements that it needs, or raise `Failure` or `Unsupported`."""
-    kind = PlannedComposer
     if any(floating(graphs[s]) for s in ("old", "new")):
-        from region_float_search import FloatComposer as kind
+        from region_float_search import selected
+        return selected(graphs, lambda kind: composed(kind, graphs, coverage, instances))
+    return composed(PlannedComposer, graphs, coverage, instances)
+
+
+def composed(kind, graphs, coverage, instances):
     for guesses in (True, False):
         try:
             composer, doc = proposal(kind, graphs, coverage, instances, guesses)

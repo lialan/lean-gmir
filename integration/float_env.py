@@ -35,8 +35,21 @@ ACCESS = {"G_GET_FPENV", "G_SET_FPENV", "G_RESET_FPENV", "G_GET_FPMODE", "G_SET_
           "G_GET_ROUNDING", "G_SET_ROUNDING"}
 
 
+# Section E of Phase 2.9. The pin gives no error bound that a proof can use for these results, with `afn` and without it. So no
+# value of them is permitted or excluded, and an equal operation on both sides is no proof that the results agree.
+APPROXIMATE = {"G_" + x for x in ("FSIN FCOS FTAN FASIN FACOS FATAN FATAN2 FSINH FCOSH FTANH FSINCOS FEXP FEXP2 FEXP10 FLOG FLOG2 "
+                                  "FLOG10 FPOW FPOWI").split()}
+INTRINSICS = re.compile(r"G_INTRINSIC intrinsic\(@llvm\.amdgcn\.(?:rcp|rcp\.legacy|rsq|rsq\.clamp|sqrt|sin|cos|log|log\.clamp|exp2)(?:\.f\d+)?\)")
+
+
 def limit(key):
-    """The reason if an opcode depends on the environment outside its operands, or changes it, else None (29A12)."""
+    """The reason if an operation has an approximate result (section E), or if it depends on the environment outside its operands or
+    changes it (29A12), else None. `key` is the operation key of the graph."""
+    if INTRINSICS.match(key):
+        return "fp-approximate: " + key.partition("@")[2].rstrip(")")
+    key = key.split(" ")[0]
+    if key in APPROXIMATE:
+        return "fp-approximate: " + key
     if key.startswith("G_STRICT_"):
         return "fp-strict: " + key
     if key in ACCESS:
@@ -49,7 +62,7 @@ def limit(key):
 
 def reported(names):
     """The first reason of `limit` in the names of some gaps. The other gaps of such an instruction only follow from it."""
-    return next((n for n in names if n.startswith(("fp-strict: ", "fp-environment-access: ", "fp-rounding-mode: "))), None)
+    return next((n for n in names if n.startswith(("fp-strict: ", "fp-environment-access: ", "fp-rounding-mode: ", "fp-approximate: "))), None)
 
 
 class Mode(NamedTuple):

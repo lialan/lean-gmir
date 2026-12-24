@@ -12,7 +12,7 @@ import proof
 import region_pointer
 import verdict
 from family import Source
-from mir import Invalid, Unsupported, partial_text, read_rewrite
+from mir import Invalid, Unsupported, partial_text, read_rewrite, require_formats
 from region_graph import Syntax, architecture, build_graph, build_profile, derived, flags_of, opcodes, read_functions
 import region_memory
 import region_program
@@ -331,6 +331,7 @@ def prepare_statement(directory, manifest):
     try:
         if partial_text(text.decode()):
             raise Unsupported("unspecified-result")     # As in `verify_batch`.
+        require_formats(text.decode())
         names, dag, layout = read_rewrite(text.decode())
         key = proof.semantic_key(dag, layout, entry["conclusion"])
         status = "UNKNOWN"

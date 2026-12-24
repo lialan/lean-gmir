@@ -21,10 +21,10 @@ import region_invariants
 import region_joins
 import traps
 from region_compose import Failure, fail, literal, reads
-from region_float import floating
 from region_graph import Syntax
-from region_partial import on_edge
-from region_program import can_trap, is_site, signature, target
+from region_float import floating
+from region_partial import needs_check, on_edge
+from region_program import can_trap, is_site, programs, signature, target
 
 # The size of one local statement. More facts than this do not help a proof that needs a few of them.
 DEFINITIONS, CONDITIONS = 24, 8
@@ -586,8 +586,8 @@ def propose(graphs, coverage, instances):
     open_ = {k for k, x in enumerate(instances) if x["status"] != "PROVED"}
     wide = {k for k, x in enumerate(instances) if any(
         len({home[s][i] for i in expand(x["coveredIds"][s], len(graphs[s]["instrs"]))}) > 1 for s in ("old", "new"))}
-    if (open_ or wide) and any(floating(graphs[s]) for s in ("old", "new")):
-        fail("need-stronger-fact", "a function with a floating-point conversion has no theorem with facts")
+    if (open_ or wide) and any(floating(graphs[s]) for s in ("old", "new")) and needs_check(*programs(graphs).values()):
+        fail("need-stronger-fact", "a function with a floating-point operation and an operand range has no theorem with facts")
     failure = None
     for chosen in dict.fromkeys(map(frozenset, (open_, open_ | wide))):
         # The lanes of vector operations are interleaved, so a region can need another order (region_schedule.py).

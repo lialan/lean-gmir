@@ -1,9 +1,10 @@
 """Fast-math flags, poison and refusal (Phase 2.9, 29C08 to 29C15), and the branch fact of 29C07.
 
+test_fastmath.py has the acceptance cases of the ledger. This module has more pairs and forms (region_fastmath_cases.py).
 `Meaning` compares each value flag on each operation with the sentences of LangRef.md, which `reference` states a second
-time with the numbers of the host. `Execution` runs the pairs of fastmath_cases.py. `Import` tests the refusals.
-`Boundary` tests the classes of section E, and `Ledger` the names in flag_ledger.py.
-`Production` runs `gmir diff` and strict replay. `Lean` checks the three files with theorems about complete functions and
+time with the numbers of the host. `Execution` runs the pairs. `Import` tests each pair of an operation and a flag, and the
+refusals. `Boundary` tests the classes of section E, and `Ledger` the names in flag_ledger.py.
+`Production` runs `gmir diff` and strict replay. `Lean` checks the theorems of RegionTripFact.lean about complete functions and
 compares their programs with the import.
 """
 import importlib
@@ -23,11 +24,12 @@ import float_env
 import float_flags
 import region_float as rf
 from convert_cases import GUARDED
-from fastmath_cases import CHOICES, FAST_WORDS, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, separate, three
+import fastmath_cases as fm
 from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from arith_site_cases import test as compare
 from region_choice import behaviors, refines
-from region_float import SINGLE, Env, Unsupported
+from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, separate, three
+from region_float import Env, Unsupported
 from region_program import Program, location
 from region_replay import project
 from test_float_sites import AXIOMS, ENVS, host
@@ -43,12 +45,14 @@ ZERO, MINUS, ONE, PINF, MINF, QUIET, SIGNALING = 0, 1 << 31, 0x3F800000, 0x7F800
 VALUES = (ZERO, MINUS, 1, ONE, 0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, PINF, MINF, QUIET, 0xFFC00001, SIGNALING)
 
 
-# The pairs of CHOICES with G_FADD, G_FMUL or G_FDIV and no flag on both sides.
-PLAIN = ("nnan_result_without", "ninf_result_without", "nsz_add_zero_without", "nsz_divide_without")
-
-
 def program(lines):
     return rf.program_of(fx.module({"f": lines}), "f")
+
+
+def holes(p):
+    """[(operation, its rewrite flags, the flags that permit a rewrite in this function)] in the order of the program."""
+    return [(op, flags.split(","), [x.split("=")[0] for x in active.split(",") if x])
+            for insts, _ in p.blocks for kind, op, flags, active, *_ in (i for i in insts if i[0] == "hole")]
 
 
 def production(lines, **kw):
@@ -169,7 +173,7 @@ class Meaning(unittest.TestCase):
         self.check(("G_FMA",))
 
     def test_signs_conversions_and_choice(self):
-        self.check((*float_flags.SIGNS, *float_flags.INTEGERS, "G_FCOPYSIGN", "G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE",
+        self.check(("G_FNEG", "G_FABS", *float_flags.INTEGERS, "G_FCOPYSIGN", "G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE",
                     "G_FCMP", "G_SELECT"))
 
     def test_extrema(self):
@@ -190,7 +194,7 @@ class Execution(unittest.TestCase):
                             self.assertEqual(refines(*(behaviors(p.at(env), entry(x, y, 0)) for p in sides)), expected)
 
     def test_a_rewrite_does_not_move_a_value_flag(self):
-        """`Allowed.poison` in GMIR/FPLicence.lean. No permitted value is poison here, so a flag on the new instruction is wrong."""
+        """A value flag tests the original value. No permitted value is poison here, so a flag on the new instruction is wrong."""
         for name, xs in LOST.items():
             old, new, _ = LICENCES[name]
             for env in ENVS:
@@ -234,42 +238,35 @@ class Import(unittest.TestCase):
                         continue
                     p = program(lines)
                     if flag in float_flags.WITHOUT_EFFECT.get(key, ()):
-                        self.assertEqual((p.echo(), p.licences()), (plain, []))
-                    elif flag in float_flags.REWRITE:
-                        # G_FMAD is a product and a sum, and both have the flag.
-                        self.assertEqual((p.echo(), [x[2] for x in p.licences()]), (plain, [[flag]] * (2 if key == "G_FMAD" else 1)))
-                        with self.assertRaises(Unsupported):
-                            production(lines)
+                        self.assertEqual((p.echo(), holes(p)), (plain, []))
                     else:
                         self.assertNotEqual(p.echo(), plain)
-                        self.assertEqual(p.licences(), [])
+                        # `arcp` on one division has a rewritten form too, and the form keeps the flag. The last hole is the operation.
+                        found = [h[:2] for h in holes(p)]
+                        self.assertEqual(found[-1:], [(key, [flag])] if flag in float_flags.REWRITE else [])
+                        self.assertEqual(found[:-1], [("G_FMUL", [flag])] if (key, flag) == ("G_FDIV", "arcp") else [])
 
     def test_fast_is_the_seven_flags(self):
         """LangRef.md: `fast` "imparts no additional semantics". MIR prints the flags one by one."""
-        self.assertEqual(set(FAST_WORDS.split()), set(float_flags.FAST))
-        p = program(binary(FAST_WORDS + "G_FADD", "COPY $vgpr0", "COPY $vgpr1"))
-        (_, _, flags), = p.licences()
+        self.assertEqual(set(fm.FAST.split()), set(float_flags.FAST))
+        (_, flags, _), = holes(program(binary(fm.FAST + "G_FADD", "COPY $vgpr0", "COPY $vgpr1")))
         self.assertEqual(flags, list(float_flags.REWRITE))
-        values = program(binary("nnan ninf nsz G_FADD", "COPY $vgpr0", "COPY $vgpr1"))
-        self.assertEqual((p.echo(), values.licences()), (values.echo(), []))
+        self.assertEqual(holes(program(binary("nnan ninf nsz G_FADD", "COPY $vgpr0", "COPY $vgpr1"))), [])
         self.gap(binary("fast G_FADD", "COPY $vgpr0", "COPY $vgpr1"), ".")
 
     def test_a_licence_names_its_own_instruction(self):
         """The value flags add instructions. The licence stays at the operation."""
-        p = program(separate("nnan contract ", "nsz arcp "))
-        kinds = {tuple(flags): p.blocks[b][0][k][0:2] for b, k, flags in p.licences()}
-        self.assertEqual(kinds, {("contract",): ("arith", "mul"), ("arcp",): ("arith", "add")})
+        self.assertEqual(holes(program(separate("nnan contract ", "nsz arcp "))), [("G_FMUL", ["contract"], []), ("G_FADD", ["arcp"], [])])
 
     def test_a_licence_of_fmad_is_on_the_product_and_on_the_sum(self):
-        """`LegalizerHelper::lowerFMad` gives the flags to both. Without the product, `Licence.idle` is wrong for the two
-        instructions with `contract`: one operation could replace the product and a sum."""
+        """`LegalizerHelper::lowerFMad` gives the flags to both. So `contract` on a G_FMAD permits a rewrite without another
+        instruction, and no refutation can say that it permits nothing (`FPEnv.Idle`): one operation could replace the two."""
         for flags, total in (("contract ", "contract "), ("contract ", ""), ("", "contract ")):
             p = program(["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = COPY $vgpr2",
                          f"%3:_(f32) = {flags}G_FMAD %0, %1, %2", f"%4:_(f32) = {total}G_FADD %3, %2", "$vgpr0 = COPY %4(f32)"])
-            found = [(p.blocks[b][0][k][1], names) for b, k, names in p.licences()]
-            want = [("mul", flags), ("add", flags), ("add", total)]
+            want = [("G_FMAD", flags, flags), ("G_FADD", total, flags and total)]
             with self.subTest(flags=flags, total=total):
-                self.assertEqual(found, [(op, x.split()) for op, x in want if x])
+                self.assertEqual(holes(p), [(op, x.split(), y.split()) for op, x, y in want if x])
 
     def test_the_environment(self):
         """29C15: a flag does not replace the evidence for the environment."""
@@ -361,10 +358,17 @@ class Boundary(unittest.TestCase):
         for name in names:
             for flags in ("", "afn ") if float_boundary.CLASS[name] == "approximate" else ("",):
                 lines = without_model(name, flags)
-                # float_env.py names a strict operation first (LIMITS in mode_cases.py). The class is in the report.
-                reason = float_env.limit(name) or f"fp-boundary: {name} ({float_boundary.CLASS[name]})"
+                # float_env.py names a strict or an approximate operation first (LIMITS in mode_cases.py). The class is in the report.
+                kind = float_boundary.CLASS[name]
+                limit = float_env.limit(name if name.startswith("G_") else f"G_INTRINSIC intrinsic(@{name})")
+                reason = limit or f"fp-boundary: {name} ({kind})"
                 with self.subTest(name=name, flags=flags):
-                    self.assertEqual(float_env.limit(name) is not None, float_boundary.CLASS[name] == "strict")
+                    if kind == "strict":
+                        self.assertIsNotNone(limit)
+                    elif limit:
+                        self.assertEqual((kind, limit), ("approximate", f"fp-approximate: {name}"))
+                    else:
+                        self.assertNotIn(name, float_env.APPROXIMATE)
                     self.assertEqual(float_boundary.reason(name), f"fp-boundary: {name} ({float_boundary.CLASS[name]})")
                     with self.assertRaisesRegex(Unsupported, re.escape(reason)):
                         program(lines)
@@ -391,8 +395,8 @@ class Boundary(unittest.TestCase):
 class Ledger(unittest.TestCase):
     def test_the_rows(self):
         self.assertEqual(list(LEDGER), [f"29C{k:02}" for k in range(1, 16)])
-        tables = dict(production={**CONVERSIONS, **PAIRS}, functions={**GUARDED, **CHOICES}, licences=LICENCES,
-                      undecided={**LICENCES, **GAPS, **UNDECIDED})
+        tables = dict(production={**CONVERSIONS, **PAIRS, **fm.CASES}, functions={**GUARDED, **CHOICES}, licences=LICENCES,
+                      undecided={**LICENCES, **GAPS, **UNDECIDED, **fm.OPEN, **fm.GAPS})
         for key, row in LEDGER.items():
             with self.subTest(key=key):
                 self.assertTrue(row["production"] or row["functions"] or row["licences"])
@@ -406,12 +410,13 @@ class Ledger(unittest.TestCase):
     def test_each_case_has_one_row(self):
         found = [n for row in LEDGER.values() for f in ("production", "functions", "licences", "undecided") for n in row[f]]
         self.assertEqual(len(found), len(set(found)), sorted(n for n in set(found) if found.count(n) > 1))
-        self.assertEqual(set(found), {*CONVERSIONS, *UNDECIDED, *PAIRS, *CHOICES, *LICENCES, *GAPS, "guarded_phi",
-                                      "guarded_phi_wide"})
+        self.assertEqual(set(found), {*CONVERSIONS, *UNDECIDED, *PAIRS, *CHOICES, *LICENCES, *GAPS, *fm.CASES, *fm.OPEN, *fm.GAPS,
+                                      "guarded_phi", "guarded_phi_wide"})
 
     def test_each_flag_has_three_cases(self):
         """Permitted, a control without the condition, and a case outside the permission. The last one has no positive claim."""
         expected = {n: row[2] for table in (PAIRS, CHOICES, LICENCES) for n, row in table.items()}
+        expected |= {n: dict(PROVED=True, REFUTED=False).get(row[3]) for table in (fm.CASES, fm.OPEN) for n, row in table.items()}
         self.assertEqual(set(MINIMUM), {*float_flags.FAST, "nneg"})
         for flag, (good, control, outside) in MINIMUM.items():
             with self.subTest(flag=flag):
@@ -428,7 +433,8 @@ class Ledger(unittest.TestCase):
             for name in row["mathematics"]:
                 with self.subTest(key=key, theorem=name):
                     self.assertRegex(source, rf"theorem (?:\w+\.)*{re.escape(name.split('.')[-1])}\b")
-                    self.assertRegex(audited, rf"#print axioms (?:\w+\.)*{re.escape(name)}\n")
+                    # RegionFastMath.lean has a list of names, and it reads the axioms of each one.
+                    self.assertRegex(audited, rf"(#print axioms (?:\w+\.)*{re.escape(name)}\n|, ``(?:\w+\.)*{re.escape(name)}\))")
             for name in row["tests"]:
                 with self.subTest(key=key, test=name):
                     module, group, test = name.split(".")
@@ -446,7 +452,7 @@ def report(d, pairs):
 
 
 class Production(unittest.TestCase):
-    """Verdicts for the pairs without a choice. Six independent parts, so that they can run at the same time."""
+    """Verdicts. The pairs without a choice have six independent parts, so that they can run at the same time."""
 
     def verdicts(self, rows, pairs):
         self.assertEqual(rows.keys(), pairs.keys())
@@ -481,10 +487,9 @@ class Production(unittest.TestCase):
     def test_verdicts_5(self):
         self.share(5)
 
-    def test_no_verdict_for_a_choice_a_licence_or_a_gap(self):
-        """WAITS FOR 2.6 C2. A result such as PROVED or NO_GMIR_CHANGE for one of these pairs is wrong.
-
-        A pair of PLAIN is a control without a flag, so it has the verdict of basic arithmetic."""
+    def test_no_wrong_verdict_for_a_choice_or_a_licence_and_none_for_a_gap(self):
+        """test_fastmath.Production has the exact verdicts of the acceptance cases. A correct pair here can have no verdict: the search
+        makes one rewrite for each instruction. A pair with None is undecided, so each verdict for it is wrong."""
         gaps = {"gap_" + n: (lines, binary("G_FADD", literal(0), literal(0))) for n, (lines, _) in GAPS.items()}
         pairs = {**CHOICES, **LICENCES, **gaps}
         with tempfile.TemporaryDirectory() as tmp:
@@ -492,12 +497,10 @@ class Production(unittest.TestCase):
         self.assertEqual(rows.keys(), pairs.keys())
         for name, row in rows.items():
             with self.subTest(name=name):
-                if name in PLAIN:
-                    want = "PROVED" if pairs[name][2] else "REFUTED"
-                    self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
-                    continue
-                self.assertNotIn((row["function"] or {}).get("status"), ("PROVED", "REFUTED"), row)
-                self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"), row)
+                expected = None if name in gaps else pairs[name][2]
+                wrong = {None: ("PROVED", "REFUTED"), True: ("REFUTED",), False: ("PROVED",)}[expected]
+                self.assertNotIn((row["function"] or {}).get("status"), wrong, row)
+                self.assertNotIn(row["status"], (*wrong, "NO_GMIR_CHANGE"), row)
         # The report names the class of an operation of section E.
         self.assertEqual({n: r["floatBoundary"] for n, r in rows.items() if "floatBoundary" in r}, {
             "gap_sine": {"G_FSIN": "approximate"}, "gap_sine_afn": {"G_FSIN": "approximate"},
@@ -506,8 +509,8 @@ class Production(unittest.TestCase):
     @real_library_check
     def test_strict_replay(self):
         """One pair for each flag and each direction, with the library check in the kernel."""
-        names = ("nnan_self", "nnan_self_without", "nnan_drop", "nnan_add", "nnan_other_use", "nnan_neg_drop", "nnan_select_arm", "nnan_bf16",
-                 "ninf_test", "ninf_overflow", "ninf_overflow_nnan", "nneg_to_signed", "nneg_add", "both_finite", "one_finite")
+        names = ("nnan_ordered", "nnan_ordered_without", "nnan_other_use", "nnan_both_uses", "nnan_neg_drop", "nnan_neg_add", "nnan_select_add",
+                 "nnan_bf16", "ninf_test_without", "ninf_convert", "ninf_convert_nnan", "nneg_signed_without", "both_drop", "both_finite", "one_finite")
         pairs = {n: PAIRS[n] for n in names}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -535,16 +538,6 @@ class Lean(unittest.TestCase):
             self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
         found, = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
         return found
-
-    def test_value_flags(self):
-        """A `Case` contains its proof, so the audit of `cases` covers each row."""
-        self.assertEqual(self.table("tests/RegionFastMath.lean", 8), {
-            name: [expected, program(old).echo(), program(new).echo()] for name, (old, new, expected, _) in CHOICES.items()})
-
-    def test_licences(self):
-        self.assertEqual(self.table("tests/RegionLicence.lean", 13), {
-            name: [expected, *(x for p in map(program, (old, new)) for x in (p.echo(), p.licences()))]
-            for name, (old, new, expected) in LICENCES.items()})
 
     def test_the_branch_fact(self):
         """29C07. The new PHI has the number of the old one, as in a composition."""

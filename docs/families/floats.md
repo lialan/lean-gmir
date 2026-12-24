@@ -1,10 +1,11 @@
-# Floating-point formats, NaN results, denormal modes, comparison and arithmetic
+# Floating-point formats, NaN results, denormal modes, comparison, arithmetic and fast-math flags
 
 Declaration: [floats.py](../../integration/families/floats.py). Manual: [Instruction families](../families.md).
-Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B13 and 29C01 to 29C03. The expected results are in [ledger.json](../phase29/ledger.json).
 The sources and the limits of the other items are in [Formats](../phase29/formats.md), [Environment](../phase29/environment.md),
-[Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fast-math.md).
-The conversions from and to an integer are in the family [conversions](conversions.md). This family reads their formats.
+[Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fastmath.md).
+Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B13, 29C01 to 29C03 and 29C08 to 29C15. The expected results are in
+[ledger.json](../phase29/ledger.json). The conversions from and to an integer are in the family [conversions](conversions.md).
+This family reads their formats.
 
 | Opcodes | Meaning | Lean |
 | --- | --- | --- |
@@ -263,8 +264,11 @@ two paths, and `gmir diff` refutes both directions.
 
 These forms give no verdict, with a reason:
 
-- A fast-math flag on a conversion or on an arithmetic operation, a rewrite flag or `nsz` (`fp-flags`), an undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
 - An operation of `FPProgram` without a production rule, and each other floating-point operation (`unmodeled-opcode`).
+- An undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
+- A fast-math flag without a stated meaning on its operation (`fp-flags`). [fastmath.md](../phase29/fastmath.md) has the meaning of
+  each flag and the other forms.
+- An operation with an approximate result (`fp-approximate`, section E of the assignment, [fastmath.md](../phase29/fastmath.md)).
 - For a conversion or `G_FCANONICALIZE`, an environment of the table above. Sign operations and constants have no environment.
 - For `G_FCANONICALIZE` and a minimum or maximum operation of `bf16`, each denormal mode of `bf16` or `f32` that is not `ieee`
   (`fp-environment-open`).

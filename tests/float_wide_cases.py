@@ -218,10 +218,10 @@ def functions(c):
     c["clamp_exchanged"] = (), triple("f32", *clamp), triple("f32", "%5:_(f32) = G_FMINNUM %0, %2", "%4:_(f32) = G_FMAXNUM %5, %1"), REFUTED
     c["sum_of_minimum"] = (), *(triple("f32", f"%5:_(f32) = {op} %0, %1", total(of="%5")) for op in ("G_FMINNUM", "G_FMINIMUMNUM")), PROVED
     c["minimum_exchanged"] = (), *(pair(f"%4:_(f32) = G_FMINIMUM {x}") for x in ("%0, %1", "%1, %0")), None
-    # Forms without a meaning in this stage.
+    # Forms without a meaning. tests/fastmath_cases.py has the flags with one.
     for op, args in (("G_FMA", "%0, %1, %1"), ("G_FMAD", "%0, %1, %1"), ("G_FMINNUM", "%0, %1"), ("G_FMAXIMUMNUM", "%0, %1")):
         plain = pair(f"%4:_(f32) = {op} {args}")
-        c["flag_" + short(op)] = (), pair(f"%4:_(f32) = nsz {op} {args}"), plain, "fp-flags"
+        c["flag_" + short(op)] = (), pair(f"%4:_(f32) = nofpexcept {op} {args}"), plain, "fp-flags"
         c["undef_" + short(op)] = (), pair(f"%4:_(f32) = {op} {args[:-2]}undef %7:vgpr_32(f32)"), plain, "fp-undef-operand"
         same = ", ".join(["%1"] * args.count("%"))
         c["untyped_" + short(op)] = (), narrow("s16", f"%2:_(s16) = {op} {same}", result="%2"), narrow("s16", result="%1"), "fp-format-unknown"

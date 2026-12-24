@@ -377,6 +377,9 @@ def refused(c):
     # An unused result of that type, in a function that has a verdict without it
     c["unused_s16"] = (), conversion("G_SITOFP", "i32", "f32"), function(
         "i32", "%1:_(s16) = G_SITOFP %0(i32)", "%2:_(f32) = G_SITOFP %0(i32)", result="%2", ty="f32"), "fp-format-unknown"
+    # tests/fastmath_cases.py has `nneg` and the fast-math flags.
+    c["ui_flag"] = (), function("i32", "%1:_(f32) = nofpexcept G_UITOFP %0(i32)", result="%1", ty="f32"), conversion(
+        "G_SITOFP", "i32", "f32"), "fp-flags"
 
 
 def build():
@@ -393,6 +396,7 @@ WITNESSES = {
     "narrow_then_integer": 0x3FFFFFFF}
 # The correct pairs without a verdict. The reason is at each pair.
 OPEN = {"si_through_f64", "fact_zext_i32_bf16"}
-# 29C07.guarded: the fact of an edge. Stage 29-C owns the pair (WAITS FOR 29-C), so no test here states a verdict of the product.
+# 29C07.guarded: the fact of an edge. The pairs `wide` have one bit more than the format. The alignment does not pair the blocks of
+# the pairs `guarded_phi`, so they have no verdict. tests/RegionTripFact.lean has theorems about them.
 GUARDED = {"guarded_trip": (*live(*guarded(1 << 24)), PROVED), "guarded_trip_wide": (*live(*guarded(1 << 25)), REFUTED),
            "guarded_phi": (*live(*guarded_phi(1 << 24)), PROVED), "guarded_phi_wide": (*live(*guarded_phi(1 << 25)), REFUTED)}

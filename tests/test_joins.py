@@ -356,34 +356,97 @@ class Choices(test_flags.Pairs, unittest.TestCase):
             region_program.check(forged, graphs, jobs)
 
 
+def float_pairs():
+    """Functions of join_cases.py with a floating-point site: name -> (old, new, expected). None is a pair without a function verdict."""
+    def converted(lines):
+        """The same function with a conversion that both sides have."""
+        at = next(k for k, x in enumerate(lines) if "COPY $vgpr1" in x) + 1
+        x = re.match(r"%\d+", next(x for x in lines if "COPY $vgpr0" in x))[0]
+        return [*lines[:at], f"%9100:_(f16) = G_TRUNC {x}(i32)", "%9101:_(f32) = G_FPEXT %9100(f16)", *lines[at:]]
+
+    def summed(lines, *code):
+        """The same function with `code` in its last block, and a second result `%9203`."""
+        given = ["%9200:_(f32) = G_BITCAST %0(i32)", "%9201:_(f32) = G_BITCAST %1(i32)"]
+        return [*lines[:-2], *given, *code, lines[-2], "$vgpr1 = COPY %9203(f32)", "S_ENDPGM 0, implicit $vgpr0, implicit $vgpr1"]
+    separate = [["%9202:_(f32) = " + f + "G_FMUL %9200, %9201", "%9203:_(f32) = " + f + "G_FADD %9202, %9200"] for f in ("contract ", "")]
+    fused = ["%9203:_(f32) = G_FMA %9200, %9201, %9200"]
+    (old, new, _), (wrong_old, wrong_new, _) = (join_cases.build()[n] for n in ("join_and_63", "join_and_15"))
+    loop_old, loop_new, _ = join_cases.build()["loop_mask"]
+    return dict(plain=(old, new, PROVED), converted=(converted(old), converted(new), PROVED),
+                converted_loop=(converted(loop_old), converted(loop_new), PROVED),
+                converted_wrong=(converted(wrong_old), converted(wrong_new), REFUTED),
+                summed=(summed(old, *separate[1]), summed(new, *separate[1]), PROVED),
+                # Correct, and without a proof: the search for a permitted rewrite and the search with facts are two searches.
+                licensed=(summed(old, *separate[0]), summed(new, *separate[0]), None),
+                fused=(summed(old, *separate[0]), summed(new, *fused), None),
+                fused_without=(summed(old, *separate[1]), summed(new, *fused), REFUTED))
+
+
 @fx.real_library_check
 class Floats(unittest.TestCase):
-    """`FPSim` has no form with facts, so a function with a conversion gets no theorem that uses them (WAITS FOR 29-C)."""
+    """Facts of branches and joins in a function with a floating-point site (GMIR/FPFacts.lean, 29C07)."""
 
-    def test_a_function_with_a_conversion_has_no_theorem_with_facts(self):
-        def converted(lines):
-            """The same function with a conversion that both sides have."""
-            at = next(k for k, x in enumerate(lines) if "COPY $vgpr1" in x) + 1
-            x = re.match(r"%\d+", next(x for x in lines if "COPY $vgpr0" in x))[0]
-            return [*lines[:at], f"%9100:_(f16) = G_TRUNC {x}(i32)", "%9101:_(f32) = G_FPEXT %9100(f16)", *lines[at:]]
-        source, target, _ = join_cases.build()["join_and_63"]
-        pairs = dict(plain=(source, target), converted=(converted(source), converted(target)))
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for side, name in enumerate(("before", "after")):
-                (root / f"{name}.mir").write_text(legal_mir.module({n: p[side] for n, p in pairs.items()}))
-            shot = gmir("diff", root / "before.mir", root / "after.mir", "--forward", "--output", root / "out", env=environment({}))
-            self.assertEqual(shot.returncode, 0, shot.stdout + shot.stderr)
-            rows = json.loads((root / "out/report.json").read_text())["functions"]
-            self.assertEqual((rows["plain"]["status"], rows["plain"]["scope"]), (PROVED, "Function"))
-            self.assertNotEqual(rows["converted"]["scope"], "Function", rows["converted"])
-            paths = {n: next((root / "out").glob(f"evidence/*-{n}")) for n in pairs}
-            doc, _, jobs = evidence(paths["plain"])
-            graphs = {s: json.loads((paths["converted"] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
-            # The trusted part refuses such a document too. Without this line it would write a term without a meaning.
-            forged = dict(doc, graphs={s: region_program.digest(graphs[s]) for s in graphs})
-            with self.assertRaisesRegex(region_program.Unsupported, "contextual facts"):
-                region_program.render(forged, graphs, jobs)
+    @classmethod
+    def setUpClass(cls):
+        cls.pairs = float_pairs()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        for side, name in enumerate(("before", "after")):
+            (cls.root / f"{name}.mir").write_text(legal_mir.module({n: p[side] for n, p in cls.pairs.items()}))
+        shot = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "out", env=environment({}))
+        assert shot.returncode == 0, shot.stdout + shot.stderr
+        cls.rows = json.loads((cls.root / "out/report.json").read_text())["functions"]
+        cls.paths = {n: next((cls.root / "out").glob(f"evidence/*-{n}")) for n in cls.pairs}
+
+    def test_the_verdicts_and_the_strict_replay(self):
+        def one(name):
+            return name, replay(self.paths[name])
+        for name in ("licensed", "fused"):
+            self.assertNotIn(self.rows[name]["status"], (PROVED, REFUTED))
+            self.assertNotEqual(self.rows[name]["scope"], "Function")
+        for name, (code, answer, stderr) in each(one, [n for n, p in self.pairs.items() if p[2]]):
+            row = self.rows[name]
+            with self.subTest(name):
+                self.assertEqual((row["status"], row["scope"]), (self.pairs[name][2], "Function"), row)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(answer["status"], "ACCEPTED", answer)
+
+    def test_the_facts_are_in_the_floating_point_theorem(self):
+        for name in ("converted", "converted_loop", "summed"):
+            doc, graphs, jobs = evidence(self.paths[name])
+            with self.subTest(name):
+                self.assertTrue(doc["joins"])
+                self.assertTrue(any("context" in s for b in doc["blocks"] for s in b["steps"]))
+                self.assertIn("FPProgram", region_program.check(doc, graphs, jobs)["theorem"])
+
+    def test_lean_rejects_a_changed_reason(self):
+        """A stronger fact, a missing edge, and the evidence of another function."""
+        doc, graphs, jobs = evidence(self.paths["converted_loop"])
+        latch, = (k for k, r in enumerate(doc["joins"]) if r["from"] == 2)
+        fact = copy.deepcopy(doc["joins"][latch]["fact"])
+
+        def stronger(d):
+            for refs in [*d["facts"], *(s["facts"] for b in d["blocks"] for s in b["steps"]),
+                         *(s["context"]["defs"] for b in d["blocks"] for s in b["steps"] if "context" in s),
+                         *([r["fact"]] for r in d["joins"]), *(r["defs"] for r in d["joins"])]:
+                for r in refs:
+                    if r == fact:
+                        r[4] = "00000007"
+        faults = dict(stronger=stronger, no_reason=lambda d: d["joins"].pop(latch), entry=lambda d: d["facts"][0].append(fact),
+                      no_premise=lambda d: d["joins"][latch].update(defs=[]))
+        forged = {}
+        for name, change in faults.items():
+            forged[name] = copy.deepcopy(doc), graphs
+            change(forged[name][0])
+            self.assertNotEqual(forged[name][0], doc)
+        # `join_and_15` has the same shape as `join_and_63`, and the fact does not hold there.
+        good, _, good_jobs = evidence(self.paths["converted"])
+        other = {s: json.loads((self.paths["converted_wrong"] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
+        forged["other_function"] = dict(good, graphs={s: region_program.digest(other[s]) for s in other}), other
+        for name, (d, g) in forged.items():
+            with self.subTest(name), self.assertRaises((region_program.Rejected, RegionError)):
+                region_program.check(d, g, good_jobs if name == "other_function" else jobs)
 
 
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
@@ -399,6 +462,10 @@ class Verifier(unittest.TestCase):
                     text = legal_mir.module(cases)
                     self.assertEqual([text.count(x) for x in ("tracksRegLiveness: true", "legalized:       false", "    liveins: ")], [len(cases)] * 3)
                     self.assertIsNone(legal_mir.errors(LLC, text))
+
+    def test_llvm_accepts_the_functions_with_a_floating_point_site(self):
+        for side in (0, 1):
+            self.assertIsNone(legal_mir.errors(LLC, legal_mir.module({n: p[side] for n, p in float_pairs().items()})))
 
     def test_llvm_rejects_the_short_form(self):
         """The check has an effect: without a live-in list or with a narrow COPY the answer is an error."""

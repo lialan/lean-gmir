@@ -446,6 +446,17 @@ def lean_planned_step(name, step, olds, news, case):
     return lines, f"(p_{name}.map Planned.site)", f"(q_{name}.map (·.1))"
 
 
+def lean_planned_proof(name, step):
+    """The proof of the step. `ghosts` lists the inputs that only the old side has, each with a new register that nothing mentions."""
+    ghosts = step.get("ghosts", [])
+    triples(ghosts, 3, "composition planned ghosts")
+    require("ghosts" not in step or ghosts and all(g in step["ins"] for g in ghosts), "composition planned ghosts")
+    text = f".planned v_{name} (by decide +kernel)"
+    for w, a, y in reversed(ghosts):
+        text = f".ghost {w} {a} {y} (by decide +kernel) ({text})"
+    return text
+
+
 # Definitions with an ambiguous reading
 
 

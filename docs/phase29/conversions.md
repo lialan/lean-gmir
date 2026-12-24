@@ -20,7 +20,7 @@ results and the environment.
 | It has `G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI`, `G_FPTOSI_SAT` or `G_FPTOUI_SAT` on `f16`, `bf16`, `f32` or `f64`, and integer or bit operations | `PROVED` or `REFUTED`, by the function theorem |
 | It has `G_FPEXT` or `G_FPTRUNC` | function verdict in the default environment, by the rules of [Floating point](../families/floats.md) |
 | It converts an integer of more than 24 bits to `bf16` | `PROVED` or `REFUTED`, as an `FPProgram` with one site `int` |
-| It has a flag on a conversion, for example `nneg` | [Fast-math flags](fast-math.md) |
+| It has a flag on a conversion, for example `nneg` | [Fast-math flags](fastmath.md) |
 
 An integer conversion has no NaN result and no free bit. It is deterministic, so
 a function with it is a `Program`. `G_FPEXT` and `G_FPTRUNC` have a choice.
@@ -121,7 +121,7 @@ is thus proved, and it is not evidence for the value 7.
 ## Limits
 
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
-- FP flags and `nneg`: [fast-math.md](fast-math.md).
+- FP flags and `nneg`: [fastmath.md](fastmath.md).
 - A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).
 - Vectors: [vectors-memory.md](vectors-memory.md).
 

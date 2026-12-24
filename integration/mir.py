@@ -338,12 +338,33 @@ def assertion_size(op, ty, text):
     return n, w
 
 
+UNNAMED = "fp-format-unknown: a 16-bit type without a format"
+# The other operations with one format -> True if the result has it, and False if the operands have it.
+ONE_FORMAT = {"G_SITOFP": True, "G_UITOFP": True, **dict.fromkeys(
+    ("G_FPTOSI", "G_FPTOUI", "G_FPTOSI_SAT", "G_FPTOUI_SAT", "G_FCMP", "G_IS_FPCLASS"), False)}
+
+
+def require_formats(text):
+    """Refuse a statement of a user in which a 16-bit type of a floating-point value names no format.
+
+    A statement of a region has no such name either. There the graph has the format (families/floats.py), so `read_rewrite` accepts
+    the text.
+    """
+    found = []
+    try:
+        parse_text(text, unnamed=found)
+    except (Invalid, Unsupported):
+        return      # `read_rewrite` gives the reason, or the text is no list of instructions.
+    if found:
+        raise Unsupported(UNNAMED)
+
+
 def check_types(op, defs, args, types):
     op = op.partition(":")[0]
     dst = defs[0][1]
     if op in ("G_FPEXT", "G_FPTRUNC") and any(element(t) in ("s16", "i16") for t in (*types, dst)):
         # `f16` and `bf16` have this width. The operation does not say which one it is.
-        raise Unsupported("fp-format-unknown: a 16-bit type without a format")
+        raise Unsupported(UNNAMED)
     if op == "G_BITCAST":
         expect(len(defs) == len(types) == 1 and dst.split() != types[0].split(),
                "bitcast must change the type")
@@ -442,7 +463,7 @@ def check_pointers(op, defs, types):
     expect(valid, "invalid pointer signature for " + op)
 
 
-def parse_side(lines, inputs, profile, *, infer=False, guards=None):
+def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, t) for x, t in inputs.items()}
     count = 0
@@ -592,6 +613,9 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             if profile and op in ("G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"):
                 check_vector_index(profile.split()[0], types[-1])
             check_types(op, defs, args, types)
+            if unnamed is not None and (result := ONE_FORMAT.get(op.partition(":")[0])) is not None and any(
+                    element(t) in ("s16", "i16") for t in ([defs[0][1]] if result else types)):
+                unnamed.append(op)
             check_pointers(op, defs, types)
             op = " ".join([*(f for f in FLAGS if f in flags), op])
             if bank:
@@ -665,7 +689,7 @@ def partial_text(text):
     return header(text)[1]
 
 
-def parse_text(text, *, input_types=None):
+def parse_text(text, *, input_types=None, unnamed=None):
     lines = statement_lines(text)
     profile = None
     if lines and lines[0][1].startswith("target "):
@@ -681,13 +705,13 @@ def parse_text(text, *, input_types=None):
     guards = []
     while lines and lines[0][1].startswith("pre "):
         guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
-    source, src, src_types, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards)
+    source, src, src_types, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards, unnamed=unnamed)
     if input_types is not None:
         input_types.update(types)
     inputs = [[x, shape(t)] for x, t in types.items()]
     condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst, dst_types, dst_p8 = parse_side(lines, types, profile)
+    target, dst, dst_types, dst_p8 = parse_side(lines, types, profile, unnamed=unnamed)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
     for a, b in zip(src_types, dst_types, strict=True):

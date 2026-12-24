@@ -9,42 +9,65 @@ gives each other site one of the rules of `region_float.RULES`. The windows betw
 candidate: the Lean kernel decides.
 """
 import bisect
+from functools import partial
 import itertools
 import random
 
 import float_arith
+import float_choice
+import float_ops
 import float_wide
 from float_format import CHOICES, FORMATS, cast_value, fixed, values as readings
 from float_wide import is_wide
 from region_choice import Exhausted, entry_states, evaluate, is_site
-from region_compose import fail, literal, reads
+from region_compose import Failure, fail, literal, reads
 from region_core.exec import POISON
-from region_float import formats, is_conversion, is_fp, parts, relaxes, shape, trip
+from region_float import MARKS, covers, formats, is_conversion, is_fp, licence, parts, relaxes, shape, trip
 from region_plan import PlannedComposer
-from region_program import LOCATIONS, can_trap, location, target
+from region_program import LOCATIONS, can_trap, location, programs, target
 
 
 MODED = ("castIn", "canonIn")
 FOLDS = 64      # The largest number of conversions of constants for which `fold` selects a result.
 
 
-class FloatComposer(PlannedComposer):
-    """A composition with sites of conversions and arithmetic."""
+class Lonely(Exception):
+    """Some instructions of the old side that stand for a flag have no partner: their positions in `args[0]`."""
 
-    def __init__(self, graphs, coverage, instances):
+
+class FloatComposer(PlannedComposer):
+    """A composition with sites of conversions and arithmetic.
+
+    `selection` selects results of the choices for the flags of the old side, and `zeros` those of `nsz` for a constant. With
+    `merge`, a G_SELECT between one register and itself is a step of its own. A value flag is such a G_SELECT. Without `merge` it
+    belongs to a window, so that a statement can use the condition of the flag."""
+
+    def __init__(self, graphs, coverage, instances, selection=None, zeros=(), merge=True):
+        self.selection, self.zeros, self.merge = selection, dict(zeros), merge
         self.via = set()    # (block, register) of each extension that a later truncation gives back
         self.folded = {}    # (width, register): the result of an old conversion of a constant
         self.single = set()     # The registers of the old conversions that have no partner
         self.fresh = {}     # (width, register): the operands and the only result of a new operation on constants
+        self.registers, self.copies = False, {}    # A window reads the constants of the new side as registers.
+        self.joined = set()     # The blocks in which a window can also have code that no result needs
         self.lone, self.asked = set(), set()    # The new operations without a partner, and those with a result that a step needs
         super().__init__(graphs, coverage, instances)
+
+    def selected(self, program):
+        return program if self.selection is None else program.chosen(self.selection)
+
+    def document(self):
+        doc = super().document()
+        return doc if self.selection is None or not any(k is not None for row in self.selection for k in row) else dict(
+            doc, selection=self.selection)
 
     def site_unit(self, a, b):
         if not (is_fp(a) or is_fp(b)):
             return super().site_unit(a, b)
-        if shape(a) != shape(b) and not relaxes(a, b):
+        if shape(a) != shape(b) and not relaxes(a, b) and not marked(a, b):
             fail("need-stronger-fact", "a floating-point operation has another opcode or format on the new side")
-        kind = dict(kind="site") if shape(a) == shape(b) else dict(kind="float", rule="relax", fields={})
+        kind = dict(kind="float", rule="mark", fields={}) if marked(a, b) else dict(kind="site") if shape(a) == shape(b) else dict(
+            kind="float", rule="relax", fields={})
         return dict(kind, old=1, new=1, ins=[(w, r, s) for (w, r), (_, s) in zip(reads(a), reads(b))], outs=[(*target(a), target(b)[1])], ca=[], cb=[],
                     wo=[target(a)], wn=[target(b)])
 
@@ -93,15 +116,32 @@ class FloatComposer(PlannedComposer):
                     key = number("literal", *inst[2][1:])
                 else:
                     _, name, _, args = inst[2]
-                    key = number("operation", name, w, *(
+                    key = ("operation", name, w, *(
                         value(a[2], a[1])[0] if a[0] == "in" else number("literal", *a[1:]) for a in args))
+                    if side == "old" and name == "G_SELECT" and key not in table and (arm := self.arm(args)):
+                        self.arms[w, dst] = arm
+                        row.append(number("arm", w, dst))
+                        known[w, dst] = value(args[arm][2], args[arm][1])
+                        continue
+                    key = number(*key)
                 row.append(key)
                 known[w, dst] = key, before
             found.append(row)
         return found
 
+    def arm(self, args):
+        """The position of the operand that a G_SELECT gives, or None: its condition is known, or it has one value two times."""
+        if any(a[0] != "in" for a in args):
+            return None
+        condition = self.constant("old", 1, args[0][1])
+        return 2 - condition % 2 if condition is not None else 1 if self.merge and args[1] == args[2] else None
+
     def constant(self, side, w, number):
         """Also the result of an old conversion that the step `constant` gives. A conversion with a partner has no such step."""
+        if side == "new" and self.registers:
+            return None
+        if side == "old" and (w, number) in self.zeros:
+            return self.zeros[w, number][1]
         value = super().constant(side, w, number)
         if value is None and side == "new" and (w, number) in self.fresh and (w, number) in self.lone:
             operands, value = self.fresh[w, number]
@@ -112,15 +152,15 @@ class FloatComposer(PlannedComposer):
         return self.folded.get((w, number)) if value is None and side == "old" and (w, number) in self.single else value
 
     def run_constants(self, prog, chosen):
-        """The registers with a known constant, if each old conversion of a constant has the result that `chosen` gives."""
+        """The registers with a known constant, if each old operation on constants has the result that `chosen` gives."""
         regs, options = {}, {}
         for insts, _ in prog.blocks:
             for inst in insts:
                 key, value = target(inst), None
                 if is_fp(inst):
-                    given = regs.get(reads(inst)[0])
-                    if given is not None and prog is self.old and is_conversion(inst):
-                        found = [permitted(inst, [given], k) for k in choice_numbers(inst, [given])]
+                    given = [regs.get(r) for r in reads(inst)]
+                    if None not in given and prog is self.old and inst[0] not in MARKS:
+                        found = [permitted(inst, given, k) for k in choice_numbers(inst, given)]
                         options[key] = list(dict.fromkeys(x for x in found if x is not None))
                         value = chosen.get(key, next(iter(options[key]), None))
                 elif not is_site(inst) and all(k in regs for k in reads(inst)):
@@ -131,7 +171,7 @@ class FloatComposer(PlannedComposer):
         return regs, options
 
     def fold(self):
-        """Select a result for each old conversion of a constant, so that the old side returns the constants of the new side."""
+        """Select a result for each old operation on constants, so that the old side returns the constants of the new side."""
         goals = self.run_constants(self.new, {})[0]
         some = {(w, v) for (w, _), v in goals.items()}
         ends = [pair for (_, told), (_, tnew) in zip(self.old.blocks, self.new.blocks)
@@ -146,7 +186,12 @@ class FloatComposer(PlannedComposer):
             options = self.run_constants(self.old, chosen)[1]
             if options.get(key):
                 chosen[key] = max(options[key], key=lambda v: score({**chosen, key: v}, key))
-        self.folded = {k: v for k, v in chosen.items() if k[1] < LOCATIONS}
+        # The step of an operation needs a fact about each operand. The value of a copy has none.
+        self.folded = {}
+        for inst in (i for insts, _ in self.old.blocks for i in insts):
+            key = target(inst)
+            if key in chosen and key[1] < LOCATIONS and all(super(FloatComposer, self).constant("old", *r) is not None or r in self.folded for r in reads(inst)):
+                self.folded[key] = chosen[key]
 
     def exacts(self, prog):
         """The operations on constants with one number as their result: register -> (operands, result)."""
@@ -164,13 +209,15 @@ class FloatComposer(PlannedComposer):
         return found
 
     def arrange(self):
-        self.folded, self.single, self.lone, self.asked = {}, set(), set(), set()
+        self.folded, self.single, self.lone, self.asked, self.joined = {}, set(), set(), set(), set()
         self.fresh = self.exacts(self.new)
         if self.guesses:
             self.fold()
         self.folded |= {key: value for key, (_, value) in self.exacts(self.old).items()}
         self.known, table = dict(old={}, new={}), {}
-        self.numbers = {side: self.values(side, table) for side in ("old", "new")}
+        self.live = float_choice.live(self.old.blocks, self.merge)[0]
+        self.arms = {}      # Each G_SELECT of the old side that gives one of its operands -> the position of the operand
+        self.numbers = {side: self.values(side, table) for side in ("new", "old")}
         return super().arrange()
 
     @staticmethod
@@ -179,6 +226,8 @@ class FloatComposer(PlannedComposer):
         (v, x), (w, y) = target(a), target(c)
         if v != w or max(x, y) >= LOCATIONS and x != y or is_fp(a) != is_fp(c):
             return False
+        if a[0] in MARKS or c[0] in MARKS:
+            return marked(a, c)
         if is_fp(a):
             return shape(a) == shape(c) or relaxes(a, c)
         if is_site(a) or is_site(c):
@@ -191,12 +240,13 @@ class FloatComposer(PlannedComposer):
         olds, news = self.old.blocks[b][0], self.new.blocks[b][0]
         left, right = self.numbers["old"][b], self.numbers["new"][b]
         anchors = []
+        left = [None if target(i) in self.zeros else key for i, key in zip(olds, left)]     # A selected zero has no partner.
 
         def add(a, c):
             """Keep the order of both sides."""
             at = bisect.bisect(anchors, (a, c))
             before, after = anchors[at - 1] if at else (-1, -1), anchors[at] if at < len(anchors) else (len(olds), len(news))
-            if before[0] < a < after[0] and before[1] < c < after[1] and self.similar(olds[a], news[c]):
+            if before[0] < a < after[0] and before[1] < c < after[1] and self.similar(olds[a], news[c]) and target(olds[a]) not in self.arms:
                 anchors.insert(at, (a, c))
                 return True
             return False
@@ -205,8 +255,9 @@ class FloatComposer(PlannedComposer):
             for c, inst in enumerate(news):
                 if is_fp(inst) == wanted:
                     some = [a for a, key in enumerate(left) if key == right[c]]
-                    # The same operation is better than one that `relax` can replace.
-                    any(add(a, c) for a in sorted(some, key=lambda a: wanted and is_fp(olds[a]) and shape(olds[a]) != shape(inst)))
+                    # An operation that the result needs is better, and then the same operation and not one that `relax` can replace.
+                    any(add(a, c) for a in sorted(some, key=lambda a: (
+                        wanted and target(olds[a]) not in self.live, wanted and is_fp(olds[a]) and shape(olds[a]) != shape(inst))))
         if self.guesses:
             self.follow(b, add, anchors)
         rows, i, j = [], 0, 0
@@ -218,6 +269,9 @@ class FloatComposer(PlannedComposer):
             rows += [*((None, y) for y in range(j, first)), *((x, None) for x in range(i, a)),
                      *((None, y) for y in range(first, c)), (a, c)]
             i, j = a + 1, c + 1
+        lonely = [(b, i) for i, j in rows[:-1] if j is None and olds[i][0] in MARKS and target(olds[i]) not in self.zeros]
+        if lonely:
+            raise Lonely(lonely)
         self.single |= {target(olds[i]) for i, j in rows[:-1] if j is None and is_fp(olds[i])}
         self.lone |= {target(news[j]) for i, j in rows[:-1] if i is None and is_fp(news[j])}
         return rows[:-1]
@@ -234,6 +288,18 @@ class FloatComposer(PlannedComposer):
             if None not in (a, c) and add(a, c):
                 todo += [(a, c, x, y) for x, y in zip(reads(olds[a]), reads(news[c]))]
 
+    def prepare(self, window, b, start):
+        """An old register without a partner gets one that the old side wrote before the window and that the new program does not
+        mention. The inputs of a window can be numbers of a format, so the samples have a value of each class."""
+        window.terms.special = lambda w: float_ops.boundary(w, float_ops.FRACTION[w]) if w in float_ops.FRACTION else ()
+        mentioned = {k for insts, term in self.new.blocks for i in insts for k in (target(i), *reads(i))} | {
+            k for n in range(len(self.new.blocks)) for w, y, _ in self.phis(self.new, n) for k in [(w, y)]}
+        written = [r for r in (target(i)[1] for i in self.old.blocks[b][0][:start]) if r < LOCATIONS]
+
+        def spare(w, a, taken):
+            return next((y for y in [*([a] if a in written else []), *written] if (w, y) not in mentioned and y not in taken), None)
+        window.spare = spare
+
     def relate(self, window):
         window.guess(lambda side, k: self.known[side].get(k, (None,))[0])
 
@@ -245,18 +311,32 @@ class FloatComposer(PlannedComposer):
 
     def conversion_row(self, b, at):
         i, j = self.table[b][at]
-        return i is not None and is_fp(self.old.blocks[b][0][i]) or j is not None and is_fp(self.new.blocks[b][0][j])
+        return i is not None and (is_fp(self.old.blocks[b][0][i]) or target(self.old.blocks[b][0][i]) in self.arms) or j is not None and is_fp(self.new.blocks[b][0][j])
 
     def begin(self, b, end):
-        """A conversion without a partner is one window."""
+        """A conversion without a partner is one window. The code that no result needs has windows of its own, because its
+        operands can have no relation."""
         start = end - 1
-        while not self.conversion_row(b, end - 1) and start and self.free(b, start - 1) and not self.conversion_row(b, start - 1):
+        while not self.conversion_row(b, end - 1) and start and self.free(b, start - 1) and not self.conversion_row(b, start - 1) \
+                and self.unused(b, start - 1) == self.unused(b, end - 1):
             start -= 1
         return start
 
+    def unused(self, b, at):
+        i, j = self.table[b][at]
+        return j is None and b not in self.joined and target(self.old.blocks[b][0][i]) not in self.live
+
     def window(self, b, start, end, needs):
         if not any(self.conversion_row(b, at) for at in range(start, end)):
-            return super().window(b, start, end, needs)
+            made = super().window(b, start, end, needs)
+            if made is None:
+                # A copy of a result that must be a constant of the new side: the step before the window gives the relation.
+                self.registers, self.solved, kept = True, self.copies, self.solved
+                try:
+                    made = super().window(b, start, end, needs)
+                finally:
+                    self.registers, self.solved = False, kept
+            return made
         if end - start > 1:
             return None
         olds, news = self.lists(b, start, end)
@@ -280,6 +360,9 @@ class FloatComposer(PlannedComposer):
     def grow(self, b, start, end, trail):
         """Add the next instruction on each side, up to the next conversion. No window contains a conversion."""
         rows = self.table[b]
+        if b not in self.joined and any(self.unused(b, at) for at in range(len(rows))):
+            self.joined.add(b)      # The code without a use can be in the windows too.
+            return
         first = start - 1 if start and not self.conversion_row(b, start - 1) else start
         last = end + 1 if end < len(rows) and not self.conversion_row(b, end) else end
         if (first, last) == (start, end) or any(self.conversion_row(b, at) for at in range(start, end)):
@@ -291,6 +374,18 @@ class FloatComposer(PlannedComposer):
         operands, (w, dst) = reads(inst), target(inst)
         v, x = operands[0]
         unit = dict(kind="float", old=1, new=0, ins=[], outs=[(w, dst, y) for y in mates], ca=[], cb=[], wo=[(w, dst)], wn=[])
+        if (w, dst) in self.arms:
+            if not mates:
+                return dict(kind="oldOnly", old=1, new=0, inst=inst, wo=[(w, dst)], wn=[])
+            (_, c, _), *values = inst[2][3]
+            condition, x = self.constant("old", 1, c), values[self.arms[w, dst] - 1][1]
+            given = {} if condition is None else dict(value=condition)
+            return dict(unit, rule="arms" if condition is None else "arm", ins=[(w, x, y) for y in mates],
+                        ca=[(1, c, condition)] if given else [], fields=dict(given, mates=mates))
+        if inst[0] in MARKS:
+            n, c = self.zeros[w, dst]
+            return dict(unit, rule="constantMark", ca=[(w, x, n)], cb=[(w, y, c) for y in mates], lo=[(w, dst, c)],
+                        fields=dict(value=n, choice=int(n != c), result=c, mates=mates))
         if not mates and (b, dst) in self.via:
             return dict(unit, rule="extend", fields={})
         if not mates and (w, dst) not in self.folded:
@@ -333,6 +428,11 @@ class FloatComposer(PlannedComposer):
         fail("need-stronger-fact", f"no rule relates the result of a floating-point operation in block {b}")
 
 
+def marked(a, b):
+    """The two instructions stand for one flag, and the new one has no more results than the old one."""
+    return a[0] in MARKS and b[0] in MARKS and covers(a, b)
+
+
 def reads_as(atom):
     """The width of a register operand, or the whole literal."""
     return atom[2] if atom[0] == "in" else atom
@@ -345,6 +445,8 @@ def used(term):
 
 def general(inst):
     """`shape`, with one name for two operations if the new side can replace the first one by the second one."""
+    if inst[0] == "hole":
+        return "hole", inst[1], inst[4]     # The new side can have fewer flags.
     if not is_wide(inst):
         return shape(inst)
     op, f, modes = float_wide.parts(inst)
@@ -361,6 +463,8 @@ def number_of(inst, values):
     if is_wide(inst):
         op, f, modes = float_wide.parts(inst)
         return float_wide.exact(op, f, values, modes)
+    if inst[0] in MARKS:
+        return None
     if inst[0] in MODED:
         modes, a, b = parts(inst)
         return None if a.is_nan(values[0]) else fixed(a, b, values[0], 0, modes)
@@ -406,6 +510,26 @@ def folds(first, second):
         return bool(trip(first) and trip(second))
     except ValueError:
         return False
+
+
+def selected(graphs, attempt):
+    """The first composition for a selection of the results of the flags of the old side (float_choice.py)."""
+    sides, first = programs(graphs), None
+    guarded = any(type(i[0]) is int and i[2][:2] == ("op", "G_SELECT") and i[2][3][1] == i[2][3][2]
+                  for insts, _ in sides["old"].blocks for i in insts)
+    for (selection, zeros), merge in itertools.product(float_choice.candidates(sides["old"], sides["new"]), (True, False)[:1 + guarded]):
+        while True:
+            try:
+                return attempt(partial(FloatComposer, selection=selection, zeros=zeros, merge=merge))
+            except Lonely as exc:
+                # The new side has no such instruction. Its operand is one of its results.
+                selection = [list(row) for row in selection]
+                for b, k in exc.args[0]:
+                    selection[b][k] = 0
+            except Failure as exc:
+                first = first or exc
+                break
+    raise first
 
 
 # Symbolic runs. A value is POISON, an integer, a list of literals with the lowest bit first, or None if it is not known.
@@ -482,9 +606,25 @@ def pattern(fresh, w, rule):
     return [2 * (fresh + i) if (bit := rule(i)) is None else bit for i in range(w)]
 
 
+def mark_results(inst, value, coin):
+    """`markAlts`: a hole gives its operand if no flag permits a rewrite in this function, or if the choice selects it."""
+    f, = formats(inst)
+    if value == POISON or value is None:
+        return [value]
+    if inst[0] == "hole":
+        return [value if not licence(inst)[1] or coin is not None and coin % 2 == 0 else None]
+    if type(value) is not int:
+        return [value if all(x == 1 for x in value[f.frac - 1:f.width - 1]) else None]
+    if value % f.signbit:
+        return [value]
+    return [value, value ^ f.signbit] if coin is None else [value ^ f.signbit * (coin & 1)]
+
+
 def results(inst, values, fresh, coin):
     """`FPInst.alts`: the results of a site for its operands. With a choice number there is one for each reading of the open
     points."""
+    if inst[0] in MARKS:
+        return mark_results(inst, values[0], coin)
     kinds = formats(inst)
     a, f = kinds[0], kinds[-1]
 
@@ -734,6 +874,8 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
     """Search `inputs` and `ends` for `region_program.render_refutation`, or return None. The result is a candidate."""
     def numbers(inst):
         """The sign and the case of a NaN result, for the NaN of each operand."""
+        if inst[0] in MARKS:
+            return range(2 if inst[0] == "flip" else 1)     # Nothing is known about each other result of a hole.
         if inst[0] in ("int", "canon", "canonIn"):
             return range(1 if inst[0] == "int" else 2)
         # A minimum or maximum operation has its second operand two times.
@@ -758,7 +900,13 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
             return high | some[rng.randrange(len(some))]
         w = target(inst)[0]
         return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4, 3, *late)]
+    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] not in ("int", *MARKS) else 0 for k in (0, 1, 2, 4, 3, *late)]
+    # One result that a rewrite flag of the new side permits, or the other sign of its zeros.
+    new = [i for insts, _ in target_program.blocks for i in insts]
+    if any(i[:2] == ("pick", 1) for i in new):
+        fixed_choices += [lambda inst: int(inst[:2] == ("pick", 1))]
+    if any(i[0] == "flip" for i in new):
+        fixed_choices += [lambda inst: int(inst[0] == "flip")]
     for given in itertools.chain(fusions, same, mixed, entry_states(inputs, count, rng)):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         for choose in [*fixed_choices, *[corner] * 12]:

@@ -10,6 +10,7 @@ It adds no operation to the product and no verdict.
 | [captures.json](captures.json) | The answers of a real AMDGPU legalizer for each concrete form |
 | [arithmetic.md](arithmetic.md) | Comparison, classes and basic arithmetic in production (29B01 to 29B09) |
 | [fused.md](fused.md) | `G_FMA`, `G_FMAD`, minimum and maximum in production (29B10 to 29B13), and the evidence of batch B |
+| [fastmath.md](fastmath.md) | The fast-math flags in production (29C08 to 29C15), the facts of 29C07, and the refusal of approximate operations (section E) |
 | [assets.md](assets.md), [arith-build.json](arith-build.json) | The arithmetic assets of the two projects, their owners, the build and the axioms |
 | [freeze.py](freeze.py), [arith_build.py](arith_build.py) | The check of these files, and the build of the arithmetic library |
 | [float_captures.py](../../tests/float_captures.py), [float_reference.py](../../tests/float_reference.py), [float_reject_cases.py](../../tests/float_reject_cases.py), [test_float_inventory.py](../../tests/test_float_inventory.py) | Captures, independent reference, rejection cases, tests |
@@ -135,7 +136,8 @@ tests of a correction. Stage 29-A corrected 1, 3 and the conversions `G_FPEXT` a
    ret %x
    ```
 
-2. The same command reads `s16` as `f16`, so it gives `REFUTED` or `PROVED` where no format is known. Stages 29-A and 29-C.
+2. The same command reads `s16` as `f16`, so it gives `REFUTED` or `PROVED` where no format is known. Stages 29-A and 29-C
+   corrected it.
 3. `gmir diff` gives `NO_GMIR_CHANGE` for equal bodies with different `denormal_fpenv` attributes. This is no proof, but it hides
    the change. Stage 29-A (29A11).
 
@@ -187,8 +189,9 @@ file, the line and the text of each marker.
 | 27 C | A marker of Phase 2.8 about vector stores | Not a part of this phase (4) |
 
 `openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. A comparison, an arithmetic
-operation, `G_FMA` or `G_FMAD` in another denormal mode than the default one has no verdict, and stage 29-Dcore closes it. Stage
-29-D closes `G_FCANONICALIZE` and the minimum and maximum operations of `bf16` in such a mode.
+operation, `G_FMA`, `G_FMAD` or an operation with a fast-math flag in another denormal mode than the default one has no verdict, and
+stage 29-Dcore closes it. Stage 29-D closes `G_FCANONICALIZE` and the minimum and maximum operations of `bf16` in such a mode, and
+the functions that need a fact and a rewrite of a flag.
 
 ## Rules for the later stages
 

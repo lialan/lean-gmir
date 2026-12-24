@@ -40,6 +40,11 @@
    "case": "29B12.pairs",
    "stage": "29-B",
    "reason": "No expectation changed. 50 of the 56 pairs are refuted, and 2 are the refinements. The other 4 pairs (G_FMINNUM to G_FMINNUM_IEEE, G_FMINIMUMNUM to G_FMINNUM, and the same for the maximum) depend on minnum-snan or minnum-zero. They have a distinguishing input in one reading and are correct in another one (ieee_differs, ieee_replaces, num_differs, num_differs_ordered and num_replaces in tests/RegionFused.lean), so the decision of the open point gives no verdict."
+  },
+  {
+   "case": "29C07.guarded",
+   "stage": "29-C",
+   "reason": "No expectation changed. The bound 2^24 of a branch gives the proof. With the bound 2^25 the region has a counterexample, and no sample of the function reaches it, so the answer is REGIONS_REFUTED and no function verdict."
   }
  ],
  "items": {
@@ -1426,11 +1431,10 @@
     "guarded": {
      "kind": "P",
      "expected": "The same with a bound from a branch",
-     "status": "WAITS FOR 29-C",
+     "status": "PASS",
      "evidence": [
-      "test_region_convert.Contexts.test_a_guarded_trip_has_no_wrong_verdict"
-     ],
-     "closes": "29-C"
+      "test_region_convert.Contexts.test_a_trip_with_a_bound_from_a_branch"
+     ]
     },
     "unbounded": {
      "kind": "R",
@@ -1449,26 +1453,42 @@
     "legal": {
      "kind": "P",
      "expected": "x == x to true with nnan",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c08",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "result": {
      "kind": "P R",
      "expected": "nnan as a condition on the result: infinity + -infinity is poison, although no operand is a NaN. The same without the flag is a NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c08",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "The same without the flag, at a NaN",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c08",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "R",
      "expected": "nnan for an infinity, and a new nnan in the target",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c08",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1478,26 +1498,42 @@
     "legal": {
      "kind": "P",
      "expected": "The infinity class of a sum with ninf, to false. The sum is defined for 1 and 2",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c09",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "poison": {
      "kind": "P R",
      "expected": "A broken condition: an infinite operand or an overflow of the sum with ninf is poison, so each target result is permitted. A comparison with ninf and the constant infinity is always poison. The opposite direction adds poison",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c09",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "The infinity class of a sum without the flag, to false, at an overflow",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c09",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "R",
      "expected": "Finite operands as a proof of a finite sum: an overflow",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c09",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1507,32 +1543,52 @@
     "legal": {
      "kind": "P",
      "expected": "x + +0 to x with nsz",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c10",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "The same without the flag, at -0",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c10",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "R",
      "expected": "x * 0 to 0 with nsz only, at a NaN and at infinity",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c10",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "bitcast": {
      "kind": "P R",
      "expected": "The bits of x + +0 with nsz, to the bits of x: each sign of the zero is permitted at the flagged operation. Two uses of the result see the same sign",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c10",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "division": {
      "kind": "P R",
      "expected": "1 / (x + +0) with nsz on the sum, to 1 / x: both infinities are permitted. The flag on the sum gives no permission for the sign of another zero in a division without the flag",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c10",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1542,26 +1598,43 @@
     "legal": {
      "kind": "P",
      "expected": "G_FMUL and G_FADD to G_FMA, both with contract",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c11",
+      "test_fastmath.Combiner.test_the_fusion_of_the_combiner",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "kept": {
      "kind": "P",
      "expected": "contract, and no fused operation",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c11",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "The flag on only one of the two",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c11",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "R",
      "expected": "A reassociation with contract only",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c11",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1571,32 +1644,52 @@
     "legal": {
      "kind": "P",
      "expected": "(2^24 + 1) - 2^24 to 2^24 + (1 - 2^24), each addition with reassoc",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c12",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "special": {
      "kind": "P R",
      "expected": "Infinity, a NaN and an overflow of only one order, with and without the flag",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c12",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "flags": {
      "kind": "R",
      "expected": "reassoc on only one of the two additions",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c12",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "The same without the flag: 0 and 1",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c12",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "R",
      "expected": "A second user of the intermediate sum",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c12",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1606,32 +1699,52 @@
     "legal": {
      "kind": "P",
      "expected": "a / b to a * (1 / b) with arcp",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c13",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "special": {
      "kind": "P R",
      "expected": "The divisors 0, infinity and a subnormal number whose reciprocal overflows, with and without the flag",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c13",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "formats": {
      "kind": "R",
      "expected": "In f16, f32 and f64, without the flag: a quotient that differs from the product with the rounded reciprocal",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c13",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "The same without the flag",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c13",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "G",
      "expected": "An approximate reciprocal",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c13",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1641,20 +1754,32 @@
     "ignored": {
      "kind": "P",
      "expected": "afn has no effect on an unchanged calculation",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c14",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "removed": {
      "kind": "R",
      "expected": "A new value without the flag",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c14",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "beyond": {
      "kind": "G",
      "expected": "An approximate result with the flag, because the pin has no limit for the error",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c14",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     }
    }
   },
@@ -1664,26 +1789,43 @@
     "fast": {
      "kind": "P",
      "expected": "The seven flags of fast",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c15",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "no_union": {
      "kind": "R",
      "expected": "Two instructions with different flags have only the intersection",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Production.test_29c15",
+      "test_fastmath.Import.test_the_licence_is_the_intersection",
+      "test_fastmath.Semantics.test_the_expected_verdicts",
+      "tests/RegionFastMath.lean"
+     ]
     },
     "unknown": {
      "kind": "G",
      "expected": "A flag that the reader does not know, or a flag on an operation that does not accept it",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.Import.test_an_unknown_word_is_no_flag",
+      "test_fastmath.Import.test_a_form_without_a_meaning_names_the_gap",
+      "test_fastmath.Production.test_29c15"
+     ]
     },
     "replay": {
      "kind": "G",
      "expected": "Evidence for other flags, another denormal mode or another observation",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_fastmath.OtherEvidence.test_another_snapshot",
+      "test_fastmath.OtherEvidence.test_the_proof_of_another_pair",
+      "test_fastmath.Environments.test_no_verdict_in_another_environment"
+     ]
     }
    }
   },
@@ -3482,7 +3624,10 @@
    "input": "G_SITOFP of an s16 value to s16, to the conversion of its sign extension",
    "answer": "PROVED",
    "correct": "No verdict: s16 names no format",
-   "closes": "29-C"
+   "closes": "29-C",
+   "fixed": [
+    "test_fastmath.Statements.test_statements"
+   ]
   },
   {
    "id": "mode-only",
@@ -3764,6 +3909,30 @@
    "places": [
     "docs/phase29/fused.md",
     "integration/families/floats.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-Dcore",
+   "form": "An operation with a fast-math flag in a denormal mode that is not the default one",
+   "answer": "No verdict, reason fp-environment or fp-flags",
+   "reason": "The rewrites of a flag are ordinary operations, and those have the default environment only (first entry)",
+   "interface": "Flags.moded (integration/float_flags.py), Context.modes (integration/families/floats.py)",
+   "closes": "29-Dcore",
+   "places": [
+    "docs/phase29/fastmath.md",
+    "integration/float_flags.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "A function that needs a fact of a branch or a join and also a rewrite that a flag permits",
+   "answer": "UNKNOWN or a region status",
+   "reason": "The theorem has both (GMIR/FPFacts.lean). The search for a permitted rewrite (region_float_search.py) and the search with facts (region_facts.py) are two searches, and no search has both",
+   "interface": "ContextComposer (integration/region_facts.py), FloatComposer (integration/region_float_search.py)",
+   "closes": "29-D",
+   "places": [
+    "docs/phase29/fastmath.md",
+    "tests/test_joins.py"
    ]
   }
  ]

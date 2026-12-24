@@ -257,7 +257,7 @@ class Lean(unittest.TestCase):
                         add("canonIn", rf.Canon, (a,), modes, x, n)
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]
         text = ("import GMIR.FPMode\nopen GMIR Lean\nset_option maxRecDepth 100000\n"
-                "def env (w m s t : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, w, m, s, t, false, false, false, false⟩\n"
+                "def env (w m s t : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, w, m, s, t, false, false, false, false, fun _ _ x _ => x, fun _ _ x _ => x⟩\n"
                 + "".join(f"#eval IO.println (toJson ([{', '.join(p)}] : List Nat)).compress\n" for p in parts))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

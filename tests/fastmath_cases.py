@@ -1,311 +1,360 @@
-"""MIR pairs for 29C08 to 29C15 (Phase 2.9, C2). The expected results come from the pinned LangRef.md,
-"Fast-Math Flags" and "Rewrite-based flags", before any run.
+"""MIR pairs for 29C08 to 29C15 (Phase 2.9, C2). The expected results come from the pinned LangRef.md, "Fast-Math Flags" and
+"Rewrite-based flags", and from docs/phase29/ledger.json, before any run.
 
-PAIRS    name -> (old, new, expected). No side has a choice, so the production path gives the function verdict.
-         None means that both sides are one program: a flag has no effect there.
-CHOICES  name -> (old, new, expected, witness). A side has arithmetic or `nsz`. The claim is `FPProgram.Refines`
-         or `FPProgram.Refuted`. The production verdict WAITS FOR 2.6 C2.
-LICENCES name -> (old, new, expected). A side has a rewrite flag. The claim is `Licence.Permitted` or
-         `Licence.Forbidden` of GMIR/FPLicence.lean. None means that the text of the pin does not decide it.
-GAPS     name -> (lines, reason). The import stops, so no path can give a verdict.
-
-tests/RegionFastMath.lean has one theorem for each name of CHOICES and for each decided name of LICENCES.
+CASES has the form of `float_cases.CASES`: name -> (acceptance ids, old, new, expected). The fourth field of a pair without a
+verdict is the start of its reason. GAPS has one function for each form without a meaning.
 """
-from arith_site_cases import TRUE, fcmp, fpclass, half_sign, sign, test
-from float_site_cases import F32, narrow, wide
+from float_cases import live
+from float_verdicts import PROVED, REFUTED
 
-FALSE = test("f32", "%9:_(i1) = G_CONSTANT i1 false")
-INF = "%4:_(f32) = G_FCONSTANT float 0x7FF0000000000000"
-ONE_INPUT = ("f32", "$vgpr0")
-FAST_WORDS = "nnan ninf nsz arcp contract afn reassoc "
-
-
-def cmp(p, flags="", a="%2", b="%3", to="%9", ty="f32"):
-    return fcmp(ty, p, a, b, to).replace("= G_FCMP", f"= {flags} G_FCMP" if flags else "= G_FCMP")
+KEYWORD = {"f16": "half", "bf16": "bfloat", "f32": "float", "f64": "double"}
+FAST = "nnan ninf nsz arcp contract afn reassoc "
+C, R, A, N = "contract ", "reassoc ", "arcp ", "afn "
+MZERO, QNAN = 0x80000000, 0x7FC00000
 
 
-def unary(op, ty="f32"):
-    return sign(ty, f"%9:_({ty}) = {op} %2", result="%9")
+def take(ty, *names):
+    """The arguments. An f16 value has a register of 32 bits, and an f64 value has two registers."""
+    code, at = [], 0
+    for n in names:
+        if ty in ("f16", "bf16"):
+            integer = f"%{n}1:_(i16) = G_TRUNC %{n}0(i32)"
+            code += [f"%{n}0:_(i32) = COPY $vgpr{at}", integer, f"%{n}:_({ty}) = G_BITCAST %{n}1(i16)"]
+        elif ty == "f64":
+            code += [f"%{n}:_(f64) = COPY $vgpr{at}_vgpr{at + 1}"]
+        else:
+            code += [f"%{n}:_({ty}) = COPY $vgpr{at}"]
+        at += 2 if ty == "f64" else 1
+    return code
 
 
-def convert(op, code=(), result="%2", ty="f32", v=32):
-    """An i32 argument, one conversion `%2`, and more code."""
-    leave = [f"$vgpr0 = COPY {result}({ty})"] if ty == "f32" else [f"%8:_(i32) = G_ZEXT {result}({ty})", "$vgpr0 = COPY %8(i32)"]
-    return ["%1:_(i32) = COPY $vgpr0", f"%2:_({ty}) = {op} %1(i32)", *code, *leave]
+def give(ty, *names):
+    code, at = [], 0
+    for n in names:
+        if ty in ("f16", "bf16"):
+            code += [f"%{n}8:_(i16) = G_BITCAST %{n}({ty})", f"%{n}9:_(i32) = G_ANYEXT %{n}8(i16)", f"$vgpr{at} = COPY %{n}9(i32)"]
+        elif ty == "f64":
+            code += [f"$vgpr{at}_vgpr{at + 1} = COPY %{n}(f64)"]
+        else:
+            code += [f"$vgpr{at} = COPY %{n}({ty})"]
+        at += 2 if ty == "f64" else 1
+    return code
 
 
-def overflow(flags):
-    """Is the f16 value of an i32 number +infinity? The operand is always finite."""
-    return ["%1:_(i32) = COPY $vgpr0", f"%2:_(f16) = {flags}G_UITOFP %1(i32)", "%3:_(i1) = G_IS_FPCLASS %2(f16), 512",
-            "%4:_(i32) = G_ZEXT %3(i1)", "$vgpr0 = COPY %4(i32)"]
+def number(n, bits, ty="f32"):
+    digits = dict(f16=4, bf16=4, f32=8, f64=16)[ty]
+    return f"%{n}:_({ty}) = G_FCONSTANT {KEYWORD[ty]} f0x{bits:0{digits}X}"
 
 
-NEVER = ["%1:_(i32) = COPY $vgpr0", "%4:_(i32) = G_CONSTANT i32 0", "$vgpr0 = COPY %4(i32)"]
+def op(n, name, *operands, flags="", ty="f32"):
+    return f"%{n}:_({ty}) = {flags}{name} " + ", ".join(f"%{x}" for x in operands)
 
 
-def select(flags, second="%3"):
-    return ["%2:_(f32) = COPY $vgpr0", "%3:_(f32) = COPY $vgpr1", "%0:_(i32) = COPY $vgpr2", "%1:_(i1) = G_TRUNC %0(i32)",
-            "%5:_(f32) = G_FCONSTANT float f0x7FC00000", f"%9:_(f32) = {flags}G_SELECT %1(i1), %2, {second}", "$vgpr0 = COPY %9(f32)"]
+def run(names, *code, out=("r",), ty="f32"):
+    return [*take(ty, *names), *code, *give(ty, *out)]
 
 
-FIRST = ["%2:_(f32) = COPY $vgpr0", "$vgpr0 = COPY %2(f32)"]
+def flag(n, text):
+    """An `i1` result as an `i32` value in the first return register."""
+    return [f"%{n}:_(i1) = {text}", f"%w:_(i32) = G_ZEXT %{n}(i1)", "$vgpr0 = COPY %w(i32)"]
 
 
-def two(first, second):
-    """Two i1 results of two values."""
-    return ["%2:_(f32) = COPY $vgpr0", "%3:_(f32) = COPY $vgpr1", first, "%11:_(i32) = G_ZEXT %5(i1)", second,
-            "%12:_(i32) = G_ZEXT %6(i1)", "$vgpr0 = COPY %11(i32)", "$vgpr1 = COPY %12(i32)"]
+def compare(p, a, b, flags="", ty="f32"):
+    return f"{flags}G_FCMP floatpred({p}), %{a}({ty}), %{b}"
 
 
-T5, T6 = "%5:_(i1) = G_CONSTANT i1 true", "%6:_(i1) = G_CONSTANT i1 true"
-
-PAIRS = {
-    # 29C08. The operands of a comparison with `nnan` are not NaNs, or the result is poison.
-    "nnan_self": (test("f32", cmp("oeq", "nnan", b="%2")), TRUE, True),
-    "nnan_self_without": (test("f32", cmp("oeq", b="%2")), TRUE, False),
-    "nnan_drop": (test("f32", cmp("olt", "nnan")), test("f32", cmp("olt")), True),
-    # The new side adds the assumption. The old one permits a NaN.
-    "nnan_add": (test("f32", cmp("olt")), test("f32", cmp("olt", "nnan")), False),
-    "nnan_ordered": (test("f32", cmp("oeq", "nnan")), test("f32", cmp("ueq")), True),
-    "nnan_ordered_without": (test("f32", cmp("oeq")), test("f32", cmp("ueq")), False),
-    # `nnan` says nothing about an infinity.
-    "nnan_is_not_ninf": (test("f32", INF, cmp("oeq", "nnan", b="%4")), FALSE, False),
-    # The flag is a promise of one instruction, and not of the value %2.
-    "nnan_other_use": (two(cmp("oeq", "nnan", b="%2", to="%5"), cmp("oeq", b="%2", to="%6")), two(T5, T6), False),
-    "nnan_both_uses": (two(cmp("oeq", "nnan", b="%2", to="%5"), cmp("oeq", "nnan", b="%2", to="%6")), two(T5, T6), True),
-    "nnan_neg_drop": (unary("nnan G_FNEG"), unary("G_FNEG"), True),
-    "nnan_neg_add": (unary("G_FNEG"), unary("nnan G_FNEG"), False),
-    "nnan_abs_add_f64": (unary("G_FABS", "f64"), unary("nnan G_FABS", "f64"), False),
-    # Each operand counts, also the one that gives only a sign.
-    "nnan_copysign_add": (sign("f32", "%5:_(f32) = nnan G_FABS %2", "%9:_(f32) = G_FCOPYSIGN %5, %3(f32)", result="%9"),
-                          sign("f32", "%5:_(f32) = nnan G_FABS %2", "%9:_(f32) = nnan G_FCOPYSIGN %5, %3(f32)", result="%9"),
-                          False),
-    # The result of a select counts, and the other arm does not.
-    "nnan_select_arm": (select("nnan ", "%5"), FIRST, True),
-    "nnan_select_arm_without": (select("", "%5"), FIRST, False),
-    "nnan_select_add": (select(""), select("nnan "), False),
-    # bf16 has classes of its own.
-    "nnan_bf16": (narrow("bf16", "%2:_(bf16) = nnan G_FNEG %1", result="%2"),
-                  narrow("bf16", "%2:_(bf16) = G_FNEG %1", result="%2"), True),
-    "nnan_bf16_add": (half_sign("bf16", "%9:_(bf16) = G_FNEG %2", result="%9"),
-                      half_sign("bf16", "%9:_(bf16) = nnan G_FNEG %2", result="%9"), False),
-    # 29C09.
-    "ninf_test": (test("f32", INF, cmp("oeq", "ninf", b="%4")), FALSE, True),
-    "ninf_test_without": (test("f32", INF, cmp("oeq", b="%4")), FALSE, False),
-    "ninf_is_not_nnan": (test("f32", cmp("ord", "ninf", b="%2")), TRUE, False),
-    "ninf_add": (unary("G_FABS"), unary("ninf G_FABS"), False),
-    # A finite operand gives an infinity: 65520 or more in f16. The flag makes that result poison.
-    "ninf_overflow": (overflow("ninf "), NEVER, True),
-    "ninf_overflow_without": (overflow(""), NEVER, False),
-    "ninf_overflow_nnan": (overflow("nnan "), NEVER, False),
-    "ninf_overflow_add": (overflow(""), overflow("ninf "), False),
-    # `nneg` on G_UITOFP.
-    "nneg_to_signed": (convert("nneg G_UITOFP"), convert("G_SITOFP"), True),
-    "nneg_to_signed_without": (convert("G_UITOFP"), convert("G_SITOFP"), False),
-    "nneg_add": (convert("G_UITOFP"), convert("nneg G_UITOFP"), False),
-    # 29C15. Two flags are two conditions. One of them does not give the other one.
-    "both_drop": (unary("nnan ninf G_FNEG"), unary("ninf G_FNEG"), True),
-    "both_replaced": (unary("nnan G_FNEG"), unary("ninf G_FNEG"), False),
-    "both_finite": (test("f32", "%5:_(f32) = nnan ninf G_FABS %2", fpclass("f32", 504, "%5")), TRUE, True),
-    "one_finite": (test("f32", "%5:_(f32) = nnan G_FABS %2", fpclass("f32", 504, "%5")), TRUE, False),
-    # LangRef.md, `fcmp`: these flags have no effect on a comparison.
-    "compare_without_effect": (test("f32", cmp("olt")), test("f32", cmp("olt", "nsz arcp contract afn")), None),
-    # `nsz` does not change a comparison, so the zeros stay equal and a NaN stays unordered.
-    "compare_nsz_self": (test("f32", cmp("oeq", "nsz", b="%2")), TRUE, False),
-}
+def test(names, *code, last, ty="f32"):
+    return [*take(ty, *names), *code, *flag("t", last)]
 
 
-def binary(op, x, y, *more, result="%3", second=None):
-    """An operation on `%0` and `%1`. `x` and `y` define them, or read an argument."""
-    out = [f"$vgpr0 = COPY {result}(f32)"] + ([f"$vgpr1 = COPY {second}(f32)"] if second else [])
-    return [f"%0:_(f32) = {x}", f"%1:_(f32) = {y}", f"%3:_(f32) = {op} %0, %1", *more, *out]
+def constant(names, value, ty="f32"):
+    return test(names, last="G_CONSTANT i1 " + ("true" if value else "false"), ty=ty)
 
 
-def literal(bits):
-    return f"G_FCONSTANT float f0x{bits:08X}"
+def bits(names, value, ty="f32"):
+    return run(names, number("r", value, ty), ty=ty)
 
 
-ARG0, ARG1 = "COPY $vgpr0", "COPY $vgpr1"
-ZERO, HUGE, PINF, MINF = 0, 0x7F7FFFFF, 0x7F800000, 0xFF800000
-SAME = ["%0:_(f32) = COPY $vgpr0", "$vgpr0 = COPY %0(f32)"]
+ONE = dict(f16=0x3C00, bf16=0x3F80, f32=0x3F800000, f64=0x3FF0 << 48)
 
 
-def value(bits):
-    return [f"%0:_(f32) = {literal(bits)}", "$vgpr0 = COPY %0(f32)"]
+def total(flags="", ty="f32"):
+    return op("r", "G_FADD", "a", "b", flags=flags, ty=ty)
 
 
-ONE = "%5:_(f32) = G_FCONSTANT float 1.0"
+def is_infinite(flags):
+    return test("ab", total(flags), last="G_IS_FPCLASS %r(f32), 516")
 
 
-def inverse(flags, **out):
-    """1 / (x + +0)."""
-    return binary(flags + "G_FADD", ARG0, literal(ZERO), ONE, "%4:_(f32) = G_FDIV %5, %3", **out)
+def plus_zero(flags="", **given):
+    return run("a", number("z", 0), op("r", "G_FADD", "a", "z", flags=flags), **given)
 
 
-def negated(old):
-    """The pair (y, -y) for y = x + +0. The new side has the sign of `nsz` in one of its two values only."""
+def inverse(flags="", out=("i",)):
+    """1 / (a + +0)."""
+    return run("a", number("z", 0), op("r", "G_FADD", "a", "z", flags=flags), number("o", ONE["f32"]), op("i", "G_FDIV", "o", "r"), out=out)
+
+
+def separate(mul="", add="", ty="f32"):
+    return run("abc", op("m", "G_FMUL", "a", "b", flags=mul, ty=ty), op("r", "G_FADD", "m", "c", flags=add, ty=ty), ty=ty)
+
+
+def fused(flags="", ty="f32"):
+    return run("abc", op("r", "G_FMA", "a", "b", "c", flags=flags, ty=ty), ty=ty)
+
+
+def left(inner="", outer="", name="G_FADD", **given):
+    """(a + b) + c."""
+    return run("abc", op("s", name, "a", "b", flags=inner), op("r", name, "s", "c", flags=outer), **given)
+
+
+def right(inner="", outer="", name="G_FADD", **given):
+    """a + (b + c)."""
+    return run("abc", op("s", name, "b", "c", flags=inner), op("r", name, "a", "s", flags=outer), **given)
+
+
+def both_sums(old):
+    """(a + b) + c, and a second user of the intermediate sum. The new side gives that user another sum."""
     if old:
-        return binary("nsz G_FADD", ARG0, literal(ZERO), "%4:_(f32) = G_FNEG %3", second="%4")
-    return binary("G_FADD", ARG0, literal(ZERO), "%4:_(f32) = G_FNEG %3", result="%0", second="%4")
+        return left(R, R, out=("s", "r"))
+    return run("abc", op("s", "G_FADD", "b", "c"), op("r", "G_FADD", "a", "s"), out=("s", "r"))
 
 
-INVERSE = ["%0:_(f32) = COPY $vgpr0", ONE, "%4:_(f32) = G_FDIV %5, %0", "$vgpr0 = COPY %4(f32)"]
-CHOICES = {
-    # 29C08: the result counts too. No operand is a NaN.
-    "nnan_result": (binary("nnan G_FADD", literal(PINF), literal(MINF)), value(ZERO), True, None),
-    "nnan_result_without": (binary("G_FADD", literal(PINF), literal(MINF)), value(ZERO), False, 0),
-    "nnan_drop_add": (binary("nnan G_FADD", ARG0, ARG1), binary("G_FADD", ARG0, ARG1), True, None),
-    "nnan_add_add": (binary("G_FADD", ARG0, ARG1), binary("nnan G_FADD", ARG0, ARG1), False, 0x7FC00000),
-    # 29C09: finite operands, and an infinity as the result.
-    "ninf_result": (binary("ninf G_FADD", literal(HUGE), literal(HUGE)), value(ZERO), True, None),
-    "ninf_result_without": (binary("G_FADD", literal(HUGE), literal(HUGE)), value(ZERO), False, 0),
-    "ninf_result_nnan": (binary("nnan G_FADD", literal(HUGE), literal(HUGE)), value(ZERO), False, 0),
-    # 29C10. The control without the flag is `add_zero_f32` of arith_site_cases.py.
-    "nsz_add_zero": (binary("nsz G_FADD", ARG0, literal(ZERO)), SAME, True, None),
-    "nsz_add_zero_without": (binary("G_FADD", ARG0, literal(ZERO)), SAME, False, 0x80000000),
-    "nsz_drop": (binary("nsz G_FADD", ARG0, ARG1), binary("G_FADD", ARG0, ARG1), True, None),
-    "nsz_added": (binary("G_FADD", ARG0, literal(0x80000000)), binary("nsz G_FADD", ARG0, literal(0x80000000)), False,
-                  0x80000000),
-    # `nsz` does not exclude a NaN: infinity * 0.
-    "nsz_mul_zero": (binary("nsz G_FMUL", ARG0, literal(ZERO)), value(ZERO), False, PINF),
-    # One execution has one sign, and each user of the result sees it.
-    "nsz_scope": (negated(True), negated(False), False, 0x80000000),
-    # A division sees the sign: 1 / -0 is -infinity. The sign of the sum is free, so the sign of the infinity is free too.
-    "nsz_divide": (inverse("nsz ", result="%4"), INVERSE, True, None),
-    "nsz_divide_without": (inverse("", result="%4"), INVERSE, False, 0x80000000),
-    # The division has no flag. The new side returns x, and the inverse of a sum with the other sign.
-    "nsz_divide_scope": (inverse("nsz ", second="%4"), inverse("", result="%0", second="%4"), False, 0x80000000),
-    # 29C15: the two flags together permit the fold that neither one permits.
-    "nnan_nsz_mul_zero": (binary("nnan nsz G_FMUL", ARG0, literal(ZERO)), value(ZERO), True, None),
-    "nnan_mul_zero": (binary("nnan G_FMUL", ARG0, literal(ZERO)), value(ZERO), False, 0xBF800000),
-}
+def divide(flags="", ty="f32"):
+    return run("ab", op("r", "G_FDIV", "a", "b", flags=flags, ty=ty), ty=ty)
 
 
-def three(*code, result="%4"):
-    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = COPY $vgpr2", *code,
-            f"$vgpr0 = COPY {result}(f32)"]
+def reciprocal(first="", last="", ty="f32"):
+    """a * (1 / b)."""
+    return run("ab", number("o", ONE[ty], ty), op("i", "G_FDIV", "o", "b", flags=first, ty=ty), op("r", "G_FMUL", "a", "i", flags=last, ty=ty),
+               ty=ty)
 
 
-def separate(mul="", add=""):
-    return three(f"%3:_(f32) = {mul}G_FMUL %0, %1", f"%4:_(f32) = {add}G_FADD %3, %2")
+def nested(flags):
+    """a / (b / c)."""
+    return run("abc", op("q", "G_FDIV", "b", "c", flags=flags), op("r", "G_FDIV", "a", "q", flags=flags))
 
 
-def fused(flags=""):
-    return three(f"%4:_(f32) = {flags}G_FMA %0, %1, %2")
-
-
-def left(inner="", outer=""):
-    return three(f"%3:_(f32) = {inner}G_FADD %0, %1", f"%4:_(f32) = {outer}G_FADD %3, %2")
-
-
-def right(inner="", outer=""):
-    return three(f"%3:_(f32) = {inner}G_FADD %1, %2", f"%4:_(f32) = {outer}G_FADD %0, %3")
-
-
-def twice(first="", second="", third=""):
-    """((x + y) + y) + x."""
-    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", f"%2:_(f32) = {first}G_FADD %0, %1",
-            f"%3:_(f32) = {second}G_FADD %2, %1", f"%4:_(f32) = {third}G_FADD %3, %0", "$vgpr0 = COPY %4(f32)"]
-
-
-def nested():
-    """x + (y + (y + x))."""
-    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = G_FADD %1, %0", "%3:_(f32) = G_FADD %1, %2",
-            "%4:_(f32) = G_FADD %0, %3", "$vgpr0 = COPY %4(f32)"]
-
-
-def twice_moved():
-    """(x + (y + y)) + x, with `ninf` on the last sum. Its operand is a rewritten value."""
-    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = G_FADD %1, %1", "%3:_(f32) = G_FADD %0, %2",
-            "%4:_(f32) = ninf G_FADD %3, %0", "$vgpr0 = COPY %4(f32)"]
-
-
-def divide(flags=""):
-    return binary(f"{flags}G_FDIV", ARG0, ARG1)
-
-
-def reciprocal(first="", last=""):
-    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = G_FCONSTANT float 1.0",
-            f"%4:_(f32) = {first}G_FDIV %2, %1", f"%5:_(f32) = {last}G_FMUL %0, %4", "$vgpr0 = COPY %5(f32)"]
+def swapped(flags=""):
+    """a * (c / b)."""
+    return run("abc", op("q", "G_FDIV", "c", "b", flags=flags), op("r", "G_FMUL", "a", "q", flags=flags))
 
 
 def root(flags=""):
-    return ["%0:_(f32) = COPY $vgpr0", f"%1:_(f32) = {flags}G_FSQRT %0", "$vgpr0 = COPY %1(f32)"]
+    return run("a", op("r", "G_FSQRT", "a", flags=flags))
 
 
-C, R, A, N = "contract ", "reassoc ", "arcp ", "afn "
-LICENCES = {
+def negated(old):
+    """The pair (y, -y) for y = a + +0. The new side has the sign of `nsz` in one of its two values only."""
+    if old:
+        return plus_zero("nsz ")[:-1] + [op("n", "G_FNEG", "r"), *give("f32", "r", "n")]
+    return plus_zero()[:-1] + [op("n", "G_FNEG", "r"), *give("f32", "a", "n")]
+
+
+def chosen(flags, second="b"):
+    """A G_SELECT of two values. With `second` = `n` the other value is a NaN."""
+    return ["%a:_(f32) = COPY $vgpr0", "%b:_(f32) = COPY $vgpr1", "%d:_(i32) = COPY $vgpr2", "%c:_(i1) = G_TRUNC %d(i32)",
+            number("n", QNAN), f"%r:_(f32) = {flags}G_SELECT %c(i1), %a, %{second}", "$vgpr0 = COPY %r(f32)"]
+
+
+def convert(text):
+    return ["%a:_(i32) = COPY $vgpr0", f"%r:_(f32) = {text} %a(i32)", "$vgpr0 = COPY %r(f32)"]
+
+
+def infinity(flags=""):
+    """A comparison of `a` with +infinity."""
+    return test("a", number("i", 0x7F800000), last=compare("oeq", "a", "i", flags))
+
+
+SELF = test("a", last=compare("oeq", "a", "a"))
+# A sum of two constants: infinity + -infinity is a NaN, and the largest number two times is an infinity.
+def two(flags, x, y):
+    return run("", number("x", x), number("y", y), op("r", "G_FADD", "x", "y", flags=flags))
+
+
+def three(flags, x, y, z):
+    """(x + y) + z for three constants."""
+    return run("", number("x", x), number("y", y), number("z", z), op("s", "G_FADD", "x", "y", flags=flags), op("r", "G_FADD", "s", "z", flags=flags))
+
+
+def quotient(flags, x, y):
+    """x / y for two constants."""
+    return run("", number("x", x), number("y", y), op("r", "G_FDIV", "x", "y", flags=flags))
+
+
+def other_zero(bits_):
+    """A sum with `nsz`, and 1 / 0 for another zero."""
+    return run("a", number("z", 0), op("r", "G_FADD", "a", "z", flags="nsz "), number("o", ONE["f32"]), number("y", bits_),
+               op("i", "G_FDIV", "o", "y"), out=("r", "i"))
+
+
+def unary(name, flags, ty="f32", source="f32"):
+    return [*take(source, "a"), f"%r:_({ty}) = {flags}{name} %a({source})", *give(ty, "r")]
+
+
+PINF, MINF, HUGE = 0x7F800000, 0xFF800000, 0x7F7FFFFF
+B24, MB24, TINY = 0x4B800000, 0xCB800000, 0x00200000       # 2^24, -2^24, and 2^-128: its reciprocal is not finite in f32
+SAME = run("a", out=("a",))
+
+CASES = {
+    # 29C08. The operands of a comparison with `nnan` are not NaNs, or the result is poison.
+    "nnan_self": (("29C08.legal",), test("a", last=compare("oeq", "a", "a", "nnan ")), constant("a", True), PROVED),
+    "nnan_self_without": (("29C08.removed",), SELF, constant("a", True), REFUTED),
+    "nnan_drop": (("29C08.legal",), test("ab", last=compare("olt", "a", "b", "nnan ")), test("ab", last=compare("olt", "a", "b")), PROVED),
+    # The new side adds the assumption. The old one permits a NaN.
+    "nnan_add": (("29C08.beyond",), test("ab", last=compare("olt", "a", "b")), test("ab", last=compare("olt", "a", "b", "nnan ")), REFUTED),
+    "nnan_infinity": (("29C08.beyond",), infinity("nnan "), constant("a", False), REFUTED),
+    # No operand is a NaN, and the result is one.
+    "nnan_result": (("29C08.result",), two("nnan ", PINF, MINF), bits("", 0), PROVED),
+    "nnan_result_without": (("29C08.result",), two("", PINF, MINF), bits("", 0), REFUTED),
+    "nnan_sum_drop": (("29C08.legal",), run("ab", total("nnan ")), run("ab", total()), PROVED),
+    "nnan_sum_add": (("29C08.beyond",), run("ab", total()), run("ab", total("nnan ")), REFUTED),
+    # The result of a select counts, and the other arm does not.
+    "nnan_select": (("29C08.legal",), chosen("nnan ", "n"), SAME, PROVED),
+    "nnan_select_without": (("29C08.removed",), chosen("", "n"), SAME, REFUTED),
+    # 29C09.
+    "ninf_sum": (("29C09.legal",), is_infinite("ninf "), constant("ab", False), PROVED),
+    "ninf_sum_without": (("29C09.removed",), is_infinite(""), constant("ab", False), REFUTED),
+    "ninf_sum_nnan": (("29C09.beyond",), is_infinite("nnan "), constant("ab", False), REFUTED),
+    "ninf_test": (("29C09.poison",), infinity("ninf "), constant("a", False), PROVED),
+    "ninf_test_add": (("29C09.poison",), infinity(), infinity("ninf "), REFUTED),
+    "ninf_overflow": (("29C09.poison",), two("ninf ", HUGE, HUGE), bits("", 0), PROVED),
+    "ninf_overflow_without": (("29C09.beyond",), two("", HUGE, HUGE), bits("", 0), REFUTED),
+    # `nneg` on G_UITOFP.
+    "nneg_drop": (("29C15.fast",), convert("nneg G_UITOFP"), convert("G_UITOFP"), PROVED),
+    "nneg_add": (("29C15.no_union",), convert("G_UITOFP"), convert("nneg G_UITOFP"), REFUTED),
+    # 29C10.
+    "nsz_plus_zero": (("29C10.legal", "29C10.bitcast"), plus_zero("nsz "), SAME, PROVED),
+    "nsz_plus_zero_without": (("29C10.removed",), plus_zero(), SAME, REFUTED),
+    "nsz_drop": (("29C10.legal",), run("ab", total("nsz ")), run("ab", total()), PROVED),
+    "nsz_add": (("29C10.removed",), run("a", number("z", MZERO), op("r", "G_FADD", "a", "z")),
+                run("a", number("z", MZERO), op("r", "G_FADD", "a", "z", flags="nsz ")), REFUTED),
+    # A NaN and an infinity stay: infinity * 0 is a NaN.
+    "nsz_times_zero": (("29C10.beyond",), run("a", number("z", 0), op("r", "G_FMUL", "a", "z", flags="nsz ")), bits("a", 0), REFUTED),
+    # One execution has one sign, and each user of the result sees it.
+    "nsz_two_uses": (("29C10.bitcast",), negated(True), negated(False), REFUTED),
+    "nsz_division": (("29C10.division",), inverse("nsz "), run("a", number("o", ONE["f32"]), op("i", "G_FDIV", "o", "a"), out=("i",)), PROVED),
+    "nsz_division_without": (("29C10.division",), inverse(), run("a", number("o", ONE["f32"]), op("i", "G_FDIV", "o", "a"), out=("i",)), REFUTED),
+    # Another zero has no flag.
+    "nsz_other_zero": (("29C10.division",), other_zero(0), other_zero(MZERO), REFUTED),
     # 29C11, with the operands of 29B10.
-    "fuse": (separate(C, C), fused(), True),
-    "fuse_keeps_flag": (separate(C, C), fused(C), True),
-    "fuse_without": (separate(), fused(), False),
-    "fuse_only_mul": (separate(C, ""), fused(), False),
-    "fuse_only_add": (separate("", C), fused(), False),
-    # The permission is not an obligation.
-    "fuse_not_required": (separate(C, C), separate(), True),
+    "fuse": (("29C11.legal",), separate(C, C), fused(), PROVED),
+    "fuse_f64": (("29C11.legal",), separate(C, C, "f64"), fused("", "f64"), PROVED),
+    "fuse_keeps_flag": (("29C11.legal",), separate(C, C), fused(C), PROVED),
+    "fuse_not_required": (("29C11.kept",), separate(C, C), separate(), PROVED),
+    "fuse_without": (("29C11.removed",), separate(), fused(), REFUTED),
+    "fuse_only_mul": (("29C11.removed",), separate(C, ""), fused(), REFUTED),
+    "fuse_only_add": (("29C11.removed",), separate("", C), fused(), REFUTED),
     # The new side permits a fusion that the old one does not.
-    "contract_added": (separate(), separate(C, C), False),
-    "contract_is_not_reassoc": (left(C, C), right(C, C), False),
-    # 29C12: (2^24 + 1) - 2^24 is 0 and 2^24 + (1 - 2^24) is 1.
-    "reassociate": (left(R, R), right(), True),
-    "reassociate_without": (left(), right(), False),
-    "reassoc_not_required": (left(R, R), left(), True),
-    # One instruction has the flag. The text has no list of the expressions of one instruction.
-    "reassociate_one_flag": (left("", R), right(), None),
-    # 29C13.
-    "reciprocal": (divide(A), reciprocal(), True),
-    "reciprocal_without": (divide(), reciprocal(), False),
-    "arcp_not_required": (divide(A), divide(), True),
-    # `arcp` names two equivalences and no error limit. The wrong product has no permission that this model states.
-    "arcp_other_value": (binary("arcp G_FDIV", ARG0, literal(0x40400000)), binary("G_FMUL", ARG0, literal(0x3EAAAAAA)), None),
+    "fuse_added": (("29C11.removed",), separate(), separate(C, C), REFUTED),
+    "fuse_reassociate": (("29C11.beyond",), left(C, C), right(C, C), REFUTED),
+    # 29C12: (2^24 + 1) - 2^24 is 0, and 2^24 + (1 - 2^24) is 1.
+    "reassociate": (("29C12.legal", "29C12.special"), left(R, R), right(), PROVED),
+    "reassociate_product": (("29C12.legal",), left(R, R, "G_FMUL"), right("", "", "G_FMUL"), PROVED),
+    "reassociate_not_required": (("29C12.legal",), left(R, R), left(), PROVED),
+    "reassociate_without": (("29C12.removed", "29C12.special"), left(), right(), REFUTED),
+    "reassociate_inner": (("29C12.flags",), left(R, ""), right(), REFUTED),
+    "reassociate_outer": (("29C12.flags",), left("", R), right(), REFUTED),
+    "reassociate_two_uses": (("29C12.beyond",), both_sums(True), both_sums(False), REFUTED),
+    # The two sums of the demonstration, and an overflow or a NaN of only one order.
+    "reassociate_2_24": (("29C12.legal",), three(R, B24, ONE["f32"], MB24), bits("", ONE["f32"]), PROVED),
+    "reassociate_2_24_without": (("29C12.removed",), three("", B24, ONE["f32"], MB24), bits("", ONE["f32"]), REFUTED),
+    "reassociate_overflow": (("29C12.special",), three(R, HUGE, HUGE, HUGE | 1 << 31), bits("", HUGE), PROVED),
+    "reassociate_overflow_without": (("29C12.special",), three("", HUGE, HUGE, HUGE | 1 << 31), bits("", HUGE), REFUTED),
+    "reassociate_nan": (("29C12.special",), three(R, HUGE, HUGE, MINF), bits("", MINF), PROVED),
+    "reassociate_nan_without": (("29C12.special",), three("", HUGE, HUGE, MINF), bits("", MINF), REFUTED),
+    # 29C13. 1 / 2^-128 overflows, so the product is infinite and the quotient is 1. For the divisors 0 and infinity both are equal.
+    "reciprocal_subnormal": (("29C13.special",), quotient(A, TINY, TINY), bits("", PINF), PROVED),
+    "reciprocal_subnormal_kept": (("29C13.special",), quotient(A, TINY, TINY), bits("", ONE["f32"]), PROVED),
+    "reciprocal_subnormal_without": (("29C13.special",), quotient("", TINY, TINY), bits("", PINF), REFUTED),
+    "reciprocal_zero": (("29C13.special",), quotient(A, ONE["f32"], 0), bits("", PINF), PROVED),
+    "reciprocal_infinity": (("29C13.special",), quotient(A, ONE["f32"], PINF), bits("", 0), PROVED),
+    "reciprocal": (("29C13.legal", "29C13.special"), divide(A), reciprocal(), PROVED),
+    "reciprocal_f16": (("29C13.legal",), divide(A, "f16"), reciprocal("", "", "f16"), PROVED),
+    "reciprocal_not_required": (("29C13.legal",), divide(A), divide(), PROVED),
+    "reciprocal_nested": (("29C13.legal",), nested(A), swapped(), PROVED),
+    "reciprocal_back": (("29C13.legal",), reciprocal(A, A), divide(), PROVED),
+    "reciprocal_without": (("29C13.removed", "29C13.formats", "29C13.special"), divide(), reciprocal(), REFUTED),
+    "reciprocal_without_f16": (("29C13.formats",), divide("", "f16"), reciprocal("", "", "f16"), REFUTED),
+    "reciprocal_without_f64": (("29C13.formats",), divide("", "f64"), reciprocal("", "", "f64"), REFUTED),
     # 29C14: no text of the pin gives an accuracy. The flag can only be ignored.
-    "afn_not_used": (root(N), root(), True),
-    "afn_other_value": (binary("afn G_FDIV", ARG0, ARG1), reciprocal(), None),
-    "afn_added": (root(), root(N), None),
-    # 29C15: flags of two instructions do not add up.
-    "no_union": (separate(C, A), fused(), False),
-    "intersection": (separate(C + A, C + R), fused(C), True),
-    # 29C15: a value flag and a rewrite flag on one instruction. The value flag is a condition of the ORIGINAL value.
-    "fuse_fast": (separate(FAST_WORDS, FAST_WORDS), fused(), True),
-    # With the largest number M, (-M + M) + M is M, and -M + (M + M) is an infinity. The new sum has no `ninf`.
-    "reassociate_ninf": (left(R, R + "ninf "), right(), True),
-    "reassociate_ninf_moved": (left(R, R + "ninf "), right("", "ninf "), None),
-    # Three rewrites, one after the other. With x = -M and y = M each original value is finite, and x + (y + y) is an infinity.
-    "reassociate_three": (twice(R, R, R + "ninf "), nested(), True),
-    "reassociate_three_moved": (twice(R, R, R + "ninf "), twice_moved(), None),
-    # +0 / 2^-149 is +0, and +0 * (1 / 2^-149) is a NaN. The new product has no `nnan`.
-    "reciprocal_nnan": (divide(A + "nnan "), reciprocal(), True),
-    "reciprocal_nnan_moved": (divide(A + "nnan "), reciprocal("", "nnan "), None),
+    "afn_ignored": (("29C14.ignored",), root(N), root(), PROVED),
+    "afn_removed": (("29C14.removed",), divide(), reciprocal(), REFUTED),
+    # 29C15. The other operations with a flag, and flags that work together.
+    "nnan_minnum_drop": (("29C15.fast",), run("ab", op("r", "G_FMINNUM", "a", "b", flags="nnan ")), run("ab", op("r", "G_FMINNUM", "a", "b")), PROVED),
+    "nnan_copysign_drop": (("29C15.fast",), run("ab", "%r:_(f32) = nnan G_FCOPYSIGN %a, %b(f32)"),
+                           run("ab", "%r:_(f32) = G_FCOPYSIGN %a, %b(f32)"), PROVED),
+    "ninf_trunc_drop": (("29C15.fast",), unary("G_FPTRUNC", "ninf ", source="f64"), unary("G_FPTRUNC", "", source="f64"), PROVED),
+    "nnan_ninf_test": (("29C15.fast",), test("ab", total("nnan ninf "), last="G_IS_FPCLASS %r(f32), 519"), constant("ab", False), PROVED),
+    "nsz_fma_drop": (("29C15.fast",), fused("nsz "), fused(), PROVED),
+    "nsz_negate_twice": (("29C15.fast",), run("a", op("n", "G_FNEG", "a", flags="nsz "), op("r", "G_FNEG", "n")), SAME, PROVED),
+    "nneg_signed": (("29C15.fast",), convert("nneg G_UITOFP"), convert("G_SITOFP"), PROVED),
+    "fuse_fast": (("29C15.fast",), separate(FAST, FAST), fused(), PROVED),
+    "fast_drop": (("29C15.fast",), run("ab", total(FAST)), run("ab", total()), PROVED),
+    "no_union": (("29C15.no_union",), separate(C, A), fused(), REFUTED),
+    "no_union_reassociate": (("29C15.no_union",), left(R, C), right(), REFUTED),
+    "intersection": (("29C15.no_union",), separate(C + A, C + R), fused(C), PROVED),
 }
 
+# Pairs without a verdict: the pin does not decide them, or this model has no form or no proof rule for them.
+OPEN = {
+    "afn_other_value": (("29C14.beyond",), run("ab", op("r", "G_FDIV", "a", "b", flags=N)), reciprocal(), None),
+    "afn_added": (("29C14.beyond",), root(), root(N), None),
+    # The pin does not say in which format a fused bf16 operation rounds.
+    "fuse_bf16": (("29C11.legal",), separate(C, C, "bf16"), fused("", "bf16"), None),
+    # Correct: with `nnan` the product is a zero, and `nsz` gives it each sign. The sign that the proof needs depends on `a`.
+    "nnan_nsz_times_zero": (("29C15.fast",), run("a", number("z", 0), op("r", "G_FMUL", "a", "z", flags="nnan nsz ")), bits("a", 0), None),
+    # Correct: the ordinary result is permitted too (reassociate_not_required). The flag of the first sum stands for a copy of its
+    # constant, and a copy has no fact.
+    "reassociate_2_24_kept": (("29C12.legal",), three(R, B24, ONE["f32"], MB24), bits("", 0), None),
+    # Correct: the fact about an extension does not go through the condition of a value flag.
+    "nnan_extend_trip": (("29C15.fast",), run("a", "%x:_(f32) = nnan G_FPEXT %a(f16)", "%r:_(f16) = G_FPTRUNC %x(f32)", ty="f16"),
+                         run("a", out=("a",), ty="f16"), None),
+    "arcp_approximate": (("29C13.beyond",), run("a", number("t", 0x40400000), op("r", "G_FDIV", "a", "t", flags=A)),
+                         run("a", number("t", 0x3EAAAAAA), op("r", "G_FMUL", "a", "t")), None),
+}
 
-# name -> the arguments for which the original value is a number, and the rewritten value is not.
-LOST = {"reassociate_ninf": (0xFF7FFFFF, HUGE, HUGE), "reassociate_three": (0xFF7FFFFF, HUGE, ZERO), "reciprocal_nnan": (ZERO, 1, ZERO)}
+# Each function declares the registers that it reads.
+CASES, OPEN = ({n: (ids, *live(old, new), want) for n, (ids, old, new, want) in t.items()} for t in (CASES, OPEN))
 
-
-def undefined(flags):
-    """One register without a value at the two operands. Both operands have one value."""
-    return ["%0:_(f32) = IMPLICIT_DEF", f"%1:_(f32) = {flags}G_FSUB %0, %0", "$vgpr0 = COPY %1(f32)"]
-
-
-def estimate(op):
-    return ["%0:_(f32) = COPY $vgpr0", f"%1:_(f32) = {op}", "$vgpr0 = COPY %1(f32)"]
-
-
+# name -> (function, start of the reason).
 GAPS = {
-    "reassoc_compare": (test("f32", cmp("oeq", "reassoc")), "fp-flags: reassoc on G_FCMP"),
-    "nofpexcept": (binary("nofpexcept G_FADD", ARG0, ARG1), "fp-flags: nofpexcept on G_FADD"),
-    "nsz_minnum": (binary("nsz G_FMINNUM", ARG0, ARG1), "fp-flags: nsz on G_FMINNUM"),
-    "nsz_select": (select("nsz "), "fp-flags: nsz on G_SELECT"),
-    "nnan_fmad": (three("%4:_(f32) = nnan G_FMAD %0, %1, %2"), "fp-flags: nnan on G_FMAD"),
-    "nsz_undefined": (undefined("nsz "), "fp-flags: undefined operand of G_FSUB"),
-    "nnan_undefined": (undefined("nnan "), "fp-flags: undefined operand of G_FSUB"),
-    "nneg_signed": (convert("nneg G_SITOFP"), "fp-flags: nneg on G_SITOFP"),
-    "nnan_s16": (half_sign("s16", "%9:_(s16) = nnan G_FNEG %2", result="%9"), "fp-format-unknown"),
-    # Section E: an approximation has no meaning here, with or without a flag.
-    "sine": (estimate("G_FSIN %0"), "fp-boundary: G_FSIN"),
-    "sine_afn": (estimate("afn G_FSIN %0"), "fp-boundary: G_FSIN"),
-    "reciprocal_estimate": (estimate("G_INTRINSIC intrinsic(@llvm.amdgcn.rcp), %0(f32)"), "llvm.amdgcn.rcp"),
+    "reassoc_compare": (test("ab", last=compare("oeq", "a", "b", R)), "fp-flags: reassoc on G_FCMP"),
+    "nofpexcept": (run("ab", total("nofpexcept ")), "fp-flags: nofpexcept on G_FADD"),
+    "nsz_minnum": (run("ab", op("r", "G_FMINNUM", "a", "b", flags="nsz ")), "fp-flags: nsz on G_FMINNUM"),
+    "nsz_select": (chosen("nsz "), "fp-flags: nsz on G_SELECT"),
+    "nnan_fmad": (run("abc", op("r", "G_FMAD", "a", "b", "c", flags="nnan ")), "fp-flags: nnan on G_FMAD"),
 }
 
-__all__ = ["CHOICES", "F32", "FAST_WORDS", "GAPS", "LICENCES", "LOST", "PAIRS", "wide"]
+
+def approximate(name, line, flags="", keep=False):
+    """A function with one operation of section E on `a`, `b` and `n`, and the function that returns `a`. With `keep` both functions
+    have the operation, and the new one negates its result two times."""
+    head = [*take("f32", "a", "b"), "%n:_(i32) = COPY $vgpr2"]
+    code = [*head, line.replace(" = ", " = " + flags, 1)]
+    if keep:
+        return [*code, *give("f32", "r")], [*code, op("p", "G_FNEG", "r"), op("q", "G_FNEG", "p"), *give("f32", "q")]
+    return [*code, *give("f32", "r")], [*head, *give("f32", "a")]
+
+
+def intrinsic(name, args="%a(f32)"):
+    return "G_INTRINSIC", f"%r:_(f32) = G_INTRINSIC intrinsic(@llvm.amdgcn.{name}), {args}"
+
+
+# Section E: name -> (opcode, line). The pin gives no error bound that a proof can use, or the operation is deferred
+# (docs/phase29/forms.json, `deferredOpcodes`).
+FORMS = {
+    **{k[2:].lower(): (k, f"%r:_(f32) = {k} %a") for k in (
+        "G_FSIN", "G_FCOS", "G_FTAN", "G_FASIN", "G_FACOS", "G_FATAN", "G_FSINH", "G_FCOSH", "G_FTANH", "G_FEXP", "G_FEXP2", "G_FEXP10",
+        "G_FLOG", "G_FLOG2", "G_FLOG10")},
+    **{k[2:].lower(): (k, f"%r:_(f32) = {k} %a, %b") for k in ("G_FPOW", "G_FATAN2", "G_FREM")},
+    **{k[2:].lower(): (k, f"%r:_(f32) = {k} %a, %n(i32)") for k in ("G_FPOWI", "G_FLDEXP")},
+    **{k[2:].lower(): (k, f"%r:_(f32), %s:_(f32) = {k} %a") for k in ("G_FSINCOS", "G_FMODF")},
+    **{k: intrinsic(k) for k in ("rcp", "rsq", "sqrt", "sin", "cos", "log", "exp2")},
+    "div_fixup": intrinsic("div.fixup", "%a(f32), %b(f32), %a(f32)"),
+}
+# name -> (opcode, old, new). `afn` gives no meaning to an operation, and an equal operation on both sides has none either.
+APPROXIMATE = {
+    **{n: (key, *live(*approximate(n, line))) for n, (key, line) in FORMS.items()},
+    **{n + "_afn": (FORMS[n][0], *live(*approximate(n, FORMS[n][1], N))) for n in ("fsin", "fexp2", "fpow", "rcp")},
+    **{n + "_kept": (FORMS[n][0], *live(*approximate(n, FORMS[n][1], keep=True))) for n in ("fsin", "flog2", "rcp", "rsq")}}

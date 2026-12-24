@@ -269,9 +269,9 @@ def build():
     for name, bits, want in (("quieted", "7FC02000", PROVED), ("unchanged", "7F802000", PROVED), ("preferred", "FFC00000", PROVED),
                              ("infinity", "7F800000", REFUTED), ("other_payload", "7FC00001", None)):
         c["nan_constant_" + name] = (), extended("f16", 0x7C01), single("f0x" + bits), want
-    # Forms without a meaning in this stage
-    c["flag"] = (), narrow("f16", code[0].replace("G_", "nnan G_"), code[1], result="%3"), keep("f16"), "fp-flags"
-    c["neg_flag"] = (), narrow("f16", "%2:_(f16) = nsz G_FNEG %1", "%3:_(f16) = G_FNEG %2", result="%3"), keep("f16"), "fp-flags"
+    # Forms without a meaning. tests/fastmath_cases.py has the flags with one.
+    c["flag"] = (), narrow("f16", code[0].replace("G_", "nofpexcept G_"), code[1], result="%3"), keep("f16"), "fp-flags"
+    c["neg_flag"] = (), narrow("f16", "%2:_(f16) = nofpexcept G_FNEG %1", "%3:_(f16) = G_FNEG %2", result="%3"), keep("f16"), "fp-flags"
     c["undef_operand"] = (), narrow("f16", "%2:_(f32) = G_FPEXT undef %7:_(f16)", code[1], result="%3"), keep(
         "f16"), "fp-undef-operand"
     c["vector_f16"] = (), *[[s.replace("s16", "f16").replace("s32", "f32") for s in part] for part in HISTORY], "unmodeled-type"

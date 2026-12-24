@@ -186,7 +186,18 @@ theorem classBit_not_bfloat :
 
 /-! ## NaN results -/
 
-/-- The parts of the NaN rules that the pin leaves to the target. -/
+/-- The rewrite-based fast-math flags of LangRef.md. -/
+inductive FPPermit where
+  | contract | reassoc | arcp | afn
+  deriving DecidableEq
+
+def FPPermit.name : FPPermit → String
+  | contract => "contract" | reassoc => "reassoc" | arcp => "arcp" | afn => "afn"
+
+def FPPermit.ofChoice (n : Nat) : FPPermit :=
+  if n % 4 = 0 then .contract else if n % 4 = 1 then .reassoc else if n % 4 = 2 then .arcp else .afn
+
+/-- The parts of the rules that the pin leaves to the target, and the results that it does not list. -/
 structure FPEnv where
   /-- The "extra" payloads. They can depend on the operation and on the operands. -/
   extra : String → List Nat → Nat → Bool
@@ -215,6 +226,12 @@ structure FPEnv where
   doubled : Bool
   /-- A minimum or maximum operation obeys the denormal modes (GMIR/FPExtremeMode.lean has the texts). -/
   flushed : Bool
+  /-- GMIR/FPFlag.lean uses this field and the next one. The values that a later pass could give the result of an operation,
+      if it uses a rewrite flag of this instruction together with a flag that the function does not have yet. The arguments
+      are the flag, the operation, its value and a number for each choice. -/
+  passive : FPPermit → String → Nat → Nat → Nat
+  /-- The values that a rewrite flag permits in this function and that the model has no rule for. -/
+  active : FPPermit → String → Nat → Nat → Nat
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

@@ -71,6 +71,11 @@
      }
     }
    },
+   "selection": {
+    "list": {
+     "list": "any"
+    }
+   },
    "termination": {
     "object": {
      "facts": {

@@ -155,7 +155,7 @@ the historical pair.
 
 ## Limits
 
-- FP flags: [fast-math.md](fast-math.md).
+- FP flags: [fastmath.md](fastmath.md).
 - Vectors: [vectors-memory.md](vectors-memory.md).
 
 ## Commands

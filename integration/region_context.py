@@ -125,13 +125,18 @@ class Facts:
         return (f"theorem f_{b}_{k} : {on} {self.list(before)} {relations[0]} {names['old']} {names['new']} "
                 f"{relations[1]} {self.list(step['facts'])} := .step {sim} {flow}")
 
+    @staticmethod
+    def kept(before, after):
+        """The facts after a step that proves none. Lean checks that the step writes none of their registers."""
+        require(all(ref in before for ref in after), "composition fact without a reason")
+        return f"(.kept {rows([before.index(ref) for ref in after], 'facts')} (by decide +kernel) rfl)"
+
     def site(self, b, k, before, step, relations, texts):
         """The step theorem of a choice site. Lean checks that each fact about another register stays."""
-        require(all(ref in before for ref in step["facts"]), "composition fact without a reason")
-        keep = rows([before.index(ref) for ref in step["facts"]], "facts")
-        on, rule, only = ("EachChoicesOn", "site", " (by decide +kernel)") if self.each else ("ChoicesSimOn", "step", "")
+        keep, only = self.kept(before, step["facts"]), " (by decide +kernel)" if self.each else ""
+        on, rule = ("EachChoicesOn", "site") if self.each else ("ChoicesSimOn", "step")
         return (f"theorem f_{b}_{k} : {on} {self.list(before)} {relations[0]} {texts['old']} {texts['new']} "
-                f"{relations[1]} {self.list(step['facts'])} := .{rule} s_{b}_{k} (.kept {keep} (by decide +kernel) rfl){only}")
+                f"{relations[1]} {self.list(step['facts'])} := .{rule} s_{b}_{k} {keep}{only}")
 
     def instructions(self, step):
         """The instructions that define old registers in the context of a step."""

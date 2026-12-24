@@ -155,7 +155,7 @@ class Composer:
                           for item in self.items(s, index)} for s in ("old", "new")}
         # `programs` also rejects a function whose choices have no agreed meaning.
         real = region_program.programs(graphs)
-        old = self.old = real["old"]
+        old = self.old = self.selected(real["old"])
         partner = {}
         for item, role in self.kinds["old"].items():
             if role[0] == "context":
@@ -228,6 +228,10 @@ class Composer:
             if not self.dirty:
                 break
         self.facts()
+
+    def selected(self, program):
+        """The program that the steps have on the old side. `region_float_search` can select results of its choices."""
+        return program
 
     def facts(self):
         """The kill set, the constants and the live registers that follow from the units."""
@@ -850,7 +854,8 @@ class Composer:
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after), ins=unit["slots"],
                         outs=[[m, *o] for m, o in zip(unit["masks"], unit["outs"], strict=True)],
                         oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
-                        plans=unit["plans"], coins=unit["coins"], certificate=unit["certificate"]))
+                        plans=unit["plans"], coins=unit["coins"], certificate=unit["certificate"],
+                        **(dict(ghosts=unit["ghosts"]) if unit.get("ghosts") else {})))
                 else:
                     steps.append(dict(
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after),

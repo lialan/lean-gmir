@@ -1,0 +1,117 @@
+"""Search for the results that a proof selects for the fast-math flags of the old side (Phase 2.9, C2). Untrusted.
+
+A flag of the old side is a choice (float_flags.py). A proof can select one result of each choice before it compares the two
+functions. `candidates` proposes selections, the most similar function first. The kernel checks the selected program and the proof
+about it (`FPProgram.Refines.chosen` in GMIR/FPFlagRules.lean).
+"""
+from collections import Counter
+import itertools
+
+from float_format import FORMATS
+from region_compose import literal, reads
+from region_float import MARKS, choose, is_fp, shape
+from region_program import target
+
+PICKS = 6       # All selections of so many picks. With more picks, one pick changes at a time.
+TRIES = 3       # The selections of the picks that the composer sees.
+
+
+def is_pick(inst):
+    return inst[:2] == ("pick", 1)
+
+
+def live(blocks, merge=False):
+    """The registers that the end of the function can need, with a known condition of each G_SELECT, and the shape of each
+    floating-point operation. With `merge`, a G_SELECT between one register and itself does not need its condition."""
+    known, needs, sites, todo = {}, {}, {}, []
+    for insts, term in blocks:
+        for inst in insts:
+            key, value, some = target(inst), literal(inst), list(reads(inst))
+            known.pop(key, None)
+            if value is not None:
+                known[key] = value
+            if type(inst[0]) is int and inst[2][:2] == ("op", "G_SELECT") and all(x[0] == "in" for x in inst[2][3]):
+                condition, first, second = [(x[2], x[1]) for x in inst[2][3]]
+                if condition in known:
+                    some = [first if known[condition] % 2 else second]
+                elif merge and first == second:
+                    some = [first]
+            needs.setdefault(key, set()).update(some)
+            if is_fp(inst) and inst[0] not in MARKS:
+                sites[key] = shape(inst)
+        jumps = [term[2]] if term[0] == "br" else [term[3], term[5]] if term[0] == "brcond" else []
+        todo += term[2] if term[0] == "ret" else [(1, term[1])] if term[0] == "brcond" else []
+        for phis in jumps:
+            for phi in phis:
+                needs.setdefault(target(phi), set()).update(reads(phi))
+    todo, seen = [tuple(r) for r in todo], set()
+    while todo:
+        key = todo.pop()
+        if key not in seen:
+            seen.add(key)
+            todo += needs.get(key, ())
+    return seen, sites
+
+
+def profile(blocks):
+    """The floating-point operations that the end of the function can need."""
+    seen, sites = live(blocks)
+    return Counter(sites[k] for k in seen if k in sites)
+
+
+def distance(a, b):
+    return sum(((a - b) + (b - a)).values())
+
+
+def zeros(blocks):
+    """The zero that the user of a flipped constant needs: the register -> (constant, zero). The neutral constant of G_FADD is -0."""
+    known, flips, found = {}, {}, {}
+    for insts, _ in blocks:
+        for inst in insts:
+            key, value = target(inst), literal(inst)
+            if value is not None:
+                known[key] = value
+            if inst[0] == "flip" and (operand := known.get(reads(inst)[0])) is not None and operand % (1 << key[0] - 1) == 0:
+                flips[key] = operand
+            if inst[0] == "arith":
+                for at, r in enumerate(reads(inst)):
+                    want = FORMATS[inst[2]].signbit if inst[1] == "add" else 0 if (inst[1], at) == ("sub", 1) else None
+                    if r in flips and want is not None and want != flips[r]:
+                        found[r] = flips[r], want
+    return found
+
+
+def candidates(old, new):
+    """(selection, zeros) for the composer. The selection is None if the old side has no choice of a flag."""
+    where = [(b, k, i) for b, (insts, _) in enumerate(old.blocks) for k, i in enumerate(insts)]
+    picks = [(b, k) for b, k, i in where if is_pick(i)]
+    marks = [(b, k) for b, k, i in where if i[0] in MARKS]
+    if not marks:
+        return [(None, {})]
+    present = [i for insts, _ in new.blocks for i in insts]
+
+    def selection(chosen):
+        return [[chosen.get((b, k)) for k in range(len(insts))] for b, (insts, _) in enumerate(old.blocks)]
+    found = []
+    if not picks or any(map(is_pick, present)):
+        found.append({})
+    if picks:
+        goal = profile(new.blocks)
+
+        def score(row):
+            chosen = dict(zip(picks, row))
+            blocks = [([choose(i, chosen.get((b, k))) for k, i in enumerate(insts)], term) for b, (insts, term) in enumerate(old.blocks)]
+            return distance(profile(blocks), goal), sum(row)
+        if len(picks) <= PICKS:
+            rows = sorted(itertools.product((0, 1), repeat=len(picks)), key=score)[:TRIES]
+        else:
+            row, best = [0] * len(picks), None
+            while best is None or score(row) < best:
+                best = score(row)
+                row = min((row, *([*row[:k], 1 - row[k], *row[k + 1:]] for k in range(len(row)))), key=score)
+            rows = [row, [0] * len(picks)]
+        found += [dict(zip(picks, row)) for row in rows]
+    # A flip of a constant can give the other zero. If the new side has a flip too, the two can be one step.
+    some = zeros(old.blocks)
+    order = [some, {}] if some and not any(i[0] == "flip" for i in present) else [{}, some] if some else [{}]
+    return [(selection(chosen), given) for chosen in found for given in order]

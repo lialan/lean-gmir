@@ -55,7 +55,8 @@ same sign.
 **Facts of integers (29C07).** The strategy `roundTrip` takes the bound from an integer fact of Phase 2.7. Such a fact is an
 equation or a premise of the local statement: a mask, a shift, an extension or a comparison. The tactic `boundFact` proves that
 the fact gives the bound, and one of the four equations `trip_ui`, `trip_ui_sat`, `trip_si` and `trip_si_sat` removes the round
-trip. There is no second analysis of known bits. If the bound is one bit too wide, the goal stays open.
+trip. There is no second analysis of known bits. If the bound is one bit too wide, the goal stays open. A bound from a branch
+(`GUARDED`, 29C07.guarded) is a premise of the same statement.
 
 ## Limits
 
@@ -63,13 +64,12 @@ These correct pairs get no verdict. `OPEN` in `convert_cases.py` has the first t
 
 - The new side adds a `G_FPEXT` before the conversion to an integer, and no old conversion covers it (`si_through_f64`).
 - A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).
-- A bound from a branch (`GUARDED`, 29C07.guarded): `WAITS FOR 29-C`.
 
-These forms give no verdict, with a reason: a flag, for example `nneg` (29C08 to 29C15 in stage 29-C), an undef operand, and a
-vector (29D01).
+These forms give no verdict, with a reason: a flag without a stated meaning, an undef operand, and a vector (29D01).
+[fastmath.md](../phase29/fastmath.md) has the flags, also `nneg` on `G_UITOFP`.
 
-`gmir verify FILE` has a different reader. It takes `s16` as `f16`, and the defect `statement-s16-proved` of the ledger stays open
-for stage 29-C.
+`gmir verify FILE` has a different reader. A conversion with a 16-bit type without a format has no verdict there
+(`fp-format-unknown`). This was the defect `statement-s16-proved` of the ledger.
 
 ## Tests
 
