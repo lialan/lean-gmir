@@ -2375,6 +2375,9 @@ def child(args):
         os.environ["GMIR_AUDIT_REPLAY"] = "1"
     with open(os.environ["GMIR_AUDIT"], "a") as log:
         print("start", args[0], file=log)
+    # With glibc 2.34 or newer, subprocess can start an audited child through os.posix_spawn. The audit hook cannot separate that
+    # call from a direct one. So subprocess uses fork here, and each os.posix_spawn stays forbidden.
+    subprocess._USE_POSIX_SPAWN = False
     sys.addaudithook(audit_spawn)
     threading.setprofile(watch)
     sys.setprofile(watch)

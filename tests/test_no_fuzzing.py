@@ -546,6 +546,9 @@ call("evalBatch", [dict(dag=d, samples=list(rows_for(d)))])"""),
             child.write_text("import tempfile\nwith tempfile.TemporaryDirectory(): print('ok')\n")
             self.assertEqual(gate.audited(["python3", *flags, child], env).strip(), "ok")
             self.assertEqual(gate.audited(["python3", *flags, "-c", parent, child], env).strip(), "ok")
+            # A newer glibc makes subprocess prefer os.posix_spawn for the same audited child.
+            newer = "import os, subprocess; os.POSIX_SPAWN_CLOSEFROM = 2; subprocess._HAVE_POSIX_SPAWN_CLOSEFROM = True; "
+            self.assertEqual(gate.audited(["python3", *flags, "-c", newer + parent, child], env).strip(), "ok")
 
     def test_search_cannot_execute(self):
         with tempfile.TemporaryDirectory() as tmp:
