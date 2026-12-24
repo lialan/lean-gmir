@@ -884,8 +884,10 @@ print(json.dumps(dict(ok=done.wasSuccessful(), jobs=sorted(r.jobs.values(), key=
 """
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "test_paths_example.py").write_text(module)
+            # A gate or a CI runner can set variables that are settings of a request. They are not of this example.
+            outside = {k: v for k, v in os.environ.items() if not production_requests.setting(k)}
             run = subprocess.run([sys.executable, "-B", "-S", "-c", code, tmp], cwd=ROOT, capture_output=True, text=True,
-                                 env={**os.environ, "PYTHONPATH": "tests:region-core/tests"})
+                                 env={**outside, "PYTHONPATH": "tests:region-core/tests"})
             self.assertEqual(run.returncode, 0, run.stderr)
             found = json.loads(run.stdout.splitlines()[-1])
         self.assertTrue(found["ok"], run.stderr)
