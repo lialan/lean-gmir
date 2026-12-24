@@ -1,10 +1,18 @@
 # Phase 2.7 release handoff
 
-**Decision.** The accepted stages through D passed G01–G05, F0/F1 and the 68 package requirements
-at the scopes below. The publication state is **NOT READY** while the Release checks are pending.
-The Release base contains a subsequent checker change. Block publication until review, disposition of every
-Phase 2.7 finding and a successful Release gate on the reviewed bytes. Only that combination supports
-**READY FOR 2.8**. The driver alone assigns the documentation commit and handles publication.
+**Decision: READY FOR 2.8.** The accepted stages through D passed G01–G05, F0/F1 and the 68 package requirements
+at the scopes below. The Release gate passed on 2026-12-24 on the reviewed content (base `78fa1a8f`), after one
+independent review without a blocking finding. All 14 open findings of Phase 2.7 have a disposition.
+
+| Release gate | Result |
+| --- | --- |
+| Test matrix | 547 groups (401 + 146), 0 failed |
+| Historical pairs | 81 pairs: 232 functions `PROVED`, 13 `REFUTED`, 0 replay failures |
+| Function claims of stage D | all retained: historical 229/13, AMDGPU Legalizer 325/2, AArch64 79/0 (`PROVED`/`REFUTED`) |
+| Function of 100,009 instructions, in chunks | `PROVED`, 158 s, 2.75 GB |
+| 400 diamonds | `PROVED`, 58 s |
+
+The other counts in this document are the measurements of stage D, unless the text names the Release gate.
 
 ## Post-P0 candidate
 
