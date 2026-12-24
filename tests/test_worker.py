@@ -10,11 +10,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 import worker
 from worker import BIN, HEADER, canonical, digest, issue, replay
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
-    from .complete_domain import complete
     from .library_isolation import real_library_check
 else:
-    from complete_domain import complete
     from library_isolation import real_library_check
+if __package__:
+    from .complete_domain import complete
+else:
+    from complete_domain import complete
 
 
 def xor(w=8):
