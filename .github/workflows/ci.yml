@@ -7,10 +7,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  # A new push must not stop the first build of the compilers. GitHub keeps only the newest run that waits.
-  cancel-in-progress: false
+# No `concurrency` group: each push gets a complete run, and no run stops or replaces another one.
 env:
   PYTHONDONTWRITEBYTECODE: 1
   LEAN_NUM_THREADS: 2
