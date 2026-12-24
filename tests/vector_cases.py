@@ -122,9 +122,10 @@ def build():
     both("c05_constant_same", insert("a", "%x", "#2") + extract("v", "#2"), same.format("x"), PROVED, PROVED)
     both("c05_constant_other", insert("a", "%x", "#2") + extract("v", "#1"), extract("a", "#1"), PROVED, PROVED)
     add("c05_constant_lost", insert("a", "%x", "#2") + extract("v", "#2"), extract("a", "#2"), REFUTED)
-    # The index can be poison. Then the element is poison, so the reverse direction is not correct. The counterexample
-    # has a poison index and no defined input shows it. With the same poison on both sides the pair is correct.
-    both("c05_bounded_same", AND3 + insert("a", "%x", "%i") + extract("v", "%i"), same.format("x"), PROVED, REFUTED)
+    # The mask bounds a defined index. It cannot remove poison produced by overflow.
+    indexed = AND3 + insert("a", "%x", "%i") + extract("v", "%i")
+    add("c05_bounded_same", indexed, same.format("x"), PROVED)
+    add("c05_bounded_same_back", same.format("x"), "%j = nuw G_ADD %y, #1\n" + indexed.replace("%y", "%j"), REFUTED)
     both("c05_bounded_same_index", AND3 + insert("a", "%x", "%i") + extract("v", "%i"),
          AND3 + "%n = G_XOR %i, %i\n%r = G_XOR %x, %n", PROVED, PROVED)
     other = "%j = G_XOR %i, #1\n"
@@ -279,8 +280,14 @@ def choices():
         c03_one_read_to_two_lanes=(once, lanes.format("u", "u", "0, 3"), False),
         c03_undefined_lane=(lane + pair.format("%f(i2), %x(i2)"), zero + pair.format("%f(i2), %x(i2)"), True),
         c03_undefined_lane_back=(zero + pair.format("%f(i2), %x(i2)"), lane + pair.format("%f(i2), %x(i2)"), False))
-    return {n: (*(fx.number(["bb.0:", "%n = COPY $vgpr0", "%x:_(i2) = G_TRUNC %n(i32)", *code.strip().splitlines(),
-                             "S_ENDPGM 0, implicit %r(<2 x i2>)"]) for code in pair), good)
+    def body(name, code):
+        before = ["%n = COPY $vgpr0"]
+        if name in ("c03_splat_to_two_freezes", "c03_splat_to_vector_freeze"):
+            before += ["%p = G_SHL %n, #32", "%x:_(i2) = G_TRUNC %p(i32)"]
+        else:
+            before.append("%x:_(i2) = G_TRUNC %n(i32)")
+        return fx.number(["bb.0:", *before, *code.strip().splitlines(), "S_ENDPGM 0, implicit %r(<2 x i2>)"])
+    return {n: (*(body(n, code) for code in pair), good)
             for n, (*pair, good) in rows.items()}
 
 

@@ -242,13 +242,13 @@ def execute(lines, inputs, outside=None, states=None):
 
 
 class Cases(unittest.TestCase):
-    def test_the_new_side_is_wrong_only_for_a_poison_input(self):
+    def test_the_new_side_is_wrong_for_an_overflowing_addition(self):
         cases = field_cases.build()
         for name in field_cases.READS_MORE:
             def wrong(x, y):
                 source, target = (run(c, test_flags.registers((x, y))) for c in cases[name][:2])
                 return not test_flags.allowed(source, target)
-            self.assertTrue(wrong(None, 1), name)
+            self.assertTrue(wrong(0x7fffffff, 1), name)
             self.assertFalse(wrong(0x12345678, 1), name)
 
     def test_the_expectations_agree_with_the_reference(self):
@@ -283,9 +283,9 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     def test_the_theorem_has_the_range(self):
         """A claim about a field from registers is the claim with the range. Without a range proof, the reason says so."""
         for name in ("ubfx_dynamic_both", "sbfx_dynamic_guard", "real_ubfx_s64"):
-            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefinesInRange ", name)
+            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefinesInRangeOn ", name)
         for name in ("ubfx_dynamic_offset_wrong_size", "sbfx_dynamic_guard_wrong", "dynamic_field_sign"):
-            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefutedInRange ", name)
+            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefutedInRangeOn ", name)
         for name in ("ubfx_dynamic_offset_unbounded", "sbfx_dynamic_guard_too_large", "ubfx_dynamic_size_can_be_zero",
                      "real_sbfx_s64_unbounded"):
             self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
@@ -341,11 +341,12 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
             if row["status"] == "REGIONS_PROVED":
                 self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"}, name)
 
-    def test_a_counterexample_can_need_a_poison_input(self):
-        """F27-045: the counterexample does not list the input that is poison (`Cases` shows that no defined input is one)."""
+    def test_a_counterexample_can_need_internal_poison(self):
+        """F27-045 under gmir-entry-v2. The poison comes from the addition."""
         for name in field_cases.READS_MORE:
             row = self.rows[name]
-            self.assertEqual((row["status"], row["function"]["inputs"].keys()), ("REFUTED", {"$vgpr1"}), name)
+            self.assertEqual((row["status"], row["function"]["inputs"].keys()), ("REFUTED", {"$vgpr0", "$vgpr1"}), name)
+            self.assertEqual(row["function"]["inputs"]["$vgpr0"], 0x7fffffff, name)
 
     def test_the_operation_is_in_the_theorem(self):
         for name, want in dict(real_insert_s64_s32_16=".insert 16", extract_i96=".extract 32").items():

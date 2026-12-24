@@ -151,6 +151,10 @@ def MemoryProgram.init (z : Regs × MemoryState) : MemoryConfig := ⟨0, z.1, z.
 def MemoryProgram.Refines (C : MemoryContract) (old new : MemoryProgram) : Prop :=
   BehaviorRefines old.machine new.machine init init (fun z => C.Entry z.2) (MemoryObsRefines C)
 
+/-- The memory model and the register premise constrain the same initial world. -/
+def MemoryProgram.RefinesOn (C : MemoryContract) (old new : MemoryProgram) (A : Regs → Prop) : Prop :=
+  BehaviorRefines old.machine new.machine init init (fun z => A z.1 ∧ C.Entry z.2) (MemoryObsRefines C)
+
 theorem MemoryObsRefines.refl (C : MemoryContract) (a : MemoryObs) : MemoryObsRefines C a a :=
   ⟨.refl _, .refl _ _⟩
 

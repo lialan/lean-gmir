@@ -34,14 +34,13 @@ def resolve(representations, memory, requested="auto"):
     for side, rep in zip(("source", "target"), representations):
         require(isinstance(rep, dict) and rep == representation(rep.get("stage")),
                 "unsupported representation on " + side)
-    # A register at entry can still carry poison in this revision.
-    semantics = dict(version=GMIR, values="bits-or-poison", registers="shared-entry",
+    semantics = dict(version=GMIR, values="bits-or-poison", registers="shared-defined-physical-entry",
                      undef="instruction-choice", floatingPoint="gmir-fp-v1", memory=MEMORY,
                      implicitState="explicitly-modeled-only")
     return dict(source=dict(representation=representations[0], semantics=semantics),
                 target=dict(representation=representations[1], semantics=semantics.copy()),
                 semanticProfile=profile_name(memory),
-                entryPolicy="gmir-entry-v1", memoryModel=MEMORY,
+                entryPolicy="gmir-entry-v2", memoryModel=MEMORY,
                 relation="behavioral-refinement", executionScope="single-wave",
                 registerMapping="shared-location-and-type", observationPolicy="ordered-exits-and-events-v1")
 

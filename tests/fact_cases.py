@@ -115,7 +115,9 @@ def relations(out):
     mask = "%m = G_ADD %d, #-1\n%r = G_AND %x, %m" + TAIL
     remainder = "%r = G_UREM %x, %d" + TAIL
     # The reverse is wrong: a poison divisor is undefined behavior, and the mask only gives poison.
-    straight(out, "power_of_two", power + remainder, power + mask, PROVED, REFUTED)
+    add(out, "power_of_two", power + remainder, power + mask, PROVED)
+    risky = "%amount = nuw G_ADD %y, #1\n" + power.replace("%y", "%amount")
+    add(out, "power_of_two_back", risky + mask, risky + remainder, REFUTED)
     three = "%d = G_CONSTANT i32 3\n"
     straight(out, "three", three + remainder, three + mask, REFUTED, REFUTED)
     # `y & (y - 1)` is zero also for y = 0. Then the remainder is undefined behavior and the mask is not.

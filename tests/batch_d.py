@@ -140,7 +140,7 @@ def compare_batch(previous, current):
                 row.pop("inputs", None)
                 if "lanes" in row:
                     row["lanes"] = row["lanes"]["wrong"]
-                if ".RefutedInRange " in row["theorem"]:
+                if ".RefutedInRange " in row["theorem"] or ".RefutedInRangeOn " in row["theorem"]:
                     row["theorem"] = row["theorem"].partition(" (GMIR.entryRegs ")[0]
     return batch_results.faults(previous, current, True)
 

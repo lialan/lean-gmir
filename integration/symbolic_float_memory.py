@@ -147,7 +147,7 @@ def joint(sides, contract, budget):
     from symbolic_program import initial, registers
 
     c, selectors = Circuit(), []
-    entry, ram = initial(c, contract, []), memory.Entry(c, memory.region_memory.read_blocks(sides["old"]))
+    entry, ram = initial(c, contract), memory.Entry(c, memory.region_memory.read_blocks(sides["old"]))
     old, new = SiteMemory(ram, False), SiteMemory(ram, True)
     regs = dict(entry.values())
     left = list(execute(c, sides["old"], regs, memory=old))

@@ -198,7 +198,8 @@ covers all changes in the four load workloads and `legalize-store`.
   open. Four local differences depend on a free port across a
   nondeterministic padding lane. They establish no reachable
   function difference. The loss ledger includes these four local changes.
-- The three store witnesses require a **partly poison vector**. Lane 0 is
+- [Phase 2.10 B](phase210/entry-contract.md) withdraws these historical
+  witnesses under `gmir-entry-v2`. The three store witnesses require a **partly poison vector**. Lane 0 is
   zero and lanes 1 through 3 are poison. The old vector store defines byte
   0. Packing with `G_AND`, `G_SHL` and `G_OR` poisons the entire new word.
   This says nothing about a miscompile on a fully defined input. The
@@ -624,3 +625,13 @@ finite indices. A separate last index represents poison when requested.
 | `proof.observation_dag` | (b) Project observation constraints with the original trap guards. |
 | `symbolic_float_memory.SiteMemory.read` | (c) A conditional write can preserve a free byte on a miss. Constrain the model to that miss. A missing model proves nothing. The complete witness is checked by the memory refutation theorem. |
 | `FloatUnary.audit` | (g) The Lean theorems `complete` and `unique` cover the exact finite operand domain. Counts are test output only. |
+
+## Phase 2.10 B
+
+| Function | Formal source |
+| --- | --- |
+| `region_core.contract.origin`, `interface`, `region_program.admissible`, `lean_entry` | Structural facts from both projected snapshots, location kinds, register types, uses and the resolved conclusion. Lean checks the required slots of a submitted entry. |
+| `symbolic_program.initial`, `propose`, `symbolic_memory.query`, `symbolic_float_memory.joint` | Shared input variables and exact definedness constraints in symbolic execution. A solver model still requires kernel confirmation. |
+| `symbolic_float.solve`, `propose`, `region_float_search.refute_constants` | The FP separation constraint uses the same required register keys. The square bound uses a theorem for closed programs. |
+| `region_cycle.refute_choices`, `refute_integer`, `refute`, `regions.Case` and `region_memory_search.World.__init__`, `refutation` | Symbolic transfer constrains physical inputs before executing the two programs, including the vector-access fallback. |
+| `regions.Batch.prove_local`, `prove_group` | Partition existing proof requests by entry policy and statement. The same verifier checks each certificate. |

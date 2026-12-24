@@ -545,7 +545,7 @@ class Ranges(unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (want, "Function", want), row)
                 kind = "Program" if name in ("nnan_drop", "nnan_self") else "FPProgram"
                 self.assertEqual(row["function"]["theorem"], f"GMIR.{kind}." + (
-                    "RefinesInRange Composition.old Composition.new" if want == PROVED else "RefutedInRange Refutation.old Refutation.new"))
+                    "RefinesInRangeOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)" if want == PROVED else "RefutedInRangeOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)"))
 
     def test_no_claim_without_a_theorem(self):
         """The renderer itself refuses a selection and the facts of a branch. Strict replay calls it with the document of the evidence."""
@@ -687,7 +687,7 @@ class Forgery(Forged, unittest.TestCase):
                 graphs = {s: json.loads((found[name] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
                 # With the digests of the other pair, so that Lean decides.
                 return region_program.check(dict(doc, graphs={s: digest(g) for s, g in graphs.items()}), graphs, jobs, contract=contract)
-            self.assertEqual(check("one")["theorem"], "GMIR.FPProgram.Refines Composition.old Composition.new")
+            self.assertEqual(check("one")["theorem"], "GMIR.FPProgram.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
             with self.assertRaises(region_program.Rejected):
                 check("other")
 

@@ -333,7 +333,7 @@ pair),
         # The new side cannot add the flag.
         row, path = self.diff("gains_nnan", ([*head, *fast("nsz", "%0"), *tail], [*head, *fast("nsz nnan", "%0"), *tail]), legal=True)
         self.assertEqual((row["status"], row["scope"], (row.get("function") or {}).get("status")), ("REFUTED", "Function", "REFUTED"), row)
-        self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), ("GMIR.FPProgram.Refuted Refutation.old Refutation.new", AXIOMS))
+        self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), ("GMIR.FPProgram.RefutedOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)", AXIOMS))
         answer, = region_replay.strict(path)["manifests"]
         self.assertEqual((answer["status"], answer["function"]["status"], answer["function"]["inputs"]),
                          ("ACCEPTED", "REFUTED", row["function"]["inputs"]))
@@ -552,7 +552,7 @@ pair),
         forever = [spin(new, False) for new in (False, True)]
         plain, _ = self.diff("spin", forever)
         self.assertEqual((plain["status"], plain["conclusion"], plain["function"]["theorem"]),
-                         ("PROVED", region_program.CONCLUSION, region_program.THEOREM))
+                         ("PROVED", region_program.CONCLUSION, region_program.RESTRICTED))
         open_row, open_path = self.diff("spin", forever, "--total")
         self.assertEqual((open_row["status"], open_row["conclusion"]), ("REGIONS_PROVED", TOTAL))
         self.assertIn("missing-rank", open_row["function"]["reason"])

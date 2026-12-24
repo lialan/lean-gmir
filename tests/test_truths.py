@@ -241,8 +241,8 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                     self.assertIs(allowed(run(source, given), run(target, given)), False, given)
 
     def test_the_claim_has_the_range(self):
-        for name, want in (("select_masked", "GMIR.Program.RefinesInRange "), ("select_free_wrong", "GMIR.Program.RefutedInRange "),
-                           ("branch_loop", "GMIR.Program.RefinesInRange "), ("uaddo", "GMIR.Program.Refines ")):
+        for name, want in (("select_masked", "GMIR.Program.RefinesInRangeOn "), ("select_free_wrong", "GMIR.Program.RefutedInRangeOn "),
+                           ("branch_loop", "GMIR.Program.RefinesInRangeOn "), ("uaddo", "GMIR.Program.RefinesOn ")):
             with self.subTest(name):
                 self.assertIn(want, self.rows[name]["function"]["theorem"])
         for name, (_, _, expected) in self.cases.items():

@@ -265,8 +265,8 @@ class Refinement(unittest.TestCase):
                     continue
                 for view in (row["function"], again["function"]):
                     self.assertEqual(view["status"], status)
-                    self.assertEqual(view["theorem"], ("¬ GMIR.Program.Refines Refutation.old Refutation.new"
-                                                       if ends else "GMIR.Program.Refines Composition.old Composition.new"))
+                    self.assertEqual(view["theorem"], ("¬ GMIR.Program.RefinesOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)"
+                                                       if ends else "GMIR.Program.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"))
                     if ends:
                         self.assertEqual(view["ends"], dict(old=ends[0], new=ends[1]))
                         self.assertEqual(view["assumptions"],
@@ -907,12 +907,8 @@ class Refinement(unittest.TestCase):
                     self.assertEqual(rows[name]["status"], "REFUTED", rows[name]["function"])
                     self.assertEqual(replayed[name]["function"]["status"], "REFUTED")
                     inputs = rows[name]["function"]["inputs"]
-                    # Omitted registers are poison. The return-only register
-                    # must be defined for the total contract.
-                    self.assertIn("$sgpr0", inputs)
-                    self.assertLessEqual(inputs.keys(), {"$sgpr0", "$vgpr0"})
-                    if mode == "total":
-                        self.assertIn("$vgpr0", inputs)
+                    # Both modes include the physical register read only on return.
+                    self.assertEqual(inputs.keys(), {"$sgpr0", "$vgpr0"})
         self.assertEqual({x["location"]: x["type"] for x in self.contract("kept_refuted")["entry"]["inputs"]},
                          {"$sgpr0": "i32", "$vgpr0": "i32"})
         for graph in self.graphs("kept_refuted").values():

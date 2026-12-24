@@ -304,7 +304,7 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                            ("frozen_register_255", "GMIR.ChoiceProgram.RefutedInRange"),
                            ("frozen_constant_128", "GMIR.ChoiceProgram.Refines")):
             with self.subTest(name):
-                self.assertIn(kind + " ", self.rows[name]["function"]["theorem"])
+                self.assertIn(kind + "On ", self.rows[name]["function"]["theorem"])
 
 
 class Combined(legal_pairs.Verified):
@@ -343,7 +343,7 @@ class Combined(legal_pairs.Verified):
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (expected, "Function", expected), row)
                 self.assertEqual(function["axioms"], AXIOMS)
                 claim = {PROVED: "RefinesInRange", REFUTED: "RefutedInRange"} if name.split("_")[-1] in self.RANGED else self.PLAIN
-                self.assertIn(f"{self.CLAIM}.{claim[expected]} ", function["theorem"])
+                self.assertIn(f"{self.CLAIM}.{claim[expected]}On ", function["theorem"])
 
 
 @fx.real_library_check
@@ -430,8 +430,8 @@ class Orders(Combined, unittest.TestCase):
         self.check()
 
     def test_a_claim_with_a_range_can_use_another_order(self):
-        for name, theorem, scheduled in (("constant", "GMIR.Program.Refines ", True), ("register", "GMIR.Program.RefinesInRange ", True),
-                                         ("product", "ChoiceProgram.RefinesInRange ", False)):
+        for name, theorem, scheduled in (("constant", "GMIR.Program.RefinesOn ", True), ("register", "GMIR.Program.RefinesInRangeOn ", True),
+                                         ("product", "ChoiceProgram.RefinesInRangeOn ", False)):
             with self.subTest(name):
                 path, = self.root.glob(f"run*/out/evidence/*-{name}/composition.json")
                 self.assertEqual("schedule" in loads(path.read_bytes()), scheduled)

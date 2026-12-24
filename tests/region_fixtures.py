@@ -198,7 +198,8 @@ def pairs():
     add("same_name_different_source", "%a = G_SUB %x, %y\n%r = G_XOR %a, %y", "%r = G_XOR #0, %y")
     add("suffix_mask", "%a = G_AND %x, #255\n%r = G_AND %a, #15", "%a = G_AND %x, #15\n%r = G_AND %a, #15")
     add("and_zero_forward", "%a = G_AND %x, #0\n%r = G_XOR %a, %y", "%r = G_XOR #0, %y")
-    add("and_zero_exchanged", "%r = G_XOR #0, %y", "%a = G_AND %x, #0\n%r = G_XOR %a, %y")
+    poison = "%p = nsw G_ADD %x, #1\n"
+    add("and_zero_exchanged", poison + "%r = G_XOR #0, %y", poison + "%a = G_AND %p, #0\n%r = G_XOR %a, %y")
     for count in (48, 70):
         steps = ["%n0 = G_ADD %x, #1"] + [f"%n{k} = G_ADD %n{k-1}, #1" for k in range(1, count)]
         add(f"changed_{count}", "\n".join(steps) + f"\n%r = G_XOR %n{count-1}, %y",

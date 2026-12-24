@@ -115,7 +115,7 @@ def query(graphs, contract, budget, check=True):
 
     part = contract.get("memory", {})
     if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract) or contract["events"]
-            or contract["admissible"] != {"and": []} or contract.get("placement")
+            or contract["conclusion"] != rules.REFINES or contract.get("placement")
             or part.get("accesses") != "modeled" or part["premises"] or part["frames"]):
         raise Unsupported("memory contract, premises or placement")
     sides, _ = region_memory.programs(graphs, contract, refute=True)
@@ -131,7 +131,7 @@ def query(graphs, contract, budget, check=True):
                 or any("lanes" in e for e in p.found.values()) or region_partial.joined_lanes(p, graphs[s])):
             raise Unsupported("memory choices or vector accesses")
     c = Circuit()
-    entry, ram = initial(c, contract, []), Entry(c, region_memory.read_blocks(sides["old"]))
+    entry, ram = initial(c, contract), Entry(c, region_memory.read_blocks(sides["old"]))
     for s, program in sides.items():
         try:
             order(program.blocks)

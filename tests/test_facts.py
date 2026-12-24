@@ -60,7 +60,8 @@ class Expectations(unittest.TestCase):
                 graphs, contract = pair((source, target))
                 programs = region_program.programs(graphs)
                 inputs = [(r["location"], region_program.width(r["type"])) for r in contract["entry"]["inputs"]]
-                model = region_cycle.Transfer(inputs).solve(programs["old"], programs["new"])
+                transfer = region_cycle.Transfer(inputs, region_program.admissible(contract))
+                model = transfer.solve(programs["old"], programs["new"])
                 self.assertEqual(bool(model), expected in (REFUTED, OPEN))
                 if model:
                     given = registers((None, None)) | model[0]

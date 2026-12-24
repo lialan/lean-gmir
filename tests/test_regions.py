@@ -171,9 +171,9 @@ class Batch(unittest.TestCase):
         # G_UNMERGE_VALUES is modeled (M02, docs/phase26/bit-composition.md): the high half is not the low half.
         self.expect("multi_result_wrong_slot", "REFUTED", 1, "REGION_REFUTED")
         self.expect("and_zero_forward", "PROVED", 1)
-        # The new side reads %x, which can be poison. The function has the same counterexample as the region (F27-045).
+        # The new side reads the possibly overflowing sum (F27-045).
         self.expect("and_zero_exchanged", "REFUTED", 1, "REGION_REFUTED")
-        self.assertIn("poison", json.dumps(self.region("and_zero_exchanged")["counterexample"]["witness"]))
+        self.assertEqual(self.rows["and_zero_exchanged"]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
 
     def test_masked_suffix(self):
         self.expect("suffix_mask", "PROVED", 1)
@@ -201,7 +201,7 @@ class Batch(unittest.TestCase):
         # Phase 2.6: both sides have the same undefined value, with one use. The theorem includes it, and the gap stays listed.
         row = self.rows["nondeterministic_value"]
         self.assertEqual((row["status"], row["coverage"], row["scope"]), ("PROVED", "partial", "Function"))
-        self.assertEqual(row["function"]["theorem"], "GMIR.ChoiceProgram.Refines Composition.old Composition.new")
+        self.assertEqual(row["function"]["theorem"], "GMIR.ChoiceProgram.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
         self.assertIn("nondeterministic-value", [g["name"] for g in row["gaps"]])
         # Matching volatile accesses still leave a function-level gap.
         row = self.rows["volatile_same"]

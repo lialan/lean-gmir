@@ -1,0 +1,234 @@
+{
+  "phase": "2.10",
+  "planSHA256": "62ad3a1ab9be45a7cc6c61b1eeb2c92a46b77e6842b5886a6ae75c38c6c206d2",
+  "idScheme": "210-L followed by the original plan line number",
+  "states": {
+    "pending": "No evidence recorded here",
+    "prepared": "Partial evidence only. Product acceptance remains open.",
+    "checked": "The stated row was checked."
+  },
+  "rows": [
+    {
+      "id": "210-L16",
+      "owner": "B",
+      "subject": "Unified entry",
+      "state": "prepared",
+      "evidence": [
+        "docs/phase210/entry-contract.md",
+        "docs/phase210/withdrawn.md",
+        "tests/test_entry_contract.py"
+      ]
+    },
+    {
+      "id": "210-L66",
+      "owner": "B",
+      "subject": "Physical inputs",
+      "state": "prepared",
+      "evidence": [
+        "region-core/python/region_core/profiles.py",
+        "tests/test_semantic_profiles.py"
+      ]
+    },
+    {
+      "id": "210-L67",
+      "owner": "B",
+      "subject": "Poison and undef",
+      "state": "prepared",
+      "evidence": [
+        "tests/test_symbolic.py",
+        "tests/test_choice_production.py"
+      ],
+      "expected": "Distinguish poison and undef from ISA bits"
+    },
+    {
+      "id": "210-L80",
+      "owner": "B",
+      "subject": "Program.RefinesOn and Total",
+      "state": "checked",
+      "evidence": [
+        "GMIR/EntryContract.lean",
+        "GMIR/Total.lean"
+      ],
+      "expected": "Keep Program.RefinesOn and source termination for total"
+    },
+    {
+      "id": "210-L81",
+      "owner": "B",
+      "subject": "ChoiceProgram.RefinesOn",
+      "state": "checked",
+      "evidence": [
+        "GMIR/Choice.lean",
+        "GMIR/EntryContract.lean"
+      ],
+      "expected": "Keep quantified shared choices"
+    },
+    {
+      "id": "210-L82",
+      "owner": "B",
+      "subject": "MemoryProgram entry",
+      "state": "checked",
+      "evidence": [
+        "GMIR/MemoryProgram.lean",
+        "GMIR/MemoryRefute.lean"
+      ]
+    },
+    {
+      "id": "210-L83",
+      "owner": "B",
+      "subject": "FPProgram entry",
+      "state": "checked",
+      "evidence": [
+        "GMIR/FPProgram.lean",
+        "GMIR/FPRefute.lean",
+        "GMIR/FPMemory.lean"
+      ]
+    },
+    {
+      "id": "210-L159",
+      "owner": "B",
+      "subject": "Physical live-ins",
+      "state": "prepared",
+      "evidence": [
+        "region-core/python/region_core/contract.py",
+        "tests/test_entry_contract.py"
+      ]
+    },
+    {
+      "id": "210-L160",
+      "owner": "B",
+      "subject": "COPY from physical",
+      "state": "prepared",
+      "evidence": [
+        "tests/RegionEntryContract.lean",
+        "tests/test_entry_contract.py"
+      ]
+    },
+    {
+      "id": "210-L161",
+      "owner": "B",
+      "subject": "COPY from virtual",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Scalar.lean",
+        "tests/test_symbolic.py"
+      ]
+    },
+    {
+      "id": "210-L162",
+      "owner": "B",
+      "subject": "Implicit definitions and explicit undef",
+      "state": "prepared",
+      "evidence": [
+        "tests/choice_cases.py",
+        "tests/test_choice_production.py"
+      ]
+    },
+    {
+      "id": "210-L163",
+      "owner": "B",
+      "subject": "Dynamic freeze sharing",
+      "state": "prepared",
+      "evidence": [
+        "tests/test_symbolic.py",
+        "tests/context_choice_cases.py"
+      ]
+    },
+    {
+      "id": "210-L164",
+      "owner": "B",
+      "subject": "Region and PHI boundaries",
+      "state": "prepared",
+      "evidence": [
+        "tests/test_symbolic.py",
+        "tests/test_joins.py",
+        "tests/test_vector_flow.py"
+      ]
+    },
+    {
+      "id": "210-L165",
+      "owner": "B",
+      "subject": "Aliased storage",
+      "state": "prepared",
+      "evidence": [
+        "region-core/python/region_core/storage.py",
+        "tests/test_entry_contract.py"
+      ]
+    },
+    {
+      "id": "210-L171",
+      "owner": "B",
+      "subject": "Bindings from both snapshots",
+      "state": "prepared",
+      "evidence": [
+        "region-core/python/region_core/contract.py",
+        "region-core/schema/ComparisonContract.v2.json",
+        "tests/test_entry_contract.py"
+      ]
+    },
+    {
+      "id": "210-L172",
+      "owner": "B",
+      "subject": "Entry and restriction of full-domain proofs",
+      "state": "prepared",
+      "evidence": [
+        "region-core/lean/RegionCore/EntryContract.lean",
+        "GMIR/EntryContract.lean",
+        "integration/region_program.py",
+        "integration/regions.py"
+      ]
+    },
+    {
+      "id": "210-L173",
+      "owner": "B",
+      "subject": "Memory, FP and choice quantifiers",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/EntryContract.lean",
+        "GMIR/MemoryProgram.lean",
+        "GMIR/FPMemory.lean",
+        "tests/test_range_facts.py"
+      ]
+    },
+    {
+      "id": "210-L174",
+      "owner": "B",
+      "subject": "Witness admissibility",
+      "state": "prepared",
+      "evidence": [
+        "integration/region_program.py",
+        "integration/region_memory.py",
+        "GMIR/FPRefute.lean",
+        "GMIR/FPMemoryRefute.lean",
+        "tests/RegionEntryContract.lean"
+      ]
+    },
+    {
+      "id": "210-L175",
+      "owner": "B",
+      "subject": "Symbolic and fallback agreement",
+      "state": "prepared",
+      "evidence": [
+        "integration/symbolic_program.py",
+        "integration/symbolic_memory.py",
+        "integration/region_memory_search.py",
+        "integration/symbolic_float.py",
+        "integration/symbolic_float_memory.py",
+        "integration/region_cycle.py",
+        "tests/test_entry_contract.py"
+      ]
+    },
+    {
+      "id": "210-L176",
+      "owner": "B",
+      "subject": "Internal poison",
+      "state": "prepared",
+      "evidence": [
+        "tests/test_fields.py",
+        "tests/test_symbolic.py",
+        "tests/vector_cases.py",
+        "docs/phase210/withdrawn.md"
+      ]
+    }
+  ],
+  "validation": "Lean build and RegionEntryContract checked. CI pending."
+}

@@ -68,9 +68,10 @@ a negative number, gives no verdict.
 
 If an operand is poison, the complete result is poison. Thus the replacement of a direct use of `%b`
 by an insertion of `%b` and an extraction is not a refinement of the local statement, because the new code also reads
-the base value. The default contract of a function permits poison in an input register, so the function does not
-refine either. It is `REFUTED` with a [poison input](facts.md#poison-inputs) (`READS_MORE` in
-[field_cases.py](../../tests/field_cases.py)).
+the base value. The [entry contract](../phase210/entry-contract.md) now requires a
+defined physical input. The five `READS_MORE` controls in
+[field_cases.py](../../tests/field_cases.py) create the poison base with
+`nsw G_ADD` at signed overflow.
 
 ## Tests
 

@@ -656,8 +656,9 @@ def FPMemoryProgram.refutes (C : MemoryContract) (old new : FPMemoryProgram) (w 
       w.coins 0 (symEntry w.regs) (symBytes m) 1
 
 /-- **Soundness of refutation**, for each `FPEnv` in which a rewrite flag of one instruction alone permits nothing. -/
-theorem FPMemoryProgram.refuted_of_refutes {C : MemoryContract} {old new : FPMemoryProgram} {w : MemoryWitness} {trap : Bool}
-    (h : FPMemoryProgram.refutes C old new w trap = true) : old.RefutedIdle C new := by
+theorem FPMemoryProgram.refutedOn_of_refutes {C : MemoryContract} {old new : FPMemoryProgram} {w : MemoryWitness} {trap : Bool}
+    {A : Regs → Prop} (legal : A (entryRegs w.regs))
+    (h : FPMemoryProgram.refutes C old new w trap = true) : old.RefutedIdleOn C new A := by
   simp only [FPMemoryProgram.refutes, Bool.and_eq_true] at h
   obtain ⟨seen, h⟩ := h
   intro env idle r
@@ -674,7 +675,7 @@ theorem FPMemoryProgram.refuted_of_refutes {C : MemoryContract} {old new : FPMem
   | undef =>
     have all := symOldMemory_ok idle (ρ0 := ρ) (P := fun _ => True) (fun _ _ _ _ _ _ _ _ => trivial) (x := ⟨entryRegs w.regs, _⟩)
       (.refl ρ) st' (mem.grow g) src
-    obtain ⟨s, hs, al⟩ := (r (w.entry C) entry).2 (.ub []) be
+    obtain ⟨s, hs, al⟩ := (r (w.entry C) ⟨legal, entry⟩).2 (.ub []) be
     obtain ⟨o, eq, _⟩ := all.returns s hs
     rw [eq] at al
     exact al
@@ -683,9 +684,13 @@ theorem FPMemoryProgram.refuted_of_refutes {C : MemoryContract} {old new : FPMem
     have all := symOldMemory_ok idle (ρ0 := ρ) (P := fun o => ¬ MemoryObsRefines C o o') (fun ρ' g' tag' xs o c eo hx al =>
       SEnd.clash_ok (g'.get st'.zero) eo hx et (hy.grow g') c (al.probed seen)) (x := ⟨entryRegs w.regs, _⟩)
       (.refl ρ) st' (mem.grow g) src
-    obtain ⟨s, hs, al⟩ := (r (w.entry C) entry).2 (.ret [] o') bn
+    obtain ⟨s, hs, al⟩ := (r (w.entry C) ⟨legal, entry⟩).2 (.ret [] o') bn
     obtain ⟨o, eq, no⟩ := all.returns s hs
     rw [eq] at al
     exact no (al : ([] : List Empty) = [] ∧ MemoryObsRefines C o o').2
+
+theorem FPMemoryProgram.refuted_of_refutes {C : MemoryContract} {old new : FPMemoryProgram} {w : MemoryWitness} {trap : Bool}
+    (h : FPMemoryProgram.refutes C old new w trap = true) : old.RefutedIdle C new :=
+  fun env idle r => FPMemoryProgram.refutedOn_of_refutes (A := fun _ => True) trivial h env idle (fun z hz => r z hz.2)
 
 end GMIR

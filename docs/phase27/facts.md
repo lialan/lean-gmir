@@ -108,10 +108,10 @@ counterexample that no execution reaches is not a refutation.
 
 ### Poison inputs
 
-An entry register can be poison. The search tries such an input only if no defined input shows a difference, one register at a
-time. The counterexample names no value for this register, and Lean checks it as each other counterexample. A total claim
-gets no poison input, because its admissible states can exclude it. A counterexample must not depend on how far a poison lane
-spreads in a bitcast ([vector operations](vector-operations.md#bit-conversions)).
+Under [gmir-entry-v2](../phase210/entry-contract.md) every ordinary physical
+live-in has defined bits. A virtual input, a region operand or a value produced
+by an instruction can still be poison. A counterexample must not depend on how
+far a poison lane spreads in a bitcast ([vector operations](vector-operations.md#bit-conversions)).
 
 ## Limits
 
@@ -150,7 +150,7 @@ batch A for all cases, 27A01 to 27A18.
 `wrap_empty` has an empty range on an edge that no execution takes. The premises of its local
 statement are false, and this gives the proof. `late_division` (27A07, the correct direction of
 `early_division`) is a correct pair, and the test accepts any result for it except `REFUTED`. The other directions `self_division_free_back` and `three_back`
-are `REFUTED`, and so is `power_of_two_back`, which is wrong only for a poison divisor
+are `REFUTED`, and so is `power_of_two_back`, where unsigned overflow now creates a poison divisor
 ([poison inputs](#poison-inputs)).
 
 A fact ends at an instruction that writes its registers (`RegionFacts.fact_dies`), and a changed

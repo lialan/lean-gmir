@@ -459,8 +459,8 @@ class Reading(Transfer):
         pass
 
 
-def refute_choices(source, target, inputs):
-    found = Transfer(inputs).solve(source, target)
+def refute_choices(source, target, inputs, required=()):
+    found = Transfer(inputs, required).solve(source, target)
     if found:
         given, fuel, coins, kind, _ = found
         return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=kind, coins=coins))
@@ -473,13 +473,13 @@ def refute_integer(graphs, contract, *, budget):
     if not sides["old"].CHOICES or sides["old"].FLOATS:
         return dict(status="unsupported", reason="requires integer choices")
     if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract) or
-            contract["conclusion"] != rules.REFINES or contract["admissible"] != {"and": []} or
+            contract["conclusion"] != rules.REFINES or
             contract["events"] or contract.get("placement") or
             contract.get("memory", {}).get("accesses", "none") != "none"):
         return dict(status="unsupported", reason="unsupported integer choice contract")
     inputs = [(x["location"], width(x["type"])) for x in contract["entry"]["inputs"]]
     try:
-        found = refute_choices(sides["old"], sides["new"], inputs)
+        found = refute_choices(sides["old"], sides["new"], inputs, admissible(contract))
     except Exhausted as exc:
         reason = str(exc)
     else:
@@ -501,5 +501,5 @@ def refute(graphs, contract):
     if sides["old"].CHOICES:
         raise Exhausted("cycle proof requires deterministic transfer")
     inputs = [(x["location"], width(x["type"])) for x in contract["entry"]["inputs"]]
-    defined = admissible(contract) if contract["conclusion"] == rules.TOTAL else ()
+    defined = admissible(contract)
     return Transfer(inputs, defined).solve(sides["old"], sides["new"], cycles=True)

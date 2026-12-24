@@ -764,10 +764,10 @@ class FPProgram(ChoiceProgram):
         # entry per instruction and must use its own kernel check on replay.
         if not entry and fuel == 1 and coins == "[[]]" and (bound := square_bound(self, new)):
             index, proof = bound
-            return (f"theorem top : old.Refuted new := FPSquare.refuted (entryRegs []) {coins} {index} "
+            return (f"theorem top : old.RefutedOn new (EntryContract.Holds inputs) := FPSquare.refutedOn (entryRegs []) {coins} {index} legal "
                     f"(fun env ns => {proof})")
-        return (f"theorem top : old.Refuted new := FPProgram.refuted_of_refutes (z := {lean_list(entry)}) "
-                f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+        return (f"theorem top : old.RefutedOn new (EntryContract.Holds inputs) := FPProgram.refutedOn_of_refutes (z := {lean_list(entry)}) "
+                f"(fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)")
 
     def at(self, env):
         """`FPProgram.at`: the program that region_choice.py can execute."""

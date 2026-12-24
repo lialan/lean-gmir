@@ -112,8 +112,8 @@ def tables():
     import shift_cases
     import test_multi_result
     import test_regions
-    plain = dict(regions=test_regions.cases(), refinement=refinement_cases.build(), choice=choice_cases.build(),
-                 flows=choice_flows.build(), flags=flag_cases.build(), shifts=shift_cases.build(),
+    plain = dict(regions=test_regions.cases(), refinement=refinement_cases.build(), choice=choice_cases.production(choice_cases.build()),
+                 flows=choice_cases.production(choice_flows.build()), flags=flag_cases.build(), shifts=shift_cases.build(),
                  divisions=division_cases.build(), control=control_cases.build(), bits=bit_cases.build(),
                  results=test_multi_result.cases(), floats=float_reject_cases.build(), facts=fact_cases.build(),
                  scalar=scalar_cases.build(), scalar_several=scalar_cases.several())

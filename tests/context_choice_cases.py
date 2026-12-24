@@ -73,4 +73,9 @@ def build():
     # Two observations of one freeze are equal. Two freezes can give two values.
     out["freeze_pair"] = PAIR.format(other="f"), PAIR.format(other="g"), REFUTED
     out["freeze_pair_back"] = PAIR.format(other="g"), PAIR.format(other="f"), PROVED
+    # The negative pairs exercise two independent choices on a poison operand.
+    poison = "%base:_(i2) = COPY $vgpr0\n%width:_(i2) = G_CONSTANT i2 2\n%x:_(i2) = G_SHL %base, %width(i2)"
+    for name in ("freeze_independent", "freeze_exchanged", "freeze_pair"):
+        a, b, expected = out[name]
+        out[name] = a.replace("%x:_(i2) = COPY $vgpr0", poison), b.replace("%x:_(i2) = COPY $vgpr0", poison), expected
     return {name: (a.splitlines(), b.splitlines(), expected) for name, (a, b, expected) in out.items()}

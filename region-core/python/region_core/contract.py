@@ -143,6 +143,15 @@ def memory_gaps(contract):
     return [] if accesses == "none" or accesses == "modeled" and observes_memory(contract) else ["memory-semantics"]
 
 
+def origin(location):
+    """Only ordinary physical locations (including projected lanes) have frozen entry bits."""
+    if location.startswith(("$object.", "$src_")):
+        return "synthetic"
+    if location.startswith("$"):
+        return "physicalLiveIn"
+    return "virtualLiveIn"
+
+
 def interface(old, new, *, conclusion=REFINES, memory=None, placement=None):
     """Derive inputs and ordered observations from both graphs.
 
@@ -158,7 +167,7 @@ def interface(old, new, *, conclusion=REFINES, memory=None, placement=None):
         if any(used):
             for g in (old, new):
                 require(g.locations.get(loc, ty) == ty, "entry input type " + loc)
-            inputs.append(dict(slot=len(inputs), location=loc, type=ty,
+            inputs.append(dict(slot=len(inputs), location=loc, type=ty, origin=origin(loc),
                                old="entry/" + loc if used[0] else None, new="entry/" + loc if used[1] else None))
     require(len(old.exits) == len(new.exits), "observation exits")
     observations = []
@@ -171,9 +180,10 @@ def interface(old, new, *, conclusion=REFINES, memory=None, placement=None):
     require(memory is None or type(memory) is dict and memory and memory.get("observed", True), "contract.memory")
     require(observations or memory and memory.get("observed"), "no observable output")
     require(conclusion in (REFINES, TOTAL), "contract.conclusion")
-    # `admissible` is a conjunction of conditions on the entry state. The empty one admits each
-    # state. The total conclusion holds on the entry states where each input is defined.
-    admissible = {"and": [] if conclusion == REFINES else [dict(defined=x["slot"]) for x in inputs]}
+    # The profile constrains physical inputs on either side. Total additionally requires
+    # all remaining inputs to be defined and the source to return.
+    admissible = {"and": [dict(defined=x["slot"]) for x in inputs
+                          if x["origin"] == "physicalLiveIn" or conclusion == TOTAL]}
     return dict(direction=DIRECTION, conclusion=conclusion, admissible=admissible, entry=dict(inputs=inputs),
                 observations=observations, events=[], graphs=dict(old=old.digest, new=new.digest),
                 **{k: v for k, v in dict(memory=memory, placement=placement).items() if v is not None})

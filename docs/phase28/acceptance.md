@@ -195,9 +195,10 @@ The reader compares the same indexed captures with D. It reports each of the 38 
 - 31 loads reach the composer, which leaves block 0 open. Four `v3s16_align8` loads in constant, global, local and private
   memory lose a local refutation. A free padding lane gives `nondeterministic-value`, and function composition reports
   `unmodeled-memory-width: bb.0/1`. No function claim was lost.
-- `test_store_global_v4s8_align1`, `align2` and `align4` change from `UNKNOWN` to `REFUTED`. The original store defines
-  byte zero. The other three lanes are poison. Packing with `G_AND`, `G_SHL` and `G_OR` propagates poison to the entire
-  word. The witness check follows the graph dependencies and requires an observed byte that was defined before packing.
+- In this historical run `test_store_global_v4s8_align1`, `align2` and `align4` changed from `UNKNOWN` to
+  `REFUTED`. Packing propagated three poison input lanes to the entire word and lost byte zero.
+  [Phase 2.10](../phase210/packing.md#previous-refutations) withdraws these witnesses under `gmir-entry-v2`.
+  A new function proof is required for each store.
 
 ### Claims with a condition
 

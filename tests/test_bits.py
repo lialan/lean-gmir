@@ -239,7 +239,7 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                 self.assertEqual(row["function"]["status"], want)
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 # A function with a choice site has the claim of the choice model (docs/phase26/choices.md).
-                claim = "GMIR.{0}.Refines {1}.old {1}.new".format(
+                claim = "GMIR.{0}.RefinesOn {1}.old {1}.new (GMIR.EntryContract.Holds {1}.inputs)".format(
                     "ChoiceProgram" if name.startswith("undef_") else "Program",
                     "Composition" if want == "PROVED" else "Refutation")
                 self.assertEqual(row["function"]["theorem"], claim if want == "PROVED" else "¬ " + claim)

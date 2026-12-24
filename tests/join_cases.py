@@ -154,7 +154,10 @@ def poison(out):
     may = "%v = nuw G_ADD %x, #1\n%r = G_AND %v, #0" + TAIL
     straight(out, "zero_of_poison", may, "%r = G_CONSTANT i32 0" + TAIL, PROVED, REFUTED)
     defined = may.replace("nuw ", "")
-    straight(out, "zero_of_value", defined, "%r = G_CONSTANT i32 0" + TAIL, PROVED, REFUTED)
+    zero = "%r = G_CONSTANT i32 0" + TAIL
+    out["zero_of_value"] = fx.block(defined, "%s"), fx.block(zero, "%s"), PROVED
+    propagated = "%p = nsw G_ADD %x, #1\n" + defined.replace("%x", "%p")
+    out["zero_of_value_back"] = fx.block(zero, "%s"), fx.block(propagated, "%s"), REFUTED
     # The observation is a branch: a branch on poison is undefined behavior.
     test = "%v:_(i32) = {}G_ADD %x, %one\n%n:_(i32) = G_AND %v, %zero\n%c:_(i1) = G_ICMP intpred(eq), %n(i32), %zero\n"
     known = "%c:_(i1) = G_CONSTANT i1 true\n"

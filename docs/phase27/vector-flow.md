@@ -148,13 +148,12 @@ For 27C20, the verdicts of the scalar suites (`test_flags`, `test_shifts`,
   stores a meaning ([forms.md](../phase28/forms.md), [stores.md](../phase28/stores.md)).
 - A refutation of a function with choices examines each choice of the old side. The pairs
   use frozen values of 2 bits, so that this is complete.
-- A lane of an entry register can be poison. The AMDGPU legalizer often converts `<2 x s16>`
-  to `s32`, and then one poison lane makes the complete `s32` poison
-  ([vector-operations.md](vector-operations.md#bit-conversions)). So a legal lowering of a
-  shuffle can be `REFUTED` or `REGIONS_REFUTED` with an input that has a poison lane: in
-  `legalize-shuffle-vector.s16.mir` of LLVM, 18 of 96 functions are `REFUTED`, with and
-  without stage 27-C, and the input of each of these refutations has a poison lane.
-  `REGIONS_REFUTED` is a claim about the lane statement alone.
+- The historical run of `legalize-shuffle-vector.s16.mir` reported 18 of 96
+  functions as `REFUTED` with a poison physical lane. [Stage B](../phase210/entry-contract.md)
+  withdraws those witnesses. LLVM vector lanes of an ordinary physical input
+  all have defined bits. The lane statement alone can still have a poison
+  operand. In the split-choice controls an oversized shift creates poison.
+
 - 17 opcodes have no proof here, because their meaning depends on the LLVM revision
   ([vector-operations.md](vector-operations.md)). They have a refutation.
 

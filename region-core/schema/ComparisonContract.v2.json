@@ -29,6 +29,13 @@
       "list": {
        "object": {
         "location": "str",
+        "origin": {
+         "enum": [
+          "physicalLiveIn",
+          "virtualLiveIn",
+          "synthetic"
+         ]
+        },
         "new": {
          "nullable": "str"
         },
@@ -234,6 +241,11 @@
      }
     },
     "optional": {
+     "readExtent": {
+      "enum": [
+       "source-load-readable-through-alignment"
+      ]
+     },
      "copied": {
       "enum": [
        true

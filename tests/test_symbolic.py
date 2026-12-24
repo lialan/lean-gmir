@@ -273,8 +273,11 @@ bb.2:
             "%x:_", "%z:_(i32) = G_CONSTANT i32 0\n%x:_")
         constant = scalar("%r:_(i32) = G_CONSTANT i32 0")
         answer = symbolic.refute(*programs(constant, flag), budget=BUDGET)
+        self.assertEqual(answer["status"], "none", answer)
+        internal = flag.replace("%r:_", "%p:_(i32) = nsw G_ADD %x, %x\n%r:_").replace("G_AND %x", "G_AND %p")
+        answer = symbolic.refute(*programs(constant, internal), budget=BUDGET)
         self.assertEqual(answer["status"], "candidate", answer)
-        self.assertEqual(answer["inputs"], {})
+        self.assertIn("$vgpr0", answer["inputs"])
         defined = programs(constant, flag, conclusion=contract.TOTAL)
         self.assertEqual(symbolic.refute(*defined, budget=BUDGET)["status"], "none")
 
@@ -311,7 +314,8 @@ bb.2:
             self.assertEqual(result["status"], status, result)
 
     def test_freeze_sharing(self):
-        shared = scalar("""%a:_(i32) = COPY $vgpr0
+        shared = scalar("""%raw:_(i32) = COPY $vgpr0
+%a:_(i32) = nsw G_ADD %raw, %raw
 %x:_(i1) = G_TRUNC %a(i32)
 %p:_(i1) = G_FREEZE %x
 %d:_(i1) = G_XOR %p, %p
@@ -319,7 +323,7 @@ bb.2:
         independent = shared.replace("%d:_", "%q:_(i1) = G_FREEZE %x\n%d:_").replace("%p, %p", "%p, %q")
         answer = symbolic.refute(*programs(shared, independent), budget=BUDGET)
         self.assertEqual(answer["status"], "candidate", answer)
-        self.assertEqual(answer["inputs"], {})
+        self.assertIn("$vgpr0", answer["inputs"])
         self.assertEqual(symbolic.refute(*programs(independent, shared), budget=BUDGET)["status"], "none")
 
 
@@ -403,7 +407,7 @@ class Historical(unittest.TestCase):
                    names=dict(new=sides["new"].names), kill=[list(x) for x in sorted(kill)],
                    relations=[dict(pairs=[], oldConst=[], newConst=[])], gamma=[0], blocks=[dict(steps=[step])])
         facts = region_program.check(doc, docs, {"local": (cert, text.encode())}, contract=rules)
-        self.assertEqual(facts["theorem"], "GMIR.Program.Refines Composition.old Composition.new")
+        self.assertEqual(facts["theorem"], "GMIR.Program.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
         self.assertLessEqual(set(facts["axioms"]), set(region_program.AXIOMS))
 
 
@@ -465,8 +469,8 @@ S_ENDPGM 0, implicit $vgpr1"""
         self.assertEqual(answer["inputs"]["$vgpr0"], int(local["witness"]["%x0"][0], 16))
 
     def test_merged_register(self):
-        # One predecessor writes zero and the other passes through the entry
-        # register. Only the latter can supply poison to the masked target.
+        # One predecessor writes zero. The other passes an internal sum
+        # through the physical register. The merge does not freeze it.
         head = """bb.0:
 successors: %bb.1, %bb.2
 %x:_(i32) = COPY $vgpr0
@@ -485,6 +489,7 @@ bb.3:
 %v:_(i32) = COPY $vgpr1
 %z:_(i32) = G_CONSTANT i32 0
 """
+        head = head.replace("%t:_", "%y:_(i32) = COPY $vgpr1\n%p:_(i32) = nsw G_ADD %y, %y\n$vgpr1 = COPY %p(i32)\n%t:_")
         graphs, rules = programs(head + scalar("%r:_(i32) = COPY %z"), head + scalar("%r:_(i32) = G_AND %v, %z"))
         region, dag, _ = region_pair(graphs, rules)
         self.assertEqual(region["entry"]["inputs"][0]["new"], "merge/bb.3/$vgpr1")
@@ -493,7 +498,7 @@ bb.3:
         answer = symbolic.refute_path(graphs, rules, region, local, budget=BUDGET)
         self.assertEqual(answer["status"], "candidate", answer)
         self.assertEqual(answer["inputs"]["$vgpr0"] & 1, 1)
-        self.assertNotIn("$vgpr1", answer["inputs"])
+        self.assertIn("$vgpr1", answer["inputs"])
 
     def test_guarded_write(self):
         # RegionCore names guarded writes separately. The current Program
@@ -571,11 +576,12 @@ S_ENDPGM 0, implicit $vgpr1
 bb.2:
 $vgpr1 = COPY %r(i32)
 S_ENDPGM 0, implicit $vgpr1"""
+        old = old.replace("%x:_(i32) = COPY $vgpr0", "%a:_(i32) = COPY $vgpr0\n%x:_(i32) = nsw G_ADD %a, %a")
         new = old.replace("G_BRCOND %z", "G_BRCOND %t")
         result = symbolic.refute(*programs(old, new), budget=BUDGET)
         self.assertEqual(result["status"], "candidate", result)
         self.assertEqual(result["ends"]["new"]["kind"], "undefined")
-        self.assertEqual(result["inputs"], {})
+        self.assertIn("$vgpr0", result["inputs"])
 
 
 class Encoding(unittest.TestCase):
@@ -662,7 +668,8 @@ S_ENDPGM 0"""
     def test_target_read_after_poison_store(self):
         import symbolic_memory
         head = """%p:_(p1) = COPY $vgpr2_vgpr3
-%x:_(i32) = COPY $vgpr0
+%a0:_(i32) = COPY $vgpr0
+%x:_(i32) = nsw G_ADD %a0, %a0
 G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)
 """
         # The return values can disagree only on poison. The extra target
@@ -672,7 +679,7 @@ G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)
         load = "%a:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)\n"
         answer = symbolic_memory.refute(*programs(head + result, head + mask), budget=BUDGET)
         self.assertEqual(answer["status"], "candidate", answer)
-        self.assertNotIn("$vgpr0", answer["inputs"])
+        self.assertIn("$vgpr0", answer["inputs"])
         answer = symbolic_memory.refute(*programs(head + result, head + load + mask), budget=BUDGET)
         self.assertEqual(answer["status"], "none", answer)
 

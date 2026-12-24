@@ -82,7 +82,7 @@ class Production(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        cls.cases = {**choice_cases.build(), **choice_flows.build()}
+        cls.cases = choice_cases.production({**choice_cases.build(), **choice_flows.build()})
         assert len(cls.cases) == len(choice_cases.build()) + len(choice_flows.build())
         names = list(cls.cases)
 
@@ -102,7 +102,7 @@ class Production(unittest.TestCase):
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                  ("ACCEPTED", want, want))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
-                claim = "GMIR.ChoiceProgram.Refines {0}.old {0}.new".format("Composition" if want == PROVED else "Refutation")
+                claim = "GMIR.ChoiceProgram.RefinesOn {0}.old {0}.new (GMIR.EntryContract.Holds {0}.inputs)".format("Composition" if want == PROVED else "Refutation")
                 self.assertEqual(row["function"]["theorem"], claim if want == PROVED else "¬ " + claim)
 
     def evidence(self, name):
@@ -288,7 +288,7 @@ class Forgery(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        run_pairs(root / "0", {name: {**choice_cases.build(), **choice_flows.build()}[name]})
+        run_pairs(root / "0", {name: choice_cases.production({**choice_cases.build(), **choice_flows.build()})[name]})
         out = root / "0/out"
         source, = out.glob(f"evidence/*-{name}")
 
@@ -393,7 +393,11 @@ class Verifier(unittest.TestCase):
 
         The model pin checks the liveness of physical registers by default. An older llc needs the explicit property.
         """
-        cases = choice_flows.build()
+        cases = choice_cases.production(choice_flows.build())
+        original = choice_cases.build()
+        for name, pair in choice_cases.production(original).items():
+            if pair != original[name]:
+                cases[name] = tuple(legal_mir.wide(side) for side in pair[:2])
         with tempfile.TemporaryDirectory() as tmp:
             def verify(text):
                 path = Path(tmp) / "input.mir"

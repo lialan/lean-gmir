@@ -396,11 +396,12 @@ def separation(c, left, right):
     return goal, returns
 
 
-def solve(source, target, inputs, budget):
+def solve(source, target, inputs, budget, required=()):
     if rp.shared_storage(name for name, _ in inputs):
         raise Unsupported("overlapping entry registers")
     c, selectors = Circuit(), []
-    entry = {name: ((w, rp.location(name)), Value(c.word(w), c.fresh())) for name, w in inputs}
+    entry = {name: ((w, rp.location(name)), Value(c.word(w), -1 if (w, rp.location(name)) in required else c.fresh()))
+             for name, w in inputs}
     regs = dict(entry.values())
     left = list(execute(c, source, regs))
     right = list(execute(c, target, regs, selectors))
@@ -418,7 +419,7 @@ def solve(source, target, inputs, budget):
 
 def propose(sides, contract, budget, *, use_bound=True):
     if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract)
-            or contract["conclusion"] != rules.REFINES or contract["admissible"] != {"and": []}
+            or contract["conclusion"] != rules.REFINES
             or contract["events"] or contract.get("placement")
             or contract.get("memory", {}).get("accesses", "none") != "none"):
         raise Unsupported("non-scalar or restricted contract")
@@ -427,7 +428,7 @@ def propose(sides, contract, budget, *, use_bound=True):
         # The target literal needs no choices. The kernel quantifies over every source choice.
         ends = dict(old=dict(kind="returns", fuel=1, every=True), new=dict(kind="returns", coins=[[]]))
         return dict(status="candidate", inputs={}, ends=ends, facts={}, square=True)
-    found = solve(sides["old"], sides["new"], inputs, budget)
+    found = solve(sides["old"], sides["new"], inputs, budget, rp.admissible(contract))
     if found is None:
         return dict(status="none", reason="no separating observation under the witness constraint")
     given, ends = found

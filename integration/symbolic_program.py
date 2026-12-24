@@ -266,7 +266,8 @@ def universal(c, goal, variables):
     return goal
 
 
-def initial(c, contract, required):
+def initial(c, contract):
+    required = set(rp.admissible(contract))
     entry = {}
     for item in contract["entry"]["inputs"]:
         name, w = item["location"], rp.width(item["type"])
@@ -308,13 +309,10 @@ def propose(graphs, contract, budget, path, use_bound=True):
             raise Unsupported("floating-point path binding")
         from symbolic_float import propose as float_proposal
         return float_proposal(sides, contract, budget, use_bound=use_bound)
-    required = []
-    if contract["conclusion"] == rules.TOTAL and not choices:
-        required = rp.admissible(contract)
-    elif contract["conclusion"] != rules.REFINES or contract["admissible"] != {"and": []}:
+    if contract["conclusion"] != rules.REFINES and (choices or contract["conclusion"] != rules.TOTAL):
         raise Unsupported("admissibility or choice conclusion")
     c = Circuit()
-    entry = initial(c, contract, required)
+    entry = initial(c, contract)
     whole = region_partial.joined_lanes(sides["new"], graphs["new"])
     old = Execution(c, sides["old"], graphs["old"], entry, unroll=path is None)
     new = Execution(c, sides["new"], graphs["new"], entry, unroll=path is None, whole=whole)

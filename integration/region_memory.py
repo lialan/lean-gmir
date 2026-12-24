@@ -81,7 +81,7 @@ from region_core.contract import REFINES
 from region_core.storage import clashing
 from region_float import floating, is_fp
 from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
-                            lean_list, lean_term, location, run_lean, target, triples, width)
+                            lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
 from target import byte_order
 
 ACCESS = re.compile(
@@ -1074,7 +1074,7 @@ def program_type(sides):
 
 
 def statement(memory, claim="Refines", kind="MemoryProgram"):
-    return f"GMIR.{kind}.{claim} {lean_contract(memory)} Memory.old Memory.new"
+    return f"GMIR.{kind}.{claim}On {lean_contract(memory)} Memory.old Memory.new (GMIR.EntryContract.Holds Memory.inputs)"
 
 
 def require_proof_scope(graphs, sides):
@@ -1102,8 +1102,12 @@ def render(doc, graphs, request, certificates=None):
     ranges = range_lines(sides)
     # With an operation that has a range, the claim holds in each reading of a poison operand.
     head, out = proof_lines(doc, sides, memory, "Memory", certificates, bool(ranges), ranges)
-    claim = statement(memory, "RefinesInRange" if ranges else "Refines", program_type(sides))
-    out = [*head, *out, TRAILER.format(statement="_root_." + claim), SUMMARY]
+    name, kind = "RefinesInRange" if ranges else "Refines", program_type(sides)
+    claim = statement(memory, name, kind)
+    out += ["namespace Memory", *lean_entry(request),
+            f"theorem restricted : old.{name}On contract new (EntryContract.Holds inputs) := {kind}.{name}.restrict top",
+            "end Memory"]
+    out = [*head, *out, TRAILER.format(statement="_root_." + claim).replace("Memory.top", "Memory.restricted"), SUMMARY]
     return "\n".join(out) + "\n", sides, memory, claim
 
 
@@ -1530,13 +1534,14 @@ def render_refutation(graphs, inputs, ends, witness, request):
     ranges, traps = range_lines(sides), str(ends["new"]["kind"] == "undefined").lower()
     claim = statement(memory, "RefutedInRange") if ranges else "¬ " + statement(memory)
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
+    binding = lean_entry(request, "witness.regs")
     if sides["old"].FLOATS:
         # The kernel runs both sides with symbolic bits (GMIR/FPMemoryRefute.lean), so no choice needs one result first.
         import region_float_memory
         require("through" not in witness, "memory witness")
         claim = statement(memory, "RefutedIdle", "FPMemoryProgram")
         return "\n".join([*HEAD, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
-                          region_float_memory.refutation(traps), "end Memory", TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
+                          *binding, region_float_memory.refutation(traps), "end Memory", TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     source, more = between(witness["through"], graphs, sides, memory, request, bool(ranges)) if "through" in witness \
         else (sides["old"], [])
@@ -1545,17 +1550,20 @@ def render_refutation(graphs, inputs, ends, witness, request):
             f"a refutation cannot enumerate a choice with more than {CHOICE_BITS} free bits")
     idle = region_unread.unread(source.blocks)
     kill = f" (killSet {idle})" if idle else ""
-    if ranges:
-        head, rule, tail = "old.RefutedInRange contract new", "refutedInRange" + ("_without" if idle else ""), " range_old range_new"
-    else:
-        head, rule, tail = "¬ old.Refines contract new", "not_refines" + ("_without" if idle else "_of_refutes"), ""
-    top = [f"theorem top : {head} := MemoryProgram.{rule}{kill} (w := witness) {DECIDE}{tail}"]
+    domain = "(EntryContract.Holds inputs)"
+    some = "InSome" if ranges else ""
+    rule = f"MemoryProgram.not_refines{some}On"
+    check = f"{rule}{'_without' if idle else '_of_refutes'}{kill} (w := witness) legal {DECIDE}"
+    top = []
     if more:
-        some, rule = ("InSome", "not_refinesInSome" + ("_without" if idle else "_of_refutes")) if ranges else ("", rule)
-        top = [f"theorem lower : ¬ Through.old.Refines{some} contract new := MemoryProgram.{rule}{kill} (w := witness) {DECIDE}",
-               f"theorem top : {head} := MemoryProgram.{'refutedInRange' if ranges else 'not_refines'}_through Through.top lower{tail}"]
+        top.append(f"theorem lower : ¬ Through.old.Refines{some}On contract new {domain} := {check}")
+        check = f"{rule}_through Through.top lower"
+    if ranges:
+        top.append(f"theorem top : old.RefutedInRangeOn contract new {domain} := ⟨{check}, range_old, range_new⟩")
+    else:
+        top.append(f"theorem top : ¬ old.RefinesOn contract new {domain} := {check}")
     out = [*HEAD, *more, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
-           *extent, *ranges, *top,
+           *binding, *extent, *ranges, *top,
            f"theorem ends : MemoryProgram.traps contract new witness = {traps} := " + DECIDE,
            "end Memory", TRAILER.format(statement=claim.replace("GMIR.", "_root_.GMIR.", 1))]
     return "\n".join(out) + "\n", sides, memory, claim

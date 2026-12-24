@@ -120,4 +120,4 @@ def site_step(step, insts, rows, facts, at):
 
 def refutation(traps):
     """The theorem for `witness`. `traps` ("true" or "false") says if the new side has undefined behavior."""
-    return f"theorem top : old.RefutedIdle contract new := FPMemoryProgram.refuted_of_refutes (w := witness) (trap := {traps}) {DECIDE}"
+    return f"theorem top : old.RefutedIdleOn contract new (EntryContract.Holds inputs) := FPMemoryProgram.refutedOn_of_refutes (w := witness) (trap := {traps}) legal {DECIDE}"

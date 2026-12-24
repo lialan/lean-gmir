@@ -527,8 +527,8 @@ def certificate_source(data, rewrite, guarded=False):
 
 
 def admissible(contract):
-    """The (width, id) pairs that `total_on_admissible_inputs` assumes to be defined."""
-    require(type(contract) is dict and contract.get("conclusion") == TOTAL, "composition.conclusion")
+    """The shared (width, id) pairs required by the reconstructed function contract."""
+    require(type(contract) is dict and contract.get("conclusion") in (CONCLUSION, TOTAL), "composition.conclusion")
     rule, inputs = contract["admissible"], contract["entry"]["inputs"]
     require(type(rule) is dict and rule.keys() == {"and"} and type(rule["and"]) is list, "contract.admissible")
     slots = []
@@ -538,6 +538,15 @@ def admissible(contract):
         slots.append(item["defined"])
     require(slots == sorted(set(slots)), "contract.admissible order")
     return sorted((width(inputs[k]["type"]), location(inputs[k]["location"])) for k in slots)
+
+
+def lean_entry(contract, witness=None):
+    pairs = lean_list(f"({w}, {i})" for w, i in admissible(contract))
+    lines = [f"def inputs : EntryContract := ⟨{pairs}⟩"]
+    if witness is not None:
+        lines.append(f"theorem legal : EntryContract.Holds inputs (entryRegs {witness}) := "
+                     f"EntryContract.of_entryRegs inputs (xs := {witness}) (by decide +kernel)")
+    return lines
 
 
 def lean_facts(row):
@@ -580,7 +589,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
 
     `compiled` is the development mode: each side condition runs as compiled code
     (`native_decide`). That adds an axiom for each use, so its result is never a proof.
-    `contract` gives the admissible inputs of `total_on_admissible_inputs`.
+    `contract` supplies function entry premises. Without it only the universal lemma is rendered.
     """
     require(doc["conclusion"] in (CONCLUSION, TOTAL), "composition.conclusion")
     total = doc["conclusion"] == TOTAL
@@ -1011,6 +1020,14 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(f"theorem total : old.Total new (DefinedOn {given}) := "
                    "Program.total_of_certificate (Γ := T) top (by decide +kernel) (by decide +kernel)")
         statement, proved = f"Program.Total Composition.old Composition.new (GMIR.DefinedOn {given})", "total"
+    elif contract is not None:
+        require(contract["conclusion"] == doc["conclusion"], "composition.conclusion")
+        out.extend(lean_entry(contract))
+        claim = "RefinesInRange" if each else "Refines"
+        statement = f"{kind}.{claim}On Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"
+        out.append(f"theorem restricted : old.{claim}On new (EntryContract.Holds inputs) := "
+                   f"{kind}.{claim}.restrict {proved}")
+        proved = "restricted"
     out.append("end Composition")
     out.append((COMPILED_TRAILER if compiled else TRAILER).replace(
         "_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
@@ -1047,7 +1064,8 @@ THEOREM = "GMIR.Program.Refines Composition.old Composition.new"
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 
 
-REFUTATION = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
+RESTRICTED = "GMIR.Program.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"
+REFUTATION = "¬ GMIR.Program.RefinesOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)"
 FUEL = 100000
 
 
@@ -1144,32 +1162,33 @@ def render_refutation(graphs, inputs, ends, contract):
             raise Unsupported(region_partial.REASON + str(exc)) from exc
     start = f"(entryRegs {lean_list(entry)})"
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES,
-           "namespace Refutation"]
+           "namespace Refutation", *lean_entry(contract, lean_list(entry))]
+    domain = "(GMIR.EntryContract.Holds Refutation.inputs)"
     if choices:
         kind = "FPProgram" if floats else "ChoiceProgram"
         out += [f"def {side} : {kind} := {sides[side].lean()}" for side in ("old", "new")]
         if each and floats:
-            statement = "GMIR.FPProgram.RefutedInRange Refutation.old Refutation.new"
+            statement = f"GMIR.FPProgram.RefutedInRangeOn Refutation.old Refutation.new {domain}"
             for side, (registers, bounds) in ranges.items():
                 out.append(f"theorem range_{side} : {side}.InRange := FPProgram.inRange_of_rangesOK "
                            f"(T := {registers}) (Γ := {bounds}) (by decide +kernel)")
-            out.append(f"theorem top : old.RefutedInRange new := FPProgram.refutedInRange (z := {lean_list(entry)}) "
-                       f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel) range_old range_new")
+            out.append(f"theorem top : old.RefutedInRangeOn new (EntryContract.Holds inputs) := FPProgram.refutedInRangeOn (z := {lean_list(entry)}) "
+                       f"(fuel := {fuel}) (coins := {coins}) legal (by decide +kernel) range_old range_new")
         elif floats:
             # The pin leaves a part of the NaN results to the target. The refutation holds for each target.
-            statement = "GMIR.FPProgram.Refuted Refutation.old Refutation.new"
+            statement = f"GMIR.FPProgram.RefutedOn Refutation.old Refutation.new {domain}"
             out.append(sides["old"].refutation(sides["new"], entry, fuel, coins))
         elif each:
             # The same execution refutes the claim in each reading, because each operand in it is in its range.
-            statement = f"GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.{start[1:]} {coins}"
-            out.append(f"theorem top : old.RefutedInRange new {start} {coins} := ⟨ChoiceProgram.not_allowsInSomeAt "
+            statement = f"GMIR.ChoiceProgram.RefutedInRangeOn Refutation.old Refutation.new {domain} (GMIR.{start[1:]} {coins}"
+            out.append(f"theorem top : old.RefutedInRangeOn new (EntryContract.Holds inputs) {start} {coins} := ⟨legal, ChoiceProgram.not_allowsInSomeAt "
                        f"(fuel := {fuel}) (by decide +kernel), "
                        f"ChoiceProgram.decidedAt_of_decides (fuel := {fuel}) (by decide +kernel), "
                        "by decide +kernel, by decide +kernel⟩")
         else:
-            statement = "¬ GMIR.ChoiceProgram.Refines Refutation.old Refutation.new"
-            out.append("theorem top : ¬ old.Refines new := ChoiceProgram.not_refines_of_refutes "
-                       f"(z := entryRegs {lean_list(entry)}) (fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+            statement = f"¬ GMIR.ChoiceProgram.RefinesOn Refutation.old Refutation.new {domain}"
+            out.append("theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := ChoiceProgram.not_refinesOn_of_refutes "
+                       f"(z := entryRegs {lean_list(entry)}) (fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
         run = "(new.at .none)" if floats else "new"
@@ -1185,32 +1204,33 @@ def render_refutation(graphs, inputs, ends, contract):
                f"new.endsAs (entryRegs {lean_list(entry)}) {evidence['new']} .{ends['new']['kind']}) = true := "
                "by decide +kernel")
     given_ends = f"(eo := {evidence['old']}) (en := {evidence['new']})"
-    statement = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
+    statement = f"¬ GMIR.Program.RefinesOn Refutation.old Refutation.new {domain}"
     if each:
         # The kernel runs both sides, and it examines the operands of each operation with a range.
         given_ends = f"(eo := {evidence['old']}) (ends := fun _ => {evidence['new']})"
         decided = ", ".join("ChoiceProgram.decidedAt_of_decides (fuel := {}) (by decide +kernel)".format(
             ends[s].get("fuel", 1)) for s in ("old", "new"))
-        kind, given, lemma = "RefutedInRange", "", f"Program.not_refinesInSomeAt {given_ends}"
+        kind, given, lemma = "RefutedInRangeOn", domain + " ", f"legal, Program.not_refinesInSomeAt {given_ends}"
         if contract["conclusion"] == TOTAL:
             given = f"(GMIR.DefinedOn {lean_list(f'({w}, {i})' for w, i in admissible(contract))}) "
-            kind = "Total" + kind
-            lemma = f"DefinedOn.of_entryRegs (by decide +kernel), Program.not_totalInSomeAt {given_ends}"
+            kind = "TotalRefutedInRange"
+            lemma = f"legal, Program.not_totalInSomeAt {given_ends}"
         out.append(f"theorem top : old.{kind} new {given.replace('GMIR.', '')}{start} := "
                    f"⟨{lemma} (by decide +kernel), {decided}⟩")
         statement = f"GMIR.Program.{kind} Refutation.old Refutation.new {given}(GMIR.{start[1:]}"
     elif contract["conclusion"] == TOTAL:
         given = lean_list(f"({w}, {i})" for w, i in admissible(contract))
         statement = f"¬ GMIR.Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
-        out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
-                   f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)")
+        out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := "
+                   f"fun h => Program.not_refinesOn_of_refutes {given_ends} legal (by decide +kernel) h.2")
     elif placed:
         out.append(f"theorem each (t : Regs) (h : (entryRegs {lean_list(entry)}).Above t) : ¬ old.RefinesOn new (· = t) := "
                    f"Program.refutesAbove_sound (n := {ends['old']['fuel']}) (m := {ends['new']['fuel']}) (by decide +kernel) h rfl")
-        out.append("theorem top : ¬ old.Refines new := Program.not_refines_of_each each")
+        out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := "
+                   f"fun h => each {start} (.refl _) (fun _ eq => h _ (eq.symm ▸ legal))")
     else:
-        out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
-                   f"{lean_list(entry)}) {given_ends} (by decide +kernel)")
+        out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := "
+                   f"Program.not_refinesOn_of_refutes {given_ends} legal (by decide +kernel)")
     out.append("end Refutation")
     out.append(refuted(statement))
     return "\n".join(out) + "\n", sides, statement

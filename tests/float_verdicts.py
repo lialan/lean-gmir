@@ -27,7 +27,7 @@ from test_float_inventory import compiler, need
 from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
-TOP = "GMIR.{0}.Refines Composition.old Composition.new"
+TOP = "GMIR.{0}.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"
 # LLVM accepts no generic operation that reads an undefined register. The product refuses these pairs too. The test
 # test_region_convert.Compiler.test_each_pair shows that the MachineVerifier rejects these two functions and no other one.
 REJECTED = "undef_operand", "undef_add"
@@ -122,9 +122,9 @@ def evident(test, name, case, row, again, want):
         test.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
     test.assertEqual(row["function"]["axioms"], AXIOMS)
     if model_of(name, case) is region_float.FPProgram:
-        claim = "GMIR.FPProgram.Refuted Refutation.old Refutation.new" if want == REFUTED else TOP.format("FPProgram")
+        claim = "GMIR.FPProgram.RefutedOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)" if want == REFUTED else TOP.format("FPProgram")
     else:
-        claim = "¬ GMIR.Program.Refines Refutation.old Refutation.new" if want == REFUTED else TOP.format("Program")
+        claim = "¬ GMIR.Program.RefinesOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)" if want == REFUTED else TOP.format("Program")
     test.assertEqual(row["function"]["theorem"], claim)
 
 

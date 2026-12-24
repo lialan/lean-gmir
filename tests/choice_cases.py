@@ -268,3 +268,27 @@ def build():
         c16_joint=(block(f"%a:_(i{W}) = G_FREEZE %x\n" + one + f"%b:_(i{W}) = G_XOR %a, %k", ("%a", W), ("%b", W)),
                    pair_same, False),
     )
+
+
+def production(cases):
+    """Preserve the all-state model tests. In full functions an oversized shift supplies the poison operand."""
+    out = cases.copy()
+
+    def shifted(lines):
+        result = []
+        for line in lines:
+            m = re.fullmatch(r"(%\w+):_\(i(\d+)\) = COPY \$vgpr0", line)
+            if m:
+                w = m[2]
+                result += [f"%raw:_(i{w}) = COPY $vgpr0", f"%width:_(i{w}) = G_CONSTANT i{w} {w}",
+                           f"{m[1]}:_(i{w}) = G_SHL %raw, %width(i{w})"]
+            else:
+                result.append(line)
+        return fx.number(result)
+
+    dependent = {"c02_no_poison", "c04_independent", "c04_two_choices", "c05_split", "c06_sunk", "c15_split",
+                 "c15_undef_returns_apart", "c16_joint", "d03_other_carry", "c18_split", "c19_branch"}
+    for name in dependent & cases.keys():
+        old, new, verdict = cases[name]
+        out[name] = shifted(old), shifted(new), verdict
+    return out

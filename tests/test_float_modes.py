@@ -449,7 +449,7 @@ class Production(unittest.TestCase):
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 self.assertEqual(row["function"]["theorem"], "GMIR.FPProgram." + (
-                    "Refuted Refutation.old Refutation.new" if want == REFUTED else "Refines Composition.old Composition.new"))
+                    "RefutedOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)" if want == REFUTED else "RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"))
 
     def of(self, item):
         """Each case of an item. Each part of the item with the kind P R has both verdicts."""

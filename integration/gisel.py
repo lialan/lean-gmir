@@ -522,7 +522,7 @@ def finish(batch, report, cache):
     """Prove every queued goal in one batch and add the totals."""
     from verdict import equivalence
     batch.finish()
-    cache.update(batch.answers)
+    cache.update(((policy, text), row) for policy, group in batch.answers.items() for text, row in group.items())
     groups = [report["functions"]] if "functions" in report else [
         run[key] for run in report["runs"] for key in ("functions", "validation") if key in run]
     rows = []

@@ -788,13 +788,13 @@ def results(inst, values, fresh, coin):
     return out
 
 
-def refute_constants(source, target, inputs):
+def refute_constants(source, target, inputs, required=()):
     """Return only a candidate. The caller checks both original programs."""
     import symbolic
     from symbolic_float import solve
 
     def query():
-        found = solve(source, target, inputs, 50000)
+        found = solve(source, target, inputs, 50000, required)
         if found and not source.CHOICES:
             given, ends = found
             found = given, {s: dict(kind=ends[s]["kind"], fuel=len(p.blocks)) for s, p in (("old", source), ("new", target))}

@@ -659,7 +659,7 @@ The following table preserves the earlier D review dispositions. A test without 
 | F27-041 | Fixed. `Search.test_the_poison_cases_of_a_condition_count` |
 | F27-042 | Fixed. `test_vector_ops`: an exchange of the shapes of two exits is a change |
 | F27-044 | Fixed. `Graphs.test_an_operation_that_depends_on_the_revision` |
-| F27-045 | Fixed. The symbolic constraint covers [poison inputs](facts.md#poison-inputs), and `c05_bounded_same_back` is `REFUTED` |
+| F27-045 | Historical [poison inputs](facts.md#poison-inputs) superseded by [Phase 2.10](../phase210/entry-contract.md). The new `c05_bounded_same_back` uses internal overflow. |
 | F27-046 | Fixed. The groups are divided, and each one keeps its own result |
 | F27-049 | Fixed. `test_scalar_pairs.changed` counts only an operation that takes part in the change |
 | F27-051 | Fixed. The refutation binds its entry in `GMIR/InRange.lean` |

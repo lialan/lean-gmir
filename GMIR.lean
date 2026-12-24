@@ -73,6 +73,7 @@ import GMIR.SpecialFolds
 import GMIR.Refute
 import GMIR.Choice
 import GMIR.Total
+import GMIR.EntryContract
 import GMIR.Reading
 import GMIR.Relabel
 import GMIR.Rename

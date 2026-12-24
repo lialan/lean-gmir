@@ -168,6 +168,12 @@ theorem FPEnv.none_idle : FPEnv.none.Idle := fun _ _ _ _ => rfl
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
   fun r => h .none FPEnv.none_idle (r _)
 
+def FPProgram.RefinesOn (old new : FPProgram) (A : Regs → Prop) : Prop :=
+  ∀ env, (old.at env).RefinesOn (new.at env) A
+
+def FPProgram.RefutedOn (old new : FPProgram) (A : Regs → Prop) : Prop :=
+  ∀ env : FPEnv, env.Idle → ¬ (old.at env).RefinesOn (new.at env) A
+
 theorem FPProgram.Refines.refl (p : FPProgram) : p.Refines p := fun _ => .refl _
 
 theorem FPProgram.Refines.trans {a b c : FPProgram} (h : a.Refines b) (g : b.Refines c) : a.Refines c :=

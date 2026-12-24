@@ -391,9 +391,9 @@ def run(args):
     report["summary"] = summary(rows, f"changed test {goal} and skipped files, not PR correctness")
     report["verifierSHA256"] = verifier
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
-    result = dict(output=str(directory), counts=counts, uniqueDirections=len(batch.answers), main=main, summary=report["summary"])
+    result = dict(output=str(directory), counts=counts, uniqueDirections=sum(map(len, batch.answers.values())), main=main, summary=report["summary"])
     result["checkedDirections"] = dict(Counter(
-        answer[d]["status"] for answer in batch.answers.values() for d in ("forward", "reverse")
+        answer[d]["status"] for group in batch.answers.values() for answer in group.values() for d in ("forward", "reverse")
         if answer.get(d, {}).get("replay") == "ACCEPTED"))
     if len(reports) == 1 and "countsBySource" in report:
         result["countsBySource"] = report["countsBySource"]

@@ -126,7 +126,7 @@ class Expectations(unittest.TestCase):
             if name in ("fact_phi_one_arm", "fact_phi_other_lane", "both_split_choice", "index_too_large"):
                 given["$vgpr2"] = 4  # First index past the end, or the false edge.
             if "split" in name:
-                given["$vgpr12"] = None
+                given["$vgpr12"] = 1
             with self.subTest(name):
                 self.assertEqual(allowed(source, target, given), expected != REFUTED, given)
 
@@ -158,11 +158,11 @@ class Expectations(unittest.TestCase):
         self.assertEqual(text.count("liveins:         []\n"), 1)
 
     def test_a_split_choice_is_right_for_each_lane_alone(self):
-        """27C17: the mutant breaks only the correlation of the lanes. The input is poison, so the choice is free."""
+        """27C17: the mutant breaks only the correlation of the lanes. The shift produces poison, so the choice is free."""
         source, target, _ = vector_flow_cases.build()["choice_split"]
         given = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in entry_types(source, target).items()}
         for bound in (0, 9):  # Each arm.
-            entry = given | {"$vgpr2": bound}
+            entry = given | {"$vgpr2": bound, "$vgpr12": 1}
             def lanes(lines, coins):
                 return next(iter(run(lines, entry, coins).values()))
             zero, one = lanes(source, (0,)), lanes(source, (1,))

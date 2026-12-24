@@ -46,7 +46,7 @@ class FloatSearch(unittest.TestCase):
         programs = rp.programs(graphs)
         args = programs["old"], programs["new"], [(x["location"], rp.width(x["type"]))
                                                   for x in rules["entry"]["inputs"]]
-        given, ends = region_float_search.refute_constants(*args)
+        given, ends = region_float_search.refute_constants(*args, rp.admissible(rules))
         facts = rp.check_refutation(graphs, given, ends, rules)
         self.assertIn("FPProgram.Refuted", facts["theorem"])
         for failure in (Limit, Unsupported):

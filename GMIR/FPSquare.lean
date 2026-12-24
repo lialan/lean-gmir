@@ -259,9 +259,10 @@ private theorem separated {a b : Obs} {k : Nat} (h : separates k (.done a) (.don
 
 /-- Check one actual target execution against every source choice list.
     Definitional reduction of both programs ties the bound to the returned register. -/
-theorem refuted {old new : FPProgram} (z : Regs) (coins : List (List Nat)) (k : Nat)
+theorem refutedOn {old new : FPProgram} (z : Regs) (coins : List (List Nat)) (k : Nat)
+    {A : Regs → Prop} (legal : A z)
     (h : ∀ env ns, separates k ((old.at env).next ns (Program.init z))
-                              ((new.at env).follow coins (Program.init z))) : old.Refuted new := by
+                              ((new.at env).follow coins (Program.init z))) : old.RefutedOn new A := by
   intro env _
   generalize ht : (new.at env).follow coins (Program.init z) = t
   have sep := h env
@@ -271,7 +272,7 @@ theorem refuted {old new : FPProgram} (z : Regs) (coins : List (List Nat)) (k : 
     have bad := sep []
     cases e : (old.at env).next [] (Program.init z) <;> rw [e] at bad <;> cases bad
   | done o =>
-    refine ChoiceProgram.not_refines_of_allDone (z := z) (n := 1) (t := .ret [] o) ?_
+    refine ChoiceProgram.not_refinesOn_of_allDone (z := z) (n := 1) (t := .ret [] o) legal ?_
       (ChoiceProgram.follow_done ht)
     have each : ∀ r, (old.at env).StepTo (Program.init z) r → separates k r (.done o) := by
       rintro r (⟨_, rfl⟩ | ⟨b, m, get, run, rfl⟩)
@@ -284,5 +285,10 @@ theorem refuted {old new : FPProgram} (z : Regs) (coins : List (List Nat)) (k : 
         rw [ChoiceProgram.next, get] at yes
         exact yes
     exact ⟨each _, fun _ run allow => separated (each _ run) allow.2, fun _ run => (each _ run).elim⟩
+
+theorem refuted {old new : FPProgram} (z : Regs) (coins : List (List Nat)) (k : Nat)
+    (h : ∀ env ns, separates k ((old.at env).next ns (Program.init z))
+                              ((new.at env).follow coins (Program.init z))) : old.Refuted new :=
+  refutedOn z coins k (A := fun _ => True) trivial h
 
 end GMIR.FPSquare

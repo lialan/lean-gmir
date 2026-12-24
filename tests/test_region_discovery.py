@@ -264,7 +264,7 @@ class RD02(unittest.TestCase):
         row = report("default")["cm"]
         self.assertEqual((row["status"], row["scope"], row["conclusion"]),
                          ("PROVED", "Function", "behavioral_refinement"))
-        self.assertEqual(row["function"]["theorem"], "GMIR.Program.Refines Composition.old Composition.new")
+        self.assertEqual(row["function"]["theorem"], "GMIR.Program.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
         self.assertNotIn("legacy", row)
         composition = loads((evidence_of("default", "cm") / "composition.json").read_bytes())
         self.assertNotIn("termination", composition)
@@ -559,7 +559,7 @@ print(json.dumps(dict(answer=answer, modules=sorted(sys.modules), blocks=blocks)
         self.assertEqual(manifest["status"], "ACCEPTED")
         # The top theorem is checked again by Lean, not copied.
         self.assertEqual((manifest["function"]["status"], manifest["function"]["theorem"]),
-                         ("PROVED", "GMIR.Program.Refines Composition.old Composition.new"))
+                         ("PROVED", "GMIR.Program.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"))
         self.assertIn("composition", manifest["rechecked"])
         self.assertEqual(manifest["regions"], manifest["proved"])
 

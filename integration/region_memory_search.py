@@ -47,7 +47,7 @@ from region_core.contract import REFINES
 from region_core.exec import POISON
 from region_plan import constant_result
 from region_core.schema import stamp
-from region_program import LOCATIONS, can_trap, location, target, width
+from region_program import LOCATIONS, admissible, can_trap, location, target, width
 
 STEPS = 8000
 # The steps after a first proof of a block that leaves a new difference of the memories, to find one that leaves none.
@@ -1024,7 +1024,7 @@ class World(Transfer):
 
     variable = MemoryVariable
 
-    def __init__(self, inputs, frames, programs, blocks=None, source_frames=None):
+    def __init__(self, inputs, frames, programs, blocks=None, source_frames=None, required=()):
         super().__init__([])
         self.blocksizes = blocks or {}
         self.limit = 600000
@@ -1045,7 +1045,7 @@ class World(Transfer):
             if region_pointer.described(name) or name.startswith(region_pointer.FIXED):
                 raise Failure("a memory refutation cannot select the address " + name)
             key = w, location(name)
-            word = self.fresh(w, False, -2 if key in addresses else 1)
+            word = self.fresh(w, key in required, -2 if key in addresses else 1)
             self.inputs[name] = self.entry[key] = word
         self.frames, self.cells = frames, {}
         self.source_frames = frames if source_frames is None else source_frames
@@ -1197,7 +1197,7 @@ def refutation(graphs, request, *, budget=50000):
     inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
     try:
         world = World(inputs, memory["frames"], sides.values(), region_memory.read_blocks(sides["old"]),
-                      region_memory.frame_extents(sides["old"], memory["frames"]))
+                      region_memory.frame_extents(sides["old"], memory["frames"]), admissible(request))
         found = world.solve(source, sides["new"])
     except (Exhausted, region_memory.Unsupported) as exc:
         raise Failure(str(exc)) from exc

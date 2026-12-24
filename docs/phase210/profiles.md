@@ -36,12 +36,11 @@ states stop comparison with a reason. The separate machine checks still
 apply. A profile request cannot authorize a different machine or an unknown
 instruction. A failed proof leaves the resolved contract in force.
 
-Stage A retains the original `gmir-entry-v1` policy. Shared inputs can carry
-poison in behavioral refinement. Its empty conjunction admits every input.
-The total conclusion additionally requires each input to be defined and
-requires source termination. All-zero defined registers satisfy both register
-predicates. Ordinary physical live-in definedness belongs to B. The existing
-Lean program, choice, memory and FP relations and their checks are unchanged.
+[Stage B](entry-contract.md) introduced `gmir-entry-v2`. The two functions
+share arbitrary defined bits for ordinary physical live-ins. Total additionally
+requires all other inputs to be defined and the source to terminate. The
+all-zero register file satisfies both predicates. Strict replay refuses
+`gmir-entry-v1`, which allowed poison in ordinary physical inputs.
 Claims are sequential within one execution context. The memory part records
 the interference assumption and the byte observation. Its identifier is
 `sequential-memory-v3`, including for a pointer-only contract.

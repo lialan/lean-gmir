@@ -2146,8 +2146,9 @@ def FPProgram.refutes (old new : FPProgram) (z : List (Nat × Nat × Nat)) (fuel
   symNew new (fun en next => symOld old (fun eo => eo.clash en) fuel 0 (symEntry z) next) coins 0 (symEntry z) 1
 
 /-- **Soundness of refutation**, for each `FPEnv` in which a rewrite flag of one instruction alone permits nothing. -/
-theorem FPProgram.refuted_of_refutes {old new : FPProgram} {z : List (Nat × Nat × Nat)} {fuel : Nat}
-    {coins : List (List Nat)} (h : old.refutes new z fuel coins = true) : old.Refuted new := by
+theorem FPProgram.refutedOn_of_refutes {old new : FPProgram} {z : List (Nat × Nat × Nat)} {fuel : Nat}
+    {coins : List (List Nat)} {A : Regs → Prop} (legal : A (entryRegs z))
+    (h : old.refutes new z fuel coins = true) : old.RefutedOn new A := by
   intro env idle
   have st := symEntry_ok z
   obtain ⟨en, ρ, src, g, be⟩ := symNew_ok idle st h
@@ -2155,13 +2156,17 @@ theorem FPProgram.refuted_of_refutes {old new : FPProgram} {z : List (Nat × Nat
     ⟨rfl, g.get st.zero, fun w i => (st.holds w i).grow g⟩
   cases en with
   | undef =>
-    refine ChoiceProgram.not_refines_of_allDone (z := entryRegs z) (n := fuel) (t := .ub []) ?_ be
+    refine ChoiceProgram.not_refinesOn_of_allDone (z := entryRegs z) (n := fuel) (t := .ub []) legal ?_ be
     exact symOld_ok idle (ρ0 := ρ) (fun _ _ _ _ _ _ _ _ al => al) (.refl ρ) st' src
   | done tag ys =>
     obtain ⟨o', bn, et, hy⟩ := be
-    refine ChoiceProgram.not_refines_of_allDone (z := entryRegs z) (n := fuel) (t := .ret [] o') ?_ bn
+    refine ChoiceProgram.not_refinesOn_of_allDone (z := entryRegs z) (n := fuel) (t := .ret [] o') legal ?_ bn
     refine symOld_ok idle (ρ0 := ρ) (fun ρ' g' tag' xs o c eo hx al => ?_) (.refl ρ) st' src
     have al : ([] : List Empty) = [] ∧ ObsRefines o o' := al
     exact SEnd.clash_ok (g'.get st'.zero) eo hx et (hy.grow g') c al.2
+
+theorem FPProgram.refuted_of_refutes {old new : FPProgram} {z : List (Nat × Nat × Nat)} {fuel : Nat}
+    {coins : List (List Nat)} (h : old.refutes new z fuel coins = true) : old.Refuted new :=
+  FPProgram.refutedOn_of_refutes (A := fun _ => True) trivial h
 
 end GMIR

@@ -976,15 +976,23 @@ theorem ChoiceProgram.AllDone.returns {p : ChoiceProgram} {P : Obs → Prop} {n 
     exact False.elim a
 
 /-- Soundness of refutation: no source choice allows the target behavior `t`. -/
+theorem ChoiceProgram.not_refinesOn_of_allDone {old new : ChoiceProgram} {z : Regs} {n : Nat}
+    {t : Outcome Empty Obs}
+    {A : Regs → Prop} (legal : A z)
+    (src : old.AllDone (fun o => ¬ (Outcome.ret [] o : Outcome Empty Obs).Allows ObsRefines t) n
+      (Program.init z))
+    (tgt : new.machine.behaviors (Program.init z) t) : ¬ old.RefinesOn new A :=
+  not_behaviorRefines legal tgt fun s hs al => by
+    obtain ⟨o, e, no⟩ := src.returns s hs
+    rw [e] at al
+    exact no al
+
 theorem ChoiceProgram.not_refines_of_allDone {old new : ChoiceProgram} {z : Regs} {n : Nat}
     {t : Outcome Empty Obs}
     (src : old.AllDone (fun o => ¬ (Outcome.ret [] o : Outcome Empty Obs).Allows ObsRefines t) n
       (Program.init z))
     (tgt : new.machine.behaviors (Program.init z) t) : ¬ old.Refines new :=
-  not_behaviorRefines (A := fun _ => True) True.intro tgt fun s hs al => by
-    obtain ⟨o, e, no⟩ := src.returns s hs
-    rw [e] at al
-    exact no al
+  ChoiceProgram.not_refinesOn_of_allDone (A := fun _ => True) trivial src tgt
 
 /-- Choice numbers that give each result of the instruction in the state `s`.
     An `anyext` chooses the high bits only, and nothing for a poison operand. -/

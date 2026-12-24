@@ -36,8 +36,11 @@ def constant(name, values, w=32):
                       f"<{len(values)} x i{w}>")
 
 
-def diamond(ty, define, one, two, merge, limit=4):
+def diamond(ty, define, one, two, merge, limit=4, *, split=False):
     """`%i < limit` goes to block 2. Block 1 has the code `one`. The result of the function is %r."""
+    if split:
+        poison = op("width", "G_CONSTANT i2 2", "i2") + op("poison", "G_SHL %n, %width(i2)", "i2")
+        define = poison + define.replace("G_FREEZE %n", "G_FREEZE %poison")
     text = define + one + two + merge
     used = [n for n in INPUTS if n == "i" or any(f"%{n}{c}" in text for c in " ,()\n")]
     place = RESULTS[ty]
@@ -111,7 +114,8 @@ def choices(out):
     apart = freeze + second + one + op("v", build("f", "g"), C2)
 
     def pair(name, before, after, expected):
-        out[name] = (diamond(C2, before, twice[0], flip[0], use), diamond(C2, after, twice[1], op("t", "G_XOR %k, %v", C2), use),
+        out[name] = (diamond(C2, before, twice[0], flip[0], use, split=expected == REFUTED),
+                     diamond(C2, after, twice[1], op("t", "G_XOR %k, %v", C2), use, split=expected == REFUTED),
                      expected)
     pair("choice_shared", source, target, PROVED)
     # Each lane alone has the same set of values as before. Only the pair of lanes is new.
@@ -119,15 +123,15 @@ def choices(out):
     pair("choice_joined", apart, target, PROVED)
 
     # The observation is after the PHI: the lanes are equal for one choice, so their difference is zero.
-    def lanes(define, end):
+    def lanes(define, end, split=False):
         read = "".join(op(f"l{k}", f"G_EXTRACT_VECTOR_ELT %v({C2}), %h{k}(i32)", "i2") for k in (0, 1))
         points = "".join(op(f"h{k}", f"G_CONSTANT i32 {k}", "i32") for k in (0, 1))
-        return diamond("i2", define + points, op("s", f"COPY %w({C2})", C2), op("t", "G_XOR %w, %k", C2), phi("v", C2) + read + end)
+        return diamond("i2", define + points, op("s", f"COPY %w({C2})", C2), op("t", "G_XOR %w, %k", C2), phi("v", C2) + read + end, split=split)
     joint, zero = op("r", "G_XOR %l0, %l1", "i2"), op("r", "G_CONSTANT i2 0", "i2")
     named = [x.replace("%v:", "%w:") for x in (source, target, apart)]
     out["choice_joint_kept"] = lanes(named[0], joint), lanes(named[1], op("r", "G_SUB %l0, %l1", "i2")), PROVED
     out["choice_joint_zero"] = lanes(named[0], joint), lanes(named[0], zero), PROVED
-    out["choice_joint_split"] = lanes(named[0], joint), lanes(named[2], joint), REFUTED
+    out["choice_joint_split"] = lanes(named[0], joint, True), lanes(named[2], joint, True), REFUTED
 
 
 def together(out):
@@ -138,8 +142,8 @@ def together(out):
     keep, use = op("t", f"COPY %v({V2})"), phi("r", V2)
 
     def pair(name, one, mask, expected):
-        out[name] = (diamond(V2, masked, shared, constant("m", mask) + op("t", "G_AND %v, %m"), use),
-                     diamond(V2, masked, one, keep, use), expected)
+        out[name] = (diamond(V2, masked, shared, constant("m", mask) + op("t", "G_AND %v, %m"), use, split=one == apart),
+                     diamond(V2, masked, one, keep, use, split=one == apart), expected)
     pair("both_fact_and_choice", shared, (255, 65535), PROVED)
     pair("both_split_choice", apart, (255, 65535), REFUTED)
     pair("both_other_lane", shared, (255, 255), REFUTED)

@@ -168,7 +168,8 @@ class Graphs(unittest.TestCase):
         low, high = "$vgpr0[0:2xi16]", "$vgpr0[1:2xi16]"
         old = graph([*head, "%9:_(<2 x i16>) = G_SHUFFLE_VECTOR %0(<2 x i16>), %0, shufflemask(0, 1)", *ends])
         returns = {s: dict(kind="returns", fuel=100) for s in ("old", "new")}
-        asked = dict(entry=dict(inputs=[dict(location=x, type="i16") for x in (low, high)]), conclusion="behavioral_refinement")
+        asked = dict(entry=dict(inputs=[dict(location=x, type="i16") for x in (low, high)]),
+                     conclusion="behavioral_refinement", admissible={"and": [dict(defined=0), dict(defined=1)]})
         for order in ("%3(i16), %5(i16)", "%5(i16), %3(i16)"):
             graphs = dict(old=old, new=graph([*head, *wide, f"%9:_(<2 x i16>) = G_BUILD_VECTOR {order}", *ends]))
             from region_partial import require_whole_lanes

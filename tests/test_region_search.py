@@ -313,7 +313,7 @@ class Symbolic(unittest.TestCase):
         graphs, request = pair(CASES["fuse"][1:3])
         sides = region_program.programs(graphs)
         inputs = [(x["location"], region_program.width(x["type"])) for x in request["entry"]["inputs"]]
-        args = sides["old"], sides["new"], inputs
+        args = sides["old"], sides["new"], inputs, region_program.admissible(request)
         with patch("symbolic_float.solve", side_effect=Unsupported("open")):
             self.assertIsNone(refute_constants(*args))
         found = refute_constants(*args)
@@ -428,7 +428,7 @@ class Kernel(unittest.TestCase):
         graphs, request = pair(CASES["fminnum_split"][1:3])
         sides = region_program.programs(graphs)
         inputs = [(x["location"], region_program.width(x["type"])) for x in request["entry"]["inputs"]]
-        found = region_float_search.refute_constants(sides["old"], sides["new"], inputs)
+        found = region_float_search.refute_constants(sides["old"], sides["new"], inputs, region_program.admissible(request))
         self.assertTrue(region_program.check_refutation(graphs, *found, request)["theorem"])
 
     def test_open_fp_rounding_and_choices(self):
@@ -446,7 +446,7 @@ class Kernel(unittest.TestCase):
                 graphs, request = pair(suite.CASES[name][1:3])
                 sides = region_program.programs(graphs)
                 inputs = [(x["location"], region_program.width(x["type"])) for x in request["entry"]["inputs"]]
-                given, ends = region_float_search.refute_constants(sides["old"], sides["new"], inputs)
+                given, ends = region_float_search.refute_constants(sides["old"], sides["new"], inputs, region_program.admissible(request))
                 if name == "nsz_plus_zero_without":
                     self.assertEqual(given, {"$vgpr0": 0x80000000})
                 self.assertTrue(region_program.check_refutation(graphs, given, ends, request)["theorem"])

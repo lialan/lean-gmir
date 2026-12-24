@@ -318,8 +318,9 @@ def MemoryProgram.traps (C : MemoryContract) (new : MemoryProgram) (w : MemoryWi
   | .undef => true
   | _ => false
 
-theorem MemoryProgram.not_refines_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
-    (h : MemoryProgram.refutes C old new w = true) : ¬ old.Refines C new := by
+theorem MemoryProgram.not_refinesOn_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
+    {A : Regs → Prop} (legal : A (entryRegs w.regs))
+    (h : MemoryProgram.refutes C old new w = true) : ¬ old.RefinesOn C new A := by
   simp only [MemoryProgram.refutes, Bool.and_eq_true] at h
   obtain ⟨_, h⟩ := h
   intro r
@@ -328,16 +329,20 @@ theorem MemoryProgram.not_refines_of_refutes {C : MemoryContract} {old new : Mem
   | next _ => rw [e] at h; cases h
   | done o' =>
     rw [e] at h
-    obtain ⟨s, hs, al⟩ := (r (w.entry C) entry).2 (.ret [] o') (MemoryProgram.follow_done e)
+    obtain ⟨s, hs, al⟩ := (r (w.entry C) ⟨legal, entry⟩).2 (.ret [] o') (MemoryProgram.follow_done e)
     obtain ⟨o, eq, no⟩ := (MemoryProgram.allDoneB_sound h).returns s hs
     rw [eq] at al
     obtain ⟨_, rel⟩ : ([] : List Empty) = [] ∧ MemoryObsRefines C o o' := al
     exact MemoryObs.differs_sound no rel
   | undef =>
     rw [e] at h
-    obtain ⟨s, hs, al⟩ := (r (w.entry C) entry).2 (.ub []) (MemoryProgram.follow_undef e)
+    obtain ⟨s, hs, al⟩ := (r (w.entry C) ⟨legal, entry⟩).2 (.ub []) (MemoryProgram.follow_undef e)
     obtain ⟨o, eq, _⟩ := (MemoryProgram.allDoneB_sound h).returns s hs
     rw [eq] at al
     exact al
+
+theorem MemoryProgram.not_refines_of_refutes {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness}
+    (h : MemoryProgram.refutes C old new w = true) : ¬ old.Refines C new :=
+  fun r => MemoryProgram.not_refinesOn_of_refutes (A := fun _ => True) trivial h (fun z hz => r z hz.2)
 
 end GMIR

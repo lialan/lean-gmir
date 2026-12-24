@@ -236,8 +236,8 @@ def build_bundles(log, work, out):
     finish("proved-default", claim, path, strict(path), expect_proved(DEFAULT), dict(
         source="tests/gmir/fixtures/24.0.0git/count-mask (fx.saved, fx.offline)", command=command,
         pipelineSeconds=round(seconds, 1),
-        statement="For every entry register file, the old function allows each behavior of the new one "
-                  "(GMIR.Program.Refines). If the old function returns, the new one returns a related "
+        statement="For every gmir-entry-v2 register file, the old function allows each behavior of the new one "
+                  "(GMIR.Program.RefinesOn). If the old function returns, the new one returns a related "
                   "result. If the old function diverges, the new one diverges. An entry with old "
                   "undefined behavior allows each new behavior. No claim that the old function returns."))
     default_out = run_out
@@ -259,7 +259,7 @@ def build_bundles(log, work, out):
     finish("refuted", claim_of(function_row(run_out)), path, strict(path), expect_refuted, dict(
         source="count_mask_bad_backedge in tests/test_regions.py::cases()", command=command,
         pipelineSeconds=round(seconds, 1),
-        statement="¬ GMIR.Program.Refines old new, from one concrete entry state (the inputs field). "
+        statement="¬ GMIR.Program.RefinesOn old new A, from one legal gmir-entry-v2 state (the inputs field). "
                   "The kernel ran both programs on it."))
 
     # 4. regions-only: a loop that can run forever, with --total. No rank, so no function theorem.
@@ -532,11 +532,11 @@ so no digest check catches it. Strict replay renders the composition again, and 
 
 ## Trust boundary
 
-- A function row is `PROVED` only if the Lean kernel checked `GMIR.Program.Refines old new` or
+- A function row is `PROVED` only if the Lean kernel checked `GMIR.Program.RefinesOn old new A` or
   `GMIR.Program.Total old new (DefinedOn inputs)`. The theorem depends on `propext`, `Classical.choice` and
-  `Quot.sound` only. `GMIR.Program.Refines` is the contract `RegionCore.BehaviorRefines`. Its conclusion
+  `Quot.sound` only. `A` requires defined physical inputs under `gmir-entry-v2`. The `RegionCore.BehaviorRefines` conclusion
   label is `behavioral_refinement`.
-- A function row is `REFUTED` at function level only if the kernel checked `¬ GMIR.Program.Refines old new`
+- A function row is `REFUTED` at function level only if the kernel checked `¬ GMIR.Program.RefinesOn old new A`
   from one concrete entry state. A step limit refutes nothing: divergence needs a cycle that the kernel checks.
 - Trusted Python: the MIR reader, the capture, the graph projection, `integration/region_program.py` (it
   renders the two programs and the theorem statement), and strict replay. Lean prints both programs again

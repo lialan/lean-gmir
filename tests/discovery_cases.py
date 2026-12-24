@@ -65,8 +65,11 @@ def masks():
     old, new = lanes(ONE_MASK), lanes(TWO_MASKS)
     wrong = lanes(TWO_MASKS.replace(f"%q:_({V}) = G_SELECT %en", f"%q:_({V}) = G_SELECT %n"))
     free = lanes(ONE_MASK, "b"), lanes(TWO_MASKS, "b")
+    overflow = f"%p:_({V}) = nuw G_ADD %b, %one\n"
+    risky = HEAD.replace("%MASK", "%p").replace("%m:", overflow + "%m:")
+    changed = fx.number(f"{risky}{TWO_MASKS}{P0} = COPY %r({V})\nS_ENDPGM 0, implicit {P0}".splitlines())
     return dict(two_masks=(old, new, PROVED), one_mask=(new, old, PROVED), mask_of_other_lanes=(old, wrong, REFUTED),
-                mask_can_be_poison=(*free, REFUTED), no_mask_of_poison=(*free[::-1], PROVED))
+                mask_can_be_poison=(free[0], changed, REFUTED), no_mask_of_poison=(*free[::-1], PROVED))
 
 
 def slots():

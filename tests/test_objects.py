@@ -302,7 +302,7 @@ class Local(Production, unittest.TestCase):
         adapter, end = region_replay.Adapter(), dict(kind="returns", fuel=9)
         adapter.audited = True  # The library check is not the subject.
         contract = dict(entry=dict(inputs=[dict(location=x, type="i64") for x in ("$src_shared_base", WIDE)]),
-                        conclusion="behavioral_refinement")
+                        conclusion="behavioral_refinement", admissible={"and": [dict(defined=1)]})
         for name in ("flat_local_flat", "flat_local_flat_back"):
             graphs = {s: region_graph.graph_of(object_cases.module({"f": x}), "f", s).doc
                       for s, x in zip(("old", "new"), self.cases[name])}
@@ -401,7 +401,7 @@ class Import(unittest.TestCase):
         def witness(found, inputs):
             rows = [dict(location=x, type=t) for x, t in inputs]
             return found, {x: 4096 * (k + 1) for k, (x, _) in enumerate(inputs)}, dict(old=end, new=end), \
-                dict(entry=dict(inputs=rows), conclusion="behavioral_refinement")
+                dict(entry=dict(inputs=rows), conclusion="behavioral_refinement", admissible={"and": []})
         good = {}
         for name in ("frame_other_index", "frame_objects", "global_objects", "frame_last"):
             found = graphs(name)

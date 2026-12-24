@@ -216,7 +216,8 @@ These forms have no verdict.
 - A reduction (`G_VECREDUCE_F*`), an `undef` operand, and operands with two formats.
 - `neg_by_register` and `abs_by_register`: a sign operation on two lanes as one
   32-bit integer. It is correct for values and wrong with one poison lane. A proof
-  covers poison, and a counterexample of the product has no poison.
+  over all states still covers poison. [Function entry](../phase210/entry-contract.md)
+  excludes poison in ordinary physical lanes. Internal poison remains possible.
 - `joint_neg_twice`: a correct pair whose source has two equal instructions. The
   memory rules do not join two registers of the old side.
 

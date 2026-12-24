@@ -229,6 +229,7 @@ class Case:
         self.rows, self.joined = [], set()
         if not self.planner:
             return
+        self.answers = answers.setdefault(self.contract["entryPolicy"], {})
         failures = self.planner.closed.failures
         records = []
         with self.clock("binding_ms"):
@@ -256,7 +257,7 @@ class Case:
                         continue
                     answer = dict(status=skip["status"], rewrite=None)
                 else:
-                    answer = answers[self.texts_of[r["id"]]]
+                    answer = self.answers[self.texts_of[r["id"]]]
                 certificate = answer.get("certificate")
                 x = instances.record(
                     r, dag, self.contract, checker_deps=proof.checker_digest(), search_deps=search_digest(),
@@ -758,7 +759,7 @@ class Case:
                 if sides["old"].FLOATS:
                     return None     # symbolic.refute has the same query.
                 solve = region_cycle.refute_choices if sides["old"].CHOICES else region_float_search.refute_constants
-                return solve(sides["old"], sides["new"], inputs)
+                return solve(sides["old"], sides["new"], inputs, region_program.admissible(self.contract))
             yield choices
         elif cyclic:
             yield lambda: region_cycle.refute(graphs, self.contract)
@@ -768,7 +769,7 @@ class Case:
         """A cycle in the CFG can also have two finite, separating executions."""
         sides = region_program.programs(graphs)
         inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
-        required = region_program.admissible(self.contract) if self.contract["conclusion"] == contract.TOTAL else ()
+        required = region_program.admissible(self.contract)
         found = region_cycle.Transfer(inputs, required).solve(sides["old"], sides["new"])
         if found:
             given, _, _, kind, _ = found
@@ -1050,7 +1051,7 @@ class Batch:
             case.contextual += proposal.texts()
         self.prove_texts([(c, t) for c, p in found for t in p.texts()], "context")
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-            list(pool.map(lambda x: x[0].compose_context(self.directory, x[1], self.answers), found))
+            list(pool.map(lambda x: x[0].compose_context(self.directory, x[1], x[0].answers), found))
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
@@ -1062,11 +1063,20 @@ class Batch:
 
     def prove_texts(self, requests, kind):
         """Prove the statements that have no answer yet. `kind` names the row of the counts in `rewrites`."""
+        groups = {}
+        for case, text in requests:
+            groups.setdefault(case.contract["entryPolicy"], []).append((case, text))
+        fresh = set()
+        for policy, group in groups.items():
+            fresh.update(self.prove_group(group, kind, self.answers.setdefault(policy, {})))
+        return fresh
+
+    def prove_group(self, requests, kind, answers):
         from verify import verify_batch
         domains = {}
         for case, text in requests:
             domains.setdefault(text, set()).add(case.cache_domain)
-        texts, submitted = [t for t in domains if t not in self.answers], set()
+        texts, submitted = [t for t in domains if t not in answers], set()
         if texts:
             # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
             keys = {t: digest(dict(rewrite=t, domains=sorted(domains[t]), checkerDeps=proof.checker_digest())) for t in texts}
@@ -1082,7 +1092,7 @@ class Batch:
                         answer["certificateSHA256"] = sha256(data)
                         if text not in known:
                             self.store.put(keys[text], dict(rewrite=text), answer["status"], json.loads(data))
-                    self.answers[text] = answer
+                    answers[text] = answer
             finally:
                 self.store.release()
         if requests:
@@ -1108,7 +1118,6 @@ class Batch:
                 first.setdefault(id(case), (case, kept))
             fresh = self.prove_more(again)
             for case in again:
-                case.answers = self.answers
                 case.settle(self.answers)
             self.plan_choices(again)
             with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
@@ -1122,11 +1131,26 @@ class Batch:
                 case.restore(kept)
 
     def prove(self):
-        from verify import verify_batch
         if (self.equiv or self.reverse_diagnostics) and self.cases:
             raise ValueError("function equivalence requires two directed contracts")
-        owners, domains, local = {}, {}, []
+        groups = {}
         for case, *_ in self.cases:
+            if case.planner:
+                groups.setdefault(case.contract["entryPolicy"], []).append(case)
+        if self.leaves or not groups:
+            groups[None] = []
+        local, submitted = [], set()
+        for policy, cases in groups.items():
+            group, sent = self.prove_local(cases, self.leaves if policy is None else (), policy)
+            local.extend(group)
+            submitted.update(sent)
+        self.rewrites = {name: rewrite_stats(group, submitted) for name, group in
+                         (("local", local), ("distinct", list(dict.fromkeys(local))))}
+
+    def prove_local(self, cases, leaves, policy):
+        from verify import verify_batch
+        owners, domains, local = {}, {}, []
+        for case in cases:
             for rid, text in case.goals():
                 local.append(text)
                 owners.setdefault(text, (case, rid))
@@ -1142,7 +1166,7 @@ class Batch:
                 hit = self.store.get(keys[text], case.statements[rid]["dag"])
                 if hit and hit["certificate"]["body"]["rewrite"] == text:
                     known[text] = hit["certificate"]
-        local.extend(text for text, *_ in self.leaves)
+        local.extend(text for text, *_ in leaves)
         try:
             with self.clock("prove_ms"):
                 texts = list(dict.fromkeys(local))
@@ -1150,11 +1174,9 @@ class Batch:
                 rows = verify_batch(self.directory, texts, {}, known=known,
                                     submitted=submitted, equiv=self.equiv, explain=self.explain,
                                     reverse_diagnostics=self.reverse_diagnostics,
-                                    regions=not self.leaves) if texts else []
-            self.rewrites = {name: rewrite_stats(group, submitted) for name, group in
-                             (("local", local), ("distinct", texts))}
-            self.answers = dict(zip(texts, rows, strict=True))
-            for text, answer in self.answers.items():
+                                    regions=not leaves) if texts else []
+            self.answers[policy] = dict(zip(texts, rows, strict=True))
+            for text, answer in self.answers[policy].items():
                 if answer.get("certificate"):
                     data = (self.directory / answer["certificate"]).read_bytes()
                     answer["certificateSHA256"] = sha256(data)
@@ -1163,13 +1185,13 @@ class Batch:
                         self.store.put(keys[text], case.statements[rid]["dag"], answer["status"], json.loads(data))
         finally:
             self.store.release()
+        return local, submitted
 
     def finish(self):
         """Fill every report row. Return the manifest index."""
         self.prove()
         index = []
         for case, *_ in self.cases:
-            case.answers = self.answers
             case.settle(self.answers)
         self.plan_choices([case for case, *_ in self.cases])
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
@@ -1202,7 +1224,7 @@ class Batch:
                               basis=row.get("basis"), conclusion=row.get("conclusion") or conclusion(),
                               direction=row["direction"], semanticKey=row["semanticKey"]))
         for text, name, source, put in self.leaves:
-            row = dict(self.answers[text])
+            row = dict(self.answers[None][text])
             row.update(scope="ValueSlice", comparison="target_refines_source",
                        direction=contract.DIRECTION, conclusion="equivalence" if self.equiv else "rewrite_refinement",
                        basis="region-certificate" if row.get("certificate") else None)

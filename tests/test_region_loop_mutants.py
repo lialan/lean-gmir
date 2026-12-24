@@ -31,7 +31,7 @@ AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 TOTAL = "total_on_admissible_inputs"
 MODES = {"default": (), "total": ("--total",)}
 CONCLUSIONS = {"default": region_program.CONCLUSION, "total": TOTAL}
-NOT_REFINES = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
+NOT_REFINES = "¬ GMIR.Program.RefinesOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)"
 
 # Each mutant: the text edits of `after.mir`, the input n, and the expected outputs (source, target) for n.
 # "limit" means that the target uses all its steps and does not stop.
@@ -151,7 +151,7 @@ class LoopMutants(unittest.TestCase):
                     self.assertTrue(row["function"]["theorem"].startswith(
                         "GMIR.Program.Total Composition.old Composition.new (GMIR.DefinedOn [(32, "))
                 else:
-                    self.assertEqual(row["function"]["theorem"], region_program.THEOREM)
+                    self.assertEqual(row["function"]["theorem"], region_program.RESTRICTED)
                 self.assertTrue((evidence / "function.json").exists())
                 self.assertFalse((evidence / "refutation.json").exists())
                 self.replayed(row, answer)

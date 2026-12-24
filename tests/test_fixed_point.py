@@ -415,8 +415,8 @@ class Production(Readings, unittest.TestCase):
 
     def test_the_theorem_has_the_range(self):
         """A claim about a product without saturation is the claim with the range. A saturating one has no range."""
-        for name, want in dict(smulfix_is_mul="Program.RefinesInRange ", umulfix_wrong_operand="Program.RefutedInRange ",
-                               smulfixsat_commutes="Program.Refines ", sdivfix_2="ChoiceProgram.RefutedInRange ").items():
+        for name, want in dict(smulfix_is_mul="Program.RefinesInRangeOn ", umulfix_wrong_operand="Program.RefutedInRangeOn ",
+                               smulfixsat_commutes="Program.RefinesOn ", sdivfix_2="ChoiceProgram.RefutedInRangeOn ").items():
             self.assertTrue(self.rows[name]["function"]["theorem"].startswith("GMIR." + want), name)
         for name in ("smulfix_is_mul_unbounded", "umulfix_is_mul_bound_too_large", "umulfix_commutes_unbounded"):
             self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)

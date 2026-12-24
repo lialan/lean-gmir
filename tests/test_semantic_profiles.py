@@ -104,6 +104,9 @@ class Profiles(unittest.TestCase):
             for key in ("source", "machines", "entryPolicy", "executionScope", "fragment", "memoryModel",
                         "observationPolicy", "registerMapping", "relation", "targetCompatibility"):
                 del doc[key]
+            for item in doc["entry"]["inputs"]:
+                del item["origin"]
+            doc["admissible"] = {"and": []}
             schema.check(doc, "ComparisonContract/v1")
 
         edit(legacy, "contract.json", downgrade)
@@ -119,8 +122,8 @@ class Profiles(unittest.TestCase):
         self.verify_mir(*paths)
         out, row, _ = self.compare("result", "diff", *paths, "--forward", "--semantic-profile", "gmir-v1")
         contract = self.claim(out, row, "REFUTED")
-        self.assertEqual(contract["admissible"], {"and": []})
-        self.assertEqual(contract["entryPolicy"], "gmir-entry-v1")
+        self.assertEqual(contract["admissible"], {"and": [dict(defined=0), dict(defined=1)]})
+        self.assertEqual(contract["entryPolicy"], "gmir-entry-v2")
         self.assertEqual(contract["source"]["semantics"]["values"], "bits-or-poison")
         self.assertEqual(case_of(texts, bytes=1).contract, contract)
         loop = fx.saved("count-mask")

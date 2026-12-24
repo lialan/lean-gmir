@@ -21,8 +21,8 @@ from test_region_report import environment, replay
 from test_regions import gmir
 
 SOURCES = [(fx.ROOT / "tests" / name).read_text() for name in ("RegionReading.lean", "RegionRange.lean", "RegionScalars.lean")]
-EACH = "GMIR.Program.RefinesInRange Composition.old Composition.new"
-SOME = "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs "
+EACH = "GMIR.Program.RefinesInRangeOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)"
+SOME = "GMIR.Program.RefutedInRangeOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs) (GMIR.entryRegs "
 # The old side has an operation without a result for some operands.
 PARTIAL = ("smulfix_dead", "umulfix_commutes", "ubfx_dynamic_dead", "sbfx_dynamic_both", "real_ubfx_s64")
 WRONG = ("dynamic_field_sign", "umulfix_wrong_operand", "ubfx_dynamic_offset_wrong_size")
@@ -91,7 +91,7 @@ class Production(unittest.TestCase):
                 self.check(mode, name, "PROVED", EACH)
             for name in WRONG:
                 self.check(mode, name, "REFUTED", SOME)
-            self.check(mode, CONTROL, "PROVED", "GMIR.Program.Refines Composition.old Composition.new")
+            self.check(mode, CONTROL, "PROVED", "GMIR.Program.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
 
     def test_there_is_no_claim_without_the_range(self):
         for mode, (rows, again) in self.found.items():

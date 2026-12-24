@@ -217,7 +217,7 @@ class Replay(unittest.TestCase):
 
     def test_cli_names_the_field(self):
         path = self.copy("chain-n10")
-        edit(path, "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs"))
+        edit(path, "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs", admissible={"and": []}))
         reseal(path)
         run = gmir("replay", "--evidence", path, "--strict")
         self.assertEqual(run.returncode, 1)
@@ -297,8 +297,8 @@ class Replay(unittest.TestCase):
             self.rejected(path, "capture.pairCheck" if log else "graph.new.json")
 
     def test_contract_and_coverage(self):
-        # The total conclusion has its own admissible inputs. The label alone does not pass.
-        self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs"),
+        # Neither conclusion lets the certificate remove the physical input premises.
+        self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs", admissible={"and": []}),
                    "contract.admissible")
         self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="always"), "conclusion: unexpected value")
 
@@ -316,6 +316,7 @@ class Replay(unittest.TestCase):
         with mock.patch.object(region_replay.Adapter, "replay", lambda self, jobs: [
                 dict(status="PROVED", axioms=[]) for _ in jobs]):
             region_replay.strict(path)
+        edit(path, "contract.json", lambda d: d.update(admissible={"and": []}))
         rebuild(path, conclusion="total_on_admissible_inputs")
         self.rejected(path, "contract.admissible")
         path = self.copy("count-mask")

@@ -397,7 +397,7 @@ class Captures(unittest.TestCase):
                                                      conclusion="behavioral_refinement"))
             if expected == "REFUTED":
                 self.assertEqual((row["scope"], row["basis"]), ("Function", "function-refutation"))
-                self.assertEqual(row["function"]["theorem"], "¬ GMIR.Program.Refines Refutation.old Refutation.new")
+                self.assertEqual(row["function"]["theorem"], "¬ GMIR.Program.RefinesOn Refutation.old Refutation.new (GMIR.EntryContract.Holds Refutation.inputs)")
                 self.assertEqual(manifest["function"]["status"], "REFUTED")
                 self.assertEqual(manifest["function"]["theorem"], row["function"]["theorem"])
                 self.assertEqual(manifest["function"]["inputs"], row["function"]["inputs"])

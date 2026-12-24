@@ -91,6 +91,12 @@ theorem FPMemoryProgram.RefutedIdle.not_refines {C : MemoryContract} {old new : 
     (h : old.RefutedIdle C new) : ¬ old.Refines C new :=
   fun r => h .none FPEnv.none_idle (r _)
 
+def FPMemoryProgram.RefinesOn (C : MemoryContract) (old new : FPMemoryProgram) (A : Regs → Prop) : Prop :=
+  ∀ env, (old.at env).RefinesOn C (new.at env) A
+
+def FPMemoryProgram.RefutedIdleOn (C : MemoryContract) (old new : FPMemoryProgram) (A : Regs → Prop) : Prop :=
+  ∀ env : FPEnv, env.Idle → ¬ (old.at env).RefinesOn C (new.at env) A
+
 theorem FPMemoryProgram.Refines.refl (C : MemoryContract) (p : FPMemoryProgram) : p.Refines C p :=
   fun env => MemoryProgram.Refines.refl C (p.at env)
 

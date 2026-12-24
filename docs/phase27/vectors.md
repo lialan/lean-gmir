@@ -112,8 +112,9 @@ stay arbitrary. The result is a proof attempt that Lean checks.
 - The rules of an operation are those of the model pin. An undefined mask element was not poison in each older
   LLVM revision. If a capture names a compiler of another revision, the reader refuses such an operation before it
   writes the scalar instructions of the lanes (`region_vector.revision_dependent`, reason `opcode-not-revision-stable`).
-- A refinement can depend on an index that is not poison. The refutation then has a poison index
-  (`c05_bounded_same_back`, [poison inputs](facts.md#poison-inputs)).
+- In `c05_bounded_same_back` the index becomes poison on unsigned overflow.
+  Masking the index bounds its defined values and preserves poison.
+  See [poison inputs](facts.md#poison-inputs).
 
 ## The access under a branch
 
