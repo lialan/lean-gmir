@@ -851,6 +851,7 @@ def check_conversion(op, ws, args, nodes):
             raise Unsupported("expected binary16, binary32 or binary64")
     elif src > 64 or ws[0] not in (16,32,64):
         raise Unsupported("expected at most 64 bits to binary16, binary32 or binary64")
+    return src
 
 
 def definition(side, a):
@@ -935,7 +936,8 @@ def read_rewrite(text, *, reverse=False):
     expect(not reverse or any(conditions(text)), "only a conditional statement has its own reverse encoding")
     expect(len(text.encode()) <= 65536, "rewrite too large")
     layout, trapping, partial = None, False, False
-    if text.lstrip().startswith("{"):
+    numeric_json = text.lstrip().startswith("{")
+    if numeric_json:
         obj = parse(text)
     else:
         from models import match
@@ -995,6 +997,9 @@ def read_rewrite(text, *, reverse=False):
             raise Unsupported("unmodeled bf16 rewrite or missing payload premise")
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
         ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
+        if any(isinstance(t, tuple) and isinstance(t[0], str) for t in types) and any(
+                op.split()[-1] in RESIZES for op in ops):
+            raise Unsupported("scalable FP conversion can share NaN choices across lanes")
         if "G_AMDGPU_FMED3" in ops or "nnan G_FMINNUM" in ops:
             raise Unsupported("unmodeled median or missing inner nnan")
         # The conditions of traps.py are about scalar integers. A vector is refused before `fixed.expand` hides it.
@@ -1113,7 +1118,9 @@ def read_rewrite(text, *, reverse=False):
             elif x not in emitted:
                 node = [op, ws, [ref(arg) for arg in args]]
                 if op in CONVERSIONS:
-                    check_conversion(op, ws, node[2], nodes)
+                    src = check_conversion(op, ws, node[2], nodes)
+                    if numeric_json and op in RESIZES and 16 in (src, ws[0]):
+                        raise Unsupported("fp-format-unknown: JSON does not distinguish f16 from bf16")
                 emitted[x] = intern(node)
             return emitted[x] if type(emitted[x]) is list else ["n", emitted[x], slot]
         return ref, definitions.keys(), emitted.keys()
@@ -1146,8 +1153,23 @@ def read_rewrite(text, *, reverse=False):
         # `proof.py` gives no proof of a direction in this list.
         found = [d for d, more in (("forward", more_results(source, target, outputs)), ("reverse", more_results(target, source, back)))
                  if more]
+        # Interning erases distinct executions of equal conversions. Bind their def-use
+        # topology (including operand and result slots) without binding register names.
+        def topology(rows, column):
+            names = {name: i for i, (name, _) in enumerate(obj["inputs"])}
+            def edge(value):
+                if isinstance(value, list):
+                    return value
+                name, _, slot = value.partition(".")
+                return [names[name], int(slot or 0)]
+            steps = []
+            for name, op, widths, args in rows:
+                steps.append([op, widths, list(map(edge, args))])
+                names[name] = len(names)
+            return [steps, [edge(pair[column]) for pair in outputs]]
+        layout = dict(layout or {}, conversionGraphs=[topology(source, 0), topology(target, 1)])
         if found:
-            layout = dict(layout or {}, moreResults=found)
+            layout["moreResults"] = found
     return list(inputs), dag, layout
 
 

@@ -57,7 +57,7 @@ VALUES = {
     "record": {"complete": "modeled"} | dict.fromkeys(("no IR function", "unknown spelling", "two sources that differ", "two sides that differ"),
                                                       "refused")}
 # The questions that the sources of the pin leave open, or that have a decision here.
-OPEN = {"bf16-fused", "minnum-zero", "minnum-snan", "extra-nan", "flush-widened", "flush-canonicalize", "flush-minmax"}
+OPEN = {"truncstore-double-round", "bf16-fused", "minnum-zero", "minnum-snan", "extra-nan", "flush-widened", "flush-canonicalize", "flush-minmax"}
 CLOSED = {"bf16-basic", "bf16-narrow", "fused-f16-widened"}
 KINDS = {"input contract", "operation permission", "poison condition", "ambiguous"}
 # The cited rule line must contain the builder call that has the action.

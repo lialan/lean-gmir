@@ -45,6 +45,16 @@
    "case": "29C07.guarded",
    "stage": "29-C",
    "reason": "No expectation changed. The bound 2^24 of a branch gives the proof. With the bound 2^25 the region has a counterexample, and no sample of the function reaches it, so the answer is REGIONS_REFUTED and no function verdict."
+  },
+  {
+   "case": "29C03.bf16",
+   "stage": "29-D",
+   "reason": "F29-009. The frozen encoding 0x3ff0100008000000 adds 2^-25, not 2^-29. Only the prose changes."
+  },
+  {
+   "case": "29D09.samples",
+   "stage": "29-D",
+   "reason": "P0 replaces seeds and boundary sampling with named regressions and formal proofs. The unary cases remain exhaustive."
   }
  ],
  "items": {
@@ -1275,7 +1285,7 @@
     },
     "bf16": {
      "kind": "R",
-     "expected": "f64 to bf16 directly, to a path through f32 with two ordinary roundings, at 1 + 2^-8 + 2^-29",
+     "expected": "f64 to bf16 directly, to a path through f32 with two ordinary roundings, at 1 + 2^-8 + 2^-25",
      "status": "PASS",
      "evidence": [
       "test_region_convert.Production.test_29c03",
@@ -2164,19 +2174,26 @@
      "kind": "I",
      "expected": "Classes and sign operations for all 65536 patterns, with a count for each class",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/RegionFloatUnary.lean"
+     ]
     },
     "bf16": {
      "kind": "I",
      "expected": "The same",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/RegionFloatUnary.lean"
+     ]
     },
     "samples": {
      "kind": "I",
-     "expected": "A boundary matrix and fixed seeds for operations with two and three operands",
+     "expected": "Named finite binary and ternary regressions and checked Lean rules under P0",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_inventory.Reference.test_exact_finite_ledger",
+      "test_float_inventory.Reference.test_ledger_vectors"
+     ]
     }
    }
   },
@@ -2187,7 +2204,13 @@
      "kind": "I",
      "expected": "Arithmetic, rounding, conversions and FMA against the references of this file",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_inventory.Reference.test_exact_finite_ledger",
+      "test_float_inventory.Reference.test_ledger_vectors",
+      "test_region_arith.Lean.test_the_python_results_are_the_lean_results",
+      "test_region_convert.Lean.test_the_python_results_are_the_lean_results",
+      "test_region_fused.Lean.test_the_python_results_are_the_lean_results"
+     ]
     }
    }
   },
@@ -2198,31 +2221,46 @@
      "kind": "P I",
      "expected": "An unchanged output of an AMDGPU combiner",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "docs/phase29/capture.py",
+      "docs/phase29/results.py"
+     ]
     },
     "legalizer": {
      "kind": "P I",
      "expected": "An unchanged output of the AMDGPU legalizer",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "docs/phase29/capture.py",
+      "docs/phase29/results.py"
+     ]
     },
     "mutant": {
      "kind": "R",
      "expected": "A changed copy of each one",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "docs/phase29/capture.py",
+      "docs/phase29/results.py"
+     ]
     },
     "other_target": {
      "kind": "G I",
      "expected": "One case of another target. The user limited regression to AMDGPU, so no verdict is sufficient",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "docs/phase29/capture.py",
+      "docs/phase29/results.py"
+     ]
     },
     "replay": {
      "kind": "I",
      "expected": "A strict replay of each capture in a new process",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "docs/phase29/capture.py",
+      "docs/phase29/results.py"
+     ]
     }
    }
   },
@@ -2233,55 +2271,73 @@
      "kind": "G",
      "expected": "Old evidence after a change of the format",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_memory.Tampering.test_another_memory_type_is_rejected"
+     ]
     },
     "source": {
      "kind": "G",
      "expected": "Old evidence after a change of the LLVM revision",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_modes.Forgery.test_profile_identity"
+     ]
     },
     "arithmetic": {
      "kind": "G",
      "expected": "Old evidence after a change of the arithmetic library",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_modes.Forgery.test_dependency_identity"
+     ]
     },
     "nan": {
      "kind": "G",
      "expected": "Old evidence after a change of the NaN contract",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_modes.Forgery.test_dependency_identity"
+     ]
     },
     "rounding": {
      "kind": "G",
      "expected": "Old evidence after a change of the rounding",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_modes.Forgery.test_dependency_identity"
+     ]
     },
     "flags": {
      "kind": "G",
      "expected": "Old evidence after a change of the flags",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_fastmath.OtherEvidence.test_another_snapshot"
+     ]
     },
     "target": {
      "kind": "G",
      "expected": "Old evidence after a change of the target environment",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_modes.Forgery.test_profile_identity"
+     ]
     },
     "layout": {
      "kind": "G",
      "expected": "Old evidence after a change of the vector layout",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_modes.Forgery.test_vector_layout"
+     ]
     },
     "address": {
      "kind": "G",
      "expected": "Old evidence after a change of the address information",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "test_float_memory.Tampering.test_another_memory_type_is_rejected"
+     ]
     }
    }
   },
@@ -2292,19 +2348,30 @@
      "kind": "I",
      "expected": "Floating point, integers and memory in one run",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/matrix.py",
+      "docs/phase29/results.py",
+      "test_float_inventory.Compiler.test_mandatory_programs"
+     ]
     },
     "cost": {
      "kind": "I",
      "expected": "Build time, proof time and peak memory, before and after",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "docs/phase29/performance.py",
+      "docs/phase29/arith-build.json"
+     ]
     },
     "trust": {
      "kind": "I",
      "expected": "Each new trusted part, and no second definition",
      "status": "NOT RUN",
-     "evidence": []
+     "evidence": [
+      "tests/Trust.lean",
+      "docs/phase29/ArithmeticBridge.lean",
+      "docs/zero-fuzzing.md"
+     ]
     }
    }
   }
@@ -2318,7 +2385,12 @@
    ],
    "content": "One multiply and add with and without the permission to fuse",
    "stage": "29-D",
-   "status": "NOT RUN"
+   "status": "NOT RUN",
+   "pair": "scalar",
+   "functions": [
+    "fuse_witness",
+    "fuse_witness_without"
+   ]
   },
   {
    "id": "29-D.zero",
@@ -2327,7 +2399,11 @@
    ],
    "content": "A wrong optimization that depends on the sign of zero",
    "stage": "29-D",
-   "status": "NOT RUN"
+   "status": "NOT RUN",
+   "pair": "scalar",
+   "functions": [
+    "add_plus_zero_f32"
+   ]
   },
   {
    "id": "29-D.payload",
@@ -2336,7 +2412,11 @@
    ],
    "content": "A permitted result with another NaN payload",
    "stage": "29-D",
-   "status": "NOT RUN"
+   "status": "NOT RUN",
+   "pair": "scalar",
+   "functions": [
+    "trip_f16"
+   ]
   },
   {
    "id": "29-D.lane",
@@ -2345,7 +2425,11 @@
    ],
    "content": "A counterexample with one wrong lane",
    "stage": "29-D",
-   "status": "NOT RUN"
+   "status": "NOT RUN",
+   "pair": "joined",
+   "functions": [
+    "add_zero_lane_two"
+   ]
   },
   {
    "id": "29-D.memory",
@@ -2354,7 +2438,11 @@
    ],
    "content": "A function with an FP extending load or a truncating store",
    "stage": "29-D",
-   "status": "NOT RUN"
+   "status": "NOT RUN",
+   "pair": "joined",
+   "functions": [
+    "fuse_load_f32_f16"
+   ]
   }
  ],
  "vectors": [
@@ -3971,130 +4059,143 @@
  ],
  "openForms": [
   {
-   "marker": "WAITS FOR 29-D",
    "form": "bf16 only. G_FCMP, G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT in a denormal mode that is not the default one",
    "answer": "No verdict, reason fp-environment-open",
    "reason": "The legalizer can widen to f32. One rounding site does not describe each intermediate flush.",
    "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), Context.modes (integration/families/floats.py)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/arithmetic.md",
     "integration/families/floats.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "G_FCANONICALIZE of bf16, if an input mode or an output mode of bf16 or f32 is not ieee",
    "answer": "No verdict, reason fp-environment-open",
    "reason": "The lowering is G_FPEXT to f32, G_FCANONICALIZE of f32 and G_FPTRUNC, and each step has its own flush. canonAt is one operation and does not have each result of the path",
    "interface": "site_modes (integration/float_env.py), FPInst.direct (GMIR/FPProgram.lean), canonical_path (tests/float_model.py)",
-   "closes": "29-D",
    "places": [
     "docs/families/floats.md",
     "integration/float_env.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "bf16 only. G_FMA and G_FMAD in a denormal mode that is not the default one",
    "answer": "No verdict, reason fp-environment-open",
    "reason": "The legalizer can widen to f32. One rounding site does not describe each intermediate flush.",
    "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), FPWide.outcomes (GMIR/FPWide.lean), Context.modes (integration/families/floats.py)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fused.md",
     "integration/families/floats.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "The eight minimum and maximum operations of bf16, if an input mode or an output mode of bf16 or f32 is not ieee",
    "answer": "No verdict, reason fp-environment-open",
    "reason": "The path depends on the operation and on the target (forms.json). minnum, maxnum, minimumnum and maximumnum are a packed bf16 operation with hasBF16PackedInsts. Without it they are G_FPEXT to f32, the operation in f32 and G_FPTRUNC, and each step has its own flush. minimum and maximum have a lowering of their own with hasVOP3PInsts and without hasIEEEMinimumMaximumInsts, and no complete path on the other targets. The two IEEE operations have no complete path. extremeIn is one operation and does not have each result of the f32 path. 29-D must examine each path. The other formats have the two readings of flush-minmax",
    "interface": "site_modes (integration/float_env.py), FPWide.direct (GMIR/FPWide.lean), FPInst.direct (GMIR/FPProgram.lean)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fused.md",
     "integration/families/floats.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "A non-default denormal mode with nsz or with contract, reassoc, arcp or afn on G_FADD, G_FSUB, G_FMUL, G_FDIV, G_FSQRT, G_FMA or G_FMAD",
    "answer": "No verdict, reason fp-environment or fp-flags",
    "reason": "A rewrite can change the number and order of flushes. A sign change needs the mode of the original calculation. The nnan and ninf tests on the original value remain available where legal.",
    "interface": "Flags.expand and Expansion (integration/float_flags.py), with_flags (integration/region_float.py)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
     "integration/float_flags.py",
     "tests/test_float_joined.py",
     "tests/test_fastmath.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "A function that needs a fact of a branch or a join and also a rewrite that a flag permits",
    "answer": "UNKNOWN or a region status",
    "reason": "The theorem has both (GMIR/FPFacts.lean). The search for a permitted rewrite (region_float_search.py) and the search with facts (region_facts.py) are two searches, and no search has both",
    "interface": "ContextComposer (integration/region_facts.py), FloatComposer (integration/region_float_search.py)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
     "tests/test_joins.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "A value flag that needs a second calculation of an original value, if that calculation reads the result of another second calculation with a choice, or a register without a value. Example: three operations with all fast-math flags, each one with the result of the one before",
    "answer": "No verdict, reason fp-flags: a second calculation of OPCODE reads another choice",
    "reason": "One execution has one choice: the bits of a NaN, the sign of a zero, or the flush of a subnormal number. The second calculation has a choice of its own, and no instruction of the model reads the choice of another one. A class test and a COPY for it can read the result, because the choice changes no NaN and no infinity",
    "interface": "Flags.loose, Flags.exact (integration/float_flags.py), FPMark (GMIR/FPFlag.lean)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
     "integration/float_flags.py",
     "tests/fastmath_cases.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "A function with an operation that has a range (integration/region_partial.py) and either a selected result of a fast-math flag, or a floating-point site and a changed region that needs the facts of a branch or a join",
    "answer": "No function verdict. A refutation, and a proof without a selection or a fact, stay possible",
    "reason": "The claim of such a function is FPProgram.RefinesInEach. FPProgram.Refines.chosen and FPProgram.refines_of_factBlocks give FPProgram.Refines only",
    "interface": "FPProgram.RefinesInEach (GMIR/FPReading.lean), render (integration/region_program.py)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
     "integration/region_program.py",
     "tests/test_fastmath.py",
     "tests/test_joins.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "A rewrite flag that permits an unlisted rewrite on both sides, if the expression has two or more flagged instructions, or if the two expressions differ in the order of the operands, the association, a constant or a register",
    "answer": "No verdict, reason nondeterministic-value. A new side without the flags keeps its verdict",
    "reason": "FP_REWRITE stands for a set of results that nobody lists. Two sets are equal only if the complete expressions and their operands are equal. Only an expression of one instruction has such an identity. No rule compares two sets of permitted results",
    "interface": "Flags.identity (integration/float_flags.py), FPRewrite (GMIR/FPFlag.lean), FPSim.rewrite (GMIR/FPFlagRules.lean)",
-   "closes": "29-D",
    "places": [
     "docs/phase29/fastmath.md",
     "integration/float_flags.py",
     "tests/fastmath_cases.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
   },
   {
-   "marker": "WAITS FOR 29-D",
    "form": "A range operation beside a floating-point choice and a memory effect, or a proof that must move a floating-point site across blocks",
    "answer": "No verdict when the memory proof needs these steps",
    "reason": "Site facts are local to the block. A range needs its own totality proof.",
    "interface": "FPMemoryStep and region_float_memory.require_total",
-   "closes": "29-D",
    "places": [
     "docs/phase29/vectors-memory.md",
     "integration/region_float_memory.py"
-   ]
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
+  },
+  {
+   "form": "An extending bf16 load that may flush twice (env_two)",
+   "answer": "No verdict when intermediate rounding or flushing is unresolved",
+   "reason": "The selected lowering may introduce a second denormal operation.",
+   "evidence": [
+    "test_float_joined.Joined.test_open_lowering"
+   ],
+   "disposition": "Conservative refusal outside the mandatory claims. Preserve the operation and its effects."
+  },
+  {
+   "form": "G_FMAD with a repeated undefined source versus constant -1.0 (F29-102)",
+   "answer": "No verdict, nondeterministic-value",
+   "reason": "Refutation needs a universal exclusion over every shared source choice, including rounding.",
+   "evidence": [
+    "test_float_joined.Joined.test_repeated_fmad_source"
+   ],
+   "disposition": "Open proof search limitation, both scalar and vector forms."
   }
- ]
+ ],
+ "finalRun": {
+  "base": "78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7",
+  "output": ".build/phase29/D-ledger.json",
+  "index": "docs/phase29/acceptance.md"
+ }
 }

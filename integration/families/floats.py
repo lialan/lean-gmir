@@ -277,7 +277,7 @@ FAMILY = Family(
            "test_float_minmax", "test_fastmath", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory",
            "test_float_joined", "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
-           "tests/RegionFloatMemory.lean", "tests/RegionFused.lean", "tests/RegionFastMath.lean"),
+           "tests/RegionFloatUnary.lean", "tests/RegionFloatMemory.lean", "tests/RegionFused.lean", "tests/RegionFastMath.lean"),
     document="docs/families/floats.md",
     lemmas=("GMIR/FPSemantics.lean", "GMIR/FPMode.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean",
             "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",

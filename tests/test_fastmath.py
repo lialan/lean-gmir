@@ -55,6 +55,11 @@ APPROXIMATE = {"approx_" + n: (("E",), old, new, float_env.limit(key) or "unmode
     (n, (re.search(r"G_INTRINSIC intrinsic\([^)]*\)", "\n".join(c[1]))[0] if c[0] == "G_INTRINSIC" else c[0], *c[1:]))
     for n, c in fm.APPROXIMATE.items())}
 CASES = {**fm.CASES, **fm.OPEN, **GAPS, **APPROXIMATE}
+# A second evaluation of a choice fails at import. The remaining open
+# comparisons reach the nondeterministic-value check in the proof search.
+RECALCULATED = (set(fm.ONE_CHOICE) - {"undefined_free", "undefined_mixed"}) | {"fast_chain"}
+for name in RECALCULATED:
+    CASES[name] = (*CASES[name][:3], "fp-flags: a second calculation of G_")
 
 
 def keys(lines):
@@ -396,7 +401,7 @@ class Import(unittest.TestCase):
 
 class Snapshots(unittest.TestCase):
     def test_the_snapshots_are_valid_mir(self):
-        """The MachineVerifier of the model pin accepts each function before the legalizer."""
+        """The MachineVerifier of capture compiler 57ec09d1 accepts each function before the legalizer."""
         need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
         names = list(CASES)
         parts = [{n: CASES[n] for n in names[k:k + 16]} for k in range(0, len(names), 16)]
@@ -421,7 +426,7 @@ class Production(Verdicts, unittest.TestCase):
         for want in (PROVED, REFUTED):
             self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
-        self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(fm.OPEN))
+        self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(fm.OPEN) - RECALCULATED)
 
     def test_the_original_value(self):
         """The pairs that a rewritten value in the test of a value flag makes correct. Strict replay repeats that there is no proof."""
@@ -865,8 +870,8 @@ class Regressions(unittest.TestCase):
 
         flagged, plain = chain(fm.A), chain("")
         self.assertGreater(14, float_flags.ALTERNATIVES)
-        self.assertTrue(any(k.startswith("FP_REWRITE") for k in keys(flagged)))
-        self.assertTrue(any(k.startswith("FP_PICK") for k in keys(flagged)))
+        sites = [k.split(":")[0] for k in keys(flagged) if k.startswith(("G_FMUL", "FP_REWRITE"))]
+        self.assertEqual(sites, ["G_FMUL", "FP_REWRITE"] * float_flags.ALTERNATIVES + ["FP_REWRITE"] * 2)
         self.assertEqual(fastmath_model.Function(plain).outcomes({}, float_model.Target()), {(0,)})
         self.assertEqual(fastmath_model.Function(flagged).outcomes({}, float_model.Target()), {(0,), (0x7FC00000,), (0xFFC00000,)})
         # A positive finite divisor preserves the zero sign, even on the last division.

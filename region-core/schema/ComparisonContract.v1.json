@@ -219,6 +219,11 @@
      }
     },
     "optional": {
+     "readExtent": {
+      "enum": [
+       "source-load-readable-through-alignment"
+      ]
+     },
      "copied": {
       "enum": [
        true

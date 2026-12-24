@@ -144,6 +144,31 @@ class Joined(unittest.TestCase):
             self.assertEqual([i[0] for i in body if i[0] in ("pick", "wideIn")], ["pick", "wideIn"])
         self.checked(SHARED)
 
+    def test_repeated_fmad_source(self):
+        """The old side has one free value per lane, shared by the product and sum.
+
+        A source witness for one value cannot justify a refutation. A proof
+        would require a source execution that really returns minus one.
+        """
+        old = ["%0:vreg_64(<2 x f32>) = IMPLICIT_DEF", "%1:_(<2 x f32>) = G_FMAD %0, %0, %0",
+               "$vgpr0_vgpr1 = COPY %1(<2 x f32>)"]
+        new = ["%0:_(f32) = G_FCONSTANT float f0xBF800000",
+               "%1:_(<2 x f32>) = G_BUILD_VECTOR %0(f32), %0", "$vgpr0_vgpr1 = COPY %1(<2 x f32>)"]
+        cases = {name + suffix: (a, b, False, *mode)
+                 for name, a, b in (("scalar", repeated(False, False), folded("", 0xbf800000)), ("vector", old, new))
+                 for suffix, mode in (("", ()), ("_flush", (PRESERVE,)))}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, manifests = run_legal(Path(tmp) / "shared", float_pairs.snapshots(cases))
+        replay = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in manifests}
+        self.assertEqual(rows.keys(), cases.keys())
+        for name, row in rows.items():
+            with self.subTest(name=name):
+                if row["status"] == "REFUTED":
+                    self.assertEqual(replay[name]["function"]["status"], "REFUTED")
+                else:
+                    unanswered(self, row, replay[name])
+                    self.assertIn("nondeterministic-value", row["reason"])
+
     def test_expanded(self):
         for name, case in EXPANDED.items():
             text = float_pairs.snapshots({name: case})[1]
@@ -173,6 +198,42 @@ class Joined(unittest.TestCase):
                 self.assertEqual(float_model.permits(*results), want)
         self.checked(INFINITIES)
 
+    def test_rewrite_and_access(self):
+        def quotient(flag=""):
+            return [s.replace("G_FADD", flag + "G_FDIV") for s in NORMAL]
+        reciprocal = quotient("arcp ")
+        root = [s.replace("G_FADD %0, %0", "G_FSQRT %0") for s in NORMAL]
+        approximate = [s.replace("G_FSQRT", "afn G_FSQRT") for s in root]
+        cases = {"forward": (stored_sum(reciprocal, reload=True), stored_sum(reciprocal), True),
+                 "introduced": (stored_sum(quotient()), stored_sum(reciprocal), False)}
+        graph = project(float_pairs.snapshots(cases)[0], "forward", "old")[2].doc
+        keys = {i["opKey"].split(":")[0] for i in graph["instrs"]}
+        self.assertLessEqual({"FP_PICK", "FP_HOLE", "FP_REWRITE"}, keys)
+        self.checked(cases)
+        with tempfile.TemporaryDirectory() as tmp:
+            text = float_pairs.snapshots({"open_root": (stored_sum(root), stored_sum(approximate), None)})
+            rows, (again,) = run_legal(Path(tmp) / "access", text)
+        unanswered(self, rows["open_root"], again)
+        self.assertEqual(rows["open_root"]["status"], "UNKNOWN")
+
+    def test_two_stores(self):
+        # Opposite signs of the preferred quiet NaN can be stored only by two choices.
+        def stores(split):
+            return [memory.P, memory.Q, "%0:_(f32) = COPY $vgpr0", "%1:_(f64) = G_FPEXT %0(f32)",
+                    memory.store("%1", "f64", "f64", "%90"), *(["%2:_(f64) = G_FPEXT %0(f32)"] if split else []),
+                    memory.store("%2" if split else "%1", "f64", "f64")]
+        self.checked({"split_stores": (stores(False), stores(True), False)})
+
+    def test_input_reading(self):
+        # Gradual inputs add to 2 * 2^-149. Flushed inputs add to zero.
+        old, new = folded("G_FADD", 1, 1), folded("", 2)
+        mode = "ieee|preservesign"
+        self.assertEqual({float_model.allows(old, new, {}, float_model.target_for(mode, obeyed=b))
+                          for b in (True, False)}, {True, False})
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, (again,) = run_legal(Path(tmp) / "input", float_pairs.snapshots({"reading": (old, new, None, mode)}))
+        unanswered(self, rows["reading"], again)
+
     def test_flags_and_memory(self):
         # At x = 1 the returned sum is 2, even when the target stores 1 instead.
         inputs = {"$vgpr0": ONE, "$vgpr4_vgpr5": 0x2000}
@@ -180,6 +241,12 @@ class Joined(unittest.TestCase):
         for old, new, want, _ in JOINT.values():
             self.assertEqual(float_text_model.refines(old, new, inputs, cells, dict.fromkeys(cells, 2)), want)
         self.checked(JOINT)
+
+    def test_other_format_is_gradual(self):
+        # The float override changes only f32. The f64 contract still allows fusion.
+        import fastmath_cases
+        _, old, new, _ = fastmath_cases.CASES["fuse_f64"]
+        self.checked({"wide_contract": (old, new, True, "float: preservesign")})
 
     def test_rewrites_in_a_flush_mode(self):
         cases = {name: ([s.replace(op, f"{flags} {op}") for s in code], code, None, PRESERVE)

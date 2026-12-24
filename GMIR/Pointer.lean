@@ -103,7 +103,7 @@ theorem index_is_modular {w iw : Nat} (le : iw ≤ w) (p : BitVec w) (a b : BitV
 structure Object (w : Nat) where
   base : BitVec w
   size : Nat
-  fits : base.toNat + size ≤ 2 ^ w
+  fits : base.toNat + size < 2 ^ w
 
 abbrev Memory (w : Nat) := BitVec w → BitVec 8
 
@@ -124,7 +124,7 @@ instance {w : Nat} (p : Ptr w) (n : Nat) : Decidable (p.mayAccess n) := by unfol
 def Ptr.read {w : Nat} (p : Ptr w) (m : Memory w) : Option (BitVec 8) :=
   if p.mayAccess 1 then some (m p.address) else none
 
-/-- The address at an offset inside an object is the integer sum. The one-past address can wrap to zero. -/
+/-- The address at an offset inside an object is the integer sum. Even the one-past address must fit. -/
 theorem Object.address {w : Nat} (x : Object w) {o : Nat} (h : o < x.size) :
     (x.base + BitVec.ofNat w o).toNat = x.base.toNat + o := by
   have := x.fits

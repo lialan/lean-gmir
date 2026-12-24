@@ -227,6 +227,7 @@ class Tampering(float_pairs.Pairs, unittest.TestCase):
             "graph size": graph(b"(load (s16)", b"(load (s8)"),
             "graph alignment": graph(b"(load (s16)", b"(load (s16), align 1"),
             "snapshot format": snapshot(b"f16", b"bf16"),
+            "snapshot address": snapshot(b"G_LOAD %90", b"G_LOAD %91"),
             "snapshot alignment": snapshot(b"(load (f16)", b"(load (f16), align 1")}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

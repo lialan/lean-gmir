@@ -195,7 +195,8 @@ def with_flags(graph, read):
     graph, gaps, made = declared(graph), {}, {}
     if not any(map(float_flags.flagged, graph["instrs"])):
         return graph, gaps
-    flags = float_flags.Flags(graph, lambda: read() != float_env.Modes())
+    flags = float_flags.Flags(graph, lambda ty=None: read().of(ty) != float_env.Mode()
+                              if ty in ("f16", "f32", "f64") else read() != float_env.Modes())
     for ins in graph["instrs"]:
         made[ins["id"]] = [ins]
         try:

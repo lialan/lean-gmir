@@ -43,8 +43,8 @@ docs/phase26/coverage.json has the quotes for `stores` and `constants`, and test
   memory type and a G_ANYEXT. So the high bits have the rule of G_ANYEXT in region_choice.py: one arbitrary value
   for each execution of the load.
 * MachineVerifier.cpp:1277-1287: an extending load reads fewer bits than its result, and a G_LOAD not more.
-* AMDGPULegalizerInfo.cpp:571-603, shouldWidenLoad: "A load is known dereferenceable up to the alignment". The target uses this
-  only for a size that is no power of two. The model has no such permission, so it could refute a correct legalizer output.
+* AMDGPULegalizerInfo.cpp:571-603, shouldWidenLoad: "A load is known dereferenceable up to the alignment". See also
+  AMDGPURegBankLegalizeHelper.cpp:452 for s8 and s16. Restrict refutation witnesses to this target assumption.
 * GenericOpcode.md:884-885, G_STORE: "If the stored value size is greater than the memory size, the high bits are
   implicitly truncated". MachineVerifier.cpp:1301-1304: a G_STORE does not write more bytes than its value has.
 * GenericOpcode.md:869-871 and 905, G_INDEXED_LOAD and G_INDEXED_STORE: the new address is the base plus the offset. The
@@ -368,7 +368,7 @@ def effects(graph):
 # What a caller promises about a pointer argument, in the IR header of a function. The model does not have these
 # premises. A proof covers more entry states. A refutation could use a state that the caller never makes.
 PREMISES = re.compile(r"\b(?:noalias|dereferenceable_or_null|dereferenceable|align|nonnull|range|byval|byref|sret|"
-                      r"inalloca|preallocated|initializes)\b")
+                      r"inalloca|preallocated|initializes|dead_on_return|readonly|writeonly|readnone)\b")
 
 
 def premises(profiles):
@@ -489,10 +489,12 @@ def memory_contract(graphs, profiles):
     names = sorted({p[1] for p in places if p[0] == "frame"}, key=lambda x: (int(region_pointer.described(x)[1]), x))
     # An instruction in `EFFECTS` without an event has no model. The pair keeps the observation, and no claim is possible.
     accesses = "unmodeled" if any(untracked(ins) for g in graphs for ins in g["instrs"]) else "modeled"
+    extent = any(e["kind"] == "load" and e["align"] > e["size"] for part in rows for e in part)
     return dict(MODEL, accesses=accesses, observed=OBSERVED, spaces=spaces,
                 pointers=[region_pointer.SPACES[n][0] for n in spaces], premises=premises(profiles), frames=[
         dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names], **(dict(copied=True) if copied else {}),
-                **(dict(constantRead=True) if constant else {}))
+                **(dict(constantRead=True) if constant else {}),
+                **(dict(readExtent="source-load-readable-through-alignment") if extent else {}))
 
 
 def uninitialized(graph, found):
@@ -1303,11 +1305,44 @@ def rows_of(value, size, what):
     return lean_list("(" + ", ".join(str(names(x, what)) for x in r) + ")" for r in value)
 
 
+def read_blocks(source):
+    """Sufficient witness restriction for AMDGPU load widening, including extended loads.
+
+    Require closure under the largest over-alignment in each backing store.
+    This can miss witnesses when only an unrelated address needs padding.
+    Proofs still quantify over the unrestricted permissions.
+    """
+    blocks = {}
+    for e in source.found.values():
+        if e["kind"] == "load" and e["align"] > e["size"]:
+            if e["place"][0] == "frame":
+                raise Unsupported("over-aligned frame load needs an object extent")
+            store = region_bulk.store_of(e["place"][1])
+            blocks[store] = max(blocks.get(store, 1), e["align"])
+    return blocks
+
+
+def readable_blocks(rows, blocks):
+    """Each connected readable interval starts and ends on a block boundary."""
+    for store, size in blocks.items():
+        end = level = 0
+        for s, base, count, permission in sorted(rows):
+            if s != store or not count:
+                continue
+            # Constant loads also require a read-only extent. Do not
+            # allow a change in permission level inside a block.
+            if base < end or ((base > end or level != permission) and (end % size or base % size)):
+                return False
+            end, level = base + count, permission
+        if end % size:
+            return False
+    return True
+
+
 def wraps(rows):
-    """A store has a permission for its first and for its last byte. No object of LLVM goes around the end of the address
-    space, but two neighbors at this place look like one object. A counterexample must not depend on it."""
-    ends = {(s, end) for s, first, size, _ in rows for end in (0, 2 ** (64 if s == 0 else 32) - 1) if first <= end < first + size}
-    return any((s, 0) in ends for s, last in ends if last)
+    """LLVM LangRef, allocated objects. Even the one-past pointer must fit."""
+    return any(s not in region_pointer.SPACES or first + size >= 1 << region_pointer.SPACES[s][0]
+               for s, first, size, _ in rows)
 
 
 def require_frames(graphs, inputs, rows):
@@ -1320,7 +1355,7 @@ def require_frames(graphs, inputs, rows):
     for name in region_pointer.require_layout(graphs, inputs):
         _, _, size, align, _ = region_pointer.described(name)
         base = inputs[name] & -align
-        require(base + size <= 1 << region_pointer.SPACES[5][0], "refutation: the frame object goes around the address space")
+        require(base + size < 1 << region_pointer.SPACES[5][0], "refutation: the frame object goes around the address space")
         require(all(s != 5 or first + count <= base or base + size <= first for s, first, count, _ in rows),
                 "refutation: other private memory is in the frame object " + name)
 
@@ -1370,6 +1405,12 @@ def render_refutation(graphs, inputs, ends, witness, request):
     sides, memory = programs(graphs, request, refute=True)
     if request["memory"]["premises"]:
         raise Unsupported("unmodeled-premise: " + ", ".join(request["memory"]["premises"]))
+    # A flat-to-local cast expands to a truncation with a p3 origin.
+    # Without an aperture premise its low bits do not establish that a
+    # dereference is valid (LangRef, addrspacecast). Decline the witness.
+    if 3 in memory["spaces"] and any(i["opKey"] == "G_TRUNC" and i.get("origin", {}).get("types") == ["p3"]
+                                     for graph in graphs.values() for i in graph["instrs"]):
+        raise Unsupported("unmodeled-premise: flat-to-local aperture")
     require(ends in [dict(old=dict(kind="returns"), new=dict(kind=k)) for k in ("returns", "undefined")],
             "refutation ends")
     require(type(witness) is dict and witness.keys() - {"through"} == {"rows", "cells", "coins", "probes", "fuel"}, "memory witness")
@@ -1399,6 +1440,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
     # In space 0 the address 0 is null, and no object is there (llvm::NullPointerIsDefined). Space 5 has its null at -1, and `wraps` is about it.
     require(all(r[3] in (1, 2) and (r[0] or r[1]) for r in witness["rows"]) and not wraps(witness["rows"]),
             "refutation permissions")
+    require(readable_blocks(witness["rows"], read_blocks(sides["old"])), "source load alignment permissions")
     require_frames(graphs, inputs, witness["rows"])
     ranges, traps = range_lines(sides), str(ends["new"]["kind"] == "undefined").lower()
     claim = statement(memory, "RefutedInRange") if ranges else "¬ " + statement(memory)

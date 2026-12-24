@@ -997,6 +997,23 @@ class MemoryVariable(NamedTuple):
     serial: int
 
 
+def address_dependencies(insts):
+    """Backwards reachability from access addresses through all definitions, including PHI copies."""
+    edges, found = {}, set()
+    for inst in insts:
+        if inst[0] == "access":
+            found.add((inst[1]["aw"], inst[1]["addr"]))
+        else:
+            edges.setdefault(defined(inst), set()).update(used(inst))
+    todo = list(found)
+    while todo:
+        for reg in edges.get(todo.pop(), ()):
+            if reg not in found:
+                found.add(reg)
+                todo.append(reg)
+    return found
+
+
 class World(Transfer):
     """Finite array constraints for MemoryEffect.cell and entryMemory.
 
@@ -1007,12 +1024,12 @@ class World(Transfer):
 
     variable = MemoryVariable
 
-    def __init__(self, inputs, frames, programs):
+    def __init__(self, inputs, frames, programs, blocks=None):
         super().__init__([])
+        self.blocksizes = blocks or {}
         self.limit = 600000
         # Put address bits before the values controlled by alias tests.
         insts = [i for p in programs for body, _ in p.blocks for i in body]
-        addresses = {(e["aw"], e["addr"]) for tag, e, *_ in insts if tag == "access"}
         # PHIs on back edges can introduce new base registers and displacements.
         for program in programs:
             for _, term in program.blocks:
@@ -1020,12 +1037,7 @@ class World(Transfer):
                     insts.extend(term[2])
                 elif term[0] == "brcond":
                     insts.extend([*term[3], *term[5]])
-        previous = -1
-        while previous != len(addresses):
-            previous = len(addresses)
-            for i in reversed(insts):
-                if defined(i) in addresses and i[0] != "access":
-                    addresses.update(used(i))
+        addresses = address_dependencies(insts)
         objects = {frame["object"] for frame in frames}
         for name, w in inputs:
             if name in objects:
@@ -1059,6 +1071,19 @@ class World(Transfer):
                 self.domain = self.both(self.domain, self.any((self.neg(ok), before, after)))
 
     def initial(self, store, address, value):
+        cell = self.allocate(store, address, value)
+        size = self.blocksizes.get(store, 1)
+        if size > 128:
+            raise Failure("alignment exceeds memory footprint")
+        if size > 1:
+            low = size.bit_length() - 1
+            for i in range(size):
+                at = self.lit(low, i)[1] + address[low:]
+                sibling = self.allocate(store, at, self.fresh(8))
+                self.domain = self.both(self.domain, self.equal(cell[1][1], sibling[1][1]))
+        return cell
+
+    def allocate(self, store, address, value):
         key = store, address
         if key in self.cells:
             return self.cells[key]
@@ -1068,7 +1093,9 @@ class World(Transfer):
         # Keep the two access bits of a byte adjacent in the decision order.
         readable, writable = (self.fresh(1, group=-1)[1][0] for _ in range(2))
         # Do not grant a null byte or place external private storage in a frame.
-        valid = self.any(reversed(address)) if store == 0 else self.neg(self.all(reversed(address)))
+        valid = self.neg(self.all(reversed(address)))
+        if store == 0:
+            valid = self.both(valid, self.any(reversed(address)))
         if store == 5 and self.frames:
             valid = self.both(valid, self.neg(self.add(address, self.lit(32, self.frame_end)[1], True)[1]))
         level = (1, (self.both(valid, self.either(readable, writable)), self.both(valid, writable)))
@@ -1167,7 +1194,7 @@ def refutation(graphs, request, *, budget=50000):
     source = SimpleNamespace(blocks=region_unread.without(source.blocks))
     inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
     try:
-        world = World(inputs, memory["frames"], sides.values())
+        world = World(inputs, memory["frames"], sides.values(), region_memory.read_blocks(sides["old"]))
         found = world.solve(source, sides["new"])
     except Exhausted as exc:
         raise Failure(str(exc)) from exc

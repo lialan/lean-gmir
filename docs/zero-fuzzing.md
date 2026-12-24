@@ -601,3 +601,14 @@ finite indices. A separate last index represents poison when requested.
 | test_range_facts.py 289 and test_ranges.py 50, 62, 79, 169 | Complete for the 16 register offsets per fixed fixture and the three-bit operand pairs on each listed interval, branch predicate and fixed-point scale. The 160 generated cases were partial. Lost exhaustive comparison of inferred bounds and the decision to admit a box. |
 | test_region_alignment.py 156 and region-core/tests/test_fuzz.py 21 | Partial for graphs and alignments. |
 | region-core/tests/test_relfind.py 322 | Partial. The old test constrained one returned witness. |
+
+### Phase 2.9 D
+
+| Function | Source and check |
+| --- | --- |
+| `region_memory_search.address_dependencies` | (f) Reachability through register definitions, including every incoming PHI edge. Chooses variable order only. |
+| `symbolic_memory.Entry.cell`, `Entry.byte`, `region_memory_search.World.initial`, `World.allocate`, `symbolic_memory.query` | (c) Constrain permission intervals by the LLVM one-past rule and load alignment. The memory checker validates the model. |
+| `region_memory.read_blocks`, `readable_blocks`, `render_refutation` | (f) Derive obligations from source loads and reject incompatible witnesses, including casts without an aperture premise. |
+| `proof.observation_dag` | (b) Project observation constraints with the original trap guards. |
+| `symbolic_float_memory.SiteMemory.read` | (c) A conditional write can preserve a free byte on a miss. Constrain the model to that miss. A missing model proves nothing. The complete witness is checked by the memory refutation theorem. |
+| `FloatUnary.audit` | (g) The Lean theorems `complete` and `unique` cover the exact finite operand domain. Counts are test output only. |

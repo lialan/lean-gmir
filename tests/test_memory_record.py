@@ -127,11 +127,15 @@ class Readers(unittest.TestCase):
         self.assertTrue(list(record.check_claims([(path, log)])))
 
     def test_opaque_results_need_equal_inputs_and_both_identities(self):
-        write(self.root / "run.json", json.dumps(dict(manifests=[dict(function="f", path="evidence")])))
+        row = dict(function="f", path="evidence")
+        write(self.root / "run.json", json.dumps(dict(manifests=[row])))
         for side in ("old", "new"):
             write(self.root / f"evidence/graph.{side}.json", json.dumps(dict(instrs=[dict(opKey=f"FP_REWRITE:f32:afn:?{side}/bb.0/1")])))
         a = dict(status="NO_GMIR_CHANGE")
         b = dict(status="UNSUPPORTED", reason="nondeterministic-value", basis="regions", function=dict(status="UNKNOWN"))
+        self.assertFalse(report.opaque_afn(self.root, "f"))
+        row["reason"] = "no precision contract at FP_REWRITE:f32:afn:?old/bb.0/1, FP_REWRITE:f32:afn:?new/bb.0/1"
+        write(self.root / "run.json", json.dumps(dict(manifests=[row])))
         self.assertNotIn("investigate", report.classify(a, b, True, report.opaque_afn(self.root, "f")))
         self.assertIn("investigate", report.classify(a, b, False, True))
         self.assertIn("investigate", report.classify(dict(status="PROVED"), b, True, True))
@@ -155,7 +159,7 @@ class Readers(unittest.TestCase):
         self.assertEqual([(x["case"], x["reason"], x["functionReason"]) for x in workloads.changes(old, new)],
                          [("f", "nondeterministic-value", "unmodeled-memory-width"), ("g", "verifier-timeout", None)])
 
-    def test_packed_store_must_lose_an_observed_defined_byte(self):
+    def test_a_packed_store_must_lose_an_observed_defined_byte(self):
         lanes = [dict(loc=x) for x in "abcd"]
         addr = dict(loc="p")
         vector = dict(opKey="G_STORE vector", reads=[*lanes, addr])

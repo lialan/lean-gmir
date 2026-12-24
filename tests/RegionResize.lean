@@ -92,6 +92,14 @@ def region : List MemoryInst := [
   .pure (.det ⟨64, 4, .bin .add (.input 0) (.lit 4)⟩),
   .access { at0 .load 4 4 with addr := 4, reg := 3 }]
 
+-- Only the third operand depends on the load. The stored value inherits its dependency.
+def ternary : List MemoryInst := [
+  .access { at0 .load 4 4 with reg := 1 },
+  .pure (.call₃ "third" 32 32 1 (fun _ _ d _ => d) 2 3 4 1),
+  .access { at0 .store 4 4 with reg := 2 }]
+example : (accesses ternary).map (·.deps) = [[], [0]] := by decide +kernel
+example : (scanEnd 0 [] [] ternary).2.of (· == (32, 2)) = [0] := by decide +kernel
+
 -- 28C14, 28C15: the position, the kind, the range and the loads that each access needs.
 example : (accesses region).map (fun a => (a.pos, a.writes, a.span, a.deps)) =
     [(0, false, some ⟨0, some (64, 0), 0, 4⟩, []), (2, true, some ⟨0, some (64, 0), 0, 4⟩, [0]),

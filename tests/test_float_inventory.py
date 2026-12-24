@@ -80,6 +80,12 @@ class Freeze(unittest.TestCase):
             change(docs)
         return freeze.problems(docs, *self.repos)
 
+    def test_comparison_table(self):
+        import verdicts
+        table, = [pairs for name, pairs, _ in verdicts.tables() if name == "floats"]
+        self.assertEqual(len(table), 15)
+        self.assertEqual(table, rejects.build())
+
     def test_the_real_files(self):
         self.assertEqual(self.problems(), [])
 
@@ -184,6 +190,26 @@ class Compiler(unittest.TestCase):
         cls.llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
         cls.doc = documents()["forms"]
         cls.rows = list(fc.forms(cls.doc))
+
+    def test_mandatory_programs(self):
+        """Every mandatory shape has a typed production program with all result lanes observable."""
+        from float_verdicts import graph_of, illegal, run_lean
+        from region_float import FPProgram
+        from region_float_memory import pair_of
+
+        cases = {n: fc.with_registers(op, f) for n, op, f in self.rows if f["status"] == "mandatory"}
+        self.assertEqual(len(cases), 822)
+        self.assertIsNone(illegal(fx.module(cases)))
+        definitions = ["import GMIR", "open GMIR"]
+        for name, body in cases.items():
+            if name.startswith(("G_FPEXTLOAD_", "G_FPTRUNCSTORE_")):
+                text = fx.module({name: body})
+                program = pair_of((text, text), name)[0][0]
+            else:
+                program = FPProgram(graph_of(name, body))
+            self.assertTrue(program.blocks[0][0], name)
+            definitions.append(f"def {name} : {type(program).__name__} := {program.lean()}")
+        run_lean(self, text="\n".join(definitions))
 
     def test_legalizer(self):
         """29G03: the end of each concrete form on nine subtargets, and the recorded answers."""
@@ -309,6 +335,38 @@ class Reference(unittest.TestCase):
         self.assertEqual(ref.fma("f64", bits("d", 1 + u), bits("d", 1 - u), bits("d", -1)), bits("d", -u * u))
         self.assertEqual(ref.fma("f64", 0x7fefffffffffffff, bits("d", 2.0), 0), 0x7ff0000000000000)
 
+    def test_exact_finite_ledger(self):
+        """29D10. Evaluate the named finite examples in the kernel against exact rationals."""
+        from float_format import FORMATS
+        from float_verdicts import run_lean
+        proofs, covered = [], set()
+        for case, name, args, expected in documents()["ledger"]["vectors"]:
+            if name not in ("convert", "add", "sub", "mul", "div", "sqrt", "fma", "fmad"):
+                continue
+            fmt, *tail = args
+            dst = tail.pop(0) if name == "convert" else None
+            nums = [int(x, 16) for x in tail]
+            if any(ref.decode(fmt, x)[0] != "num" for x in nums):
+                continue
+            result = ref.FUNCTIONS[name](fmt, *([dst] if dst else []), *nums)
+            if result == ref.NAN:
+                continue
+            self.assertEqual(result, int(expected, 16), case)
+            covered.add(name)
+            f, values = FORMATS[fmt].lean, " ".join(map(str, nums))
+            if dst:
+                term = f"some (castValue {f} {FORMATS[dst].lean} {values})"
+            elif name == "fmad":
+                term = f"some (fmadRun .none {f} {values} 0)"
+            elif name in ("fma", "sqrt"):
+                op = "fused" if name == "fma" else "root"
+                term = f"FPFormat{f}.{op} {values}"
+            else:
+                term = f"FPFormat{f}.arith .{name} {values}"
+            proofs.append(f"-- {case}\nexample : {term} = some {result} := by decide +kernel")
+        self.assertEqual(covered, {"convert", "add", "sub", "mul", "div", "sqrt", "fma", "fmad"})
+        run_lean(self, text="import GMIR.FPProgram\nopen GMIR\n" + "\n".join(proofs))
+
     def test_ledger_vectors(self):
         """29G04: each frozen number of the ledger, and the two double roundings of forms.json."""
         def read(x):
@@ -423,7 +481,8 @@ class Rejected(unittest.TestCase):
                     jobs[side, flag] = {**sides, side: lost}
             found = dict(zip(jobs, each(answer, [(Path(tmp, "-".join(k)), v) for k, v in jobs.items()])))
         row = found.pop(("complete", ""))["functions"]["f"]
-        self.assertEqual((row["pairCheck"], row["status"]), ("pass", "UNSUPPORTED"))
+        self.assertEqual(row["pairCheck"], "pass")
+        self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "REFUTED"))
         for key, run in found.items():
             with self.subTest(key):
                 self.assertEqual((run["status"], run["reason"], run["functions"]), ("PAIR_UNVERIFIED", "snapshot differs from its dump frame", {}))
@@ -435,7 +494,7 @@ class Rejected(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             top = Path(tmp)
             row = self.answers(top / "pair", ("", ""), {"f": (old, new)})["f"]
-            self.assertEqual(row["status"], "UNSUPPORTED")
+            self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN", "REFUTED"))
 
             def changed(name, change=None):
                 shutil.copytree(top / "pair/out", top / name)

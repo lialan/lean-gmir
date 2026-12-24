@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 import region_float
 import region_fixtures as fx
@@ -60,7 +61,7 @@ def modules(cases):
 
 
 def rejected(text):
-    """The error of the MachineVerifier of the model pin, or None. llc stops at the first function that it rejects and names it."""
+    """The error of the MachineVerifier of the capture compiler, or None. llc stops at the first function that it rejects and names it."""
     argv = [str(need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")), "-mtriple=amdgcn-amd-amdhsa",
             "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs", "-x", "mir", "-o", os.devnull, "-"]
     run = subprocess.run(argv, input=text, capture_output=True, text=True)
@@ -68,13 +69,13 @@ def rejected(text):
 
 
 def undeclared(text):
-    """The functions that read a physical register without a live-in of the function and of its entry block, with the registers."""
+    """The functions that read a physical register without a live-in of the entry block, with the registers."""
     found = {}
     for part in text.split("---\nname:")[1:]:
         function, body = part.split("\nbody:")
         reads = set(re.findall(r"= COPY (\$\w+)", body))
         entry = set(", ".join(re.findall(r"^ +liveins: (.*)$", body, re.M)[:1]).split(", "))
-        lost = reads - entry | reads - set(re.findall(r"^  - { reg: '(\$\w+)', virtual-reg: '' }$", function, re.M))
+        lost = {r for r in reads - entry if not all("$" + part in entry for part in r[1:].split("_"))}
         if lost:
             found[function.split()[0]] = sorted(lost)
     return found
@@ -92,19 +93,33 @@ def illegal(text):
     return None
 
 
-def run_legal(here, texts):
+def run_legal(here, texts, group="other"):
     """`run_texts` for two texts that LLVM accepts."""
     for side, text in zip(("before", "after"), texts, strict=True):
         reason = illegal(text)
         if reason:
             raise AssertionError(f"{here.name}/{side}.mir is no legal MIR: {reason}")
-    return run_texts(here, texts)
+    start = time.monotonic()
+    rows, manifests = run_texts(here, texts)
+    retain(here, manifests, group, time.monotonic() - start)
+    return rows, manifests
+
+
+def retain(here, manifests, group, seconds):
+    """Keep the checked outputs of the final matrix after its temporary roots expire."""
+    if root := os.environ.get("GMIR_PHASE29_EVIDENCE"):
+        dest = Path(tempfile.mkdtemp(dir=root, prefix=group + "-"))
+        shutil.copytree(here / "out", dest / "out")
+        (dest / "seconds").write_text(str(seconds))
+        (dest / "strict.json").write_text(json.dumps(manifests))
 
 
 def evident(test, name, case, row, again, want):
     """The function verdict, its scope, its theorem, its axioms and the same verdict from strict replay."""
     test.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
     test.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
+    if want == REFUTED:
+        test.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
     test.assertEqual(row["function"]["axioms"], AXIOMS)
     if model_of(name, case) is region_float.FPProgram:
         claim = "GMIR.FPProgram.Refuted Refutation.old Refutation.new" if want == REFUTED else TOP.format("FPProgram")
@@ -133,7 +148,7 @@ class Verdicts:
 
         def job(k):
             # Each replay checks the library, so few groups are faster than many.
-            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in list(cls.cases)[k::cls.shards]}))
+            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in list(cls.cases)[k::cls.shards]}), cls.__module__)
         found = each(job, range(cls.shards))
         cls.enterClassContext(slot())
         cls.rows = {n: row for rows, _ in found for n, row in rows.items()}
@@ -157,7 +172,12 @@ class Verdicts:
                 # Strict replay does not read report.json, so the report has its own check.
                 self.assertNotIn((self.rows[name]["function"] or {}).get("status"), (PROVED, REFUTED), self.rows[name])
                 self.assertFalse(self.replays[name].get("function"))
-                self.assertTrue((self.rows[name]["reason"] or "").startswith(self.cases[name][3] or ""), self.rows[name]["reason"])
+                reason, want = self.rows[name]["reason"], self.cases[name][3]
+                self.assertTrue(reason and reason.startswith(want or "nondeterministic-value: "), reason)
+                if want is None:
+                    self.assertEqual(self.replays[name]["reason"], reason)
+                    if {"29C13.beyond", "29C14.beyond"}.intersection(self.cases[name][0]):
+                        self.assertIn("no precision contract", reason)
 
     def of(self, case, want):
         found = [n for n, (ids, _, _, w) in self.cases.items() if case in ids and w == want]

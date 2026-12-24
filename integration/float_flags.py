@@ -392,7 +392,7 @@ class Flags:
         if not flags:
             return meaning(ins)
         # A rewrite can change the number and order of flushes. Value flags still test the original operation.
-        if (key in MODED or key == "G_FMAD") and not flags.isdisjoint(REWRITE) and self.moded():
+        if (key in MODED or key == "G_FMAD") and not flags.isdisjoint(REWRITE) and self.moded(ins["defs"][0]):
             raise Gap(f"fp-environment: rewrite flag on {key} in a non-default denormal mode")
         return Expansion(self, ins, flags).steps
 

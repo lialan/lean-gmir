@@ -892,6 +892,8 @@ class Case:
         item = dict(status=status, function=function, basis=basis,
                     semanticKey=function_key(self.contract, {"old": self.old.doc, "new": self.new.doc})
                     if self.planner else None)
+        if reason == region_choice.REASON and self.planner:
+            reason = float_env.unresolved({"old": self.old.doc, "new": self.new.doc})
         if reason:
             item["reason"] = reason
         if self.planner and not (self.refuted or self.composed):

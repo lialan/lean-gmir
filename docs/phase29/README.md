@@ -188,15 +188,14 @@ file, the line and the text of each marker.
 | 29G, a source for `bf16` fused operations | Closed here with the first open point | 29-G (2) |
 | 27 C | A marker of Phase 2.8 about vector stores | Not a part of this phase (4) |
 
-`openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. Dcore adds static
-denormal modes for comparisons and arithmetic, including separate product and sum sites for `G_FMAD`. Stage 29-D owns
-the remaining bf16 intermediate steps, non-default zero-sign rewrites, range proofs next to memory sites and functions
-that need both a fact and a flag rewrite.
+[Final acceptance](acceptance.md) indexes the production comparisons and the regression run.
+The ledger lists conservative limits in `openForms`, including intermediate denormal operations and
+the repeated undefined operand of a multiply-add. Unresolved premises never authorize a verdict.
 
-## Rules for the later stages
+## Ledger rules
 
 - A stage changes only its own items of the ledger. It gives evidence for each case. P and R need a strict replay.
-- A changed expected result needs an entry in `changes` with the source. This stage has four entries.
+- A changed expected result needs an entry in `changes` with the source.
 - `freeze.py` has the list of required cases for each ID. A case that is absent is an error.
 - Approximate operations (section E of the assignment), strict operations and concurrent effects are classified and refused.
 - New operations go into family modules ([families.md](../families.md)).

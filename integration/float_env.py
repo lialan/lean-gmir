@@ -159,7 +159,18 @@ def read(text, name):
         raise Gap(f"fp-environment-unknown: {exc}") from exc
     if name not in functions:
         raise Gap("fp-environment-unknown: no IR definition of the function")
-    words = functions[name]["header"].split()
+    # Only function attribute groups can supply a mode. The normalized header
+    # contains bare @ and % placeholders and quoted strings with spaces.
+    header = re.findall(r'[@%!]?"[^"]*"|\S+', functions[name]["header"])
+    words = [w for w in header[:header.index("@")] if w in SHADERS]
+    depth = 0
+    for token in header[header.index("@") + 1:]:
+        if token == "{" and not depth:
+            depth = 1
+        elif depth:
+            depth += (token == "{") - (token == "}")
+            if depth:
+                words.append(token)
     for k, w in enumerate(words):
         key = w.strip('"')
         if key == "strictfp" or key.startswith("denormal-fp-math"):
@@ -197,3 +208,16 @@ def gap(text, name, integer=False):
 
 
 __all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported", "site_modes"]
+
+
+def unresolved(graphs):
+    """Name the actual unresolved FP choices in a function without a verdict."""
+    sites = [f"{side}/{i['id']}={i['opKey']}" for side, graph in graphs.items() for i in graph["instrs"]
+             if i["opKey"].startswith(("G_F", "FP_")) and
+             "nondeterministic-value" in (i.get("effects") or {}).get("unknowns", [])]
+    reason = "nondeterministic-value"
+    if sites:
+        gap = ("no precision contract" if any(":afn:" in x or ":arcp:" in x for x in sites)
+               else "unresolved FP choices across permitted environment readings")
+        reason += ": " + gap + " at " + ", ".join(sites)
+    return reason

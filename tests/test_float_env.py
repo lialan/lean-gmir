@@ -92,6 +92,11 @@ class Environment(unittest.TestCase):
                     program(limited(line))
                 self.assertEqual(str(caught.exception), reason)
 
+    def test_quoted_text_is_not_a_mode(self):
+        text = snapshot(trip("f16")).replace("attributes #1 = { ", 'attributes #1 = { "note"=" denormal_fpenv ( positivezero ) " ')
+        self.assertIn('"note"', text)
+        self.assertEqual(float_env.read(text, "f"), Modes())
+
     def test_a_function_header_with_a_colon(self):
         text = snapshot(trip("f16")).replace("attributes #1 = { ", "attributes #1 = { memory(argmem: read) ")
         self.assertIn("memory ( argmem : read )", target.describe(text)["functions"]["f"]["header"])

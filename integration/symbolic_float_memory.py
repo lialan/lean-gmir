@@ -112,7 +112,6 @@ class SiteMemory(memory.Memory):
         return ok
 
     def read(self, store, addr):
-        from symbolic_float import free
         from symbolic_ops import choose
 
         c = self.entry.c
@@ -124,8 +123,9 @@ class SiteMemory(memory.Memory):
                 result = byte
             elif addr not in offsets:
                 if any(isinstance(b, tuple) for b in byte.word + result.word):
-                    # An unresolved alias cannot impose a literal equality.
-                    result = Value(free(8))
+                    # A mux cannot represent a conditional free literal. Keep the
+                    # earlier pattern only on models where this write misses it.
+                    self.entry.valid = c.both(self.entry.valid, -c.equal(addr, at))
                 else:
                     result = choose(c, c.equal(addr, at), byte, result)
         return result
@@ -147,7 +147,7 @@ def joint(sides, contract, budget):
     from symbolic_program import initial, registers
 
     c, selectors = Circuit(), []
-    entry, ram = initial(c, contract, []), memory.Entry(c)
+    entry, ram = initial(c, contract, []), memory.Entry(c, memory.region_memory.read_blocks(sides["old"]))
     old, new = SiteMemory(ram, False), SiteMemory(ram, True)
     regs = dict(entry.values())
     left = list(execute(c, sides["old"], regs, memory=old))

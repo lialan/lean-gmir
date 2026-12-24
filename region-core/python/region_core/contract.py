@@ -204,6 +204,8 @@ def assumptions(contract, ends=None):
     """
     memory = contract.get("memory", {})
     named = [f"memory-{k}:{memory[k]}" for k in ("interference", "bytes")] if memory.get("accesses", "none") != "none" else []
+    if ends and memory.get("readExtent"):
+        named.append("memory-readExtent:" + memory["readExtent"])
     named += [COPIED] if memory.get("copied") else []
     named += [CONSTANT] if memory.get("constantRead") else []
     named += [x for x in contract.get("placement", ()) if ends or x != RELOCATION]

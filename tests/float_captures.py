@@ -78,6 +78,49 @@ def body(op, form):
     return [*(f"{n}:_({t}) = G_IMPLICIT_DEF" for n, t in zip(names, types)), f"%r:_({dst}) = {op} {args}", *end]
 
 
+def with_registers(op, form):
+    """Use independent incoming bits for each lane of a legal pre-legalizer instruction."""
+    lines = []
+    for i, line in enumerate(body(op, form)):
+        m = re.fullmatch(r"(%\w+):_\((.+)\) = G_IMPLICIT_DEF", line)
+        if not m:
+            lines.append(line)
+            continue
+        name, ty = m.groups()
+        t = ty.split()[-1].rstrip(">")
+        w = 64 if t == "p1" else int(re.search(r"\d+", t)[0])
+        count = form["lanes"]
+        for k in range(count):
+            loc = 8 * i + 2 * k
+            value = name if count == 1 else name + str(k)
+            if w < 32:
+                lines.append(f"{value}raw:_(i32) = COPY $vgpr{loc}")
+                truncated = value + "int" if "f" in t else value
+                lines.append(f"{truncated}:_(i{w}) = G_TRUNC {value}raw")
+                if truncated != value:
+                    lines.append(f"{value}:_({t}) = G_BITCAST {truncated}(i{w})")
+            else:
+                lines.append(f"{value}:_({t}) = COPY $vgpr{loc}" + (f"_vgpr{loc+1}" if w == 64 else ""))
+        if count > 1:
+            lines.append(f"{name}:_({ty}) = G_BUILD_VECTOR " + ", ".join(f"{name}{k}({t})" for k in range(count)))
+    count, t = form["lanes"], form["dst"]
+    if count == 1:
+        return lines
+    # Observe the complete vector in one physical register. The verifier form
+    # uses G_UNMERGE_VALUES, which is a different operation under test.
+    lines = lines[:-2]
+    w = int(re.search(r"\d+", t)[0])
+    value = "%r"
+    if w < 32:
+        if "f" in t:
+            lines.append(f"%res:_(<{count} x i{w}>) = G_BITCAST %r(<{count} x {t}>)")
+            value = "%res"
+        lines.append(f"%wide:_(<{count} x i32>) = G_ZEXT {value}(<{count} x i{w}>)")
+        value, t, w = "%wide", "i32", 32
+    reg = "$" + "_".join("vgpr" + str(24 + k) for k in range(count * w // 32))
+    return [*lines, f"{reg} = COPY {value}(<{count} x {t}>)", f"S_ENDPGM 0, implicit {reg}"]
+
+
 def source(rows):
     return "".join(f"---\nname: {name}\nbody: |\n  bb.0:\n" + "".join(f"    {x}\n" for x in body(op, f)) + "...\n"
                    for name, op, f in rows)
@@ -107,6 +150,9 @@ def answers(llc, cpu, rows):
     run = legalize(llc, cpu, source(rows))
     if run.returncode:
         if len(rows) == 1:
+            if rows[0][1] == "G_FCOPYSIGN" and not rows[0][2]["legalizes"]:
+                if "MachineIRBuilder::validateTruncExt" not in run.stderr or "invalid widening trunc" not in run.stderr:
+                    raise AssertionError((rows[0][0], cpu, run.returncode, run.stderr[:500]))
             lines = [x for x in run.stderr.splitlines() if re.search(r"Assertion|UNREACHABLE|LLVM ERROR|error:", x)]
             return {rows[0][0]: ("stops", re.sub(r"^.*?(\w+\.(?:cpp|h):\d+|error: )", r"\1", lines[0])[:200] if lines else "no message")}
         half = len(rows) // 2

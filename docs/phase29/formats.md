@@ -18,9 +18,10 @@ results in the GMIR program model (Phase 2.9, A1 and A2, 29A01 to 29A08).
 | --- | --- |
 | It has only `G_FCONSTANT`, `G_BITCAST`, `G_FNEG`, `G_FABS`, the comparisons of [arithmetic.md](arithmetic.md) and integer operations | `PROVED` or `REFUTED`, by the function theorem |
 | It has `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` | function verdict in the default environment, by the rules of [Floating point](../families/floats.md) |
-| It has arithmetic | no function verdict: WAITS FOR 2.6 C2 |
+| It has arithmetic | [Arithmetic](arithmetic.md) and [fused operations](fused.md) use the function checker |
 | It has a conversion between an integer and floating point | [Conversions](conversions.md) |
-| It has a form of the section Limits, a flag, or `s16` as an FP type | no function verdict |
+| It has flags | [Fast math](fastmath.md) checks each permission and its scope |
+| It has a form of the section Limits or `s16` as an FP type | no function verdict |
 
 `region_replay.project` calls `region_float.projected`. Generation and strict
 replay both start there, so each bit operation has one meaning in the pipeline.

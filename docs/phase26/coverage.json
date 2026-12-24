@@ -1,5 +1,12 @@
 {
  "schema": "P0Coverage/v1",
+ "floatingPoint": {
+  "forms": "docs/phase29/forms.json",
+  "compiler": "docs/phase29/captures.json",
+  "acceptance": "docs/phase29/ledger.json",
+  "production": "tests/float_core_ledger.py",
+  "results": ".build/phase29/D-ledger.json"
+ },
  "modelPin": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
  "comment": "The single coverage inventory. `opcodes` has the P0 opcodes of Phase 2.6. The keys from `upstream` on have the denominator of Phase 2.7 (F0): `forms` classifies each legal form of the pinned generic opcodes, and `measured` has what the product says about the probes of tests/form_probes.py. tests/test_coverage.py and tests/test_forms.py check it against the code, the pinned LLVM source and the documents. Widths: 'Scalar integers of 1 to 256 bits' is the width-polymorphic definition; the tested widths are in each document.",
  "packages": {
@@ -1957,10 +1964,10 @@
    },
    {
     "id": "float-sites-in-memory",
-    "status": "WAITS FOR 29-D",
+    "status": "AVAILABLE",
     "neededBy": ["28D"],
-    "interface": "A floating-point operation whose result can be one of several NaNs, for example G_FMA, in a function with a memory effect. Its choice is a site of the memory program, as the choice of G_IMPLICIT_DEF is. GMIR/MemorySites.lean and GMIR/MemoryUnread.lean accept such a site in their theorems. The importer (region_choice.py) does not write it. Phase 2.9 owns it: its ledger has it as memoryInterface.",
-    "withoutIt": "No verdict for a function with both, with the reason unmodeled-opcode or nondeterministic-value. No acceptance ID of Phase 2.8 needs it."
+    "interface": "GMIR/FPMemory.lean and integration/region_float_memory.py keep FP choices and memory observations together. See docs/phase29/ledger.json, memoryInterface and 29D05 through 29D08.",
+    "withoutIt": "No claim about a choice that affects an observed byte."
    },
    {
     "id": "choices-of-the-old-side",
@@ -2557,7 +2564,7 @@
     "kind": "P/R",
     "subcases": [
      {"id": "28D09.1", "text": "Combiner: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Kernel", "tests/test_memory_kernel.py:Compute"]},
-     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed", "tests/test_bulk_legalizer.py:Legalizer.test_each_mutant_is_refuted_and_replayed", "docs/phase28/workloads.py:packed_difference", "tests/test_memory_record.py:Readers.test_packed_store_must_lose_an_observed_defined_byte"]},
+     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed", "tests/test_bulk_legalizer.py:Legalizer.test_each_mutant_is_refuted_and_replayed", "docs/phase28/workloads.py:packed_difference", "tests/test_memory_record.py:Readers.test_a_packed_store_must_lose_an_observed_defined_byte"]},
      {"id": "28D09.3", "text": "The cross-check target aarch64", "expected": "by scope decision 1 of the user: a result, or no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:OtherTarget.test_a_function_with_memory_has_no_verdict"]}
     ]
    },
@@ -29031,8 +29038,8 @@
    "F01": {
     "human": {
      "title": "Floating point",
-     "open": "Phase 2.9 owns it.",
-     "recommendation": "Keep open."
+     "open": "29D04 retains the ambiguous s16 refusal. See docs/phase29/acceptance.md for both typed directions.",
+     "recommendation": "Check the historical capture and strict replay in 29D04 before closing the typed case."
     },
     "measured": {
      "forms": [

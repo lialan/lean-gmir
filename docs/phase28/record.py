@@ -176,6 +176,30 @@ def compare(record, corpus, corpus_table, perf_table, workloads):
     return bad, notes
 
 
+def workload_delta(saved, current):
+    """Check the historical Phase 2.8 D-to-Release counts on the indexed functions."""
+    import workloads
+
+    delta = Counter((d["old"], d["new"]) for d in workloads.changes(saved, current))
+    expected = {("UNSUPPORTED", "UNKNOWN"): 31, ("REGIONS_REFUTED", "UNSUPPORTED"): 4, ("UNKNOWN", "REFUTED"): 3}
+    count, scope = 0, Counter()
+    for name, file in json.loads((current / "index.json").read_text())["files"].items():
+        for part in file["parts"]:
+            prefix = part["name"]
+            sides = [workloads.functions((current / "captures" / name / f"{prefix}.{k}.mir").read_text())[1]
+                     for k in ("before", "after")]
+            rows = json.loads((current / "out" / prefix / "out/report.json").read_text())["functions"]
+            for n, row in rows.items():
+                if row["status"] in ("NO_GMIR_CHANGE", "NO_COMPARABLE_GMIR"):
+                    continue
+                count += 1
+                if not any(workloads.outside(s[n]) for s in sides):
+                    scope[row["status"]] += 1
+    if delta != expected or sum(delta.values()) != 38 or count != 409 or scope != {"PROVED": 62}:
+        raise ValueError((delta, count, scope))
+    print("Phase 2.8 D to Release", delta, count, scope)
+
+
 def results(logs):
     """{(module, class, test): "ok", or another end} of the unittest logs, and the names of the Lean files with a log."""
     found, lean = {}, set()

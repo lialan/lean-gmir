@@ -469,6 +469,10 @@ class Builder:
         first, last = (args[0], args[-1]) if args else (None, None)
         decl = families.OPERATIONS.get(op)
         # An immediate of a `derived` operation stays in the text for the hook of its family.
+        if decl and decl.immediate and decl.derived and extra:
+            place = first if decl.immediate.place == "first" else last
+            if any(re.fullmatch(decl.immediate.pattern, x) for x in extra) and not re.fullmatch(decl.immediate.pattern, place):
+                raise Invalid(f"{op} needs its immediate {decl.immediate.place} at {ident}")
         if decl and decl.immediate and not decl.derived and extra:
             place, pattern = decl.immediate.place, decl.immediate.pattern
             if place == "first" and extra[0] == first and (m := re.fullmatch(pattern, extra[0])):

@@ -64,7 +64,7 @@ class State:
 
     def access(self, space, at, size, align, need):
         """The keys of the bytes, or None for undefined behavior."""
-        if at is None or at % align or at + size > 1 << width(f"p{space}"):
+        if at is None or at % align or at + size >= 1 << width(f"p{space}"):
             return None
         keys = [(SEGMENT[space], at + k) for k in range(size)]
         self.touched += [(k, need) for k in keys]
@@ -137,10 +137,12 @@ def run(lines, state):
         elif None in values:
             regs[name] = None
         elif op == "G_FPEXT":
-            # The fixed memory regression widens a finite binary32 input exactly.
+            # A NaN can choose the preferred quiet encoding, including its sign.
             assert ty == "i64" and text.endswith("(i32)")
             regs[name] = float_reference.convert("f32", "f64", values[0])
-            assert regs[name] != float_reference.NAN
+            if regs[name] == float_reference.NAN:
+                regs[name] = next(choices)
+                assert regs[name] in (0x7ff8000000000000, 0xfff8000000000000)
         elif op in ("G_ADD", "G_PTR_ADD"):
             regs[name] = sum(values) % size
         elif op in ("G_SUB", "G_MUL", "G_AND", "G_OR", "G_XOR"):
@@ -387,6 +389,14 @@ class Effects(MemoryPairs, unittest.TestCase):
                 self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
                 self.assertIn(reason, row["function"]["reason"], name)
 
+    def test_a_shared_nan_is_stored_at_the_same_address(self):
+        inputs = {"$vgpr0_vgpr1": 4096, "$vgpr4": 0x7f800001, "$vgpr5": 17}
+        rights = {(SEGMENT[1], 4096 + i): 2 for i in range(8)}
+        choice = 0xfff8000000000000
+        expected = {key: choice >> (8 * i) & 255 for i, key in enumerate(rights)}
+        for body in CASES["choice_conversion"][:2]:
+            self.assertEqual(run(body, State(inputs, {}, rights, [choice])), (17, expected))
+
     def test_a_choice_without_a_rule_is_named(self):
         for name, reason in (("choice_undef_flag", "ambiguous-undefined-value"), ("choice_undef_phi", "implicit-def-copy")):
             row = self.rows[name]
@@ -597,8 +607,111 @@ def documents(name, source=None, target=None, text=None):
     return dict(old=graphs[0].doc, new=graphs[1].doc), made
 
 
+@fx.real_library_check
+class AddressEnd(unittest.TestCase):
+    def test_load_widening_and_return(self):
+        from float_verdicts import run_legal, unanswered
+
+        def widened(kind, width, align, mask, bank="_"):
+            start = ["liveins: $sgpr0_sgpr1", f"%0:{bank}(p4) = COPY $sgpr0_sgpr1"]
+            end = ["$vgpr0 = COPY %1", "SI_RETURN implicit $vgpr0"]
+            src = f"%1:{bank}(i32) = G_{kind}LOAD %0 :: (load (s{width}), align {align}, addrspace 4)"
+            dst = [f"%2:{bank}(i32) = G_LOAD %0 :: (load (s32), addrspace 4)"]
+            if kind == "SEXT":
+                dst += [f"%1:{bank}(i32) = G_SEXT_INREG %2, 8"]
+            else:
+                dst += [f"%3:{bank}(i32) = G_CONSTANT i32 {mask}", f"%1:{bank}(i32) = G_AND %2, %3"]
+            return start + [src] + end, start + dst + end
+
+        def dead(fixed):
+            start = ["liveins: $vgpr0, $vgpr1", "%0:_(p5) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1"]
+            if fixed:
+                start += ["%2:_(p5) = G_CONSTANT i32 16", "%3:_(i1) = G_ICMP intpred(eq), %0, %2",
+                          "%4:_(i32) = G_ZEXT %3"]
+            end = ", %0 :: (store (s32), addrspace 5)"
+            return (start + ["G_STORE " + ("%4" if fixed else "%1") + end, "SI_RETURN"],
+                    start + ["%5:_(i32) = G_CONSTANT i32 0", "G_STORE %5" + end, "SI_RETURN"])
+
+        pairs = dict(rbl_zext16=widened("ZEXT", 16, 4, 65535, "sgpr"), rbl_sext8=widened("SEXT", 8, 4, 0, "sgpr"),
+                     wide_zext_p4=widened("ZEXT", 16, 4, 65535), wrong_mask=widened("ZEXT", 16, 4, 255),
+                     too_wide=widened("ZEXT", 16, 2, 65535), dead_on_return=dead(False), dead_fixed=dead(True))
+        cast = ["liveins: $vgpr0_vgpr1", "%0:_(p0) = COPY $vgpr0_vgpr1", "%1:_(p3) = G_ADDRSPACE_CAST %0"]
+        tail = ["G_STORE %3, %1 :: (store (s32), addrspace 3)", "SI_RETURN"]
+        pairs["flat_outside_fixed"] = (cast + ["%3:_(i32) = G_CONSTANT i32 0"] + tail,
+                                       cast + ["%2:_(p0) = G_CONSTANT i64 4294967312",
+                                               "%4:_(i1) = G_ICMP intpred(eq), %0, %2",
+                                               "%3:_(i32) = G_ZEXT %4"] + tail)
+        texts = []
+        for k in (0, 1):
+            text = fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
+            for name in ("dead_on_return", "dead_fixed"):
+                text = text.replace(f"@{name}()", f"@{name}(ptr addrspace(5) dead_on_return(4) %p, i32 %x)")
+            texts.append(text)
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replayed = run_legal(Path(tmp) / "wide", texts)
+        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replayed}
+        for name in pairs:
+            if name in ("wrong_mask", "too_wide"):
+                self.assertEqual(rows[name]["status"], "REFUTED", rows[name].get("reason"))
+                self.assertEqual(again[name]["function"]["status"], "REFUTED")
+                if name == "wrong_mask":
+                    self.assertIn("memory-readExtent:source-load-readable-through-alignment", rows[name]["assumptions"])
+            else:
+                unanswered(self, rows[name], again[name])
+
+    def test_last_byte(self):
+        from float_verdicts import run_legal, unanswered
+
+        def pair(space, wide=False):
+            w, reg = (32, "$vgpr0") if space else (64, "$vgpr0_vgpr1")
+            addr = [f"liveins: {reg}", f"%0:_(p{space}) = COPY {reg}"]
+            calc = (["%1:_(i32) = G_PTRTOINT %0", "%2:_(i32) = G_CONSTANT i32 31", "%3:_(i32) = G_LSHR %1, %2"]
+                    if wide else [f"%1:_(p{space}) = G_CONSTANT i{w} -1", "%2:_(i1) = G_ICMP intpred(eq), %0, %1",
+                                  "%3:_(i32) = G_ZEXT %2"])
+            suffix = f", addrspace {space}" if space else ""
+            store = [f"G_STORE %3, %0 :: (store (s{32 if wide else 8}){suffix})", "SI_RETURN"]
+            return addr + calc + store, addr + ["%3:_(i32) = G_CONSTANT i32 0"] + store
+
+        pairs = {"lds_end": pair(3), "flat_end": pair(0), "scratch_high": pair(5, True)}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, replayed = run_legal(Path(tmp) / "end", [fx.module({n: p[k] for n, p in pairs.items()}, cpu="gfx1100")
+                                                          for k in (0, 1)])
+        again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in replayed}
+        for name in ("flat_end", "lds_end"):
+            unanswered(self, rows[name], again[name])
+        answer = rows["scratch_high"]["function"]
+        self.assertEqual(answer["status"], "REFUTED")
+        self.assertEqual(again["scratch_high"]["function"]["inputs"], answer["inputs"])
+        p = answer["inputs"]["$vgpr0"]
+        self.assertTrue(2 ** 31 <= p and p % 4 == 0 and p + 4 < 2 ** 32)
+
+
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
+
+    def test_aligned_read_extent(self):
+        self.assertFalse(region_memory.readable_blocks([[0, 16, 2, 1]], {0: 4}))
+        self.assertFalse(region_memory.readable_blocks([[0, 16, 2, 1], [0, 18, 2, 2]], {0: 4}))
+        self.assertTrue(region_memory.readable_blocks([[0, 16, 2, 1], [0, 18, 2, 1]], {0: 4}))
+        for attr in ("readonly", "readnone", "writeonly", "dead_on_return(4)"):
+            profile = {"provenance": {"machine": {"function": f"define void @f(ptr {attr} %x)"}}}
+            self.assertEqual(region_memory.premises([profile]), [attr.split("(")[0]])
+
+    def test_one_past_must_fit(self):
+        for space, (w, _) in region_memory.region_pointer.SPACES.items():
+            self.assertTrue(region_memory.wraps([[space, 2 ** w - 4, 4, 2]]))
+            self.assertTrue(region_memory.wraps([[space, 2 ** w - 1, 1, 1]]))
+            self.assertFalse(region_memory.wraps([[space, 2 ** w - 4, 3, 2]]))
+
+    def test_address_worklist(self):
+        # Definitions in the opposite order to a reverse scan, with two
+        # incoming copies for the same PHI and a cycle on the back edge.
+        insts = [(32, k, ("in", k + 1, 32)) for k in range(1024)]
+        insts += [(32, 1023, ("in", 1, 32)), ("access", {"aw": 32, "addr": 0})]
+        with patch.object(region_memory_search, "used", wraps=region_memory_search.used) as reads:
+            found = region_memory_search.address_dependencies(insts)
+            self.assertEqual(found, {(32, k) for k in range(1025)})
+            self.assertEqual(reads.call_count, 1025)
 
     def test_partial_lane_bitcast(self):
         prefix = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(<8 x s16>) = COPY $vgpr2_vgpr3_vgpr4_vgpr5"]

@@ -509,19 +509,43 @@ def conversion_inputs(dag, i):
     return {tuple(a) for a in operands}
 
 
+def observation_dag(dag, refs):
+    """Add conversion operands immediately before the guarded trap output."""
+    nodes, outputs = list(dag["nodes"]), list(dag["outputs"])
+    # coversTraps requires the condition pair last and its source conditions on
+    # every source value. Never introduce a source division on the target side.
+    guards, end = [], outputs[-1][0]
+    while end[0] == "n" and nodes[end[1]][0] == "require":
+        guard, end = nodes[end[1]][2]
+        guards.append(guard)
+    start = len(outputs) - 1
+    for pos, ref in enumerate(refs):
+        kind, k, slot = ref
+        width = nodes[k][1][slot] if kind == "n" else k if kind == "lit" else slot
+        value = list(ref)
+        for guard in reversed(guards):
+            node = ["require", [width], [guard, value]]
+            if node not in nodes:
+                nodes.append(node)
+            value = ["n", nodes.index(node), 0]
+        outputs.insert(start + pos, [value, traps.literal(width, 0)])
+    nodes, outputs = reordered(nodes, outputs)
+    return dict(dag, nodes=nodes, outputs=outputs), start
+
+
 def observe(dag, row):
     """Evaluate the bound row once, including sources of ambiguous conversions."""
     groups = [conversion_inputs(dag, i) for i in range(len(dag["outputs"]))]
     refs = sorted(set().union(*groups))
     if not refs:
         return evaluate(dag, row), set()
-    outputs = dag["outputs"] + [[list(r), list(r)] for r in refs]
-    seen = evaluate(dict(dag, outputs=outputs), row)
-    extra = seen["outputs"][-len(refs):]
+    augmented, start = observation_dag(dag, refs)
+    seen = evaluate(augmented, row)
+    extra = seen["outputs"][start:-1]
     formats = {4: HALF, 8: SINGLE, 16: DOUBLE}
     nans = {ref for ref, (v, _) in zip(refs, extra, strict=True)
             if v != "poison" and formats[len(v)].is_nan(int(v, 16))}
-    return dict(seen, outputs=seen["outputs"][:-len(refs)]), {i for i, group in enumerate(groups) if group & nans}
+    return dict(seen, outputs=seen["outputs"][:start] + seen["outputs"][-1:]), {i for i, group in enumerate(groups) if group & nans}
 
 
 MORE_RESULTS = "a conversion of the new side can have a NaN result that the old side cannot have"
@@ -534,6 +558,8 @@ def more_results(layout):
 
 def turned(layout):
     """The layout of the other direction."""
+    if layout and "conversionGraphs" in layout:
+        layout = dict(layout, conversionGraphs=layout["conversionGraphs"][::-1])
     if not layout or "moreResults" not in layout:
         return layout
     return dict(layout, moreResults=[d for d, other in zip(DIRECTIONS, reversed(DIRECTIONS)) if other in layout["moreResults"]])

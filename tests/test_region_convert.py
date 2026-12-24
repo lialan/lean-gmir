@@ -487,6 +487,12 @@ class Execution(unittest.TestCase):
             self.assertEqual((cast_value(single, f, middle), cast_value(double, f, x)), (twice, once))
 
 
+def environment_pairs():
+    jobs = {name: [in_environment(name, x, name) for x in CASES["fact_mask_ui"][1:3]] for name in ENVIRONMENTS}
+    jobs["flush_refuted"] = [in_environment("f32_flush", x, "flush_refuted") for x in CASES["si_or_ui_i32_f32"][1:3]]
+    return jobs
+
+
 class Compiler(unittest.TestCase):
     """LLVM accepts each function of the pairs before the legalizer. A pair that LLVM rejects is no evidence."""
 
@@ -506,7 +512,7 @@ class Compiler(unittest.TestCase):
         self.assertEqual(set(found), {("float", "undef_operand", 1), ("arith", "undef_add", 1)}, found)
 
     def test_each_environment(self):
-        self.assertEqual(self.refused({(n, side): in_environment(n, CASES["fact_mask_ui"][side], n) for n in ENVIRONMENTS for side in (1, 2)}), {})
+        self.assertEqual(self.refused({(n, i): text for n, pair in environment_pairs().items() for i, text in enumerate(pair)}), {})
 
     def test_a_read_without_a_live_in_is_rejected(self):
         """The check sees the defect that it is for."""
@@ -737,12 +743,9 @@ class Contexts(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        jobs = {}
-        for name in ENVIRONMENTS:
-            jobs[name] = [in_environment(name, x, name) for x in CASES["fact_mask_ui"][1:3]]
-        jobs["flush_refuted"] = [in_environment("f32_flush", x, "flush_refuted") for x in CASES["si_or_ui_i32_f32"][1:3]]
+        jobs = environment_pairs()
         jobs["guarded"] = [declared(fx.module({n: c[k] for n, c in convert_cases.GUARDED.items()}, legalized=False)) for k in (0, 1)]
-        found = each(lambda name: run_legal(root / name, jobs[name]), jobs)
+        found = each(lambda name: run_legal(root / name, jobs[name], "contexts"), jobs)
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in found for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, more in found for x in more}

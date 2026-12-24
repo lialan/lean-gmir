@@ -29,7 +29,7 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
     ("tests/test_region_float.py", "Semantics.test_the_expected_verdicts", "21e7d4e615d473c02629fa59"): "fixed vector signaling NaN regression of the independent interpreter",
-    ("integration/symbolic_memory.py", "query", "5e5495c42d6466c7fb7136eb"): "check the submitted joint solver model with its registers, coins and bytes",
+    ("integration/symbolic_memory.py", "query", "036afb688e134b6ca853095a"): "check the submitted joint solver model with its registers, coins and bytes",
     ("GMIR/FPWide.lean", "run", "afda22a8d10f28649b50a941"): "the semantics of one instruction with its supplied operands and choice",
     ("GMIR/FPMemoryRefute.lean", "symLoad", "844364c150edb152d7d3e243"): "read the bytes of the submitted load",
     ("GMIR/FPMemoryRefute.lean", "symMemory", "00660e764af00571ab76798e"): "the bytes of one submitted memory access",
@@ -314,7 +314,7 @@ EXCEPTIONS = {
     ("integration/results.py", "measurements", "a777878794e70c9bfa4015cc"): "validate compiler timings in the supplied measurement report",
     ("integration/roundtrips.py", "collect", "e1c6a4a01afc7117029d85c5"): "fixed negative zero and inexact integer conversion controls, legacy jobs in Guard.requests",
     ("integration/roundtrips.py", "collect", "4e72f3216a7120a0b116339d"): "fixed negative zero and inexact integer conversion controls, legacy jobs in Guard.requests",
-    ("integration/symbolic_memory.py", "query", "933e18e7bd0cad9361ff7654"): "bind the solved register assignment to the memory witness for the Lean check",
+    ("integration/symbolic_memory.py", "query", "c8cdc72faa352e4236f117d8"): "bind the solved register assignment to the memory witness for the Lean check",
     ("integration/symbolic_memory.py", "Entry.witness", "ca287f05f0cd55d0817aabd5"): "memory solver model with the solved byte and register rows",
     ("integration/symbolic_program.py", "query", "f9e84146e4240e6b7c82e115"): "program solver model checked on the original path",
     ("integration/synthesis.py", "report", "a18dc527cbc4b62d895a474b"): "registry certificate rows without concrete assignments",

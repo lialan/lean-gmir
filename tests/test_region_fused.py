@@ -561,7 +561,9 @@ class Snapshots(unittest.TestCase):
         good = modules({"f": CASES["fuse"]})[0]
         rows = "".join(f"  - {{ reg: '$vgpr{k}', virtual-reg: '' }}\n" for k in range(3))
         self.assertIn(rows, good)
-        for bad in (without, entry, good.replace(rows, rows.split("\n", 1)[1]), good.replace("liveins: $vgpr0, ", "liveins: ")):
+        self.assertEqual(undeclared(entry), {})
+        self.assertEqual(undeclared(good.replace(rows, rows.split("\n", 1)[1])), {})
+        for bad in (without, good.replace("liveins: $vgpr0, ", "liveins: ")):
             self.assertEqual(list(undeclared(bad)), ["f"])
             for texts in ((bad, good), (good, bad)):
                 with self.assertRaisesRegex(AssertionError, "is no legal MIR: no live-in"):

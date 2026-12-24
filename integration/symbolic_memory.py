@@ -13,10 +13,21 @@ from symbolic_program import Execution, difference, initial, missing, order, reg
 class Entry:
     """One symbolic byte and permission for each distinct address, shared by both sides."""
 
-    def __init__(self, c):
+    def __init__(self, c, blocks=None):
+        self.blocks = blocks or {}
         self.c, self.cells, self.valid = c, {}, 1
 
     def cell(self, store, address):
+        cell = self.byte(store, address)
+        size = self.blocks.get(store, 1)
+        if size > 1:
+            high = address[size.bit_length()-1:]
+            for i in range(size):
+                sibling = self.byte(store, bits(size.bit_length()-1, i) + high)
+                self.valid = self.c.both(self.valid, self.c.equal(cell[1:], sibling[1:]))
+        return cell
+
+    def byte(self, store, address):
         key = store, address
         if key in self.cells:
             return self.cells[key]
@@ -25,7 +36,8 @@ class Entry:
         c = self.c
         byte, read, write = c.word(8), c.fresh(), c.fresh()
         # The two permission bits mean level >= 1 and level >= 2.
-        constraints = [c.either(-write, read)]
+        # No permission on the final byte. The one-past address must fit.
+        constraints = [c.either(-write, read), c.either(-read, -c.all(address))]
         if store == 0:
             constraints.append(c.either(-read, c.any(address)))
         for (other, addr), (b, r, w) in self.cells.items():
@@ -34,11 +46,6 @@ class Entry:
             same = c.equal(address, addr)
             agree = c.equal(byte + (read, write), b + (r, w))
             constraints.append(c.either(-same, agree))
-            if store != 0:
-                # region_memory.wraps excludes permission at both ends of a store.
-                ends = c.either(c.both(-c.any(addr), c.all(address)),
-                                c.both(-c.any(address), c.all(addr)))
-                constraints.append(-c.all((ends, read, r)))
         self.valid = c.both(self.valid, c.all(constraints))
         self.cells[key] = byte, read, write
         return self.cells[key]
@@ -124,7 +131,7 @@ def query(graphs, contract, budget, check=True):
                 or any("lanes" in e for e in p.found.values()) or region_partial.joined_lanes(p, graphs[s])):
             raise Unsupported("memory choices or vector accesses")
     c = Circuit()
-    entry, ram = initial(c, contract, []), Entry(c)
+    entry, ram = initial(c, contract, []), Entry(c, region_memory.read_blocks(sides["old"]))
     for s, program in sides.items():
         try:
             order(program.blocks)

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 import region_fixtures as fx
 import float_text_model
@@ -93,6 +94,7 @@ class Pairs:
         pairs = dict(list(table(self.CASES).items())[k::count])
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
+            start = time.monotonic()
             rows = self.report(d, pairs)
             self.verdicts(rows, pairs)
             again = gmir("replay", "--evidence", d / "out", "--strict")
@@ -102,6 +104,7 @@ class Pairs:
             found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
             self.assertEqual(found, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
             self.assertEqual(len(answer["manifests"]), len(pairs))
+            float_verdicts.retain(d, answer["manifests"], "core", time.monotonic() - start)
             return rows
 
 

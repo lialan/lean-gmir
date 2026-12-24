@@ -343,7 +343,8 @@
      "line": 2787,
      "text": "FeatureIEEEMinimumMaximumInsts,"
     }
-   ]
+   ],
+   "scope": "Default CPU feature sets in captures.json. Explicit feature overrides are independent (GCNFeatures.td 208-212 and 711-713, AMDGPULegalizerInfo.cpp 1064-1071)."
   },
   "hasBF16TransInsts": {
    "implies": [
@@ -24054,6 +24055,28 @@
     "output": "preservesign"
    },
    "decision": "OPEN. A claim must hold for each reading: the operand is flushed, or it is not. Stage 29-B implements the parameter."
+  },
+  {
+   "id": "truncstore-double-round",
+   "opcodes": [
+    "G_FPTRUNCSTORE"
+   ],
+   "question": "Can a truncating store be narrowed through f32?",
+   "sources": [
+    {
+     "file": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp",
+     "line": 1810,
+     "text": "auto TmpReg = MIRBuilder.buildFPTrunc(NarrowTy, SrcReg);",
+     "why": "A separate conversion before the store may round twice."
+    },
+    {
+     "file": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp",
+     "line": 1814,
+     "text": "MIRBuilder.buildStoreInstr(TargetOpcode::G_FPTRUNCSTORE, TmpReg, PtrReg,",
+     "why": "The store truncates again."
+    }
+   ],
+   "decision": "OPEN. No equivalence to a two-step lowering is assumed. A prelegalizer f64-to-f16 store rounds once. The helper is not evidence of an AMDGPU lowering."
   }
  ],
  "originMeaning": {

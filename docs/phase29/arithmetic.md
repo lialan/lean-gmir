@@ -67,8 +67,8 @@ observes lanes, registers and bytes together.
 
 `FPFormat.roundSign` uses `FloatingFold.roundQuotient`. `roundSign_eq` states that it is the rounding `FPFormat.round` of the
 conversions. It adds the format as an argument, because `FloatingFold.pack` has no `bf16`. This checkout has no dependency on
-lean-rj-arith. `isqrt` has the algorithm of `RjArith.Float.Exact.isqrt`. If a later stage adds the dependency, replace `isqrt`
-with that definition.
+lean-rj-arith. [ArithmeticBridge.lean](ArithmeticBridge.lean) checks `arithmeticRoot` for every natural number against
+`RjArith.Float.Exact.isqrt` of revision `30ccaa4b`. The arithmetic package is a read-only input to that check.
 
 ## Rules
 

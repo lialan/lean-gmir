@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 import unittest
 
 import float_cases
@@ -285,7 +286,10 @@ class Capture(unittest.TestCase):
             self.assertIsNone(float_verdicts.rejected(text))
         with tempfile.TemporaryDirectory() as tmp:
             for direction, pair in (("forward", texts), ("reverse", texts[::-1])):
-                rows, again = float_verdicts.run_texts(Path(tmp) / direction, pair)
+                path = Path(tmp) / direction
+                start = time.monotonic()
+                rows, again = float_verdicts.run_texts(path, pair)
+                float_verdicts.retain(path, again, "history_" + direction, time.monotonic() - start)
                 item, = [x for x in again if x["evidence"].endswith("-" + HISTORY)]
                 float_verdicts.unanswered(self, rows[HISTORY], item)
                 self.assertEqual(rows[HISTORY]["status"], "UNSUPPORTED")

@@ -85,7 +85,18 @@ another effect is refused.
 | Space 0 together with space 3 or 5 | `mixed-address-spaces` |
 | A stored value or an address that depends on `undef` before a freeze | `ambiguous-undefined-value` |
 | A PHI, or a physical register, with a value from `IMPLICIT_DEF` on some paths | `implicit-def-copy`, as in a function without memory |
-| `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` in a function with memory | `unmodeled-opcode`. The theorem has no rule for their set of NaN results. The memory batch of Phase 2.9 (29-D) adds it |
+| `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` in a function with memory | [FP memory](../phase29/vectors-memory.md) preserves the joint choice across registers and bytes |
+
+In a sequential refutation, an object must have a representable one-past address (LLVM LangRef.md, line 3797).
+AMDGPU may widen a load through its alignment, including in constant space 4
+(AMDGPULegalizerInfo.cpp, line 588 and AMDGPURegBankLegalizeHelper.cpp, line 452).
+For an over-aligned source load the contract records
+`memory-readExtent:source-load-readable-through-alignment`. The witness checker requires uniform
+permissions through each aligned block of the backing store. This stronger check can miss witnesses
+in unrelated intervals. Proofs still quantify over the full permission model.
+Unsupported caller promises such as `dead_on_return`, `readnone`, `readonly` or `writeonly` block
+refutation. A dereferenced flat-to-local conversion also needs an aperture premise. The sequential
+noninterference assumption applies throughout, even for global and LDS objects.
 
 A gap ends the verdict for the function. No effect is removed, and no effect is taken as an operation without effect.
 
@@ -183,7 +194,7 @@ code with the pipeline checks each verdict. `test_memory.Forged` changes the evi
 | 28A11 | `MemoryTrace.frame`; `adjacent_*` |
 | 28A12 | `choice_one`, `choice_split` |
 | 28A13.1 | `MemoryEffect.run_load`, `run_store`, `run_reads`, `run_poison`, `run_denied`; `space_*`, `certified*` |
-| 28A14.1 | `MemoryEffect.run_frame`, `MemoryProgram.covered`, `sequential_refuses`; `effect_*`, `choice_conversion`, `choice_undef_phi`; `Kernel.test_a_changed_effect_is_refused`, `Forged` |
+| 28A14.1 | `MemoryEffect.run_frame`, `MemoryProgram.covered`, `sequential_refuses`; `effect_*`, `choice_undef_flag`, `choice_undef_phi`; `Kernel.test_a_changed_effect_is_refused`, `Forged` |
 | 28A15.4, 28A15.5 | `store_deleted`; `new_load`, `new_store_same`, `new_alignment` |
 | 28A16 | `only_memory*`, `nothing`; `Reader.test_an_empty_contract_is_rejected` |
 

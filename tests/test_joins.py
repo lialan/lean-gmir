@@ -496,7 +496,8 @@ class Verifier(unittest.TestCase):
 
     def test_llvm_accepts_the_functions_with_a_floating_point_site(self):
         for side in (0, 1):
-            self.assertIsNone(legal_mir.errors(LLC, legal_mir.module({n: p[side] for n, p in float_pairs().items()})))
+            from float_verdicts import rejected
+            self.assertIsNone(rejected(legal_mir.module({n: p[side] for n, p in float_pairs().items()})))
 
     def test_llvm_rejects_the_short_form(self):
         """The check has an effect: without a live-in list or with a narrow COPY the answer is an error."""

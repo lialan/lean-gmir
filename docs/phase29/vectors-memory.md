@@ -140,9 +140,10 @@ directly, and to `0x3c00` through f32.
 The comparison concerns the generic MIR operation. The pinned AMDGPU
 legalizer has no rule for the fused opcodes. With a narrow type wider than
 memory, `LegalizerHelper.cpp` lines 1799–1819 can emit a truncation followed
-by a second truncating store. Whether that intermediate rounding preserves
-the generic operation is open for 29-D (F29-103). No AMDGPU lowering claim
-follows from the direct-store proof.
+by a second truncating store. The example above distinguishes those
+roundings. The open point `truncstore-double-round` in [forms.json](forms.json)
+records the limit (F29-103). There is no AMDGPU rule at the pin that invokes
+this lowering for these opcodes. No lowering claim follows from the direct-store proof.
 
 **Composition and refutation.** `FPMemoryStep` lifts the existing sequential
 memory simulation and carries block-local facts about old conversion sites.

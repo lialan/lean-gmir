@@ -412,7 +412,7 @@ class Production(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        parts = each(lambda k: run_legal(cls.root / str(k), texts(list(CASES)[k::SHARDS])), range(SHARDS))
+        parts = each(lambda k: run_legal(cls.root / str(k), texts(list(CASES)[k::SHARDS]), cls.__module__), range(SHARDS))
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
@@ -441,7 +441,9 @@ class Production(unittest.TestCase):
                         self.assertEqual((first["old"], first["name"]), ("bb.0/0", reason))
                         self.assertEqual((mode["old"], mode["blocks"]), ("bb.0/1", "function"))
                         reason = mode["name"]
-                    self.assertTrue(reason.startswith(want or ""), reason)
+                    self.assertTrue(reason.startswith(want or "nondeterministic-value: unresolved FP choices"), reason)
+                    if want is None:
+                        self.assertEqual(again["reason"], reason)
                     continue
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
@@ -529,9 +531,11 @@ class RealCanonicalize(unittest.TestCase):
         old, new = self.module(False), self.module(True)
         # The path of the legalizer has the operation in f32 only.
         lowered = self.compile(old, "legalizer")
-        self.assertEqual(set(re.findall(r"_\((\w+)\) = G_FCANONICALIZE", lowered)), {"f32"})
         texts = [self.compile(ir, "ir-translator") for ir in (old, new)]
-        self.assertEqual(len(re.findall(r"_\(bf16\) = G_FCANONICALIZE", texts[0])), len(self.PAIRS))
+        for text, ty in ((texts[0], "bf16"), (lowered, "f32")):
+            actual = {part.split()[0]: re.findall(r"_\((\w+)\) = G_FCANONICALIZE", part)
+                      for part in text.split("---\nname:")[1:]}
+            self.assertEqual(actual, {name: [ty] for name in self.PAIRS})
         with tempfile.TemporaryDirectory() as tmp:
             with slot():
                 rows, manifests = run_legal(Path(tmp) / "0", texts)
@@ -702,6 +706,28 @@ class Statements(unittest.TestCase):
             with self.assertRaises(proof.Rejected):
                 proof.replay_many([(raw, text.encode())])
 
+    def test_ambiguous_or_scalable_conversion(self):
+        text = json.dumps(dict(inputs=[["%x", 16]], guard=["true"], source=[["%z", "G_FPEXT", [32], ["%x"]]],
+                               target=[], outputs=[["%z", ["lit", 32, "0"]]]))
+        with self.assertRaisesRegex(mir.Unsupported, "fp-format-unknown"):
+            mir.read_rewrite(text)
+        extend = "%e:_(<vscale x 4 x f64>) = G_FPEXT %x\nret %e\n"
+        with self.assertRaisesRegex(mir.Unsupported, "scalable FP conversion"):
+            mir.read_rewrite("inputs %x:_(<vscale x 4 x f32>)\n" + extend + "=>\n" + extend)
+
+    def test_sharing_before_interning(self):
+        target = "=>\nret i64 0x7ff8000000000000, i64 0xfff8000000000000\n"
+        old = [self.ONE + "ret %e, %e\n", self.TWO + "ret %e, %f\n"]
+        keys = [proof.semantic_key(*mir.read_rewrite(self.X + side + target)[1:], "rewrite_refinement") for side in old]
+        self.assertNotEqual(*keys)
+
+    def test_choice_after_division(self):
+        from test_worker import explicit
+        body = self.DIVISION + "%x:_(f32) = G_BITCAST %d\n" + self.ONE + "ret %e\n"
+        _, dag, _ = mir.read_rewrite("undefined division\ninputs %y:_(i32)\n" + body + "=>\n" + body)
+        with explicit([["00000001", "00000000", "00000000"]]):
+            self.assertEqual(proof.observe(dag, [["00000001", "00000000", "00000000"]])[1], set())
+
     def test_the_identity_of_a_choice(self):
         """29A05 and 29A06: the obligation, its reverse and its key. Two equal conversions are one node of the DAG."""
         read = {n: proof.read_rewrite(t) for n, (t, _, _) in self.CHOICES.items()}
@@ -806,6 +832,39 @@ class Forgery(unittest.TestCase):
             return region_replay.strict(path)["status"]
         except (RegionError, region_replay.proof.Rejected) as exc:
             return f"REJECTED: {exc}"
+
+    def test_vector_layout(self):
+        import float_pairs
+        import float_vector_cases
+        name = "add_zero_lane_two"
+        here = self.root / "lanes"
+        run_legal(here, float_pairs.snapshots({name: float_vector_cases.CHOICES[name]}))
+        path, = (here / "out/evidence").iterdir()
+        graph = path / "graph.old.json"
+        raw = graph.read_bytes()
+        self.assertIn(b"[2:4xi32]", raw)
+        graph.write_bytes(raw.replace(b"[2:4xi32]", b"[1:4xi32]"))
+        reseal(path)
+        self.assertIn("graph.old.json", self.answer(path))
+
+    def test_dependency_identity(self):
+        # The actual in-tree arithmetic, NaN and rounding definitions enter checkerDeps.
+        for file in ("GMIR/FPArith.lean", "GMIR/FPSemantics.lean", "GMIR/FPRound.lean"):
+            with self.subTest(file=file):
+                deps = proof.dependencies()
+                self.assertEqual(proof.digest(deps), proof.checker_digest())
+                self.assertIn(file, deps["files"])
+                deps["files"][file] = "0" * 64
+                _, path = self.copied("trip_f16_default")
+                reseal(path, checker=proof.digest(deps))
+                self.assertTrue(self.answer(path).startswith("REJECTED"))
+
+    def test_profile_identity(self):
+        for field, value in (("modelPin", "0" * 40), ("features", ["+wavefrontsize64"])):
+            _, path = self.copied("trip_f16_default")
+            edit(path, "profile.old.json", lambda doc: doc.update({field: value}))
+            reseal(path)
+            self.assertTrue(self.answer(path).startswith("REJECTED"))
 
     def test_the_snapshots_of_another_mode(self):
         """The snapshots of the evidence get another mode or no function. The proof files do not change."""

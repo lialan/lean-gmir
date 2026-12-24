@@ -111,8 +111,9 @@ def unchanged(inputs, reports):
 def opaque_afn(root, function):
     """An AFN choice with a distinct identity on each side cannot be equated by text."""
     rows = json.loads((root / "run.json").read_text())["manifests"]
-    path, = [root / x["path"] for x in rows if x["function"] == function]
-    return all(any(re.match(rf"FP_REWRITE:f[0-9]+:afn:\?{side}/", i["opKey"])
+    row, = [x for x in rows if x["function"] == function]
+    path, diagnostic = root / row["path"], row.get("reason") or ""
+    return "no precision contract" in diagnostic and all(any(i["opKey"] in diagnostic and re.match(rf"FP_REWRITE:f[0-9]+:afn:\?{side}/", i["opKey"])
                    for i in json.loads((path / f"graph.{side}.json").read_text())["instrs"])
                for side in ("old", "new"))
 

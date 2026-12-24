@@ -116,7 +116,7 @@ A pair can belong to two IDs. Strict replay repeats each verdict.
 
 ### Demonstrations
 
-`Combiner` runs `amdgpu-prelegalizer-combiner` of the pinned `llc`.
+`Combiner` runs `amdgpu-prelegalizer-combiner` of the capture compiler `57ec09d1ec11`. See [compiler identity](README.md) for its relation to model pin `37a1706d0eac`.
 
 | Input | Output of the pass | Result |
 | --- | --- | --- |

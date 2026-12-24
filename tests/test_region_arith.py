@@ -152,6 +152,15 @@ class Import(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(any(u.startswith(CASES[name][3]) for u in unknowns(name)), unknowns(name))
 
+    def test_position_of_the_immediate(self):
+        import mir
+        for name, normal, misplaced in (("class_quiet_f32", "%2(f32), 3", "3, %2(f32)"),
+                                         ("swap_oeq", "floatpred(oeq), %2(f32), %3", "%2(f32), %3, floatpred(oeq)")):
+            lines = [line.replace(normal, misplaced) for line in CASES[name][1]]
+            self.assertNotEqual(lines, CASES[name][1])
+            with self.assertRaisesRegex(mir.Invalid, "immediate"):
+                graph_of(name, lines)
+
     def test_the_operation_names_its_format(self):
         """29B09: equal bits in two formats are two operations."""
         def keys(name):

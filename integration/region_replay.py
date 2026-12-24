@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import families
+import float_env
 import proof
 import region_pointer
 import verdict
@@ -304,6 +305,8 @@ def check_index(directory):
             graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
             demand(x["conclusion"] == request["conclusion"], where + ".conclusion")
             demand(x["semanticKey"] == function_key(request, graphs), where + ".semanticKey")
+            if (x.get("reason") or "").partition(":")[0] == "nondeterministic-value":
+                demand(x["reason"] == float_env.unresolved(graphs), where + ".reason")
             same = len({content_digest(dict(g, side="")) for g in graphs.values()}) == 1
             hidden = same and contract.hidden_change(request, graphs.values())
             demand((x["status"] == "NO_GMIR_CHANGE") == (same and not hidden), where + ".status")
@@ -434,6 +437,8 @@ def replay_directory(directory):
         if x is None:
             continue
         row["claim"] = {k: x[k] for k in ("status", "basis", "conclusion")}
+        if (x.get("reason") or "").startswith("nondeterministic-value: "):
+            row["reason"] = x["reason"]
         if x["basis"] in ("function-theorem", "function-refutation"):
             function = row.get("function")
             demand(function and function["status"] == x["status"] and function["conclusion"] == x["conclusion"],
