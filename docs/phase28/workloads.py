@@ -3,7 +3,7 @@
 
     python3 docs/phase28/workloads.py inputs DIR [--llvm CHECKOUT] [--llc LLC]   run LLVM's Legalizer and write the inputs
     python3 docs/phase28/workloads.py run DIR                                    run the product and strict replay
-    python3 docs/phase28/workloads.py read DIR                                   judge the output; starts no product command
+    python3 docs/phase28/workloads.py read DIR [--saved OLD]                     judge the output and report changed rows
 
 `inputs` runs the pass one time for each test file, with -mcpu=gfx1250. A verdict belongs to one function, so it divides each
 capture into parts of at most PART functions, and the parts can run at the same time. DIR/commands.json has the commands in the
@@ -163,6 +163,38 @@ def run(out):
     each(pair, [n for n, c in commands.items() if "after" not in c])
 
 
+def store_sources(graph):
+    """Entry registers whose poison reaches each stored byte in the two frozen packing graphs."""
+    sources = {}
+    for inst in graph["instrs"]:
+        op = inst["opKey"]
+        args = [{r["loc"]} if "loc" in r else sources[r["def"]] if "def" in r else set() for r in inst["reads"]]
+        if op.startswith("G_STORE "):
+            return args[:-1], args[-1]
+        if op not in ("COPY", "const", "G_TRUNC", "G_AND", "G_SHL", "G_OR"):
+            raise ValueError(f"unexpected packing operation {op}")
+        sources[inst["id"] + "#0"] = set().union(*args)
+    raise ValueError("missing store")
+
+
+def packed_difference(path, claim, replay):
+    """Both executions return. An observed byte defined by the vector becomes poison in the word."""
+    proof = json.loads((path / "refutation.json").read_text())
+    inputs = proof["inputs"]
+    if any(row.get("inputs") != inputs or row.get("theorem") != proof["theorem"]
+           or row.get("ends") != {"old": "returns", "new": "returns"} for row in (claim, replay)):
+        return False
+    (lanes, old), (word, new) = (store_sources(json.loads((path / f"graph.{side}.json").read_text()))
+                                 for side in ("old", "new"))
+    if (old != new or len(old) != 1 or not old <= inputs.keys() or len(lanes) != 4
+            or any(len(lane) != 1 for lane in lanes) or word != [set().union(*lanes)] or len(word[0]) != 4
+            or any(proof["ends"][side]["kind"] != "returns" for side in ("old", "new"))):
+        return False
+    address = inputs[next(iter(old))]
+    return bool(word[0] - inputs.keys()) and any(
+        lane <= inputs.keys() and [0, address + i] in proof["memory"]["probes"] for i, lane in enumerate(lanes))
+
+
 def judge(out):
     """The row of each workload, and the faults. It starts no product command and writes nothing."""
     index, rows, bad = json.loads((out / "index.json").read_text()), [], []
@@ -195,12 +227,10 @@ def judge(out):
                         continue
                     expected.remove(n)
                     claim = x.get("function") or {}
-                    lanes = [k for k in claim.get("inputs", {}) if k.endswith(":4xi32]")]
                     if (claim.get("status") != "REFUTED" or x.get("basis") != "function-refutation" or x.get("scope") != "Function"
                             or x.get("direction") != "new_refines_old"
-                            or claim.get("theorem") != "¬ GMIR.MemoryProgram.Refines ⟨[]⟩ Memory.old Memory.new"
-                            or not 0 < len(lanes) < 4):
-                        bad.append(f"{name}/{n}: expected a function refutation on a partly poison vector")
+                            or claim.get("theorem") != "¬ GMIR.MemoryProgram.Refines ⟨[]⟩ Memory.old Memory.new"):
+                        bad.append(f"{name}/{n}: expected a function refutation")
                 elif x["status"] not in ("PROVED", "NO_GMIR_CHANGE"):
                     why = outside(sides[0][n]) or outside(sides[1][n])
                     excluded[why] += 1
@@ -211,9 +241,15 @@ def judge(out):
                     reasons[(x.get("function") or {}).get("reason") or x.get("reason") or "no reason"] += 1
             text, answers = (again / "stdout").read_text(), {}
             if claimed and (again / "code").read_text().strip() == "0" and text.strip():
-                for x in json.loads(text)["manifests"]:
-                    if x["status"] == "ACCEPTED":
-                        answers[x["evidence"].split("/")[-1].split("-", 1)[1]] = x["claim"]["status"]
+                replay = json.loads(text)
+                for x in replay["manifests"]:
+                    if replay["status"] == x["status"] == "ACCEPTED":
+                        path = where / "out/evidence" / Path(x["evidence"]).name
+                        n = path.name.split("-", 1)[1]
+                        answers[n] = x["claim"]["status"]
+                        if n in PACKED_STORES and answers[n] == "REFUTED" and not packed_difference(
+                                path, found[n]["function"], x["function"]):
+                            bad.append(f"{name}/{n}: no observed byte lost to a poison lane")
             for n, status in claimed.items():
                 claims += answers.get(n) == status
                 if answers.get(n) != status:
@@ -226,7 +262,28 @@ def judge(out):
     return rows, bad
 
 
-def read(out):
+def changes(saved, out):
+    """Compare every indexed report with stage D, including local results without a function verdict."""
+    index = json.loads((out / "index.json").read_text())
+    if not index["files"] or json.loads((saved / "index.json").read_text()) != index:
+        raise ValueError("different or empty workload index")
+    for file in index["files"].values():
+        for part in file["parts"]:
+            path = Path("out") / part["name"] / "out/report.json"
+            old, new = (json.loads((root / path).read_text())["functions"] for root in (saved, out))
+            if old.keys() != new.keys() or old.keys() != set(part["functions"]):
+                raise ValueError(f"{path}: different functions")
+            for name, before in old.items():
+                after = new[name]
+                if before["status"] == after["status"]:
+                    continue
+                if before["status"] in CLAIMS:
+                    raise ValueError(f"{part['name']}/{name}: lost {before['status']}")
+                yield dict(test=part["name"], case=name, old=before["status"], new=after["status"],
+                           reason=after.get("reason"), functionReason=(after.get("function") or {}).get("reason"))
+
+
+def read(out, saved=None):
     rows, bad = judge(out)
     # The registry has the counts of this phase. Another count is a changed answer.
     known = {w["name"]: w for w in registry()}
@@ -241,6 +298,9 @@ def read(out):
         bad.append("no output for " + ", ".join(sorted(missing)))
     for x in bad:
         print("FAIL", x, file=sys.stderr)
+    if saved and not bad:
+        for change in changes(saved, out):
+            print(json.dumps(change), file=sys.stderr)
     return bool(bad)
 
 
@@ -248,13 +308,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action", choices=("inputs", "run", "read"))
     ap.add_argument("directory", type=Path)
+    ap.add_argument("--saved", type=Path, help="compare with the indexed output directory of stage D")
     ap.add_argument("--llvm", type=Path, default=Path("/home/nod/llvm-project"))
     ap.add_argument("--llc", type=Path, default=Path(os.environ.get("LLC") or "/home/nod/llvm-project/build/bin/llc"))
     args = ap.parse_args()
     out = args.directory.resolve()
     if args.action == "inputs":
         return inputs(out, args.llvm, args.llc)
-    return run(out) if args.action == "run" else read(out)
+    return run(out) if args.action == "run" else read(out, args.saved)
 
 
 if __name__ == "__main__":

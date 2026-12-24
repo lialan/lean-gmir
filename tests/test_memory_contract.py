@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import legal_pairs
 import memory_cases
@@ -239,6 +240,19 @@ class Contract(unittest.TestCase):
 @fx.real_library_check
 class Model(unittest.TestCase):
     """The two kinds of the part and the proposal for each pair."""
+
+    def test_memory_timeout_is_inconclusive(self):
+        from test_region_realign import run
+
+        reason = "verifier-timeout: Lean exceeded the time limit"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                region_memory, "run_lean", side_effect=region_program.Rejected(reason)) as check:
+            row, path, _ = run(Path(tmp), "zero_extension", PAIRS["zero_extension"])
+            check.assert_called()
+            self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
+            self.assertEqual(row["function"], dict(status="UNKNOWN", reason=reason))
+            for file in ("memory.json", "function.json", "refutation.json"):
+                self.assertFalse((path / file).exists())
 
     def test_the_rule_for_claims(self):
         for name in PAIRS:

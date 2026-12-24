@@ -144,20 +144,14 @@ If a choice of the source has no reader, `MemoryProgram.not_refines_without` rem
 
 These wrong pairs can stay `UNKNOWN` or `UNSUPPORTED`. No wrong verdict follows from them.
 
-- The new function loads a byte of a frame object that is not initialized (see above). This is the usual cause in random pairs.
-- The difference needs two pointer arguments that overlap in a part of an access. The search tries equal pointers and some small distances.
+- The new function loads a byte of a frame object that is not initialized (see above).
 - A function has the address of a frame object and no access to it (`a refutation cannot select the address`).
 
 ## Results on real AMDGPU pairs
 
-The local corpus has 21 changed pairs in which each memory access has a model. They come from the LLVM tests of the
-AMDGPU combiners, and are in [fixtures/memory](../../tests/gmir/fixtures/memory). `test_memory.Real` runs them with
-strict replay. Stage A had 13 of them, and four of the 13 were `PROVED`. The other eight have an extending load
-([loads.md](loads.md)). [stores.md](stores.md#real-workloads) has the pairs with a vector load. Now 12 of the 21 are `PROVED`:
-At the end of stage A, the local corpus had 13 changed pairs in which each memory access has a model. They come from the LLVM
-tests of the AMDGPU combiners, and are in [fixtures/memory](../../tests/gmir/fixtures/memory). `test_memory.Real` runs them with
-strict replay. [loads.md](loads.md) has the pairs with an extending load, and [stores.md](stores.md#real-workloads) those with a
-vector load. Five of the 13 are `PROVED`:
+The [real AMDGPU fixtures](../../tests/gmir/fixtures/memory) cover 29 changed functions with modeled accesses.
+`test_memory.Real` checks their verdicts and strict replay. Thirteen have function proofs, including the
+extending loads in [loads.md](loads.md). [stores.md](stores.md#real-workloads) covers additional vector loads.
 
 | Pair | Change |
 | --- | --- |
@@ -168,13 +162,13 @@ vector load. Five of the 13 are `PROVED`:
 | `postlegalizer-combiner-zextload-from-and`, `zext_inreg_8_zextload_s32`, `zext_inreg_16_zextload_s32`, `zext_inreg_8_zextload_s8`, `zext_inreg_16_zextload_s16` | A load and a mask become an extending load ([loads.md](loads.md)) |
 | `regbankcombiner-redundant-and`, `replaceRegWith_requires_copy` | A mask of a comparison result of 32 bits. The result is 0 or 1 ([truths](../families/truths.md)) |
 
-The other eight have no verdict. For no pair is a memory rule missing, and no acceptance ID needs them. They are open limits of the phase
+The other 16 have no function verdict. For no pair is a memory rule missing, and no acceptance ID needs them. They are open limits of the phase
 ([acceptance.md](acceptance.md#open-limits)):
 
 | Pair | Reason | Cause | Missing part |
 | --- | --- | --- | --- |
 | `combine-shifts`: `combine_ashr`, `combine_lshr` | `unmodeled-effect` | The stored value is a shift of `llvm.amdgcn.workitem.id.x`. The range of this intrinsic (0 to 1023) makes the result 0, and the graph has no such fact | The range of an intrinsic as a fact |
-| `prelegalizer-combiner-divrem`: `test_sdiv_srem`, `test_srem_sdiv`, `test_udiv_urem`, `test_urem_udiv`, `test_sdiv_srem_extra_sdiv`, `test_sdiv_srem_extra_srem` | `memory: block 0 has no proof with these rules` | A division can trap. The new function has one `G_SDIVREM` or `G_UDIVREM` for two divisions, and no step relates them. A certificate of a region with a trap is not a premise of `MemorySim.certified` | A rule for a certificate with a trap |
+| `prelegalizer-combiner-divrem`: `test_sdiv_srem`, `test_srem_sdiv`, `test_udiv_urem`, `test_urem_udiv`, their `_v2` and `_v4` forms, `test_sdiv_srem_extra_sdiv`, `test_sdiv_srem_extra_srem` | `memory: block 0 has no proof with these rules` | A division can trap. The new function has one `G_SDIVREM` or `G_UDIVREM` for two divisions, and no step relates them. A certificate of a region with a trap is not a premise of `MemorySim.certified` | A rule for a certificate with a trap |
 
 ## Acceptance
 

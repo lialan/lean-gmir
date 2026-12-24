@@ -92,8 +92,8 @@ it, from P to G: the first expectation for `part_load` was wrong.
 | Facts across blocks | `forward_path`, `dead_paths`, `dead_loop`, `merge_paths` P, `dead_paths_skipped`, `dead_loop_part`, `merge_paths_skipped` R |
 
 An interpreter of the MIR text ([byte_model.py](../../tests/byte_model.py)) that shares no
-code with the pipeline checks each P and R. It reads a vector access as one access. `Table` also runs it on random entry
-states without the product, and finds each expected result. `Verifier` gives both sides of each pair of `resize_cases.py` to
+code with the pipeline checks each P and R. It reads a vector access as one access. `Table` checks the named poison and byte-order
+regressions without the product. `Verifier` gives both sides of each pair of `resize_cases.py` to
 the machine verifier of LLVM.
 
 ## Commands

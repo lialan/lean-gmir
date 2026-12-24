@@ -1,8 +1,14 @@
 from functools import cache
+import re
 import subprocess
 from pathlib import Path
 import sys
 import unittest
+
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import bits
@@ -16,9 +22,23 @@ def evaluate(*args):
     return [[pair[0] for pair in row["outputs"]] for row in result["rows"]]
 
 
+def check_domains(source, output):
+    names = re.findall(r"^#print axioms (\S+)$", source, re.M)
+    rows = re.findall(r"^'(?:GMIR|CompleteDomains)\.([^']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])$", output, re.M)
+    if len(set(names)) < 29 or names != [name for name, _ in rows]:
+        raise AssertionError("Incomplete axiom audit of CompleteDomains.lean")
+    for name, deps in rows:
+        extra = {x.strip() for x in deps.split(",") if x.strip()} - {"propext", "Classical.choice", "Quot.sound"}
+        if extra:
+            raise AssertionError(f"{name} depends on {extra}")
+
+
 @cache
 def complete_domains():
-    subprocess.run(["lake", "env", "lean", "tests/CompleteDomains.lean"], check=True)
+    path = Path("tests/CompleteDomains.lean")
+    result = subprocess.run(["lake", "env", "lean", path], stdout=subprocess.PIPE, text=True, check=True)
+    check_domains(path.read_text(), result.stdout)
+    return result.stdout
 
 
 class GenericIntegers(unittest.TestCase):
@@ -106,6 +126,15 @@ example : ∀ (a b : BitVec {w}) (c : BitVec 1),
 
     def test_counts(self):
         complete_domains()
+
+    @real_library_check
+    def test_domain_audit_rejects_missing_or_untrusted_dependencies(self):
+        source = Path("tests/CompleteDomains.lean").read_text()
+        output = complete_domains()
+        with self.assertRaisesRegex(AssertionError, "sorryAx"):
+            check_domains(source, output.replace("propext", "sorryAx", 1))
+        with self.assertRaisesRegex(AssertionError, "Incomplete"):
+            check_domains(source, output.replace("'CompleteDomains.counts'", "'missing'", 1))
 
     def test_zero_direction(self):
         for op in ("G_CTLZ", "G_CTTZ"):

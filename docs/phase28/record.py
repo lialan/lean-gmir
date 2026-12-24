@@ -81,6 +81,31 @@ def conditions(reports):
     return total, count
 
 
+def check_claims(pairs):
+    """Compare every function claim with the accepted strict replay of its own output."""
+    for path, log in pairs:
+        rows = json.loads(path.read_text()).get("functions")
+        if not rows:
+            yield f"{path}: expected a function comparison"
+            continue
+        claims = {n: x for n, x in rows.items() if x["status"] in CLAIMS}
+        if not claims:
+            continue
+        if not log.is_file() or not (text := log.read_text().strip()):
+            yield f"{path}: missing strict replay"
+            continue
+        answer = json.loads(text)
+        accepted = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in answer.get("manifests", [])
+                    if m["status"] == answer["status"] == "ACCEPTED"}
+        for n, x in claims.items():
+            m = accepted.get(n, {})
+            f = m.get("function") or {}
+            if (m.get("claim", {}).get("status") != x["status"] or f.get("status") != x["status"]
+                    or not f.get("theorem") or f["theorem"] != x["function"]["theorem"]
+                    or f.get("assumptions") != x.get("assumptions")):
+                yield f"{path}/{n}: no matching strict replay"
+
+
 def compare(record, corpus, corpus_table, perf_table, workloads):
     """(differences, notes)."""
     bad, notes = [], []
@@ -109,6 +134,11 @@ def compare(record, corpus, corpus_table, perf_table, workloads):
         same(text, int(count), sum(got.pop((a, b), 0) for a in old for b in new))
     same("changes without a row in the record", {}, dict(got))
 
+    legalizer = tables(section(record, "Legalizer workloads"))[0]
+    statuses = Counter(x["status"] for p in (workloads / "out").glob("*/out/report.json")
+                       for x in json.loads(p.read_text())["functions"].values())
+    same("Legalizer counts", {k.strip("`"): int(n) for k, n in legalizer[1:]}, dict(statuses))
+
     sides = (conditions(corpus.glob("*/report.json")), conditions((workloads / "out").glob("*/out/report.json")))
     listed = set()
     for name, *cells in tables(section(record, "Claims with a condition"))[0][1:]:
@@ -122,11 +152,15 @@ def compare(record, corpus, corpus_table, perf_table, workloads):
     other = {k for _, count in sides for k in count} - listed
     same("conditions without a row in the record", set(), other)
 
-    performance = tables(section(record, "Performance"))[0]
+    performance, additional = tables(section(record, "Performance"))
     column = performance[0].index("CPU ratio")
     rows = tables(perf_table)[0][1:]
-    # Each name has two ratios in the output, first the wall time and then the CPU time.
-    ratios = {r[0]: float(r[7]) for r in rows}
+    # The two additional P0 inputs had no function theorem at the phase baseline.
+    extra = {"facts", "vectors", "facts-replay", "vectors-replay"}
+    same("additional performance workloads", sorted(extra), sorted(r[0] for r in additional[1:]))
+    same("additional results", {r[0]: r[-2:] for r in additional[1:]}, {r[0]: r[-2:] for r in rows if r[0] in extra})
+    rows = [r for r in rows if r[0] not in extra]
+    ratios = {r[0]: float(r[-5]) for r in rows}
     same("rows of the performance", sorted(WORKLOADS), sorted(r[0] for r in performance[1:]))
     same("workloads of the performance", sorted(WORKLOADS.values()), sorted(ratios))
     for r in rows:
@@ -203,6 +237,9 @@ def main():
         good = f"each citation of {len(memory['acceptance'])} items has a passed test: {count} tests"
     else:
         bad, notes = compare(args.record.read_text(), args.corpus, args.corpus_table.read_text(), args.perf_table.read_text(), args.workloads)
+        bad.extend(check_claims((p, args.corpus / (p.parent.name + ".replay.log")) for p in args.corpus.glob("*/report.json")))
+        out = args.workloads / "out"
+        bad.extend(check_claims((p, out / (p.parent.parent.name + ".replay") / "stdout") for p in out.glob("*/out/report.json")))
         good = "the record agrees with the run"
     for x in notes:
         print("NOTE", x)

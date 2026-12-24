@@ -9,9 +9,17 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "docs/phase28"))
+sys.path.insert(0, str(ROOT / "docs/phase26"))
 import record  # noqa: E402
+import report  # noqa: E402
+import workloads  # noqa: E402
 
 TEXT = (ROOT / "docs/phase28/acceptance.md").read_text()
 
@@ -37,10 +45,11 @@ class Run(unittest.TestCase):
             old, new = (re.findall(r"`(\w+)`", x) for x in text.split(" to "))
             moved.append([old[0], new[0], count, ""])
         cls.corpus = markdown([["Metric", "Old", "New"], *([record.HISTORY[r[0]], *r[1:]] for r in history[1:])]) + markdown(moved)
-        performance = record.tables(record.section(TEXT, "Performance"))[0]
+        performance, additional = record.tables(record.section(TEXT, "Performance"))
         column = performance[0].index("CPU ratio")
-        cls.perf = markdown([["Workload", *map(str, range(11))], *(
-            [record.WORKLOADS[r[0]], *["1"] * 6, r[column], "1", "1", "{PROVED: 1}", "{PROVED: 1}"] for r in performance[1:])])
+        cls.perf = markdown([["Workload", *map(str, range(12))], *(
+            [record.WORKLOADS[r[0]], *["1"] * 7, r[column], "1", "1", "{PROVED: 1}", "{PROVED: 1}"] for r in performance[1:]),
+            *([r[0], *["1"] * 10, *r[-2:]] for r in additional[1:])])
         digest = re.search(r"\| Checker digest \| `(\w+)`", TEXT)[1]
         conditions = record.tables(record.section(TEXT, "Claims with a condition"))[0][1:]
         for column, folder in ((1, "corpus/x"), (2, "workloads/out/x/out")):
@@ -50,6 +59,14 @@ class Run(unittest.TestCase):
                 names = re.findall(r"`([^`]+)`", r[0]) or ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison"]
                 for k in range(int(re.search(r"\d+", r[column])[0])):
                     rows[f"f{k}"]["assumptions"] += names
+            if column == 2:
+                names = iter(rows)
+                for status, n in record.tables(record.section(TEXT, "Legalizer workloads"))[0][1:]:
+                    for i in range(int(n)):
+                        if status.strip("`") in record.CLAIMS:
+                            rows[next(names)]["status"] = status.strip("`")
+                        else:
+                            rows[status + str(i)] = dict(status=status.strip("`"))
             write(cls.root / folder / "report.json", json.dumps(dict(functions=rows)))
             write(cls.root / folder / "manifest.json", json.dumps(dict(checkerDeps=digest)))
 
@@ -81,13 +98,82 @@ class Run(unittest.TestCase):
         self.assertTrue(any("changes without a row" in x for x in self.differences(corpus=more)))
         for old, new in (("{PROVED: 1} | {PROVED: 1}", "{PROVED: 1} | {UNKNOWN: 1}"), ("| small |", "| other |")):
             self.assertTrue(self.differences(perf=self.perf.replace(old, new, 1)), new)
-        slow = re.sub(r"(\| large \|(?: 1 \|){6} )[\d.]+", r"\g<1>1.90", self.perf)
+        slow = re.sub(r"(\| large \|(?: 1 \|){7} )[\d.]+", r"\g<1>1.90", self.perf)
         self.assertTrue(any(x.startswith("512 instructions") for x in self.differences(perf=slow)))
 
     def test_a_busy_host_gives_a_note(self):
-        busy = re.sub(r"(\| large \|(?: 1 \|){6} )[\d.]+", r"\g<1>1.40", self.perf)
+        busy = re.sub(r"(\| large \|(?: 1 \|){7} )[\d.]+", r"\g<1>1.40", self.perf)
         bad, (note,) = self.compared(perf=busy)
         self.assertEqual((bad, note.partition(":")[0]), ([], "512 instructions"))
+
+
+class Readers(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    @real_library_check
+    def test_replay_must_carry_the_reported_theorem(self):
+        row = dict(status="PROVED", function=dict(theorem="T"))
+        path = self.root / "report.json"
+        write(path, json.dumps(dict(functions=dict(f=row))))
+        m = dict(evidence="0000-f", status="ACCEPTED", claim=dict(status="PROVED"), function=dict(status="PROVED", theorem="T"))
+        log = self.root / "stdout"
+        write(log, json.dumps(dict(status="ACCEPTED", manifests=[m])))
+        self.assertFalse(list(record.check_claims([(path, log)])))
+        m["function"]["theorem"] = "another"
+        write(log, json.dumps(dict(status="ACCEPTED", manifests=[m])))
+        self.assertTrue(list(record.check_claims([(path, log)])))
+
+    def test_opaque_results_need_equal_inputs_and_both_identities(self):
+        write(self.root / "run.json", json.dumps(dict(manifests=[dict(function="f", path="evidence")])))
+        for side in ("old", "new"):
+            write(self.root / f"evidence/graph.{side}.json", json.dumps(dict(instrs=[dict(opKey=f"FP_REWRITE:f32:afn:?{side}/bb.0/1")])))
+        a = dict(status="NO_GMIR_CHANGE")
+        b = dict(status="UNSUPPORTED", reason="nondeterministic-value", basis="regions", function=dict(status="UNKNOWN"))
+        self.assertNotIn("investigate", report.classify(a, b, True, report.opaque_afn(self.root, "f")))
+        self.assertIn("investigate", report.classify(a, b, False, True))
+        self.assertIn("investigate", report.classify(dict(status="PROVED"), b, True, True))
+        write(self.root / "evidence/graph.new.json", '{"instrs":[]}')
+        self.assertIn("investigate", report.classify(a, b, True, report.opaque_afn(self.root, "f")))
+
+    def test_saved_results_are_required_and_reasons_come_from_each_report(self):
+        old, new = self.root / "old", self.root / "new"
+        index = dict(files=dict(load=dict(parts=[dict(name="part", functions=["f", "g"])])))
+        write(new / "index.json", json.dumps(index))
+        with self.assertRaises(FileNotFoundError):
+            list(workloads.changes(old, new))
+        write(old / "index.json", json.dumps(index))
+        path = "out/part/out/report.json"
+        write(old / path, json.dumps(dict(functions={n: dict(status="REGIONS_REFUTED") for n in ("f", "g")})))
+        with self.assertRaises(FileNotFoundError):
+            list(workloads.changes(old, new))
+        write(new / path, json.dumps(dict(functions={
+            "f": dict(status="UNSUPPORTED", reason="nondeterministic-value", function=dict(reason="unmodeled-memory-width")),
+            "g": dict(status="UNKNOWN", reason="verifier-timeout")})))
+        self.assertEqual([(x["case"], x["reason"], x["functionReason"]) for x in workloads.changes(old, new)],
+                         [("f", "nondeterministic-value", "unmodeled-memory-width"), ("g", "verifier-timeout", None)])
+
+    def test_packed_store_must_lose_an_observed_defined_byte(self):
+        lanes = [dict(loc=x) for x in "abcd"]
+        addr = dict(loc="p")
+        vector = dict(opKey="G_STORE vector", reads=[*lanes, addr])
+        word = dict(opKey="G_STORE word", reads=[{"def": "pack#0"}, addr])
+        pack = dict(id="pack", opKey="G_OR", reads=lanes)
+        write(self.root / "graph.old.json", json.dumps(dict(instrs=[vector])))
+        write(self.root / "graph.new.json", json.dumps(dict(instrs=[pack, word])))
+        claim = dict(theorem="T", inputs=dict(a=0, p=16), ends=dict(old="returns", new="returns"))
+        proof = dict(claim, ends=dict.fromkeys(("old", "new"), dict(kind="returns")), memory=dict(probes=[[0, 16]]))
+        write(self.root / "refutation.json", json.dumps(proof))
+        self.assertTrue(workloads.packed_difference(self.root, claim, claim))
+        self.assertFalse(workloads.packed_difference(self.root, claim, dict(claim, inputs={})))
+        write(self.root / "refutation.json", json.dumps(dict(proof, memory=dict(probes=[[0, 17]]))))
+        self.assertFalse(workloads.packed_difference(self.root, claim, claim))
+        write(self.root / "refutation.json", json.dumps(proof))
+        pack["reads"] = lanes[:1]
+        write(self.root / "graph.new.json", json.dumps(dict(instrs=[pack, word])))
+        self.assertFalse(workloads.packed_difference(self.root, claim, claim))
 
 
 class Ledger(unittest.TestCase):

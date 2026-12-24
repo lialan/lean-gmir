@@ -2557,7 +2557,7 @@
     "kind": "P/R",
     "subcases": [
      {"id": "28D09.1", "text": "Combiner: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Kernel", "tests/test_memory_kernel.py:Compute"]},
-     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed", "tests/test_bulk_legalizer.py:Legalizer.test_each_mutant_is_refuted_and_replayed"]},
+     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed", "tests/test_bulk_legalizer.py:Legalizer.test_each_mutant_is_refuted_and_replayed", "docs/phase28/workloads.py:packed_difference", "tests/test_memory_record.py:Readers.test_packed_store_must_lose_an_observed_defined_byte"]},
      {"id": "28D09.3", "text": "The cross-check target aarch64", "expected": "by scope decision 1 of the user: a result, or no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:OtherTarget.test_a_function_with_memory_has_no_verdict"]}
     ]
    },
@@ -2565,11 +2565,11 @@
     "kind": "I",
     "subcases": [
      {"id": "28D10.1", "text": "One entry", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:Entries.test_the_function_commands_make_one_claim", "tests/test_memory_acceptance.py:Entries.test_strict_replay_accepts_each_command", "tests/test_memory_acceptance.py:Entries.test_the_output_of_a_pass", "tests/test_entry_parity.py:Examples"]},
-     {"id": "28D10.2", "text": "Integer and vector regression", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "docs/phase26/report.py", "tests/matrix.py"]},
+     {"id": "28D10.2", "text": "Integer and vector regression", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "docs/phase26/report.py", "tests/matrix.py", "docs/phase28/workloads.py:changes", "tests/test_memory_record.py:Readers", "tests/test_memory_contract.py:Model.test_memory_timeout_is_inconclusive"]},
      {"id": "28D10.3", "text": "Cache between the packages", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_acceptance.py:Cache.test_one_cache_for_both_packages"]},
      {"id": "28D10.4", "text": "The nine cases before and after", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_registry.py:Historical.test_the_results", "tests/test_historical_loads.py:Historical", "docs/phase28/acceptance.md"]},
      {"id": "28D10.5", "text": "Performance", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "docs/phase26/measure.py"]},
-     {"id": "28D10.6", "text": "Audit of the trusted parts", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "tests/Trust.lean"]},
+     {"id": "28D10.6", "text": "Audit of the trusted parts", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md", "tests/Trust.lean", "tests/test_generic.py:GenericIntegers.test_domain_audit_rejects_missing_or_untrusted_dependencies"]},
      {"id": "28D10.7", "text": "D01, D02 and A01", "expected": "PASS", "owner": "28D", "status": "PASS", "evidence": ["docs/phase28/acceptance.md"]}
     ]
    },

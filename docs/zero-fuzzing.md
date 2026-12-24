@@ -430,6 +430,7 @@ The saved verification times were 10.424 s and 5.922 s. Replay added
 | integration/region_cycle.py | witness | Guessed a repeated state from a trace | refute **b,e** | Check a reachable cycle and its preservation. A timeout gives no behavior |
 | integration/region_memory_search.py | entries | Generated register and memory states | Deleted | Solve register, address, permission and byte constraints jointly |
 | integration/region_memory_search.py | refutation | Tried concrete memory witnesses | symbolic_memory.refute and refutation **b,c** | region_memory.check_refutation checks the complete memory witness and endings |
+| docs/phase28/workloads.py | store_sources, packed_difference | Counted defined lanes only | Structural facts **f** | Follow strict packing operands to an observed byte in an existing Lean refutation and its replay. No input discovery |
 | integration/region_pointer.py | require_each_place.evaluate | Transferred abstract addresses | transfer **d** | Track possible dependence on placement. layout_constraints restricts proposals and Lean checks the original claim |
 
 ## Rewrites and worker

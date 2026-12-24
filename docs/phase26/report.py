@@ -108,7 +108,16 @@ def unchanged(inputs, reports):
     return found
 
 
-def classify(a, b, same=False):
+def opaque_afn(root, function):
+    """An AFN choice with a distinct identity on each side cannot be equated by text."""
+    rows = json.loads((root / "run.json").read_text())["manifests"]
+    path, = [root / x["path"] for x in rows if x["function"] == function]
+    return all(any(re.match(rf"FP_REWRITE:f[0-9]+:afn:\?{side}/", i["opKey"])
+                   for i in json.loads((path / f"graph.{side}.json").read_text())["instrs"])
+               for side in ("old", "new"))
+
+
+def classify(a, b, same=False, opaque=False):
     """The class of a changed verdict from the recorded fields only. A lost claim needs a manual investigation.
     `same` says that the text of the function is equal on both sides."""
     before, after = a["status"], b["status"]
@@ -118,6 +127,10 @@ def classify(a, b, same=False):
         return f"new function-level {after}"
     if before == "UNSUPPORTED" and after == "NO_GMIR_CHANGE" and same:
         return "equal text on both sides, no claim in either run"
+    if (same and opaque and before == "NO_GMIR_CHANGE" and after == "UNSUPPORTED"
+            and b.get("basis") == "regions" and reason(b) == "nondeterministic-value"
+            and (b.get("function") or {}).get("status") == "UNKNOWN"):
+        return "equal text with distinct opaque AFN choices, no claim in either run"
     if before == "NO_GMIR_CHANGE" or after == "NO_GMIR_CHANGE":
         return "change detection: investigate"
     return "no function claim in either run"
@@ -155,6 +168,10 @@ def corpus(args):
             sys.exit(f"{root}: the replay records differ: {sorted(names ^ again)}")
     rows = list(functions(old, new))
     same = unchanged(args.inputs, new) if args.inputs else set()
+    kinds = {(n, f): classify(x, y, (n, f) in same,
+                              (n, f) in same and x["status"] == "NO_GMIR_CHANGE" and y["status"] == "UNSUPPORTED"
+                              and reason(y) == "nondeterministic-value" and opaque_afn(args.new / n, f))
+             for n, f, x, y in rows if x["status"] != y["status"] or reason(x) != reason(y)}
     print(f"Old: `{old_runs['checkout']}`, {old_runs['jobs']} jobs. New: `{new_runs['checkout']}`, {new_runs['jobs']} jobs. "
           f"{len(old)} pairs.\n")
     a, b = metrics([r[2] for r in rows]), metrics([r[3] for r in rows])
@@ -174,11 +191,11 @@ def corpus(args):
     table(("Metric", "Old", "New"), [(k, a[k], b[k]) for k in a])
 
     table(("Old", "New", "Functions", "Class"), [(k[0], k[1], n, k[2]) for k, n in sorted(Counter(
-        (x["status"], y["status"], classify(x, y, (n, f) in same)) for n, f, x, y in rows if x["status"] != y["status"]).items())])
+        (x["status"], y["status"], kinds[n, f]) for n, f, x, y in rows if x["status"] != y["status"]).items())])
     table(("Reason of UNSUPPORTED", "Old", "New"), [(f"`{k}`", *(sum(
         r[i]["status"] == "UNSUPPORTED" and reason(r[i]) == k for r in rows) for i in (2, 3))) for k in sorted(
             {reason(r[i]) for r in rows for i in (2, 3) if r[i]["status"] == "UNSUPPORTED"})])
-    lost = [r for r in rows if "investigate" in classify(r[2], r[3], r[:2] in same) and r[2]["status"] != r[3]["status"]]
+    lost = [r for r in rows if r[2]["status"] != r[3]["status"] and "investigate" in kinds[r[:2]]]
     unfounded = [r for r in rows if r[3]["status"] in BASES and (r[3]["basis"], r[3]["scope"]) != (BASES[r[3]["status"]], "Function")]
     for name, f, x, y in lost:
         print(f"- `{name}/{f}`: {x['status']} -> {y['status']} ({reason(y) or 'no reason'})")
@@ -190,7 +207,7 @@ def corpus(args):
             writer.writerow(("fixture", "function", "old", "old reason", "new", "new reason", "class"))
             for name, f, x, y in rows:
                 if (x["status"], reason(x)) != (y["status"], reason(y)):
-                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), classify(x, y, (name, f) in same)))
+                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), kinds[name, f]))
     return bool(args.check and (lost or unfounded or commands or failed or len(replays) == len(empty)))
 
 
