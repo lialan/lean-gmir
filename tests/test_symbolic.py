@@ -678,17 +678,20 @@ G_STORE %x(i32), %p(p1) :: (store (s32), addrspace 1)
 
     def test_wrapping_access(self):
         import symbolic_memory
-        # The last byte is a valid global address. A two-byte access from
-        # there cannot return, even with alignment one.
+        # LangRef requires even the one-past address to fit. No object
+        # contains the last byte, so neither load has a defined source.
         code = """%x:_(i64) = G_CONSTANT i64 -1
 %p:_(p1) = G_INTTOPTR %x(i64)
 %a:_(i8) = G_LOAD %p(p1) :: (load (s8), addrspace 1)
 S_ENDPGM 0"""
         wide = code.replace("i8", "i16").replace("(s8)", "(s16), align 1")
-        answer = symbolic_memory.refute(*programs(code, wide), budget=BUDGET)
+        self.assertEqual(symbolic_memory.refute(*programs(code, wide), budget=BUDGET)["status"], "none")
+        self.assertEqual(symbolic_memory.refute(*programs(wide, code), budget=BUDGET)["status"], "none")
+        # At the preceding address only the wider load needs the last byte.
+        narrow = code.replace("i64 -1", "i64 -2")
+        answer = symbolic_memory.refute(*programs(narrow, wide.replace("i64 -1", "i64 -2")), budget=BUDGET)
         self.assertEqual(answer["status"], "candidate", answer)
         self.assertEqual(answer["ends"]["new"]["kind"], "undefined")
-        self.assertEqual(symbolic_memory.refute(*programs(wide, code), budget=BUDGET)["status"], "none")
 
     def test_byte_alias(self):
         import symbolic_memory

@@ -143,7 +143,7 @@ pair, except the two sides with two memory operands (`vector_gap_two`), which te
 | 28B12 | Four historical cases P and their mutants R. `two_select` P, `two_select_small`, `two_select_mixed` R |
 | 28A13.2, 28A14.2 (extending load) | `MemoryEffect.expand_runs` T, `test_loads.Extensions` P and R, the changed evidence of `test_loads.Forged` |
 | 28A13.4, 28A14.4 (indexed load) | `IndexedLoad.expand_runs` T, `index_*` P and R; `index_new`, `index_alignment` R, `index_volatile` G, `test_a_changed_form_is_rejected` |
-| 28A13.6, 28A14.6 (vector load) | `MemoryEffect.vector_load_runs` T, `vector_lane*`, `vector_16_*`, `vector_after_store*` P and R; `vector_new_range`, `vector_unused_new`, `vector_lane_alignment` R, `vector_gap_*` G, `test_a_smaller_effect_is_rejected` |
+| 28A13.6, 28A14.6 (vector load) | `MemoryEffect.vector_load_runs` T, `vector_lane*`, `vector_16_*`, `vector_after_store*` P and R; `vector_new_range_short`, `vector_unused_new`, `vector_lane_alignment` R. The source alignment of `vector_new_range` covers both lanes, so it must not be refuted. `vector_gap_*` G, `test_a_smaller_effect_is_rejected` |
 | 28A13.9, 28A14.9 (access under a condition) | `MemorySim.contextual` T, `guard_*`, `path_*` P and R, `test_a_changed_condition_is_rejected`, `test_a_changed_entry_is_rejected` |
 | 28A15.2 (a redundant load) | `test_loads.Repeated`, `vector_twice`, `flow_repeat` P |
 

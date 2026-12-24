@@ -152,7 +152,7 @@ If a choice of the source has no reader, `MemoryProgram.not_refines_without` rem
 
 - An argument attribute such as `noalias`, `align` or `dereferenceable` is a promise that the model does not have. A
   refutation then has the gap `unmodeled-premise`. A proof covers more states, so it is correct.
-- No byte is at the address 0 of the spaces 0, 1 and 4, and no store has a permission for its first and for its last byte.
+- No byte is at address 0 in spaces 0, 1 and 4. No address space permits its last byte in a witness.
 - Each frame object must have a possible place: aligned, above null, below the limit of the private space, and apart from each
   other object and from other private memory (`require_frames`).
 - A stated alignment of an access to a frame object must follow from the alignment of the object.
@@ -226,7 +226,7 @@ The drafts of the later stages have this evidence. P is proved, R is refuted, G 
 | 28A14 conditional access | `branch`, `branch_used` P, `branch_speculated`, `branch_deleted` R | closed |
 | 28A14 repeated access in a loop | `loop` P, `loop_value` R, `loop_*` of `composition_cases.py` P and R | closed |
 | 28A14 extending load | `extending_*`, `any_extending_*` of `load_cases.py` P and R, `zero_extension` in `test_loads.Forged`, `test_the_register_width_is_not_the_size` | closed |
-| 28A14 indexed load, vector load | `index_unused`, `vector_unused` P, `index_new`, `vector_new_range`, `vector_unused_new` R, `vector_gap_*` G of `form_cases.py`, `test_a_changed_form_is_rejected`, `test_a_smaller_effect_is_rejected` | closed |
+| 28A14 indexed load, vector load | `index_unused`, `vector_unused` P, `index_new`, `vector_new_range_short`, `vector_unused_new` R, `vector_new_range` must not be refuted, `vector_gap_*` G of `form_cases.py`, `test_a_changed_form_is_rejected`, `test_a_smaller_effect_is_rejected` | closed |
 | 28A14 truncating and indexed store | `narrow_deleted`, `narrow_new`, `index_dead_deleted`, `index_new` of `store_cases.py` R | closed |
 | 28A14 vector store | `new_store`, `new_range` R, `gap_*` G of `vector_store_cases.py`, `test_a_smaller_effect_is_rejected` | closed |
 | 28A14 bulk operations | `copy_deleted`, `nothing_read`, `nothing_one` R, `unknown_*` G of `bulk_cases.py` | closed |

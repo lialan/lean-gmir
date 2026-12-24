@@ -142,6 +142,8 @@ class Contract(unittest.TestCase):
             with self.subTest(name):
                 want = dict(PART, accesses="none") if name == "pointer_only" else None if name in PURE else (
                     dict(PART, **OBSERVED) if name in MODELED else PART)
+                if name == "zero_extension":
+                    want["readExtent"] = "source-load-readable-through-alignment"
                 self.assertEqual(self.part(name), want)
 
     def test_a_row_names_the_assumptions_of_the_memory_claim(self):

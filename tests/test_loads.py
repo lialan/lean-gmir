@@ -186,7 +186,7 @@ class LoadPairs(test_memory.MemoryPairs):
 
 class HighBitRegression(unittest.TestCase):
     def test_wider_access_requires_permission_for_each_byte(self):
-        source, target, _ = CASES["wide_read_aligned"]
+        source, target, _ = CASES["wide_read"]
         inputs, cells, _ = test_memory.word_state()
         rights = {(0, 4096): 1}
         self.assertEqual(outcome(source, inputs, cells, rights), (1, cells))
@@ -228,7 +228,7 @@ class Bytes(LoadPairs, unittest.TestCase):
 
     def test_the_reason_of_a_refutation_is_the_access(self):
         """The registers of `wide_read` have equal values. The new side reads bytes that the old side does not read."""
-        for name in ("wide_read", "wide_read_aligned", "align_raised", "align_raised_word", "extending_new", "any_extending_new"):
+        for name in ("wide_read", "align_raised", "align_raised_word", "extending_new", "any_extending_new"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
         doc = json.loads((self.evidence("wide_read") / "refutation.json").read_bytes())
         state = State(doc["inputs"], *test_memory.memory_bytes(doc["memory"]))

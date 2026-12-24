@@ -1120,6 +1120,8 @@ def read_rewrite(text, *, reverse=False):
                 if op in CONVERSIONS:
                     src = check_conversion(op, ws, node[2], nodes)
                     if numeric_json and op in RESIZES and 16 in (src, ws[0]):
+                        # The cast direction is known even when the 16-bit format is not.
+                        expect(src < ws[0] if op == "G_FPEXT" else src > ws[0], "floating cast")
                         raise Unsupported("fp-format-unknown: JSON does not distinguish f16 from bf16")
                 emitted[x] = intern(node)
             return emitted[x] if type(emitted[x]) is list else ["n", emitted[x], slot]

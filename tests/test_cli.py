@@ -338,7 +338,7 @@ ret i8 0x48, %0
         sys.path.insert(0, str(ROOT / "integration"))
         self.addCleanup(sys.path.pop, 0)
         from generic_cases import probes, operation, probe_literals
-        from mir import encode_inputs, lower
+        from mir import Unsupported, encode_inputs, lower
         from test_worker import evaluate
         count = 0
         for op, widths, results, values, expected in probes():
@@ -351,8 +351,12 @@ ret i8 0x48, %0
                 rewrite = dict(inputs=list(zip(names,widths)), guard=["true"],
                                source=[stmt],target=[stmt],
                                outputs=[[f"%r.{i}"]*2 for i in range(len(results))])
-                _, dag = lower(json.dumps(rewrite))
-                self.assertEqual(dag, case["dag"])
+                dag = case["dag"]
+                if op == "FPEXT" and widths == [16]:
+                    with self.assertRaisesRegex(Unsupported, "fp-format-unknown"):
+                        lower(json.dumps(rewrite))
+                else:
+                    self.assertEqual(lower(json.dumps(rewrite)), (names, dag))
 
                 # The same probes in dump syntax must reach the identical Lean DAG.
                 opcode, _, imm = op.partition(":")
@@ -816,8 +820,9 @@ ret i8 0, %x
         self.assertEqual(int(new, 16), int(old, 16) | 0x200)
         self.assertEqual(self.cli("replay",cert)["proof"], proof)
         self.path.write_text(json.dumps(proof["witness"]))
+        graphs = [[[], [[0, 0]]], [[["G_FPEXT", [32], [[0, 0]]], ["G_FPTRUNC", [16], [[1, 0]]]], [[2, 0]]]]
         self.assertEqual(self.cli("eval",path,"--inputs",self.path),
-                         dict(status="EVALUATED", **proof["observed"]))
+                         dict(status="EVALUATED", layout=dict(conversionGraphs=graphs), **proof["observed"]))
 
     def test_fp_profile(self):
         def conversion(op, src, dst):
@@ -832,6 +837,11 @@ ret i8 0, %x
                              ("G_FPEXT",16,128),("G_FPTOSI_SAT",8,32)]:
             conversion(op,src,dst)
             self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
+        for op, src, dst in [("G_FPEXT",16,32),("G_FPTRUNC",32,16)]:
+            conversion(op,src,dst)
+            reply = self.cli("check",self.path,code=3)
+            self.assertEqual(reply["status"], "UNSUPPORTED")
+            self.assertIn("fp-format-unknown", reply["reason"])
         for op, src, dst in [("G_FPTOSI",32,64),("G_FPTOUI",16,32)]:
             conversion(op,src,dst)
             self.assertEqual(self.cli("check",self.path)["status"],"CHECKED")

@@ -137,7 +137,9 @@ class Changed(unittest.TestCase):
         self.says("I03: the states are not those of the ledger", lambda d: d["f1"]["issues"]["I03"]["measured"]["acceptance"].update({"27B02": "FAIL"}))
         for name in ("D01", "D02", "F01", "X01"):
             with self.subTest(name):
-                self.assertEqual(F1["issues"][name]["human"]["recommendation"], "Keep open.")
+                human = F1["issues"][name]["human"]
+                self.assertEqual(human, {k: form_evidence.ISSUES[name][k] for k in ("title", "open", "recommendation")})
+                self.assertEqual(F1["issues"][name]["measured"]["acceptance"], {})
                 self.says(f"{name}: a recommendation to close without evidence",
                           lambda d, name=name: d["f1"]["issues"][name]["human"].update(recommendation="Close."))
 

@@ -8,7 +8,7 @@ The demonstrations of the assignment are `forward*` (28C10), `part_word*` (28C11
 import re
 
 import store_cases
-from flag_cases import OPEN, PROVED, REFUTED
+from flag_cases import OPEN, PROVED, REFUTED, VALID
 from store_cases import ANY, LOOP, PATH
 
 # The four bytes of %x, the first one at %p.
@@ -129,9 +129,14 @@ def build():
          "%zx = zext i64 %x\n%w = zext i64 %y\n%t2 = 32\n%h:_(i64) = G_SHL %w, %t2(i32)\n%v = or i64 %zx, %h\nstore i64 %v, %p", REFUTED, None)
     pair("merge_two_objects", "%lo = trunc i16 %x\n%sh = lshr i32 %x, 16\n%hi = trunc i16 %sh\nstore i16 %lo, %p, align 4\nstore i16 %hi, %q\n",
          "store i32 %x, %p", REFUTED, None)
-    pair("merge_load_beyond", "%lv = load i16 %p, align 4\n%r = zext i32 %lv", "%v = load i32 %p\n%r = and i32 %v, 65535", REFUTED)
-    pair("merge_load_hole", "%b = load i8 %p, align 4\n%a3 = %p + 3\n%d = load i8 %a3\n%zb = zext i32 %b\n%zc = zext i32 %d\n"
-         "%s3 = shl i32 %zc, 24\n%r = or i32 %zb, %s3", "%v = load i32 %p\n%r = and i32 %v, 4278190335", REFUTED)
+    # AMDGPU can read through the source alignment. Keep the same alignment on both sides of each shorter-range control.
+    beyond = "%lv = load i16 %p, align {}\n%r = zext i32 %lv"
+    hole = ("%b = load i8 %p, align {}\n%a3 = %p + 3\n%d = load i8 %a3\n%zb = zext i32 %b\n%zc = zext i32 %d\n"
+            "%s3 = shl i32 %zc, 24\n%r = or i32 %zb, %s3")
+    pair("merge_load_beyond", beyond.format(4), "%v = load i32 %p\n%r = and i32 %v, 65535", VALID)
+    pair("merge_load_hole", hole.format(4), "%v = load i32 %p\n%r = and i32 %v, 4278190335", VALID)
+    pair("merge_load_beyond_short", beyond.format(2), "%v = load i32 %p, align 2\n%r = and i32 %v, 65535", REFUTED)
+    pair("merge_load_hole_short", hole.format(1), "%v = load i32 %p, align 1\n%r = and i32 %v, 4278190335", REFUTED)
     pair("merge_between", HALVES + "store i16 %lo, %p, align 4\n%r = load i16 %a2\nstore i16 %hi, %a2",
          "store i32 %x, %p\n%a2 = %p + 2\n%r = load i16 %a2", REFUTED, ty="i16")
     pair("merge_between_apart", HALVES + "store i16 %lo, %p, align 4\n%a8 = %p + 8\n%r = load i16 %a8\nstore i16 %hi, %a2",

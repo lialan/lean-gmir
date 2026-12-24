@@ -1154,7 +1154,10 @@ model-level proofs. They do not verify instruction selection or hardware.
   and out-of-range truncated results give poison.
   `G_FPTOSI_SAT` and `G_FPTOUI_SAT` clamp to the result range and map
   NaNs to zero. `G_FPEXT` and `G_FPTRUNC` widen and narrow between the
-  three binary formats. The pinned fold model quiets NaNs and rounds
+  three binary formats. For a resize involving binary16, use typed MIR
+  with `f16`. Width-only JSON cannot distinguish it from `bf16` and exits
+  3 for an otherwise valid resize. A wrong cast direction exits 2.
+  The pinned fold model quiets NaNs and rounds
   finite results to nearest with ties to even. This
   interface has no exception state or fast-math flags.
 - For `G_ICMP intpred(ult), %x, %y`, choose the predicate from

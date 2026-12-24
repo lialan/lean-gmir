@@ -49,7 +49,9 @@ ISSUES = dict(
              recommendation="Close. test_forms.Pinned checks the LLVM revision."),
     D01=dict(title="Memory", forms=r"DEF\.(MEMORY|ATOMIC|ADDRESS).*", ids="", open="Phase 2.8 owns it.", recommendation="Keep open."),
     D02=dict(title="Memory in historical combines", forms=r"DEF\.MEMORY.*", ids="", open="Phase 2.8 owns it.", recommendation="Keep open."),
-    F01=dict(title="Floating point", forms=r"DEF\.FP.*|PRES\.FP.*", ids="", open="Phase 2.9 owns it.", recommendation="Keep open."),
+    F01=dict(title="Floating point", forms=r"DEF\.FP.*|PRES\.FP.*", ids="",
+             open="29D04 retains the ambiguous s16 refusal. See docs/phase29/acceptance.md for both typed directions.",
+             recommendation="Check the historical capture and strict replay in 29D04 before closing the typed case."),
     X01=dict(title="Other effects and target instructions", forms=r"PRES\.INTRINSIC.*|DEF\.(TRAP|CONTROL|EFFECT).*", ids="",
              open="No stage of this phase has it.", recommendation="Keep open."))
 

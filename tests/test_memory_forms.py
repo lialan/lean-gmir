@@ -264,8 +264,13 @@ class Vectors(FormPairs, unittest.TestCase):
         self.reasons(dict.fromkeys(odd, "unmodeled-memory-width"))
 
     def test_the_complete_range_is_the_reason(self):
-        for name in ("vector_new_range", "vector_unused_new", "vector_lane_alignment"):
+        for name in ("vector_new_range_short", "vector_unused_new", "vector_lane_alignment"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
+        doc = json.loads((self.evidence("vector_new_range_short") / "refutation.json").read_bytes())
+        base = doc["inputs"]["$vgpr0_vgpr1"]
+        state = test_memory.State(doc["inputs"], *test_memory.memory_bytes(doc["memory"]))
+        self.assertIsNotNone(state.access(1, base, 4, 4, 1))
+        self.assertIsNone(state.access(1, base, 8, 4, 1))
 
     def test_a_smaller_effect_is_rejected(self):
         """28A14: with a smaller effect, the function would need less permission."""

@@ -138,7 +138,7 @@ names are pairs of `load_cases.py`.
 | Item | Evidence |
 | --- | --- |
 | 28B01 | Both byte orders T. `endian_big` R, `endian_low_byte` P, `endian_high_byte` R. `endian_little` P: a load of several stores, see [stores.md](stores.md). AMDGPU is little-endian, so no big-endian function gets a verdict. |
-| 28B02 | `wide_read`, `wide_read_aligned` R because of the access, `narrow_read*` P, `narrow_read_mask`, `narrow_read_store` R |
+| 28B02 | `wide_read` R because of the access, `wide_read_aligned` must not be refuted under the AMDGPU read extent, `narrow_read*` P, `narrow_read_mask`, `narrow_read_store` R |
 | 28B03 | `align_raised`, `align_raised_word`, `align_narrow_raised` R, `align_lowered`, `align_unaligned`, `align_byte` P |
 | 28B04 | `operand_*` G with the reasons above, `operand_offset` P, `space_*` P and `space_*_wrong` R |
 | 28B05 | The four bytes T. `fuse_*` P in both directions, `fuse_sign_then_zero`, `swap_*` R. `shared_*` is the same with the registers of real tests: P, R, and G for the orders that have no model. |
