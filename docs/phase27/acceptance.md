@@ -1,16 +1,24 @@
-# Phase 2.7 acceptance record
+# Phase 2.7 release handoff
 
-Phase 2.7 gives contextual integer facts, dynamic fields, fixed-point arithmetic and fixed-length integer vectors to the function
-theorem. This page is the entry of the phase. It has the identity of the runs, the results, the open limits and the commands. It repeats
-no rule: the documents in the table [Documents](#documents) are the authority.
+**Decision.** The accepted stages through D passed G01–G05, F0/F1 and the 68 package requirements
+at the scopes below. The publication state is **NOT READY** while the Release checks are pending.
+The Release base contains a subsequent checker change. Block publication until review, disposition of every
+Phase 2.7 finding and a successful Release gate on the reviewed bytes. Only that combination supports
+**READY FOR 2.8**. The driver alone assigns the documentation commit and handles publication.
 
 ## Post-P0 candidate
 
-The driver reviews the candidate before it runs the single D1–D4 gate. The 12 rows below index that run by acceptance ID.
-Only a successful gate produces `D-gate/accepted.json`. The driver assigns a commit after acceptance. Paths to run
-artifacts below are relative to `.build/phase27/`. The source manifest, subject and driver log are `D.files`,
-`D.subject` and `D.gate.log`. `D-gate/candidate.json` binds the stage base, changed-file hashes and historical revision.
-Use that identity together with the checker dependency digest in the manifests.
+[Identity](#identity) · [Definitions](#documents) · [Case audit](#case-audit) · [D ledger](#acceptance-of-stage-d) ·
+[Forms](#f1-against-f0) · [Workloads](#workloads) · [History](#history) · [Examples](#demonstrations) ·
+[Cost](#performance) · [Trust](#trusted-parts) · [Atlas](#tracker-issues) · [Limits](#open-limits) ·
+[Findings](#resolved-deferred-findings) · [Reproduction](#commands)
+
+The measured records below live under `../../f27-D/src/.build/phase27/` from the Release checkout.
+`D-gate/accepted.json` has SHA-256 `205f52df205d19fae0dee327ccfa6dd43958ca5d8f50da730680558bd849247d`.
+Its 16 evidence hashes match the saved files. The three package records also match the repository byte for byte.
+For the final run use `.build/phase27/`, replace `D-current`, `D-gate` and `D-gate-work` by their
+`Release-` counterparts and keep `D-regression`. The new `Release-gate/accepted.json` binds the refreshed
+measurements and the candidate. `Release.files`, `Release.subject` and `Release.gate.log` are driver records.
 
 | Evidence | Where to look |
 | --- | --- |
@@ -22,16 +30,72 @@ Use that identity together with the checker dependency digest in the manifests.
 | Changed verdicts | `D-gate/changes.csv` and `D-gate/corpus.md`, including prior reason, new theorem and semantic key |
 | Performance | `D-gate/perf.md`, `perf.txt`, `diamonds.txt` and `D-gate-work/chains.json` |
 
-**Reading the tables.** The post-P0 checker and strict replay supplied the reference case rows for all 56 A–C items.
-The 2,180 cases include 1,035 function proofs and 828 function refutations. Every earlier function verdict is preserved.
-The package ledgers retain the accepted stages' test and Lean file states as comparison targets. The D gate derives
-those states independently from its own matrix logs and checks the captured cases, including the required interpreters.
-A missing gate record means acceptance is pending.
+## Case audit
 
-F1 uses these case rows and the 535 post-P0 probes. The corpus columns, workloads, history and short timings retain
-their pre-P0 reference measurements. The three input sets still have 771, 1,058 and 225 functions respectively.
-The gate recomputes the accounts from current reports and strict replay. The [long function measurements](#long-functions)
-below use the post-P0 checker.
+The [G and F ledger](g0-f0.md#ledger) covers the entry checks. Each linked ledger below indexes the
+expected and observed outcomes, cases, tests and Lean checks for each ID. The JSON records give the case
+names for every row, including overlaps. Count each case once per package. D ran 545 groups with
+[three named skips](#skipped-tests). The gate checks the actual unittest summaries.
+
+| IDs | Cases | PROVED | REFUTED | REGIONS_PROVED | REGIONS_REFUTED | UNKNOWN | UNSUPPORTED | INVALID_INPUT | NO_COMPARABLE_GMIR | NO_GMIR_CHANGE |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [27A01–18](batch-a.md) [data](batch-a.json) | 147 | 71 | 75 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| [27B01–18](batch-b.md) [data](batch-b.json) | 1265 | 558 | 465 | 81 | 14 | 26 | 90 | 0 | 7 | 24 |
+| [27C01–20](batch-c.md) [data](batch-c.json) | 768 | 406 | 288 | 0 | 7 | 7 | 40 | 7 | 0 | 13 |
+| Total | 2180 | 1035 | 828 | 81 | 22 | 33 | 130 | 7 | 7 | 37 |
+
+Function proofs and refutations account for 1,863 strictly replayed cases. The other 317 have no function
+theorem. A PASS on an explicit refusal checks the diagnostic and absence of an improper claim, as in 27B03
+and the negative controls of 27C19. For 27B17 use the independent instruction checks below. No local result
+or abstract lemma supplies a required function proof.
+
+### Proof identities
+
+For each package use `D-current/<package>/read/cases.json`. The SHA-256 values in A, B, C order are
+`ec08e971a9aa1fdad8b77b47cde5a910f37c1c9c6f6ec90f0c7804b93f5b485e`,
+`4392b77956f5474970b66c24056dd3a6b4ba78164643a0d25ccbb63d5a134c46` and
+`bea1e5b60ae5872923a2a57d1fb2886d459314fcb807c6942c940f20ad86da5c`.
+Look up the case's command in `in/jobs.json`. Follow `out/<evidence>/` to `manifest.json`, `contract.json`
+and the exact proposition and programs in `function.json` or `refutation.json`. Match the manifest digest
+in the command's `out/run.json`, the semantic key, direction, observations, inputs and conclusion. Replay
+outputs are in `out/<command>.replay/{stdout,stderr,code}`. See `out/<command>/out/timing.jsonl`
+for the timed units within a command. Commands can cover several functions. No wall time is apportioned
+to individual cases. A verdict alone cannot identify the proposition.
+
+| GMIR theorem family | Proofs | Refutations | Meaning |
+| --- | --- | --- | --- |
+| `Program.Refines` | 872 | 639 | New refines old, or its negation |
+| `ChoiceProgram.Refines` | 72 | 84 | Includes matching source choices for target behaviors |
+| `Program.RefinesInRange` | 70 | 68 | Both readings checked, negative theorem is `Program.RefutedInRange` at the recorded entry |
+| `ChoiceProgram.RefinesInRange` | 20 | 37 | `ChoiceProgram.RefutedInRange` fixes a target choice trace and excludes matching source behavior |
+| `FPProgram.Refines` | 1 | 0 | Unchanged floating operation in the 27C19 control |
+
+[InRange.lean](../../GMIR/InRange.lean) specifies the definedness obligations and readings. A model from a
+solver only proposes a witness. Lean checks the refutation, including the source alternatives. An instruction
+shares a register choice across repeated reads and across its expansion. Separate instructions can choose
+independently. These claims use the recorded direction and contract. They imply no reverse or total theorem.
+
+### Strict replay
+
+Count output directories separately from deduplicated case rows. These totals include controls, repeated
+measurements and secondary entry points. Regional certificates contribute no function claim.
+
+| D capture | Replay accepted / requested | Function proofs | Function refutations |
+| --- | --- | --- | --- |
+| A | 16 / 16 | 83 | 75 |
+| B | 70 / 70 | 558 | 465 |
+| C | 62 / 62 | 411 | 288 |
+| Probes | 19 / 49 | 358 | 370 |
+| Historical | 76 / 81 | 229 | 13 |
+| AMDGPU Legalizer | 54 / 56 | 325 | 2 |
+| AArch64 | 14 / 14 | 79 | 0 |
+| Performance | 35 / 35 | 56 | 0 |
+
+All 3,312 function claim instances and 312 standalone rewrites (310 proved, 2 refuted) replayed.
+That is 3,624/3,624 formal claims (100%) in these D captures. The PR fixture and the matrix have
+their own replay assertions.
+Of 383 commands, 346 outputs passed strict replay and 37 had no evidence to accept. The readers checked
+the nonzero exits separately. No claim lacked evidence. Historical baseline replay was unavailable.
 
 ### What changed at P0
 
@@ -54,17 +118,37 @@ exhausts the search or Lean budget. An empty theorem log or unfinished test run 
 | Item | Value |
 | --- | --- |
 | Baseline of the phase (F0) | `c7b6d980c8b2b49da5d8336c82a0f115148454dc` |
-| Base of stage D | `c7949c0dbbdaacf70419ba324362de8b2a9f11be` |
-| Candidate | Stage base plus the file digests in `D-gate/candidate.json` until the driver commits |
-| Checker digest | `2889b3885d3073e18e8f5f7f7da0910579c77126127905b161cc66718ec2ea8d` from the focused post-P0 capture |
+| Phase 2.6 delivery | `b332bace754236ff36ed9b1f70b4a3927f1f76b0` |
+| G0/F0 | `eab71d4d665349eed9e91056dd3ce4f8bb8b7732` |
+| Acore and A | `d9a3a59157848a8a2eab1997667c0a9a09b6e805`, `e105f530c90f38984b67c1857144b37e0aab3df7` |
+| Bcore and B | `4bcc56e44c2fb2a8703e442bcb0c4de719cc4a93`, `bdcce72070eb1e716ffc404a453fe13e6eb709f5` |
+| Ccore, Clanes and C | `226df93b4719dbbffc3405d9635917d9ac8baa11`, `ded81251f0fad65557dbc467fa82e9a180278ef3`, `53e8d9ea5e47ecd4c50893f469ab6dcc15490e14` |
+| D measurement | `c7949c0dbbdaacf70419ba324362de8b2a9f11be` plus `D-gate/candidate.json` SHA-256 `7070439131c62e624e617de65da3d83efc48f656aa5c4731d5f131d6b64891ba` |
+| D checker and search | `2889b3885d3073e18e8f5f7f7da0910579c77126127905b161cc66718ec2ea8d`, `920d2114a6eaf150b8234233622e09cf9ef876722abd4eb9453779b399c22a97` |
+| Integrated candidate and Release base | `78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7` plus documentation hashes in `Release-gate/candidate.json` |
+| Release checker and search | `6abdeaa55d82753dd34aec988ede10f8f7cc347753fbbf40f48b6eb806d348e4`, `dbb58ceac8d39de668e276cddf3d578f203d45c5054294c116ab6c18d93b7b46` |
 | LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` |
-| `llc` | LLVM `4991ea572754f3b9411c6ec4afc8ccf506369633`, SHA-256 `2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f`. It is not built from the model pin |
+| `llc` | LLVM 24.0.0git, SHA-256 `2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f`. It is not built from the model pin |
 | Lean | `leanprover/lean4:v4.37.0`, no packages |
 | Targets | `amdgcn-amd-amdhsa` with `gfx1250` and `+wavefrontsize32`. AArch64 is a comparison set. Each target is little-endian |
 | Corpus | 83 directories: 81 pairs with 771 functions, and 2 captures that failed |
 
-The claims are about one execution context, at most one wave ([verification-scope.md](../verification-scope.md)). A claim with a memory
-access has the interference assumption of Phase 2.8 in its row.
+The baseline is the measured Modular commit. The trunk includes other work, including
+`df4afe4d156b1f287830cc00a34426a2c54113b8` between the measurement base and integration.
+The changed checker and search require fresh captures, replay and timing. D counts describe the identified
+run. The Release gate checks the integrated product separately. No unrelated draft earns acceptance here.
+
+[Frozen compiler metadata](../../tests/gmir/fixtures/24.0.0git/identity.json) records
+`dad0d102e174a2df80d81c311c09a45d080bfe66` as sourceCommit for the binary hash. The binary supplies
+no commit. The [G0 source checkout](g0-f0.md) was `4991ea572754f3b9411c6ec4afc8ccf506369633`.
+Keep binary identity, source checkout and semantics pin separate. Capture-specific target options in each
+job take precedence over the common target above.
+
+Claims cover [one execution context](../verification-scope.md), at most one AMDGPU wave. LLVM vector lanes
+are elements of a value, independent of EXEC. For each memory claim assume no interference with the accessed
+memory and no external observation of intermediate writes, as specified in its contract. Global and LDS
+storage need no assumption of privacy. Volatile, atomic, fence, barrier and unknown memory effects require
+a refusal. The constant-fold barrier has no such memory effect. No concurrency result follows.
 
 ## Documents
 
@@ -79,31 +163,43 @@ access has the interference assumption of Phase 2.8 in its row.
 
 ## Acceptance of stage D
 
-Read each state key from `D-gate/accepted.json` for the candidate identity above. Until the gate succeeds there
-is no acceptance record for this candidate. On success the gate writes all 12 states and hashes the new batch,
-coverage, workload, history and performance results. Release can use those results without repeating the run.
+The measured states come from `D-gate/accepted.json` under `ledger.<ID>.state`. The Release gate
+writes a distinct ledger only after its own checks succeed.
 
-| ID | Scope | State key | Evidence |
+| ID | Scope | D state | Evidence |
 | --- | --- | --- | --- |
-| 27D01 | Repository | `ledger.27D01.state` | Clean `lake build`. The gate refuses `sorry`, `axiom` and `native_decide`. `tests/Trust.lean` and the audits print the axioms. `region-core/` builds alone, and it has no target rule ([Trusted parts](#trusted-parts)) |
-| 27D02 | Production function | `ledger.27D02.state` | The complete matrix, with the modules of the Phases 2.5 and 2.6 (`count_mask` and its mutants, choices, several results, default and total requests) |
-| 27D03 | Production function | `ledger.27D03.state` | `test_acceptance_27.Entries` compares one pair per package through `diff`, `diff --forward`, `offline` and a renamed copy. `test_entry_parity.Compiler.test_the_output_of_a_pass` compares `pass` with `diff` and `offline` on the same capture. Another direction or a total request has another identity |
-| 27D04 | Production function | `ledger.27D04.state` | Require strict replay for each claim of the batches, probes, workloads and corpus |
-| 27D05 | Production function | `ledger.27D05.state` | `test_acceptance_27.Tampering`: one change at a time in source, target, direction, conclusion, flag, width, shape, lane map, predicate, outputs, assumption, edge, choice and version. No altered claim is accepted |
-| 27D06 | Production function | `ledger.27D06.state` | `test_acceptance_27.Cache`: cold and warm runs agree. An upstream fact, a data layout and a semantic revision invalidate what depends on them. An empty scope, a skipped unit, a local result and an unsupported function fail strict CI |
-| 27D07 | Production function | `ledger.27D07.state` | [Workloads](#workloads): the combiner corpus, 56 files of the AMDGPU Legalizer and 14 files of AArch64. The changed inputs of the batches are not in these numbers |
-| 27D08 | Region | `ledger.27D08.state` | [Pull request](#pull-request): a stored capture of LLVM PR 253730 with FileCheck expectations, through `verify --pr`. It is no live request |
-| 27D09 | Production function | `ledger.27D09.state` | [History](#history): no claim is lost, and each new one has a class |
-| 27D10 | Performance | `ledger.27D10.state` | [Performance](#performance) and [Long functions](#long-functions) |
-| 27D11 | Repository | `ledger.27D11.state` | [One owner for each rule](#one-owner-for-each-rule) |
-| 27D12 | Repository | `ledger.27D12.state` | [Tracker issues](#tracker-issues). `form_evidence.py trace A01` prints the way from the issue to the cases, theorems and tests |
+| 27D01 | Repository | PASS | `lake build` and isolated RegionCore build. The gate refuses `sorry`, `axiom` and `native_decide`. `tests/Trust.lean` and the audits print the axioms. `region-core/` builds alone, and it has no target rule ([Trusted parts](#trusted-parts)) |
+| 27D02 | Production function | PASS | The complete matrix, with the modules of the Phases 2.5 and 2.6 (`count_mask` and its mutants, choices, several results, default and total requests) |
+| 27D03 | Production function | PASS | `test_acceptance_27.Entries` compares one pair per package through `diff`, `diff --forward`, `offline` and a renamed copy. `test_entry_parity.Compiler.test_the_output_of_a_pass` compares `pass` with `diff` and `offline` on the same capture. Another direction or a total request has another identity |
+| 27D04 | Production function | PASS | Require strict replay for each claim of the batches, probes, workloads and corpus |
+| 27D05 | Production function | PASS | `test_acceptance_27.Tampering`: one change at a time in source, target, direction, conclusion, flag, width, shape, lane map, predicate, outputs, assumption, edge, choice and version. No altered claim is accepted |
+| 27D06 | Production function | PASS | `test_acceptance_27.Cache`: cold and warm runs agree. An upstream fact, a data layout and a semantic revision invalidate what depends on them. An empty scope, a skipped unit, a local result and an unsupported function fail strict CI |
+| 27D07 | Production function | PASS | [Workloads](#workloads): the combiner corpus, 56 files of the AMDGPU Legalizer and 14 files of AArch64. The changed inputs of the batches are not in these numbers |
+| 27D08 | Region | PASS | [Pull request](#pull-request): a stored capture of LLVM PR 253730 with FileCheck expectations, through `verify --pr`. It is no live request |
+| 27D09 | Production function | PASS | [History](#history): no claim is lost, and each new one has a class |
+| 27D10 | Performance | PASS | [Performance](#performance) and [Long functions](#long-functions) |
+| 27D11 | Repository | PASS | [One owner for each rule](#one-owner-for-each-rule) |
+| 27D12 | Repository | PASS | [Tracker issues](#tracker-issues). `form_evidence.py trace A01` prints the way from the issue to the cases, theorems and tests |
+
+## Independent semantic checks
+
+The input interpreters in [A](../../tests/batch_a.py), [B](../../tests/batch_b.py) and
+[C](../../tests/batch_c.py) validate witnesses against the MIR, including the selected register and lane
+choices. They supplement the checked propositions. [Scalar domains](../../tests/test_scalar_domains.py)
+and [field and fixed-point checks](../../tests/test_bcore_semantics.py) use named scenarios, independent
+bit and rational arithmetic and Lean checks. D recorded 8 and 11 tests respectively. These replace the
+earlier generated input comparisons for 27B16–17 under the zero-fuzzing rule. The old enumerated cardinalities
+are historical only. Counting `scenarios` over `shapes` gives 737 named checks on 222 small shapes and
+2,284 on 684 other shapes. The labels `complete` and `limits` describe the inherited width groups.
+No exhaustive input count is claimed. Vector checks include the shape, demanded lanes and poison distinctions in
+[batch C](batch-c.md). No test count extends a theorem's domain.
 
 ## F1 against F0
 
 [form_evidence.py](../../tests/form_evidence.py) writes the key `f1` of the inventory. It reads the outputs of the batches and of the
 workloads. A form has evidence only if the MIR text of a decided case has the form and strict replay accepted the case. Nobody writes a
 state by hand, and a support table is no evidence. `measured` is F0, and the gate compares it with the base: the 89 mandatory forms and their
-classes are the same.
+classes are the same. The 151 form records cover 283/283 pinned generic opcodes (100%). Mandatory form completion is 89/89 (100%).
 
 | Class | Forms | With a function proof | With a function refutation | With strict replay | Decided in a real compiler output |
 | --- | --- | --- | --- | --- | --- |
@@ -113,13 +209,20 @@ classes are the same.
 | `preserved` | 13 | 7 | 7 | 7 | 2 |
 | `version-inapplicable` | 10 | 0 | 0 | 0 | 0 |
 
-Each of the 89 mandatory forms has a proof, a refutation and strict replay. 33 of them have no decided function in the real outputs: `S.FREEZE`, `S.ASSERT_ALIGN.int`, `S.BARRIER`, `S.ABD`, `S.AVG`, `S.ICMP.wide`, `S.CMP3`, `S.SELECT.wide`, `S.BRCOND.wide`, `S.SDIV`, `S.SREM`, `S.UDIVREM`, `S.SDIVREM`, `S.TRUNC_SAT`, `S.CTLS`, `S.COUNT_ZP`, `S.CLMUL`, `S.MULFIX`, `S.MULFIXSAT`, `S.DIVFIX`, `S.DIVFIXSAT`, `S.BITCAST`, `BRIDGE.COPY.class`, `V.SPLAT`, `V.INSERT_SUBVECTOR`, `V.EXTRACT_SUBVECTOR`, `V.UNMERGE.regroup`, `V.PHI`, `V.FREEZE`, `V.SELECT.lane.wide`, `V.SELECT.whole.wide`, `V.REDUCE.same`, `V.REDUCE.wide`.
+All 89 mandatory forms record parsing, modeling, evaluation, composition, proof, refutation and replay.
+The separate `definedness` indicator counts a decided case under one of the 17 designated IDs in
+`form_evidence.DEFINEDNESS`. It is set for 44/89 forms. The other 45 have no such dedicated tag.
+The exact poison and range obligations remain those of the individual theorems.
+
+33 mandatory forms have no decided function in the real outputs: `S.FREEZE`, `S.ASSERT_ALIGN.int`, `S.BARRIER`, `S.ABD`, `S.AVG`, `S.ICMP.wide`, `S.CMP3`, `S.SELECT.wide`, `S.BRCOND.wide`, `S.SDIV`, `S.SREM`, `S.UDIVREM`, `S.SDIVREM`, `S.TRUNC_SAT`, `S.CTLS`, `S.COUNT_ZP`, `S.CLMUL`, `S.MULFIX`, `S.MULFIXSAT`, `S.DIVFIX`, `S.DIVFIXSAT`, `S.BITCAST`, `BRIDGE.COPY.class`, `V.SPLAT`, `V.INSERT_SUBVECTOR`, `V.EXTRACT_SUBVECTOR`, `V.UNMERGE.regroup`, `V.PHI`, `V.FREEZE`, `V.SELECT.lane.wide`, `V.SELECT.whole.wide`, `V.REDUCE.same`, `V.REDUCE.wide`.
 
 F0 keeps three forms with evidence outside the denominator. `DEF.IMPLICIT_DEF.vector` and `DEF.ASSERT_ALIGN.ptr` have
 both proofs and refutations. `DEF.FP` occurs in `outside_float_lanes` (27C19). The scalar shift replaces a multiplication
 by two while the four-lane `G_FADD` stays unchanged. This extra proof leaves F01 open.
 
-Of the 535 probes, 313 differ from F0. One answer differs from the pre-P0 integrated reference. The mutant of
+Of the 535 probes, 313 differ from F0. The 159 inventory differences in D's `fromReference` include
+workload counts and per-form corpus data. The handoff imports D's measured `f1` only. The separate
+pre-P0 probe comparison includes a change to wide reduction. The mutant of
 `V.REDUCE.wide/G_VECREDUCE_MUL` now has a regional refutation of the scalar mask. The function result is `UNKNOWN`.
 The reduction from four i16 lanes has 16 unspecified high bits in its i32 result. The source choice count exceeds
 the symbolic solver's eight-bit limit and the alternative bit diagram reaches its node limit. The regional result
@@ -137,29 +240,53 @@ function has no verdict.
 ## Workloads
 
 [workloads.py](workloads.py) runs the passes, and it takes the scope of a function from its text and the inventory and never from its
-verdict. The three rates are separate, and the last one is no kind of success.
+verdict. Count changed functions once at each denominator. The four subordinate rows count regions separately.
+The accounts in `D-current/{historical,amdgpu-legalizer,aarch64}.json` preserve target and pass
+(`byTargetAndPass`), source forms (`forms`, `outsideForms`) and reasons. These are original inputs only.
 
-|  | Combiners (corpus) | AMDGPU Legalizer | AArch64 |
+| Measure | AMDGPU combiners | AMDGPU Legalizer | AArch64 |
 | --- | --- | --- | --- |
 | Files requested | 83 | 56 | 14 |
 | Files captured | 81 | 56 | 14 |
+| Capture failures | 2 | 0 | 0 |
 | Functions | 771 | 1058 | 225 |
-| Unchanged | 218 | 196 | 53 |
-| Changed | 553 | 862 | 172 |
+| Unchanged | 213 | 196 | 53 |
+| Changed | 558 | 862 | 172 |
 | Changed, in scope | 204 | 661 | 155 |
-| Changed, out of scope | 349 | 201 | 17 |
+| Changed, out of scope | 354 | 201 | 17 |
 | Changed, not classified | 0 | 0 | 0 |
-| `PROVED`, in scope | 174 (85.3 %) | 357 (54.0 %) | 80 (51.6 %) |
-| `REFUTED`, in scope | 10 (4.9 %) | 2 (0.3 %) | 0 (0.0 %) |
-| No function verdict, in scope | 9.8 % | 45.7 % | 48.4 % |
-| `PROVED`, all changed | 224 (40.5 %) | 358 (41.5 %) | 83 (48.3 %) |
-| `REFUTED`, all changed | 10 (1.8 %) | 2 (0.2 %) | 0 (0.0 %) |
-| No function verdict, all changed | 57.7 % | 58.2 % | 51.7 % |
-| `UNSUPPORTED`, all changed | 291 | 408 | 79 |
+| `PROVED`, in scope | 177 (86.8%) | 324 (49.0%) | 76 (49.0%) |
+| `REFUTED`, in scope | 11 (5.4%) | 2 (0.3%) | 0 (0.0%) |
+| `UNKNOWN`, in scope | 8 (3.9%) | 58 (8.8%) | 5 (3.2%) |
+| `REGIONS_PROVED`, in scope | 1 (0.5%) | 0 (0.0%) | 4 (2.6%) |
+| `REGIONS_REFUTED`, in scope | 0 (0.0%) | 2 (0.3%) | 0 (0.0%) |
+| `UNSUPPORTED`, in scope | 7 (3.4%) | 262 (39.6%) | 70 (45.2%) |
+| `INVALID_INPUT`, in scope | 0 (0.0%) | 10 (1.5%) | 0 (0.0%) |
+| `NO_COMPARABLE_GMIR`, in scope | 0 (0.0%) | 3 (0.5%) | 0 (0.0%) |
+| `PROVED`, all changed | 229 (41.0%) | 325 (37.7%) | 79 (45.9%) |
+| `REFUTED`, all changed | 13 (2.3%) | 2 (0.2%) | 0 (0.0%) |
+| `UNKNOWN`, all changed | 22 (3.9%) | 61 (7.1%) | 5 (2.9%) |
+| `REGIONS_PROVED`, all changed | 1 (0.2%) | 0 (0.0%) | 4 (2.3%) |
+| `REGIONS_REFUTED`, all changed | 1 (0.2%) | 2 (0.2%) | 0 (0.0%) |
+| `UNSUPPORTED`, all changed | 292 (52.3%) | 452 (52.4%) | 84 (48.8%) |
+| `INVALID_INPUT`, all changed | 0 (0.0%) | 10 (1.2%) | 0 (0.0%) |
+| `NO_COMPARABLE_GMIR`, all changed | 0 (0.0%) | 10 (1.2%) | 0 (0.0%) |
+| Subordinate `REGION_PROVED` | 172 | 497 | 214 |
+| Subordinate `REGION_REFUTED` | 70 | 59 | 0 |
+| Subordinate `UNKNOWN` | 8 | 75 | 5 |
+| Subordinate `UNSUPPORTED` | 232 | 582 | 167 |
 
-The two failed captures of the corpus have their reasons in the inventory (`f1.corpora`). Older reports did not show them.
+The function decision rate counts only PROVED and REFUTED. Over all changed functions it is
+242/558 (43.4%), 327/862 (37.9%) and 79/172 (45.9%) in column order. In scope it is
+188/204 (92.2%), 326/661 (49.3%) and 76/155 (49.0%). Altogether the three sets have
+648/1,592 decisions (40.7%) and 590/1,020 in scope (57.8%).
 
-### Legalizer output from capture revision `4991ea57`
+The corpus includes prelegalizer, postlegalizer and register bank combines. AArch64 includes the
+prelegalizer combiner and Legalizer as a comparison set. The two failed requests are
+`combine-fold-binop-into-select` (unexpected cut on MIR input) and `legalize-trap` (expected one
+llc invocation with one %s). Neither enters the 81-pair function denominator.
+
+### Legalizer output from the captured binary
 
 The Legalizer of this `llc` gives these outputs from the tests of LLVM. The answers of the tool are correct:
 
@@ -171,22 +298,30 @@ The Legalizer of this `llc` gives these outputs from the tests of LLVM. The answ
 
 ### Forms without a verdict
 
-These are the reasons for the changed functions in scope without a verdict, over the three sets. They are the order of the next work.
+Among forms without a decided real function, the highest counts in `UNSUPPORTED` functions are
+`PRES.VECTOR.multi` (22), `S.FREEZE` (11), `V.SELECT.lane.wide` (9), `V.FREEZE` and `S.ICMP.wide` (8 each),
+`S.BRCOND.wide` and `PRES.BRANCH.s1` (7 each), `S.COUNT_ZP` and `PRES.VECTOR.carry` (4 each) and
+`S.SELECT.wide` (2). Forms can co-occur. Presence does not establish the cause of refusal.
+The following counts group in-scope diagnostics across the sets, stripping block locations. Examples
+use the first set with a recorded smallest open function for that reason.
 
-| Reason | Functions | Smallest function |
+| Reason | Functions | Example |
 | --- | --- | --- |
-| `nondeterministic-value` | 163 | Combiners (corpus): `postlegalizer-combiner-buildvector-identities/v2s16_undefhi` |
-| `unmodeled-type` | 86 | AMDGPU Legalizer: `legalize-freeze/test_freeze_s448` |
-| `bounded search exhausted with an open Lean goal` | 61 | Combiners (corpus): `combine-shift-imm-chain-shlsat/sshlsat_1` |
-| `no observable output` | 18 | Combiners (corpus): `regbankcombiner-smed3/test_max_K0min_K1Val__v2i16` |
-| `register-view` | 11 | AMDGPU Legalizer: `legalize-extract-vector-elt/extract_vector_elt_var_v8i32` |
-| `definition after its use` | 10 | AMDGPU Legalizer: `legalize-shl/test_shl_s65_s32_constant8` |
-| `unmodeled-flag` | 10 | AArch64: `combine-select/select_icmp_sge_t_f_t_f_smax_t_f` |
-| `Lean budget exhausted` | 8 | Combiners (corpus): `combine-shift-imm-chain-shlsat/sshlsat_i64` |
-| `unowned-node` | 8 | AMDGPU Legalizer: `legalize-freeze/test_freeze_v3s8` |
-| `no reason` | 6 | AMDGPU Legalizer: `legalize-smulh/test_smulh_s64` |
-| `composition` | 5 | Combiners (corpus): `postlegalizer-combiner-trunc-bitcast-buildvector/s32_trunc_v2s32_buildvector_multiple_users` |
-| `DAG exceeds node or poison case budget` | 4 | AMDGPU Legalizer: `legalize-insert-vector-elt/insert_vector_elt_v4s32_s32_look_through_trunc_0` |
+| `nondeterministic-value` | 203 | `postlegalizer-combiner-buildvector-identities/v2s16_undefhi` |
+| `unmodeled-type` | 86 | `legalize-freeze/test_freeze_s448` |
+| `bounded search exhausted with an open Lean goal` | 58 | `combine-shift-imm-chain-shlsat/sshlsat_1` |
+| `no observable output` | 18 | `regbankcombiner-smed3/test_max_K0min_K1Val__v2i16` |
+| `register-view` | 11 | `legalize-extract-vector-elt/extract_vector_elt_var_v8i32` |
+| `definition after its use` | 10 | `legalize-shl/test_shl_s65_s32_constant8` |
+| `fp-flags` | 10 | `combine-select/select_icmp_sge_t_f_t_f_smax_t_f` |
+| `unowned-node` | 8 | `legalize-freeze/test_freeze_v3s8` |
+| `Lean budget exhausted` | 5 | `combine-shift-imm-chain-shlsat/ushlsat_i32` |
+| `composition` | 5 | `postlegalizer-combiner-trunc-bitcast-buildvector/s32_trunc_v2s32_buildvector_multiple_users` |
+| `no reason` | 5 | `legalize-smulh/test_smulh_s64` |
+| `DAG exceeds node or poison case budget` | 4 | `legalize-insert-vector-elt/insert_vector_elt_v4s32_s32_look_through_trunc_0` |
+| `verifier-limit` | 4 | `legalize-extract-vector-elt/extract_vector_elt_v32s1_varidx_i32` |
+| `opcode-not-revision-stable` | 2 | `legalize-cttz/cttz_s16_s16` |
+| `return-shape` | 1 | `legalize-and/test_scalar_and_small` |
 
 ## History
 
@@ -197,16 +332,30 @@ equal input text and that diagnostic for this classification. It rejects any los
 A new proof links its prior obstruction to the checked theorem and semantic key in the CSV. Inspect the matching
 manifest and composition to distinguish new instruction support from a newly composed local proof.
 
-| Change | Functions | Class |
-| --- | --- | --- |
-| `UNSUPPORTED` to `PROVED` | 84 | New proof |
-| `UNSUPPORTED` to `NO_GMIR_CHANGE` | 27 | The text of the function is equal on both sides |
-| `UNSUPPORTED` to `UNKNOWN` | 15 | No function claim in either run |
-| `REGIONS_REFUTED` to `PROVED` | 9 | New proof |
-| `REGIONS_PROVED` to `PROVED` | 1 | New proof |
-| `UNSUPPORTED` to `REGIONS_PROVED` | 1 | No function claim in either run |
+Across 771 functions, changed units went from 580 to 558, proofs from 130 to 229 and refutations
+from 10 to 13. All 140 old function claims survived. Of the 99 new proofs, 58 use
+`Program.Refines` (29 opcode gaps, 18 type gaps, seven alias gaps, three exhausted searches
+and one composition gap), four use `ChoiceProgram.Refines`, 34 use `MemoryProgram.Refines`
+under the sequential interference assumption above and three use `FPProgram.Refines`.
+The CSV also records 172 changes of reason with the same status. The added refutations are
+`combine-foldable-fneg` (`test_fadd`, `test_fsub`) and
+`combine-shift-of-shifted-logic-shlsat` (`ushlsat_and_2`). Floating results belong to the integrated
+trunk. Attribute each change using `D-gate/changes.csv`. Neither that comparison nor the five equal-text
+AFN refusals establish acceptance of another phase.
 
-The baseline refused a function with an unknown operation before it compared the two sides. The trunk also has the stages of the Phases 2.8 and 2.9, so the new proofs are not all from this phase: the row of each function is in `changes.csv` of the gate.
+| Old | New | Functions | Class |
+|---|---|---|---|
+| NO_GMIR_CHANGE | UNSUPPORTED | 5 | equal text with independent choices, no claim in either run |
+| REGIONS_PROVED | PROVED | 1 | new function-level PROVED |
+| REGIONS_REFUTED | PROVED | 9 | new function-level PROVED |
+| UNKNOWN | PROVED | 3 | new function-level PROVED |
+| UNKNOWN | REFUTED | 1 | new function-level REFUTED |
+| UNSUPPORTED | NO_GMIR_CHANGE | 27 | equal text on both sides, no claim in either run |
+| UNSUPPORTED | PROVED | 86 | new function-level PROVED |
+| UNSUPPORTED | REFUTED | 2 | new function-level REFUTED |
+| UNSUPPORTED | REGIONS_PROVED | 1 | no function claim in either run |
+| UNSUPPORTED | REGIONS_REFUTED | 1 | no function claim in either run |
+| UNSUPPORTED | UNKNOWN | 14 | no function claim in either run |
 
 ## Pull request
 
@@ -218,51 +367,132 @@ The fixture excludes the C++ patch, live service access and a patched compiler r
 
 ### Demonstrations
 
-After the gate, open `D-current/<package>/read/cases.json` and follow `evidence` from the command output.
-The original and mutant are separate requests. All three demonstrations expect a function proof and a checked
-function refutation in the forward direction.
+The following eight focused checks used the Release checker. Each original and its separate mutant
+went through two entries and strict replay without an Agent. The comparison fixes
+`base.after_refines_base.before` and checks the semantic key, basis, conclusion, programs,
+theorem, contract and typed region statements. These are `GMIR.Program.Refines` proofs and negations.
+Use the exact pass output bytes for the second entry. A separately generated snapshot can change
+the old and new file digests even with the same semantic key.
 
-| Package | Captured case | Mutant |
-| --- | --- | --- |
-| a | `real_byte_in_arm` | `mutant_byte_in_arm` |
-| b | `real-combiner:test_and_mask_hi_lhs` | `mutant-combiner:test_and_mask_hi_lhs` |
-| c | `real_add_lanes` | `mutant_add_lanes` |
+| Job | Function | Result | Semantic key |
+| --- | --- | --- | --- |
+| `original` | `test_and_and` | PROVED | `11a36ea973a4449a388e3473f9944c2d47a0a023b890d3ad940637556ca6c14b` |
+| `mutant` | `test_and_and` | REFUTED | `8a4b759882c7d14822234d0b5ba5d6917c6054719d3a60f086ac3739a7ee7105` |
+| `a-real` | `masked_join` | PROVED | `1c40e739ea161fc22a4029f240eed1c0c4673e4608c80499f2e9dccf05406985` |
+| `a-mutant` | `masked_join` | REFUTED | `6407a6aa8b75e6aeac5ff31110fb905f7ff07d86efe9e3b153d00c05f5ce6324` |
+| `b-real-carry` | `test_add_s96` | PROVED | `6a0a75bb6999f628849d40b0865664eaf0464430198b31dc5f0a24a27eca3847` |
+| `b-mutant-carry` | `test_add_s96` | REFUTED | `b55597b123b0a22083da6deac453292cfbebdeb5ce02b7bc3440eae18a41874a` |
+| `c-upstream` | `v2s16_same_bitcast_lshr16` | PROVED | `7d5a5c8a93c5537e08d7f3808d3136430537f0ba48f56ec50cdaa65869a2d1a1` |
+| `c-mutant-upstream` | `v2s16_same_bitcast_lshr16` | REFUTED | `92e6f4a0909d9a6d63c547a762c38449ee3b4b48052bbe90a0a4e0041afb7ed8` |
+
+- **A, untouched LLVM test.** The pin's `combine-redundant-and.mir` has SHA-256
+  `1eba0babb2a221a390125b9766c867176c54f33d053b6b928aeeb7c789e554d5`. The freshly captured
+  before and after files match `corpus5/combine-redundant-and` byte for byte. In `test_and_and`,
+  deleting `%4 = G_AND %3, 255` fails for a free `%3 = 256`. The unchanged producer
+  `%3 = G_AND $vgpr0, 15` outside the region makes that input unreachable. The corresponding
+  `instances.json` entry is REFUTED. The `composition.json` context proves
+  `(x & 15) & 255 = x & 15`, discharging the premise for
+  `GMIR.Program.Refines Composition.old Composition.new`. Only the target mask changes to 31
+  in the mutant. At `$vgpr0 = 16` the old result is zero and the new result is 16.
+  Both `diff --forward` and `offline` prove the original and refute the mutant.
+- **A, cross-block control.** The AMDGPU prelegalizer combiner ran on the authored [context input](../../tests/codegen/context-facts.mir).
+  At the join, the incoming masks 15 and 63 establish the upper bound for the PHI. Locally 64 would
+  invalidate removing the mask. [Fact flow](joins.md) supplies the missing premise from the predecessors.
+  Widening the mask to 127 admits the counterexample `($vgpr0,$vgpr1) = (128,64)`.
+  In the separate `reachable_masked_join` case the PHI reads the unmasked register on both sides.
+  D refutes the resulting removal at `(176,112)`.
+- **B.** The [frozen LLVM capture](../../tests/gmir/fixtures/24.0.0git/legalizer-carry/README.md) of `legalize-add.mir` adds two 96-bit registers. Wiring the wrong
+  carry into `G_UADDE` (replace `%12` by `%10`) fails for two operands of `0x80000000`.
+  The low words sum to zero and produce a carry. The upper result distinguishes the programs.
+  [27B18](batch-b.md#the-real-passes-27b18) also includes the Combiner pair
+  `test_and_mask_hi_lhs` with a refuted mutant at `$sgpr0_sgpr1 = 0x80000000`.
+- **C.** The upstream `postlegalizer-combiner-buildvector-identities.mir` pass uses the test's own
+  `-mtriple=amdgpu9.00-amd-amdhsa`. The input lanes `[1,0]` expose the wrong second lane when the
+  mutant duplicates the low lane. These are two i16 elements in one register.
+
+The cross-block control and C use `pass` then `diff --forward` on its `0-base.mir` and `0-head.mir`. Their mutants use
+`diff --forward` and `offline`. B uses `offline` then `diff --forward` for both. The gate records
+the two manifest digests per row in `Release-gate/demos.txt`. The original batch measurements remain
+separate. See also the independent upstream and mutant cases indexed by 27A18, 27B18 and 27C18.
+
+#### Reproduce the contextual example
+
+From the root with a built executable and the LLVM checkout at the recorded source hash, run the
+following commands in Bash. The starting file is unchanged. The single substitution affects only
+`test_and_and` on the new side. Each command creates its own evidence directory.
+
+```sh
+set -eu
+export GMIR_LLC=/home/nod/llvm-project/build/bin/llc
+unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+src=/home/nod/llvm-project/llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir
+out=$(mktemp -d)
+gmir=.lake/build/bin/gmir
+"$GMIR_LLC" -mtriple=amdgpu6.00 -run-pass=none -verify-machineinstrs "$src" -o "$out/before.mir"
+"$GMIR_LLC" -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner -verify-machineinstrs "$src" -o "$out/after.mir"
+sed '/^name: *test_and_and$/,/^\.\.\.$/s/G_CONSTANT i32 15$/G_CONSTANT i32 31/' "$out/after.mir" > "$out/wrong.mir"
+"$GMIR_LLC" -run-pass=none -verify-machineinstrs "$out/wrong.mir" -o /dev/null
+PYTHONPATH=tests:region-core/tests python3.13 -B -S - "$out" <<'OFFLINE'
+from pathlib import Path
+import sys
+from region_fixtures import offline
+out = Path(sys.argv[1])
+for side in ("after", "wrong"):
+    pair = dict(before=(out/"before.mir").read_text(), after=(out/f"{side}.mir").read_text())
+    offline(out/side, dict(base=pair), name="amdgpu-prelegalizer-combiner")
+OFFLINE
+for side in after wrong; do
+  "$gmir" diff "$out/before.mir" "$out/$side.mir" --forward --output "$out/$side.diff"
+  "$gmir" offline "$out/$side" --output "$out/$side.offline"
+  for entry in diff offline; do
+    "$gmir" replay --evidence "$out/$side.$entry" --strict
+  done
+done
+```
 
 ## Performance
 
-Both revisions ran on one host with 32 cores at the same time, so both had the same load. The wall time is the best run, `Slowest` is the other end of
-its range, and the CPU time is the median. The peak is the largest process. With one to three runs, no percentile is given. `old` is the baseline
-of the phase. It has no verdict for contextual facts and vectors, so these two have no old time: this is a gap of the measurement.
+The historical and D runs used the same host at different times. Compare CPU and wall time separately.
+The table gives the best wall time, the slowest new wall time, median CPU, maximum process RSS and
+new/old ratios from `D-gate/perf.md`. The report pairs one strict replay per common workload.
+The raw D log includes every repeat.
 
-| Workload | Runs | Wall old, s | Wall new, s | Slowest new, s | CPU old, s | CPU new, s | CPU ratio | Peak old, MB | Peak new, MB |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Bit fields | 3 | 8.45 | 8.29 | 9.54 | 9.12 | 9.35 | 1.03 | 1720 | 1761 |
-| Several blocks | 3 | 4.98 | 4.77 | 6.22 | 4.83 | 4.82 | 1.00 | 1600 | 1627 |
-| Choices | 3 | 10.1 | 10.35 | 12.25 | 10.99 | 10.9 | 0.99 | 1616 | 1650 |
-| Contextual facts | 3 | - | 10.98 | 11.49 | - | 15.27 | - | - | 1658 |
-| Arithmetic with flags | 3 | 6.93 | 7.18 | 7.92 | 7.88 | 7.88 | 1.00 | 1632 | 1667 |
-| Local change, empty cache | 1 | 22.41 | 32.32 | 32.32 | 112.49 | 67.37 | 0.60 | 2444 | 1940 |
-| Local change, warm cache | 3 | 6.68 | 6.39 | 6.68 | 7.63 | 6.45 | 0.85 | 2457 | 1892 |
-| 512 instructions | 3 | 39.47 | 65.54 | 72.74 | 119.37 | 66.75 | 0.56 | 3446 | 2816 |
-| Loop (`count_mask`) | 3 | 6.49 | 5.58 | 5.74 | 6.19 | 6.13 | 0.99 | 1621 | 1649 |
-| Two results | 3 | 8.15 | 8.05 | 8.36 | 11.67 | 11.58 | 0.99 | 1695 | 1758 |
-| Small rewrite | 3 | 4.44 | 4.52 | 4.62 | 4.65 | 4.64 | 1.00 | 1601 | 1630 |
-| Vectors | 3 | - | 6.36 | 6.45 | - | 9.77 | - | - | 1674 |
-| Strict replay: Bit fields | 1 | 5.53 | 6.22 | 6.22 | 5.23 | 5.36 | 1.02 | 1713 | 1755 |
-| Strict replay: Several blocks | 1 | 2.71 | 2.51 | 2.51 | 2.62 | 2.51 | 0.96 | 1610 | 1619 |
-| Strict replay: Choices | 1 | 4.99 | 4.8 | 4.8 | 4.64 | 4.45 | 0.96 | 1628 | 1647 |
-| Strict replay: Contextual facts | 1 | - | 5.48 | 5.48 | - | 6.16 | - | - | 1657 |
-| Strict replay: Arithmetic with flags | 1 | 4.43 | 4.18 | 4.18 | 3.98 | 3.77 | 0.95 | 1613 | 1653 |
-| Strict replay: 512 instructions | 1 | 29.86 | 65.17 | 65.17 | 121.94 | 65.41 | 0.54 | 3427 | 2804 |
-| Strict replay: Loop (`count_mask`) | 1 | 3.43 | 2.83 | 2.83 | 3.21 | 3.16 | 0.98 | 1616 | 1652 |
-| Strict replay: Two results | 1 | 6.03 | 7.14 | 7.14 | 7.5 | 7.61 | 1.01 | 1692 | 1723 |
-| Strict replay: Small rewrite | 1 | 2.33 | 2.3 | 2.3 | 2.39 | 2.34 | 0.98 | 1595 | 1632 |
-| Strict replay: Vectors | 1 | - | 5.55 | 5.55 | - | 6.32 | - | - | 1676 |
+| Workload | Runs | Wall old, s | Wall new, s | Ratio | Slowest new, s | CPU old, s | CPU new, s | Ratio | Peak old, MB | Peak new, MB | Result old | Result new |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| bits | 3 | 8.45 | 8.37 | 0.99 | 9.4 | 9.12 | 9.41 | 1.03 | 1720 | 1767 | {PROVED: 2} | {PROVED: 2} |
+| bits-replay | 1 | 5.53 | 4.84 | 0.88 | 4.84 | 5.23 | 5.4 | 1.03 | 1713 | 1751 | ACCEPTED | ACCEPTED |
+| blocks | 3 | 4.98 | 5.02 | 1.01 | 5.35 | 4.83 | 4.88 | 1.01 | 1600 | 1631 | {PROVED: 1} | {PROVED: 1} |
+| blocks-replay | 1 | 2.71 | 2.51 | 0.93 | 2.51 | 2.62 | 2.63 | 1.00 | 1610 | 1626 | ACCEPTED | ACCEPTED |
+| choices | 3 | 10.1 | 9.91 | 0.98 | 10.25 | 10.99 | 11.2 | 1.02 | 1616 | 1654 | {PROVED: 2} | {PROVED: 2} |
+| choices-replay | 1 | 4.99 | 3.86 | 0.77 | 3.86 | 4.64 | 4.46 | 0.96 | 1628 | 1662 | ACCEPTED | ACCEPTED |
+| flags | 3 | 6.93 | 7.58 | 1.09 | 8.19 | 7.88 | 7.98 | 1.01 | 1632 | 1659 | {PROVED: 1} | {PROVED: 1} |
+| flags-replay | 1 | 4.43 | 3.43 | 0.77 | 3.43 | 3.98 | 3.76 | 0.94 | 1613 | 1660 | ACCEPTED | ACCEPTED |
+| incremental-cold | 1 | 22.41 | 34.36 | 1.53 | 34.36 | 112.49 | 71.51 | 0.64 | 2444 | 2020 | {PROVED: 1} | {PROVED: 1} |
+| incremental-warm | 3 | 6.68 | 6.47 | 0.97 | 6.9 | 7.63 | 6.68 | 0.88 | 2457 | 1903 | {PROVED: 1} | {PROVED: 1} |
+| large | 3 | 39.47 | 74.43 | 1.89 | 74.91 | 119.37 | 70.09 | 0.59 | 3446 | 2820 | {PROVED: 1} | {PROVED: 1} |
+| large-replay | 1 | 29.86 | 62.67 | 2.10 | 62.67 | 121.94 | 63.42 | 0.52 | 3427 | 2807 | ACCEPTED | ACCEPTED |
+| loop | 3 | 6.49 | 5.73 | 0.88 | 5.86 | 6.19 | 5.69 | 0.92 | 1621 | 1646 | {PROVED: 1} | {PROVED: 1} |
+| loop-replay | 1 | 3.43 | 2.83 | 0.83 | 2.83 | 3.21 | 3.16 | 0.98 | 1616 | 1654 | ACCEPTED | ACCEPTED |
+| results | 3 | 8.15 | 7.66 | 0.94 | 9.05 | 11.67 | 11.62 | 1.00 | 1695 | 1766 | {PROVED: 2} | {PROVED: 2} |
+| results-replay | 1 | 6.03 | 4.98 | 0.83 | 4.98 | 7.5 | 7.42 | 0.99 | 1692 | 1762 | ACCEPTED | ACCEPTED |
+| small | 3 | 4.44 | 4.89 | 1.10 | 5.36 | 4.65 | 4.74 | 1.02 | 1601 | 1639 | {PROVED: 1} | {PROVED: 1} |
+| small-replay | 1 | 2.33 | 2.39 | 1.03 | 2.39 | 2.39 | 2.43 | 1.02 | 1595 | 1625 | ACCEPTED | ACCEPTED |
 
-- Each other result is `PROVED` or `ACCEPTED` with both revisions.
-- **512 instructions**, and the first run of the incremental case, need more wall time and about half of the CPU time. The commands of one
-  file run one after the other now. In parallel they took more CPU time and memory than they saved ([Long functions](#long-functions)).
-  A file in chunks still uses several processes.
+
+The 512-instruction case costs 1.89 times the wall time and 0.59 times the CPU. Its replay costs 2.10
+times the wall time and 0.52 times the CPU. Ordered elaboration trades parallelism for lower CPU and
+peak memory. The cold incremental run also costs more wall time. Warm runs reuse the unchanged work.
+The following D-only comparisons lack a matched historical measurement. Variance is population wall
+variance in seconds squared. RSS is the maximum in KiB.
+
+| Workload | Diff wall seconds | Variance | Peak | Strict wall seconds | Variance | Peak |
+| --- | --- | --- | --- | --- | --- | --- |
+| Context | 26.46, 23.48, 22.10 | 3.3105 | 1659372 | 5.69, 5.71, 5.57 | 0.00382 | 1666856 |
+| Vectors | 7.36, 7.05, 6.99 | 0.02629 | 1677992 | 5.48, 5.58, 5.53 | 0.00167 | 1675108 |
+| Edited | 36.01 | N/A | 2019692 | 57.37 | N/A | 2801540 |
+
+Incremental strict replay took 59.05 s cold (2819416 KiB) and 56.07, 57.77, 55.93 s warm
+(variance 0.69947, peak 2822400 KiB). Warm diff variance was 0.03327.
 
 The new comparison checks the historical MIR bytes on the eight common workloads. It reports the added contextual
 and vector cases separately. The incremental run starts with empty proof and chunk caches, repeats the same request
@@ -286,23 +516,23 @@ The table reports the 100,009 instruction case with empty caches.
 
 | Mode | Wall before, s | Wall now, s | CPU before, s | CPU now, s | Peak before, GB | Peak now, GB |
 | --- | --- | --- | --- | --- | --- | --- |
-| One file | 380.26 | 352.89 | 453.83 | 354.12 | 56.30 | 8.81 |
-| Chunks | 308.87 | 182.79 | 491.04 | 377.04 | 50.25 | 2.82 |
+| One file | 380.26 | 341.43 | 453.83 | 342.80 | 56.30 | 8.81 |
+| Chunks | 308.87 | 181.62 | 491.04 | 376.74 | 50.25 | 2.77 |
 
 [diamonds.py](../phase26/diamonds.py) measures the Lean function check including renaming. Each new function
 was `PROVED`. The table compares the first historical observation to the single new observation.
 
 | Diamonds | Blocks | CPU before, s | CPU now, s | Wall now, s |
 | --- | --- | --- | --- | --- |
-| 25 | 76 | 7.5 | 5.0 | 4.9 |
-| 50 | 151 | 15.1 | 9.2 | 9.1 |
-| 100 | 301 | 34.8 | 17.8 | 17.6 |
-| 200 | 601 | 106.3 | 35.1 | 34.7 |
-| 400 | 1201 | 352.3 | 71.7 | 70.9 |
+| 25 | 76 | 7.5 | 4.9 | 4.7 |
+| 50 | 151 | 15.1 | 9.2 | 9.0 |
+| 100 | 301 | 34.8 | 17.1 | 16.8 |
+| 200 | 601 | 106.3 | 32.9 | 32.5 |
+| 400 | 1201 | 352.3 | 63.3 | 62.5 |
 
-Doubling from 200 to 400 diamonds cost 2.04 times the CPU, down from 3.31 times. The experiment measures
-scaling over these sizes. The raw records are `d/scale/before.{chains.json,diamonds.jsonl}` and
-`p0-D/{chains.json,diamonds.jsonl}`. The gate checks verdicts and memory and compares CPU growth.
+Doubling from 200 to 400 diamonds cost 1.92 times the CPU, down from 3.31 times. The experiment measures
+scaling over these sizes. The raw records are `d/scale/before.{chains.json,diamonds.jsonl}`,
+`D-gate-work/chains.json` and `D-gate/diamonds.txt`. The gate checks verdicts and memory and reports CPU growth.
 
 ## Trusted parts
 
@@ -333,6 +563,10 @@ An open item is as visible as a closed one: the export has `DEF.SCALABLE` with i
 
 ## Tracker issues
 
+Generate the local JSONL view with `python3.13 -B tests/form_evidence.py export`. Use
+`python3.13 -B tests/form_evidence.py trace A01` to follow `S.ASSERT_EXT` to 27A14,
+`assert_sext_dropped` and its reverse refutation. Join the evidence by form and acceptance ID.
+D produced 151 form rows and eight issue rows. No acceptance ID, ledger ID or issue was unmatched.
 The owner of the tracker decides if an issue closes. `form_evidence.py check` refuses a recommendation to close without the evidence.
 
 | Issue | Subject | Acceptance IDs | Forms with a proof and with a refutation | Open | Recommendation |
@@ -387,9 +621,9 @@ The matrix is expected to skip exactly these tests. The gate compares each name 
 RD03 and RD05 skipped themselves before. RD03 runs now for the lanes of an LLVM vector. A write under EXEC, the mask of the hardware lanes, is
 no generic operation of the pin, so it stays out of scope. RD05 runs with the memory model of Phase 2.8.
 
-## Deferred findings
+## Earlier review record
 
-Each open finding of Phase 2.7, and each finding of Phase 2.6 that moved to this stage, has one of these results. A test without a file name is in
+The following table preserves the earlier D review dispositions. A test without a file name is in
 [test_deferred_27.py](../../tests/test_deferred_27.py).
 
 | Finding | Result |
@@ -404,7 +638,7 @@ Each open finding of Phase 2.7, and each finding of Phase 2.6 that moved to this
 | F27-012 | Repaired before this stage. `test_families.Requests.test_a_request_keeps_its_attributes_target_and_mode` |
 | F27-013 | Repaired before this stage. `test_families.Records.test_each_result_of_a_rewrite_is_one_answer` |
 | F27-014 | Fixed. Each part of the gate takes the shared slots |
-| F27-020, F27-024 | Fixed. The probes of `V.DIV_REM` have `i1` lanes, and the domains are measured again |
+| F27-020, F27-024 | Fixed. The probes of `PRES.VECTOR.division` have `i1` lanes, and the domains are measured again |
 | F27-021, F27-025 | Fixed. [g0-f0.md](g0-f0.md) names the measured models and the test of `promotedDivision` |
 | F27-023, F27-027 | Fixed. `form_probes.domains` decodes one time |
 | F27-028 | Repaired before this stage. The rows of G02 separate deterministic, free and divergent runs |
@@ -443,7 +677,7 @@ Each open finding of Phase 2.7, and each finding of Phase 2.6 that moved to this
 | F27-102, F27-103 | Fixed. The interpreter gives each register and lane its value, and it reads the choices of the counterexample |
 | F27-104 | Fixed. New cases in [shared_choice_cases.py](../../tests/shared_choice_cases.py) for quotient and remainder, unmerge, indexed stores and wide truth lanes |
 | F27-105 | Fixed. `test_integer_flows` has the inputs of the specification with 64 bits |
-| F27-106 | The [D ledger](#acceptance-of-stage-d) references the gate output by key. The gate binds the candidate and the current results. Only Release can copy the final measurements into the reviewed documents |
+| F27-106 | Release records the measured [D ledger](#acceptance-of-stage-d) and distinguishes the integrated checker |
 | F27-107 | The 27D03 row names the separate test of `pass` |
 | F27-108 | [Workloads](#workloads) distinguishes the captured rotate from the guard at the model pin |
 | F27-109 | `batch_results.Results` uses the final unittest summary. `Results.test_a_named_test_without_a_result_is_not_a_pass` includes a diagnostic line containing `OK` before failure |
@@ -451,48 +685,89 @@ Each open finding of Phase 2.7, and each finding of Phase 2.6 that moved to this
 | F27-111 | [Formal discovery](../zero-fuzzing.md) lists the structural source and Lean checks of `Available.equal_phis` |
 | F27-112 | No timeout reproduced. The reviewer's diamond took 10.413 s with XOR on the new side and 10.782 s on the old side with separate cold caches. Both functions returned `UNSUPPORTED` with `ambiguous-undefined-value`. Strict replay accepted only the region evidence. `test_shared_choices.Phis` checks both directions |
 
+## Resolved deferred findings
+
+The collector snapshot still labels the following 14 entries OPEN. This table supplies the dispositions
+for collection. No other Phase 2.7 entry or incoming dependency remains. The scope here includes the
+repairs already present in the integrated base. Release itself changes documents and gate orchestration.
+
+| Finding | Evidence and disposition |
+| --- | --- |
+| F27-020 | `form_probes.py` uses `i1 true`. `test_forms.Domains` checks 2xi1 UDIV, UREM and UDIVREM and the measured vector division domain. |
+| F27-021 | [G0](g0-f0.md) distinguishes the ANYEXT rotate and pack probes from the separate `model.fixed-division` evidence for `promotedDivision`. |
+| F27-023 | `test_forms.py` computes the accepted set once and `form_probes.domains` performs one batch decode. |
+| F27-037 | `region_fixtures.module` defaults to prelegalization. A's input generation checks both sides with MachineVerifier. |
+| F27-039 | `test_fact_directions.py` uses the shared `COMMAND_LIMIT`. D logged the split groups separately. |
+| F27-046 | The matrix schedules the choice and vector production groups independently. D completed both within their budgets. |
+| F27-068 | `test_joins.Combiner` acquires a slot around the separate Lean recheck. |
+| F27-070 | The preserved inventory's memory interfaces distinguish `LoadFacts`, path facts in MemoryFlow/Context and the two-load merge. No register fact alone licenses a load. |
+| F27-098 | `legal_pairs.Verified` uses `slots.each` for both sides. `test_range_facts.Production` inherits this check. |
+| F27-106 | The [ledger](#acceptance-of-stage-d), F1, history and measurements now use the hashed D results. The integrated checker has its own gate. |
+| F27-113 | [Long functions](#long-functions) describes the CPU ratios as reported measurements without a speed threshold. |
+| F27-114 | The Release gate waits for regression to pass before scheduling the seven package and workload captures. |
+| F27-115 | D readers completed all 151 real pairs. Of these, 144 outputs replayed and seven had no evidence. No reader failure remained. |
+| F27-116 | `test_shared_choices.Phis` checks the current `ambiguous-undefined-value` refusal and local replay in both directions. Distinct PHIs may choose differently. When supported, change both expectations together. Replacing zero by XOR needs a refutation and the reverse needs a proof. No function claim is credited today. |
+
 ## Commands
 
-The driver runs `bash .build/phase27/check-D.sh` once after review. It invokes the supplied `regression.sh`,
-which runs the complete matrix with `segments.py groups`. Set `KIT` to the supplied verifykit directory.
+From the Release repository root the driver runs `bash .build/phase27/check-Release.sh` once after review.
+It invokes `bash "$KIT/regression.sh" .build/phase27/D-regression` (up to 16 jobs, main and heavy
+limits of 10,800 and 14,400 seconds). The capture limit is 10,800 seconds. Only the supplied scheduler
+and library checker can reuse matching records. The historical comparison needs the adjacent D archive.
+The driver checks `samples-Release.sh` in preflight. The two entry comparisons use
+`Release-demo.py` and `Release-and.py` in the local driver directory `.build/phase27/`.
+The [context example](#reproduce-the-contextual-example) above needs only repository files and LLVM. No network or tracker access is needed.
 These are the repository commands for individual reproductions from the repository root. Use an empty output directory.
 The earlier phase measurements require the original `c7b6d980` records. Their hashes are checked before comparison.
 
 ```sh
+export KIT=/home/nod/Documents/Codex/2026-12-19/nod-ubuntu-loope-https-github-com/work/verifykit
+prior=../../f27-D/src/.build/phase27
 export LLC=/home/nod/llvm-project/build/bin/llc GMIR_LONG=1 GMIR_TEST_JOBS=16
-export GMIR_LLC="$LLC" PYTHONPATH=tests:region-core/tests LEAN_NUM_THREADS=4
+export GMIR_TEST_FLOAT_LLC=/home/nod/llvm-i64-half-sat-20261114-build/bin/llc GMIR_TEST_FLOAT_REQUIRED=1
+export GMIR_LLC="$LLC" PYTHONPATH=tests:region-core/tests LEAN_NUM_THREADS=2
 unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
 lake build
 python3.13 -B tests/no_fuzzing.py
-root=.build/phase27/D-current
+ref="$prior/D-current"
+python3.13 -B tests/form_evidence.py check "$ref" "$ref"/{historical,amdgpu-legalizer,aarch64}.json
+root=.build/phase27/reproduction
+mkdir -p "$root"
+for b in a b c probes historical amdgpu-legalizer aarch64 perf; do mkdir -p "$root/$b"; done
+# Use the matrix logs for this same checkout from the regression command above.
 for b in a b c; do
   d="$root/$b"
   python3 -B -S "tests/batch_$b.py" inputs "$d/in" --llc "$LLC"
   python3 -B -S tests/verdicts.py commands "$d/in" "$d/commands.json" --replay
-  python3 -B "$KIT/segments.py" capture "D-current-$b" "$d/commands.json" --output "$d/out" --slots --jobs 16 --input "$d/in"
+  python3 -B "$KIT/segments.py" capture "Release-reproduction-$b" "$d/commands.json" --output "$d/out" --slots --jobs 16 --input "$d/in"
   python3 -B -S "tests/batch_$b.py" record "$d/in" "$d/out" "$d/read" --record "$root/batch-$b.json" \
     --tests .build/phase27/D-regression/main .build/phase27/D-regression/heavy
 done
 python3 -B -S tests/form_probes.py inputs "$root/probes/in"
 python3 -B -S tests/form_probes.py verifier --llc "$LLC" > "$root/probes/verifier.json"
 python3 -B -S tests/verdicts.py commands "$root/probes/in" "$root/probes/commands.json" --replay
-python3 -B "$KIT/segments.py" capture D-current-probes "$root/probes/commands.json" --output "$root/probes/out" --slots --input "$root/probes/in"
+python3 -B "$KIT/segments.py" capture Release-reproduction-probes "$root/probes/commands.json" --output "$root/probes/out" --slots --input "$root/probes/in"
 python3 -B docs/phase27/workloads.py inputs "$root/inputs" --llvm /home/nod/llvm-project --llc "$LLC"
 for set in historical amdgpu-legalizer aarch64; do
   src="$root/inputs/$set"
   if [ "$set" = historical ]; then src=/home/nod/gmir/p2-work/corpus5; fi
   d="$root/$set"
   python3 -B -S tests/batch_d.py prepare "$d" --corpus "$src"
-  python3 -B "$KIT/segments.py" capture "D-current-$set" "$d/commands.json" --output "$d/out" --slots --input "$src" --input "$d/in"
+  python3 -B "$KIT/segments.py" capture "Release-reproduction-$set" "$d/commands.json" --output "$d/out" --slots --input "$src" --input "$d/in"
   python3 -B -S tests/batch_d.py report "$d" --identity "$(git rev-parse HEAD)"
   python3 -B docs/phase27/workloads.py account "$src" "$d/read" > "$root/$set.json"
 done
 python3 -B -S tests/batch_d.py close "$root"
-python3 -B docs/phase26/report.py corpus .build/phase27/d/corpus/g0 "$root/historical/read" --check --inputs /home/nod/gmir/p2-work/corpus5
+python3 -B -S .build/phase27/Release-demo.py prepare "$root"
+python3 -B -S tests/verdicts.py commands "$root/demo/in" "$root/demo/commands.json" --replay
+python3 -B "$KIT/segments.py" capture Release-reproduction-demo "$root/demo/commands.json" --output "$root/demo/out" --slots --input "$root/demo/in"
+python3 -B -S .build/phase27/Release-demo.py compare "$root"
+python3 -B docs/phase26/report.py corpus "$prior/d/corpus/g0" "$root/historical/read" --check --inputs /home/nod/gmir/p2-work/corpus5
 python3 -B -S tests/batch_d.py prepare "$root/perf"
-python3 -B "$KIT/segments.py" capture D-current-perf "$root/perf/commands.json" --output "$root/perf/out" --jobs 1 --slots --input "$root/perf/in"
-python3 -B -S tests/batch_d.py report "$root/perf" --jobs 1 --identity "$(git rev-parse HEAD)" --baseline .build/phase27/d/perf/old
-python3 -B docs/phase26/report.py perf .build/phase27/d/perf/old "$root/perf/comparable"
-GMIR_FIXED_MACHINE=1 GMIR_BENCH_OUT="$root/chains.json" python3 -B -S -m unittest test_region_alignment.FixedMachine
+python3 -B "$KIT/segments.py" capture Release-reproduction-perf "$root/perf/commands.json" --output "$root/perf/out" --jobs 1 --slots --input "$root/perf/in"
+python3 -B -S tests/batch_d.py report "$root/perf" --jobs 1 --identity "$(git rev-parse HEAD)" --baseline "$prior/d/perf/old"
+python3 -B docs/phase26/report.py perf "$prior/d/perf/old" "$root/perf/comparable"
+export LEAN_NUM_THREADS=4
+GMIR_FIXED_MACHINE=1 GMIR_BENCH_OUT="$PWD/$root/chains.json" python3 -B -S -m unittest test_region_alignment.FixedMachine
 python3 -B docs/phase26/diamonds.py . --once 25 50 100 200 400
 ```

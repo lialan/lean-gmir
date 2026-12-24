@@ -21014,12 +21014,12 @@
     },
     "corpus": {
      "INVALID_INPUT": 10,
-     "PROVED": 336,
-     "REFUTED": 12,
+     "PROVED": 319,
+     "REFUTED": 13,
      "REGIONS_PROVED": 4,
-     "REGIONS_REFUTED": 3,
-     "UNKNOWN": 67,
-     "UNSUPPORTED": 150,
+     "REGIONS_REFUTED": 2,
+     "UNKNOWN": 61,
+     "UNSUPPORTED": 173,
      "functions": 582
     },
     "acceptance": [
@@ -21260,9 +21260,9 @@
     },
     "corpus": {
      "INVALID_INPUT": 10,
-     "PROVED": 146,
+     "PROVED": 105,
      "UNKNOWN": 3,
-     "UNSUPPORTED": 161,
+     "UNSUPPORTED": 202,
      "functions": 320
     },
     "acceptance": [
@@ -21325,8 +21325,8 @@
      "REFUTED": 11
     },
     "corpus": {
-     "PROVED": 6,
-     "UNSUPPORTED": 1,
+     "PROVED": 3,
+     "UNSUPPORTED": 4,
      "functions": 7
     },
     "acceptance": [
@@ -21512,10 +21512,10 @@
     },
     "corpus": {
      "INVALID_INPUT": 6,
-     "PROVED": 56,
+     "PROVED": 54,
      "REFUTED": 2,
      "UNKNOWN": 35,
-     "UNSUPPORTED": 35,
+     "UNSUPPORTED": 37,
      "functions": 134
     },
     "acceptance": [
@@ -21608,10 +21608,10 @@
     },
     "corpus": {
      "INVALID_INPUT": 4,
-     "PROVED": 101,
-     "REFUTED": 9,
-     "UNKNOWN": 30,
-     "UNSUPPORTED": 88,
+     "PROVED": 96,
+     "REFUTED": 10,
+     "UNKNOWN": 29,
+     "UNSUPPORTED": 93,
      "functions": 232
     },
     "acceptance": [
@@ -21711,10 +21711,10 @@
     },
     "corpus": {
      "INVALID_INPUT": 6,
-     "PROVED": 64,
+     "PROVED": 62,
      "REFUTED": 5,
-     "UNKNOWN": 20,
-     "UNSUPPORTED": 48,
+     "UNKNOWN": 17,
+     "UNSUPPORTED": 53,
      "functions": 143
     },
     "acceptance": [
@@ -22048,8 +22048,8 @@
     },
     "corpus": {
      "INVALID_INPUT": 10,
-     "PROVED": 27,
-     "UNKNOWN": 26,
+     "PROVED": 29,
+     "UNKNOWN": 24,
      "UNSUPPORTED": 56,
      "functions": 119
     },
@@ -22829,12 +22829,12 @@
     },
     "corpus": {
      "INVALID_INPUT": 10,
-     "PROVED": 190,
+     "PROVED": 166,
      "REFUTED": 2,
      "REGIONS_PROVED": 1,
      "REGIONS_REFUTED": 2,
      "UNKNOWN": 26,
-     "UNSUPPORTED": 145,
+     "UNSUPPORTED": 169,
      "functions": 376
     },
     "acceptance": [
@@ -22923,10 +22923,10 @@
     },
     "corpus": {
      "INVALID_INPUT": 4,
-     "PROVED": 93,
+     "PROVED": 92,
      "REGIONS_PROVED": 3,
-     "UNKNOWN": 28,
-     "UNSUPPORTED": 31,
+     "UNKNOWN": 26,
+     "UNSUPPORTED": 34,
      "functions": 159
     },
     "acceptance": [
@@ -23010,9 +23010,9 @@
      "REFUTED": 40
     },
     "corpus": {
-     "PROVED": 41,
+     "PROVED": 40,
      "UNKNOWN": 6,
-     "UNSUPPORTED": 11,
+     "UNSUPPORTED": 12,
      "functions": 58
     },
     "acceptance": [
@@ -23217,10 +23217,10 @@
     },
     "corpus": {
      "INVALID_INPUT": 6,
-     "PROVED": 79,
+     "PROVED": 74,
      "REFUTED": 2,
      "UNKNOWN": 15,
-     "UNSUPPORTED": 49,
+     "UNSUPPORTED": 54,
      "functions": 151
     },
     "acceptance": [
@@ -23307,11 +23307,11 @@
     },
     "corpus": {
      "INVALID_INPUT": 6,
-     "PROVED": 149,
+     "PROVED": 130,
      "REFUTED": 2,
      "REGIONS_REFUTED": 2,
      "UNKNOWN": 24,
-     "UNSUPPORTED": 69,
+     "UNSUPPORTED": 88,
      "functions": 252
     },
     "acceptance": [
@@ -23589,8 +23589,8 @@
      "REFUTED": 28
     },
     "corpus": {
-     "PROVED": 47,
-     "UNSUPPORTED": 24,
+     "PROVED": 20,
+     "UNSUPPORTED": 51,
      "functions": 71
     },
     "acceptance": [
@@ -23657,8 +23657,8 @@
      "REFUTED": 22
     },
     "corpus": {
-     "PROVED": 23,
-     "UNSUPPORTED": 38,
+     "PROVED": 19,
+     "UNSUPPORTED": 42,
      "functions": 61
     },
     "acceptance": [
@@ -23914,8 +23914,8 @@
      "REFUTED": 2
     },
     "corpus": {
-     "PROVED": 5,
-     "UNSUPPORTED": 1,
+     "PROVED": 2,
+     "UNSUPPORTED": 4,
      "functions": 6
     },
     "acceptance": [
@@ -24108,8 +24108,8 @@
     },
     "corpus": {
      "INVALID_INPUT": 4,
-     "PROVED": 13,
-     "UNKNOWN": 6,
+     "PROVED": 15,
+     "UNKNOWN": 4,
      "UNSUPPORTED": 4,
      "functions": 27
     },
@@ -24433,8 +24433,9 @@
      "REFUTED": 4
     },
     "corpus": {
-     "REFUTED": 10,
-     "UNKNOWN": 11,
+     "PROVED": 3,
+     "REFUTED": 11,
+     "UNKNOWN": 7,
      "UNSUPPORTED": 2,
      "functions": 23
     },
@@ -24806,8 +24807,8 @@
     },
     "corpus": {
      "INVALID_INPUT": 6,
-     "PROVED": 108,
-     "UNKNOWN": 27,
+     "PROVED": 110,
+     "UNKNOWN": 25,
      "UNSUPPORTED": 76,
      "functions": 217
     },
@@ -24873,9 +24874,9 @@
     },
     "corpus": {
      "INVALID_INPUT": 6,
-     "PROVED": 108,
+     "PROVED": 110,
      "REGIONS_PROVED": 1,
-     "UNKNOWN": 27,
+     "UNKNOWN": 25,
      "UNSUPPORTED": 44,
      "functions": 186
     },
@@ -25000,12 +25001,12 @@
     "corpus": {
      "INVALID_INPUT": 10,
      "NO_COMPARABLE_GMIR": 3,
-     "PROVED": 611,
-     "REFUTED": 12,
+     "PROVED": 577,
+     "REFUTED": 13,
      "REGIONS_PROVED": 5,
-     "REGIONS_REFUTED": 3,
-     "UNKNOWN": 77,
-     "UNSUPPORTED": 292,
+     "REGIONS_REFUTED": 2,
+     "UNKNOWN": 71,
+     "UNSUPPORTED": 332,
      "functions": 1013
     },
     "acceptance": [
@@ -25173,11 +25174,11 @@
     },
     "corpus": {
      "NO_COMPARABLE_GMIR": 1,
-     "PROVED": 118,
+     "PROVED": 120,
      "REGIONS_PROVED": 2,
-     "REGIONS_REFUTED": 3,
+     "REGIONS_REFUTED": 2,
      "UNKNOWN": 16,
-     "UNSUPPORTED": 127,
+     "UNSUPPORTED": 126,
      "functions": 267
     },
     "acceptance": [
@@ -25646,10 +25647,10 @@
      "REFUTED": 126
     },
     "corpus": {
-     "PROVED": 34,
+     "PROVED": 33,
      "REGIONS_PROVED": 1,
      "UNKNOWN": 3,
-     "UNSUPPORTED": 14,
+     "UNSUPPORTED": 15,
      "functions": 52
     },
     "acceptance": [
@@ -25871,9 +25872,9 @@
     },
     "corpus": {
      "NO_COMPARABLE_GMIR": 2,
-     "PROVED": 128,
+     "PROVED": 129,
      "UNKNOWN": 14,
-     "UNSUPPORTED": 122,
+     "UNSUPPORTED": 121,
      "functions": 266
     },
     "acceptance": [
@@ -26136,8 +26137,7 @@
      "REFUTED": 37
     },
     "corpus": {
-     "PROVED": 22,
-     "REGIONS_REFUTED": 1,
+     "PROVED": 23,
      "UNKNOWN": 2,
      "UNSUPPORTED": 15,
      "functions": 40
@@ -26625,8 +26625,8 @@
      "REFUTED": 1
     },
     "corpus": {
-     "PROVED": 7,
-     "UNSUPPORTED": 34,
+     "PROVED": 8,
+     "UNSUPPORTED": 33,
      "functions": 41
     },
     "acceptance": [
@@ -29081,84 +29081,84 @@
      "legalize-trap": "expected llc with one %s"
     },
     "functionsDiscovered": 771,
-    "unchanged": 218,
-    "changed": 553,
+    "unchanged": 213,
+    "changed": 558,
     "changedInScope": 204,
-    "changedOutOfScope": 349,
+    "changedOutOfScope": 354,
     "changedUnclassified": 0,
     "verdictsAllChanged": {
-     "PROVED": 224,
-     "REFUTED": 10,
+     "PROVED": 229,
+     "REFUTED": 13,
      "REGIONS_PROVED": 1,
-     "UNKNOWN": 27,
-     "UNSUPPORTED": 291
+     "REGIONS_REFUTED": 1,
+     "UNKNOWN": 22,
+     "UNSUPPORTED": 292
     },
     "verdictsInScope": {
-     "PROVED": 174,
-     "REFUTED": 10,
+     "PROVED": 177,
+     "REFUTED": 11,
      "REGIONS_PROVED": 1,
-     "UNKNOWN": 12,
+     "UNKNOWN": 8,
      "UNSUPPORTED": 7
     },
-    "unsupportedAllChanged": 291,
+    "unsupportedAllChanged": 292,
     "ratesAllChanged": {
-     "PROVED": "40.5 %",
-     "REFUTED": "1.8 %",
-     "NO FUNCTION VERDICT": "57.7 %"
+     "PROVED": "41.0 %",
+     "REFUTED": "2.3 %",
+     "NO FUNCTION VERDICT": "56.6 %"
     },
     "ratesInScope": {
-     "PROVED": "85.3 %",
-     "REFUTED": "4.9 %",
-     "NO FUNCTION VERDICT": "9.8 %"
+     "PROVED": "86.8 %",
+     "REFUTED": "5.4 %",
+     "NO FUNCTION VERDICT": "7.8 %"
     },
     "regionResults": {
-     "REGION_PROVED": 210,
-     "REGION_REFUTED": 22,
-     "UNKNOWN": 15,
-     "UNSUPPORTED": 202
+     "REGION_PROVED": 172,
+     "REGION_REFUTED": 70,
+     "UNKNOWN": 8,
+     "UNSUPPORTED": 232
     },
     "byTargetAndPass": {
      "AMDGPU amdgpu-postlegalizer-combiner: PROVED": 88,
      "AMDGPU amdgpu-postlegalizer-combiner: REGIONS_PROVED": 1,
-     "AMDGPU amdgpu-postlegalizer-combiner: UNSUPPORTED": 97,
-     "AMDGPU amdgpu-prelegalizer-combiner: PROVED": 117,
-     "AMDGPU amdgpu-prelegalizer-combiner: REFUTED": 10,
-     "AMDGPU amdgpu-prelegalizer-combiner: UNKNOWN": 27,
-     "AMDGPU amdgpu-prelegalizer-combiner: UNSUPPORTED": 111,
+     "AMDGPU amdgpu-postlegalizer-combiner: UNSUPPORTED": 102,
+     "AMDGPU amdgpu-prelegalizer-combiner: PROVED": 122,
+     "AMDGPU amdgpu-prelegalizer-combiner: REFUTED": 13,
+     "AMDGPU amdgpu-prelegalizer-combiner: REGIONS_REFUTED": 1,
+     "AMDGPU amdgpu-prelegalizer-combiner: UNKNOWN": 22,
+     "AMDGPU amdgpu-prelegalizer-combiner: UNSUPPORTED": 107,
      "AMDGPU amdgpu-regbank-combiner: PROVED": 19,
      "AMDGPU amdgpu-regbank-combiner: UNSUPPORTED": 83
     },
     "reasons": {
      "out-of-scope: no observable output": 68,
-     "out-of-scope: unmodeled-target-opcode": 35,
-     "out-of-scope: nondeterministic-value": 28,
-     "out-of-scope: fp-flags": 28,
-     "out-of-scope: unmodeled-opcode": 25,
-     "out-of-scope: fp-format-unknown": 22,
+     "out-of-scope: nondeterministic-value": 42,
+     "out-of-scope: unmodeled-target-opcode": 39,
+     "out-of-scope: fp-format-unknown": 30,
      "out-of-scope: unmodeled-memory-opcode": 22,
+     "out-of-scope: unmodeled-opcode": 21,
+     "out-of-scope: volatile-effect": 14,
      "out-of-scope: memory": 14,
-     "out-of-scope: instruction-flags": 13,
-     "out-of-scope: volatile-effect": 13,
-     "in-scope: bounded search exhausted with an open Lean goal": 10,
+     "out-of-scope: fp-environment-mismatch": 9,
+     "out-of-scope: fp-approximate": 9,
      "out-of-scope: ambiguous-undefined-value": 9,
-     "out-of-scope: unmodeled-type": 4,
+     "out-of-scope: fp-environment": 8,
+     "in-scope: bounded search exhausted with an open Lean goal": 5,
      "in-scope: no observable output": 4,
-     "out-of-scope: fp-environment": 4,
      "out-of-scope: atomic-effect": 4,
+     "out-of-scope: fp-flags": 3,
+     "in-scope: Lean budget exhausted": 3,
      "in-scope: nondeterministic-value": 3,
-     "in-scope: Lean budget exhausted": 2,
      "out-of-scope: unmodeled-effect": 2,
      "out-of-scope: unmodeled return operand $vgpr0": 2,
-     "out-of-scope: fp-environment-mismatch": 1,
      "out-of-scope: register-overlap": 1,
      "in-scope: composition": 1,
-     "out-of-scope: bounded search exhausted with an open Lean goal": 1,
      "out-of-scope: unmodeled-memory-operand": 1,
      "out-of-scope: undefined register %5": 1,
      "out-of-scope: unowned-node": 1
     },
     "outsideForms": {
-     "DEF.FP": 418,
+     "DEF.FP": 434,
      "DEF.POINTER_TYPED": 161,
      "DEF.MEMORY": 136,
      "PRES.FP:G_FNEG": 62,
@@ -29190,7 +29190,7 @@
      "target:INLINEASM": 1
     },
     "smallestOpen": {
-     "Lean budget exhausted": "combine-shift-imm-chain-shlsat/sshlsat_i64",
+     "Lean budget exhausted": "combine-shift-imm-chain-shlsat/ushlsat_i32",
      "bounded search exhausted with an open Lean goal": "combine-shift-imm-chain-shlsat/sshlsat_1",
      "composition": "postlegalizer-combiner-trunc-bitcast-buildvector/s32_trunc_v2s32_buildvector_multiple_users",
      "no observable output": "regbankcombiner-smed3/test_max_K0min_K1Val__v2i16",
@@ -29210,74 +29210,73 @@
     "verdictsAllChanged": {
      "INVALID_INPUT": 10,
      "NO_COMPARABLE_GMIR": 10,
-     "PROVED": 358,
+     "PROVED": 325,
      "REFUTED": 2,
-     "REGIONS_REFUTED": 11,
-     "UNKNOWN": 63,
-     "UNSUPPORTED": 408
+     "REGIONS_REFUTED": 2,
+     "UNKNOWN": 61,
+     "UNSUPPORTED": 452
     },
     "verdictsInScope": {
      "INVALID_INPUT": 10,
      "NO_COMPARABLE_GMIR": 3,
-     "PROVED": 357,
+     "PROVED": 324,
      "REFUTED": 2,
      "REGIONS_REFUTED": 2,
-     "UNKNOWN": 60,
-     "UNSUPPORTED": 227
+     "UNKNOWN": 58,
+     "UNSUPPORTED": 262
     },
-    "unsupportedAllChanged": 408,
+    "unsupportedAllChanged": 452,
     "ratesAllChanged": {
-     "PROVED": "41.5 %",
+     "PROVED": "37.7 %",
      "REFUTED": "0.2 %",
-     "NO FUNCTION VERDICT": "58.2 %"
+     "NO FUNCTION VERDICT": "62.1 %"
     },
     "ratesInScope": {
-     "PROVED": "54.0 %",
+     "PROVED": "49.0 %",
      "REFUTED": "0.3 %",
-     "NO FUNCTION VERDICT": "45.7 %"
+     "NO FUNCTION VERDICT": "50.7 %"
     },
     "regionResults": {
-     "REGION_PROVED": 495,
-     "REGION_REFUTED": 40,
-     "UNKNOWN": 94,
-     "UNSUPPORTED": 583
+     "REGION_PROVED": 497,
+     "REGION_REFUTED": 59,
+     "UNKNOWN": 75,
+     "UNSUPPORTED": 582
     },
     "byTargetAndPass": {
      "AMDGPU legalizer: INVALID_INPUT": 10,
      "AMDGPU legalizer: NO_COMPARABLE_GMIR": 10,
-     "AMDGPU legalizer: PROVED": 358,
+     "AMDGPU legalizer: PROVED": 325,
      "AMDGPU legalizer: REFUTED": 2,
-     "AMDGPU legalizer: REGIONS_REFUTED": 11,
-     "AMDGPU legalizer: UNKNOWN": 63,
-     "AMDGPU legalizer: UNSUPPORTED": 408
+     "AMDGPU legalizer: REGIONS_REFUTED": 2,
+     "AMDGPU legalizer: UNKNOWN": 61,
+     "AMDGPU legalizer: UNSUPPORTED": 452
     },
     "reasons": {
-     "in-scope: nondeterministic-value": 123,
+     "in-scope: nondeterministic-value": 158,
      "in-scope: unmodeled-type": 85,
      "out-of-scope: unmodeled-type": 68,
      "out-of-scope: no observable output": 52,
-     "in-scope: bounded search exhausted with an open Lean goal": 46,
+     "in-scope: bounded search exhausted with an open Lean goal": 48,
+     "out-of-scope: nondeterministic-value": 28,
      "out-of-scope: unmodeled-target-opcode": 20,
-     "out-of-scope: nondeterministic-value": 19,
      "in-scope: register-view": 11,
-     "out-of-scope: ambiguous-undefined-value": 9,
-     "out-of-scope: unowned-node": 8,
      "out-of-scope: no reason": 7,
      "in-scope: unowned-node": 6,
      "in-scope: definition after its use bb.0/3#0": 6,
-     "in-scope: Lean budget exhausted": 6,
+     "out-of-scope: unowned-node": 6,
      "out-of-scope: unmodeled-opcode": 5,
      "in-scope: no reason": 5,
      "in-scope: DAG exceeds node or poison case budget": 4,
      "in-scope: definition after its use bb.0/7#0": 4,
      "out-of-scope: register-alias": 4,
      "in-scope: verifier-limit": 4,
-     "out-of-scope: unmodeled-memory-operand": 3,
+     "out-of-scope: memory-effect": 3,
+     "out-of-scope: contradictory-memory-operand": 3,
      "in-scope: opcode-not-revision-stable": 2,
+     "in-scope: Lean budget exhausted": 2,
      "out-of-scope: verifier-limit": 2,
      "out-of-scope: volatile-effect": 1,
-     "out-of-scope: DAG exceeds node or poison case budget": 1,
-     "out-of-scope: memory-effect": 1
+     "out-of-scope: DAG exceeds node or poison case budget": 1
     },
     "outsideForms": {
      "DEF.POINTER_TYPED": 139,
@@ -29326,50 +29325,46 @@
     "changedOutOfScope": 17,
     "changedUnclassified": 0,
     "verdictsAllChanged": {
-     "PROVED": 83,
+     "PROVED": 79,
      "REGIONS_PROVED": 4,
-     "REGIONS_REFUTED": 1,
      "UNKNOWN": 5,
-     "UNSUPPORTED": 79
+     "UNSUPPORTED": 84
     },
     "verdictsInScope": {
-     "PROVED": 80,
+     "PROVED": 76,
      "REGIONS_PROVED": 4,
-     "REGIONS_REFUTED": 1,
      "UNKNOWN": 5,
-     "UNSUPPORTED": 65
+     "UNSUPPORTED": 70
     },
-    "unsupportedAllChanged": 79,
+    "unsupportedAllChanged": 84,
     "ratesAllChanged": {
-     "PROVED": "48.3 %",
+     "PROVED": "45.9 %",
      "REFUTED": "0.0 %",
-     "NO FUNCTION VERDICT": "51.7 %"
+     "NO FUNCTION VERDICT": "54.1 %"
     },
     "ratesInScope": {
-     "PROVED": "51.6 %",
+     "PROVED": "49.0 %",
      "REFUTED": "0.0 %",
-     "NO FUNCTION VERDICT": "48.4 %"
+     "NO FUNCTION VERDICT": "51.0 %"
     },
     "regionResults": {
-     "REGION_PROVED": 212,
-     "REGION_REFUTED": 2,
+     "REGION_PROVED": 214,
      "UNKNOWN": 5,
-     "UNSUPPORTED": 161
+     "UNSUPPORTED": 167
     },
     "byTargetAndPass": {
-     "AArch64 aarch64-prelegalizer-combiner: PROVED": 73,
+     "AArch64 aarch64-prelegalizer-combiner: PROVED": 69,
      "AArch64 aarch64-prelegalizer-combiner: REGIONS_PROVED": 4,
-     "AArch64 aarch64-prelegalizer-combiner: REGIONS_REFUTED": 1,
      "AArch64 aarch64-prelegalizer-combiner: UNKNOWN": 2,
-     "AArch64 aarch64-prelegalizer-combiner: UNSUPPORTED": 41,
+     "AArch64 aarch64-prelegalizer-combiner: UNSUPPORTED": 46,
      "AArch64 legalizer: PROVED": 10,
      "AArch64 legalizer: UNKNOWN": 3,
      "AArch64 legalizer: UNSUPPORTED": 38
     },
     "reasons": {
-     "in-scope: nondeterministic-value": 37,
+     "in-scope: nondeterministic-value": 42,
      "in-scope: no observable output": 14,
-     "in-scope: unmodeled-flag": 10,
+     "in-scope: fp-flags": 10,
      "in-scope: bounded search exhausted with an open Lean goal": 5,
      "in-scope: composition": 4,
      "out-of-scope: unmodeled-memory-operand": 3,
@@ -29378,7 +29373,6 @@
      "in-scope: unowned-node": 2,
      "out-of-scope: unpaired-event": 2,
      "out-of-scope: no observable output": 2,
-     "in-scope: no reason": 1,
      "in-scope: unmodeled-type": 1,
      "in-scope: return-shape": 1,
      "out-of-scope: unmodeled-type": 1,
@@ -29397,11 +29391,10 @@
     "smallestOpen": {
      "bounded search exhausted with an open Lean goal": "legalize-abs/abs_s32",
      "composition": "combine-unmerge/test_combine_unmerge_zext_to_zext",
+     "fp-flags": "combine-select/select_icmp_sge_t_f_t_f_smax_t_f",
      "no observable output": "legalize-cmp/test_3xs32_eq_pr_78181",
-     "no reason": "combine-mul/mul_vector_by_zero",
      "nondeterministic-value": "combine-trunc/test_combine_trunc_undef",
      "return-shape": "legalize-and/test_scalar_and_small",
-     "unmodeled-flag": "combine-select/select_icmp_sge_t_f_t_f_smax_t_f",
      "unmodeled-type": "combine-overflow/usub_may_carry_s11_vector",
      "unowned-node": "legalize-add/add_v3s1"
     }
