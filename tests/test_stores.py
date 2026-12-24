@@ -7,7 +7,6 @@ The production classes run the pairs of store_cases.py through `gmir diff` and s
 import json
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import subprocess
@@ -33,10 +32,6 @@ from test_region_replay import edit
 from test_regions import gmir
 
 CASES = store_cases.build()
-PLACES = (0x1000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1008, 0x1010, 0x2000)
-NUMBERS = (0, 1, 2, 3, 4, 5, 7, 0xff, 0x80, 0xffffffff)
-
-
 def select(*ids):
     names = [n for i in ids for n in store_cases.ID[i]]
     return {n: c for n, c in CASES.items() if any(n == x or x[-1] == "*" and n.startswith(x[:-1]) for x in names)}
@@ -147,7 +142,7 @@ def run(lines, state):
                 regs[name] = regs[{b: r for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", text)}[came]]
                 continue
             if op == "COPY" and not args:
-                regs[name] = state.inputs[text.split()[1]] % (1 << w)
+                regs[name] = state.register(text.split()[1], 1 << w)
                 continue
             if op == "G_CONSTANT":
                 regs[name] = int(text.split()[-1]) % (1 << w)
@@ -185,43 +180,38 @@ class StorePairs(test_memory.MemoryPairs):
             super().setUpClass()
 
     def test_the_verdicts_agree_with_langref(self):
-        rng = random.Random(28)
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.PROVED:
                 with self.subTest(name):
-                    defined = 0
-                    for k in range(600):
-                        inputs = {place: rng.choice(PLACES) if ty[0] == "p" else rng.choice((*NUMBERS, rng.getrandbits(32)))
-                                  for ty, place in memory_cases.INPUTS.values()}
-                        cells = {(s, a): rng.randrange(256) for s in (0, 3, 5)
-                                 for a in (*range(0x0ff0, 0x1050), *range(0x2000, 0x2040))}
-                        rights = dict.fromkeys(cells, 2)
-                        if k % 2:
-                            # Only the bytes that the source uses.
-                            probe = State(inputs, cells, rights)
-                            run(source, probe)
-                            rights = {}
-                            for key, need in probe.touched:
-                                rights[key] = max(rights.get(key, 0), need)
-                        old = run(source, State(inputs, cells, rights))
-                        self.assertTrue(allowed(old, run(target, State(inputs, cells, rights))), inputs)
-                        defined += old != "undefined"
-                    self.assertGreater(defined, 20)
+                    inputs, cells, rights = test_memory.disjoint_state()
+                    if name == "overlap_path":
+                        inputs["$vgpr6"] = 0  # The other branch copies overlapping ranges.
+                    old, new = (run(x, State(inputs, cells, rights)) for x in (source, target))
+                    self.assertNotEqual(old, "undefined")
+                    self.assertTrue(allowed(old, new))
             elif expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     # The entry state of the kernel theorem is a counterexample here too.
                     doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-                    given = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), **doc["inputs"]}
+                    given = doc["inputs"]
                     witness = doc["memory"]
-                    cells = {(s, a): 0 for s, first, size, _ in witness["rows"] for a in range(first, first + size)}
-                    cells |= {(s, a): v for s, a, v in witness["cells"]}
-                    rights = {}
-                    for s, first, size, level in witness["rows"]:
-                        for a in range(first, first + size):
-                            rights.setdefault((s, a), level)
+                    cells, rights = test_memory.memory_bytes(witness)
                     old = run(source, State(given, cells, rights))
                     self.assertNotEqual(old, "undefined")
                     self.assertFalse(allowed(old, run(target, State(given, cells, rights))), given)
+
+    def changed_bytes(self, name, interpret):
+        """A probe can observe an equal byte. Compare the two actual stores."""
+        given, memory = self.witness(name)
+        state = test_memory.memory_bytes(memory)
+        old, new = (interpret(side, State(given, *state)) for side in self.cases[name][:2])
+        self.assertNotEqual(old, "undefined", name)
+        self.assertFalse(allowed(old, new), given)
+        if new == "undefined":
+            return set()
+        changed = {key for key, byte in old[1].items() if byte is not None and byte != new[1].get(key)}
+        self.assertTrue(changed.intersection(map(tuple, memory["probes"])), name)
+        return changed
 
     def witness(self, name):
         """(inputs, memory) of a counterexample."""
@@ -282,7 +272,8 @@ class Narrow(StorePairs, unittest.TestCase):
         """The wider store also changes the next bytes. For `narrow_wide` they are the only difference."""
         inputs, memory = self.witness("narrow_wide")
         base = inputs["$vgpr0_vgpr1"]
-        self.assertTrue({a - base for _, a in memory["probes"]} <= {1, 2, 3}, memory)
+        changed = self.changed_bytes("narrow_wide", run)
+        self.assertTrue(changed and {a - base for _, a in changed} <= {1, 2, 3}, memory)
         for name, sizes in (("narrow_wide", [1, 4]), ("narrow_size", [2, 1])):
             found = []
             for side in ("old", "new"):
@@ -338,7 +329,8 @@ class Vectors(StorePairs, unittest.TestCase):
     def test_a_poison_lane_is_the_difference(self):
         inputs, memory = self.witness("vector_poison_back")
         base = inputs["$vgpr0_vgpr1"]
-        self.assertTrue(memory["probes"] and {a - base for _, a in memory["probes"]} <= {4, 5, 6, 7}, memory)
+        changed = self.changed_bytes("vector_poison_back", run)
+        self.assertTrue(changed and {a - base for _, a in changed} <= {4, 5, 6, 7}, memory)
 
     def test_only_a_poison_lane_can_stay_away(self):
         """The rule `fade` names the old register whose bytes are in memory. It is not enough that a store is there."""

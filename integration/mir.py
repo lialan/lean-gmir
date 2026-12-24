@@ -6,7 +6,7 @@ import re
 import fixed_point
 from families import OPERATIONS, modeled
 from float_format import DOUBLE, HALF, SINGLE
-from worker import call, canonical, unique
+from worker import call, canonical, evaluate_encoded, evaluation_purpose, unique
 
 
 class Invalid(ValueError):
@@ -1136,9 +1136,9 @@ def read_rewrite(text, *, reverse=False):
     if len(nodes) > 64 or len(outputs) + len(extra) > 64:
         raise Unsupported("too many nodes or lane checks")
     if extra:
-        evaluate(dict(dag, outputs=outputs+extra), [])
+        validate(dict(dag, outputs=outputs+extra))
         del nodes[live:]
-    evaluate(dag, [])
+    validate(dag)
     if any(op in RESIZES for op, _, _ in nodes):
         source, target, outputs = obj["source"], obj["target"], obj["outputs"]
         # `traps.reverse` changes the outputs. So a trapping statement with such a conversion in its source has no reverse proof.
@@ -1151,8 +1151,19 @@ def read_rewrite(text, *, reverse=False):
     return list(inputs), dag, layout
 
 
-def evaluate(dag, samples):
-    result, = call("evalBatch", [dict(dag=dag, samples=samples)])
+def validate(dag):
+    """Check the typed decoder without constructing any environment."""
+    result, = call("validate", [dict(dag=dag)])
+    expect(checked(result) == {"status": "valid"}, "decoder response")
+
+
+def evaluate(dag, row):
+    """Evaluate one explicit assignment or witness."""
+    result, = call("eval", [dict(dag=dag, inputs=row, purpose=evaluation_purpose(row))])
+    return checked(result)
+
+
+def checked(result):
     if "diagnostic" in result:
         reason = result["reason"]
         if reason in ("expression budget", "unsupported divisor", "unsupported intrinsic"):
@@ -1162,7 +1173,7 @@ def evaluate(dag, samples):
         if reason == "unsupported":
             raise Invalid("invalid instruction signature")
         raise Invalid(reason)
-    return result["rows"]
+    return result
 
 
 def group_inputs(names, values):
@@ -1176,7 +1187,7 @@ def group_inputs(names, values):
     return result
 
 
-def sample(names, dag, bindings):
+def encode_inputs(names, dag, bindings):
     groups = group_inputs(names, names)
     expect(type(bindings) is dict and bindings.keys() == groups.keys(), "input bindings")
     flat = []
@@ -1200,8 +1211,8 @@ def sample(names, dag, bindings):
 
 def evaluate_inputs(names, dag, layout, bindings):
     if not layout or "scalable" not in layout:
-        result, = evaluate(dag, [sample(names, dag, bindings)])
-        return result
+        row = encode_inputs(names, dag, bindings)
+        return evaluate_encoded(bindings, [row], lambda: evaluate(dag, row))
     expect(type(bindings) is dict and bindings.keys() == set(names), "input bindings")
     factor = layout["scalable"]
     vectors = {x for x,n,_ in layout["inputs"] if n != 1}
@@ -1211,9 +1222,20 @@ def evaluate_inputs(names, dag, layout, bindings):
     expect(count and count % factor == 0, "expected a positive multiple of the scalable factor")
     if count > 256:
         raise Unsupported("more than 256 evaluation lanes")
-    rows = [sample(names, dag, {x: v[i] if x in vectors else v for x,v in bindings.items()})
+    rows = [encode_inputs(names, dag, {x: v[i] if x in vectors else v for x,v in bindings.items()})
             for i in range(count)]
-    results = evaluate(dag, rows)
+
+    def lanes():
+        items = [dict(dag=dag, inputs=row, purpose=evaluation_purpose(row)) for row in rows]
+        size = max(1, min(128, 250000 // (max(len(canonical(item)) for item in items) + 1)))
+        return [checked(reply) for i in range(0, len(rows), size) for reply in call("eval", items[i:i+size])]
+    results = evaluate_encoded(bindings, rows, lanes)
     return dict(vscale=count//factor, guard=all(r["guard"] for r in results),
                 refines=all(r["refines"] for r in results),
                 outputs=[r["outputs"][j] for j in range(len(dag["outputs"])) for r in results])
+
+
+def replay_input(names, dag, witness, bindings, observe):
+    """Bind the recorded assignment or its validated scalable lane projection."""
+    row = encode_inputs(names, dag, bindings)
+    return evaluate_encoded(witness, [row], lambda: observe(dag, row))

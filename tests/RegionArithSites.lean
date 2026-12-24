@@ -22,7 +22,7 @@ elab "kernel_rfl" : tactic => Elab.Tactic.liftMetaTactic fun g => do
   return []
 
 /-- The number of `$vgpr0`. -/
-def vgpr0 : Nat := 41190471791152
+def vgpr0 : Nat := 1048576
 
 /-! ## Programs -/
 

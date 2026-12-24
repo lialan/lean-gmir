@@ -17,6 +17,7 @@ from region_replay import project
 from region_semantics import Semantics
 from slots import each
 from test_regions import gmir
+from test_worker import explicit
 
 
 def setUpModule():
@@ -32,7 +33,7 @@ MODES = {"default": (), "total": ("--total",)}
 CONCLUSIONS = {"default": region_program.CONCLUSION, "total": TOTAL}
 NOT_REFINES = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
 
-# Each mutant: the text edits of `after.mir`, the input n, and the sampled outputs (source, target) for n.
+# Each mutant: the text edits of `after.mir`, the input n, and the expected outputs (source, target) for n.
 # "limit" means that the target uses all its steps and does not stop.
 MUTANTS = dict(
     # A. The accumulator starts at 1. The zero test keeps the constant 0.
@@ -50,8 +51,8 @@ MUTANTS = dict(
     # F. The exit returns the counter, not the accumulator.
     F=([("$sgpr0 = COPY %7(s32)", "$sgpr0 = COPY %5(s32)")], 1, (1, 0)),
 )
-# The kernel refutes these mutants at function level, in both modes, on this input.
-REFUTED = dict(A={"$sgpr0": 0}, B={"$sgpr0": 1}, C={"$sgpr0": 1}, D={"$sgpr0": 1}, F={"$sgpr0": 1})
+# The remaining mutant diverges.
+REFUTED = ("A", "B", "C", "D", "F")
 
 
 def mutate(text, edits):
@@ -62,10 +63,13 @@ def mutate(text, edits):
     return text
 
 
-def sampled(text, side, n):
+def observed_output(text, side, n):
     """The Python model: run one snapshot on input n. Return the output or the stop status."""
     graph = project(text, NAME, side)[2]
-    result = run(graph, {k: v for k, v in {"$sgpr0": n}.items() if k in graph.locations}, Semantics, limit=2000)
+    from test_worker import explicit
+    inputs = {"$sgpr0": n} if "$sgpr0" in graph.locations else {}
+    with explicit(inputs):
+        result = run(graph, inputs, Semantics, limit=2000)
     if result["status"] != "done":
         return result["status"]
     value, = result["observed"].values()
@@ -132,9 +136,9 @@ class LoopMutants(unittest.TestCase):
     def test_the_python_model_shows_each_difference(self):
         for name, (_, n, (old, new)) in MUTANTS.items():
             with self.subTest(name):
-                self.assertEqual((sampled(self.before, "old", n), sampled(self.targets[name], "new", n)), (old, new))
+                self.assertEqual((observed_output(self.before, "old", n), observed_output(self.targets[name], "new", n)), (old, new))
                 # The unmodified target agrees with the source on the same input.
-                self.assertEqual(sampled(self.after, "new", n), old)
+                self.assertEqual(observed_output(self.after, "new", n), old)
 
     def test_the_unmodified_pair_is_proved_in_both_modes(self):
         for mode in MODES:
@@ -163,7 +167,7 @@ class LoopMutants(unittest.TestCase):
 
     def test_the_kernel_refutes_each_wrong_result(self):
         """A, B, C, D, F: Lean runs both functions on one entry state and the results differ."""
-        for name, inputs in REFUTED.items():
+        for name in REFUTED:
             for mode in MODES:
                 with self.subTest(name=name, mode=mode):
                     row, evidence, answer = self.result(name, mode)
@@ -171,7 +175,9 @@ class LoopMutants(unittest.TestCase):
                     self.assertEqual(row["conclusion"], CONCLUSIONS[mode])
                     self.assertIsNone(row.get("reason"))
                     function = row["function"]
-                    self.assertEqual((function["status"], function["inputs"], function["axioms"]), ("REFUTED", inputs, AXIOMS))
+                    inputs = function["inputs"]
+                    self.assertEqual(set(inputs), {"$sgpr0"})
+                    self.assertEqual((function["status"], function["axioms"]), ("REFUTED", AXIOMS))
                     # The kernel theorem negates the conclusion of its mode. With `--total` the kernel
                     # also checks that the entry state is an admissible input.
                     if mode == "total":
@@ -183,15 +189,19 @@ class LoopMutants(unittest.TestCase):
                     refutation = json.loads((evidence / "refutation.json").read_bytes())
                     self.assertEqual((refutation["inputs"], refutation["conclusion"], refutation["theorem"]),
                                      (inputs, CONCLUSIONS[mode], function["theorem"]))
-                    # The kernel input is the input of the model table.
-                    self.assertEqual(inputs, {"$sgpr0": MUTANTS[name][1]})
+                    n = inputs["$sgpr0"]
+                    before = observed_output(self.before, "old", n)
+                    after = observed_output(self.targets[name], "new", n)
+                    self.assertIsInstance(before, int)
+                    self.assertIsInstance(after, int)
+                    self.assertNotEqual(before, after)
                     self.replayed(row, answer)
                     self.assertIn("refutation", answer["rechecked"])
 
     def test_a_proof_of_divergence_is_a_counterexample(self):
         """E: the target loop never stops. The step limit alone refutes nothing. The recorded cycle does.
 
-        The sampled run only shows that the target uses all its steps. The evidence names a cycle,
+        The bounded run only shows that the target uses all its steps. The evidence names a cycle,
         and the kernel proves from it that the target diverges where the source returns.
         """
         for mode in MODES:
@@ -200,8 +210,9 @@ class LoopMutants(unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"], row["basis"]), ("REFUTED", "Function", "function-refutation"))
                 self.assertEqual(row["conclusion"], CONCLUSIONS[mode])
                 function = row["function"]
-                self.assertEqual((function["ends"], function["inputs"], function["axioms"], function["assumptions"]),
-                                 (dict(old="returns", new="diverges"), {"$sgpr0": 1}, AXIOMS, []))
+                self.assertEqual((function["ends"], function["axioms"], function["assumptions"]),
+                                 (dict(old="returns", new="diverges"), AXIOMS, []))
+                self.assertNotEqual(function["inputs"]["$sgpr0"], 0)
                 self.assertEqual(row["regionCounts"], {"REGION_PROVED": 2, "REGION_REFUTED": 1})
                 end = json.loads((evidence / "refutation.json").read_bytes())["ends"]["new"]
                 self.assertEqual(end["kind"], "diverges")

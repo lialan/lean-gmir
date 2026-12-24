@@ -300,3 +300,10 @@ ID = {
     "28A16.1": ("only_memory",), "28A16.2": ("only_memory_value",), "28A16.3": ("only_memory_address",),
     "28A16.4": ("only_memory_deleted",), "28A16.5": ("only_memory_wide",), "28A16.6": ("only_memory_volatile", "nothing"),
     "28A16.7": ("only_memory_moved", "only_memory_hidden")}
+
+
+def word_witness(inputs):
+    """One writable, initially zero word at 4096. Both straight-line executions return."""
+    ends = dict(old=dict(kind="returns"), new=dict(kind="returns"))
+    witness = dict(rows=[[0, 4096, 4, 2]], cells=[], coins=[[]], probes=[[0, 4096]], fuel=1)
+    return inputs, ends, witness

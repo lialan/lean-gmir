@@ -30,12 +30,10 @@
    "scope": "str",
    "source": "str",
    "strategy": "str",
-   "truncated": "bool",
-   "trusted": "bool",
-   "witness": "any"
+   "truncated": "bool"
   }
  },
  "defs": {},
  "revision": 1,
- "schema": "AttemptLog/v1"
+ "schema": "AttemptLog/v2"
 }

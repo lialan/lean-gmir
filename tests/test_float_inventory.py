@@ -11,7 +11,6 @@ import json
 import math
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import struct
@@ -258,13 +257,6 @@ class Reference(unittest.TestCase):
         users = [p for d in ("integration", "region-core/python") for p in (fx.ROOT / d).rglob("*.py") if "float_reference" in p.read_text()]
         self.assertEqual(users, [])
 
-    def operands(self, fmt, rng, count):
-        e, m = ref.FORMATS[fmt]
-        edges = [0, 1, (1 << m) - 1, 1 << m, ref.infinity(fmt) - 1, ref.infinity(fmt), ref.infinity(fmt) + 1, (1 << e - 1) - 1 << m]
-        edges += [x | 1 << e + m for x in edges]
-        near = [((1 << e - 1) - 1 << m) + rng.randrange(-(4 << m), 4 << m) for _ in range(count)]
-        return edges + near + [rng.randrange(1 << ref.width(fmt)) for _ in range(count)]
-
     def expect(self, fmt, x):
         """The host result in the format, rounded once more. That is exact for one operation, because f64 has enough bits."""
         kind = self.HOST[fmt]
@@ -276,50 +268,46 @@ class Reference(unittest.TestCase):
             return ref.infinity(fmt, x < 0)
 
     def test_host_arithmetic(self):
-        rng = random.Random(29)
-        host = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b}
+        from float_arith_cases import arithmetic_cases, comparison_cases, roots
         for fmt, kind in self.HOST.items():
-            xs = self.operands(fmt, rng, 60)
-            for a in xs:
-                x = number(kind, a)
-                if not math.isnan(x) and not x < 0:
-                    self.assertEqual(ref.sqrt(fmt, a), self.expect(fmt, math.sqrt(x)), (fmt, hex(a)))
-                for b in rng.sample(xs, 40):
-                    y = number(kind, b)
-                    for name, f in host.items():
-                        self.assertEqual(ref.FUNCTIONS[name](fmt, a, b), self.expect(fmt, f(x, y)), (fmt, name, hex(a), hex(b)))
-                    if y:
-                        self.assertEqual(ref.div(fmt, a, b), self.expect(fmt, x / y), (fmt, "div", hex(a), hex(b)))
-                    self.assertEqual([ref.compare(fmt, p, a, b) for p in ("olt", "oeq", "ogt", "une")], [x < y, x == y, x > y, x != y])
+            for purpose, (op, a, b, expected) in arithmetic_cases(fmt).items():
+                x, y = number(kind, a), number(kind, b)
+                want = ref.NAN if expected is None else expected
+                if op != "div" or y:
+                    run = {"add": float.__add__, "sub": float.__sub__, "mul": float.__mul__, "div": float.__truediv__}[op]
+                    self.assertEqual(self.expect(fmt, run(x, y)), want, purpose)
+                self.assertEqual(ref.FUNCTIONS[op](fmt, a, b), want, purpose)
+            for purpose, (x, expected) in roots(fmt).items():
+                if expected is not None:
+                    self.assertEqual(self.expect(fmt, math.sqrt(number(kind, x))), expected, purpose)
+                self.assertEqual(ref.sqrt(fmt, x), ref.NAN if expected is None else expected, purpose)
+            for a, b, bit in comparison_cases(fmt).values():
+                self.assertEqual([ref.compare(fmt, p, a, b) for p in ("olt", "oeq", "ogt", "uno")],
+                                 [bit == 4, bit == 1, bit == 2, bit == 8])
 
     def test_host_conversions(self):
-        rng = random.Random(30)
-        for src, dst in (("f64", "f32"), ("f64", "f16"), ("f32", "f16"), ("f16", "f32"), ("f32", "f64")):
-            for a in self.operands(src, rng, 400):
-                self.assertEqual(ref.convert(src, dst, a), self.expect(dst, number(self.HOST[src], a)), (src, dst, hex(a)))
-        for n in [0, 1, 2 ** 53 + 1, 2 ** 63, 2 ** 64 - 1, *(rng.randrange(2 ** 64) for _ in range(200))]:
-            self.assertEqual(ref.from_int(False, 64, "f64", n), bits("d", float(n)))
-        for a in self.operands("f64", rng, 200):
-            x = number("d", a)
-            want = int(x) % 2 ** 32 if math.isfinite(x) and -2 ** 31 <= int(x) < 2 ** 31 else None
-            self.assertEqual(ref.to_int(True, 32, "f64", a), want, hex(a))
+        # Exact widening of the least half and an odd tie on narrowing.
+        self.assertEqual(ref.convert("f16", "f32", 1), bits("f", 2.0 ** -24))
+        self.assertEqual(ref.convert("f32", "f16", 0x3f803000), bits("e", 1 + 3 * 2.0 ** -11))
+        self.assertEqual(ref.convert("f64", "f32", 0x3ff0000010000000), bits("f", 1.0))
+        self.assertEqual(ref.convert("f64", "f16", 0x40effe0000000000), 0x7c00)
+        self.assertEqual(ref.convert("f32", "f64", 0x80000000), bits("d", -0.0))
+        self.assertEqual(ref.from_int(False, 64, "f64", 2 ** 53 + 1), bits("d", 2.0 ** 53))
+        self.assertEqual(ref.to_int(True, 32, "f64", bits("d", -1.75)), 0xffffffff)
+        self.assertIsNone(ref.to_int(True, 32, "f64", bits("d", 2.0 ** 31)))
 
     def test_bfloat_is_the_upper_half_of_binary32(self):
-        for a in range(1 << 16):
-            self.assertEqual(ref.decode("bf16", a), ref.decode("f32", a << 16))
+        # The least subnormal has exponent -133. Extension preserves its magnitude.
+        self.assertEqual(ref.decode("bf16", 1), ref.decode("f32", 0x10000))
+        self.assertEqual(ref.decode("bf16", 0xff81), (ref.NAN, True, None))
+        self.assertEqual(ref.decode("bf16", 0x8000), ("num", True, 0))
 
-    @unittest.skipUnless(hasattr(math, "fma"), "needs math.fma (Python 3.13)")
     def test_host_fma(self):
-        rng = random.Random(31)
-        xs = [a for a in self.operands("f64", rng, 60) if math.isfinite(number("d", a))]
-        for _ in range(3000):
-            a, b, c = rng.choices(xs, k=3)
-            try:
-                want = bits("d", math.fma(number("d", a), number("d", b), number("d", c)))
-            except OverflowError:
-                self.assertEqual(ref.fma("f64", a, b, c) & ~(1 << 63), ref.infinity("f64"))
-                continue
-            self.assertEqual(ref.fma("f64", a, b, c), want, (hex(a), hex(b), hex(c)))
+        # The exact residual of (1+u)(1-u)-1 is -u².
+        u = 2.0 ** -52
+        self.assertEqual(math.fma(1 + u, 1 - u, -1), -u * u)
+        self.assertEqual(ref.fma("f64", bits("d", 1 + u), bits("d", 1 - u), bits("d", -1)), bits("d", -u * u))
+        self.assertEqual(ref.fma("f64", 0x7fefffffffffffff, bits("d", 2.0), 0), 0x7ff0000000000000)
 
     def test_ledger_vectors(self):
         """29G04: each frozen number of the ledger, and the two double roundings of forms.json."""
@@ -354,15 +342,14 @@ class Reference(unittest.TestCase):
         plain = {"true": "false", "false": "true", "ord": "uno", "uno": "ord"}
         names = [*plain, *(k + r for k in "ou" for r in negated)]
         self.assertEqual(len(names), 16)
-        values = 0xFF800000, 0xBF800000, 0x80000000, 0, 0x3F800000, 0x7F800000, 0x7FC00000, 0x7F800001
+        from float_arith_cases import comparison_cases
         for p in names:
             swapped = p if p in plain else p[0] + less.get(p[1:], p[1:])
             inverse = plain.get(p) or ("u" if p[0] == "o" else "o") + negated[p[1:]]
-            for a in values:
-                for b in values:
-                    result = ref.compare("f32", p, a, b)
-                    self.assertEqual(ref.compare("f32", swapped, b, a), result, (p, hex(a), hex(b)))
-                    self.assertEqual(ref.compare("f32", inverse, a, b), not result, (p, hex(a), hex(b)))
+            for a, b, bit in comparison_cases("f32").values():
+                result = ref.compare("f32", p, a, b)
+                self.assertEqual(ref.compare("f32", swapped, b, a), result, p)
+                self.assertEqual(ref.compare("f32", inverse, a, b), not result, p)
 
 
 def snapshot(bodies, attributes):

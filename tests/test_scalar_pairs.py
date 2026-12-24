@@ -5,12 +5,12 @@
 pipeline.
 """
 import functools
-import itertools
 import json
 from pathlib import Path
 import re
 import tempfile
 import types
+from typing import NamedTuple
 import unittest
 from unittest import mock
 
@@ -193,6 +193,20 @@ STANDALONE = {"G_SDIVFIX": "sdivfix", "G_UDIVFIX": "udivfix-zero", "G_SDIVFIXSAT
 
 
 class Inventory(unittest.TestCase):
+    def test_freeze_before_zero_extension(self):
+        before, after = several()["freeze_byte_wrong"]
+        self.assertEqual((before(128, 0), after(128, 0)), (Result(128), Result(0)))
+        self.assertEqual(before(None, 0), Result(0, 255))
+        self.assertTrue(before(None, 0).allows(Result(255)))
+        self.assertFalse(before(None, 0).allows(Result(256)))
+        self.assertTrue(after(None, 0).allows(Result(256)))
+
+    def test_doubling_a_frozen_word_allows_exactly_even_results(self):
+        before, after = several()["freeze_twice"]
+        self.assertEqual(before(None, 0), Result(0, 0xfffffffe))
+        self.assertEqual(before(None, 0), after(None, 0))
+        self.assertEqual(before(0x80000001, 0), Result(2))
+
     def test_what_takes_part(self):
         """An operation behind an addition of zero does not take part, and an exchange of its operands does."""
         def pair(a, b):
@@ -269,7 +283,6 @@ class Inventory(unittest.TestCase):
 
 class Production(Readings, unittest.TestCase):
     CASES = scalar_cases
-    SAMPLES = (*test_flags.SAMPLES, 7, 8, 127, 128, 0x7ffffffe, 0x80000001, 0xffffff80, 0xffffff7f)
     CHOSEN = ("anyext",)
 
     def test_a_choice_of_the_source_gives_each_result_of_the_target(self):
@@ -279,15 +292,16 @@ class Production(Readings, unittest.TestCase):
         for name in self.CHOSEN:
             source, target, expected = self.cases[name]
             self.assertEqual(expected, flag_cases.PROVED)
-            always = True
-            for x, y in itertools.product(self.SAMPLES, self.SAMPLES):
-                given, good = test_flags.registers((x, y)), []
-                for high in (0, (x or 0) >> 16):
-                    with mock.patch.dict(test_fields.REFERENCES, G_ANYEXT=extend(high)):
-                        good.append(test_flags.allowed(test_fields.run(source, given), test_fields.run(target, given)))
-                self.assertTrue(any(good), (name, x, y))
-                always = always and good[0]
-            self.assertFalse(always, name)
+            given = test_flags.registers((0x12345678, 1))
+            with mock.patch.dict(test_fields.REFERENCES, G_ANYEXT=extend(0x1234)):
+                self.assertTrue(test_flags.allowed(test_fields.run(source, given), test_fields.run(target, given)))
+            with mock.patch.dict(test_fields.REFERENCES, G_ANYEXT=extend(0)):
+                self.assertFalse(test_flags.allowed(test_fields.run(source, given), test_fields.run(target, given)))
+
+    def test_implicit_def_needs_all_source_choices(self):
+        row = self.rows["implicit_def"]
+        self.assertEqual(row["status"], "UNSUPPORTED")
+        self.assertIn("source choice enumeration limit", row["diagnostics"])
 
     def test_the_reason_for_a_missing_proof(self):
         for name, (source, target, expected) in self.cases.items():
@@ -304,31 +318,42 @@ def carried(op, x, y, c):
     return exact % (1 << 32), int(not low <= exact <= high)
 
 
+class Result(NamedTuple):
+    """All words with the given bits outside the free mask."""
+    bits: int
+    free: int = 0
+
+    def allows(self, other):
+        return not ((self.bits ^ other.bits | other.free) & ~self.free)
+
+
 def several():
-    """name: the sets of the results of %r on the two sides, for %x and %y. `free` has the values of a freeze."""
+    """The exact sets of results of %r for the given operands."""
     out = {}
     for op, plain in (("G_SADDE", int.__add__), ("G_SSUBE", int.__sub__)):
         def value(x, y, k=0, op=op):
-            return {carried(op, x, y, int(x < y))[k]}
+            return Result(carried(op, x, y, int(x < y))[k])
 
         def parts(x, y, plain=plain):
-            return {plain(plain(x, y), int(x < y)) % (1 << 32)}
+            return Result(plain(plain(x, y), int(x < y)) % (1 << 32))
         key = op[2:].lower()
         out[key + "_value"] = value, parts
         out[key + "_value_back"] = parts, value
-        out[key + "_value_wrong"] = value, lambda x, y, plain=plain: {plain(x, y) % (1 << 32)}
+        out[key + "_value_wrong"] = value, lambda x, y, plain=plain: Result(plain(x, y) % (1 << 32))
         overflow = functools.partial(value, k=1)
-        out[key + "_unsigned"] = overflow, lambda x, y, op=op: {carried(op.replace("G_S", "G_U", 1), x, y, int(x < y))[1]}
-        out[key + "_exchanged"] = overflow, lambda x, y, op=op: {carried(op, y, x, int(x < y))[1]}
+        out[key + "_unsigned"] = overflow, lambda x, y, op=op: Result(carried(op.replace("G_S", "G_U", 1), x, y, int(x < y))[1])
+        out[key + "_exchanged"] = overflow, lambda x, y, op=op: Result(carried(op, y, x, int(x < y))[1])
 
-    def free(x, w=32):
-        return {v % (1 << w) for v in ([s for s in Production.SAMPLES if s is not None] if x is None else (x,))}
-    out["freeze_one_value"] = lambda x, y: {v ^ v for v in free(x)}, lambda x, y: {0}
-    out["freeze_twice"] = lambda x, y: {(v + v) % (1 << 32) for v in free(x)}, lambda x, y: {v << 1 & 0xffffffff for v in free(x)}
-    out["freeze_byte_wrong"] = lambda x, y: free(x, 8), lambda x, y: {v & 127 for v in free(x)}
-    out["umulo_signed"] = lambda x, y: {int(x * y >= 1 << 32)}, lambda x, y: {int(not -(1 << 31) <= signed(x, 32) * signed(y, 32) < 1 << 31)}
-    out["anyext_low_part"] = lambda x, y: {v << 24 | x % (1 << 24) for v in range(256)}, lambda x, y: {x % (1 << 16)}
-    out["implicit_def_low_part"] = lambda x, y: {v << 8 | x % 256 for v in range(256)}, lambda x, y: {x % 16}
+    # XOR cancels a shared word. Both doubling and shifting map all words onto the even words.
+    out["freeze_one_value"] = lambda x, y: Result(0), lambda x, y: Result(0)
+    out["freeze_twice"] = (lambda x, y: Result(0, 0xfffffffe) if x is None else Result((x + x) & 0xffffffff),
+                           lambda x, y: Result(0, 0xfffffffe) if x is None else Result(x << 1 & 0xffffffff))
+    out["freeze_byte_wrong"] = (lambda x, y: Result(0, 255) if x is None else Result(x & 255),
+                                lambda x, y: Result(0, 0xffffffff) if x is None else Result(x & 127))
+    out["umulo_signed"] = (lambda x, y: Result(int(x * y >= 1 << 32)),
+                           lambda x, y: Result(int(not -(1 << 31) <= signed(x, 32) * signed(y, 32) < 1 << 31)))
+    out["anyext_low_part"] = lambda x, y: Result(x & 0xffffff, 0xff000000), lambda x, y: Result(x & 0xffff)
+    out["implicit_def_low_part"] = lambda x, y: Result(x & 255, 0xff00), lambda x, y: Result(x & 15)
     return out
 
 
@@ -342,15 +367,21 @@ class Several(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
         self.assertEqual(references.keys(), self.cases.keys())
         for name, (_, _, expected) in self.cases.items():
             old, new = references[name]
-            values = [v for v in Production.SAMPLES if v is not None]
-            entries = [(None, 1)] * name.startswith("freeze") + list(itertools.product(values, repeat=2))
             with self.subTest(name):
-                bad = [p for p in entries if not new(*p) <= old(*p)]
-                self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:3])
+                if expected == flag_cases.PROVED:
+                    x = None if name.startswith("freeze") else 1
+                    self.assertTrue(old(x, 2).allows(new(x, 2)))
                 if expected == flag_cases.REFUTED:
                     given = self.rows[name]["function"]["inputs"]
-                    x, y = given["$vgpr0"], given["$vgpr1"]
-                    self.assertFalse(new(x, y) <= old(x, y), given)
+                    # entryRegs maps an omitted declared input to poison. Check the
+                    # declaration and the actual certificate before using that rule.
+                    if "$vgpr0" not in given:
+                        path, = self.root.glob(f"*/out/evidence/*-{name}")
+                        contract = json.loads((path / "contract.json").read_text())
+                        self.assertIn("$vgpr0", {x["location"] for x in contract["entry"]["inputs"]})
+                        self.assertEqual(given, json.loads((path / "refutation.json").read_text())["inputs"])
+                    x, y = given.get("$vgpr0"), given.get("$vgpr1")
+                    self.assertFalse(old(x, y).allows(new(x, y)), given)
 
 
 @fx.real_library_check
@@ -363,7 +394,6 @@ class Pinned(Readings, unittest.TestCase):
     CASES = types.SimpleNamespace(build=scalar_cases.pinned)
     PREFIX = "base.after_refines_base.before:"
     FILES = "*/capture/base.{}.mir"     # `compare` gives the product a saved directory.
-    SAMPLES = Production.SAMPLES
     COMPILER = dict(version="synthetic", commit=HEADER["llvm"], sha256="0" * 64, targets=["amdgcn"], build=[])
 
     @classmethod

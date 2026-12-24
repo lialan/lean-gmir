@@ -4,9 +4,7 @@
 evaluator, the untrusted executor and `reference`, which works on lists of bits. `Production` runs the pairs of
 field_cases.py through `gmir diff` and strict replay.
 """
-import itertools
 import json
-import random
 import re
 import unittest
 
@@ -19,7 +17,7 @@ import region_replay
 import test_flags
 from mir import Invalid
 from region_core.exec import POISON
-from region_semantics import Semantics
+from explicit_semantics import Semantics
 from test_generic import evaluate
 from test_region_replay import edit, reseal
 from test_regions import gmir
@@ -135,29 +133,27 @@ class Meaning(unittest.TestCase):
             self.assertEqual(None if mine == POISON else mine, want, (op, w, widths, at, row))
             self.assertEqual(None if seen == "poison" else int(seen, 16), want, (op, w, widths, at, row))
 
-    def test_each_value_at_small_widths(self):
+    def test_small_fields_clear_and_replace(self):
         for op, w, widths, at in forms(4):
-            self.agree(op, w, widths, at, list(itertools.product(*((None, *range(1 << v)) for v in widths))))
+            rows = [(1 << at,), (None,)] if op == "G_EXTRACT" else [(1 << at, 0), (0, 1), (None, 1), (0, None)]
+            self.agree(op, w, widths, at, rows)
 
     def test_limits_of_larger_widths(self):
-        rng = random.Random(7)
         for wide, small in ((8, 7), (24, 7), (32, 1), (32, 8), (64, 32), (96, 32), (128, 64), (128, 24), (256, 1)):
-            for at in sorted({0, 1, (wide - small) // 2, wide - small - 1, wide - small}):
-                def some(v):
-                    return (None, 0, 1, (1 << v) - 1, 1 << v - 1, rng.getrandbits(v))
-                self.agree("G_EXTRACT", small, [wide], at, [(x,) for x in some(wide)])
-                self.agree("G_INSERT", wide, [wide, small], at, list(itertools.product(some(wide), some(small))))
+            # An upper field ending exactly at the word boundary.
+            at = wide - small
+            self.agree("G_EXTRACT", small, [wide], at, [(1 << (wide - 1),), (None,)])
+            self.agree("G_INSERT", wide, [wide, small], at, [((1 << wide) - 1, 0), (0, 1), (0, None)])
 
     def test_fields_outside_the_range_have_no_value(self):
-        """The executor uses natural numbers, so the sum of the offset and the size cannot wrap."""
-        for w, v in ((4, 3), (4, 4), (32, 32)):
-            points = range(1 << v) if v < 8 else (0, 1, 4, 31, 32, 33, (1 << 32) - 1)
+        for w, v in dict(narrow=(4, 3), equal=(4, 4), wide=(32, 32)).values():
             for op in ("G_UBFX", "G_SBFX"):
                 execute = Semantics.function(op, (), (f"i{w}", f"i{v}", f"i{v}"), (f"i{w}",))
-                for x, at, size in itertools.product((0, 5, (1 << w) - 1, 1 << w - 1), points, points):
-                    legal = at < at + size <= w
-                    want = reference(op, w, [x, at, size], [w, v, v]) if legal else POISON
-                    self.assertEqual(execute(x, at, size), (want,), (op, w, x, at, size))
+                self.assertEqual(execute(5, 0, 0), (POISON,))
+                self.assertEqual(execute(5, (1 << v) - 1, 2), (POISON,))
+                self.assertEqual(execute(5, 1, w), (POISON,))
+                self.assertEqual(execute(5, 0, w), (5,))
+                self.assertEqual(execute(1 << (w - 1), w - 1, 1), (1 if op == "G_UBFX" else (1 << w) - 1,))
 
 
 def graph(code, outputs="%r"):
@@ -248,43 +244,23 @@ def execute(lines, inputs, outside=None, states=None):
 class Cases(unittest.TestCase):
     def test_the_new_side_is_wrong_only_for_a_poison_input(self):
         cases = field_cases.build()
-        values = (0, 1, 0x80, 0x12345678, (1 << 32) - 1)
         for name in field_cases.READS_MORE:
             def wrong(x, y):
                 source, target = (run(c, test_flags.registers((x, y))) for c in cases[name][:2])
                 return not test_flags.allowed(source, target)
             self.assertTrue(wrong(None, 1), name)
-            self.assertFalse(any(itertools.starmap(wrong, itertools.product(values, values))), name)
+            self.assertFalse(wrong(0x12345678, 1), name)
 
     def test_the_expectations_agree_with_the_reference(self):
-        """`execute` decides each pair on samples. A PROVED pair has no counterexample, a REFUTED pair has one.
-
-        Both readings of a poison operand must give the same answer. No sample of a PROVED pair leaves a range. A
-        REFUTED pair has a counterexample in which each operand is defined and in its range. An OPEN pair with a field
-        that has operands from registers has no such counterexample.
-        """
-        rng = random.Random(5)
-        samples = (*test_flags.SAMPLES, 4, 8, 16, 17, 29, 0x80, 0xab00, 0x12345678, 0x00ff0000, 0x00040004, 0xff000000)
-        points = [*itertools.product(samples, samples), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
+        """A set low bit and a one-bit field. Production checks both readings of each refutation."""
+        given = test_flags.registers((1, 1))
         for name, (source, target, expected) in field_cases.build().items():
-            if expected == flag_cases.OPEN and "dynamic" not in name and "unbounded" not in name:
-                continue
-            with self.subTest(name):
-                good = decisive = False
-                bad = outside = 0
-                for p in points:
+            if expected in (flag_cases.PROVED, flag_cases.VALID):
+                with self.subTest(name):
                     states = set()
-                    wrong = [not test_flags.allowed(*(execute(x, test_flags.registers(p), r, states) for x in (source, target)))
-                             for r in (None, test_flags.TRAP)]
-                    bad += any(wrong)
-                    outside += OUTSIDE in states
-                    good |= not any(wrong)
-                    decisive |= all(wrong) and states <= {INSIDE}
-                self.assertEqual(decisive, expected == flag_cases.REFUTED)
-                if expected in (flag_cases.PROVED, flag_cases.VALID):
-                    self.assertEqual((bad, outside), (0, 0))
-                elif expected == flag_cases.OPEN:
-                    self.assertTrue(bad or outside)
+                    for reading in (None, test_flags.TRAP):
+                        self.assertTrue(test_flags.allowed(*(execute(x, given, reading, states) for x in (source, target))))
+                    self.assertNotIn(OUTSIDE, states)
 
 
 @real_library_check

@@ -9,7 +9,7 @@ from worker import ROOT, call, canonical, checked_registry, digest, issue, load,
 OUT = ROOT / ".build"
 
 
-def sample(w, x, z=0, o=0):
+def binding(w, x, z=0, o=0):
     return [bits(w,n) for n in (x,z,o)]
 
 
@@ -23,8 +23,15 @@ def examples(rows):
     nodes = swapped["nodes"]
     nodes[1],nodes[2] = nodes[2],nodes[1]
     swapped["outputs"] = [[["n",0,0],["n",1,0]], [["n",2,0],["n",0,0]]]
-    return [dict(dag=weak,samples=[[sample(8,0),sample(8,1,254,1)]]),
-            *[dict(dag=d,samples=[[sample(64,17)]]) for d in (wrong,swapped)]]
+    # The missing zero bit violates XOR elimination. For both joint mutants
+    # x must have a set bit inside the AND mask and another outside it.
+    missing = int(weak["guard"][3],16) ^ 0xff
+    mask, = [int(a[2],16) for a in nodes[0][2] if a[0] == "lit"]
+    require(0 < mask < (1 << 64) - 1, "partial joint mask")
+    outside = (1 << 64) - 1 - mask
+    model = (mask & -mask) | (outside & -outside)
+    return [dict(dag=weak,witness=[binding(8,0),binding(8,missing,255 ^ missing,missing)]),
+            *[dict(dag=d,witness=[binding(64,model)]) for d in (wrong,swapped)]]
 
 
 def run(path, fresh):
@@ -42,9 +49,9 @@ def run(path, fresh):
         if k == "joint":
             report[-1]["bindings"] = bindings[name]
         if ok:
-            jobs.append(dict(dag=d,samples=[]))
+            jobs.append(dict(dag=d))
         require(ok, f"missing proof for {name} {m}")
-    jobs.append(dict(dag=carry(),samples=[[sample(32,0xffffffff),sample(32,1)]]))
+    jobs.append(dict(dag=carry()))
     jobs.extend(examples(rows))
     if fresh:
         manifests = [issue(jobs[i:i+64]) for i in range(0,len(jobs),64)]
@@ -58,24 +65,15 @@ def run(path, fresh):
         require(registry[canonical(c["dag"])] == c["lemma"], "wrong kernel theorem")
     for r,c in zip((r for r in report if r["status"] == "pending"), certs[:-4], strict=True):
         r.update(status="replayed", lemma=c["lemma"])
-    for c,expected in zip(certs[-3:],[[[1,0]],[[1,1],[16,17]],[[1,16],[16,1]]], strict=True):
-        obs = c["observed"]
-        require(obs["guard"] and [[int(v,16) for v in p] for p in obs["outputs"]] == expected,
-                "wrong counterexample")
-    # Reinsert the exact counterexample into the next round. The full guard excludes it.
-    bank = [c["witness"] for c in certs[-3:]]
-    full = next(d for name,m,k,d in rows if name == XOR and m == [[8,8]] and k == "dnf")
-    candidates = [dict(dag=d,samples=bank[:1]) for d in [jobs[-3]["dag"],full]]
-    observed = [r["rows"][0] for r in call("evalBatch",candidates)]
-    require(observed[0] == certs[-3]["observed"] and not observed[1]["guard"], "negative feedback")
+    check_examples(jobs[-3:], certs[-3:])
     # Dropping a mask is legal only when the remaining constraints imply it.
     queries = [dict(width=8,lhs=["ff","00"],rhs=["fe","00"]),
                dict(width=8,lhs=["fe","00"],rhs=["ff","00"])]
     results = call("implies", queries)
     require(results == [dict(status="proved"),dict(status="refuted",value="01")],
             "mask implication")
-    require(call("feasible", [dict(width=8,lhs=bank[0][1][1:])]) ==
-            [dict(status="feasible",value=results[1]["value"])], "infeasible feedback")
+    require(call("feasible", [dict(width=8,lhs=certs[-3]["witness"][1][1:])]) ==
+            [dict(status="feasible",value=results[1]["value"])], "infeasible mask")
     if fresh:
         path.write_bytes(canonical(manifests))
         (OUT/"coverage.json").write_bytes(canonical(report))
@@ -87,6 +85,20 @@ def run(path, fresh):
         print(role, len(set(r["id"] for r in proved)), "IDs", len(proved), "/", len(subset))
     print("UADDO and three refutations replayed")
     return certs
+
+
+def check_examples(jobs, certs):
+    weak, wrong, swapped = jobs
+    missing = int(weak["witness"][1][0], 16)
+    x = int(wrong["witness"][0][0], 16)
+    mask, = [int(a[2],16) for a in wrong["dag"]["nodes"][0][2] if a[0] == "lit"]
+    a, b = x & mask, x & ~mask
+    expected_outputs = [[[missing,0]], [[a,a],[b,x]], [[a,b],[b,a]]]
+    for job,c,expected in zip((weak,wrong,swapped),certs,expected_outputs,strict=True):
+        require(job["witness"] == c["witness"], "wrong replay witness")
+        obs = c["observed"]
+        require(obs["guard"] and [[int(v,16) for v in p] for p in obs["outputs"]] == expected,
+                "wrong counterexample")
 
 
 if __name__ == "__main__":

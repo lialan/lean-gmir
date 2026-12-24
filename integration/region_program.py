@@ -1070,34 +1070,6 @@ def lean_ending(end):
     return f"(.cycle {count('lead', 0)} {count('period', 1)} {triples(end['keep'], 2, 'refutation ending keep')})"
 
 
-def decisive(graphs, contract):
-    """Return a test of the inputs of a counterexample: is each operation with a range decided there on both sides, and does the
-    new side join no poison lane with a defined one?
-
-    It only helps the search. `render_refutation` decides. The programs are built at the first use.
-    """
-    found = []
-
-    def test(inputs):
-        if not found:
-            try:
-                sides = [Program(graphs[s]) for s in ("old", "new")]
-                found.extend((sides if region_partial.needs_check(*sides) else [], sides[1:]))
-            except (Unsupported, RegionError):
-                found.extend(([], []))
-        types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
-        entry = {(width(types[n]), location(n)): v for n, v in inputs.items()}
-        try:
-            for side in found[0]:
-                region_partial.require_decided(side, entry)
-            for side in found[1]:
-                region_partial.require_whole_lanes(side, graphs["new"], entry)
-        except (LookupError, Unsupported):
-            return False
-        return True
-    return test
-
-
 def shared_storage(names):
     """A location that shares storage with another one or whose register is unknown, or None.
 
@@ -1252,7 +1224,7 @@ def refuted(statement):
                                "Composition.", "Refutation.")
 
 
-def check_refutation(graphs, inputs, ends, contract, *, timeout=300):
+def check_refutation(graphs, inputs, ends, contract, *, timeout=None):
     """Let the kernel confirm that one entry state separates the two functions."""
     source, sides, theorem = render_refutation(graphs, inputs, ends, contract)
     return audited(source, sides, timeout, theorem, "Lean did not confirm the counterexample: ")
@@ -1264,7 +1236,9 @@ class Rejected(Exception):
 
 def run_lean(source, timeout):
     # GMIR_LEAN_SECONDS lowers the budget. It never raises it.
-    timeout = min(timeout, int(os.environ.get("GMIR_LEAN_SECONDS", timeout)))
+    if "GMIR_LEAN_SECONDS" in os.environ:
+        guard = int(os.environ["GMIR_LEAN_SECONDS"])
+        timeout = guard if timeout is None else min(timeout, guard)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "Composition.lean"
         path.write_text(source)

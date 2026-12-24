@@ -3,6 +3,8 @@ from collections import Counter
 import json
 import unittest
 
+from support import execute
+
 from support import flow, guards
 from region_core import binding, contract, evidence, proofplan, schema
 from region_core.alignment.plan import finish, Plan, validate
@@ -103,7 +105,7 @@ class PhaseSteps(unittest.TestCase):
         for n in range(6):
             path = ["PH"] + ["Hhalf", "halfH"] * (n // 2) + ["Htail", "tailH"] * (n % 2) + ["HX"]
             for side, g in (("old", old), ("new", new)):
-                run = flow.run(g, {"$A": n}, flow.Semantics)
+                run = execute(g, {"$A": n}, flow.Semantics)
                 self.assertEqual(run["observed"][(0, 0)], n*(n + 1)//2)
                 self.assertEqual(run["edges"], Counter(e for a in path for e in arcs[a][side + "Route"]["edges"]))
         step["new"]["visits"] = step["old"]["visits"]

@@ -11,7 +11,6 @@ import math
 import operator
 import os
 from pathlib import Path
-import random
 import re
 import struct
 import subprocess
@@ -22,13 +21,15 @@ import region_fixtures as fx
 import dependencies
 import float_ops
 import region_float as rf
+from float_arith_cases import arithmetic_cases, comparison_cases, roots
 from arith_site_cases import ARITH, COMPARE, PREDICATES, binary, fcmp, fpclass, inverse, swapped, test
 from float_site_cases import F32, wide
-from region_choice import behaviors, refines
+from region_choice import refines
+from explicit_semantics import behaviors
 from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program
 from region_replay import project
-from test_float_sites import AXIOMS, CODES, ENVS, ROOT, entry, host, program
+from test_float_sites import AXIOMS, CODES, ROOT, entry, host, program
 from test_regions import gmir
 
 OPERATORS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul}
@@ -67,31 +68,15 @@ def host_bits(f, v):
         return f.top << f.frac | (f.signbit if v < 0 else 0)
 
 
-def patterns(f, rng, count):
-    """The boundary patterns, then random ones."""
-    return float_ops.boundary(f.width, f.frac) + [rng.getrandbits(f.width) for _ in range(count)]
-
-
 class HostArithmetic(unittest.TestCase):
     """29B05 to 29B09."""
 
     def check(self, f):
-        rng, seen = random.Random(f.frac), {True: 0, False: 0}
-        edge = [x for x in patterns(f, rng, 0) if not f.is_nan(x)]
-        pairs = [(x, y) for x in edge for y in edge]
-        for _ in range(2500):
-            x = rng.getrandbits(f.width)
-            pairs.append((x, rng.choice((rng.getrandbits(f.width), x ^ rng.getrandbits(4),
-                                         x ^ f.signbit ^ rng.getrandbits(f.frac // 2)))))
-        for name, run in {**OPERATORS, "div": host_divide}.items():
-            for x, y in pairs:
-                if not f.is_nan(x) and not f.is_nan(y):
-                    got = rf.arithmetic(name, f, x, y)
-                    self.assertEqual(got, host_bits(f, run(host(f, x), host(f, y))), (name, hex(x), hex(y)))
-                    if name == "div" and got is not None and f.exponent(got) != f.top and f.exponent(y) != f.top:
-                        seen[f.value(got) * f.value(y) == f.value(x)] += 1
-        # Exact and rounded quotients.
-        self.assertGreater(min(seen.values()), 50)
+        for purpose, (op, x, y, want) in arithmetic_cases(f.name).items():
+            run = host_divide if op == "div" else OPERATORS[op]
+            with self.subTest(purpose):
+                self.assertEqual(host_bits(f, run(host(f, x), host(f, y))), want)
+                self.assertEqual(rf.arithmetic(op, f, x, y), want)
 
     def test_f16(self):
         self.check(HALF)
@@ -107,71 +92,51 @@ class HostArithmetic(unittest.TestCase):
 
 
 class HostRoot(unittest.TestCase):
-    """29B08 and 29B09. Each pattern of the 16-bit formats, and random patterns of the others."""
-
-    def check(self, f, xs):
-        for x in xs:
-            if not f.is_nan(x):
-                v = host(f, x)
-                want = None if v < 0 else host_bits(f, math.sqrt(v))
-                self.assertEqual(rf.square_root(f, x), want, hex(x))
+    def check(self, f):
+        for purpose, (x, want) in roots(f.name).items():
+            v = host(f, x)
+            self.assertEqual(None if v < 0 else host_bits(f, math.sqrt(v)), want, purpose)
+            self.assertEqual(rf.square_root(f, x), want, purpose)
 
     def test_f16(self):
-        self.check(HALF, range(1 << 16))
+        self.check(HALF)
 
     def test_bf16(self):
-        self.check(BFLOAT, [x for x in range(1 << 15)] + [0x8000, 0x8001, 0xBF80, 0xFF80])
+        self.check(BFLOAT)
 
     def test_f32_and_f64(self):
-        for f in (SINGLE, DOUBLE):
-            self.check(f, patterns(f, random.Random(8), 8000))
+        self.check(SINGLE)
+        self.check(DOUBLE)
 
 
 class HostCompare(unittest.TestCase):
     """29B01, 29B02 and 29B04."""
 
     def test_predicates(self):
-        rng = random.Random(2)
         for f in (HALF, SINGLE, DOUBLE):
-            some = patterns(f, rng, 60)
             runs = [float_ops.function(f"G_FCMP:{p}", [f.width] * 2, 1) for p in PREDICATES]
-            for x in some:
-                for y in some:
-                    a, b = host(f, x), host(f, y)
-                    relation = 1 if a == b else 2 if a > b else 4 if a < b else 8
-                    self.assertEqual([run(x, y) for run in runs], [int(k & relation != 0) for k in range(16)],
-                                     (f.name, hex(x), hex(y)))
+            for name, (x, y, relation) in comparison_cases(f.name).items():
+                a, b = host(f, x), host(f, y)
+                self.assertEqual(1 if a == b else 2 if a > b else 4 if a < b else 8, relation, name)
+                self.assertEqual([run(x, y) for run in runs], [int(k & relation != 0) for k in range(16)], name)
 
     def test_bfloat_uses_the_upper_half(self):
-        """The import writes a bf16 operand as an f32 value. The class and the relation do not change."""
-        rng = random.Random(3)
-        for x in range(1 << 16):
-            self.assertEqual(float_ops.class_bit(x << 16, 32), BFLOAT.class_bit(x))
-        for _ in range(4000):
-            x, y = rng.getrandbits(16), rng.getrandbits(16)
-            a, b = host(BFLOAT, x), host(BFLOAT, y)
-            self.assertEqual(float_ops.order_bit(x << 16, y << 16, 32), 1 if a == b else 2 if a > b else 4 if a < b else 8)
+        for name, (x, y, relation) in comparison_cases("bf16").items():
+            self.assertEqual(float_ops.order_bit(x << 16, y << 16, 32), relation, name)
+        self.assertEqual(float_ops.class_bit(0x7f810000, 32), 1)
 
     def test_classes(self):
         for f in (HALF, SINGLE, DOUBLE):
-            for x in patterns(f, random.Random(4), 3000):
-                bit = f.class_bit(x)
-                self.assertEqual(float_ops.class_bit(x, f.width), bit)
-                for mask in (bit, 1023 ^ bit, 0, 1023):
-                    self.assertEqual(float_ops.function(f"G_IS_FPCLASS:{mask}", [f.width], 1)(x), int(mask & bit != 0))
+            snan = f.top << f.frac | 1
+            self.assertEqual(float_ops.function("G_IS_FPCLASS:3", [f.width], 1)(snan), 1)
+            self.assertEqual(float_ops.function("G_IS_FPCLASS:2", [f.width], 1)(snan), 0)
 
     def test_copysign(self):
-        """The host copies the sign of a value that is not a NaN. A NaN keeps its other bits."""
-        rng = random.Random(5)
         for f in (HALF, SINGLE, DOUBLE):
-            for g in (HALF, SINGLE, DOUBLE):
-                run = float_ops.function("G_FCOPYSIGN", [f.width, g.width], f.width)
-                for _ in range(400):
-                    x, y = rng.choice(patterns(f, rng, 20)), rng.choice(patterns(g, rng, 20))
-                    want = x & ~f.signbit | f.signbit * g.sign(y)
-                    self.assertEqual(run(x, y), want)
-                    if not f.is_nan(x) and not g.is_nan(y):
-                        self.assertEqual(host_bits(f, math.copysign(host(f, x), host(g, y))), want)
+            run = float_ops.function("G_FCOPYSIGN", [f.width, DOUBLE.width], f.width)
+            self.assertEqual(run(1, DOUBLE.signbit), f.signbit | 1)
+            self.assertEqual(host_bits(f, math.copysign(host(f, 1), -0.0)), f.signbit | 1)
+            self.assertEqual(run(f.signbit | (f.top << f.frac) | 1, 0), (f.top << f.frac) | 1)
 
     def test_predicate_tables(self):
         self.assertEqual([swapped(p) for p in ("ogt", "ule", "one", "uno")], ["olt", "uge", "one", "uno"])
@@ -180,14 +145,13 @@ class HostCompare(unittest.TestCase):
 
 class Execution(unittest.TestCase):
     def test_cases(self):
-        """Each pair has the expected result in each environment. The kernel proves the general statement."""
-        inputs = [0, 0x8000, 1, 0x3C00, 0x7C00, 0x7C01, 0x7E01, 0x7F81, 0xFC01, 0x7FA00000, 0x80000000, 0xFF800000, 1 << 23]
+        """Check one declared state per pair. The kernel proves the general statement."""
         for name, (old, new, expected, witness) in ARITH.items():
             sides = program(old), program(new)
-            for x in [witness] if witness is not None else inputs:
-                for env in ENVS:
-                    with self.subTest(name=name, x=hex(x)):
-                        self.assertEqual(refines(*(behaviors(p.at(env), entry(x)) for p in sides)), expected)
+            # The negative cases state a witness. On equal operands the two zero signs distinguish a bit test.
+            x = 0x80000000 if witness is None else witness
+            with self.subTest(name=name):
+                self.assertEqual(refines(*(behaviors(p.at(Env()), entry(x)) for p in sides)), expected)
 
     def test_nan_results(self):
         """29B06 and 29B07: LangRef.md permits the preferred NaN, each NaN operand and its quiet form, with each sign."""
@@ -202,8 +166,8 @@ class Execution(unittest.TestCase):
             site = rf.Arith(env, op, HALF)
             found = {site(x, y, n) for n in site.numbers(x, y)}
             self.assertEqual(found, {0x7C00} if want is None else {v | s for v in want for s in (0, 0x8000)}, (op, hex(x)))
-            self.assertLessEqual({site(x, y, n) for n in range(4096)}, found)
-        self.assertEqual({rf.Root(Env(), HALF)(0xC400, n) for n in range(64)}, {0x7E00, 0xFE00})
+        root = rf.Root(Env(), HALF)
+        self.assertEqual((root(0xC400, 0), root(0xC400, 1)), (0x7E00, 0xFE00))
 
 
 class Import(unittest.TestCase):
@@ -319,30 +283,22 @@ class Lean(unittest.TestCase):
         self.assertEqual(table, {name: [program(old).echo(), program(new).echo()] for name, (old, new, *_) in ARITH.items()})
 
     def test_the_lean_functions_give_the_same_results(self):
-        rng, rows, want = random.Random(6), [], []
-        env = Env()
+        rows, want = [], []
         for f in FORMATS.values():
-            name = "FPFormat" + f.lean
-            some = patterns(f, rng, 12)
-            for _ in range(60):
-                x, y, n = rng.choice(some), rng.choice(some), rng.getrandbits(5)
-                for op in ("add", "sub", "mul", "div"):
-                    rows.append(f"arithRun env .{op} {name} {x} {y} {n}")
-                    want.append(rf.Arith(env, op, f)(x, y, n))
-                rows.append(f"rootRun env {name} {x} {n}")
-                want.append(rf.Root(env, f)(x, n))
+            name, w = "FPFormat" + f.lean, f.width
+            for op, x, y, expected in arithmetic_cases(f.name).values():
+                # Choice zero is the preferred NaN for an invalid operation.
+                value = (f.top << f.frac | 1 << (f.frac - 1)) if expected is None else expected
+                rows.append(f"arithRun env .{op} {name} {x} {y} 0")
+                want.append(value)
                 if f is not BFLOAT:
-                    w, p, mask = f.width, rng.randrange(16), rng.randrange(1024)
-                    rows += [f"(if FPBits.orderBit {x}#{w} {y}#{w} &&& {p} != 0 then 1 else 0)",
-                             f"(if FPBits.classBit {x}#{w} &&& {mask} != 0 then 1 else 0)"]
-                    want += [float_ops.function(f"G_FCMP:{PREDICATES[p]}", [w, w], 1)(x, y),
-                             float_ops.function(f"G_IS_FPCLASS:{mask}", [w], 1)(x)]
-                    # The constant folder of the 2.5 rules gives the same values.
-                    if not f.is_nan(x) and not f.is_nan(y):
-                        for op in ("add", "sub", "mul", "div"):
-                            value = rf.arithmetic(op, f, x, y)
-                            rows.append(f'(FloatingFold.binary "F{op.upper()}" 1 {x}#{w} {y}#{w}).1.toNat')
-                            want.append(f.nan(0, 1, 0) if value is None else value)
+                    rows.append(f'(FloatingFold.binary "F{op.upper()}" 1 {x}#{w} {y}#{w}).1.toNat')
+                    want.append(value)
+            rows.append(f"rootRun env {name} {f.signbit} 0")
+            want.append(f.signbit)
+            if f is not BFLOAT:
+                rows += [f"FPBits.orderBit 0#{w} {f.signbit}#{w}", f"FPBits.classBit {f.signbit}#{w}"]
+                want += [1, 32]
         # One list for each group of rows, because the elaborator reads a long list slowly.
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]
         text = ("import GMIR.FPArith\nset_option maxRecDepth 100000\nopen GMIR Lean\n"

@@ -15,9 +15,10 @@ import region_capture
 import region_choice
 import region_chunks
 import region_compose
-import region_float_search
+import region_convert
 import region_cycle
 import region_facts
+import region_float_search
 import region_memory
 import region_memory_facts
 import region_memory_search
@@ -29,21 +30,23 @@ from dependencies import search_digest
 from mir import Invalid, Unsupported
 from region_graph import Syntax
 from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
-from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
 from region_core.alignment import align
 from region_core.canon import InvalidProgram, RegionError, canonical, digest, sha256
 from region_core.discovery import discover
-from region_core.exec import Unsupported as NotExecutable
-from region_core.exec import check_statement, differential
 from region_core.graph.model import content_digest
+from region_core.graph.relate import pairs_of
 from region_core.keys import locate_changes
 from region_core.planner import Planner
 from region_core.relations import duties_of
 from region_core.storage import ALIAS
 from region_core.store import ProofCache
 
-STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
+import symbolic
+import symbolic_memory
+from worker import evaluate_for
+
+STAGES = ("parse_ms", "graph_ms", "seeds_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
           "cache_ms", "prove_ms", "binding_ms", "capture_ms", "compose_ms", "records_ms", "evidence_ms")
 # Measured design choice of task 1.0. See region-core/README.md.
 TRANSPORT = "kernel-chunks"
@@ -120,7 +123,7 @@ class Clock:
             fields.update({k: stats[k] for k in ("library_reuse_count", "library_reuse_ms")})
         if stats["library_replay_reuse_count"]:
             fields["library_replay_reuse_count"] = stats["library_replay_reuse_count"]
-        return schema.stamp("Timing/v1", command=command, **fields)
+        return schema.stamp("Timing/v2", command=command, **fields)
 
 
 def rss_bytes(usage):
@@ -134,27 +137,21 @@ def line_seeds(before, after, trusted):
                 new=sum((right - left).values()))
 
 
-def evaluate(dag):
-    try:
-        return check_statement(dag, Semantics)
-    except NotExecutable:
-        return None
-
-
 class Case:
     """One function of one pass instance, from raw text to evidence files."""
 
-    def __init__(self, texts, name, capture, comparison, used_budget, clock, *, providers=None):
+    def __init__(self, texts, name, capture, comparison, used_budget, clock):
         self.texts, self.name, self.capture, self.comparison = texts, name, capture, comparison
-        self.budget, self.clock, self.providers = used_budget, clock, providers
+        self.budget, self.clock = used_budget, clock
         self.reason, self.problem = None, "UNSUPPORTED"
-        self.files, self.local = {"capture.json": capture}, {}
+        self.files = {"capture.json": capture}
         self.identity = identity(comparison, capture["pairing"])
-        self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
+        self.planner = self.relations = self.function = self.composed = self.refuted = None
         self.contextual = []    # The statements of `add_facts`, for the counts in the report.
         self.turns = set()      # The alignments that had a try with facts.
+        self.queried_function = False
+        self.diagram_limit = None
         self.plan = None
-        self.sampled = 0
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
         self.unchanged = False
         try:
@@ -188,33 +185,21 @@ class Case:
             trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
             self.files["seeds.json"] = locate_changes(old, new, digest(self.contract),
                                                       line_seeds(*self.functions, trusted))
-        banks = []
-        if not self.unchanged and not self.aliased():
-            with clock("differential_ms"):
-                banks = self.sample(self.budget["differentialInputs"])
         with clock("align_ms"):
-            plans = align(old, new, self.contract, self.files["seeds.json"], self.budget,
-                          providers=[*(self.providers or ()), *banks])
+            plans = align(old, new, self.contract, self.files["seeds.json"], self.budget)
         with clock("closure_ms"):
-            self.planner = p = Planner(old, new, self.contract, self.budget, plans, evaluate, self.witness)
-            if self.witness:
-                p.log("differential", source="data", witness=dict(self.witness, inputs={
-                    k: str(v) for k, v in self.witness["inputs"].items()}, old=str(self.witness["old"]),
-                    new=str(self.witness["new"])), detail="entryWitness")
+            self.planner = p = Planner(old, new, self.contract, self.budget, plans)
             p.prepare()
             clock.retries += p.retries
             clock.retry_seconds += p.retry_seconds
-        self.banks = banks
         self.assemble()
 
     def assemble(self):
         """Regions, relations and local statements of the plan that the planner holds now."""
-        clock, p, old, new, banks = self.clock, self.planner, self.old, self.new, self.banks
+        clock, p, old, new = self.clock, self.planner, self.old, self.new
         self.regions, self.statements = p.closed.regions, p.closed.statements
         with clock("discover_ms"):
-            self.relations, notes = discover(p.plan, self.regions, old, new, self.contract, self.budget, banks)
-            for x in notes:
-                p.log("discover", failure=x["failure"], at=x["at"], source="data", witness=x["witness"])
+            self.relations, _ = discover(p.plan, self.regions, old, new, self.contract, self.budget)
         self.files["alignment.json"], self.files["coverage.json"] = p.plan.doc, p.closed.coverage
         with clock("vc_ms"):
             self.texts_of, self.skipped = {}, {}
@@ -232,30 +217,6 @@ class Case:
                     continue
                 self.texts_of[r["id"]] = text
 
-    def sample(self, count, boundary=False):
-        """Run both functions on shared inputs. The result is never trusted."""
-        try:
-            # A register that the counterexample does not list is poison (`entryRegs`). The total conclusion is about
-            # defined inputs, and a counterexample with an object or an aperture has its own rule for a missing register.
-            names = [x["location"] for x in self.contract["entry"]["inputs"]]
-            if self.contract["conclusion"] == contract.TOTAL or any(
-                    region_pointer.described(x) or x.startswith(region_pointer.FIXED) for x in names):
-                names = []
-            found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000, poison=names,
-                                 boundary=boundary, prefer=region_program.decisive(
-                                     {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}, self.contract))
-        except NotExecutable:
-            return []
-        self.witness, self.sampled = found["witness"], found["completed"]
-        if self.witness:
-            # A missing slot means that the target did not return.
-            ends = "undefined" if self.witness["slot"] is None else "returns"
-            self.witness["ends"] = dict(old=region_program.stop("returns"), new=region_program.stop(ends))
-        elif found["stalled"]:
-            # A run that used all its steps is no witness. A cycle in it is one, if the kernel confirms it.
-            self.witness = region_cycle.witness((self.old, self.new), found["stalled"], Semantics)
-        return found["banks"]
-
     def goals(self):
         return list(self.texts_of.items()) if self.planner else []
 
@@ -270,12 +231,6 @@ class Case:
             return
         failures = self.planner.closed.failures
         records = []
-        refuted = any(answers[t]["status"] == "REFUTED" for t in self.texts_of.values())
-        if refuted and not self.witness:
-            # Try to lift a local counterexample to inputs of the function.
-            self.sample(4 * self.budget["differentialInputs"], boundary=True)
-            self.planner.witness = self.witness
-            self.planner.log("lift", source="data", detail="found" if self.witness else "not found")
         with self.clock("binding_ms"):
             relation, problem = None, None
             try:
@@ -285,6 +240,7 @@ class Case:
             except binding.BindingError as exc:
                 problem = str(exc)
             describe = [raw_record(f, g) for f, g in zip(self.functions, (self.old, self.new))]
+            context = set(pairs_of(self.planner.plan.context, self.old, self.new))
             for r in self.regions:
                 dag = self.statements[r["id"]]["dag"]
                 ops = [sum(b - a for a, b in r[s]["coveredIds"]) for s in ("source", "target")]
@@ -311,9 +267,24 @@ class Case:
                 row["instanceKey"] = x["instanceKey"]
                 if not skip:
                     row["status"], row["reason"] = self.planner.settle(r, answer["status"])
-                    if row["reason"] == "local-counterexample":
-                        # The sampler of the planner did not find it, so no wider region was tried.
-                        self.joined |= self.planner.wider(r)
+                    if row["status"] in ("UNKNOWN", "REGION_REFUTED"):
+                        wider = self.planner.wider(r)
+                        self.joined |= wider
+                        # A select can mask poison only under its actual condition.
+                        for i, j in wider:
+                            if not all(g.instrs[k]["opKey"] == "G_SELECT" and g.operands[k]
+                                       for g, k in ((self.old, i), (self.new, j))):
+                                continue
+                            a, b = (g.producer(g.operands[k][0]) for g, k in ((self.old, i), (self.new, j)))
+                            if (a, b) in context and self.planner.movable(self.old.instrs[a]["id"], self.new.instrs[b]["id"]):
+                                self.joined.add((a, b))
+                    if row["status"] == "REGION_REFUTED":
+                        # A shared context definition can leave an observation
+                        # with a free input. Release all its paired writers together.
+                        writers = self.planner.writers(r)
+                        for block in self.planner.plan.context:
+                            if block["map"] != "parallel" and writers.intersection(map(tuple, block["map"])):
+                                self.joined.update(map(tuple, block["map"]))
                 if answer["status"] == "REFUTED":
                     row["counterexample"] = answer["counterexample"]
                     slot = answer["counterexample"]["output"]
@@ -324,6 +295,11 @@ class Case:
                     if problem:
                         raise binding.BindingError(problem)
                     binding.check_binding(self.old, self.new, self.contract, relation, r, x, Syntax)
+                    # Keep the wider cut for composition. The replayed certificate already
+                    # refutes this exact slice, even if its inputs are unreachable.
+                    if (row["reason"] == "local-counterexample" and answer["status"] == "REFUTED"
+                            and certificate and answer.get("replay") == "ACCEPTED"):
+                        row.update(status="REGION_REFUTED", reason=None)
                 except binding.BindingError as exc:
                     row.update(status="UNKNOWN", reason="binding: " + str(exc))
         with self.clock("records_ms"):
@@ -344,7 +320,7 @@ class Case:
         self.plan = None
         if not self.planner or contract.observes_memory(self.contract):
             return []  # `compose_memory` proves the choices of a function with memory.
-        if self.unchanged or self.witness or not self.nondeterministic() or \
+        if self.unchanged or not self.nondeterministic() or \
                 contract.target_gaps(self.contract) or contract.capture_gaps(self.capture) or \
                 self.contract["conclusion"] == contract.TOTAL or transport() != "kernel-chunks":
             return []
@@ -360,7 +336,7 @@ class Case:
             self.plan = region_plan.compose(graphs, coverage, records)
             return self.plan[1]
         except (region_compose.Failure, region_program.Unsupported, RegionError) as exc:
-            self.plan = str(exc)
+            self.plan = exc
         except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
             self.plan = f"internal: {type(exc).__name__}: {exc}"
         return []
@@ -375,7 +351,7 @@ class Case:
         if self.planner and contract.observes_memory(self.contract):
             return self.propose_memory_context()
         if (transport() != "kernel-chunks" or not self.planner or contract.observes_memory(self.contract)
-                or self.unchanged or self.witness or self.composed or self.refuted or not self.records or len(self.records) != len(self.regions)
+                or self.unchanged or self.composed or self.refuted or not self.records or len(self.records) != len(self.regions)
                 or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
                 or any(x["failure"] for x in self.records)):
             return None
@@ -444,29 +420,29 @@ class Case:
             return  # Two machines or two entry states: the contract allows no function claim, proved or refuted.
         if self.planner and contract.capture_gaps(self.capture):
             return  # The dump format may have changed. Strict replay rejects each function claim here.
-        if self.planner and contract.observes_memory(self.contract):
+        if not self.planner:
+            return
+        if contract.observes_memory(self.contract):
             if not self.unchanged:
                 self.compose_memory(batch)
             return
-        if self.planner and not self.unchanged and (gap := region_memory.gap(self.old.doc, self.new.doc, self.profiles)):
-            # A memory effect without a model. The coverage has the gap, and this is its name.
+        if not self.unchanged and (gap := region_memory.gap(self.old.doc, self.new.doc, self.profiles)):
             self.function = dict(status="UNSUPPORTED", reason=gap)
-            return
-        if self.planner and self.witness and not self.unchanged:
-            self.refute()
-            return
-        if not self.planner:
             return
         if proposal is None and self.nondeterministic() and not self.unchanged:
             self.compose_choices(batch)
-            return
-        self.compose_regions(batch, proposal=proposal)
+            if not self.composed and not self.release:
+                self.release = sorted(self.joined)
+        else:
+            self.compose_regions(batch, proposal=proposal)
+        if proposal is None and not self.unchanged and not self.composed and (checked := self.refute()):
+            self.confirm(*checked)
 
     def nondeterministic(self):
         return any(region_choice.nondeterministic(g.doc) for g in (self.old, self.new))
 
     def compose_choices(self, batch):
-        """A function with choices: the theorem, else a search for a counterexample.
+        """Compose the theorem for a function with choices.
 
         The certificates of the regions are sufficient if no changed region has a choice. Else `plan_choices`
         gave a composition with its own statements.
@@ -480,31 +456,9 @@ class Case:
             else:
                 self.compose_regions(batch, ready=True, doc=doc)
         elif self.plan:
-            self.function = dict(status="UNKNOWN", reason=f"composition: {self.plan}"[:400])
+            self.function = self.refused(self.plan, "composition")
         elif self.ready():
             self.compose_regions(batch, ready=True)
-        if self.composed:
-            return
-        failed = self.function
-        try:
-            sides = region_program.programs({"old": self.old.doc, "new": self.new.doc})
-            inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
-            # A conversion has too many NaN results for a list, so its search has symbolic bits.
-            search = region_float_search if sides["old"].FLOATS else region_choice
-            found = search.find_refutation(sides["old"], sides["new"], inputs)
-        except (region_program.Unsupported, RegionError) as exc:
-            self.function = dict(status="UNSUPPORTED", reason=str(exc)[:400])
-            return
-        if found:
-            given, ends = found
-            self.witness = dict(inputs=given, slot=None, old="every execution returns another result",
-                                new=ends["new"]["kind"], ends=ends)
-            self.refute()
-            if self.refuted:
-                return
-            # The kernel did not confirm the candidate, so it is no witness.
-            self.witness, failed = None, self.function
-        self.function = failed
 
     def compose_regions(self, batch, ready=False, doc=None, proposal=None):
         """Compose the certificates. `ready` means that only nondeterministic values block the function claim.
@@ -515,7 +469,7 @@ class Case:
         # Without a changed region the sides differ in dead code or order only. The theorem still needs Lean.
         status, reason = self.outcome()
         if proposal is None and status != "REGIONS_PROVED" and reason != "no changed region" and not ready:
-            self.release = sorted(self.joined) if reason == "local-counterexample" else []
+            self.release = sorted(self.joined) if status in ("UNKNOWN", "REGIONS_REFUTED") else []
             return
         records = self.files["instances.json"]["instances"]
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
@@ -554,6 +508,11 @@ class Case:
         except (region_rank.NoRank, region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
             limit = str(exc).startswith("verifier-limit")
             self.release = list(getattr(exc, "release", ()))
+            if not self.release and isinstance(exc, region_compose.Failure) and exc.args[:1] == ("try-other-cut",):
+                # A shared definition between two members can form a cycle
+                # in the schedule. Include it in the local theorem instead.
+                p = self.planner
+                self.release = sorted({pair for r in self.regions for pair in p.readers(r) & p.writers(r)})
             if (region := getattr(exc, "divide", None)) and self.planner.expansions < self.budget["maxExpansions"]:
                 self.divided = self.planner.divide(region)
             elif (joints := getattr(exc, "joints", None)) and self.planner.expansions < self.budget["maxExpansions"]:
@@ -601,7 +560,7 @@ class Case:
         self.function = self.composed
 
     def compose_memory(self, batch):
-        """The theorem or the refutation for a function with memory. The search proposes, and the kernel decides.
+        """The theorem for a function with memory. The search proposes, and the kernel decides.
 
         A fault in the search may not stop the run, so each exception of it is a missing proposal. A fault in the trusted
         check is no answer of the kernel and no missing proposal, so only its own rejections are caught.
@@ -617,20 +576,11 @@ class Case:
             return
         records = self.files["instances.json"]["instances"]
         found = self.prove_memory(batch, lambda: region_memory_search.compose(graphs, self.contract, records), "memory")
-        if not found:
-            return
-        self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=found["reason"])
-        proposal, missing = self.searched(lambda: region_memory_search.refutation(graphs, self.contract), "refutation")
-        if proposal:
-            inputs, ends, witness = proposal
-            try:
-                checked = region_memory.check_refutation(graphs, inputs, ends, witness, self.contract)
-                self.witness = dict(inputs=inputs, ends=ends, slot=None, old=None, new=None)
-                self.confirm(checked, graphs, memory=witness)
-                return
-            except (region_program.Unsupported, region_program.Rejected, RegionError) as exc:
-                missing = self.refused(exc, "refutation")
-        self.function = missing or found
+        if found:
+            self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=found["reason"])
+            self.function = found
+        if not self.composed and (checked := self.refute()):
+            self.confirm(*checked)
 
     def prove_memory(self, batch, search, step):
         """Let the kernel check the document that `search` proposes. Return None, or the row without a proof."""
@@ -658,7 +608,9 @@ class Case:
         """(proposal or None, the reason without one or None)."""
         try:
             return search(), None
-        except (region_program.Unsupported, region_memory_search.Failure, RegionError) as exc:
+        except (region_program.Unsupported, region_memory_search.Failure, region_choice.Exhausted, RegionError) as exc:
+            if str(exc) == region_plan.WORK_LIMIT:
+                self.diagram_limit = str(exc)
             return None, self.refused(exc, step)
         except Exception as exc:
             return None, dict(status="UNKNOWN", reason=f"{step}: internal: {type(exc).__name__}: {exc}"[:400])
@@ -669,32 +621,36 @@ class Case:
     def wants_other_plan(self):
         """The composition failed for a reason that another alignment can remove, and one is left."""
         f = self.function
-        if self.planner and not f and self.release:
-            return self.planner.expansions < self.budget["maxExpansions"]
-        if not (self.planner and f and not (self.composed or self.refuted) and f["status"] == "REGIONS_PROVED"
+        if not self.planner or self.composed or self.refuted:
+            return False
+        if self.release and self.planner.expansions < self.budget["maxExpansions"]:
+            return True
+        if self.planner.others and self.summary()[0] == "REGIONS_REFUTED":
+            return True
+        if not (f and f["status"] == "REGIONS_PROVED"
                 and f.get("reason", "").startswith("composition: ")
                 and not f["reason"].startswith("composition: internal")):
             return False
-        wider = self.release and self.planner.expansions < self.budget["maxExpansions"]
-        return bool(self.divided or wider or self.planner.others)
+        return bool(self.divided or self.planner.others)
 
     def note_round(self, reused=None, fresh=None, **more):
         """One line of the alignment search for the report. The contract digest never changes. `more` can have `facts`: a
         plan can fail without the facts of the old program and then have a try with them."""
-        f = self.function or {}
+        status, reason = self.summary()
+        if self.function:
+            status, reason = self.function["status"], self.function.get("reason")
         self.rounds.append(dict(
             round=len(self.rounds), alignment=self.planner.plan.doc["id"], contract=digest(self.contract),
-            status=f.get("status"), reason=f.get("reason"), regions=len(self.regions),
+            status=status, reason=reason, regions=len(self.regions),
             reusedLocalProofs=reused, newLocalProofs=fresh, **more))
 
     def tied(self):
         """The plans with as few gaps as the first one that did not have a turn, if the function has no verdict.
 
-        The order of such plans is a guess: two arms of a branch can be similar both ways. A wrong pair of arms gives a
-        local counterexample, and the facts of the old program can then only help another plan.
+        Alternative successor pairings have separate guard and context obligations.
         """
         p = self.planner
-        if (not p or self.unchanged or self.witness or self.composed or self.refuted or transport() != "kernel-chunks"
+        if (not p or self.unchanged or self.composed or self.refuted or transport() != "kernel-chunks"
                 or contract.observes_memory(self.contract) or contract.target_gaps(self.contract)
                 or contract.capture_gaps(self.capture) or set(self.blocking()) - {region_choice.REASON}):
             return []
@@ -708,11 +664,11 @@ class Case:
         The contract, the observation and the direction stay as they are: only the plan changes.
         """
         p = self.planner
-        kept = dict({k: getattr(self, k) for k in self.KEPT}, plan=p.plan, closed=p.closed, local=p.local,
-                    failed=p.failed)
+        kept = dict({k: getattr(self, k) for k in self.KEPT}, plan=p.plan, closed=p.closed,
+                    status=self.summary()[0])
         before = digest(self.contract)
-        reason = (self.function.get("reason") or "")[:300] if self.function else "local-counterexample"
-        p.failed = {}
+        reason = (self.function.get("reason") or "")[:300] if self.function else "open region obligation"
+        prior = p.retry_seconds
         if plan:
             p.log("realign", failure="try-other-cut", detail="a plan with as few gaps")
             p.plan = plan
@@ -726,13 +682,15 @@ class Case:
             p.retry()
         elif self.release and p.expansions < self.budget["maxExpansions"]:
             # The composer named context pairs that stand inside a region. They join the changed part.
-            p.log("expand", failure="try-other-cut", detail=reason)
+            p.log("expand", failure="try-other-cut" if self.function else "need-weaker-interface", detail=reason)
             p.expansions += 1
             p.retry(self.release, p.plan)
         else:
             p.log("realign", failure="try-other-cut", detail=reason)
             p.plan = p.others.pop(0)
             p.retry()
+        self.clock.retries += 1
+        self.clock.retry_seconds += p.retry_seconds - prior
         self.files = {k: v for k, v in self.files.items()
                       if k not in ("regions.json", "instances.json", "proof-plan.json", "relations.json",
                                    "composition.json", "memory.json", "function.json")}
@@ -740,44 +698,119 @@ class Case:
         assert digest(self.contract) == before
         return kept
 
+    def prefer(self, saved):
+        """Keep the first complete set of local proofs. A wider open
+        obligation also supersedes a counterexample to an internal port.
+        """
+        _, kept = saved[id(self)]
+        old, new = kept["status"], self.summary()[0]
+        if (old == "REGIONS_REFUTED" and new == "UNKNOWN"
+                or old != "REGIONS_PROVED" and new == "REGIONS_PROVED"):
+            del saved[id(self)]
+
     def restore(self, kept):
-        """Go back to the first plan: no later plan gave the theorem."""
+        """No later plan gave stronger evidence."""
         p = self.planner
-        p.plan, p.closed, p.local, p.failed = kept["plan"], kept["closed"], kept["local"], kept["failed"]
+        p.plan, p.closed = kept["plan"], kept["closed"]
         for k in self.KEPT:
             setattr(self, k, kept[k])
         p.log("realign", failure="try-other-cut", detail="no other plan gives the function theorem")
         self.attempts = p.attempts
 
-    def refute(self):
-        """Let the kernel confirm the sampled difference. Sampling alone decides nothing."""
-        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
-        if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
+    def proposals(self, graphs):
+        """Independent queries. A rejected model leaves the next query available."""
+        if contract.observes_memory(self.contract):
+            if self.queried_function:
+                return
+            self.queried_function = True
+            yield lambda: symbolic_memory.refute(graphs, self.contract, budget=50000, check=False)
+            yield lambda: region_memory_search.refutation(graphs, self.contract)
             return
-        try:
-            self.witness = region_pointer.independent(
-                (self.old, self.new), self.witness, {x["location"]: x["type"] for x in self.contract["entry"]["inputs"]}, Semantics)
-            checked = region_program.check_refutation(
-                graphs, self.witness["inputs"], self.witness["ends"], self.contract)
-        except Exception as exc:  # Not confirmed: the row stays UNKNOWN with `unconfirmed-witness`.
-            self.function = dict(status="UNKNOWN", reason=f"refutation: {exc}"[:400])
-            self.planner.log("refute", source="data", failure="need-stronger-fact", detail=str(exc)[:400])
+        cyclic = any(g.loops or g.irreducible for g in (self.old, self.new))
+        views = {p["id"]: p["view"] for cut in self.planner.plan.doc["cuts"] for p in cut["ports"]}
+        for region, row in zip(self.regions, self.rows, strict=True):
+            if "counterexample" in row and not str(row["reason"]).startswith("binding:"):
+                local = dict(views=views, counterexample=row["counterexample"])
+                yield lambda r=region, x=local: symbolic.refute_path(graphs, self.contract, r, x, budget=self.budget, check=False)
+        # Realignment changes the local paths, never the two programs or their contract.
+        if self.queried_function:
             return
-        self.confirm(checked, graphs)
+        self.queried_function = True
+        yield lambda: symbolic.refute(graphs, self.contract, budget=self.budget, check=False)
+        conversions = any(i["opKey"] in region_convert.KEYS for g in graphs.values() for i in g["instrs"])
+        if self.nondeterministic() or (conversions and not cyclic):
+            def choices():
+                sides = region_program.programs(graphs)
+                inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
+                if sides["old"].FLOATS:
+                    return None     # symbolic.refute has the same query.
+                solve = region_cycle.refute_choices if sides["old"].CHOICES else region_float_search.refute_constants
+                return solve(sides["old"], sides["new"], inputs)
+            yield choices
+        elif cyclic:
+            yield lambda: region_cycle.refute(graphs, self.contract)
+            yield lambda: self.terminating_paths(graphs)
 
-    def confirm(self, checked, graphs, **more):
+    def terminating_paths(self, graphs):
+        """A cycle in the CFG can also have two finite, separating executions."""
+        sides = region_program.programs(graphs)
+        inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
+        required = region_program.admissible(self.contract) if self.contract["conclusion"] == contract.TOTAL else ()
+        found = region_cycle.Transfer(inputs, required).solve(sides["old"], sides["new"])
+        if found:
+            given, _, _, kind, _ = found
+            return given, dict(old=region_program.stop("returns"), new=region_program.stop(kind))
+
+    def refute(self):
+        """Only a kernel check of the original programs can return evidence."""
+        if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
+            return None
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        for query in self.proposals(graphs):
+            try:
+                candidate = query()
+                if candidate is None:
+                    continue
+                if isinstance(candidate, dict):
+                    if candidate["status"] != "candidate":
+                        self.planner.log("refute", source="symbolic", detail=str(candidate.get("reason"))[:400])
+                        continue
+                else:
+                    inputs, ends, *memory = candidate
+                    candidate = dict(inputs=inputs, ends=ends, memory=memory[0] if memory else None)
+                inputs, ends, memory = candidate["inputs"], candidate["ends"], candidate.get("memory")
+                if memory is not None:
+                    action = lambda: region_memory.check_refutation(graphs, inputs, ends, memory, self.contract)
+                else:
+                    action = lambda: region_program.check_refutation(graphs, inputs, ends, self.contract)
+                checked = evaluate_for("check-model", inputs, action)
+                return checked, graphs, inputs, ends, memory
+            except (region_choice.Exhausted, region_memory_search.Failure) as exc:
+                if str(exc) == region_plan.WORK_LIMIT:
+                    self.diagram_limit = str(exc)
+                self.planner.log("refute", source="symbolic", detail=str(exc)[:400])
+            except Exception as exc:
+                self.planner.log("refute", source="symbolic", detail=f"unconfirmed candidate: {exc}"[:400])
+        return None
+
+    def confirm(self, checked, graphs, inputs, ends, memory=None):
         """Write the evidence of a refutation that Lean checked."""
-        self.planner.log("refute", source="data", detail=checked["theorem"])
+        self.planner.log("refute", source="symbolic", detail=checked["theorem"])
         self.files["refutation.json"] = schema.check(schema.stamp(
             "FunctionRefutation/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
-            programs=checked["programs"], inputs=self.witness["inputs"], ends=self.witness["ends"],
+            programs=checked["programs"], inputs=inputs, ends=ends,
             graphs={s: digest(graphs[s]) for s in graphs}, contractHash=digest(self.contract),
-            conclusion=self.contract["conclusion"], **more), "FunctionRefutation/v1")
+            conclusion=self.contract["conclusion"], **({"memory": memory} if memory is not None else {})),
+            "FunctionRefutation/v1")
         self.refuted = dict(status="REFUTED", theorem=checked["theorem"], axioms=checked["axioms"],
-                            leanMs=checked["leanMs"], inputs=self.witness["inputs"],
-                            ends={s: e["kind"] for s, e in self.witness["ends"].items()},
-                            assumptions=contract.assumptions(self.contract, self.witness["ends"]))
-        self.function = self.refuted
+                            leanMs=checked["leanMs"], inputs=inputs,
+                            ends={s: e["kind"] for s, e in ends.items()},
+                            assumptions=contract.assumptions(self.contract, ends))
+        if self.composed:
+            self.function = dict(status="TOOL_ERROR", reason="internal error: conflicting checked function theorems",
+                                 proof=self.composed, refutation=self.refuted)
+        else:
+            self.function = self.refuted
 
     def summary(self):
         """Status of the whole function, with its first reason. `REGIONS_PROVED` needs a certificate of each region."""
@@ -789,6 +822,8 @@ class Case:
     def outcome(self):
         """The status for the composition. It is also `REGIONS_PROVED` if the local decoder rejects a region (`INVALID_INPUT`):
         another alignment can have that instruction in unchanged code. A report uses `summary`."""
+        if self.composed and self.refuted:
+            return "TOOL_ERROR", self.function["reason"]
         if self.composed:
             return "PROVED", None
         if self.refuted:
@@ -801,23 +836,24 @@ class Case:
         if self.unchanged:
             hidden = contract.hidden_change(self.contract, (self.old.doc, self.new.doc))
             return ("UNSUPPORTED", hidden) if hidden else ("NO_GMIR_CHANGE", None)
-        if contract.register_overlap(self.contract):
-            # A local counterexample gives values to two names of one register, so it says nothing here.
-            return "UNSUPPORTED", "register-overlap"
+        if gaps := contract.target_gaps(self.contract):
+            return "UNSUPPORTED", gaps[0]["name"]
         if self.aliased():
             return "UNSUPPORTED", ALIAS     # The same for a value that depends on another view of its register.
+        if gap := float_env.reported(self.blocking()):
+            return "UNSUPPORTED", gap
         states = [r["status"] for r in self.rows]
-        cyclic = self.old.loops or self.new.loops
-        if "REGION_REFUTED" in states and not (self.witness and cyclic):
-            # P1 proves no loop duty. Around a loop, nothing ties the local
-            # counterexample to the sampled difference of the whole function.
+        if any(r["reason"] == "local-counterexample" for r in self.rows) and not any(
+                r["status"] == "UNSUPPORTED" and r["reason"] == region_choice.REASON for r in self.rows):
+            return "UNKNOWN", "local-counterexample"
+        if "REGION_REFUTED" in states and any(
+                r["status"] == "UNSUPPORTED" and r["reason"] == region_choice.REASON for r in self.rows):
+            # A free port cannot witness a difference across an unmodeled choice.
+            return "UNSUPPORTED", region_choice.REASON
+        if "REGION_REFUTED" in states:
             return "REGIONS_REFUTED", None
         if contract.observes_memory(self.contract) and self.function:
             return self.function["status"], self.function["reason"]
-        if self.witness:
-            if blocked := contract.target_gaps(self.contract):
-                return "UNSUPPORTED", blocked[0]["name"]
-            return "UNKNOWN", "unconfirmed-witness"
         for status in ("UNSUPPORTED", "UNKNOWN"):
             if bad := next((r for r in self.rows if r["status"] == status), None):
                 if status == "UNSUPPORTED" and bad["reason"] == region_choice.REASON:
@@ -840,7 +876,10 @@ class Case:
     def report(self):
         """Only the exact composition or refutation can decide the function."""
         status, reason = self.summary()
-        basis = ("function-theorem" if self.composed else "function-refutation" if self.refuted
+        # Keep local status available to realignment until all strategies have run.
+        if self.diagram_limit and not (self.composed or self.refuted):
+            status, reason = "UNKNOWN", self.diagram_limit
+        basis = (None if self.composed and self.refuted else "function-theorem" if self.composed else "function-refutation" if self.refuted
                  else "regions" if self.rows else None)
         covered = self.files.get("coverage.json", {})
         ops = Counter(r["status"] for r in self.rows)
@@ -852,6 +891,10 @@ class Case:
                     if self.planner else None)
         if reason:
             item["reason"] = reason
+        if self.planner and not (self.refuted or self.composed):
+            details = [a["detail"] for a in self.planner.attempts if a["strategy"] == "refute" and a["detail"]]
+            if details:
+                item["diagnostics"] = list(dict.fromkeys(details))
         if len(self.rounds) > 1:
             item["alignmentRounds"] = self.rounds
         graphs = [self.files[k] for k in ("graph.old.json", "graph.new.json") if k in self.files]
@@ -867,10 +910,7 @@ class Case:
             assumptions=(self.function if self.composed or self.refuted else {}).get(
                 "assumptions", contract.assumptions(self.contract)) if self.planner else [],
             scope="Function" if self.composed or self.refuted else "ValueSlice" if self.rows else None,
-            coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
-            witnesses=[dict(inputs=self.witness["inputs"], slot=self.witness["slot"], old=self.witness["old"],
-                            new=self.witness["new"], trusted=False)] if self.witness else [],
-            sampledInputs=self.sampled)
+            coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows))
         if not self.planner:
             return dict(item, gaps=[dict(name=self.reason)])
         sizes = [len(g.instrs) for g in (self.old, self.new)]
@@ -929,7 +969,7 @@ class Case:
         evidence.write(directory, "manifest.json", record)
         with (directory / "attempts.jsonl").open("wb") as out:
             for row in self.attempts:
-                out.write(canonical(schema.check(row, "AttemptLog/v1")) + b"\n")
+                out.write(canonical(schema.check(row, "AttemptLog/v2")) + b"\n")
         return digest(record)
 
 
@@ -941,7 +981,7 @@ class Batch:
         self.reverse_diagnostics = reverse_diagnostics
         self.equiv, self.explain = equiv, explain
         self.directory, self.command = directory, command
-        self.budget = used_budget or evidence.budget()
+        self.budget = evidence.budget() if used_budget is None else schema.check(used_budget, "Budget/v2")
         self.clock = clock or Clock()
         self.cases, self.leaves = [], []
         root = os.environ.get("GMIR_CACHE") if cache else None
@@ -980,10 +1020,10 @@ class Batch:
             for case in again:
                 goals = {t for _, t in case.goals()}
                 case.note_round(len(goals - fresh), len(goals & fresh), facts=True)
+                case.prefer(first)
         for case, kept in first.values():
             if not (case.composed or case.refuted):
                 case.restore(kept)
-                case.witness = case.planner.witness = None      # `tied` needs a function without a witness.
 
     def add_facts(self, cases=None):
         """Give each function without a verdict one more try, with the facts of its old side."""
@@ -1038,7 +1078,7 @@ class Batch:
         """Give each function whose composition failed its next plans, within `maxAlignments`."""
         first = {}
         for case, *_ in self.cases:
-            if case.function is not None:
+            if case.function is not None or case.wants_other_plan():
                 case.note_round()
         for _ in range(self.budget["maxAlignments"] - 1):
             again = [case for case, *_ in self.cases if case.wants_other_plan()]
@@ -1049,7 +1089,6 @@ class Batch:
                 first.setdefault(id(case), (case, kept))
             fresh = self.prove_more(again)
             for case in again:
-                goals = [t for _, t in case.goals()]
                 case.answers = self.answers
                 case.settle(self.answers)
             self.plan_choices(again)
@@ -1057,18 +1096,11 @@ class Batch:
                 list(pool.map(lambda case: case.compose(self.directory), again))
             for case in again:
                 goals = {t for _, t in case.goals()}
-                if case.function is None:
-                    # The new plan is not at REGIONS_PROVED, so nothing was composed.
-                    status, reason = case.summary()
-                    case.function = dict(status=status, reason="composition: not tried: " + str(reason))
-                    case.note_round(len(goals - fresh), len(goals & fresh))
-                else:
-                    case.note_round(len(goals - fresh), len(goals & fresh))
+                case.note_round(len(goals - fresh), len(goals & fresh))
+                case.prefer(first)
         for case, kept in first.values():
-            if not case.composed:
-                rounds = case.rounds
+            if not (case.composed or case.refuted):
                 case.restore(kept)
-                case.rounds = rounds
 
     def prove(self):
         from verify import verify_batch
@@ -1120,6 +1152,9 @@ class Batch:
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             # Each function has its own Lean process. The processes share nothing.
             list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))
+        # An expansion can absorb the definitions that supply a contextual proof.
+        # Discharge the original obligations before replacing them by a wider cut.
+        self.add_facts([c for c, *_ in self.cases if c.release and c.wants_other_plan()])
         self.realign()
         self.add_facts()
         self.turn()
@@ -1130,7 +1165,8 @@ class Batch:
             gaps = contract.capture_gaps(case.capture)
             if gaps:
                 limit = limit or (case.capture["trust"]["capture"] if "untrusted-capture" in gaps else ", ".join(gaps))
-            if limit and row["status"] not in ("NO_GMIR_CHANGE", "UNSUPPORTED"):
+            if limit and row["status"] not in ("NO_GMIR_CHANGE", "TOOL_ERROR") and (
+                    row["status"] != "UNSUPPORTED" or gaps and case.planner and not case.unchanged):
                 row.update(status="UNKNOWN", reason=limit, basis=None)
             put(row)
             path = f"evidence/{k:04d}-{case.name[:80]}"
@@ -1166,7 +1202,7 @@ class Batch:
             run = schema.stamp("RunIndex/v1", command=self.command, manifests=index)
             evidence.write(self.directory, "run.json", schema.check(run, "RunIndex/v1"))
         with (self.directory / "timing.jsonl").open("ab") as out:
-            out.write(canonical(schema.check(self.clock.row(self.command), "Timing/v1")) + b"\n")
+            out.write(canonical(schema.check(self.clock.row(self.command), "Timing/v2")) + b"\n")
         return run
 
     def totals(self, rows):
@@ -1178,7 +1214,7 @@ class Batch:
         # A stored library check of a test run is not a check. Other runs do not have this field.
         stats = self.clock.counted()
         reuses, replays = (stats[k] for k in ("library_reuse_count", "library_replay_reuse_count"))
-        return dict(schema="Report/v2", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
+        return dict(schema="Report/v3", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
                     regionInstances=len(regions), uniqueGoals=len({x["statementKey"] for x in regions}),
                     bindingChecks=sum(r.get("bindingChecks", 0) for r in rows),
                     basisCounts=dict(Counter(r["basis"] for r in rows if r.get("basis"))),

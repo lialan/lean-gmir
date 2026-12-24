@@ -33,9 +33,6 @@
    "cpu_user_ms": {
     "nullable": "int"
    },
-   "differential_ms": {
-    "nullable": "int"
-   },
    "evidence_ms": {
     "nullable": "int"
    },
@@ -105,5 +102,5 @@
  },
  "defs": {},
  "revision": 2,
- "schema": "Timing/v1"
+ "schema": "Timing/v2"
 }

@@ -15,8 +15,8 @@ WAITS FOR 2.7 A: the search for the fact and strict replay in the production pat
 namespace RegionTripFactTest
 open GMIR RegionCore Lean
 
-def vgpr0 : Nat := 41190471791152
-def vgpr4 : Nat := 41190471791156
+def vgpr0 : Nat := 1048576
+def vgpr4 : Nat := 1048832
 
 /-- `%0`, the limit, and the condition `%0 <u limit`. -/
 def limitInst (c : BitVec 32) : Inst := ⟨32, 1, .lit c⟩

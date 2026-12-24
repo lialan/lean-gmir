@@ -4,12 +4,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"integration"))
+from test_worker import explicit
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite
 
 
 class Operations(unittest.TestCase):
     def row(self, text, bindings):
-        return evaluate_inputs(*read_rewrite(text), bindings)
+        with explicit(bindings):
+            return evaluate_inputs(*read_rewrite(text), bindings)
 
     def test_regroup(self):
         text = """%a:_(<2 x i16>) = G_BITCAST %x(<4 x i8>)

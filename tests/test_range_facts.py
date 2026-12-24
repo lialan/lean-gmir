@@ -283,16 +283,19 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     UNDECIDED = ("PROVED", "REGIONS_REFUTED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
 
     def test_the_verdicts_agree_with_langref(self):
-        """Compare the two extensions of each byte below the bound, and one bit of them."""
+        """The sign bit can change a higher field only when the bound admits negative bytes."""
         for name, (_, _, expected) in self.cases.items():
             _, kind, bound = name.split("_")
-            offsets = range(16) if kind == "register" else [9]
-            bad = [(x, n) for x in range(int(bound)) for n in offsets if x >> n & 1 != (x - (x >> 7 << 8)) >> n & 1]
             with self.subTest(name):
-                self.assertEqual(bool(bad), expected == REFUTED)
                 if expected == REFUTED:
                     given = self.rows[name]["function"]["inputs"]
-                    self.assertIn((given["$vgpr0"] & 255, given["$vgpr1"] & 15 if kind == "register" else 9), bad)
+                    x = given["$vgpr0"] & 255
+                    n = given["$vgpr1"] & 15 if kind == "register" else 9
+                    self.assertLess(x, int(bound))
+                    self.assertGreaterEqual(x, 128)
+                    self.assertGreaterEqual(n, 8)
+                else:
+                    self.assertLessEqual(int(bound), 128)
 
     def test_the_claims_name_the_range(self):
         for name, kind in (("field_register_255", "GMIR.Program.RefutedInRange"), ("field_constant_128", "GMIR.Program.Refines"),

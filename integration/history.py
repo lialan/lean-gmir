@@ -38,7 +38,11 @@ def attempt(method, batch):
 def run(path, jobs, registry, workers):
     checker = identity()
     require(jobs and 1 <= workers <= 16, "invalid workload")
-    keys = [digest([checker, "verifyBatch", job]) for job in jobs]
+
+    def method(job):
+        return "checkWitness" if "witness" in job else "verifyBatch"
+
+    keys = [digest([checker, method(job), job]) for job in jobs]
     distinct = {}
     for k, job in zip(keys, jobs, strict=True):
         require(canonical(distinct.setdefault(k, job)) == canonical(job), "query collision")
@@ -67,15 +71,20 @@ def run(path, jobs, registry, workers):
                     replies.extend(group)
             return dict(zip(order, replies, strict=True))
 
-        certs.update(batches("verifyBatch", missing, [distinct[k] for k in missing]))
+        for action in ("verifyBatch", "checkWitness"):
+            order = [k for k in missing if method(distinct[k]) == action]
+            if order:
+                certs.update(batches(action, order, [distinct[k] for k in order]))
         requests = []
         for k, job in distinct.items():
             c = certs[k]
             require(c.get("status") in ("proved","refuted") and
                     canonical(c["dag"]) == canonical(job["dag"]), "inconclusive or wrong query")
-            if c["status"] == "proved":
-                require(registry[canonical(job["dag"])] == c["lemma"], "wrong theorem")
-            requests.append(dict(job, certificate=c))
+            if "witness" in job:
+                require(c["status"] == "refuted" and c["witness"] == job["witness"], "wrong witness")
+            else:
+                require(c["status"] == "proved" and registry[canonical(job["dag"])] == c["lemma"], "wrong theorem")
+            requests.append(dict(dag=job["dag"], certificate=c))
         replies = batches("replay", distinct, requests)
         for k, reply in replies.items():
             require(canonical(reply) == canonical(dict(status="replay_accepted",checked=certs[k])),
@@ -95,7 +104,7 @@ def run(path, jobs, registry, workers):
 
 def workload():
     rows = [(r,ds) for r,ds in inventory() if r["role"] != "candidate"]
-    jobs = [dict(dag=d,samples=[]) for _,ds in rows for d in ds]
+    jobs = [dict(dag=d) for _,ds in rows for d in ds]
     require(len(rows) == 1192, "partial schedules")
     jobs.extend(examples(list(obligations())))
     return jobs

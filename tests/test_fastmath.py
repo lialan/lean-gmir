@@ -4,11 +4,10 @@
 gives each function to the MachineVerifier of LLVM. `Lean` runs tests/RegionFastMath.lean. `Production` runs `gmir diff` and strict
 replay on each pair of fastmath_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Ranges` has some pairs together with an
 operation that has a range. `Combiner` has the output of a pass of the pinned llc. `Forgery` and `OtherEvidence` change evidence
-and expect a rejection. `Statements` runs `gmir verify`. `Random` has generated pairs.
+and expect a rejection. `Statements` runs `gmir verify`. `Random` and `Regressions` check fixed rewrite and evidence regressions.
 """
 import json
 from pathlib import Path
-import random
 import re
 import shutil
 import subprocess
@@ -18,7 +17,6 @@ import unittest
 import region_fixtures as fx
 import fastmath_cases as fm
 import fastmath_model
-import fastmath_random
 import float_env
 import float_flags
 import float_model
@@ -41,7 +39,6 @@ from test_region_replay import edit, reseal
 
 IDS = [f"29C{k:02d}" for k in range(8, 16)]
 DOCS = fx.ROOT / "docs/phase29"
-LONG = 41       # The seed of the pairs with a long chain.
 LEDGER = json.loads((DOCS / "ledger.json").read_text())
 PLAIN = re.compile(rf"(?<== )(?:(?:{'|'.join(fastmath_model.FLAGS)}) )+(?=G_)")
 
@@ -68,24 +65,65 @@ def unknowns(lines):
     return {u for i in graph_of("f", lines)["instrs"] for u in (i["effects"] or {}).get("unknowns", ())} - {"nondeterministic-value"}
 
 
+def permitted_pair(name, values):
+    entry = values if isinstance(values, dict) else {f"$vgpr{k}": v for k, v in enumerate(values)}
+    target = float_model.Target(zeros=True)
+    # The undefined select arm reads one shared negative zero.
+    undef = {"%x": 0x80000000}
+    return float_model.permits(*(fastmath_model.Function(lines, undef=undef).outcomes(entry, target) for lines in CASES[name][1:3]))
+
+
 class Semantics(unittest.TestCase):
-    def test_the_expected_verdicts(self):
-        """Each expected verdict by fastmath_model.py. An open pair is correct there, or it needs a rewrite without a text."""
-        for name, (_, old, new, want) in fm.CASES.items():
+    def test_each_named_pair(self):
+        """One explicit state per fixture. The expected inclusion is local to that state."""
+        one = fm.ONE["f32"]
+        cancellation = (fm.B24, one, fm.MB24)
+        division = (fm.FIVE["f32"], fm.THREE["f32"])
+        # NaN invalidates nnan, overflow invalidates ninf and a sign bit invalidates nneg.
+        inputs = {
+            "nnan_self_without": (fm.QNAN,), "nnan_add": (fm.QNAN, one), "nnan_infinity": (fm.PINF,),
+            "nnan_sum_add": (fm.PINF, fm.MINF), "nnan_select_without": (one, one, 0),
+            "ninf_sum_without": (fm.HUGE, fm.HUGE), "ninf_sum_nnan": (fm.PINF, one), "ninf_test_add": (fm.PINF,),
+            "nneg_add": (1 << 31,), "nsz_times_zero": (fm.PINF,), "nsz_other_zero": (one,),
+            "reciprocal_without": division, "afn_removed": division, "afn_other_value": division,
+            "arcp_approximate": (one,), "reciprocal_without_f16": (fm.FIVE["f16"], fm.THREE["f16"]),
+            "reciprocal_without_f64": {"$vgpr0_vgpr1": fm.FIVE["f64"], "$vgpr2_vgpr3": fm.THREE["f64"]},
+        }
+        # -0 + +0 loses the sign. Two uses of a single choice must agree.
+        inputs.update(dict.fromkeys(("nsz_plus_zero_without", "nsz_add", "nsz_two_uses", "nsz_division_without"), (fm.MZERO,)))
+        # The exact product leaves a nonzero residual. A rounded product cancels the addend.
+        inputs.update(dict.fromkeys(("fuse_without", "fuse_only_mul", "fuse_only_add", "fuse_added", "no_union"), fm.WITNESS))
+        inputs.update(dict.fromkeys(("fuse_reassociate", "reassociate_without", "reassociate_inner", "reassociate_outer",
+                                     "reassociate_two_uses", "no_union_reassociate"), cancellation))
+        for name, (_, old, _, want) in {**fm.CASES, **fm.OPEN}.items():
+            if name in fm.WRONG or name in fm.ALIAS or name in fm.ONE_CHOICE:
+                continue  # Separate checks of the three review findings below.
             with self.subTest(name):
-                self.assertEqual(fastmath_model.verdict(old, new), want)
-        self.assertEqual({n: fastmath_model.verdict(*c[1:3]) for n, c in fm.OPEN.items()}, dict(
-            fuse_witness_kept=PROVED, fuse_bf16=PROVED, afn_added=PROVED, nnan_nsz_times_zero=PROVED, reassociate_2_24_kept=PROVED, nnan_extend_trip=PROVED,
-            fast_chain=PROVED,
-            # The executor has no result for the text "approximate", so its answer is no verdict for these two.
-            afn_other_value=REFUTED, arcp_approximate=REFUTED,
-            **dict.fromkeys(("original_drop", "kept_chain", "kept_reassociate", "kept_fusion"), PROVED),
-            # Wrong pairs. A proof of one of them reads a rewritten value in the test of a value flag.
-            **dict.fromkeys(fm.WRONG, REFUTED),
-            # Two different expressions with one ordinary result.
-            **dict.fromkeys(fm.ALIAS, REFUTED),
-            # One execution has one choice. `mixed` has two of them.
-            **{n: REFUTED if n.endswith("_mixed") else PROVED for n in fm.ONE_CHOICE}))
+                # For unchanged live operands use exact units in the declared format.
+                text = "\n".join(old)
+                unit = fm.ONE["bf16"] if "(bf16)" in text else fm.ONE["f16"] if "(f16)" in text else one
+                state = {r: fm.ONE["f64"] if "_" in r else unit for r in re.findall(r"COPY (\$\w+)", text)}
+                if want == REFUTED and state:
+                    self.assertIn(name, inputs)
+                expected = want != REFUTED and name not in ("afn_other_value", "arcp_approximate")
+                self.assertEqual(permitted_pair(name, inputs.get(name, state)), expected)
+
+    def test_the_expected_verdicts(self):
+        """A value flag reads the original result. Only the rewritten expression produces NaN or infinity."""
+        for name in fm.WRONG:
+            # 0 * reciprocal(2^-128) is invalid, while (M - M) - (-M) can regroup to M + M.
+            values = (0, fm.TINY) if "nan" in name else (fm.HUGE, fm.HUGE, fm.HUGE | 1 << 31)
+            self.assertFalse(permitted_pair(name, values if "_free" in name else ()), name)
+        for name in fm.ONE_CHOICE:
+            # Only the mixed result combines a value with a consequence of the opposite sign.
+            if name.endswith("_free"):
+                ty, _, value, _ = fm.ROWS[name.removesuffix("_free")][0]
+                given = {"$vgpr0_vgpr1" if ty == "f64" else "$vgpr0": value}
+            else:
+                given = {"$vgpr0": 0} if name.startswith("review_") else {}
+            self.assertEqual(permitted_pair(name, given), not name.endswith("_mixed"), name)
+        for name in Production.FIXED:
+            self.assertFalse(permitted_pair(name, ()), name)
         self.assertEqual((len(fm.WRONG), len(fm.ONE_CHOICE), len(fm.ALIAS)), (10, 40, 12))
 
     def test_a_wrong_expectation_is_found(self):
@@ -406,7 +444,7 @@ class Production(Verdicts, unittest.TestCase):
         29C13.special. A refutation needs no input, so it is about these numbers."""
         self.decided(REFUTED, *self.FIXED)
         for name in self.FIXED:
-            self.assertEqual(self.rows[name]["witnesses"][0]["inputs"], {}, name)
+            self.assertEqual(self.rows[name]["function"]["inputs"], {}, name)
         self.decided(PROVED, "ninf_overflow_class", "ninf_finite_sum", "nsz_users_plus", "nsz_users_minus", "divisor_zero", "divisor_zero_without",
                      "divisor_infinity", "divisor_infinity_without", "divisor_subnormal", *(
                          f"five_thirds_{ty}{n}" for ty in fm.FIVE for n in ("", "_kept", "_other", "_same")))
@@ -431,13 +469,13 @@ class Production(Verdicts, unittest.TestCase):
     def test_29c10(self):
         """The refutation without the flag has -0 as its input."""
         self.item("29C10", 7, 13)
-        self.assertEqual(self.rows["nsz_plus_zero_without"]["witnesses"][0]["inputs"], {"$vgpr0": 0x80000000})
+        self.assertEqual(self.rows["nsz_plus_zero_without"]["function"]["inputs"], {"$vgpr0": 0x80000000})
 
     def test_29c11(self):
         """The refutation without the flag has operands for which one rounding and two differ."""
         self.item("29C11", 6, 9, 4)
         for name in ("fuse_without", "fuse_only_mul", "fuse_only_add"):
-            inputs = self.rows[name]["witnesses"][0]["inputs"]
+            inputs = self.rows[name]["function"]["inputs"]
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
             self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
 
@@ -784,39 +822,82 @@ class Statements(unittest.TestCase):
 
 @fx.real_library_check
 class Random(unittest.TestCase):
-    def compared(self, seed, count, make):
-        """No wrong verdict, and each verdict is examined. fastmath_random.decided compares each one with strict replay."""
-        total, kinds, records = fastmath_random.check(seed, count, 4, make)
-        self.assertEqual([x for x in records if x["wrong"]], [])
-        self.assertEqual([x["function"] for x in records if x["model"] is None], [])
-        self.assertEqual((len(records), {x["replay"] for x in records}), (total[PROVED] + total[REFUTED], {"ACCEPTED"}))
-        return total, kinds, records
+    """Fixed flagged pairs under their historical Phase 29 ledger name."""
+
+    def check_pairs(self, cases):
+        with tempfile.TemporaryDirectory() as tmp, slot():
+            rows, manifests = run_legal(Path(tmp) / "pairs", modules(cases))
+        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        self.assertEqual((set(rows), set(replays)), (set(cases), set(cases)))
+        for name, case in cases.items():
+            with self.subTest(name):
+                row, again = rows[name], replays[name]
+                if case[3] in (PROVED, REFUTED):
+                    evident(self, name, case, row, again, case[3])
+                else:
+                    unanswered(self, row, again)
+                    if name in fm.OPEN:
+                        self.assertEqual(row["status"], "UNSUPPORTED")
 
     def test_both_sides_have_flags(self):
-        """Pairs in which mostly the permissions differ (fastmath_random.py). The numbers say that the check is not empty."""
-        total, kinds, _ = self.compared(12, 120, fastmath_random.pair)
-        self.assertGreater(total[PROVED], 15, total)
-        self.assertGreater(total["UNSUPPORTED"], 40, total)
-        self.assertEqual({k for k, _ in kinds}, {"added", "constant", "flags", "grouping", "operand", "order", "result", "same", "single"})
+        """Reassociation of 2^24 + 1 rounds away the unit before subtraction."""
+        old, new = fm.ALIAS["alias_difference"][1:3]
+        target = float_model.Target()
+        self.assertEqual(fastmath_model.Function(old).outcomes({}, target), {(0x3F800000,)})
+        self.assertEqual(fastmath_model.Function(new).outcomes({}, target), {(0x3F800000,), (0,)})
+
+        # Keep the two-sided permissions, identity, operand and grouping controls
+        # from the named corpus, including the wrong-verdict regressions.
+        cases = {n: c for n, c in (fm.CASES | fm.OPEN).items() if all(side != without(side) for side in c[1:3])}
+        cases.update(fm.FLAGGED_SUMS)
+        self.assertIn("alias_difference", cases)
+        self.assertGreater(sum(c[3] == PROVED for c in cases.values()), 15)
+        self.assertGreater(sum(c[3] is None for c in cases.values()), 40)
+        self.check_pairs(cases)
 
     def test_a_chain_longer_than_the_limit(self):
-        """One expression of 13 to 15 operations, each of which reads the one before. The product writes some of its rewrites and has an
-        FP_REWRITE for the others."""
-        self.assertGreater(min(fastmath_random.LINKS), float_flags.ALTERNATIVES)
-        rng = random.Random(LONG)
-        for k in range(80):
-            kind, *sides = fastmath_random.long_pair(rng)
-            code = max(sides, key=fastmath_random.links)
-            with self.subTest(k, change=kind):
-                self.assertGreater(fastmath_random.links(code), float_flags.ALTERNATIVES)
-                self.assertTrue(any(k.startswith("FP_REWRITE") for k in keys(code)))
-        total, _, records = self.compared(LONG, 80, fastmath_random.long_pair)
-        self.assertGreater(total[PROVED], 1, total)
-        self.assertGreater(total[REFUTED], 2, total)
-        self.assertGreater(min(x["links"] for x in records), float_flags.ALTERNATIVES)
+        """Thirteen divisions by one are exact. The last reciprocal of 2^-128 overflows, so 0 * inf is NaN."""
+        def chain(flags, start=0):
+            code = [fm.number("v0", start), fm.number("one", fm.ONE["f32"]), fm.number("d", fm.TINY)]
+            for k in range(1, 14):
+                code.append(fm.op(f"v{k}", "G_FDIV", f"v{k-1}", "one", flags=flags))
+            return fm.run("", *code, fm.op("r", "G_FDIV", "v13", "d", flags=flags))
 
+        flagged, plain = chain(fm.A), chain("")
+        self.assertGreater(14, float_flags.ALTERNATIVES)
+        self.assertTrue(any(k.startswith("FP_REWRITE") for k in keys(flagged)))
+        self.assertTrue(any(k.startswith("FP_PICK") for k in keys(flagged)))
+        self.assertEqual(fastmath_model.Function(plain).outcomes({}, float_model.Target()), {(0,)})
+        self.assertEqual(fastmath_model.Function(flagged).outcomes({}, float_model.Target()), {(0,), (0x7FC00000,), (0xFFC00000,)})
+        # A positive finite divisor preserves the zero sign, even on the last division.
+        negative = chain("", 0x80000000)
+        zero, minus_zero = fm.bits("", 0), fm.bits("", 0x80000000)
+        cases = {"drop_chain": ((), flagged, plain, None),
+                 "preserve_positive_zero": ((), plain, zero, PROVED),
+                 "preserve_negative_zero": ((), negative, minus_zero, PROVED),
+                 "wrong_chain_result": ((), plain, fm.bits("", fm.ONE["f32"]), REFUTED),
+                 "wrong_chain_sign": ((), negative, zero, REFUTED),
+                 "wrong_chain_nan": ((), plain, fm.bits("", 0x7fc00000), REFUTED)}
+        for name, (want, code) in fm.LONG_CHAINS.items():
+            with self.subTest(name):
+                links = [(dst, args) for dst, _, flags, _, args, _ in fastmath_model.parse(code) if flags]
+                self.assertGreater(len(links), float_flags.ALTERNATIVES)
+                for (dst, _), (_, args) in zip(links, links[1:]):
+                    self.assertIn(dst, args)
+                expanded = keys(code)
+                self.assertTrue(any(k.startswith("FP_REWRITE") for k in expanded))
+                self.assertTrue(any(k.startswith("FP_PICK") for k in expanded))
+                sides = (code, without(code)) if want == PROVED else (without(code), code)
+                cases[name] = ((), *sides, want)
+        self.assertGreater(sum(w == PROVED for w, _ in fm.LONG_CHAINS.values()), 1)
+        self.assertGreater(sum(w == REFUTED for w, _ in fm.LONG_CHAINS.values()), 2)
+        self.check_pairs(cases)
+
+
+@fx.real_library_check
+class Regressions(unittest.TestCase):
     def test_a_verdict_without_evidence_is_an_error(self):
-        """The checks of fastmath_random.decided for one row: each part of the evidence is necessary, and a row without a verdict has no claim."""
+        """For a function verdict, each part of the evidence is necessary, and a row without a verdict has no claim."""
         test, case = unittest.TestCase(), CASES["nsz_plus_zero"]
         row = dict(status=PROVED, scope="Function", function=dict(status=PROVED, theorem=TOP.format("FPProgram"), axioms=AXIOMS))
         again = dict(status="ACCEPTED", claim=dict(status=PROVED), function=dict(status=PROVED))
@@ -833,10 +914,11 @@ class Random(unittest.TestCase):
 
     def test_the_model_finds_another_expression(self):
         """The executor calls a proof of each pair of ALIAS wrong, and no proof of an unchanged expression."""
-        for name in fm.ALIAS:
-            self.assertTrue(fastmath_random.wrong(PROVED, fastmath_random.answers(*CASES[name][1:3])), name)
-        for name in ("kept_chain", *("kept_" + n for n in fm.KEPT)):
-            self.assertFalse(fastmath_random.wrong(PROVED, fastmath_random.answers(*CASES[name][1:3])), name)
+        for name in (*fm.ALIAS, "kept_chain", *("kept_" + n for n in fm.KEPT)):
+            # A changed denominator distinguishes 0/1 from 0 * reciprocal(2^-128).
+            values = (fm.ONE["f32"], fm.TINY) if name == "alias_operand" else (
+                (fm.B24, fm.ONE["f32"], fm.MB24) if name.startswith("kept_") else ())
+            self.assertEqual(permitted_pair(name, values), name not in fm.ALIAS, name)
 
 
 if __name__ == "__main__":

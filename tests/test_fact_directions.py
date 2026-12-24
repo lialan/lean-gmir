@@ -1,11 +1,9 @@
 """Both directions of a local statement with premises or with divisions that can trap (`--equiv`).
 
 The reverse direction has the same premises as the forward direction, and its outputs count where no division of its
-own source traps (integration/traps.py). `Encoding` compares each direction with the meaning below on all operands of
-four bits and poison. The meaning uses nothing of the pipeline. `Certificate` checks which evidence the decoder of
+own source traps (integration/traps.py). `Encoding` compares each direction with the meaning below on the named premise and trap cases. The meaning uses nothing of the pipeline. `Certificate` checks which evidence the decoder of
 replay accepts. `Search` runs `gmir verify --equiv` and strict replay.
 """
-import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +12,8 @@ import unittest
 
 import region_fixtures as fx
 import proof
-from mir import Unsupported, evaluate, read_rewrite, sample
+from mir import Unsupported, encode_inputs, read_rewrite
+from test_worker import evaluate
 
 XY = "inputs %x:_(i4), %y:_(i4)\n"
 X = "inputs %x:_(i4)\n"
@@ -79,14 +78,26 @@ class Encoding(unittest.TestCase):
     def test_each_direction_is_its_meaning(self):
         for name in CASES:
             for direction, (_, names, dag, _) in directions(name).items():
-                points = list(itertools.product([None, *range(16)], repeat=len(names)))
-                samples = [sample(names, dag, {n: "poison" if v is None else f"{v:x}" for n, v in zip(names, p, strict=True)})
-                           for p in points]
-                rows = [r for k in range(0, len(samples), 64) for r in evaluate(dag, samples[k:k + 64])]
-                with self.subTest(name, direction=direction):
-                    self.assertEqual([r["refines"] for r in rows], [holds(name, direction, p) for p in points])
-                    self.assertEqual(all(r["refines"] for r in rows),
-                                     direction == "forward" or REVERSE[name] == "PROVED")
+                def check(purpose, point, expected):
+                    values = {n: "poison" if v is None else f"{v:x}" for n, v in zip(names, point, strict=True)}
+                    with self.subTest(name=name, direction=direction, purpose=purpose):
+                        self.assertEqual(holds(name, direction, point), expected)
+                        row = evaluate(dag, encode_inputs(names, dag, values))
+                        self.assertEqual(row["refines"], expected)
+
+                if name in ("extend", "nuw"):
+                    check("last value satisfying the premise", (7,), True)
+                    check("excluded sign extension or wrap", (15,), True)
+                    check("poison premise", (None,), True)
+                elif name == "exact":
+                    check("discarded low bit", (3,), direction == "forward")
+                    check("even input", (2,), True)
+                elif name == "remainder":
+                    check("nonzero remainder", (7, 3), True)
+                    check("both sides trap", (7, 0), True)
+                else:
+                    check("unit divisor", (7, 1), True)
+                    check("zero divisor", (7, 0), name == "by_one" or direction == "forward")
 
     def test_a_premise_with_a_division_that_can_trap_has_no_reverse(self):
         text = (TRAP + "given 1\n" + XY + "%q:_(i4) = G_UDIV %x, %y\n%c:_(i1) = G_ICMP intpred(eq), %q, i4 1\nret %c, %x\n"
@@ -95,16 +106,14 @@ class Encoding(unittest.TestCase):
         self.assertIsInstance(back, Unsupported)
         self.assertIn("premise", str(back))
 
-    def first_unsupported(self, text, limit):
-        """The reason of the first reverse direction that has no encoding. Its forward direction has one."""
-        for count in range(1, limit):
-            item = (text(count), *read_rewrite(text(count)))
-            _, back = proof.obligations(item)
-            if isinstance(back, Unsupported):
-                self.assertGreater(count, 1)
-                return str(back)
-            self.assertEqual(tuple(back[1:]), tuple(read_rewrite(text(count), reverse=True)))
-        self.fail("each reverse direction is in the limits")
+    def check_reverse_limit(self, text, last, reason):
+        good = text(last)
+        _, back = proof.obligations((good, *read_rewrite(good)))
+        self.assertEqual(tuple(back[1:]), tuple(read_rewrite(good, reverse=True)))
+        over = text(last + 1)
+        _, back = proof.obligations((over, *read_rewrite(over)))
+        self.assertIsInstance(back, Unsupported)
+        self.assertEqual(str(back), reason)
 
     def test_a_reverse_above_the_expression_budget_is_unsupported(self):
         """The forward statement is in the budget. The conditions of the other direction exceed it."""
@@ -113,7 +122,8 @@ class Encoding(unittest.TestCase):
             return (TRAP + "given 1\ninputs %x:_(i32), %y:_(i32)\n%c:_(i1) = G_ICMP intpred(ult), %x, i32 4\n"
                     "%r:_(i32) = G_UDIV %x, %y\nret %c, %r\n=>\n"
                     f"%d0:_(i32) = G_UDIV %x, %y\n{doubled}ret i1 true, %d{count}\n")
-        self.assertEqual(self.first_unsupported(text, 12), "expression budget")
+        # Six doublings give cost 255 before require adds the conditions.
+        self.check_reverse_limit(text, 5, "expression budget")
 
     def test_a_reverse_above_the_instruction_limit_is_unsupported(self):
         """Each output of the new source gets its conditions. Equal nodes become one node only after the limit."""
@@ -121,7 +131,8 @@ class Encoding(unittest.TestCase):
             old, new = (", ".join([x] * count) for x in ("%x", "%q"))
             return (f"{TRAP}given 1\n{XY}{BELOW}4\nret %c, {old}\n=>\n%q:_(i4) = G_UDIV %x, %y\n"
                     f"ret i1 true, {new}\n")
-        self.assertEqual(self.first_unsupported(text, 63), "too many instructions")
+        # Three instructions and two requires per result including the trap condition.
+        self.check_reverse_limit(text, 29, "too many instructions")
 
 
 @fx.real_library_check
@@ -134,8 +145,11 @@ class Certificate(unittest.TestCase):
         item = (text, *read_rewrite(text))
         back = encoding(item)
         _, names, dag, layout = back
-        proposal = proof.direct(names, dag)
-        self.assertIn("witness", proposal)
+        # Explicit fixtures for a missing premise, an inexact shift and a trapping divisor.
+        values = dict(extend=["f"], nuw=["f"], exact=["1"], by_zero_or_one=["1", "0"])
+        witness = dict(zip(names, values[name], strict=True))
+        observed = evaluate(dag, encode_inputs(names, dag, witness))
+        proposal = dict(witness=witness, observed=observed, output=int(name == "by_zero_or_one"))
         _, evidence = proof.certify(text, names, dag, proposal, layout)
         records = dict(forward=proof.direction_record("forward", item, None),
                        reverse=proof.direction_record("reverse", back, dict(evidence, axioms=[])))

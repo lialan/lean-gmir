@@ -4,6 +4,7 @@ The caller gives two abstract programs and nothing else: no cut, no phase,
 no hit count and no invariant. Tests marked `lean` run `lake env lean`.
 """
 import unittest
+from unittest.mock import patch
 
 import test_relfind as base
 from test_relfind import PH_NEW, PH_OLD, ROOT, lean
@@ -24,15 +25,10 @@ def only(*names):
     return lambda old, new: (p for p in autoalign.proposals(old, new) if p[0] in names)
 
 
-def run(old, new, n):
-    prog = [rf.Prog(t, s) for t, s in ((old, "old"), (new, "new"))]
-    return [rf.run_all(p, p.order[0], {**{r: 0 for r in p.regs}, "n": n}, 4000) for p in prog]
-
-
 class Proposals(unittest.TestCase):
-    def test_only_the_control_flow_is_read(self):
+    def test_control_flow_and_symbolic_strides(self):
         names = [name for name, _ in autoalign.proposals(PH_OLD, PH_NEW)]
-        self.assertEqual(names, ["sync", "stop-2", "phased-B", "stop-3"])
+        self.assertEqual(names, ["sync", "stop-2", "phased-B"])
         # The masked body has the same control flow, so the proposals are the same.
         self.assertEqual(list(autoalign.proposals(masked(PH_OLD), masked(PH_NEW))),
                          list(autoalign.proposals(PH_OLD, PH_NEW)))
@@ -44,6 +40,14 @@ class Proposals(unittest.TestCase):
         for _, alignment in autoalign.proposals(PH_OLD, PH_NEW):
             # No proposal lets both sides wait.
             self.assertTrue(all(a[2] or a[3] for a in alignment["arcs"]))
+
+    def test_steps_come_from_updates(self):
+        triple = PH_NEW.replace("br k == 0, H, T", "jmp T").replace("T:\n", "T:\n  k = sub k, 1\n")
+        self.assertEqual([n for n, _ in autoalign.proposals(PH_OLD, triple)], ["sync", "stop-3"])
+
+    def test_different_entry_distance(self):
+        shifted = PH_NEW.replace("k = copy n", "k = add n, 1")
+        self.assertEqual([n for n, _ in autoalign.proposals(PH_OLD, shifted)], ["sync"])
 
     def test_shape(self):
         self.assertEqual(autoalign.shape(rf.Prog(PH_NEW, "new")),
@@ -79,17 +83,15 @@ class Search(unittest.TestCase):
         # The second body copy runs without its test. For n = 1 the new side passes zero and does not stop.
         bad = PH_NEW.replace("br k == 0, H, T", "jmp T")
         self.assertNotEqual(bad, PH_NEW)
-        self.assertEqual(run(PH_OLD, bad, 1), [(1,), None])
+        # The sole backedge changes k by two. An odd k can never meet the exit equality.
+        self.assertEqual(rf.trip(rf.Prog(bad, "bad"), "H", "n"), ({("v", 0): 1}, [2]))
         result = autoalign.solve(PH_OLD, bad, total=True)
         # A run that reaches the step limit is not a counterexample, so the result is open, not refuted.
         self.assertEqual(result["status"], "UNRESOLVED")
         self.assertEqual({x["status"] for x in result["rounds"]}, {"UNRESOLVED"})
         first = rf.discover(PH_OLD, bad, dict(autoalign.proposals(PH_OLD, bad))["sync"], total=True)
-        witness = [a["detail"]["detail"]["unpaired"]["params"] for a in first["attempts"]
-                   if a["kind"] == "sample" and a["failure"] == "need-stronger-fact"]
-        # The witness is an odd input: the old run returns and no run of the new side pairs with it.
-        self.assertEqual((len(witness), witness[0][0] % 2), (1, 1))
-        self.assertEqual(run(PH_OLD, bad, witness[0][0])[1], None)
+        self.assertIn(dict(cut="H", failure="need-stronger-fact", need="coverage"), first["unresolved"])
+        self.assertIsNone(first["counterexample"])
 
     @lean
     def test_lean_refuses_the_relation_of_a_lost_guard(self):
@@ -130,7 +132,7 @@ class Search(unittest.TestCase):
         self.assertEqual(alone["status"], "UNRESOLVED")
         sol = rf.discover(PH_OLD, PH_NEW, notail, total=True)
         holes = [a["detail"] for a in sol["attempts"] if a["failure"] == "need-stronger-fact" and a.get("detail")]
-        self.assertTrue(any("1" in str(h) for h in holes), holes)
+        self.assertIn(dict(cut="H", need="coverage"), holes)
 
     def test_the_round_budget_keeps_the_local_evidence(self):
         result = autoalign.solve(PH_OLD, PH_NEW, total=True, rounds=1)
@@ -140,6 +142,21 @@ class Search(unittest.TestCase):
         # The relations at the cut pairs that the failed round closed stay in the result.
         self.assertEqual(result["partial"]["proposal"], "sync")
         self.assertTrue(result["partial"]["relations"])
+
+    @lean
+    def test_rejected_candidate_does_not_stop_alignment(self):
+        original = rf.lean_check
+
+        def reject_first(sol, root):
+            if sol["name"].endswith("stop-2"):
+                return False, 0, "error: rejected", 0
+            return original(sol, root)
+
+        with patch.object(rf, "lean_check", side_effect=reject_first):
+            result = autoalign.solve(PH_OLD, PH_NEW, total=True, root=ROOT)
+        self.assertEqual(rows(result)[-2:], [("stop-2", "UNRESOLVED", "need-stronger-fact"),
+                                            ("phased-B", "DISCOVERED", None)])
+        self.assertEqual(result["status"], "CHECKED")
 
     @lean
     def test_lean_checks_the_found_alignment(self):

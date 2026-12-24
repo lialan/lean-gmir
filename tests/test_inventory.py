@@ -6,6 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import TOOL, pinned
 from coverage_report import ordinary_rows
+from test_worker import check_jobs, evaluate, evaluations
 
 
 class Inventory(unittest.TestCase):
@@ -42,7 +43,6 @@ class Inventory(unittest.TestCase):
 
     def test_vacuous_widths(self):
         from coverage_report import impossible_guard, inventory
-        from worker import call
         rows = [(r,d) for r, dags in inventory() for d in dags
                 if r["role"] == "disjuncts" and d and d["guard"][0] == "boundedOnes"]
         self.assertEqual(len(rows), 48)
@@ -53,7 +53,7 @@ class Inventory(unittest.TestCase):
             z = "0" * (w//4)
             one = format((1 << v) - 1, "x")
             jobs.append(dict(dag=d, samples=[[[z,z,z], [one,"0"*len(one),one]]]))
-        for (_,d), result in zip(rows, call("evalBatch",jobs), strict=True):
+        for (_,d), result in zip(rows, check_jobs(jobs), strict=True):
             row, = result["rows"]
             self.assertEqual(row["guard"], not impossible_guard(d))
             self.assertTrue(row["refines"] or not row["guard"])
@@ -95,14 +95,14 @@ class Inventory(unittest.TestCase):
         parts = [d for r,ds in inventory() for d in ds
                  if r["role"] == "disjuncts" and r["id"].startswith("synth_unmerge_")]
         self.assertEqual(len(parts), 13)
-        certs = call("verifyBatch", [dict(dag=d,samples=[]) for d in parts])
+        certs = call("verifyBatch", [dict(dag=d) for d in parts])
         self.assertTrue(all(c["status"] == "proved" for c in certs))
         d = next(d for d in parts if d["inputs"] == [64,64] and len(d["outputs"]) == 8)
         row = [["fedcba9876543210","0000000000000000","0000000000000000"],
                ["ffffffffffffffff","0000000000000000","00000000000000ff"]]
         def check(d):
-            return call("verifyBatch", [dict(dag=d,samples=[row])])[0]
-        values = call("evalBatch", [dict(dag=d,samples=[row])])[0]["rows"][0]["outputs"]
+            return call("checkWitness", [dict(dag=d, witness=row)])[0]
+        values = evaluate(d, row)["outputs"]
         self.assertEqual(values, [[x,x] for x in "10 32 54 76 98 ba dc fe".split()])
         short = dict(d,outputs=d["outputs"][:-1])
         self.assertEqual(check(short)["status"], "unknown")
@@ -120,13 +120,15 @@ class Inventory(unittest.TestCase):
         def row(*xs):
             return [[f"{x:02x}",f"{255-x:02x}",f"{x:02x}"] for x in xs]
         rows = [row(1,7,3), row(1,1,3), row(4,7,3)]
-        job = dict(dag=d, samples=rows)
-        self.assertEqual([x["guard"] for x in call("evalBatch",[job])[0]["rows"]],
+        self.assertEqual([x["guard"] for x in evaluations(d, rows)],
                          [True,False,False])
-        self.assertEqual(call("verifyBatch",[job])[0]["status"], "proved")
+        self.assertEqual(call("verifyBatch",[dict(dag=d)])[0]["status"], "proved")
+        # x ⊆ z ⊆ y. Each negative control violates only the removed inclusion.
         for g in d["guard"][1:]:
-            weaker = dict(job,dag=dict(d,guard=g))
-            self.assertEqual(call("verifyBatch",[weaker])[0]["status"], "refuted")
+            witness = {(2,1):row(4,7,3), (0,2):row(1,1,3)}[tuple(g[2:4])]
+            weaker = dict(dag=dict(d,guard=g), witness=witness)
+            result, = call("checkWitness",[weaker])
+            self.assertEqual((result["status"], result["witness"]), ("refuted", witness))
 
     def test_candidate_prover_change(self):
         from tempfile import TemporaryDirectory
@@ -449,8 +451,8 @@ class Inventory(unittest.TestCase):
             d["nodes"].insert(2, ["G_OR",[1],[["in",1,1],["in",2,1]]])
             d["nodes"][3][2][1] = ["n",2,0]
             d["outputs"][1][1] = ["n",3,0]
-            job = dict(dag=d, samples=[[["0","0","0"],["0","0","0"],["1","0","0"]]])
-            self.assertEqual(call("verifyBatch",[job])[0]["status"], "refuted")
+            job = dict(dag=d, witness=[["0","0","0"],["0","0","0"],["1","0","0"]])
+            self.assertEqual(call("checkWitness",[job])[0]["status"], "refuted")
 
     def test_historical_dags(self):
         from archive import snapshot
@@ -464,19 +466,19 @@ class Inventory(unittest.TestCase):
                 if any(n["op"] == "G_FREEZE" for n in r["source"]["instrs"]):
                     self.assertIsNone(d)
                 if d:
-                    jobs.append(dict(dag=d, samples=[]))
+                    jobs.append(dict(dag=d))
         self.assertEqual(len(jobs), 2364)
         self.assertTrue(any(j["dag"]["guard"][0] == "and" for j in jobs))
         for i in range(0,len(jobs),64):
             batch = jobs[i:i+64]
-            self.assertEqual(call("evalBatch",batch), [dict(rows=[])] * len(batch))
+            self.assertEqual(call("validate",batch), [dict(status="valid")] * len(batch))
 
     def test_witness_miss(self):
-        from coverage_report import witnesses
+        from coverage_report import qualify
         from catalog import carry
         d = carry()
-        witnesses([({}, [d])])
-        # No trial assigns a nonzero value to both operands.
         g = ["and",["ones",32,0],["ones",32,1]]
-        with self.assertRaisesRegex(ValueError,"missing defined witness"):
-            witnesses([({}, [dict(d,guard=g)])])
+        # Missing a registered theorem says nothing about feasibility.
+        item = {}
+        qualify([(item, [dict(d,guard=g)])], {})
+        self.assertEqual(item, {"status":"unverified"})

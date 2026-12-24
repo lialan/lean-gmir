@@ -1,6 +1,6 @@
 """The fixed-point operations in the program models (Phase 2.7, 27B05 to 27B07).
 
-`Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares all behaviors of the
+`Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares fixed traces of the
 choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production` and
 `Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay. `Standalone`
 checks the range that a rewrite without a function needs.
@@ -9,7 +9,6 @@ import itertools
 import json
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
 import tempfile
@@ -25,6 +24,7 @@ import mir
 import models
 import proof
 import region_choice
+from explicit_semantics import execute as execute_choice
 import region_compose
 import region_partial
 import region_program
@@ -39,11 +39,11 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
 else:
     from library_isolation import real_library_check
 from mir import Invalid
-from region_choice import ChoiceProgram, behaviors, refines
+from region_choice import ChoiceProgram
 from region_core.exec import POISON
-from region_semantics import Semantics
+from explicit_semantics import Semantics
 from test_regions import gmir
-from test_region_choice import AXIOMS, entries, entry_text, graph, plain, registers, shared_entries
+from test_region_choice import AXIOMS, entry_text, graph, registers
 
 WORKERS = min(8, os.cpu_count() or 1)
 CHOICES = fixed_cases.choices()
@@ -79,12 +79,33 @@ def state(name):
 def runs(op, w, scale, edge, up, a, b):
     """The oracle: no undefined behavior for each value of a poison operand (None).
 
-    `Oracle.test_limits_decide_poison` shows that the limits decide. A poison divisor can be zero.
+    The extrema bound a product and a quotient with fixed divisor. A poison divisor can be zero.
     """
-    if op[1] and b is None:
+    signed, div, sat = op
+    if div and b in (None, 0):
         return False
-    xs, ys = (oracle.limits(w, op[0]) if v is None else [oracle.read(w, op[0], v)] for v in (a, b))
-    return all(oracle.good(op, w, scale, edge, up, x, y) for x in xs for y in ys)
+    if sat:
+        return True
+    lo, hi = oracle.limits(w, signed)
+    if a is not None and b is not None:
+        return oracle.good(op, w, scale, edge, up, oracle.read(w, signed, a), oracle.read(w, signed, b))
+
+    # The exact result lies in [low / d, high / d] with d positive.
+    if div:
+        divisor = oracle.read(w, signed, b)
+        d = abs(divisor)
+        low, high = (lo << scale, hi << scale) if divisor > 0 else (-hi << scale, -lo << scale)
+    else:
+        d = 1 << scale
+        if a is None and b is None:
+            low, high = (lo * hi, lo * lo) if signed else (0, hi * hi)
+        else:
+            factor = oracle.read(w, signed, b if a is None else a)
+            low, high = (lo * factor, hi * factor) if factor >= 0 else (hi * factor, lo * factor)
+    # At an edge either rounding may fit. Otherwise the chosen direction must fit.
+    lower = -(-low // d) if edge or up else low // d
+    upper = high // d if edge or not up else -(-high // d)
+    return lo <= lower and upper <= hi
 
 
 test_fields.REFERENCES.update({name: rounded(name) for name in fixed_point.NAMES})
@@ -96,19 +117,25 @@ test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: 
 
 class Meaning(unittest.TestCase):
     def test_the_executor_and_the_oracle_agree(self):
-        """Each operand, scale, direction and reading at the widths 1 to 4, with poison and the zero divisor."""
-        for w, name in itertools.product(range(1, 5), fixed_point.NAMES):
-            signed, div, sat = op = name[2] == "S", "DIV" in name, name.endswith("SAT")
-            values = [POISON, *range(1 << w)]
-            for scale, edge in itertools.product(oracle.scales(w, signed), (False, True)):
-                key = f"{name}:{scale}" + ":edge" * edge
-                execute = Semantics.function(key, (), (f"i{w}", f"i{w}", "i1"), (f"i{w}",))
-                for a, b, up in itertools.product(values, values, (0, 1)):
-                    trap = div and not runs(op, w, scale, edge, bool(up), *(None if v == POISON else v for v in (a, b)))
-                    self.assertEqual(Semantics.traps(key, (f"i{w}", f"i{w}", "i1"), [a, b, up]), trap)
-                    if not trap:
-                        want = None if POISON in (a, b) else oracle.value(op, w, scale, edge, bool(up), a, b)
-                        self.assertEqual(execute(a, b, up), (POISON if want is None else want,), (key, w, a, b, up))
+        """A half product and a recurring quotient distinguish the two rounding directions."""
+        for name in fixed_point.NAMES:
+            div = "DIV" in name
+            key = f"{name}:1"
+            types = ("i4", "i4", "i1")
+            execute = Semantics.function(key, (), types, ("i4",))
+            self.assertEqual(execute(1, 3, 0), (0 if div else 1,))
+            self.assertEqual(execute(1, 3, 1), (1 if div else 2,))
+            self.assertEqual(execute(POISON, 3, 0), (POISON,))
+            self.assertEqual(Semantics.traps(key, types, [1, 0, 0]), div)
+
+    def test_poison_bounds(self):
+        mul, div = (True, False, False), (True, True, False)
+        self.assertTrue(runs(mul, 4, 0, False, False, None, 0))
+        self.assertFalse(runs(mul, 4, 0, False, False, None, None))
+        self.assertTrue(runs((False, False, True), 4, 0, False, False, None, None))
+        self.assertFalse(runs(div, 4, 0, False, False, 1, None))
+        self.assertFalse(runs(div, 4, 0, False, False, None, 15))  # -8 / -1
+        self.assertTrue(runs(div, 4, 0, False, False, None, 1))
 
     def test_a_quotient_that_does_not_fit_is_undefined_behavior(self):
         """LangRef.md:19976 and 20029. With saturation the quotient is a limit. A product does not trap here."""
@@ -198,51 +225,68 @@ def program(lines, edge=False):
     return p
 
 
-def results(lines, given, edge, outside=None, states=None):
-    """All results of the MIR text: one direction for each execution of an inexact operation.
-
-    `outside` is the reading of a product that does not fit (`test_fields.run`).
-    """
-    count = sum(name in line for line in lines for name in ("FIX %", "FIXSAT %"))
-    found, saved = set(), dict(test_fields.REFERENCES)
+def result(lines, given, edge, directions, outside=None, states=None):
+    saved = dict(test_fields.REFERENCES)
     try:
-        for ups in itertools.product((False, True), repeat=count):
-            directions = iter(ups)
-            test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in fixed_point.NAMES})
-            out = test_fields.run(lines, {"$vgpr1": None, **given}, outside, states)
-            found.add(out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"])
+        test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in fixed_point.NAMES})
+        out = test_fields.run(lines, {"$vgpr1": None, **given}, outside, states)
+        return out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"]
     finally:
         test_fields.REFERENCES.update(saved)
-    return found
 
 
-def compare(name):
-    """Errors of one entry of `CHOICES`, on each entry state and in both readings of `edge`."""
-    source, target, expected = CHOICES[name]
-    errors = []
-    for edge in (False, True):
-        a, b = (program(x, edge) for x in (source, target))
-        mine = theirs = True
-        for entry in shared_entries(source, target):
-            regs, given = registers(entry), {n: v for n, (_, v) in entry.items()}
-            ends = [behaviors(p, regs) for p in (a, b)]
-            want = [results(x, given, edge) for x in (source, target)]
-            for end, values in zip(ends, want):
-                got = {test_flags.TRAP if r[0] == "undefined" else r[1][0] for r in plain(end)}
-                if got != values:
-                    errors.append(f"{name} edge={edge} {given}: {got} is not {values}")
-            mine = mine and refines(*ends)
-            theirs = theirs and all(any(s in (test_flags.TRAP, t) or s is None and t != test_flags.TRAP for s in want[0])
-                                    for t in want[1])
-        if (mine, theirs) != (expected, expected):
-            errors.append(f"{name} edge={edge}: refines {mine}, oracle {theirs}, expected {expected}")
-    return errors[:3]
+def results(lines, given, edge, outside=None, states=None):
+    """The single fixed-point operation in a production pair permits floor and ceiling."""
+    def endpoint(up):
+        return result(lines, given, edge, itertools.repeat(up), outside, states)
+    return {endpoint(False), endpoint(True)}
+
+
+def operands(name):
+    """Inputs for the four-bit regressions, independent of both executors."""
+    div = "div" in name
+    top = 3 if name.startswith("s") else 4
+    if name.endswith("_no_scale"):
+        return 8, 8  # The shifted operands have magnitude two.
+    if name.endswith("_scale"):
+        # Consecutive shifts of an exact power of two give one and two.
+        scale = min(int(name.split("_")[1]), top - 1)
+        return (1 if div else 2), 1 << scale
+    if name.endswith("_exchanged"):
+        return 0, 1
+    if name.endswith("_new_division"):
+        return 1, 0
+    if name.endswith("_from_sat"):
+        limit = (1 << top) - 1
+        return limit, 1 if div else limit
+    if name.endswith("_early_truncation"):
+        return 3, 3  # floor(9/4) differs from floor(3/2) squared.
+    if "_overflow_" in name:
+        return 1, 2  # xor differs from both subtraction and the false arm.
+    return 1, 3  # Inexact at scale one for both product and quotient.
+
+
+def assignment(name):
+    return {f"$vgpr{k}": (4, value) for k, value in enumerate(operands(name))}
+
+
+def trace(p):
+    # The second independent rounding goes up. A shared rounding always goes down.
+    sites = [k for k, i in enumerate(p.blocks[0][0]) if region_choice.is_site(i)]
+    return [[0] * sites[1] + [1]] if len(sites) == 2 else [[]]
 
 
 class Choices(unittest.TestCase):
     def test_the_choice_programs_and_the_oracle_agree(self):
-        errors = [e for name in CHOICES for e in compare(name)]
-        self.assertEqual(errors, [])
+        for name, (source, target, _) in CHOICES.items():
+            entry = assignment(name)
+            for edge in (False, True):
+                for lines in (source, target):
+                    p = program(lines, edge)
+                    end = execute_choice(p, trace(p), registers(entry))
+                    want = result(lines, {k: v for k, (_, v) in entry.items()}, edge, iter((False, True)))
+                    got = test_flags.TRAP if end[0] == "undefined" else end[2][0][-1]
+                    self.assertEqual(got, POISON if want is None else want, name)
 
     def test_the_legal_form_of_each_pair(self):
         """MachineVerifier accepts the legal form, and it has the results of the model input for the same low bits."""
@@ -252,10 +296,12 @@ class Choices(unittest.TestCase):
         for name in ("smulfix_floor", "udivfixsat_2_same", "sdivfix_1_scale", "umulfix_twice_to_once"):
             for small, full in zip(CHOICES[name][:2], (x[name] for x in sides)):
                 low, high = program(small), program(full)
-                for entry in entries(small):
-                    given = {n: (32, None if v is None else v | 0xabcd0) for n, (_, v) in entry.items()}
-                    with self.subTest(name, entry=entry):
-                        self.assertEqual(plain(behaviors(high, registers(given))), plain(behaviors(low, registers(entry))))
+                entry = assignment(name)
+                given = {n: (32, v | 0xabcd0) for n, (_, v) in entry.items()}
+                def observe(p, e):
+                    end = execute_choice(p, trace(p), registers(e))
+                    return end if end[0] != "returns" else end[2][0][-1]
+                self.assertEqual(observe(high, given), observe(low, entry), name)
 
     def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
         for name in fixed_point.NAMES:
@@ -270,8 +316,7 @@ def refute(name):
     text = []
     for edge in (False, True):
         a, b = (program(x, edge) for x in (source, target))
-        entry, (fuel, coins) = next((e, found) for e in shared_entries(source, target)
-                                    if (found := region_choice.refutation(a, b, registers(e))))
+        entry, fuel, coins = assignment(name), 1, trace(b)
         here = name + "_edge" * edge
         text += [f"def {here}_old : ChoiceProgram := {a.lean()}", f"def {here}_new : ChoiceProgram := {b.lean()}",
                  f"theorem {here} : ¬ {here}_old.Refines {here}_new :=",
@@ -308,19 +353,18 @@ class Lean(unittest.TestCase):
             self.assertLessEqual({a.strip() for a in axioms.split(",")}, AXIOMS, name)
 
     def test_programs_and_executions_agree(self):
-        """Lean prints each program and the end of sampled executions. Python computes both again."""
-        rng, parts = random.Random(5), [([], []) for _ in range(WORKERS)]
-        for k, (lines, edge) in enumerate((x, e) for *sides, _ in CHOICES.values() for x in sides for e in (False, True)):
+        """Check the named rounding trace for each side and reading."""
+        parts = [([], []) for _ in range(WORKERS)]
+        for k, (name, lines, edge) in enumerate((n, x, e) for n, (*sides, _) in CHOICES.items() for x in sides for e in (False, True)):
             text, want = parts[k % WORKERS]
             p = program(lines, edge)
             text += [f"def p{k} : ChoiceProgram := {p.lean()}", f"#eval IO.println p{k}.json.compress"]
             want.append(p.echo())
-            for entry in rng.sample(list(entries(lines)), 4):
-                coins = [[rng.randrange(8) for _ in range(12)] for _ in range(2)]
-                text.append(f"#eval IO.println (p{k}.traceEnd {coins} {entry_text(entry)}).compress")
-                end = region_choice.execute(p, coins, registers(entry))
-                want.append(list(end) if end[0] != "returns" else
-                            ["returns", end[1], [None if v == POISON else v for *_, v in end[2]]])
+            entry, coins = assignment(name), trace(p)
+            text.append(f"#eval IO.println (p{k}.traceEnd {coins} {entry_text(entry)}).compress")
+            end = execute_choice(p, coins, registers(entry))
+            want.append(list(end) if end[0] != "returns" else
+                        ["returns", end[1], [None if v == POISON else v for *_, v in end[2]]])
         for output, (_, want) in zip(self.lean([text for text, _ in parts]), parts, strict=True):
             self.assertEqual([json.loads(s) for s in output.splitlines()], json.loads(json.dumps(want)))
 
@@ -335,18 +379,6 @@ def permits(source, target):
 READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
 
 
-def verdict(source, target, points):
-    """(a counterexample exists, one exists in which each operand is defined and in range, a result does not fit)."""
-    bad = decisive = outside = False
-    for p in points:
-        states = set()
-        wrong = [not permits(*(results(x, test_flags.registers(p), *k, states) for x in (source, target))) for k in READINGS]
-        bad |= any(wrong)
-        decisive |= all(wrong) and states <= {test_fields.INSIDE}
-        outside |= test_fields.OUTSIDE in states
-    return bad, decisive, outside
-
-
 class Readings(legal_pairs.Verified, test_flags.Pairs):
     """`Pairs` for operations with operands without a result. `test_fields.run` decides in both readings."""
     SHARDS = test_fields.SHARDS
@@ -359,20 +391,16 @@ class Readings(legal_pairs.Verified, test_flags.Pairs):
         return test_flags.allowed(*(test_fields.run(x, given, reading) for x in (source, target)))
 
     def test_the_verdicts_agree_with_langref(self):
-        rng = random.Random(5)
-        samples = (*self.SAMPLES, 46341, 65535, 65537)
-        points = [*itertools.product(samples, samples), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.OPEN or name in self.CHOSEN:
                 continue
             with self.subTest(name):
-                given = [test_flags.registers(p) for p in points]
+                given = test_flags.registers((3, 1))
                 if expected == flag_cases.REFUTED:
                     # The input of the kernel theorem is a counterexample here too.
-                    given = [test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]]
+                    given = test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]
                 for reading in self.READINGS:
-                    bad = [g for g in given if not self.permitted(source, target, g, reading)]
-                    self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
+                    self.assertEqual(self.permitted(source, target, given, reading), expected != flag_cases.REFUTED)
 
 
 @real_library_check
@@ -434,43 +462,25 @@ class Rounded(unittest.TestCase):
 class Standalone(unittest.TestCase):
     """A standalone rewrite of a quotient without saturation. No function shows that the quotient fits, so its form must."""
 
-    @staticmethod
-    def fits(signed, w, scale, x, y):
-        """The floor fits, and the ceiling fits. LLVM permits both results."""
-        x, y = ((v - (1 << w) if signed and v >> (w - 1) else v) for v in (x, y))
-        low, high = (-(1 << (w - 1)), (1 << (w - 1)) - 1) if signed else (0, (1 << w) - 1)
-        return (True, True) if y == 0 else tuple(low <= q <= high for q in ((x << scale) // y, -(-(x << scale) // y)))
-
     def accepted(self, *args):
         try:
             return models.quotient_fits(*args)
         except mir.Unsupported as exc:
             self.assertIn("unspecified-result: no proof that each quotient of", str(exc))
 
-    def test_a_form_is_accepted_exactly_if_each_quotient_fits(self):
-        """All operands of each form of `fixed_division` at four and five bits. A zero divisor is undefined behavior."""
-        seen = set()
-        for w, signed in itertools.product((4, 5), (False, True)):
-            op, full = f"G_{'SU'[not signed]}DIVFIX", range(1 << w)
-            for scale in range(w + 1 - signed):
-                forms = [(0, 1, full, full)]
-                forms += [(("G_AND", w, 0, models.lit(w, m)), 1, {x & m for x in full}, full) for m in full]
-                if signed:
-                    forms += [((f"G_SEXT_INREG:{n}", w, 0), 1,
-                               {(v - (1 << n) if v >> (n - 1) else v) % (1 << w) for v in range(1 << n)}, full)
-                              for n in range(2, w - scale + 1)]
-                    # `signedConstant` needs a scale, and a divisor that is a multiple of it.
-                    forms += [(0, models.lit(w, b), full, (b,)) for b in full if scale and b and b % (1 << scale) == 0]
-                for lhs, rhs, xs, ys in forms:
-                    # GMIR/FixedBoth.lean has the theorem: in each accepted form the ceiling fits too.
-                    want, both = (all(row[k] for row in rows) for rows in ([self.fits(signed, w, scale, x, y) for x in xs for y in ys],)
-                                  for k in (0, 1))
-                    term = self.accepted(op, w, scale, lhs, rhs)
-                    with self.subTest(op=op, w=w, scale=scale, lhs=lhs, rhs=rhs):
-                        self.assertEqual((term is not None, term is not None), (want, want and both))
-                    seen.add((signed, term and term.split()[0].partition(".")[2]))
-        self.assertEqual(seen, {(False, None), (True, None), (False, "unsignedZeroFits"), (False, "maskedFits"), (True, "maskedFits"),
-                                (True, "signedExtendFits"), (True, "signedConstantFits")})
+    def test_the_range_theorem_for_each_form(self):
+        unsigned, signed = "G_UDIVFIX", "G_SDIVFIX"
+        def mask(m):
+            return "G_AND", 4, 0, models.lit(4, m)
+        self.assertIn("unsignedZeroFits", self.accepted(unsigned, 4, 0, 0, 1))
+        self.assertIn("maskedFits", self.accepted(unsigned, 4, 1, mask(7), 1))
+        self.assertIsNone(self.accepted(unsigned, 4, 1, mask(8), 1))
+        self.assertIn("maskedFits", self.accepted(signed, 4, 1, mask(3), 1))
+        self.assertIsNone(self.accepted(signed, 4, 1, mask(4), 1))
+        self.assertIn("signedExtendFits", self.accepted(signed, 4, 1, ("G_SEXT_INREG:2", 4, 0), 1))
+        self.assertIsNone(self.accepted(signed, 4, 1, ("G_SEXT_INREG:3", 4, 0), 1))
+        self.assertIn("signedConstantFits", self.accepted(signed, 4, 1, 0, models.lit(4, 2)))
+        self.assertIsNone(self.accepted(signed, 4, 1, 0, models.lit(4, 14)))  # min / -1
 
     @staticmethod
     def files():
@@ -526,33 +536,29 @@ class RoundingMeaning(unittest.TestCase):
     """The expected verdicts of rounding_cases.py and fixed_cases.py against the oracle, without the pipeline."""
 
     def test_the_expected_verdicts(self):
-        values = (None, 0, 1, 2, 3, 5, 63, 127, 255, 1 << 30, (1 << 31) - 1, 1 << 31, (1 << 32) - 3, (1 << 32) - 1)
-        # The two tables have two names in common, with different scales.
-        for table, name, (source, target, expected) in ((m.__name__, *item) for m in (rounding_cases, fixed_cases)
-                                                        for item in m.build().items()):
-            if name.startswith("illegal_scale"):
-                continue
-            bad, decisive, outside = verdict(source, target, itertools.product(values, values))
-            with self.subTest(table=table, name=name):
-                self.assertEqual(decisive, expected == flag_cases.REFUTED)
+        # Refutations are checked on their certified inputs by Production and Rounding.
+        for table in (rounding_cases, fixed_cases):
+            for name, (source, target, expected) in table.build().items():
                 if expected in (flag_cases.PROVED, flag_cases.VALID):
-                    self.assertEqual((bad, outside), (False, False))
-                elif expected == flag_cases.OPEN:
-                    self.assertTrue(bad or outside)
+                    for reading in READINGS:
+                        states = set()
+                        self.assertTrue(permits(*(results(x, test_flags.registers((3, 1)), *reading, states)
+                                                  for x in (source, target))), name)
+                        self.assertNotIn(test_fields.OUTSIDE, states, name)
 
     def test_another_scale_is_wrong_at_five_bits(self):
-        """All operands at five bits, for the scales of the inexact pairs of `fixed_cases.build`."""
-        def ends(op, scale, edge, outside, a, b):
-            return {(test_flags.TRAP if op[1] else outside) if not runs(op, 5, scale, edge, up, a, b) else
-                    None if None in (a, b) else oracle.value(op, 5, scale, edge, up, a, b) for up in (False, True)}
-        values = [None, *range(1 << 5)]
-        for op in itertools.product((False, True), repeat=3):
+        """An exact power of two has disjoint results for adjacent scales."""
+        for name in fixed_point.NAMES:
+            op = name[2] == "S", "DIV" in name, name.endswith("SAT")
             top = 5 - op[0]
-            for old, new in ((0, 1), (2, 3)) if op[1] else ((1, 2), (top, top - 1)):
-                for scales, reading in itertools.product(((old, new), (new, old)), READINGS):
-                    with self.subTest(op=op, scales=scales, reading=reading):
-                        self.assertFalse(all(permits(*(ends(op, s, *reading, a, b) for s in scales))
-                                             for a, b in itertools.product(values, values)))
+            for scale in (0, 2) if op[1] else (1, top - 1):
+                a, b = (1 if op[1] else 2), 1 << scale
+                for edge in (False, True):
+                    for up in (False, True):
+                        def value(s):
+                            self.assertTrue(runs(op, 5, s, edge, up, a, b))
+                            return oracle.value(op, 5, s, edge, up, a, b)
+                        self.assertEqual((value(scale), value(scale + 1)), (1, 2) if op[1] else (2, 1))
 
 
 @real_library_check

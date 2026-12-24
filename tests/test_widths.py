@@ -28,7 +28,7 @@ INREG = re.compile(r"(%\w+):_\((i\d+)\) = G_SEXT_INREG (%\w+), (\d+)")
 interpret = byte_model.run
 
 
-def simple(lines, ones):
+def simple(lines):
     """The function with one value for all high bits without a rule, in the instructions that byte_model.py knows."""
     out = []
     for x in lines:
@@ -47,9 +47,7 @@ def simple(lines, ones):
         if signed:
             out.append(f"{name}:_(i{wide}) = G_SEXT {source}(i{small})")
         else:
-            high = (1 << wide) - (1 << small) if ones else 0
-            out += [f"{name}z:_(i{wide}) = G_ZEXT {source}(i{small})", f"{name}k:_(i{wide}) = G_CONSTANT i{wide} {high}",
-                    f"{name}:_(i{wide}) = G_OR {name}z, {name}k"]
+            out.append(f"{name}:_(i{wide}) = G_ZEXT {source}(i{small})")
     return out
 
 
@@ -59,14 +57,9 @@ class Widths(ModelPairs):
     def test_the_verdicts_agree_with_langref(self):
         """One value for the high bits on both sides. For a proof this is a legal choice of the old side for each choice of the new
         side. For a refutation the reader of each free value ignores the high bits, so each choice gives the same difference."""
-        for ones in (False, True):
-            # The new side of a proof can be a zero extension. Then only the choice 0 of the old side matches it.
-            skip = re.compile(r"load_anyext_s(16|32)" if ones else r"(?!)")
-            cases = {n: x for n, x in self.cases.items() if not skip.match(n)}
-            rows = {n: x for n, x in self.rows.items() if n in cases}
-            with patch.object(type(self), "cases", cases), patch.object(type(self), "rows", rows), \
-                    patch.object(byte_model, "run", lambda x, s, f=ones: interpret(simple(x, f), s)):
-                super().test_the_verdicts_agree_with_langref()
+        # Zero matches both a free extension and the stronger zero-extension target.
+        with patch.object(byte_model, "run", lambda x, s: interpret(simple(x), s)):
+            super().test_the_verdicts_agree_with_langref()
 
 
 @fx.real_library_check

@@ -1,7 +1,6 @@
 {
  "body": {
   "object": {
-   "differentialInputs": "int",
    "limits": {
     "object": {
      "bytes": "int",
@@ -27,5 +26,5 @@
  },
  "defs": {},
  "revision": 1,
- "schema": "Budget/v1"
+ "schema": "Budget/v2"
 }

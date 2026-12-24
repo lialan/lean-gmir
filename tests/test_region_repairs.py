@@ -97,6 +97,7 @@ class Capture(unittest.TestCase):
             self.assertEqual(len(c.goals()), 1)
         self.assertEqual(case_of([cmp("intpred(ult), %x, %y"), cmp("intpred(bad), %y, %x")]).goals(), [])
 
+    @real_library_check
     def test_no_whole_rewrite(self):
         s = fx.saved("chain-n100")
         texts = [s["before"], s["after"]]
@@ -107,6 +108,12 @@ class Capture(unittest.TestCase):
             self.assertEqual(len(add.call_args.args), 6)
             self.assertIsNone(add.call_args.args[-1])
         c = case_of([fx.module({"f": b}) for b in fx.pairs()["suffix_mask"]])
+        self.assertEqual(c.clock.retries, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = regions.Batch(Path(tmp), "diff", cache=False)
+            c = batch.add(c.texts, c.name, c.capture, c.comparison, lambda row: None)
+            batch.finish()
+            self.assertEqual(c.summary()[0], "PROVED")
         self.assertGreater(c.clock.row("test")["retry_count"], 0)
         self.assertGreater(c.clock.retry_seconds, 0)
 
@@ -115,6 +122,13 @@ class Evidence(unittest.TestCase):
     def save(self, case, directory):
         for text in case.texts:
             cap.store(directory, text.encode())
+        if case.goals():
+            # The first cut can have smaller obligations. Run the real rounds
+            # before checking the limit of the released cut.
+            batch = regions.Batch(directory, "diff", cache=False)
+            batch.cases.append((case, lambda row: None, None))
+            batch.finish()
+            return next((directory / "evidence").glob("*"))
         case.settle({})
         case.write(directory / "result", directory)
         return directory / "result"
@@ -219,7 +233,7 @@ class Evidence(unittest.TestCase):
             for i, case in enumerate((unknown, unstable)):
                 for text in case.texts:
                     cap.store(out, text.encode())
-                case.settle({})
+                fx.prove_local(case, out)
                 case.write(out / "evidence" / f"extra-{i}", out)
             rejected = gmir("replay", "--evidence", out, "--strict")
             self.assertNotEqual(rejected.returncode, 0)

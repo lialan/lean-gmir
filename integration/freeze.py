@@ -1,10 +1,9 @@
-"""Freeze pilot identities, limits and randomized paired solver timings."""
+"""Freeze pilot identities, limits and fixed-order paired solver timings."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import random
 import resource
 import subprocess
 import sys
@@ -49,16 +48,15 @@ if __name__ == "__main__":
     files = [*ROOT.glob("integration/*.patch"), *ROOT.glob("tests/mir/*"),
              patched/TOOL/"rules.json", patched/TOOL/"joint/rules.json",
              out/"plugin/bin/llc", ROOT/"lean-toolchain"]
-    cfg = dict(pin=PIN, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde", seed=17,
+    cfg = dict(pin=PIN, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde",
                target="gfx1100", stage="prelegalizer", timeoutMs=10000,
                python=sys.version, z3=z3.get_full_version(), affinity=sorted(os.sched_getaffinity(0)),
                platform=platform.platform(), inputs={str(p.relative_to(ROOT)): digest(p) for p in files},
                clients=[str(p.relative_to(patched)) for p in patched.glob("tools/**/*.py")
                         if "z3" in p.read_text()],
                measurements=[])
-    rng = random.Random(cfg["seed"])
     for pair in range(5):
-        for tree in rng.sample([patched, raw], 2):
+        for tree in (patched, raw):
             result = subprocess.check_output([sys.executable, __file__, tree], timeout=90)
             cfg["measurements"].append(dict(pair=pair, tree=tree.name, **json.loads(result)))
     (out/"baseline.json").write_text(json.dumps(cfg, indent=2))

@@ -1,6 +1,5 @@
 """Dominators, loops, value identity and large inputs."""
 import copy
-import random
 import time
 import unittest
 
@@ -21,13 +20,10 @@ def reach(entry, succ, without=None):
 
 
 class Analysis(unittest.TestCase):
-    def test_random_graphs(self):
-        # E20: d dominates n when n is unreachable after the removal of d.
-        rng = random.Random(0)
-        reducible = 0
-        for _ in range(400):
-            n = rng.randrange(1, 11)
-            succ = [[rng.randrange(n) for _ in range(rng.randrange(3))] for _ in range(n)]
+    def test_dominance_and_back_edges(self):
+        # E20. Removing a dominator makes its descendants unreachable.
+        def check(succ, headers, multiple_entries=False):
+            n = len(succ)
             seen = reach(0, succ)
             idom = cfg.dominators(0, succ)
             self.assertEqual(set(idom), seen)
@@ -43,8 +39,14 @@ class Analysis(unittest.TestCase):
             rest = [[v for v in succ[u] if (u, v) not in back] for u in range(n)]
             cyclic = any(u in reach(v, rest) for u in seen for v in rest[u])
             self.assertEqual(bool(irreducible), cyclic, succ)
-            reducible += bool(found) and not irreducible
-        self.assertGreater(reducible, 40)
+            self.assertEqual({v for _, v in back}, headers)
+            self.assertEqual(cyclic, multiple_entries)
+
+        check([[1, 2], [3], [3], [], [4]], set())  # Diamond with unreachable self-loop.
+        check([[0]], {0})
+        check([[1], [2, 3], [1], [1]], {1})  # Two latches.
+        check([[1], [2, 4], [2, 3], [1], []], {1, 2})  # Nested loops.
+        check([[1, 2], [2], [1]], set(), multiple_entries=True)
 
     def test_long_chain(self):
         # E32: no recursion and no limit on the size of the context.

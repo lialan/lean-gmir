@@ -1,15 +1,11 @@
 """Compare the Lean evaluator to the pinned compiler's constant folds."""
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 
-from applications import digest as file_digest
-from candidates import CHUNK, proof_identity, prove
 from catalog import bits, literal
 from coverage_report import OUT
-from replay import sample
-from worker import call, canonical, digest, exchange, require, unique
+from worker import canonical, require
 
 OPS = {"G_" + op for op in """
     ADD SUB MUL AND OR XOR SHL LSHR ASHR TRUNC ZEXT SEXT SMIN SMAX UMIN UMAX
@@ -46,66 +42,6 @@ PROBES = STATUS | NON_STRICT | UNARY_FP | {
 """.split()}
 
 
-def probe(name, rows):
-    jobs = []
-    for row in rows:
-        operands = []
-        for encoded in row["ops"]:
-            w, x = encoded.split(":")
-            operands.append([int(w),bits(int(w), number(int(w),x))])
-        require(("rm" in row) == name.startswith("G_STRICT_") and
-                ("status" in row) == (name in STATUS), "fold environment")
-        jobs.append([name,row.get("rm",1),row["w"],row.get("pred",row.get("imm")),
-                     row.get("res",0),operands])
-    for i in range(0,len(jobs),4096):
-        requests = [("evalPinnedFold",jobs[j:j+128]) for j in range(i,min(i+4096,len(jobs)),128)]
-        results = (r for batch in exchange(requests) for r in batch)
-        for row, got in zip(rows[i:i+4096],results,strict=True):
-            w, expected = row["w"], row["out"]
-            want = None if expected is None else bits(w,number(w,expected))
-            require(type(got) is list and len(got) == 2 and got[0] == want and
-                    ("status" not in row or got[1] == row["status"]),
-                    f"{name} {row} evaluated to {got}")
-    return len(rows)
-
-
-def compare(name, rows):
-    if name in PROBES:
-        return probe(name, rows)
-    if name not in OPS:
-        return 0
-    groups = defaultdict(list)
-    for row in rows:
-        args = [op.split(":") for op in row["ops"]]
-        ws = tuple(int(w) for w, _ in args)
-        w = row["w"]
-        slot = row.get("res", 0)
-        widths = [ws[0],1] if name in OVERFLOW else [w]
-        require(0 <= slot < len(widths) and w == widths[slot], "fold result")
-        op = name
-        if name in ("G_SEXT_INREG", "G_IS_FPCLASS"):
-            op += ":" + str(row["imm"])
-        if name == "G_FCMP":
-            op += ":" + row["pred"]
-        groups[op,ws,tuple(widths),slot].append(row)
-
-    checked = 0
-    for (op,ws,widths,slot), cases in groups.items():
-        args = [["in",i,w] for i,w in enumerate(ws)]
-        ref = ["n",0,slot]
-        dag = dict(inputs=ws, nodes=[[op,widths,args]], guard=["true"], outputs=[[ref,ref]])
-        samples = [[sample(w, number(w, s.split(":")[1])) for w,s in zip(ws,row["ops"])]
-                   for row in cases]
-        result, = call("evalBatch", [dict(dag=dag,samples=samples)])
-        for case, result_row in zip(cases,result["rows"],strict=True):
-            w, expected = case["w"], case["out"]
-            want = "poison" if expected is None else bits(w, number(w,expected))
-            got = result_row["outputs"][0][0]
-            require(got == want, f"{name} {case} evaluated to {got}")
-            checked += 1
-    return checked
-
-
 MULTI = OVERFLOW | {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
 DIVISION = {"G_"+s+op for s in "SU" for op in ("DIV","REM","DIVREM")}
 CONVERSIONS = {"G_FPEXT","G_FPTRUNC","G_FPTOSI_SAT","G_FPTOUI_SAT"}
@@ -117,7 +53,7 @@ CLOSED = OPS | MULTI | DIVISION | CONVERSIONS | TRUNCATING | {"G_" + op for op i
 
 
 def fold_jobs(name, rows):
-    """Keep every defined FP conversion to integer and resize, sample other signatures."""
+    """Produce an equality for every supplied defined result."""
     if name not in CLOSED or name in DIVISION:
         return
     groups = defaultdict(dict)
@@ -132,68 +68,17 @@ def fold_jobs(name, rows):
         require(type(slot) is int and slot not in slots, "duplicate fold result")
         slots[slot] = literal(row["w"], number(row["w"], row["out"]))
 
-    chosen = {}
     for (xs, imm, _), slots in groups.items():
         require(slots.keys() == ({0,1} if name in MULTI else {0}), "incomplete fold results")
         args = [literal(int(w), number(int(w), x)) for w,x in (s.split(":") for s in xs)]
         outs = [slots[i] for i in range(len(slots))]
         widths = [x[1] for x in outs]
         op = name if imm is None else f"{name}:{imm}"
-        signature = op, xs if name in CONVERSIONS | TRUNCATING else tuple(x[1] for x in args), tuple(widths)
-        # Prefer nonzero examples with distinct operands over all-zero identities.
-        score = sum(int(x[2],16) != 0 for x in args + outs), len(set(xs))
-        if signature in chosen and chosen[signature][0] >= score:
-            continue
         # The literal-to-node direction also rules out a poison result.
         pairs = [[x, ["n",0,i]] for i,x in enumerate(outs)]
         dag = dict(nodes=[[op,widths,args]], inputs=[], guard=["true"],
                    outputs=pairs + [p[::-1] for p in pairs])
-        chosen[signature] = score, dag
-    for _, dag in chosen.values():
         yield dag
-
-
-def division_jobs(samples):
-    """Check both DIVREM slots against llc's separate DIV and REM results."""
-    for prefix in ("G_U","G_S"):
-        div, rem = prefix+"DIV", prefix+"REM"
-        for q, r in zip(samples[div],samples[rem],strict=True):
-            w = q["w"]
-            require(q.keys() == r.keys() == {"w","ops","out"} and
-                    type(w) is int and w == r["w"] and len(q["ops"]) == 2 and
-                    q["ops"] == r["ops"] and
-                    (q["out"] is None) == (r["out"] is None), "unpaired division")
-            args = []
-            for operand in q["ops"]:
-                width, x = operand.split(":")
-                require(int(width) == w, "division width")
-                args.append(literal(w,number(w,x)))
-            if q["out"] is None:
-                continue
-            nodes = [[div,[w],args], [rem,[w],args], [div+"REM",[w,w],args]]
-            values = [literal(w,number(w,row["out"])) for row in (q,r)]
-            outputs = []
-            for refs in ((["n",0,0],["n",1,0]), (["n",2,0],["n",2,1])):
-                for value, ref in zip(values,refs,strict=True):
-                    outputs.extend([[value,ref],[ref,value]])
-            yield dict(nodes=nodes,inputs=[],guard=["true"],outputs=outputs)
-
-
-def check_closed(jobs):
-    names = {op.partition(":")[0] for d in jobs for op,_,_ in d["nodes"]}
-    casts = [d for d in jobs if d["nodes"][0][0] in CONVERSIONS]
-    require(len(casts) == len({canonical(d) for d in casts}) == 2004, "conversion inventory")
-    for name, expected in [("G_FPTOSI",455),("G_FPTOUI",302)]:
-        conversions = [d for d in jobs if d["nodes"][0][0] == name]
-        require(len(conversions) == len({canonical(d) for d in conversions}) == expected, name)
-    require(names == CLOSED and len(jobs) == 3388, "closed fold inventory")
-    for i in range(0,len(jobs),CHUNK):
-        batch = jobs[i:i+CHUNK]
-        replies = call("evalBatch", [dict(dag=d,samples=[[]]) for d in batch])
-        for dag, reply in zip(batch,replies,strict=True):
-            row, = reply["rows"]
-            require(row["guard"] is True and row["refines"] is True, f"fold mismatch {dag}")
-    return prove(jobs)
 
 
 def floating_jobs(name, rows):
@@ -273,7 +158,7 @@ INTEGER_PROBES = PROBES - STATUS - NON_STRICT - UNARY_FP - CONVERSIONS - {
 
 
 def scalar_jobs(name, rows):
-    """Replay each remaining sample through its original evaluator."""
+    """Replay each supplied literal through its original evaluator."""
     require(name in OPS | INTEGER_PROBES, "scalar opcode")
     fields = {"ops","w","out"}
     if name in MULTI:
@@ -341,95 +226,3 @@ run_cmd do
                           capture_output=True, cwd=OUT.parent, timeout=90)
     require(proc.returncode == 0 and proc.stdout == f"checked {len(statements)}\n" and not proc.stderr,
             label + " proof failed: " + (proc.stdout + proc.stderr)[:1024])
-
-
-def validate(counts):
-    sampled = set()
-    for name, row in counts.items():
-        n = row["samples"]
-        require(type(n) is int and n >= 0 and row["checked"] == n and
-                row["statuses"] == (n if name in STATUS else 0), "fold coverage " + name)
-        if n:
-            sampled.add(name)
-    total = sum(r["checked"] for r in counts.values())
-    statuses = sum(r["statuses"] for r in counts.values())
-    require(len(counts) == 189 and total == 150123 and statuses == 58320 and
-            sampled == OPS | PROBES, "fold inventory")
-    return total, statuses, sorted(counts.keys() - sampled)
-
-
-def collect():
-    initial = proof_identity()
-    binary = OUT / "plugin/bin/llc"
-    data = subprocess.check_output([binary, "-mtriple=amdgcn-amd-amdhsa", "-x", "mir",
-        "-run-pass=gisel-egraph-combiner", "-gisel-egraph-print-ops",
-        "-gisel-egraph-print-op-samples", "-o", "/dev/null", "-"],
-        input=b"---\nname: f\nbody: |\n  bb.0:\n...\n", timeout=30)
-    table = json.loads(data, object_pairs_hook=unique)
-    require(table['version'] == 1, 'fold version')
-    counts = {}
-    jobs = []
-    strict, ordinary, unary, scalar, integer = [], [], [], [], []
-    for entry in table["operators"]:
-        name = entry["name"]
-        rows = entry.get("samples", [])
-        require(name not in counts, "duplicate operator")
-        counts[name] = dict(samples=len(rows), checked=compare(name, rows),
-                            statuses=sum("status" in r for r in rows) if name in STATUS else 0)
-        jobs.extend(fold_jobs(name, rows))
-        observations = floating_jobs(name, rows)
-        if name in OPS:
-            scalar.extend(scalar_jobs(name,rows))
-        elif name in INTEGER_PROBES:
-            integer.extend(scalar_jobs(name,rows))
-        elif name in UNARY_FP:
-            unary.extend(unary_jobs(name, rows))
-        elif name in NON_STRICT:
-            # The compiler repeats 42 FLDEXP samples. Prove every occurrence.
-            expected = 8232 if name in ("G_FMA","G_FMAD") else 1008 if name == "G_FLDEXP" else 588
-            distinct = 966 if name == "G_FLDEXP" else expected
-            require(len(observations) == expected and len(set(observations)) == distinct,
-                    "non-strict fold inventory " + name)
-            ordinary.extend(observations)
-        else:
-            strict.extend(observations)
-    checked, statuses, _ = validate(counts)
-    pairs = list(division_jobs({e["name"]:e.get("samples",[]) for e in table["operators"]}))
-    require(len(pairs) == 358, "paired division inventory")
-    jobs.extend(pairs)
-    require(len(set(strict)) == len(strict) == 92394, "strict fold inventory")
-    require(len(set(ordinary)) == 25074 and len(ordinary) == 25116, "non-strict fold inventory")
-    require(len(unary) == len(set(unary)) == 5010 and
-            sum(s.endswith(".ok none") for s in unary) == 1647, "unary fold inventory")
-    require(len(scalar) == len(set(scalar)) == 23075 and
-            len(integer) == len(set(integer)) == 2524, "scalar fold inventory")
-    casts = sum(counts[name]["checked"] for name in CONVERSIONS)
-    require(casts == 2004 and sum(map(len,(strict,ordinary,unary,scalar,integer))) + casts == checked,
-            "incomplete fold proofs")
-    # Always regenerate source from the compiler dump, never from cached proofs.
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for group, module, label, size in [
-                (strict,"GMIR.FloatingFold","strict fold",512),
-                (ordinary,"GMIR.FloatingFold","non-strict fold",512),
-                (unary,"GMIR.FoldRequest","unary fold",512),
-                (scalar,"GMIR.Quote","scalar fold",256),
-                (integer,"GMIR.IntegerFold","integer fold",256)]:
-            chunks = (group[i:i+size] for i in range(0,len(group),size))
-            list(pool.map(lambda batch: check_observations(batch,module,label),chunks))
-    print(len(scalar), "scalar DAG and", len(integer), "integer probe proofs")
-    print(len(unary), "unary FP proofs including absent folds")
-    print(len(ordinary), "non-strict FP result proofs")
-    print(len(strict), "strict FP result proofs including", statuses, "exception masks")
-    proofs = check_closed(jobs)
-    require(initial == proof_identity(), "changed fold checker")
-    print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")
-    print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
-    return dict(**initial,compiler=file_digest(binary),dump=digest(table),
-                counts=counts,proofs=proofs,strictProofs=strict, nonStrictProofs=ordinary,
-                unaryProofs=unary, scalarProofs=scalar, integerProofs=integer, conversionProofs=casts)
-
-
-if __name__ == "__main__":
-    path = OUT / "folds.json"
-    path.unlink(missing_ok=True)
-    path.write_bytes(canonical(collect()))

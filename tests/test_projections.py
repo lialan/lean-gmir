@@ -4,8 +4,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from projections import projections, verify
-from replay import sample
-from worker import call
+from replay import binding
+from test_worker import call
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -32,15 +32,15 @@ class Projections(unittest.TestCase):
     def test_independent_edges(self):
         src = ("G_SUB",8,PHI,("G_PHI",8,F,X,Y))
         rows = list(projections([1,8,8,1], {**PREDS,3:["a","b"]}, src, ZERO))
-        jobs = [dict(dag=d,samples=[[sample(8,7),sample(8,9)]]) for _,d in rows]
-        self.assertEqual([r["rows"][0]["refines"] for r in call("evalBatch",jobs)],
+        jobs = [dict(dag=d,inputs=[binding(8,7),binding(8,9)]) for _,d in rows]
+        self.assertEqual([r["refines"] for r in call("eval", jobs)],
                          [True,False,False,True])
 
     def test_poison_other_edge(self):
         dst = ("G_OR",8,("G_AND",8,X,Y),X)
         rows = list(projections([1,8,8], PREDS, PHI, dst))
-        jobs = [dict(dag=d,samples=[[sample(8,7),["poison","00","00"]]]) for _,d in rows]
-        self.assertEqual([r["rows"][0]["refines"] for r in call("evalBatch",jobs)], [False,True])
+        jobs = [dict(dag=d,inputs=[binding(8,7),["poison","00","00"]]) for _,d in rows]
+        self.assertEqual([r["refines"] for r in call("eval", jobs)], [False,True])
 
     def test_reject(self):
         for src, dst in [(PHI,E), (PHI,PHI), (("G_SUB",8,PHI,PHI),ZERO),

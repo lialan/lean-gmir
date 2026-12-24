@@ -7,7 +7,6 @@ operation, format and number of lanes are in tests/test_float_matrix.py.
 """
 import json
 from pathlib import Path
-import random
 import re
 import sys
 import unittest
@@ -23,7 +22,8 @@ import region_graph
 from float_core_ledger import AXIOM_LISTS, BITS, CASES, FROZEN, LEDGER, REFUSED, WAITS
 from float_pairs import ROOT, lanes
 from mir import Invalid
-from region_choice import behaviors, refines
+from region_choice import refines
+from explicit_semantics import behaviors
 from region_float import Env, Unsupported, program_of
 from region_program import location
 from region_vector import place
@@ -83,8 +83,20 @@ def returned(lines, inputs, k=0):
 class Model(float_pairs.Model, unittest.TestCase):
     CASES = cases
 
-    def points(self, lines, rng):
-        return ((x,) for x in float_text_model.inputs(lines, rng, self.COUNT))
+    @staticmethod
+    def state(name, old):
+        if name in cases.WITNESS:
+            return (stated(old, cases.WITNESS[name]),)
+        # The two zeros compare equal with different bits. Lane 1 carries a signaling NaN.
+        values = {"$vgpr0": 0x7C018000, "$vgpr1": 0x3C000000,
+                  "$vgpr0_vgpr1": 0xBF80000080000000, "$vgpr0_vgpr1_vgpr2_vgpr3": 0x80000000}
+        if name == "add_nnan_v2f32":
+            values["$vgpr0_vgpr1"] = 0x7FC0000000000000
+        if name == "nnan_is_for_one_lane":
+            values["$vgpr0_vgpr1"] = 0x3F8000007FC00000
+        if name.startswith("splat"):
+            values["$vgpr0"] = 0x7C01
+        return ({r: values[r] for r in re.findall(r"= COPY (\$\w+)", "\n".join(old))},)
 
     def test_the_witnesses(self):
         """Each wrong pair with a choice has a stated input, and the wrong lane has a stated index."""
@@ -124,16 +136,13 @@ class Import(unittest.TestCase):
                 program(lines)
 
     def test_pairs(self):
-        """The executor of the product and the independent model agree on each input, not only on the final answer."""
+        """The imported program has the same answer on the named state, including a poison lane."""
         for name, (old, new, *_) in {**cases.BITS, **cases.CHOICES, **cases.OPEN}.items():
-            sides, rng = [program(x).at(Env()) for x in (old, new)], random.Random(9)
-            points = [*float_text_model.inputs(max(old, new, key=len), rng, 60 if name not in cases.CHOICES else 12)]
-            if name in cases.WITNESS:
-                points.append(stated(old, cases.WITNESS[name]))
-            for x in points:
-                with self.subTest(name=name, x=x):
-                    found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
-                    self.assertEqual(found, float_text_model.refines(old, new, x))
+            sides = [program(x).at(Env()) for x in (old, new)]
+            x = {"$vgpr0": (None, 0x7C01)} if name in cases.OPEN else Model.state(name, old)[0]
+            with self.subTest(name=name, x=x):
+                found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
+                self.assertEqual(found, float_text_model.refines(old, new, x))
 
     def test_each_lane_has_a_choice_and_a_copy_has_none(self):
         """29D03: the number of sites in the imported program."""
@@ -153,10 +162,14 @@ class Production(float_pairs.Pairs, unittest.TestCase):
             inputs = lanes(rows[name]["function"]["inputs"])
             found = wrong_lanes(old, new, inputs)
             self.assertEqual([k for k, _, _ in found], [cases.WRONG_LANE[name]], (name, inputs))
-            # The report has the index of the lane and the bits of both sides.
-            witness, = rows[name]["witnesses"]
-            self.assertEqual([(witness["slot"], witness["old"], witness["new"])], found, (name, witness))
-            self.assertEqual(lanes(witness["inputs"]), inputs, name)
+            # Check the bits independently on the exact entry of the replayed function proof.
+            results = []
+            for lines in (old, new):
+                (kind, _, outputs), = behaviors(program(lines).at(Env()), entry(lines, inputs))
+                self.assertEqual(kind, "returns", name)
+                results.append([value for _, _, value in outputs])
+            self.assertEqual([(k, x, y) for k, (x, y) in enumerate(zip(*results, strict=True)) if x != y],
+                             found, (name, inputs))
 
     def test_verdicts_0(self):
         self.located(self.share(0, 3))

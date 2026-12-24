@@ -118,7 +118,7 @@ def build():
     pair("merge_local", halves.replace("%p", "%l"), "store i32 %x, %l", PROVED, None)
     # The poison value of one half makes the merged value poison. The source writes the other half.
     pair("merge_values", two, mix + "%zl = zext i32 %lo\n%zh = zext i32 %hi\n%sl = shl i32 %zh, 16\n%v = or i32 %zl, %sl\nstore i32 %v, %p",
-         OPEN, None)
+         REFUTED, None)
     # Only 2-byte alignment: a range with the last and the first bytes of the space is an entry state of the claim.
     pair("merge_weak", HALVES + "store i16 %lo, %p\nstore i16 %hi, %a2\n", "store i32 %x, %p, align 2", OPEN, None)
     pair("merge_weak_local", (HALVES + "store i16 %lo, %p\nstore i16 %hi, %a2\n").replace("%p", "%l"),

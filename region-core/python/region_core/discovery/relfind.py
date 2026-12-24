@@ -7,19 +7,13 @@ cut pair a relation in the closed typed syntax of `RegionCore.Relation`, the
 enabling condition of every arc combination that leaves a cut, an optional
 old-side rank, and an attempt log. `lean_file` renders a solution as a Lean
 file that proves `FunctionRefines` (and `FunctionTotal` when the rank is
-requested) for all inputs. Lean decides; nothing here is trusted.
+requested) for all inputs. Only Lean checks the final theorem.
 
-Method:
-* needs: backward liveness from the observations and the branch conditions,
-  with the bit view (`r & C`) that each consumer reads;
-* candidates: the null space of the sampled states at each cut (old features
-  first, so that each row solves one old value), split by the valuation of the
-  live Boolean registers, which gives guarded atoms;
-* samples only propose and refute (`need-weaker-interface` with a witness);
-* a bounded pre-filter runs every arc from every state of a small boundary
-  domain that satisfies the relation. A state from which no valid arc leaves is
-  a coverage hole (`need-stronger-fact`); the facts of the unique valid arc
-  combination close it. No combination: unresolved.
+Backward liveness identifies the bit view (`r & C`) of each consumer.
+Symbolic transfers, affine closure, branch predicates and memory address
+forms supply the relations. Eliminate conjuncts that fail initialization
+or preservation, then check coverage and observations. A symbolic model
+of unequal observations requires its own Lean proof of non-refinement.
 
 The IR. A program text:
 
@@ -39,24 +33,20 @@ The IR. A program text:
       ret a
 """
 import hashlib
-import itertools
 import json
-import os
-from fractions import Fraction
+from tempfile import TemporaryDirectory
+import re
 from pathlib import Path
-import random
 import subprocess
 import time
 
-W = 32
-M32 = (1 << W) - 1
+from . import modular
+from .logic import Limit, Logic
+from .modular import W, M32
+
 FAILURES = ("need-stronger-fact", "need-weaker-interface", "missing-source", "try-other-cut",
             "needs-expansion", "verifier-limit")
-BUDGET = dict(iterations=12, pathSteps=64, runSteps=4000, states=3000, leanSeconds=300, candidates=400)
-
-
-class Limit(Exception):
-    """The budget ran out."""
+BUDGET = dict(iterations=12, pathSteps=64, nodes=250000, leanSeconds=300, candidates=400)
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +160,7 @@ class Prog:
 
 def subst(e, env):
     if e[0] in ("v", "o", "n"):
-        return env.get(e[1] if e[0] == "v" else e, e) if e[0] == "v" else env.get(e, e)
+        return env.get(e[1] if e[0] == "v" else e, e)
     if e[0] == "c":
         return e
     return (e[0],) + tuple(subst(x, env) if isinstance(x, tuple) else x for x in e[1:])
@@ -194,102 +184,7 @@ def leaves(e):
 
 
 # ---------------------------------------------------------------------------
-# Concrete semantics. Memory is a pair (base, writes) with base an int seed.
-
-def mem_read(m, a):
-    base, writes = m
-    for x, v in reversed(writes):
-        if x == a:
-            return v
-    x = ((base * 0x9E3779B1) ^ (a * 0x85EBCA6B) ^ 0x5bd1e995) & M32
-    x ^= x >> 13
-    x = (x * 0xC2B2AE35) & M32
-    return x ^ (x >> 16)
-
-
-def ev(e, env):
-    k = e[0]
-    if k in ("v", "o", "n"):
-        return env[e[1] if k == "v" else e]
-    if k == "c":
-        return e[1]
-    if k == "add":
-        return (ev(e[1], env) + ev(e[2], env)) & M32
-    if k == "sub":
-        return (ev(e[1], env) - ev(e[2], env)) & M32
-    if k == "and":
-        return ev(e[1], env) & ev(e[2], env)
-    if k == "xor":
-        return ev(e[1], env) ^ ev(e[2], env)
-    if k == "sel":
-        return ev(e[2], env) if ev(e[1], env) else ev(e[3], env)
-    if k == "eq":
-        return ev(e[1], env) == ev(e[2], env)
-    if k == "band":
-        return ev(e[1], env) and ev(e[2], env)
-    if k == "bnot":
-        return not ev(e[1], env)
-    if k == "load":
-        return mem_read(ev(e[1], env), ev(e[2], env))
-    if k == "store":
-        base, writes = ev(e[1], env)
-        return (base, writes + ((ev(e[2], env), ev(e[3], env)),))
-    raise ValueError(k)
-
-
-def mem_norm(m):
-    base, writes = m
-    last = {}
-    for a, v in writes:
-        last[a] = v
-    return (base, tuple(sorted((a, v) for a, v in last.items() if v != mem_read((base, ()), a))))
-
-
-def same(x, y):
-    if isinstance(x, tuple) and isinstance(y, tuple) and len(x) == 2 and isinstance(x[1], tuple):
-        return mem_norm(x) == mem_norm(y)
-    return x == y
-
-
-def step(prog, b, env):
-    """One block. Returns ('next', block, env) or ('done', obs)."""
-    benv, term = prog.summary[b]
-    if term[0] == "ret":
-        return ("done", tuple(ev(e, env) for e in term[1]))
-    new = {r: ev(benv[r], env) for r in prog.regs}
-    if term[0] == "jmp":
-        return ("next", term[1], new)
-    return ("next", term[2] if ev(term[1], env) else term[3], new)
-
-
-def run_to(prog, b, env, target, hit, limit):
-    """Move at least one step and stop at the `hit`-th arrival at `target`.
-    Returns (block sequence, env) or None if the run returns, runs out, or
-    passes its own start block again (a leg ends at the first cut it meets)."""
-    seq, hits, start = [b], 0, b
-    for _ in range(limit):
-        r = step(prog, b, env)
-        if r[0] == "done":
-            return None
-        _, b, env = r
-        seq.append(b)
-        if b == start and b != target:
-            return None
-        if b == target:
-            hits += 1
-            if hits == hit:
-                return seq, env
-    return None
-
-
-def run_all(prog, b, env, limit):
-    for _ in range(limit):
-        r = step(prog, b, env)
-        if r[0] == "done":
-            return r[1]
-        _, b, env = r
-    return None
-
+# Symbolic transfers
 
 def follow(prog, seq, side, env0=None):
     """Symbolic execution along a block sequence from tagged cut variables.
@@ -314,24 +209,7 @@ def subst_v(e, sub):
 
 
 # ---------------------------------------------------------------------------
-# Needs: liveness with bit views, specialised to a valuation of Boolean inputs
-
-def specialise(e, cls):
-    if e[0] == "v":
-        return ("c", cls[e[1]]) if e[1] in cls else e
-    if e[0] == "c":
-        return e
-    args = tuple(specialise(x, cls) if isinstance(x, tuple) else x for x in e[1:])
-    if e[0] == "band" and args[0][0] == "c" and args[1][0] == "c":
-        return ("c", args[0][1] and args[1][1])
-    if e[0] == "band" and ("c", False) in args:
-        return ("c", False)
-    if e[0] == "bnot" and args[0][0] == "c":
-        return ("c", not args[0][1])
-    if e[0] == "sel" and args[0][0] == "c":
-        return args[1] if args[0][1] else args[2]
-    return (e[0],) + args
-
+# Needs: liveness with bit views
 
 def uses(e, acc, mask=M32):
     """Collect the bits of each variable that `e` reads."""
@@ -348,24 +226,14 @@ def uses(e, acc, mask=M32):
     return acc
 
 
-def live(prog, cls=None):
+def live(prog):
     """Live-in views of every block: register -> mask of read bits."""
-    cls = cls or {}
-    summ = {}
-    for b in prog.order:
-        benv, term = prog.summary[b]
-        benv = {r: specialise(e, cls) for r, e in benv.items()}
-        if term[0] == "br":
-            term = ("br", specialise(term[1], cls)) + term[2:]
-        elif term[0] == "ret":
-            term = ("ret", [specialise(e, cls) for e in term[1]])
-        summ[b] = (benv, term)
     lin = {b: {} for b in prog.order}
     changed = True
     while changed:
         changed = False
         for b in reversed(prog.order):
-            benv, term = summ[b]
+            benv, term = prog.summary[b]
             acc = {}
             if term[0] == "ret":
                 for e in term[1]:
@@ -386,9 +254,6 @@ def live(prog, cls=None):
                     acc[r] = acc.get(r, 0) | m
                 else:
                     uses(e if m == M32 else ("and", e, ("c", m)), acc)
-            for r in list(acc):
-                if r in cls:
-                    del acc[r]
             if acc != lin[b]:
                 lin[b], changed = acc, True
     return lin
@@ -409,21 +274,8 @@ def is_term(e):
     return e[0] in TERM_OPS and is_term(e[1]) and is_term(e[2])
 
 
-def atom_holds(a, env):
-    k = a[0]
-    if k == "eq":
-        return same(ev(a[2], env), ev(a[3], env))
-    if k == "ne":
-        return not same(ev(a[2], env), ev(a[3], env))
-    if k == "guarded":
-        return (not atom_holds(a[1], env)) or atom_holds(a[2], env)
-    if k == "frame":
-        return same(env[("o", a[1])], env[("n", a[2])])
-    raise ValueError(k)
-
-
 def one_sided(a):
-    if atom_lit(a) is None:
+    if atom_lit(a) is None or a[2][0] == "and":
         return False
     sides = {x[0] for x in leaves(a[2]) | leaves(a[3])}
     return len(sides) == 1
@@ -465,7 +317,7 @@ def show(e):
 
 
 # ---------------------------------------------------------------------------
-# Inputs and the concrete pairing of runs along the alignment
+# Cut pairs and transfers
 
 class Case:
     """Two programs, an alignment, and the derived lookup tables."""
@@ -474,8 +326,8 @@ class Case:
         self.name = name
         self.old = old if isinstance(old, Prog) else Prog(old, "old")
         self.new = new if isinstance(new, Prog) else Prog(new, "new")
-        if len(self.old.params) != len(self.new.params):
-            raise ValueError("the two programs take different numbers of inputs")
+        if [self.old.kind(r) for r in self.old.params] != [self.new.kind(r) for r in self.new.params]:
+            raise ValueError("the two programs take different input types")
         self.cuts = [dict(id=c[0], old=c[1], new=c[2]) for c in alignment["cuts"]]
         self.cid = {c["id"]: i for i, c in enumerate(self.cuts)}
         self.arcs = []
@@ -484,6 +336,13 @@ class Case:
             self.arcs.append(dict(src=a[0], dst=a[1], oldMoves=a[2], newMoves=a[3],
                                   oldHit=opt.get("oldHit", 1), newHit=opt.get("newHit", 1)))
         self.entry = alignment.get("entry", self.cuts[0]["id"])
+        if len(self.cid) != len(self.cuts) or self.entry not in self.cid:
+            raise ValueError("duplicate cut or missing entry")
+        start = self.cuts[self.cid[self.entry]]
+        if (start["old"], start["new"]) != (self.old.order[0], self.new.order[0]):
+            raise ValueError("entry cut does not start both programs")
+        if any(a["src"] not in self.cid or a["dst"] not in self.cid for a in self.arcs):
+            raise ValueError("arc outside alignment")
         for c in self.cuts:
             for side, p in (("old", self.old), ("new", self.new)):
                 if c[side] not in p.blocks:
@@ -492,18 +351,6 @@ class Case:
     def exit(self, c):
         cut = self.cuts[self.cid[c]]
         return self.old.is_ret(cut["old"]) and self.new.is_ret(cut["new"])
-
-    def entry_envs(self, inp):
-        params, frees_o, frees_n, mem = inp
-        envs = []
-        for p, fr in ((self.old, frees_o), (self.new, frees_n)):
-            env = {r: (False if p.kind(r) == "b" else 0) for r in p.regs}
-            env.update(zip(p.params, params))
-            env.update(fr)
-            if p.mem:
-                env["mem"] = (mem, ())
-            envs.append(env)
-        return envs
 
     def fingerprint(self):
         """Digest of what a retry must not change: programs, input domain,
@@ -515,163 +362,81 @@ class Case:
         return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def inputs(case, rng, small, count):
-    """Input vectors. `small` draws loop-friendly values, else boundary and random ones."""
-    out = []
-    boundary = [16, 17, 255, 256, 1 << 31, M32, M32 - 15, 0x00ff00ff]
-    for i in range(count):
-        params = []
-        for p in case.old.params:
-            if case.old.kind(p) == "b":
-                params.append(bool(rng.getrandbits(1)))
-            elif small:
-                params.append(rng.randrange(0, 13) if i else 0)
-            else:
-                params.append(boundary[i] if i < len(boundary) else rng.getrandbits(W))
-        frees = []
-        for prog in (case.old, case.new):
-            frees.append({r: (bool(rng.getrandbits(1)) if prog.kind(r) == "b" else rng.getrandbits(W))
-                          for r in prog.frees})
-        out.append((tuple(params), frees[0], frees[1], rng.getrandbits(16)))
-    return out
-
-
-def pair_trace(case, inp, budget):
-    """Pair one concrete run of both programs along the alignment (DFS over
-    arc choices). Returns the visits [(cut, old env, new env)] or None."""
-    so, sn = case.entry_envs(inp)
-    visits, work = [], [0]
-    arcs_from = {}
-    for a in case.arcs:
-        arcs_from.setdefault(a["src"], []).append(a)
-
-    def dfs(c, ob, oe, nb, ne):
-        work[0] += 1
-        if work[0] > budget["runSteps"] or len(visits) > 300:
-            return False
-        visits.append((c, oe, ne))
-        if case.exit(c):
-            return True
-        for a in arcs_from.get(c, []):
-            d = case.cuts[case.cid[a["dst"]]]
-            to = run_to(case.old, ob, oe, d["old"], a["oldHit"], budget["pathSteps"]) if a["oldMoves"] else ([ob], oe)
-            if to is None or to[0][-1] != d["old"]:
-                continue
-            tn = run_to(case.new, nb, ne, d["new"], a["newHit"], budget["pathSteps"]) if a["newMoves"] else ([nb], ne)
-            if tn is None or tn[0][-1] != d["new"]:
-                continue
-            if dfs(a["dst"], d["old"], to[1], d["new"], tn[1]):
-                return True
-        visits.pop()
-        return False
-
-    c0 = case.cuts[case.cid[case.entry]]
-    return visits if dfs(case.entry, c0["old"], so, c0["new"], sn) else None
-
-
-def tagged(oe, ne):
-    env = {("o", r): v for r, v in oe.items()}
-    env.update({("n", r): v for r, v in ne.items()})
-    return env
-
-
-# ---------------------------------------------------------------------------
-# Candidates: null space of sampled cut states
-
-def rref(rows, ncols):
-    rows = [list(r) for r in rows]
-    piv, r = [], 0
-    for c in range(ncols):
-        p = next((i for i in range(r, len(rows)) if rows[i][c] != 0), None)
-        if p is None:
-            continue
-        rows[r], rows[p] = rows[p], rows[r]
-        f = rows[r][c]
-        rows[r] = [x / f for x in rows[r]]
-        for i in range(len(rows)):
-            if i != r and rows[i][c] != 0:
-                g = rows[i][c]
-                rows[i] = [x - g * y for x, y in zip(rows[i], rows[r])]
-        piv.append(c)
-        r += 1
-    return rows[:r], piv
-
-
-def nullspace(matrix, ncols):
-    """Basis of {x : A x = 0} over the rationals, then in reduced row form."""
-    red, piv = rref([[Fraction(v) for v in row] for row in matrix], ncols)
-    free = [c for c in range(ncols) if c not in piv]
-    basis = []
-    for f in free:
-        v = [Fraction(0)] * ncols
-        v[f] = Fraction(1)
-        for row, p in zip(red, piv):
-            v[p] = -row[f]
-        basis.append(v)
-    if not basis:
-        return []
-    out, _ = rref(basis, ncols)
-    return out
-
-
 def feature_term(f):
     side, r, mask = f
     t = (side, r)
     return t if mask == M32 else ("and", t, ("c", mask))
 
 
-def row_atom(row, feats):
-    """`feats[p] = -(sum of the others)` as an atom, if all coefficients are ±1."""
-    p = next(i for i, x in enumerate(row) if x != 0)
-    if p == len(feats):
-        return None
-    pos, neg = [], []
-    for i, x in enumerate(row[:-1]):
-        if i == p or x == 0:
-            continue
-        if x == -1:
-            pos.append(feature_term(feats[i]))
-        elif x == 1:
-            neg.append(feature_term(feats[i]))
-        else:
-            return None
-    const = row[-1]
-    if const.denominator != 1:
-        return None
-    k = int(-const) & M32
-    rhs = None
-    for t in pos:
-        rhs = t if rhs is None else ("add", rhs, t)
-    if rhs is None:
-        rhs = ("c", k)
-    elif k:
-        rhs = ("add", rhs, ("c", k)) if k < (1 << 31) else ("sub", rhs, ("c", (-k) & M32))
-    for t in neg:
-        rhs = ("sub", rhs, t)
-    if rhs is None:
-        return None
-    return ("eq", W, feature_term(feats[p]), rhs)
+def segments(prog, start, target, hits=1):
+    """Simple CFG paths between consecutive stops, including a backedge to start."""
+    todo = [((start,), {start}, hits)]
+    while todo:
+        path, seen, remaining = todo.pop()
+        for nxt in reversed(succs(prog, path[-1])):
+            extended = (*path, nxt)
+            if nxt == target:
+                if remaining == 1:
+                    yield extended
+                else:
+                    todo.append((extended, {target}, remaining - 1))
+            elif nxt not in seen:
+                todo.append((extended, seen | {nxt}, remaining))
 
 
-# ---------------------------------------------------------------------------
-# Discovery
+def stride(prog, path):
+    """Signed step of the modular difference in the header equality."""
+    term = prog.summary[path[0]][1]
+    if term[0] == "br" and term[1][0] == "eq":
+        difference = ("sub", *term[1][1:])
+        _, after = follow(prog, path, "v")
+        return modular.delta(difference, subst_v(difference, after))
+
+
+def trip(prog, head, side):
+    """Return the initial distance D and decrements d in the exit equation
+    D - sum(d) = 0 modulo the word size. Only compare like distances.
+    """
+    changes = [stride(prog, path) for path in segments(prog, head, head)]
+    if not changes or not all(changes) or min(changes) < 0 < max(changes):
+        return None
+    paths = list(segments(prog, prog.order[0], head))
+    if len(paths) != 1:
+        return None
+    entry = {r: ("v", i) for i, r in enumerate(prog.params)}
+    entry.update({r: (side, r) for r in prog.frees})
+    if prog.mem:
+        entry["mem"] = ("v", "mem")
+    _, state = follow(prog, paths[0], side, {r: entry.get(r, ("c", 0)) for r in prog.regs})
+    x, y = prog.summary[head][1][1][1:]
+    distance = ("sub", x, y) if changes[0] < 0 else ("sub", y, x)
+    return modular.linear(subst_v(distance, state), {}), sorted({abs(d) for d in changes})
+
+
+def solve_guard(a):
+    """Isolate a single register with an odd coefficient in a branch equality."""
+    _, w, lhs, rhs = a
+    form = modular.linear(("sub", lhs, rhs), {})
+    k = form.pop(None, 0)
+    if len(form) == 1:
+        (var, scale), = form.items()
+        if var[0] in ("o", "n") and scale & 1:
+            return ("eq", w, var, ("c", -k * pow(scale, -1, modular.MOD) & M32))
+    return a
+
 
 class Discovery:
-    def __init__(self, case, budget=None, total=False, hints=None, seed=1):
+    def __init__(self, case, budget=None, total=False, hints=None):
         self.case = case
         self.budget = dict(BUDGET, **(budget or {}))
         self.total, self.hints = total, hints or {}
-        self.rng = random.Random(seed)
         self.attempts = []
         self.fp = case.fingerprint()
         self.atoms = {c["id"]: [] for c in case.cuts}
         self.facts = {c["id"]: [] for c in case.cuts}
-        self.samples = {c["id"]: [] for c in case.cuts}
-        self.refute = {c["id"]: [] for c in case.cuts}
+        self.routes = {c["id"]: [] for c in case.cuts}
         self.combos = {}
         self.status, self.unresolved, self.counterexample = None, [], None
-        self.unpaired = []
-        self.started = time.monotonic()
 
     def log(self, kind, failure=None, **detail):
         if failure is not None:
@@ -679,179 +444,387 @@ class Discovery:
         self.attempts.append(dict(schema="RelfindAttempt/v0", seq=len(self.attempts), kind=kind, failure=failure,
                                   fingerprint=self.fp, detail=detail))
 
-    # -- sampling
-    def collect(self):
-        case = self.case
-        for store, small, count in ((self.samples, True, 40), (self.refute, False, 40)):
-            for inp in inputs(case, self.rng, small, count):
-                vis = pair_trace(case, inp, self.budget)
-                if vis is None:
-                    # The old run returns, but the alignment pairs no run of the new side with it.
-                    so, _ = case.entry_envs(inp)
-                    if len(self.unpaired) < 4 and run_all(case.old, case.old.order[0], so,
-                                                          self.budget["runSteps"]) is not None:
-                        self.unpaired.append(dict(params=list(inp[0]), oldFree=inp[1], newFree=inp[2]))
-                    continue
-                for c, oe, ne in vis:
-                    store[c].append((inp, tagged(oe, ne)))
-        for c in case.cuts:
-            self.log("sample", cut=c["id"], proposal=len(self.samples[c["id"]]), refutation=len(self.refute[c["id"]]))
-
-    # -- candidate atoms at one cut
-    def cut_bools(self, c):
-        cut = self.case.cuts[self.case.cid[c]]
-        out = []
-        for side, prog, b in (("o", self.case.old, cut["old"]), ("n", self.case.new, cut["new"])):
-            lv = live(prog)[b]
-            out += [(side, r) for r in sorted(lv) if prog.kind(r) == "b"]
-        return out
-
-    def features(self, c, cls, views):
+    def features(self, c, views=True):
         cut = self.case.cuts[self.case.cid[c]]
         feats = []
         for side, prog, b in (("o", self.case.old, cut["old"]), ("n", self.case.new, cut["new"])):
-            ccls = {r: v for (s, r), v in cls.items() if s == side}
-            lv = live(prog, ccls)[b]
+            lv = live(prog)[b]
             for r in prog.regs:
                 if r in lv and prog.kind(r) == "w":
                     feats.append((side, r, lv[r] if views else M32))
-            if self.hints.get("slot-read") and prog.mem:
+            if prog.mem:
                 for r in addresses(prog):
                     if r in lv:
                         feats.append((side, ("load", r), M32))
         return feats
 
-    def fval(self, f, env):
-        side, r, mask = f
-        if isinstance(r, tuple):
-            return mem_read(env[(side, "mem")], env[(side, r[1])])
-        return env[(side, r)] & mask
+    def paths(self, arc, side, prog):
+        start, end = (self.case.cuts[self.case.cid[arc[k]]][side] for k in ("src", "dst"))
+        if not arc[side + "Moves"]:
+            return [(start,)] if start == end else []
+        count = arc[side + "Hit"]
+        if count < 1 or count > self.budget["pathSteps"]:
+            raise Limit("pathSteps")
+        return segments(prog, start, end, count)
 
-    def propose(self, c, views):
-        bools = self.cut_bools(c)
-        groups = {}
-        for inp, env in self.samples[c]:
-            key = tuple((b, env[b]) for b in bools)
-            groups.setdefault(key, []).append(env)
-        cands = []
-        for key, envs in sorted(groups.items()):
-            feats = self.features(c, dict(key), views)
-            if not feats:
-                continue
-            mat = [[self.fval(f, e) for f in feats] + [1] for e in envs]
-            for row in nullspace(mat, len(feats) + 1):
-                a = row_atom(row, [(s, (r if not isinstance(r, tuple) else r), m) for s, r, m in feats])
-                if a is not None and a not in cands:
-                    cands.append(a)
-        # Equal Boolean registers on both sides.
-        allenv = [e for _, e in self.samples[c]]
-        for b1 in bools:
-            for b2 in bools:
-                if b1[0] == "o" and b2[0] == "n" and b1[1] == b2[1] and all(e[b1] == e[b2] for e in allenv):
-                    cands.append(("eq", 1, b1, b2))
-        return cands, bools
+    def transfer(self, key):
+        _, left, right = key
+        oc, oe = follow(self.case.old, left, "o")
+        nc, ne = follow(self.case.new, right, "n")
+        env = {("o", r): e for r, e in oe.items()}
+        env.update({("n", r): e for r, e in ne.items()})
+        return oc + nc, env
 
-    def guard(self, atom, c, bools):
-        """Unguarded if the atom holds on every sampled class, else guarded by
-        the minimal cubes of the classes where it holds (absent classes are free)."""
-        envs = self.samples[c] + self.refute[c]
-        holds, fails = set(), set()
-        regs = {x for x in leaves(atom[2]) | leaves(atom[3])} if atom[0] == "eq" else set()
-        need = {}
-        for _, env in envs:
-            key = tuple(env[b] for b in bools)
-            if key not in need:
-                live_ = {(s, r) for s, r, _ in self.features(c, dict(zip(bools, key)), True)}
-                live_ |= set(bools)
-                need[key] = regs <= live_
-            (holds if self._holds(atom, env) and need[key] else fails).add(key)
-        if not fails:
-            return [atom]
-        if not holds:
-            return []
-        good = holds - fails
-        if not good:
-            return []
-        # Cubes: drop variables (old side first) while no failing class enters.
-        order = sorted(range(len(bools)), key=lambda i: (bools[i][0] != "o", i))
-        cubes = []
-        for k in sorted(good):
-            cube = dict(enumerate(k))
-            for i in order:
-                trial = {j: v for j, v in cube.items() if j != i}
-                if not any(all(f[j] == v for j, v in trial.items()) for f in fails):
-                    cube = trial
-            if cube not in cubes:
-                cubes.append(cube)
-        out = []
-        for cube in cubes:
-            g = atom
-            for i in sorted(cube, reverse=True):
-                g = ("guarded", ("eq", 1, bools[i], ("c", 1 if cube[i] else 0)), g)
-            if g not in out:
-                out.append(g)
-        return out
-
-    def _holds(self, a, env):
-        def val(t):
-            if t[0] in ("o", "n") and isinstance(t[1], tuple):
-                return mem_read(env[(t[0], "mem")], env[(t[0], t[1][1])])
-            if t[0] in ("o", "n"):
-                v = env[t]
-                return int(v) if isinstance(v, bool) else v
-            if t[0] == "c":
-                return int(t[1])
-            x, y = val(t[1]), val(t[2])
-            return dict(add=(x + y) & M32, sub=(x - y) & M32, **{"and": x & y})[t[0]]
-        if a[0] == "eq":
-            return val(a[2]) == val(a[3])
-        if a[0] == "ne":
-            return val(a[2]) != val(a[3])
-        if a[0] == "natle":
-            return val(a[2]) <= val(a[3])
-        if a[0] == "guarded":
-            return (not self._holds(a[1], env)) or self._holds(a[2], env)
-        if a[0] == "frame":
-            return same(env[("o", a[1])], env[("n", a[2])])
-        raise ValueError(a)
-
-    def relations(self):
-        """Propose on the small samples, refute on the others; on a refutation
-        weaken the features to the bits that the consumers read."""
-        for c in self.case.cuts:
-            cid = c["id"]
-            cands, bools = self.propose(cid, views=False)
-            self.log("propose", cut=cid, source="data-nullspace", atoms=[show(a) for a in cands])
-            bad = [(a, w) for a in cands for w in [self.witness(a, cid, bools)] if w is not None]
-            for a, w in bad:
-                self.log("refute", failure="need-weaker-interface", cut=cid, atom=show(a), witness=w)
-            if bad:
-                self.samples[cid] = self.samples[cid] + self.refute[cid]
-                cands, bools = self.propose(cid, views=True)
-                self.log("weaken", cut=cid, source="data-nullspace+needs", atoms=[show(a) for a in cands])
-            atoms = []
-            for a in cands:
-                for g in self.guard(a, cid, bools):
-                    if g not in atoms:
-                        atoms.append(g)
-            # Memory: the frame atom `o.mem == n.mem`.
-            if self.case.old.mem and self.case.new.mem:
-                envs = [e for _, e in self.samples[cid] + self.refute[cid]]
-                if envs and all(same(e[("o", "mem")], e[("n", "mem")]) for e in envs):
-                    atoms.append(("frame", "mem", "mem"))
-            self.atoms[cid] = atoms
-            self.log("accept-candidates", cut=cid, atoms=[show(a) for a in atoms])
-            if len(self.attempts) > self.budget["candidates"]:
+    def prepare(self):
+        case = self.case
+        self.sides = (("o", case.old), ("n", case.new))
+        self.combos = {c: [] for c in self.atoms}
+        for i, a in enumerate(case.arcs):
+            for left in self.paths(a, "old", case.old):
+                for right in self.paths(a, "new", case.new):
+                    if max(len(left), len(right)) - 1 > self.budget["pathSteps"]:
+                        raise Limit("pathSteps")
+                    self.routes[a["src"]].append((i, left, right))
+                    if len(self.routes[a["src"]]) > self.budget["candidates"]:
+                        raise Limit("candidates")
+        self.phases = set()
+        self.phase_guards = {}
+        self.header = None
+        for k in self.routes[case.entry]:
+            h = case.arcs[k[0]]["dst"]
+            if any(self.rounds(h)):
+                self.header = h
+                self.loop(h)
+                break
+        for c in self.atoms:
+            if c != self.header and c not in self.phases:
+                self.interface(c)
+            if case.old.mem and case.new.mem:
+                self.atoms[c].append(("frame", "mem", "mem"))
+            if len(self.rel(c)) > self.budget["candidates"]:
                 raise Limit("candidates")
+            self.log("obligations", cut=c, conjuncts=[show(a) for a in self.rel(c)],
+                     incoming=[i for i, a in enumerate(case.arcs) if a["dst"] == c],
+                     outgoing=[k[0] for k in self.routes[c]], exit=case.exit(c),
+                     progress="total" if self.total else "partial")
 
-    def witness(self, atom, c, bools):
-        for inp, env in self.refute[c]:
-            if not self._holds(atom, env):
-                return dict(input=list(inp[0]), cut=c,
-                            values={show(k): v for k, v in env.items() if not isinstance(v, tuple)})
-        return None
+    def rounds(self, h):
+        for key in self.routes[h]:
+            dst = self.case.arcs[key[0]]["dst"]
+            if dst == h:
+                yield key, None
+            else:
+                for back in self.routes[dst]:
+                    if self.case.arcs[back[0]]["dst"] == h:
+                        yield key, back
 
-    # -- bounded pre-filter over the cut relations
+    def loop(self, h):
+        """Generate formal coefficient equations for initialization and a full round."""
+        case = self.case
+        terms = [feature_term(f) for f in self.features(h, False) if isinstance(f[1], str)]
+        shared = {("o", p): ("n", q) for p, q in zip(case.old.params, case.new.params)}
+        initial = []
+        for key in self.routes[case.entry]:
+            if case.arcs[key[0]]["dst"] == h:
+                _, env = self.transfer(key)
+                initial.append([subst(env[t], shared) for t in terms])
+        cut = case.cuts[case.cid[h]]
+        a, b = trip(case.old, cut["old"], "o"), trip(case.new, cut["new"], "n")
+        comparable = a and b and a[0] == b[0]
+        steps, phases, keep = [], {}, set()
+        for key, back in self.rounds(h):
+            left, right = key[1:]
+            if back:
+                left, right = left + back[1][1:], right + back[2][1:]
+            old, new = stride(case.old, left), stride(case.new, right)
+            if comparable and old and new and abs(old) != abs(new):
+                continue
+            keep.add(key)
+            if back:
+                phases.setdefault(case.arcs[key[0]]["dst"], []).append((key, back))
+            _, env = self.transfer((None, left, right))
+            steps.append([env[t] for t in terms])
+            self.log("step", cut=h, old=old, new=new)
+        # Only synchronized return edges can establish the header. Every omitted
+        # path still contributes to the universal coverage obligation at its source.
+        self.routes[h] = [k for k in self.routes[h] if k in keep or case.exit(case.arcs[k[0]]["dst"])]
+        if steps:
+            self.affine(h, terms, initial, steps)
+            for step in steps:
+                for term, image in zip(terms, step):
+                    self.bounds(h, term, image)
+        self.phases = set(phases)
+        for c, pairs in phases.items():
+            self.routes[c] = list(dict.fromkeys(back for _, back in pairs))
+            self.phase(h, c, pairs)
+
+    def affine(self, c, terms, initial, steps):
+        for row in modular.invariant(terms, initial, steps):
+            atom = modular.atom(row, terms)
+            if atom:
+                self.atoms[c].append(atom)
+
+    def phase(self, h, c, pairs):
+        """Pull back the continuation guards. Push the header invariant to this cut."""
+        def conditions(back):
+            return [a for e, p in self.transfer(back)[0] if (a := lit_atom(e, p))]
+        common = [a for a in conditions(pairs[0][1]) if all(a in conditions(b) for _, b in pairs)]
+        solved = [solve_guard(a) if a[0] == "eq" else a for a in common]
+        self.phase_guards[c] = solved
+        fixed = {a[2]: a[3] for a in solved if a[0] == "eq" and a[2][0] in ("o", "n") and a[3][0] == "c"}
+        sub = {a[2]: a[3] for a in self.atoms[h] if a[0] == "eq" and a[2][0] in ("o", "n")}
+        terms = [feature_term(f) for f in self.features(c, False) if isinstance(f[1], str)]
+        initial = []
+        for key, _ in pairs:
+            _, env = self.transfer(key)
+            # Substitute a solved guard at the predecessor only for a waiting or unchanged register.
+            unchanged = {t: v for t, v in fixed.items() if env[t] == t}
+            initial.append([fixed.get(t, subst(subst(env[t], sub), unchanged)) for t in terms])
+        self.affine(c, terms, initial, [])
+        self.facts[c] = [a for a in solved if a not in self.atoms[c]]
+        if self.facts[c]:
+            self.log("strengthen", failure="need-stronger-fact", cut=c, branch=[show(a) for a in self.facts[c]])
+
+    def interface(self, c):
+        """Read the shared entry contract or pull observation equality through def-use."""
+        case = self.case
+        if case.old.lanes or case.new.lanes:
+            self.lane_interface(c)
+            return
+        views = {(s, r): mask for s, r, mask in self.features(c)}
+        atoms = self.atoms[c]
+
+        def pair(x, y):
+            if x in views and y in views:
+                atoms.append(("eq", W, x, y))
+                if c != case.entry and (views[x] != M32 or views[y] != M32):
+                    atoms.append(("eq", W, feature_term((*x, views[x])), feature_term((*y, views[y]))))
+
+        def read(e):
+            if e[0] == "load" and e[1][1] == "mem" and e[2][0] in ("o", "n"):
+                return (e[2][0], ("load", e[2][1]))
+            return e
+
+        def demand(x, y):
+            # Congruence reduces equal observations to equal operands. A load
+            # also has a reader slot at its address in the cut state.
+            if x[0] == y[0] and x[0] not in ("c", "o", "n"):
+                for u, v in zip(x[1:], y[1:], strict=True):
+                    demand(u, v)
+            u, v = read(x), read(y)
+            if u in views and v in views:
+                pair(u, v)
+            elif x[0] != y[0] and is_term(u) and is_term(v) and (leaves(u) or leaves(v)):
+                if (leaves(u) | leaves(v)) <= views.keys():
+                    atoms.append(("eq", W, u, v))
+
+        if c == case.entry:
+            for p, q in zip(case.old.params, case.new.params):
+                pair(("o", p), ("n", q))
+            for p, q in zip(case.old.params, case.new.params):
+                pair(("o", ("load", p)), ("n", ("load", q)))
+            return
+        incoming = [k for routes in self.routes.values() for k in routes if case.arcs[k[0]]["dst"] == c]
+        if case.exit(c):
+            cut = case.cuts[case.cid[c]]
+            for x, y in zip(case.old.summary[cut["old"]][1][1], case.new.summary[cut["new"]][1][1], strict=True):
+                demand(tag(x, "o"), tag(y, "n"))
+        elif incoming:
+            terms = [t for t in views if isinstance(t[1], str)]
+            images = []
+            for key in incoming:
+                src = case.arcs[key[0]]["src"]
+                sub = {a[2]: a[3] for a in self.rel(src) if a[0] == "eq" and a[2][0] in ("o", "n")}
+                _, env = self.transfer(key)
+                images.append([subst(env[t], sub) for t in terms])
+            self.affine(c, terms, images, [])
+        self.atoms[c] = list(dict.fromkeys(atoms))
+        for key in incoming:
+            _, env = self.transfer(key)
+            for term, mask in views.items():
+                if mask == M32 and term in env:
+                    self.bounds(c, term, env[term])
+
+    def bounds(self, c, term, image):
+        """Constants in a transfer's bit diagram bound its image. Require the
+        resulting predicates on every incoming arc in the descending chain.
+        """
+        if image[0] != "and":
+            return
+        logic, state = self.state()
+        bits = logic.expr(image, state)
+        known = sum(1 << i for i, b in enumerate(bits) if b <= 1)
+        ones = sum(1 << i for i, b in enumerate(bits) if b == 1)
+        if known:
+            for atom in (("eq", W, ("and", term, ("c", known)), ("c", ones)),
+                         ("natle", W, term, ("c", (M32 ^ known) | ones))):
+                if atom not in self.atoms[c]:
+                    self.atoms[c].append(atom)
+
+    def lane_interface(self, c):
+        """Predicate each register demand by the selects on its def-use path."""
+        logic = Logic(self.budget["nodes"])
+        cut = self.case.cuts[self.case.cid[c]]
+        aliases = {("o", p): ("n", q) for p, q in zip(self.case.old.params, self.case.new.params)
+                   if self.case.old.kind(p) == "b"}
+        bits = {v: logic.word(v, 1) for v in aliases.values()}
+        bits.update({u: bits[v] for u, v in aliases.items()})
+        demands, masks = {}, set()
+
+        def visit(x, y, condition):
+            if not condition:
+                return
+            if x[0] == "sel":
+                masks.update(leaves(x[1]))
+                test = logic.expr(x[1], bits)[0]
+                visit(x[2], y, logic.both(condition, test))
+                visit(x[3], y, logic.both(condition, logic.neg(test)))
+            elif y[0] == "sel":
+                test = logic.expr(y[1], bits)[0]
+                visit(x, y[2], logic.both(condition, test))
+                visit(x, y[3], logic.both(condition, logic.neg(test)))
+            elif x[0] == "o" and y[0] == "n":
+                demands[x, y] = logic.either(demands.get((x, y), 0), condition)
+            elif x[0] == y[0] and x[0] != "c":
+                for u, v in zip(x[1:], y[1:], strict=True):
+                    visit(u, v, condition)
+
+        def outputs(side, prog, block):
+            seq = [block]
+            while not prog.is_ret(seq[-1]):
+                edges = succs(prog, seq[-1])
+                if len(edges) != 1 or edges[0] in seq:
+                    raise ValueError("lane control flow")
+                seq.append(edges[0])
+            _, env = follow(prog, seq, side)
+            return [subst_v(expr, env) for expr in prog.summary[seq[-1]][1][1]]
+
+        left = outputs("o", self.case.old, cut["old"])
+        right = outputs("n", self.case.new, cut["new"])
+        for x, y in zip(left, right, strict=True):
+            visit(x, y, 1)
+        guarded = []
+        for (x, y), condition in demands.items():
+            for cube in logic.cubes(condition):
+                atom = ("eq", W, x, y)
+                for var, value in reversed(cube):
+                    atom = ("guarded", ("eq", 1, var, ("c", value)), atom)
+                guarded.append((cube, atom))
+        self.atoms[c] = [a for _, a in sorted(guarded)] + [("eq", 1, x, y) for x, y in aliases.items() if x in masks]
+
+    def state(self, c=None, entry=False):
+        """Fresh variables with the entry contract or a shared frame."""
+        logic = Logic(self.budget["nodes"])
+        env = {}
+        shared = entry or (c is not None and ("frame", "mem", "mem") in self.rel(c))
+        for side, prog in self.sides:
+            for r in prog.regs:
+                width = 1 if prog.kind(r) == "b" else W
+                if prog.kind(r) == "m":
+                    env[side, r] = ("mem" if shared else side, ())
+                elif entry and r in prog.params:
+                    env[side, r] = logic.word(("input", prog.params.index(r)), width)
+                elif entry and r not in prog.frees:
+                    env[side, r] = logic.constant(0, width)
+                else:
+                    env[side, r] = logic.word((side, r), width)
+        return logic, env
+
+    def premise(self, c):
+        logic, env = self.state(c)
+        # Solved word equations reduce the BDD before conjoining the remaining predicates.
+        for a in self.rel(c):
+            if (a[0] == "eq" and a[2] in env and a[2] not in leaves(a[3])
+                    and all(isinstance(v[1], str) for v in leaves(a[3]))):
+                env[a[2]] = logic.expr(a[3], env, a[1])
+        pre = 1
+        for a in self.rel(c):
+            pre = logic.both(pre, logic.atom(a, env))
+        return logic, env, pre
+
+    def check(self):
+        failed, gaps = {}, []
+        initial, state = self.state(entry=True)
+        for a in self.rel(self.case.entry):
+            if initial.atom(a, state) != 1:
+                failed[self.case.entry, a] = "initialization"
+        for c in self.atoms:
+            logic, env, pre = self.premise(c)
+            self.combos[c] = []
+            if self.case.exit(c):
+                cut = self.case.cuts[self.case.cid[c]]
+                values = [[logic.expr(tag(e, s), env) for e in p.summary[cut[b]][1][1]]
+                          for (s, p), b in zip(self.sides, ("old", "new"))]
+                if any(logic.both(pre, logic.neg(logic.same(x, y))) for x, y in zip(*values, strict=True)):
+                    gaps.append((c, "observation"))
+                continue
+            covered = 0
+            for key in self.routes[c]:
+                dst = self.case.arcs[key[0]]["dst"]
+                conds, transfer = self.transfer(key)
+                path = pre
+                for e, pol in conds:
+                    bit = logic.expr(e, env)[0]
+                    path = logic.both(path, bit if pol else logic.neg(bit))
+                if not path:
+                    continue
+                after = {t: logic.expr(e, env) for t, e in transfer.items()}
+                # A phase is entered under the pullback of its branch guards.
+                # Require the disjunction of the enabled legs for every source state.
+                for a in self.phase_guards.get(dst, ()):
+                    path = logic.both(path, logic.atom(a, after))
+                if not path:
+                    continue
+                self.combos[c].append(key)
+                covered = logic.either(covered, path)
+                for a in self.atoms[dst]:
+                    if logic.both(path, logic.neg(logic.atom(a, after))):
+                        failed[dst, a] = "initialization" if c == self.case.entry else "preservation"
+            if logic.both(pre, logic.neg(covered)):
+                gaps.append((c, "coverage"))
+        return failed, gaps
+
+    def eliminate(self):
+        """Houdini descending chain. Never promote a failed implication to a fact."""
+        # Computing phase preconditions is a backward pass before forward elimination.
+        for _ in range(self.budget["iterations"] - bool(self.phases)):
+            failed, gaps = self.check()
+            for (c, a), duty in failed.items():
+                self.atoms[c].remove(a)
+                self.log("remove", failure="need-weaker-interface", cut=c, atom=show(a), duty=duty)
+            if not failed:
+                for c, need in gaps:
+                    self.log("open", failure="need-stronger-fact", cut=c, need=need)
+                    self.unresolved.append(dict(cut=c, failure="need-stronger-fact", need=need))
+                return not gaps
+        raise Limit("iterations")
+
+    def rank(self):
+        """Prove unsigned descent on every backedge before proposing a measure."""
+        if self.header is None:
+            return None
+        old = self.case.old
+        h = self.case.cuts[self.case.cid[self.header]]["old"]
+        paths = list(segments(old, h, h))
+        if not paths:
+            return None
+        for r in old.regs:
+            if old.kind(r) != "w":
+                continue
+            for path in paths:
+                logic, env = self.state()
+                conditions, after = follow(old, path, "o")
+                if modular.delta(("o", r), after[r]) is None:
+                    break
+                bad = logic.le(env["o", r], logic.expr(after[r], env))
+                for e, pol in conditions:
+                    bit = logic.expr(e, env)[0]
+                    bad = logic.both(bad, bit if pol else logic.neg(bit))
+                if bad:
+                    break
+            else:
+                return dict(header=h, reg=r)
+
     def rel(self, c):
         return self.atoms[c] + self.facts[c]
 
@@ -859,116 +832,10 @@ class Discovery:
         """The one-sided atoms of a cut: they restrict when an arc may enter it."""
         return [a for a in self.rel(c) if one_sided(a)]
 
-    def states(self, c):
-        """Reached states plus a bounded boundary domain filtered by the relation."""
-        case = self.case
-        cut = case.cuts[case.cid[c]]
-        out = [env for _, env in self.samples[c] + self.refute[c]]
-        lv = {("o", r): m for r, m in live(case.old)[cut["old"]].items()}
-        lv.update({("n", r): m for r, m in live(case.new)[cut["new"]].items()})
-        rel = self.rel(c)
-        solved = {}
-        for a in rel:
-            if a[0] == "frame" and ("n", a[2]) not in solved:
-                solved[("n", a[2])] = ("o", a[1])
-        for a in rel:
-            if a[0] == "eq" and a[2][0] in ("o", "n") and not isinstance(a[2][1], tuple) and a[2] not in solved \
-                    and a[2] not in leaves(a[3]) and not (leaves(a[3]) & set(solved)):
-                solved[a[2]] = a[3]
-        free = [v for v in sorted(lv, key=str) if v not in solved]
-        dom_w = [0, 1, 2, 3, 15, 16, 255, M32 - 1, M32]
-        kinds = {}
-        for v in free:
-            prog = case.old if v[0] == "o" else case.new
-            kinds[v] = prog.kind(v[1])
-        doms = [[False, True] if kinds[v] == "b" else [(self.rng.getrandbits(16), ())] if kinds[v] == "m" else dom_w
-                for v in free]
-        total = 1
-        for d in doms:
-            total *= len(d)
-        if total <= self.budget["states"]:
-            combos = itertools.product(*doms)
-        else:
-            combos = (tuple(self.rng.choice(d) for d in doms) for _ in range(self.budget["states"]))
-        base = out[0] if out else None
-        for vals in combos:
-            env = dict(base) if base else {}
-            for side, prog in (("o", case.old), ("n", case.new)):
-                for r in prog.regs:
-                    env.setdefault((side, r), (False if prog.kind(r) == "b" else (0, ()) if prog.kind(r) == "m" else 0))
-            env.update(zip(free, vals))
-            for v, t in solved.items():
-                env[v] = ev(t, env)
-            if all(self._holds(a, env) for a in rel):
-                out.append(env)
-        return out
-
-    def split(self, env):
-        o = {r: env[("o", r)] for r in self.case.old.regs}
-        n = {r: env[("n", r)] for r in self.case.new.regs}
-        return o, n
-
-    def check(self):
-        """One pass of the bounded check. Returns (issues, combos)."""
-        case = self.case
-        issues = []
-        combos = {}
-        for c in case.cuts:
-            cid = c["id"]
-            sts = self.states(cid)
-            if case.exit(cid):
-                for env in sts:
-                    o, n = self.split(env)
-                    a, b = step(case.old, c["old"], o), step(case.new, c["new"], n)
-                    if not all(same(x, y) for x, y in zip(a[1], b[1])):
-                        issues.append(("exit", cid, env))
-                        break
-                continue
-            stats = {}
-            per_state = []
-            for env in sts:
-                o, n = self.split(env)
-                enabled = []
-                for ai, a in enumerate(case.arcs):
-                    if a["src"] != cid:
-                        continue
-                    d = case.cuts[case.cid[a["dst"]]]
-                    to = run_to(case.old, c["old"], o, d["old"], a["oldHit"], self.budget["pathSteps"]) \
-                        if a["oldMoves"] else ([c["old"]], o)
-                    tn = run_to(case.new, c["new"], n, d["new"], a["newHit"], self.budget["pathSteps"]) \
-                        if a["newMoves"] else ([c["new"]], n)
-                    if to is None or tn is None:
-                        continue
-                    key = (ai, tuple(to[0]), tuple(tn[0]))
-                    denv = tagged(to[1], tn[1])
-                    if not all(self._holds(f, denv) for f in self.guards(a["dst"])):
-                        continue
-                    ok = all(self._holds(x, denv) for x in self.atoms[a["dst"]])
-                    s = stats.setdefault(key, [0, 0, None])
-                    s[0] += 1
-                    if not ok:
-                        s[1] += 1
-                        s[2] = s[2] or env
-                    enabled.append(key)
-                per_state.append((env, enabled))
-            valid = [k for k, s in stats.items() if s[1] == 0]
-            combos[cid] = valid
-            for env, enabled in per_state:
-                if not any(k in valid for k in enabled):
-                    issues.append(("hole", cid, env))
-                    break
-        return issues, combos
-
     def lits(self, key):
         """Enabling literals of one arc combination, over the source cut variables."""
-        case = self.case
-        ai, so, sn = key
-        a = case.arcs[ai]
-        oc, oenv = follow(case.old, list(so), "o")
-        nc, nenv = follow(case.new, list(sn), "n")
-        out = [(e, p) for e, p in oc + nc]
-        env = {("o", r): oenv[r] for r in case.old.regs}
-        env.update({("n", r): nenv[r] for r in case.new.regs})
+        a = self.case.arcs[key[0]]
+        out, env = self.transfer(key)
         for f in self.guards(a["dst"]):
             lit = atom_lit(f)
             if lit is not None:
@@ -978,94 +845,6 @@ class Discovery:
             if x not in uniq:
                 uniq.append(x)
         return uniq
-
-    def strengthen(self):
-        for it in range(self.budget["iterations"]):
-            issues, combos = self.check()
-            self.combos = combos
-            if not issues:
-                self.log("bounded-check", cuts=len(self.case.cuts), iteration=it)
-                return True
-            progress = False
-            for kind, cid, env in issues:
-                wit = {show(k): v for k, v in env.items() if not isinstance(v, tuple)}
-                if kind == "exit":
-                    self.log("exit-need", failure="need-stronger-fact", cut=cid, witness=wit)
-                    self.unresolved.append(dict(cut=cid, failure="need-stronger-fact", need="observation"))
-                    continue
-                valid = combos.get(cid, [])
-                if len(valid) != 1:
-                    self.log("coverage", failure="need-stronger-fact", cut=cid, witness=wit,
-                             valid=len(valid), detail="no unique valid arc combination")
-                    self.unresolved.append(dict(cut=cid, failure="need-stronger-fact", need="coverage"))
-                    continue
-                facts = []
-                for e, p in self.lits(valid[0]):
-                    a = lit_atom(e, p)
-                    if a is None:
-                        facts = None
-                        break
-                    facts.append(a)
-                if facts is None:
-                    self.log("coverage", failure="need-stronger-fact", cut=cid, witness=wit,
-                             detail="the enabling condition is outside the relation syntax")
-                    self.unresolved.append(dict(cut=cid, failure="need-stronger-fact", need="syntax"))
-                    continue
-                new = [f for f in facts if f not in self.facts[cid] and f not in self.atoms[cid]]
-                if not new:
-                    self.unresolved.append(dict(cut=cid, failure="need-stronger-fact", need="coverage"))
-                    continue
-                self.facts[cid] += new
-                progress = True
-                self.log("strengthen", failure="need-stronger-fact", cut=cid, witness=wit,
-                         facts=[show(f) for f in new])
-            if self.unresolved or not progress:
-                return False
-        self.log("budget", failure="verifier-limit", limit="iterations", value=self.budget["iterations"])
-        self.unresolved.append(dict(cut=None, failure="verifier-limit", need="iterations"))
-        return False
-
-    # -- the old-side rank for total_on_admissible_inputs
-    def rank(self):
-        old = self.case.old
-        heads = [b for b in old.order if any(old.order.index(b) <= old.order.index(p) and
-                                             b in succs(old, p) for p in old.order)]
-        if not heads:
-            return dict(header=None, reg=None)
-        if len(heads) > 1:
-            self.log("rank", failure="needs-expansion", detail="more than one loop header")
-            return None
-        h = heads[0]
-        term = old.summary[h][1]
-        if term[0] != "br" or term[1][0] != "eq" or term[1][2] != ("c", 0) or term[1][1][0] != "v":
-            self.log("rank", failure="need-stronger-fact", detail="the exit test is not `r == 0`")
-            return None
-        reg = term[1][1][1]
-        # Every sampled iteration lowers toNat(reg).
-        for c in self.case.cuts:
-            if c["old"] != h:
-                continue
-            for _, env in self.samples[c["id"]] + self.refute[c["id"]]:
-                o, _ = self.split(env)
-                if o[reg] == 0:
-                    continue
-                r = run_to(old, h, o, h, 1, self.budget["pathSteps"])
-                if r is not None and not r[1][reg] < o[reg]:
-                    self.log("rank", failure="need-stronger-fact", reg=reg, witness=o)
-                    return None
-        self.log("rank", reg=reg, header=h, source="exit-test+backedge")
-        return dict(header=h, reg=reg)
-
-    def counterexample_search(self):
-        case = self.case
-        for inp in inputs(case, random.Random(7), True, 60) + inputs(case, random.Random(8), False, 60):
-            so, sn = case.entry_envs(inp)
-            a = run_all(case.old, case.old.order[0], so, self.budget["runSteps"])
-            b = run_all(case.new, case.new.order[0], sn, self.budget["runSteps"])
-            if a is not None and b is not None and not all(same(x, y) for x, y in zip(a, b)):
-                return dict(input=dict(params=list(inp[0]), oldFree=inp[1], newFree=inp[2]),
-                            old=list(a), new=list(b))
-        return None
 
     def progress(self):
         """No arc lets both sides wait, and the wait arcs of each side form no cycle."""
@@ -1089,44 +868,92 @@ class Discovery:
                 self.unresolved.append(dict(cut=None, failure="try-other-cut", need="progress"))
                 self.status = "UNKNOWN"
                 return self.result()
-            self.collect()
-            if not self.samples[self.case.entry]:
-                self.log("sample", failure="try-other-cut", detail="no input pairs a run along the alignment")
-                self.status = "UNKNOWN"
-                self.unresolved.append(dict(cut=None, failure="try-other-cut", need="alignment"))
-                return self.result()
-            self.relations()
-            ok = self.strengthen()
-            if self.unpaired:
-                # A relation that holds only on the paired inputs does not hold at the entry.
-                ok = False
-                self.log("sample", failure="need-stronger-fact", detail=dict(unpaired=self.unpaired[0]))
-                self.unresolved.append(dict(cut=self.case.entry, failure="need-stronger-fact", need="coverage"))
-            r = self.rank() if self.total else None
-            if self.total and r is None:
+            self.prepare()
+            ok = self.eliminate()
+            self.rank_ = self.rank() if self.total else None
+            if self.total and self.rank_ is None:
                 ok = False
                 self.unresolved.append(dict(cut=None, failure="need-stronger-fact", need="rank"))
-            self.rank_ = r
-            if not ok:
-                cex = self.counterexample_search()
-                if cex is not None:
-                    self.counterexample = cex
-                    self.status = "REFUTED"
-                    self.log("counterexample", detail=cex)
-                else:
-                    self.status = "UNRESOLVED"
-                    if any(u["need"] in ("observation", "coverage") for u in self.unresolved) and self.loopy():
-                        self.log("realign", failure="try-other-cut",
-                                 detail="no relation closes the loop cut and no input tells the programs apart; "
-                                        "ask the aligner for other cuts (another phase or stop rule)")
-                        self.unresolved.append(dict(cut=None, failure="try-other-cut", need="alignment"))
-            else:
-                self.status = "DISCOVERED"
-        except Limit as e:
+            self.status = "DISCOVERED" if ok else "UNRESOLVED"
+            if not ok and any(u["need"] in ("observation", "coverage") for u in self.unresolved):
+                if self.loopy():
+                    self.log("realign", failure="try-other-cut", detail="open loop obligation")
+                    self.unresolved.append(dict(cut=None, failure="try-other-cut", need="alignment"))
+                try:
+                    self.refutation()
+                except (Limit, RecursionError) as limit:
+                    self.log("difference", failure="verifier-limit", limit=str(limit))
+        except (Limit, RecursionError) as e:
             self.log("budget", failure="verifier-limit", limit=str(e))
             self.unresolved.append(dict(cut=None, failure="verifier-limit", need=str(e)))
             self.status = "UNKNOWN"
         return self.result()
+
+    def difference(self, logic, initial, old, new):
+        """Solve both path conditions and one unequal observable projection."""
+        case = self.case
+        both = logic.both(old[1], new[1])
+        if not both:
+            return False
+        for index, (x, y) in enumerate(zip(old[2], new[2], strict=True)):
+            address = None
+            if isinstance(x[0], str):
+                address = logic.word("observed-address")
+                x, y = logic.load(x, address), logic.load(y, address)
+            bad = logic.both(both, logic.neg(logic.equal(x, y)))
+            if bad:
+                model = logic.model(bad)
+                inp = dict(params=[model(initial["o", r]) for r in case.old.params],
+                           oldFree={r: model(initial["o", r]) for r in case.old.frees},
+                           newFree={r: model(initial["n", r]) for r in case.new.frees},
+                           memory=[[model(a), model(v)] for a, v in logic.reads.get("mem", {}).items()])
+                witness = dict(input=inp, steps=[old[0], new[0]], index=index,
+                               address=None if address is None else model(address),
+                               old=model(x), new=model(y))
+                ok, _, out = check_difference(self.result(), witness, self.budget["leanSeconds"])
+                if ok:
+                    self.status, self.counterexample = "REFUTED", witness
+                    return True
+                self.log("difference", failure="need-stronger-fact", error=first_error(out) or out[:200])
+        return False
+
+    def refutation(self):
+        """Solve paired, returning paths from the actual entry. Bounds only limit
+        refutation search. A gap or a non-return is never a witness.
+        """
+        logic, initial = self.state(entry=True)
+        active = [(s, p, p.order[0], initial, 1) for s, p in self.sides]
+        returns = {"o": [], "n": []}
+        for depth in range(1, self.budget["pathSteps"] + 1):
+            if not active:
+                break
+            following = []
+            for side, prog, block, env, path in active:
+                defs, term = prog.summary[block]
+
+                def value(e):
+                    return logic.expr(tag(e, side), env)
+
+                if term[0] == "ret":
+                    result = (depth, path, [value(e) for e in term[1]])
+                    returns[side].append(result)
+                    for other in returns["n" if side == "o" else "o"]:
+                        old, new = (result, other) if side == "o" else (other, result)
+                        if self.difference(logic, initial, old, new):
+                            return
+                    continue
+                state = {(side, r): value(e) for r, e in defs.items()}
+                if term[0] == "jmp":
+                    following.append((side, prog, term[1], state, path))
+                else:
+                    cond = value(term[1])[0]
+                    for target, guard in ((term[2], cond), (term[3], logic.neg(cond))):
+                        enabled = logic.both(path, guard)
+                        if enabled:
+                            following.append((side, prog, target, state, enabled))
+            if len(following) > self.budget["candidates"]:
+                raise Limit("paths")
+            active = following
 
     def loopy(self):
         return any(a["src"] == a["dst"] or any(b["src"] == a["dst"] and b["dst"] == a["src"] for b in self.case.arcs)
@@ -1146,11 +973,11 @@ class Discovery:
                                    arcs=[[a["src"], a["dst"], a["oldMoves"], a["newMoves"],
                                           dict(oldHit=a["oldHit"], newHit=a["newHit"])] for a in case.arcs],
                                    entry=case.entry),
-                    relations={c["id"]: [enc(x) for x in self.atoms[c["id"]] + self.facts[c["id"]]]
+                    fingerprint=self.fp, relations={c["id"]: [enc(x) for x in self.atoms[c["id"]] + self.facts[c["id"]]]
                                for c in case.cuts},
                     facts={c["id"]: [enc(x) for x in self.guards(c["id"])] for c in case.cuts},
                     arcs=arcs, rank=getattr(self, "rank_", None), total=self.total,
-                    ranges=[], rangesNote="no ordered comparison in either program, so no Nat range is derived",
+                    ranges=[dict(cut=c, bound=enc(a)) for c in self.atoms for a in self.rel(c) if a[0] == "natle"],
                     unresolved=self.unresolved, counterexample=self.counterexample,
                     attempts=self.attempts)
 
@@ -1188,9 +1015,9 @@ def dec(x):
     return x
 
 
-def discover(old, new, alignment, *, total=False, budget=None, hints=None, name="case", seed=1):
-    """Run the discoverer. `hints` may enable the template `slot-read`."""
-    return Discovery(Case(old, new, alignment, name), budget, total, hints, seed).run()
+def discover(old, new, alignment, *, total=False, budget=None, hints=None, name="case"):
+    """Run the discoverer. Hints have no authority over obligations."""
+    return Discovery(Case(old, new, alignment, name), budget, total, hints).run()
 
 
 # ---------------------------------------------------------------------------
@@ -1670,9 +1497,23 @@ class Render:
                     f"{self.lane_close()})")
         if not atoms:
             return f"(rel{j}_iff _ _).mpr trivial"
+
+        def proof(a):
+            if a[0] == "natle":
+                return "by dsimp only; first | decide | (rw [BitVec.toNat_and]; exact Nat.and_le_right)"
+            if a[0] == "eq" and a[2][0] == "and" and a[2][2][0] == "c" and a[3][0] == "c":
+                mask = a[2][2][1]
+                if mask & (mask + 1) == 0:
+                    return (f"by dsimp only; have law : ∀ x : W, (x &&& {mask}#32).toNat = x.toNat % {mask + 1} "
+                            f":= fun x => (by rw [BitVec.toNat_and]; exact Nat.and_two_pow_sub_one_eq_mod _ {mask.bit_length()}); "
+                            "simp only [← BitVec.toNat_inj, law, BitVec.toNat_add, "
+                            "BitVec.toNat_sub, BitVec.toNat_ofNat] at * <;> omega")
+                return "by dsimp only; first | decide | simp only [BitVec.and_assoc, BitVec.reduceAnd, BitVec.and_zero]"
+            return "by gclose"
+
         if len(atoms) == 1:
-            return f"(rel{j}_iff _ _).mpr (by gclose)"
-        return f"(rel{j}_iff _ _).mpr ⟨" + ", ".join("by gclose" for _ in atoms) + "⟩"
+            return f"(rel{j}_iff _ _).mpr ({proof(atoms[0])})"
+        return f"(rel{j}_iff _ _).mpr ⟨" + ", ".join(map(proof, atoms)) + "⟩"
 
     def lane_close(self):
         bools = [f"{self.local('o', r)} l" for r in self.case.old.regs if self.case.old.kind(r) == "b"]
@@ -1882,6 +1723,60 @@ class Render:
         self.emit()
 
 
+def check_difference(sol, witness, timeout=300, root=None):
+    """Check both returns and their unequal projection using the original Lean machines."""
+    renderer = Render(sol, "Difference")
+    emit = renderer.emit
+    case = renderer.case
+    emit(IMPORTS + PRELUDE)
+    emit("namespace Difference")
+    if renderer.lanes:
+        emit("variable {L : Nat}")
+    renderer.machine("o", case.old)
+    renderer.machine("n", case.new)
+    renderer.inputs()
+    inp = witness["input"]
+    fields = [renderer.lit(v, case.old.kind(r)) for r, v in zip(case.old.params, inp["params"], strict=True)]
+    for prog, vals in ((case.old, inp["oldFree"]), (case.new, inp["newFree"])):
+        fields.extend(renderer.lit(vals[r], prog.kind(r)) for r in prog.frees)
+    if case.old.mem or case.new.mem:
+        m = "(fun _ => 0#32)"
+        for a, v in inp["memory"]:
+            m = f"(wr {m} {int(a)}#32 {int(v)}#32)"
+        fields.append(m)
+    if renderer.lanes:
+        fields = [f"fun _ => {x}" for x in fields]
+    count = len(next(term[1] for _, term in case.old.summary.values() if term[0] == "ret"))
+    index = int(witness["index"])
+    projection = "v" + ".2" * index + (".1" if index < count - 1 else "")
+    if renderer.lanes:
+        projection += " 0"
+    if witness["address"] is not None:
+        projection += f" {int(witness['address'])}#32"
+    size = " 1" if renderer.lanes else ""
+    emit(f"def z : Inp{size} := ⟨{', '.join(fields)}⟩")
+    emit(f"def read (v : (oldM{size}).Obs) : W := {projection}")
+    for side, step in zip(("O", "N"), witness["steps"], strict=True):
+        machine = ("oldM" if side == "O" else "newM") + size
+        emit(f"def obs{side} : ({machine}).Obs :=")
+        emit(f"  match ({machine}).run {int(step)} (entry{side} z) with")
+        emit("  | .done v => v")
+        emit("  | _ => default")
+        emit(f"theorem ret{side} : ({machine}).Returns (entry{side} z) obs{side} := ⟨{int(step)}, rfl⟩")
+    claim = "FunctionTotal" if sol["total"] else "FunctionRefines"
+    emit(f"theorem difference : ¬ {claim} (oldM{size}) (newM{size}) entryO entryN (fun _ => True) Eq := by")
+    emit("  intro h")
+    emit(f"  obtain ⟨v, ret, eq⟩ := {'h.2' if sol['total'] else 'h'} z trivial obsO retO")
+    emit("  have same := congrArg read (eq.trans (Returns.unique ret retN))")
+    emit(f"  have left : read obsO = {int(witness['old'])}#32 := by decide")
+    emit(f"  have right : read obsN = {int(witness['new'])}#32 := by decide")
+    emit("  rw [left, right] at same")
+    emit("  exact (by decide : ¬ _ = _) same")
+    emit("#print axioms RegionDiscovery.Difference.difference")
+    emit("end Difference\nend RegionDiscovery\n")
+    return run_lean("\n".join(renderer.out), root or Path(__file__).resolve().parents[4], timeout)
+
+
 def lean_case(sol, ns):
     """Render one solution. Returns (text, theorem names, obligation count)."""
     r = Render(sol, ns)
@@ -1907,26 +1802,35 @@ def lean_file(sols, header=""):
 
 def run_lean(text, root, timeout=300, path=None):
     """Check a Lean text with `lake env lean`. Returns (ok, seconds, output)."""
-    path = Path(path or os.environ.get("TMPDIR", "/tmp")) / f"relfind_{os.getpid()}_{abs(hash(text)) % 10**8}.lean"
-    path.write_text(text)
-    t0 = time.monotonic()
-    try:
-        p = subprocess.run(["lake", "env", "lean", str(path)], cwd=root, capture_output=True, text=True,
-                           timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return False, time.monotonic() - t0, "timeout"
-    finally:
-        # The file goes away after a time limit too.
-        path.unlink(missing_ok=True)
+    with TemporaryDirectory(dir=path) as directory:
+        source = Path(directory).resolve() / "RelFind.lean"
+        source.write_text(text)
+        t0 = time.monotonic()
+        try:
+            p = subprocess.run(["lake", "env", "lean", str(source)], cwd=root, capture_output=True, text=True,
+                               timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False, time.monotonic() - t0, "timeout"
     dt = time.monotonic() - t0
     out = p.stdout + p.stderr
-    ok = p.returncode == 0 and "error" not in out and "sorry" not in out
+    expected = re.findall(r"^#print axioms (\S+)", text, re.M)
+    reports = re.findall(r"^'([^']+)' depends on axioms: \[([^\]]*)\]", out, re.M)
+    allowed = {"propext", "Classical.choice", "Quot.sound"}
+    ok = (p.returncode == 0 and "error" not in out and "sorry" not in out and bool(expected)
+          and [name for name, _ in reports] == expected
+          and all(set(axioms.split(", ")) <= allowed for _, axioms in reports))
     return ok, dt, out
 
 
 def lean_check(sol, root, ns="Case", log=None):
     """Lean judges one solution. A rejected proof is a failed candidate."""
-    text, n = lean_file([(ns, sol)])
+    try:
+        problems = bind(sol)
+        if problems:
+            return False, 0, "binding error: " + "; ".join(problems), 0
+        text, n = lean_file([(ns, sol)])
+    except (ValueError, KeyError, IndexError) as exc:
+        return False, 0, f"render error: {exc}", 0
     ok, dt, out = run_lean(text, root)
     if log is not None:
         log.append(dict(schema="RelfindAttempt/v0", kind="lean", failure=None if ok else "need-stronger-fact",
@@ -2030,6 +1934,9 @@ def verify(sol, root, ns="Case"):
 def replay(text, root, ns="Replay"):
     """Check a saved solution without the discoverer: binding, render, Lean."""
     sol = json.loads(text)
+    if sol["status"] == "REFUTED":
+        ok, _, out = check_difference(sol, sol["counterexample"], root=root)
+        return ok, out
     problems = bind(sol)
     if problems:
         return False, "binding: " + "; ".join(problems)

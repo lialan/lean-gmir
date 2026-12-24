@@ -1,13 +1,12 @@
 """MIR pairs for addresses, conversions and masks (28A01, 28A02, 28A05 to 28A08).
 
 Each entry is (source, target, expectation). The expectations were written before the first run.
-OPEN means that the function must get no verdict: the pair needs a rule that the model does not have. VALID means that the pair is
-correct and that the search does not have to prove it.
+OPEN means that the function must get no verdict because the model lacks a rule for the pair.
 The outputs are address bits. No pair reads memory.
 """
 import re
 
-from flag_cases import OPEN, PROVED, REFUTED, VALID
+from flag_cases import OPEN, PROVED, REFUTED
 
 # Address space -> (input register, integer type of an address and of an index).
 PLACES = {0: ("$vgpr0_vgpr1", "i64"), 1: ("$vgpr0_vgpr1", "i64"), 3: ("$vgpr0", "i32"), 4: ("$vgpr0_vgpr1", "i64"),
@@ -68,9 +67,8 @@ def build():
         add(f"nusw_add_zero_p{space}", one(12), body(space, [const("%1", 0), step("%2", "%p", "%1", "nusw "), const("%3", 12),
                                                              step("%4", "%2", "%3")], "%4"), PROVED)
         # The offset is no constant. An address plus itself is an address for each sign: 2p, or 2p - 2^w for a large p.
-        # So the flag adds no condition, and the pair is correct. The search does not prove it. (The first expectation was
-        # REFUTED. That was an error, and `run` in test_pointers.py shows it.)
-        add(f"nusw_add_variable_p{space}", moved, [x.replace("G_PTR_ADD", "nusw G_PTR_ADD") for x in moved], VALID)
+        # The unsigned carry equals the sign bit of the offset, so the flag adds no condition.
+        add(f"nusw_add_variable_p{space}", moved, [x.replace("G_PTR_ADD", "nusw G_PTR_ADD") for x in moved], PROVED)
         # The offset is a second input. Each sign occurs.
         plain, flagged = (body(space, [f"%1:_(N) = COPY {OFFSET[space]}", step("%2", "%p", "%1", flag)], "%2") for flag in ("", "nusw "))
         add(f"nusw_drop_input_p{space}", flagged, plain, PROVED)

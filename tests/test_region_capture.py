@@ -53,7 +53,8 @@ class Frames(unittest.TestCase):
             with self.subTest(text=new):
                 texts = [fx.saved("chain-n10")[k] for k in ("before", "after")]
                 self.assertTrue(all(old in t for t in texts))
-                _, row = fx.extract([t.replace(old, new, 1) for t in texts])
+                from test_region_alignment import extract
+                _, row = extract([t.replace(old, new, 1) for t in texts])
                 self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
                 self.assertNotEqual(row.get("coverage"), "complete")
                 self.assertTrue(row["gaps"])
@@ -272,23 +273,28 @@ class Directory(unittest.TestCase):
         names = ["lib/CodeGen/MIRPrinter.cpp", "lib/a file \u00e9.cpp", "lib/Other.cpp"]
 
         def git(*argv):
-            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *argv], cwd=repo, check=True,
-                                  capture_output=True, env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
-                                                                GIT_CONFIG_NOSYSTEM="1")).stdout.decode()
+            # Compare two directories without creating or modifying a repository.
+            opts = list(argv)
+            selected = names
+            if "--" in opts:
+                i = opts.index("--")
+                selected, opts = opts[i + 1:], opts[:i]
+            for folder in ("old", "new"):
+                for name in names:
+                    path = repo / folder / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    if name not in selected:
+                        path.unlink(missing_ok=True)
+                        continue
+                    lines = list(map(str, range(20)))
+                    if folder == "new":
+                        lines[0], lines[-1] = "++ b/MIRPrinter.cpp", "-- a/MIRPrinter.cpp"
+                    path.write_text("\n".join(lines) + "\n")
+            result = subprocess.run(["git", *opts, "--no-index", "old", "new"], cwd=repo, capture_output=True,
+                                    env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            return result.stdout.decode().replace("old/lib/", "lib/").replace("new/lib/", "lib/")
 
-        def write(name, *lines):
-            path = repo / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("".join(x + "\n" for x in lines))
-
-        repo.mkdir()
-        git("init", "-q")
-        for name in names:
-            write(name, *map(str, range(20)))
-        git("add", ".")
-        git("commit", "-q", "-m", "one")
-        for name in names:  # A removed or added line can look like a file header.
-            write(name, "++ b/MIRPrinter.cpp", *map(str, range(1, 19)), "-- a/MIRPrinter.cpp")
         forms = {"default": (), "no prefix": ("--no-prefix",), "other prefix": ("--src-prefix=i/", "--dst-prefix=w/"),
                  "stat": ("--stat", "-p"), "no context": ("-U0",), "binary": ("--binary",)}
         for config in ("diff.noprefix", "diff.mnemonicPrefix"):
@@ -304,12 +310,16 @@ class Directory(unittest.TestCase):
         for form in (["--color"], ["--stat"], ["--name-only"], ["--line-prefix=> "], ["--word-diff"]):
             with self.subTest(form):
                 self.assertEqual(rc.touched(git("diff", *form)), unreadable)
-        git("commit", "-q", "-a", "-m", "two\n\n- a list in the message")
-        self.assertEqual(rc.touched(git("format-patch", "--stdout", "--no-prefix", "-1")), names[:1])
-        git("mv", names[0], "lib/Moved.cpp")
-        self.assertEqual(rc.touched(git("diff", "--cached", "-M", "--no-prefix")), names[:1])
-        self.assertEqual(rc.touched(git("diff", "--cached", "--no-renames", "--no-prefix")), names[:1])
-        good = git("diff", "--cached", "--no-renames", "--", "lib/Moved.cpp")
+        message = "From: Test <t@localhost>\nSubject: [PATCH] two\n\n- a list in the message\n---\n"
+        self.assertEqual(rc.touched(message + git("diff", "--no-prefix")), names[:1])
+        rename = (f"diff --git {names[0]} lib/Moved.cpp\nsimilarity index 100%\n"
+                  f"rename from {names[0]}\nrename to lib/Moved.cpp\n")
+        self.assertEqual(rc.touched(rename), names[:1])
+        good = ("diff --git lib/Moved.cpp lib/Moved.cpp\nnew file mode 100644\n"
+                "--- /dev/null\n+++ lib/Moved.cpp\n@@ -0,0 +1 @@\n+added\n")
+        deletion = (f"diff --git {names[0]} {names[0]}\ndeleted file mode 100644\n"
+                    f"--- {names[0]}\n+++ /dev/null\n@@ -1 +0,0 @@\n-deleted\n")
+        self.assertEqual(rc.touched(deletion + good), names[:1])
         for bad in ("diff --cc lib/x.cpp\n", "Submodule llvm 1..2:\n", "@@@ -1 -1 +1 @@@\n", "--- lib/x.cpp\n"):
             with self.subTest(bad):
                 self.assertEqual((rc.touched(good), rc.touched(good + bad)), ([], unreadable))

@@ -14,8 +14,7 @@ LangRef.md at the model pin:
 
 A rewrite changes only the result of its last instruction: an inner result keeps its value for its other users. The tests of `nnan`
 and `ninf` read the original values. So a register has two values: the one that a user sees, and the one of the same execution without
-any rewrite. Only the first one is observed. `afn` has no other result here, because the pin has no text for one. So `verdict` has no
-answer for a pair in which the new value needs `afn` or another rewrite: the caller lists these pairs.
+any rewrite. Only the first one is observed. `afn` has no other result here, because the pin has no text for one.
 """
 import itertools
 import re
@@ -79,7 +78,8 @@ def every(op, fmt, sides, target):
 
 
 class Function:
-    def __init__(self, lines):
+    def __init__(self, lines, *, undef=None):
+        self.undef = undef
         self.code = parse(lines)
         self.made = {i[0]: i for i in self.code if i[0].startswith("%")}
 
@@ -175,8 +175,7 @@ class Function:
         if op == "G_FCONSTANT":
             return one(lambda _: model.constant(*code.split()[1:]))
         if op == "G_IMPLICIT_DEF":
-            # One value for each execution. The cases use the sign only, so two numbers stand for all.
-            return [(x, x) for x in (0, 1 << model.width(ty) - 1)]
+            return one(lambda _: self.undef[i[0]])
         if op == "G_CONSTANT":
             text = code.split()[-1]
             return one(lambda _: int(text == "true") if text in ("true", "false") else int(text) % (1 << model.width(ty)))
@@ -189,7 +188,7 @@ class Function:
         if op == "G_TRUNC":
             return one(lambda v: v[0] % (1 << model.width(ty)))
         if op == "G_ANYEXT":
-            return one(lambda v: v[0]) + one(lambda v: v[0] | (1 << model.width(ty)) - (1 << model.width(source)))
+            return one(lambda v: model.AnyExt(v[0], model.width(source)))
         if op == "G_IS_FPCLASS":
             return one(lambda v: int(code.split(", ")[1]) >> bit(source, v[0]) & 1)
         if op == "G_FCMP":
@@ -229,22 +228,3 @@ class Function:
                 else:
                     todo.append((k + 1, {**regs, name: v}, given))
         return found
-
-
-def entries(old):
-    """The states of float_model.py. Three operands also have the witnesses of a fusion and of another order."""
-    old = [line.replace("(s32)", "(f32)") for line in old]
-    rows = model.entries(old)
-    inputs = sorted(rows[0])
-    if len(inputs) == 3 and "(f32)" in "\n".join(old):
-        for row in ((0x4B800000, 0x3F800000, 0xCB800000), (0x3F800001, 0x3F7FFFFE, 0xBF800000), (0x7F7FFFFF, 0x7F7FFFFF, 0xFF7FFFFF)):
-            rows.append(dict(zip(inputs, row)))
-    return rows
-
-
-def verdict(old, new):
-    """As `float_model.verdict`. A rewrite of the new side needs a permission of the old side, so both sides have their rewrites."""
-    a, b = Function(old), Function(new)
-    states = entries(old)
-    answers = {all(model.permits(a.outcomes(e, t), b.outcomes(e, t)) for e in states) for t in model.TARGETS}
-    return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(answers))

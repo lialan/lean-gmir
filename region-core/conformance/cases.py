@@ -263,11 +263,12 @@ PAIRS = {
     "SA06": dict(substep=(STEPS, swap(STEPS, ("  k1 = sub k, 1\n  -> H", "  -> S\nS:\n  k1 = sub k, 1\n  -> H"),
                                       ("T:k1", "S:k1")))),
 }
-COUNTS = [[0, 0], [1, 1], [2, 3], [17, 121]]
+# Zero trips, first trip, first back edge and wrap of the low nibble.
+COUNTS = dict(empty=(0, 0), once=(1, 1), back_edge=(2, 3), mask_wrap=(17, 121))
 LOOP = dict(header="H", latches=["T"], blocks=["H", "T"], exits=["H@0"])
 # What a consumer must find. `runs` lists entry state and observed values.
 EXPECTED = {
-    "B01": dict(loops=[LOOP], runs=[dict(entry={"$A": n}, observed=[a]) for n, a in COUNTS]),
+    "B01": dict(loops=[LOOP], runs=[dict(entry={"$A": n}, observed=[a]) for n, a in COUNTS.values()]),
     "B02": dict(loops=[], runs=[dict(entry={"$x": 0, "$y": 5}, observed=[6]), dict(entry={"$x": 3, "$y": 5}, observed=[5])],
                 differs=["swapped", "swapped_slots"]),
     "B03": dict(runs=[dict(entry={"$X": 1, "$Y": 2}, observed=[2, 1])], differs=["sequential"],

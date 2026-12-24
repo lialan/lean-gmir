@@ -8,10 +8,8 @@ import copy
 from pathlib import Path
 import shutil
 import tempfile
-import itertools
 import json
 import os
-import random
 import re
 import types
 import unittest
@@ -55,8 +53,13 @@ class State:
     """`cells` maps (segment, address) to a byte or None for poison. `rights` gives 1 for read, 2 for write."""
 
     def __init__(self, inputs, cells, rights, choices=()):
-        self.inputs, self.cells, self.rights, self.choices = inputs, dict(cells), rights, list(choices)
+        self.inputs, self.cells, self.rights, self.choices = inputs, dict(cells), rights, choices
         self.touched = []
+
+    def register(self, name, modulus):
+        """An entry register absent from the witness is poison."""
+        x = self.inputs.get(name)
+        return None if x is None else x % modulus
 
     def access(self, space, at, size, align, need):
         """The keys of the bytes, or None for undefined behavior."""
@@ -75,11 +78,15 @@ def run(lines, state):
     """(result register or None, bytes outside the frame), or "undefined". A freeze takes the next number of `choices`."""
     lines = [x for x in lines if not x.startswith("stack: ")]
     regs, at, block, came = {}, 1, "bb.0", None
+    trace = state.choices if isinstance(state.choices, ChoiceTrace) else None
+    choices = trace.enter(0) if trace else iter(state.choices)
     while True:
         line = lines[at]
         at += 1
         if line.endswith(":"):
             came, block = block, line[:-1]
+            if trace:
+                choices = trace.enter(int(block[3:]))
             continue
         if line.startswith("S_ENDPGM"):
             kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
@@ -94,8 +101,7 @@ def run(lines, state):
                     return "undefined"
                 if not taken:
                     continue
-            came, block = block, line.split("%")[-1]
-            at = lines.index(block + ":") + 1
+            at = lines.index(line.split("%")[-1] + ":")
             continue
         if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|STORE) (?:(%\d+)\(i(\d+)\), )?(%\d+)\(p(\d)\) :: "
                              r"\((?:load|store) \(s\d+\)(?:, align (\d+))?(?:, addrspace \d)?\)", line):
@@ -118,7 +124,7 @@ def run(lines, state):
             continue
         values = [regs[x] for x in args]
         if op == "COPY" and not args:
-            regs[name] = state.inputs[text.split()[1]] % size
+            regs[name] = state.register(text.split()[1], size)
         elif op == "G_CONSTANT":
             regs[name] = int(text.split()[-1]) % size
         elif op == "G_FRAME_INDEX":
@@ -126,7 +132,7 @@ def run(lines, state):
         elif op == "G_IMPLICIT_DEF":
             regs[name] = None
         elif op == "G_FREEZE":
-            regs[name] = state.choices.pop(0) % size if values[0] is None else values[0]
+            regs[name] = next(choices) % size if values[0] is None else values[0]
         elif None in values:
             regs[name] = None
         elif op in ("G_ADD", "G_PTR_ADD"):
@@ -151,11 +157,64 @@ def allowed(source, target):
     return all(source[1].get(k) in (None, target[1].get(k)) for k in {*source[1], *target[1]})
 
 
-def outcomes(lines, inputs, cells, rights):
-    """Each result of a function. A function here has at most one value to freeze, except in the target of a pair."""
-    count = sum("G_FREEZE" in x for x in lines)
-    picks = itertools.product(range(256), repeat=count) if count < 2 else [(1, 2)]
-    return [run(lines, State(inputs, cells, rights, p)) for p in picks]
+def memory_bytes(witness):
+    """The first covering row supplies permission. Unspecified bytes are zero."""
+    rights = {}
+    for segment, first, size, level in witness["rows"]:
+        for at in range(first, first + size):
+            rights.setdefault((segment, at), level)
+    cells = dict.fromkeys(rights, 0)
+    cells.update({(s, a): v for s, a, v in witness["cells"]})
+    return cells, rights
+
+
+def word_state():
+    """One writable little-endian word. The pointer and constant views alias."""
+    inputs = {p: 0x1000 if ty.startswith("p") else 7 for ty, p in memory_cases.INPUTS.values()}
+    cells = {(0, 0x1000): 1, (0, 0x1001): 2, (0, 0x1002): 3, (0, 0x1003): 4}
+    return inputs, cells, dict.fromkeys(cells, 2)
+
+
+def disjoint_state():
+    """Separate source and destination buffers. Halfwords have different bytes."""
+    inputs = {place: 0x1000 if ty.startswith("p") else 1 for ty, place in memory_cases.INPUTS.values()}
+    inputs.update({"$vgpr2_vgpr3": 0x2000, "$vgpr4": 0x44332211, "$vgpr5": 0x88776655})
+    inputs["$vgpr20_vgpr21"] = 4  # One aligned word of displacement for indexed loads.
+    cells = {(s, a): 0 for s in (0, 3, 5) for a in (*range(0xff0, 0x1050), *range(0x2000, 0x2040))}
+    cells.update(word_state()[1])
+    return inputs, cells, dict.fromkeys(cells, 2)
+
+
+def block_choices(instructions, row, kind):
+    """Decode one visited block. Omitted coins are zero."""
+    for k, inst in enumerate(instructions):
+        if inst[0] == kind:
+            value = row[k] if k < len(row) else 0
+            if kind == "anyext":
+                # The coin is a full word. The load supplies the low bits.
+                yield (value % (1 << inst[2])) >> inst[1]
+            else:
+                yield value % (1 << inst[1])
+
+
+class ChoiceTrace:
+    """The reference interpreter selects the block. Rows are in execution order."""
+
+    def __init__(self, blocks, coins, kind):
+        self.blocks, self.rows, self.kind = blocks, iter(coins), kind
+
+    def enter(self, block):
+        instructions, _ = self.blocks[block]
+        return block_choices(instructions, next(self.rows), self.kind)
+
+
+def target_choices(graphs, made, coins, kind):
+    sides, _ = region_memory.programs(graphs, made, refute=True)
+    blocks = sides["new"].blocks
+    if len(blocks) > 1:
+        return ChoiceTrace(blocks, coins, kind)
+    row, = coins
+    return tuple(block_choices(blocks[0][0], row, kind))
 
 
 @fx.real_library_check
@@ -184,45 +243,36 @@ class MemoryPairs(test_flags.Pairs):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
         return path
 
+    def choices(self, name, witness, kind):
+        path = self.evidence(name)
+        graphs = {side: loads((path / f"graph.{side}.json").read_bytes()) for side in ("old", "new")}
+        made = loads((path / "contract.json").read_bytes())
+        return target_choices(graphs, made, witness["coins"], kind)
+
     def test_the_verdicts_agree_with_langref(self):
-        rng, places = random.Random(11), (0x1000, 0x1004, 0x1008, 0x100c, 0x1001, 0x2000)
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.PROVED:
                 with self.subTest(name):
-                    defined = 0
-                    for _ in range(300):
-                        inputs = {place: rng.choice(places) if ty[0] == "p" else rng.choice((0, 1, 0xff, rng.getrandbits(32)))
-                                  for ty, place in memory_cases.INPUTS.values()}
-                        cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1030), *range(0x2000, 0x2020))}
-                        # Each byte is writable, or only the bytes that the source uses.
-                        rights = dict.fromkeys(cells, 2)
-                        if rng.randrange(2):
-                            probe = State(inputs, cells, rights, [0])
-                            run(source, probe)
-                            rights = {}
-                            for k, need in probe.touched:
-                                rights[k] = max(rights.get(k, 0), need)
-                        olds = outcomes(source, inputs, cells, rights)
-                        defined += "undefined" not in olds
-                        for new in outcomes(target, inputs, cells, rights):
-                            self.assertTrue(any(allowed(old, new) for old in olds), (inputs, new))
-                    self.assertGreater(defined, 20)
+                    old, new = (run(x, State(*disjoint_state(), choices=[1])) for x in (source, target))
+                    self.assertNotEqual(old, "undefined")
+                    self.assertTrue(allowed(old, new))
             elif expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     # The entry state of the kernel theorem is a counterexample here too.
                     doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-                    given = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), **doc["inputs"]}
+                    given = doc["inputs"]
                     witness = doc["memory"]
-                    cells = {(s, a): 0 for s, first, size, _ in witness["rows"] for a in range(first, first + size)}
-                    cells |= {(s, a): v for s, a, v in witness["cells"]}
-                    rights = {}
-                    for s, first, size, level in witness["rows"]:
-                        for a in range(first, first + size):
-                            rights.setdefault((s, a), level)
-                    olds = outcomes(source, given, cells, rights)
-                    news = outcomes(target, given, cells, rights)
-                    self.assertNotIn("undefined", olds)
-                    self.assertTrue(any(not any(allowed(old, new) for old in olds) for new in news), given)
+                    cells, rights = memory_bytes(witness)
+                    picks = self.choices(name, witness, "pick") if any("G_IMPLICIT_DEF" in s for s in target) else ()
+                    new = run(target, State(given, cells, rights, picks))
+                    # A shared source freeze must equal the observed register.
+                    # Its store must then write exactly that byte.
+                    if name == "choice_split":
+                        self.assertEqual(new[0], picks[0])
+                        self.assertNotEqual(new[1][0, given["$vgpr0_vgpr1"]], new[0])
+                    old = run(source, State(given, cells, rights, picks[:1] if name == "choice_split" else ()))
+                    self.assertNotEqual(old, "undefined")
+                    self.assertFalse(allowed(old, new), given)
 
     def rejected(self, name, file, change, reason=None):
         """Strict replay refuses the changed evidence, although each digest is correct again."""
@@ -256,13 +306,19 @@ class Observation(MemoryPairs, unittest.TestCase):
         """28A12: in the counterexample, each of the two results alone is a possible result of the source."""
         source, target, _ = self.cases["choice_split"]
         doc = json.loads((self.evidence("choice_split") / "refutation.json").read_bytes())
-        given, rows = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), **doc["inputs"]}, doc["memory"]["rows"]
+        given, rows = doc["inputs"], doc["memory"]["rows"]
         rights = {(s, a): level for s, first, size, level in rows for a in range(first, first + size)}
         cells = dict.fromkeys(rights, 0)
-        olds = outcomes(source, given, cells, rights)
-        for new in outcomes(target, given, cells, rights):
-            self.assertTrue(any(old[0] == new[0] for old in olds) and any(old[1] == new[1] for old in olds))
-            self.assertFalse(any(allowed(old, new) for old in olds))
+        first, second = self.choices("choice_split", doc["memory"], "pick")
+        result = run(source, State(given, cells, rights, [first]))
+        stored = run(source, State(given, cells, rights, [second]))
+        split = run(target, State(given, cells, rights, [first, second]))
+        key = (0, given["$vgpr0_vgpr1"])
+        self.assertNotEqual(first, second)
+        self.assertEqual((split[0], split[1][key]), (first, second))
+        self.assertEqual(split, (result[0], stored[1]))
+        self.assertEqual(result[1][key], result[0])
+        self.assertEqual(stored[1][key], stored[0])
 
 
 class Projection(MemoryPairs, unittest.TestCase):
@@ -537,6 +593,15 @@ def documents(name, source=None, target=None, text=None):
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
+    def test_omitted_register_is_poison(self):
+        import byte_model
+        state = State({"$vgpr1": 0, "$vgpr2[0:2xi16]": 7}, {}, {(0, 0): 2})
+        self.assertIsNone(byte_model.value("COPY $vgpr0", 32, None, {}, state))
+        self.assertEqual(byte_model.value("COPY $vgpr1", 32, None, {}, state), 0)
+        self.assertEqual(byte_model.value("COPY $vgpr2", 16, 2, {}, state), (7, None))
+        self.assertIsNone(state.access(0, state.register("$vgpr0", 1 << 32), 1, 1, 1))
+        self.assertFalse(allowed((0, {}), (state.register("$vgpr0", 256), {})))
+
     def effect(self, line, extra=""):
         lines = memory_cases.lines(f"{extra}\n{line}", "%x")
         graphs, _ = documents("f", lines, lines)
@@ -610,6 +675,22 @@ class Reader(unittest.TestCase):
 class Kernel(unittest.TestCase):
     """The Lean text. Each changed effect or relation is refused (28A14)."""
 
+    def test_a_shared_byte_cannot_return_one_and_store_two(self):
+        source, target, expected = CASES["choice_split"]
+        self.assertEqual(expected, flag_cases.REFUTED)
+        graphs, made = documents("choice_split")
+        inputs, ends, witness = memory_cases.word_witness({"$vgpr0_vgpr1": 4096})
+        # COPY, pick, freeze, pick, freeze. Each freeze sees a defined byte.
+        witness["coins"] = [[0, 1, 0, 2]]
+        picks = tuple(target_choices(graphs, made, witness["coins"], "pick"))
+        self.assertEqual(picks, (1, 2))
+        state = word_state()
+        old = run(source, State(*state, picks[:1]))
+        new = run(target, State(*state, picks))
+        self.assertEqual((old[0], old[1][0, 4096]), (1, 1))
+        self.assertEqual((new[0], new[1][0, 4096]), (1, 2))
+        region_memory.check_refutation(graphs, inputs, ends, witness, made)
+
     def test_a_changed_effect_is_refused(self):
         graphs, made = documents("only_memory")
         doc = region_memory_search.compose(graphs, made)
@@ -658,16 +739,17 @@ class Kernel(unittest.TestCase):
             return text.replace(head, "void @forward_alias(ptr addrspace(1) noalias %a) ")
         graphs, made = documents("forward_alias", text=promise)
         self.assertEqual(made["memory"]["premises"], ["noalias"])
-        found = region_memory_search.refutation(graphs, made)
+        # Aliasing makes the load return the second store, 2, instead of the forwarded 1.
+        found = memory_cases.word_witness({"$vgpr0_vgpr1": 4096, "$vgpr2_vgpr3": 4096, "$vgpr4": 1, "$vgpr5": 2})
         with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-premise"):
             region_memory.render_refutation(graphs, *found, made)
         plain, request = documents("forward_alias")
-        region_memory.render_refutation(plain, *found, request)
+        region_memory.check_refutation(plain, *found, request)
 
     def test_a_refutation_has_limits(self):
         graphs, made = documents("only_memory_deleted")
-        inputs, ends, witness = region_memory_search.refutation(graphs, made)
-        region_memory.render_refutation(graphs, inputs, ends, witness, made)
+        inputs, ends, witness = memory_cases.word_witness({"$vgpr0_vgpr1": 4096, "$vgpr4": 1})
+        region_memory.check_refutation(graphs, inputs, ends, witness, made)
         for change in (dict(rows=[[0, 0, 4, 2]]), dict(rows=[[0, 1, 4, 3]]), dict(fuel=0), dict(coins=[]), dict(cells=[[0, 1]])):
             with self.subTest(change), self.assertRaises(RegionError):
                 region_memory.render_refutation(graphs, inputs, ends, dict(copy.deepcopy(witness), **change), made)

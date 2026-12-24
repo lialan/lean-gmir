@@ -31,7 +31,7 @@ consumer catalog retains its separate restrictions on flags. The production allo
 The original [research index](../results/b155276/results.json) records the run with
 [these checker sources](https://github.com/lialan/lean-gmir/tree/b155276).
 The [operation ledger](../results/b155276/ledger.json) links 283 declarations
-to their source locations, catalog statements and fold samples. The
+to their source locations and the historical catalog and fold records. The
 [solver inventory](../results/b155276/clients.json) lists the exercised scope
 and unresolved work for each of 18 roles.
 
@@ -1566,7 +1566,7 @@ maps with infeasible guards. They contribute no evidence of a possible firing.
 
 To measure cache reuse run the two commands below. The verifier uses
 a new temporary database, checks the certificates again and reconstructs
-the randomized schedule, cache counts and confidence intervals. A timeout
+the fixed schedule, cache counts and observed ranges. A timeout
 or an incomplete pair invalidates the report.
 
 ```sh
@@ -1606,19 +1606,11 @@ remaining facts still imply the guard. The other 543 yield counterexamples
 checked against the consumer predicates. The rewrite itself might still be
 valid. The optional oracle checks each verdict.
 
-[synthesis.py](../integration/synthesis.py) runs the consumer's scalar guard
-search on 139 selected and unselected clauses from 128 ordinary rules.
-It starts with the catalog rewrite and one satisfying training sample
-per clause. A candidate needs a replayed theorem for every requested
-width map. An unconditional refutation can prune a predicate only when
-the same facts satisfy it. A missing proof yields an unknown answer.
-With 400 calls per search the grammar recovers 132 original guards.
-Retrying all 40 exhausted searches through two atoms recovers all 139.
-The 595 mappings use 588 distinct proofs and 65 additional refutations.
-The results index compares every mapping with the independent guard
-feasibility check, including the 24 impossible mappings. This measures
-recovery with the catalog theorem registry. It does not measure discovery
-of new rewrites or prove the recovered guards are weakest.
+[synthesis.py](../integration/synthesis.py) replays 139 selected and
+unselected catalog clauses from 128 ordinary rules. Each of the 595
+width maps needs a proof for its exact guarded statement. The results
+index compares feasibility with the independent implication check.
+This measures replay coverage. Guard learning from executions was removed.
 
 Patch 11 checks both consumer guard filters over the entire proved width
 domain. For example, a zero sign bit implies an unsigned value below eight
@@ -1686,12 +1678,11 @@ lanes, Lean also proves that reading back at the same
 index refines to the inserted value. Unproved index bounds and undefined
 shuffle entries are rejected.
 
-For one fixed schedule, `vectors.synthesize` calls the consumer's precondition
-search with the unconditional case and single-register definedness guards.
-The guard covers each lane of that register within the 16-input scalar budget.
-A witness must use the same known-bit masks across the lanes of a register.
-Lean replays the failing output before the consumer can prune a guard.
-Passing samples without a proof leave the query undecided.
+For one fixed schedule, `vectors.synthesize` checks the unconditional
+statement and the definedness guards for registers newly read by an
+output lane. Each guard covers the register's lanes in the 16-input
+budget. Only a kernel proof on the lowered statement admits a guard.
+Witness replay is separate from this search.
 Run the focused tests with
 `python3 -S -m unittest discover -s tests -p test_vectors.py` after setup.
 
@@ -1711,7 +1702,7 @@ inputs, integer types, flags and use counts. At inputs 0 and 2³¹, adding
 and subtracting produce the same low word. Only subtraction sets the
 unsigned overflow flag. The worker replays this counterexample to
 `G_UADDO`, then Lean proves both outputs of `G_USUBO` for all i32 inputs.
-This experiment ends at discovery and does not apply a rewrite.
+This fixed regression ends before applying a rewrite.
 
 For [vector-borrow.mir](../tests/mir/vector-borrow.mir) the consumer lifts
 the pair to scalar i16 patterns. The checker recovers two lanes from the
@@ -1740,7 +1731,7 @@ bash integration/check.sh
 For a Linux file and process trace, run `bash integration/audit.sh` in place
 of the final command with `strace` installed. The full run includes the core
 checks, extraction and search, regeneration, plugin builds, 18 MIR instances,
-negative controls, fold and intrinsic samples, offline e-graph proofs and
+negative controls, fold and intrinsic regressions, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
 
 [Intrinsic.lean](../integration/Intrinsic.lean) relates the gfx1100 adapter
@@ -1752,15 +1743,10 @@ The paired `frexp` proof checks mantissa and exponent against the exact
 magnitude in least-subnormal units for binary16, binary32 and binary64.
 It covers signed zero, infinities, NaN quieting and exponent storage.
 Run `lake env lean integration/Intrinsic.lean` after building.
-The LLVM differential checks generate 2,404 closed equalities. The
-original 2,106 use `llc` KnownBits or `opt` folds, including all ten
-class mask bits at each floating-point boundary. The 298 new
-`mulhi.i24` and `mulhi.u24` samples use the high word of LLVM's i64
-`mul.i24` and `mul.u24` KnownBits results as an indirect reference.
-LLVM lowers the i64 operation to a low/high pair. Both the scalar DAG
-and the sampling adapter must agree with each reference. Rebuilding the results index regenerates the
-samples and checks the equalities in Lean. These checks cover the
-sampled inputs only.
+
+The opcode and intrinsic input generators and their collection commands
+were removed. The adapters check explicit regression literals only.
+Historical compiler comparisons remain in the saved reports.
 
 [choices.py](../integration/choices.py) keeps the original unfrozen MIR
 for the extraction regression. It also generates four controls with
@@ -1769,7 +1755,7 @@ For an outside use it checks that both roots read the same `G_ANYEXT`.
 Under the stable shared model, [Choices.lean](../GMIR/Choices.lean) proves
 that preserving the full extended value permits the XOR rewrite exactly
 when the high byte is 18. The BSWAP rewrite requires that byte to equal
-the input. Exhaustive evaluation matches 256 of 65,536 pairs for each.
+the input. The checks quantify over both bytes.
 These are conditional proofs. The unfrozen records lack the definedness
 fact and the compiler's sharing policy remains outside the proof.
 
@@ -1780,60 +1766,11 @@ three separate records. The insert and extract must read the same index.
 Lean proves and replays the readback for both targets with arbitrary
 32-bit lane values. This check stops before rewriting MIR.
 
-The pilot search recovers nine rewrites from 13 extracted windows.
-All 373 counterexamples, including the alternate XOR operand, pass
-Lean replay before use. The pilot builder repeats extraction and replay
-before generating the matcher and checks that the discovery file remains
-unchanged through the build. For each seed (17 and 29), five pairs
-compare one worker with 16 workers on the same shuffled windows.
-The results check reconstructs the order and compares proofs, refutations
-and generated bytes. The `parallelVsSerial` field in `results.json`
-reports the mean paired difference in seconds and a 95% bootstrap
-interval for each seed. This measures the 13 windows only.
-
-The single-opcode sampler compares 150,123 concrete results across 120
-operations. Each observation has a Lean kernel check. The 69 operators
-without samples remain outside this result. The scalar DAG accounts for
-23,075 observations including poison on overshifts. Another 2,524 use
-the integer fold interface, which reports an absent fold for cases such
-as division by zero. All 400 sampled `G_INSERT` cases use an inserted
-value as wide as the destination. They check only absent folds. See
-[the fold tests](../tests/test_opcheck.py) for narrower inserts. The other
-observations comprise 2,004 conversions and three sets of floating-point
-checks.
-
-Lean checks closed theorems for 92,394 strict floating-point results. Of these, 58,320 include the compiler's exception masks. The
-comparison and scaling samples expose only result bits.
-
-For 16 non-strict operations, the kernel checks 25,116 result observations
-covering 25,074 distinct equalities. The sampler repeats 42 `G_FLDEXP`
-cases. `G_FMA` rounds once and `G_FMAD` rounds the product before adding.
-The min/max variants check the sign of zero and how each operation handles
-NaNs. For `G_FMINNUM` and `G_FMAXNUM`, the pinned consumer uses the
-same fold as the `_IEEE` variants. Its `evalPinnedFold` comparison
-therefore expects a quiet NaN for a signaling NaN paired with a number.
-The generic `evalFold` model returns the number in either operand order,
-as specified by [Generic Opcodes](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/docs/GlobalISel/GenericOpcode.md#L557-L601).
-The two models differ on 66 of 588 samples for each of these two opcodes.
-
-A further 5,010 equalities cover 14 unary rounding, conversion and
-canonicalization operations. These include 1,647 cases where the compiler
-returns no constant. A concrete zero would fail those proofs.
-These proof counts overlap the sampler total and apply only to the
-sampled operands and environments.
-
-The kernel also checks 3,388 closed scalar rewrites across 81 operators.
-These include every sampled `G_FPEXT` (139), `G_FPTRUNC` (195),
-`G_FPTOSI_SAT` (835) and `G_FPTOUI_SAT` (835) result, plus every defined
-`G_FPTOSI` (455) and `G_FPTOUI` (302) result. The latter two groups also
-appear in the unary checks above. Each proof compares the exact bit
-patterns in both directions. Another 269 use
-one example per selected operation signature and immediate. Another
-358 use paired quotient and remainder observations for identical
-8-bit or 32-bit operands with safe divisors. Each checks the separate
-operations and both slots of the corresponding `DIVREM` against the
-observed literals in both directions. The compiler supplies the two
-separate observations only. Its sampler has no direct `DIVREM` results.
+The pilot checks 13 extracted windows. XOR guard weakening uses
+a known-bits implication query. For the joint rewrite, split the input
+into bits inside and outside the mask. Subtraction of the masked part
+leaves exactly the outside part. A nonzero bit in each part distinguishes
+the incorrect operators and output orders. Replay checks each certificate.
 
 The offline e-graph check covers 485 of 578 entries.
 [EGraphLaws.lean](../integration/EGraphLaws.lean) proves 29 rules for
@@ -2009,8 +1946,7 @@ The results index requires identical code, register counts, scratch space
 and traces across all five repetitions for each arm and fixture. Its
 `codegenVsOff` field reports the enabled arms separately. Each entry
 gives changes in instruction count, bytes, registers and scratch space
-plus the mean difference in compiler wall time with a paired 95% bootstrap
-interval. These checks apply only to the four code generation fixtures.
+plus the mean difference in compiler wall time and the observed range. These checks apply only to the four code generation fixtures.
 The timings include process startup and exclude the separate trace run.
 They do not measure execution of the generated code.
 
@@ -2054,10 +1990,10 @@ python3 -S integration/ledger.py --check
 
 | Local artifact under `.build/` | Contents |
 | --- | --- |
-| `inventory.json`, `candidate-proofs.json`, `trust.log` | Width maps, proof tiers, witnesses and axiom reports |
+| `inventory.json`, `candidate-proofs.json`, `trust.log` | Width maps, proof tiers and axiom reports |
 | `archive.json`, `archive-proofs.json` | Historical overlap, independent scalar replay and per-map results |
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
-| `synthesis.json` | Scalar guard searches, retries, proofs and refutations |
+| `synthesis.json` | Catalog guard proofs and feasibility by width |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
 | `mir/borrow.json`, `mir/vector-borrow.json` | Extracted sibling records, tuple proof and replayable counterexample |
@@ -2143,7 +2079,7 @@ python3 -m venv .venv
 (
   source .venv/bin/activate
   bash integration/oracle.sh
-  GIRS_TEST_REGION_BUILD=1 bash integration/consumer-tests.sh
+  bash integration/consumer-tests.sh  # profile and emission consistency only
 )
 ```
 
@@ -2166,44 +2102,35 @@ listed in [mibench.json](../integration/mibench.json). Run
 splits present. Performance limits are provisional. A successful research
 run does not authorize a production switch.
 
-### Evaluation and transport
+### Fixed timing order
 
-With the patched consumer and NumPy from the optional environment,
-run the following commands from the project root.
+The generated-input evaluator benchmark and its tests were removed.
+The remaining drivers use the following order in each repetition.
 
-```sh
-(
-  source .venv/bin/activate
-  bash integration/eval_timing.sh
-  python3 integration/eval_timing.py --check
-)
-```
+| Driver | Order |
+| --- | --- |
+| `paired.py` | Z3, Lean batch, then Lean singleton for multiple requests |
+| `catalog_timing.py`, `compare.py` | Oracle, Lean |
+| `codegen.py`, `mibench.py` | Off, historical, pilot. MiBench sorts the files by name |
+| `freeze.py` | Patched, original |
+| `parallel.py` | Sorted window keys, one worker then the configured worker count |
+| `history_timing.py` | One worker then the configured count. Empty then verified database for each |
 
-The benchmark compares scalar Python, NumPy, compiled Lean and the worker
-on identical inputs including poison. It tests `G_ABS`, `G_XOR` and
-`G_SELECT` at batch sizes 1, 32 and 256. The direct timer measures source
-evaluation after decoding. The worker timer includes process startup,
-transport, evaluation of the guard and both sides, and response validation.
-This difference prevents interpreting the entire gap as transport cost.
+Ranges describe the observed differences. The catalog margin check includes
+both the per-pair values and the aggregate estimate.
 
-The check runs each evaluator again, reconstructs the inputs, randomized
-orders and output hashes, and recomputes throughput and the 50th, 95th
-and 99th percentiles from `.build/eval-timing.json`. It also checks
-the request sizes, executable and source hashes, and Python and NumPy
-versions. It cannot verify elapsed time independently. With five repetitions
-the two upper percentiles both report the maximum.
-
-### Measured limits
+### Historical measured limits
 
 The [cold catalog run](../results/b155276/catalog-timing.json) and
 [checked comparison](../results/b155276/checked-comparison.json) use
 [b155276](https://github.com/lialan/lean-gmir/tree/b155276).
 The [earlier run](../results/9e5b415) predates patch 13, which requires all
 requested schedules outside discovery. Both ordinary runs checked singleton
-schedules. Each row below uses five randomized cold process pairs. Times include
+schedules. Each historical row covers five cold process pairs. Times include
 initialization, the Lean kernel audit and proof replay on the Lean side.
-The interval is a paired 95% bootstrap estimate for the mean difference
-in wall time, in seconds. Negative differences favor Lean.
+The last column reproduces the historical interval for the mean wall-time
+difference in seconds. Current runs report the observed range. Negative
+differences favor Lean.
 
 | Workload | Obligations | Z3 mean (s) | Lean mean (s) | Lean minus Z3 (s) |
 | --- | ---: | ---: | ---: | ---: |

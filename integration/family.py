@@ -10,7 +10,7 @@ mir.py and traps.py read the families.
 Two kinds of field occur. A checker field decides what a claim says, or what strict replay accepts: `types`, `limits`,
 `lean`, `expand`, `flags`, `stable`, `rounding`, `derived`, `lower`, `project`, `pair`, `refutation` and the strategies. A
 wrong value there can state another program. Lean prints each program back, and `region_program.check` compares it with the
-projection, but the reading of MIR stays outside Lean. The other fields only guide the search: `run`, `traps`, `limit` and
+projection, but the reading of MIR stays outside Lean. The other fields only guide the search: `run`, `traps` and
 `defined`. Tests compare them with Lean.
 """
 from collections import namedtuple
@@ -99,8 +99,6 @@ class Operation:
     defined: bool = False
     # A plan of region_plan.py can contain the operation.
     planned: bool = True
-    # An operand that makes the result poison if its value is the result width or more.
-    limit: Optional[int] = None
     # `run` handles poison and the masks itself.
     raw: bool = False
     # The operands from this number on are literals in Lean if all of them are constants of the function. If not, they are
@@ -119,9 +117,21 @@ class Operation:
     statement: object = None
     # mir.py and GMIR/Decode.lean read the opcode in local statements only because this family says so.
     syntax: bool = False
-    # `((operand types), "result types")` for the Evaluator test, which compares `run` with Lean, for example
-    # `(("i32", "i32=7"), "i32")` with a constant operand. Without them, the test takes the types from the operand count.
-    samples: tuple = ()
+
+    def __post_init__(self):
+        make = self.run
+        if make is None:
+            return
+
+        def scoped(shape):
+            run = make(shape)
+
+            def apply(*args):
+                from worker import require_evaluation
+                require_evaluation()
+                return run(*args)
+            return apply
+        object.__setattr__(self, "run", scoped)
 
 
 @dataclass(frozen=True)
@@ -221,7 +231,7 @@ Source = namedtuple("Source", "text function side other revision", defaults=(Non
 
 
 # The certificate forms of proof.py. A strategy or a step cannot have one of these names.
-RESERVED = frozenset("""binaryBoolean bitEquality bitwise commuteCongr enumerate facts freeze model observed output premise premises
+RESERVED = frozenset("""binaryBoolean closed bitEquality bitwise commuteCongr enumerate facts freeze model observed output premise premises
     refineExpr registry scalar semantics sourcePoison specialization steps transfer witness wordSym sameValue neutralLeft neutralRight introduceNeutralLeft
     introduceNeutralRight doubleNeg absNeg convertExtended convertZeroExtended""".split())
 

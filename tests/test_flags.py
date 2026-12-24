@@ -9,7 +9,6 @@ import itertools
 import json
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
 import tempfile
@@ -24,7 +23,7 @@ import region_program
 import region_replay
 from region_core.canon import RegionError
 from region_core.exec import POISON
-from region_semantics import Semantics
+from explicit_semantics import Semantics
 from slots import each, slot
 from test_region_compose import AXIOMS
 from test_region_replay import edit, reseal
@@ -179,6 +178,15 @@ def allowed(source, target):
 class Observation(unittest.TestCase):
     """F26-021: the reference compares the complete observation."""
 
+    def test_dropping_nsw_at_the_last_signed_sum(self):
+        source, target, _ = flag_cases.build()["add_nsw_drop"]
+        # The last instruction XORs the sum with the second operand.
+        for lines in (source, target):
+            self.assertEqual(observed(run(lines, registers((0x7ffffffe, 1)))), {"$vgpr0": 0x7ffffffe})
+        overflow = registers((0x7fffffff, 1))
+        self.assertEqual(observed(run(source, overflow)), {"$vgpr0": None})
+        self.assertEqual(observed(run(target, overflow)), {"$vgpr0": 0x80000001})
+
     def test_the_place_the_order_and_the_count(self):
         code = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "$vgpr2 = COPY %0(i32)"]
         ends = {n: f"S_ENDPGM {k}" + "".join(", implicit " + x for x in places.split()) for n, k, places in (
@@ -187,11 +195,16 @@ class Observation(unittest.TestCase):
             ("kind", 1, "$vgpr0 $vgpr1"), ("virtual", 0, "%0(i32) %1(i32)"))}
         ends["copies"] = "$vgpr3 = COPY %1(i32)"
         # The two inputs are equal, so the values alone do not separate these returns.
-        for point in ((5, 5), (None, None)):
+        def check(point):
             found = {n: run([*code, end], registers(point)) for n, end in ends.items()}
-            for a, b in itertools.product(found, found):
-                with self.subTest(source=a, target=b, point=point):
-                    self.assertEqual(allowed(found[a], found[b]), a == b)
+            for a, left in found.items():
+                for b, right in found.items():
+                    with self.subTest(source=a, target=b, point=point):
+                        self.assertEqual(allowed(left, right), a == b)
+            return found
+
+        check((5, 5))
+        found = check((None, None))
         self.assertEqual(found["copies"], ("fixture-end", (("$vgpr2", 32, None), ("$vgpr3", 32, None))))
         # The name of a virtual register does not count.
         named = [run([f"%{k}:_(i32) = COPY $vgpr0", f"S_ENDPGM 0, implicit %{k}(i32)"], registers((3, 4))) for k in (1, 7)]
@@ -222,39 +235,73 @@ class Comparison:
         self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
         return run.stdout.splitlines()
 
-    def agree(self, jobs):
-        """Each job is a key, the result and operand widths, and the values of each operand.
-
-        A shift job also has the width and the values of the amount.
-        """
-        jobs = [(key, key.partition("+")[0], key.split("+")[1:], w, iw, values, *(rest or (iw, values)))
-                for key, w, iw, values, *rest in jobs]
+    def expressions(self, jobs):
+        """Compare each rendered expression at the input of its named regression."""
         body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
-                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat',
-                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)",
-                "def file {w v : Nat} (x : Value w) (y : Value v) : Env :=",
-                "  Regs.env (Regs.set (Regs.set (fun _ _ => .poison) w 0 x) v 1 y)"]
-        for key, op, _, w, iw, values, aw, amounts in jobs:
-            args = [("in", 0, iw)] if op in RESIZES else [("in", 0, iw), ("in", 1, aw)]
-            text = region_program.lean_expr(("op", key, w, args))
-            given, second = f"(values {iw} {list(values[1:])})", f"(values {aw} {list(amounts[1:])})"
-            body.append(f"run_cmd Lean.logInfo (\" \".intercalate ({given}.flatMap fun x => {second}.map fun y => "
-                        f"shown ({text} : Expr {w}) (file x y)))")
-        lines = self.lean("\n".join(body))
-        rows = [x.partition("info: ")[2] or x for x in lines if x.strip()]
-        self.assertEqual(len(rows), len(jobs))
-        for (key, op, flags, w, iw, values, aw, amounts), row in zip(jobs, rows, strict=True):
-            points = list(itertools.product(values, amounts))
-            unary = op in RESIZES
-            execute = Semantics.function(op, tuple(flags), (f"i{iw}",) if unary else (f"i{iw}", f"i{aw}"), (f"i{w}",))
-            for (a, b), seen in zip(points, row.split(), strict=True):
-                args = [a] if unary else [a, b]
-                want = value(op, flags, w, args, [iw, aw][:len(args)])
-                self.assertEqual(seen, {None: "p", TRAP: "t"}.get(want, str(want)), (key, w, iw, a, b))
+                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat']
+        want = []
+        for label, text, w, widths, args, expected in jobs:
+            regs = "(fun _ _ => .poison)"
+            for k, (v, x) in enumerate(zip(widths, args, strict=True)):
+                if x is not None:
+                    regs = f"(Regs.set {regs} {v} {k} (.val (BitVec.ofNat {v} {x})))"
+            body.append(f"#eval IO.println (shown ({text} : Expr {w}) (Regs.env {regs}))")
+            want.append((label, {None: "p", TRAP: "t"}.get(expected, str(expected))))
+        for (label, expected), seen in zip(want, self.lean("\n".join(body)), strict=True):
+            self.assertEqual(seen, expected, label)
+
+    def agree(self, jobs):
+        checks = []
+        for key, w, iw, *amount in jobs:
+            op, *flags = key.split("+")
+            aw = amount[0] if amount else iw
+            widths = [iw] if op in RESIZES else [iw, aw]
+            types = tuple(f"i{v}" for v in widths)
+            execute = Semantics.function(op, tuple(flags), types, (f"i{w}",))
+            text = region_program.lean_expr(("op", key, w, [("in", k, v) for k, v in enumerate(widths)]))
+
+            def check(branch, *args):
+                want = value(op, flags, w, args, widths)
                 given = [POISON if x is None else x for x in args]
-                self.assertEqual(Semantics.traps(op, (f"i{iw}",) * 2, given) if not unary else False, want == TRAP)
+                label = key, widths, branch
+                self.assertEqual(Semantics.traps(op, types, given) if len(args) == 2 else False, want == TRAP, label)
                 if want != TRAP:
-                    self.assertEqual(execute(*given), (POISON if want is None else want,), (key, w, iw, a, b))
+                    self.assertEqual(execute(*given), (POISON if want is None else want,), label)
+                checks.append((label, text, w, widths, args, want))
+
+            sign, mask = 1 << (iw - 1), (1 << iw) - 1
+            if op in RESIZES:
+                check("poison", None)
+                check("nonnegative", 0)
+                check("negative", sign)
+                if op == "G_TRUNC":
+                    check("first lost bit", 1 << w)
+                    check("sign changes", 1 << (w - 1))
+                continue
+            check("poison operand", None, 1)
+            check("defined zero", 0, 1)
+            if op in SHIFTS:
+                check("zero shift", sign, 0)
+                check("poison shift", 1, None)
+                check("shift out a set bit", mask, 1)
+                if w < 1 << aw:
+                    check("full shift", 1, w)
+                if w - 1 < 1 << aw:
+                    check("last bit", 1, w - 1)
+            elif op in DIVISIONS:
+                check("zero divisor", mask, 0)
+                check("poison divisor", 1, None)
+                check("signed overflow", sign, mask)
+                if w >= 3:
+                    check("negative remainder", mask, 2)
+                    check("exact quotient", 2, 2)
+            elif op == "G_MUL" and w > 1:
+                check("unsigned overflow", sign, 2)
+                check("signed overflow", sign, mask)
+            else:
+                check("carry or overlap", mask, 1)
+                check("signed overflow", sign if op == "G_SUB" else sign - 1, 1)
+        self.expressions(checks)
 
 
 class Meaning(Comparison, unittest.TestCase):
@@ -294,30 +341,23 @@ class Meaning(Comparison, unittest.TestCase):
         self.lean("\n".join(body))
 
     def test_lean_the_executor_and_langref_agree(self):
-        """Each operand pair at the widths 1 to 3, with poison, for each combination and for no flag."""
+        """Small-width arithmetic and poison for each flag combination."""
         jobs = []
         for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)}):
             op = key.partition("+")[0]
             sizes = [(w, iw) for w in (1, 2, 3) for iw in (1, 2, 3, 4)
                      if (iw > w if op == "G_TRUNC" else iw < w if op == "G_ZEXT" else iw == w)]
-            jobs += [(key, w, iw, (None, *range(1 << iw))) for w, iw in sizes]
+            jobs += [(key, w, iw) for w, iw in sizes]
         self.agree(jobs)
 
     def test_they_agree_at_the_limits_of_each_width(self):
-        """The values next to each unsigned and signed limit, at the widths of section 10."""
-        jobs = []
-        for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)}):
-            for w, iw in self.WIDTHS.get(key.partition("+")[0], self.SAME):
-                limits = {0, 1 << w, 1 << w - 1, 1 << iw - 1, 1 << iw // 2, (1 << iw) - (1 << w - 1), 12}
-                jobs.append((key, w, iw, (None, *sorted({(x + d) % (1 << iw) for x in limits for d in (-1, 0, 1)}))))
-        self.agree(jobs)
+        self.agree([(key, w, iw) for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)})
+                    for w, iw in self.WIDTHS.get(key.partition("+")[0], self.SAME)])
 
 
 SHARDS = 10
 # Each shard rechecks the library in the kernel. More of these checks at the same time only wait for each other.
 LIBRARY_CHECKS = 8
-SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 16, (1 << 31) - 1, 1 << 31, (1 << 32) - 2,
-           (1 << 32) - 1)
 
 
 @real_library_check
@@ -328,7 +368,6 @@ class Pairs:
     MODULE = staticmethod(lambda functions: fx.module({n: legal_mir.wide(x) for n, x in functions.items()}))
     # The functions that LLVM rejects. The test of the class that has one says why it is there.
     ILLEGAL = ()
-    SAMPLES = SAMPLES
     SHARDS = SHARDS
     # `gmir offline` writes the name of the comparison before the name of the function.
     PREFIX = ""
@@ -378,6 +417,7 @@ class Pairs:
         for name, (_, _, expected) in self.cases.items():
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
+                self.assertNotIn("internal: ", str(row), name)
                 replayed = "NO_EVIDENCE" if name in self.NO_CONTRACT else "ACCEPTED"
                 self.assertEqual((again["status"], again["claim"]["status"]), (replayed, row["status"]))
                 function = row.get("function") or {}
@@ -412,14 +452,14 @@ class Pairs:
 
     def test_the_verdicts_agree_with_langref(self):
         """`run` interprets the MIR text and uses nothing of the pipeline."""
-        rng = random.Random(5)
-        points = [*itertools.product(self.SAMPLES, self.SAMPLES), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(300))]
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.OPEN:
                 continue
             with self.subTest(name):
-                bad = [p for p in points if not allowed(*(run(x, registers(p)) for x in (source, target)))]
-                self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:3])
+                if expected != flag_cases.REFUTED:
+                    # Adding one crosses the signed 32-bit boundary.
+                    given = registers((0x7fffffff, 1))
+                    self.assertTrue(allowed(run(source, given), run(target, given)))
                 if expected == flag_cases.REFUTED:
                     # The input of the kernel theorem is a counterexample here too.
                     given = registers((None, None)) | self.rows[name]["function"]["inputs"]

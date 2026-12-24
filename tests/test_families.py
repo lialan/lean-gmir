@@ -361,9 +361,9 @@ class Production(unittest.TestCase):
                            lambda: (path.write_text(EXAMPLE), more.write_text(
                                EXAMPLE.replace("example", "later").replace("EXAMPLE", "LATER")))):
                 change()
-                code, text = replay()
-                self.assertNotEqual(code, 0)
-                self.assertIn("checkerDeps", text)
+                rejected, detail = replay()
+                self.assertNotEqual(rejected, 0)
+                self.assertIn("checkerDeps", detail)
         finally:
             more.unlink(missing_ok=True)
             path.write_text(EXAMPLE)

@@ -85,14 +85,11 @@ elab "fpSplit" : tactic => withMainContext do
   let literal (e : Lean.Expr) := closed ``FPBits.classBit 2 e && (e.getArg! 1).isAppOfArity ``BitVec.ofNat 2
   if let some e := t.find? literal then
     let a ← Term.exprToSyntax (e.getArg! 1)
-    for c in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512] do
-      let v := Syntax.mkNumLit (toString c)
-      try
-        withoutRecover <| evalTactic (←
-          `(tactic| (have h : FPBits.classBit $a = $v := by decide +kernel); simp only [h]; clear h))
-        return
-      catch _ => pure ()
-    throwError "no class of a literal"
+    let some c ← Meta.getNatValue? (← Meta.reduce e)
+      | throwError "could not reduce the class of a literal"
+    let v := Syntax.mkNumLit (toString c)
+    evalTactic (←
+      `(tactic| (have h : FPBits.classBit $a = $v := by decide +kernel); simp only [h] <;> clear h))
   else if let some e := t.find? (closed ``FPBits.orderBit 3) then
     let a ← Term.exprToSyntax (e.getArg! 1)
     let b ← Term.exprToSyntax (e.getArg! 2)

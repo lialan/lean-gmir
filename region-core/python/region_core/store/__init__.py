@@ -14,7 +14,7 @@ class ProofCache:
     """
 
     def __init__(self, root, checker_deps):
-        self.root = None if root is None else Path(root) / checker_deps
+        self.root = None if root is None else Path(root) / "v2" / checker_deps
         self.hits = self.misses = self.waits = 0
         self.held = []
         self.memory = {}
@@ -89,4 +89,3 @@ class ProofCache:
             (self.root / (key + ".lock")).unlink(missing_ok=True)
             os.close(handle)
         self.held = []
-

@@ -13,9 +13,11 @@ import tempfile
 import unittest
 
 import legal_pairs
+import memory_cases
 import region_fixtures as fx
 import region_memory
 import region_memory_search
+import region_program
 from region_core import contract as contracts
 from region_core.canon import RegionError, digest, loads
 from region_replay import project, semantic_profile
@@ -234,8 +236,9 @@ class Contract(unittest.TestCase):
         self.assertEqual(len(seen), 1 + len(whole))
 
 
+@fx.real_library_check
 class Model(unittest.TestCase):
-    """The two kinds of the part, and the proposal for each pair. No Lean."""
+    """The two kinds of the part and the proposal for each pair."""
 
     def test_the_rule_for_claims(self):
         for name in PAIRS:
@@ -257,9 +260,9 @@ class Model(unittest.TestCase):
         self.assertEqual(memory["accesses"], "unmodeled")
         self.assertEqual(contracts.memory_gaps(dict(made, memory=memory)), ["memory-semantics"])
 
-    def test_the_search_proposes_no_wrong_verdict(self):
+    def test_composition_without_region_certificates(self):
         """Without the records of the regions there is no certificate, so the search has no proof of `after_a_load`."""
-        for name, status in MODELED.items():
+        for name in MODELED:
             with self.subTest(name):
                 graphs, _, made = documents(name)
                 if name == "zero_extension":
@@ -269,7 +272,28 @@ class Model(unittest.TestCase):
                 else:
                     with self.assertRaises(region_memory_search.Failure):
                         region_memory_search.compose(graphs, made)
-                self.assertEqual(bool(region_memory_search.refutation(graphs, made)), status == "REFUTED")
+
+    def test_the_search_proposes_no_wrong_verdict(self):
+        for name, status in MODELED.items():
+            with self.subTest(name):
+                graphs, _, made = documents(name)
+                found = region_memory_search.refutation(graphs, made)
+                self.assertEqual(bool(found), status == "REFUTED")
+                if found:
+                    region_memory.check_refutation(graphs, *found, made)
+
+    def test_only_the_store_changes_the_zero_word(self):
+        for name, status in MODELED.items():
+            with self.subTest(name):
+                graphs, _, made = documents(name)
+                inputs = {"$vgpr0_vgpr1": 4096}
+                if status == "REFUTED":
+                    # Only the store writes a 1 to the low byte of the zero word.
+                    inputs["$vgpr2"] = 1
+                    region_memory.check_refutation(graphs, *memory_cases.word_witness(inputs), made)
+                else:
+                    with self.assertRaisesRegex(region_program.Rejected, "Lean did not confirm"):
+                        region_memory.check_refutation(graphs, *memory_cases.word_witness(inputs), made)
 
     def test_no_claim_for_another_byte_order(self):
         """The effects of a program are little-endian. A contract with another order is no premise of a claim."""

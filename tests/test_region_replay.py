@@ -1,5 +1,5 @@
 """Strict replay rejects each injected fault, even with fresh manifest digests."""
-from concurrent.futures import ThreadPoolExecutor
+from slots import each
 import copy
 import json
 from pathlib import Path
@@ -96,8 +96,8 @@ def answers(directories, jobs=6):
         if run.returncode:
             raise AssertionError(run.stderr)
         return run.stdout.strip()
-    with ThreadPoolExecutor(jobs) as pool:
-        return list(pool.map(one, directories))
+    paths = list(directories)
+    return [answer for i in range(0, len(paths), jobs) for answer in each(one, paths[i:i+jobs])]
 
 
 def forged(path, changes):
@@ -176,10 +176,9 @@ class Replay(unittest.TestCase):
             cls.outputs[name] = cls.root / name
             commands.append(("diff", *paths, "--forward", "--output", cls.root / name))
         # Each command rechecks the library in the kernel more than once. The commands are independent.
-        with ThreadPoolExecutor(len(commands)) as pool:
-            for run in pool.map(lambda command: gmir(*command), commands):
-                if run.returncode:
-                    raise AssertionError(run.stdout + run.stderr)
+        for run in each(lambda command: gmir(*command), commands):
+            if run.returncode:
+                raise AssertionError(run.stdout + run.stderr)
 
     def copy(self, name):
         target = Path(tempfile.mkdtemp(dir=self.root)) / "run"

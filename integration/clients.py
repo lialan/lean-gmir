@@ -19,18 +19,18 @@ ROLES = {
     "discovery": ("discover egraph", "discovery", "Pilot windows and replayed counterexamples", "Full candidate bank"),
     "choices": ("smt", "choices", "Private and shared byte fixtures", "General choice coupling and UB"),
     "guards": ("precond valuefacts", "fact_implication", "Catalog fact queries, FP literals, exact inverses and exception masks", "General guard synthesis and emitted predicate correspondence"),
-    "synthesis": ("synth", "synthesis", "All ordinary clause searches, mask minimization and catalog dominance", "General CEGIS and target eligibility"),
+    "synthesis": ("synth", "synthesis", "Exact ordinary clause replay", "General CEGIS and target eligibility"),
     "recipes": ("ir discover smt emit", "recipes", "Closed integers and 38 symbolic catalog mappings", "FP constants and general application bindings"),
     "regions": ("region sibling vector", "vectors", "Stable integer tuples, reductions and bounded indices", "Out-of-range indices, choices and sibling discovery"),
     "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),
-    "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
-    "intrinsics": ("amdgcn ops", "amdgcn", "Ten gfx1100 sample sets and Lean model correspondences", "Other modes and compiler equivalence"),
+    "floating": ("fp smt", "roundtrips", "Conversion proofs", "Full FP environment and strict effects"),
+    "intrinsics": ("amdgcn ops", "amdgcn", "gfx1100 signature and literal checks", "Other modes and compiler equivalence"),
     "projections": ("ops ir", "projections", "Enumerated scalar PHI predecessors", "CFG, pointer and memory contracts"),
     "egraph": ("verify_rules", "egraph", "Offline rules, Add3 captures and folded MIR regions", "Remaining hooks and dynamic extractions"),
     "history": ("history parallel agenda joint_tasks mine", "history", "Pilot SQL replay", "Full campaign resume"),
     "catalog": ("known mine_joint gi-rule-synth admission", "recheck", "Pinned scalar import and recheck", "General refresh and import"),
     "release": ("gi-rule-synth emit joint_emit", "pilot", "Historical bytes and isolated build", "Qualified deployment manifest"),
-    "probes": ("opcheck eval_fp_conversions eval_parallel", "opcheck", "LLVM samples and pilot timing", "Remaining operators and full parallel runs"),
+    "probes": ("opcheck eval_fp_conversions eval_parallel", "opcheck", "Closed fold regressions and pilot timing", "Remaining operators and full parallel runs"),
 }
 
 

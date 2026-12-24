@@ -259,6 +259,21 @@ class Pipeline(unittest.TestCase):
                     region_replay.strict(path)
 
     @real_library_check
+    def test_unchanged_with_hidden_effect_and_capture_gap(self):
+        body = fx.special()["unknown_implicit_write"][0]
+        text = fx.module({"f": body}, features="+wavefrontsize32,+wavefrontsize64")
+        source = fx.offline(self.root / "in", dict(base=dict(before=text, after=text)),
+                            paths=["llvm/lib/CodeGen/MIRPrinter.cpp"])
+        out = self.root / "out"
+        self.run_ok("offline", source, "--output", out)
+        report = json.loads((out / "report.json").read_text())
+        self.assertEqual(report["sensitivePaths"], ["llvm/lib/CodeGen/MIRPrinter.cpp"])
+        row = report["runs"][0]["functions"]["f"]
+        replay, = self.run_ok("replay", "--strict", "--evidence", out)["manifests"]
+        self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", "contradictory-target"))
+        self.assertEqual((replay["status"], replay["claim"]["status"]), ("ACCEPTED", "UNSUPPORTED"))
+
+    @real_library_check
     def test_untrusted_capture_cannot_decide(self):
         path = "llvm/lib/CodeGen/MIRPrinter.cpp"
         source = fx.offline(self.root / "in", dict(base=fx.saved("chain-n10")),

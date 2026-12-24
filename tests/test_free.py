@@ -5,7 +5,6 @@ model of the MIR text that uses nothing of the pipeline. In `Kernel` one rule of
 proposal. `Statement` compares the instructions of a copy with `CopyTest.program`, the program of the theorem.
 """
 import json
-import random
 import re
 import unittest
 from unittest.mock import patch
@@ -51,14 +50,8 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
             super().setUpClass()
 
     def test_the_verdicts_agree_with_langref(self):
-        """A load with 24 high bits without a rule has too many results. Its reader ignores them, so a few are sufficient."""
-        real = test_loads.outcomes
-
-        def some(lines, inputs, cells, rights, guesses=None):
-            many = sum(filter(None, map(test_loads.free, lines))) > 16
-            return real(lines, inputs, cells, rights, range(1, 256, 17) if many and guesses is None else guesses)
         cases = {n: x for n, x in self.cases.items() if n not in self.CONSTANT}
-        with patch.object(test_loads, "outcomes", some), patch.object(type(self), "cases", cases):
+        with patch.object(type(self), "cases", cases):
             super().test_the_verdicts_agree_with_langref()
 
     # Correct only because of a rule of the contract, which the model of the parent does not have.
@@ -74,22 +67,17 @@ class Values(test_loads.LoadPairs, unittest.TestCase):
         for name in self.CONSTANT:
             source, target, expected = CASES[name]
             self.assertEqual(expected, PROVED)
-            wrong = {}
-            for state in (Contract, test_memory.State):
-                rng, defined, wrong[state] = random.Random(28), 0, 0
-                for _ in range(600):
-                    inputs = {p: rng.choice((0x1000, 0x1004, 0x1008, 0x1001, 0x2000)) if ty[0] == "p" else rng.getrandbits(32)
-                              for ty, p in memory_cases.INPUTS.values()}
-                    cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1030), *range(0x2000, 0x2020))}
-                    words = {(s, a // 4): rng.choice((1, 2)) for s, a in cells}
-                    rights = {(s, a): words[s, a // 4] for s, a in cells}
-                    old, new = (test_loads.run(x, state(inputs, cells, rights), [0] * len(x)) for x in (source, target))
-                    defined += old != "undefined"
-                    wrong[state] += not test_loads.allowed(old, new)
-                self.assertGreater(defined, 20, (name, state))
-            # Without the rule, the store through the global pointer can change the byte that the loads read.
-            self.assertEqual(wrong[Contract], 0, name)
-            self.assertGreater(wrong[test_memory.State], 0, name)
+            inputs, cells, rights = test_memory.word_state()
+            old, new = (test_loads.run(x, test_memory.State(inputs, cells, rights), ()) for x in (source, target))
+            self.assertEqual((old[0], new[0]), (7, 0x04030201))
+            self.assertEqual(test_loads.run(source, Contract(inputs, cells, rights), ()), "undefined")
+            inputs["$vgpr8_vgpr9"] = 0x2000
+            cells[0, 0x2000] = 42
+            cells.update({(0, 0x2001): 0, (0, 0x2002): 0, (0, 0x2003): 0})
+            rights = dict.fromkeys(cells, 1) | rights
+            old, new = (test_loads.run(x, Contract(inputs, cells, rights), ()) for x in (source, target))
+            self.assertEqual(old[0], 42)
+            self.assertEqual(old, new)
 
     def test_the_report_names_the_rule_of_constant_memory(self):
         """Only a pair that can read space 4 and write space 0 or 1 has the condition."""
@@ -213,16 +201,11 @@ class Copies(ModelPairs, unittest.TestCase):
             super().test_the_verdicts_agree_with_langref()
 
     def test_a_known_overlap_is_undefined_in_the_model(self):
-        rng = random.Random(28)
         for name in self.NEVER:
             source, _, expected = self.cases[name]
             self.assertEqual(expected, PROVED)
-            for _ in range(600):
-                inputs = {place: rng.choice(test_stores.PLACES) if ty[0] == "p" else rng.getrandbits(32)
-                          for ty, place in memory_cases.INPUTS.values()}
-                cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1050), *range(0x2000, 0x2040))}
-                # Each byte permits each access, so only the overlap can be the reason.
-                self.assertEqual(byte_model.run(source, test_stores.State(inputs, cells, dict.fromkeys(cells, 2))), "undefined", (name, inputs))
+            # Each byte permits each access, so only the overlap can be the reason.
+            self.assertEqual(byte_model.run(source, test_stores.State(*test_memory.disjoint_state())), "undefined", name)
         # The model does not call each copy undefined: the same copy with another distance has results.
         source = self.cases["overlap_none"][0]
         inputs = {place: 0x1000 if ty[0] == "p" else 0 for ty, place in memory_cases.INPUTS.values()}
@@ -314,6 +297,37 @@ class Statement(unittest.TestCase):
 
 
 class Table(unittest.TestCase):
+    def test_join_sign_extends_the_byte_on_the_load_edge(self):
+        source, target, expected = CASES["choice_join"]
+        self.assertEqual(expected, REFUTED)
+        inputs, cells, rights = test_memory.word_state()
+        cells[0, 4096], cells[0, 4097] = 0x80, 0
+        inputs["$vgpr6"] = 1
+        # The sign of 0x0080 differs at widths 8 and 16. The free high bits are discarded.
+        self.assertEqual(test_loads.outcome(source, inputs, cells, rights, (1,)), (0xffffff80, cells))
+        self.assertEqual(test_loads.outcome(target, inputs, cells, rights), (128, cells))
+        inputs["$vgpr6"] = 0
+        inputs["$vgpr4"] = 7
+        self.assertEqual(test_loads.outcome(source, inputs, cells, rights), (7, cells))
+        self.assertEqual(test_loads.outcome(target, inputs, cells, rights), (7, cells))
+
+    def test_mask_preserves_only_the_loaded_byte(self):
+        source, target, expected = CASES["choice_masked"]
+        self.assertEqual(expected, REFUTED)
+        inputs, cells, rights = test_memory.word_state()
+        cells[0, 4096] = 0x80
+        self.assertEqual(test_loads.outcome(source, inputs, cells, rights, (1,)), (128, cells))
+        self.assertEqual(test_loads.outcome(target, inputs, cells, rights), (0xffffff80, cells))
+
+    def test_poison_gone_permits_the_old_bytes(self):
+        source, target, expected = CASES["poison_gone"]
+        self.assertEqual(expected, PROVED)
+        inputs, cells, rights = test_memory.word_state()
+        old, new = (test_loads.run(lines, test_memory.State(inputs, cells, rights), ()) for lines in (source, target))
+        self.assertEqual(old, (7, dict.fromkeys(cells)))
+        self.assertEqual(new, (7, cells))
+        self.assertTrue(test_loads.allowed(old, new))
+
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(free_cases, free_cases.ID)), set(CASES))
         for i in free_cases.ID:

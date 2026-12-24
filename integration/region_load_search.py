@@ -129,8 +129,8 @@ def row(inst, rows, target):
     return [(*target, found)] if found and found[0] != target else []
 
 
-def seed(pairs, rows, root):
-    """`seed`: the facts of the new registers that stand for an old one."""
+def related_facts(pairs, rows, root):
+    """The facts of the new registers that stand for an old one."""
     def look(w, y):
         for v, x, z in pairs:
             if (v, z) == (w, y):
@@ -207,7 +207,7 @@ def implied(pairs, mem, live, needed):
     rows = [r for r in mem.bits if (r[0], r[1]) in needed and (r[0], r[1]) not in partners]
     if not rows:
         return []
-    looks = Looks([], lambda root: seed(pairs, mem.bits, root))
+    looks = Looks([], lambda root: related_facts(pairs, mem.bits, root))
     return [o for o in outputs(rows, looks, [(w, y) for w, _, y in pairs if (w, y) in live]) if (o[0], o[1]) in needed
             and (o[0], o[1]) not in partners]
 
@@ -217,7 +217,7 @@ def known(pairs, mem, insts):
     rows = with_roots(pairs, mem.bits)
     for size in range(1, len(insts) + 1):
         part = insts[:size]
-        outs = outputs(rows, Looks(part, lambda root: seed(pairs, mem.bits, root)), map(target, part))
+        outs = outputs(rows, Looks(part, lambda root: related_facts(pairs, mem.bits, root)), map(target, part))
         if any((o[0], o[2]) == target(part[-1]) for o in outs):
             yield size, outs
 
@@ -229,7 +229,7 @@ def narrow(pairs, mem, value, access, insts):
 
     def first(root):
         found = (wide[0], wide[1][:own[0]]) if wide[0] in (None, root) else None
-        return write(seed(pairs, mem.bits, root), own, found)
+        return write(related_facts(pairs, mem.bits, root), own, found)
     for size in range(len(insts) + 1):
         part = insts[:size]
         outs = outputs(rows, Looks(part, first), [own, *map(target, part)])
@@ -244,7 +244,7 @@ def choose(pairs, mem, site, insts, live):
     rows = with_roots(pairs, mem.bits)
     for size in range(len(insts) + 1):
         part = insts[:size]
-        looks = Looks(part, lambda root: seed(pairs, mem.bits, root))
+        looks = Looks(part, lambda root: related_facts(pairs, mem.bits, root))
         for x, b in dict.fromkeys(map(target, part) if part else ((x, y) for x, _, y in pairs if (x, y) in live)):
             found = looks(base[0])(x, b) if x == w else None
             if same(base, found, v):

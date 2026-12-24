@@ -1,37 +1,12 @@
 """Match values forward and synchronize after a change.
 
-A port pair found here is an assumption. Samples may rank or veto a pair.
-They never accept one.
+Each synchronized port needs a producer obligation.
 """
 from collections import Counter
 import heapq
 
-from ..exec import common
 from ..graph.model import write_form
 from ..keys import Classes, Interner, inert, number, operation, visit
-
-
-class Samples:
-    """Optional data provider: values at fixed inputs, by DefId."""
-
-    def __init__(self, providers):
-        self.banks = [p for p in providers or ()]
-        self.vetoes = []
-
-    def agree(self, old, o, new, n):
-        """Return True, False or None when no bank covers the pair."""
-        answer = None
-        for bank in self.banks:
-            a, b = bank["old"].get(old.name(o)), bank["new"].get(new.name(n))
-            if a is None or b is None or not (rows := common(a, b)):
-                continue
-            for k, x, y in rows:
-                if x != "poison" and x != y:
-                    self.vetoes.append(dict(old=old.name(o), new=new.name(n), source=bank["source"],
-                                            sample=k, oldValue=str(x), newValue=str(y)))
-                    return False
-            answer = True
-        return answer
 
 
 def pair_phis(old, new, left, right, control, alternative):
@@ -53,45 +28,72 @@ def choose_phis(old, new, left, right, work):
     mine, theirs, rows, pairs, ambiguous, alternative = work
     free = list(mine)
     for n in theirs:
-        scored = []
-        for rank, o in enumerate(free):
+        compatible, exact = [], []
+        for o in free:
             if old.types[o] != new.types[n] or old.value[o][0] != new.value[n][0]:
                 continue
-            good = bad = 0
+            compatible.append(o)
             for r in rows:
                 x, y = old.incoming[o].get(r["old"][-1]), new.incoming[n].get(r["new"][-1])
                 if x is None or y is None or left.of[x] is None or right.of[y] is None:
-                    # An undefined class means a value after this block.
-                    continue
-                if left.operand(x) == right.operand(y):
-                    good += 1
-                else:
-                    bad += 1
-            scored.append((bad - good, rank, o))
-        if not scored:
+                    break
+                if left.operand(x) != right.operand(y):
+                    break
+            else:
+                exact.append(o)
+        tied = exact or compatible
+        if not tied:
             continue
-        scored.sort()
-        tied = [s for s in scored if s[0] == scored[0][0]]
         pick = 0
         if len(tied) > 1:
-            ambiguous.append(("phi", n, [s[2] for s in tied]))
+            ambiguous.append(("phi", n, tied))
             if alternative == len(ambiguous):
                 pick = 1
-        o = scored[pick][2]
+        o = tied[pick]
         free.remove(o)
         pairs[n] = o
         right.of[n] = left.operand(o)
 
 
-def match(old, new, control, *, providers=None, alternative=0, short=hash, strict=False):
-    """Return instruction pairs, phi pairs, synchronized ports and statistics.
+COMMUTATIVE = {"G_ADD", "G_MUL", "G_AND", "G_OR", "G_XOR", "G_SMIN", "G_SMAX", "G_UMIN", "G_UMAX",
+               "G_ICMP:eq", "G_ICMP:ne"}
 
-    `strict` drops each pair that a sample vetoes. Otherwise such a pair only
-    ranks last, because a later consumer can hide the difference.
-    """
+
+def producer_order(old, new, o, i, left, right, owned):
+    """Order the two obligations by producer and then by shared dependencies."""
+    def signature(g, v):
+        p = g.producer(v)
+        return g.types[v], operation(g, p) if p is not None else g.value[v][0]
+
+    def dependencies(side, root):
+        # Follow both def-use graphs up to the existing correspondence.
+        found, seen, todo = set(), set(), [root]
+        g = side.graph
+        while todo:
+            v = todo.pop()
+            if v in seen:
+                continue
+            seen.add(v)
+            if side.of[v] in owned:
+                found.add(side.of[v])
+            elif (p := g.producer(v)) is not None and not g.is_phi[p]:
+                todo.extend(g.operands[p])
+        return found
+
+    a, b = old.operands[o], new.operands[i]
+    for key, l, r in ((signature, old, new), (dependencies, left, right)):
+        x, y = [key(l, v) for v in a], [key(r, v) for v in b]
+        straight = any(s == t for s, t in zip(x, y))
+        crossed = any(s == t for s, t in zip(x, reversed(y)))
+        if straight != crossed:
+            return crossed
+    return False
+
+
+def match(old, new, control, *, alternative=0, short=hash):
+    """Return instruction pairs, phi pairs, synchronized ports and statistics."""
     table = Interner(short)
     left, right = Classes(old, table), Classes(new, table)
-    samples = Samples(providers)
     stats = dict(visitedNodes=0, visitedEdges=0, candidateExpansions=0)
     # Phi ports and entry values get a class before ordinary definitions.
     for v in range(len(old.value)):
@@ -163,7 +165,7 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
                 return False
         return False
 
-    pending, forced = [], False
+    pending = []
     for b in new.order:
         if b in phi_work:
             choose_phis(old, new, left, right, phi_work[b])
@@ -186,11 +188,12 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
     totals = Counter(operation(new, i) for i in visit(new) if new.operands[i])
     old_classes = {c for c in left.of if c is not None}
     ports, queued = {}, {i for _, i in pending}
+    reordered = set()
     heapq.heapify(pending)
     while pending:
         _, i = heapq.heappop(pending)
         queued.discard(i)
-        if i in matched:
+        if i in matched or i in reordered:
             continue
         if settle(i):
             hit = True
@@ -208,39 +211,34 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
                 rows = indexes[op, mask].get(tuple(c for k, c in enumerate(key) if k not in mask), [])
                 while rows and rows[0] in taken:
                     rows.pop(0)
-                options = []
-                # With no settled operand, only a unique consumer or matching
-                # samples give evidence for a pair.
+                # Without an established operand, require a unique consumer.
                 bare = len(mask) == len(key) > 1
                 alone = len(buckets.get(op, ())) == 1 == totals[op]
-                for o in rows[:8]:
+                for o in (() if bare and not alone else rows[:8]):
                     stats["candidateExpansions"] += 1
                     if o in taken:
                         continue
-                    both = [(old.operands[o][k], new.operands[i][k]) for k in mask]
+                    operands = old.operands[o]
+                    swap = False
+                    commute = (bare and len(key) == 2 and op[0] in COMMUTATIVE
+                               and operands[0] != operands[1] and new.operands[i][0] != new.operands[i][1])
+                    if commute:
+                        swap = producer_order(old, new, o, i, left, right, owned) != (alternative == len(ambiguous) + 1)
+                        if swap:
+                            operands = operands[::-1]
+                    both = [(operands[k], new.operands[i][k]) for k in mask]
                     forward = dict((n, x) for x, n in both)
                     if any(left.operand(x) in owned or old.types[x] != new.types[n] or forward[n] != x
                            for x, n in both):
-                        continue
-                    seen = [samples.agree(old, x, new, n) for x, n in both]
-                    if bare and not alone and not all(seen):
                         continue
                     if any(x in old.const and n in new.const or x in old.const and old.value[x][0] != "instr"
                            or n in new.const and new.value[n][0] != "instr" for x, n in both):
                         # Two different literals are never one value. An
                         # immediate is part of its operation, not a port.
                         continue
-                    if strict and False in seen:
-                        continue
-                    options.append((seen.count(False), len(options), both))
-                    if False not in seen:
-                        break
-                if options:
-                    options.sort(key=lambda x: x[:2])
-                    if len(options) > 1 and not samples.banks:
-                        ambiguous.append(("port", i, len(options)))
-                    forced = forced or options[0][0] > 0
-                    for x, n in options[0][2]:
+                    if commute:
+                        ambiguous.append(("commute", i, 2))
+                    for x, n in both:
                         ports[n] = x
                         right.of[n] = left.operand(x)
                         owned.add(right.of[n])
@@ -248,7 +246,13 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
                             if u not in queued and u not in matched and not new.is_phi[u] and new.operands[u]:
                                 heapq.heappush(pending, (place[u], u))
                                 queued.add(u)
-                    hit = settle(i)
+                    if swap:
+                        # Context congruence uses ordered operands. Leave the
+                        # consumer inside the proof, including the permutation.
+                        reordered.add(i)
+                    else:
+                        hit = settle(i)
+                    break
         if hit:
             for v in new.results[i]:
                 for u, _ in new.uses[v]:
@@ -264,4 +268,4 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
              if i not in taken and old.results[i] and left.structural(i) and not old.is_phi[i]
              and left.of[old.results[i][0]] in holder]
     return dict(instructions=matched, extra=extra, phis=phi_pairs, ports=ports, ambiguous=ambiguous,
-                vetoes=samples.vetoes, stats=stats, forced=forced)
+                stats=stats)

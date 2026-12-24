@@ -1,8 +1,9 @@
 """Regressions of the Phase 01 audit on abstract graphs."""
 import unittest
+
 from unittest import mock
 
-from support import bind, flow, load, observe, setup, verdict
+from support import bind, execute, flow, load, observe, setup, verdict
 from region_core.alignment import matching, plan
 from region_core.binding.audit import erased
 from region_core.canon import InvalidProgram, RegionError
@@ -168,8 +169,10 @@ class SharedDestinations(unittest.TestCase):
     def test_same_block(self):
         text = "P:\n  c:i1 = eq $x, 0\n  ? c J J\nJ:\n  v = phi P:$y\n  ret v\n"
         old, new = graphs(text, text)
-        self.assertEqual([observe(old, {"$x": x, "$y": 5}) for x in (0, 1)], [[5], [5]])
-        self.assertEqual(flow.run(old, {"$x": "poison", "$y": 5}, flow.Semantics)["status"], "undefined")
+        # Both the taken and the untaken edge select the same predecessor.
+        self.assertEqual(observe(old, {"$x": 0, "$y": 5}), [5])
+        self.assertEqual(observe(old, {"$x": 1, "$y": 5}), [5])
+        self.assertEqual(execute(old, {"$x": "poison", "$y": 5}, flow.Semantics)["status"], "undefined")
         done = verdict(old, new)
         self.assertEqual((done.status, done.regions), ("complete", []))
         self.assertEqual(len(done.plan.doc["arcs"]), 2)

@@ -279,9 +279,9 @@ checker prove the example.
 
 [verifier]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/CodeGen/MachineVerifier.cpp
 
-### Compiler samples and Lean checks
+### Historical compiler samples and Lean checks
 
-These tests run separately from `gmir verify`. Lean checked **152,527 samples**
+The retired collection tools ran separately from `gmir verify`. Lean checked **152,527 samples**
 against [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
 across [120 generic opcodes](integration/opcheck.py) and
 [10 AMDGPU intrinsics](integration/intrinsics.py).
@@ -300,7 +300,7 @@ across [120 generic opcodes](integration/opcheck.py) and
 The Lean kernel verified that the models of LLVM's constant folds and
 KnownBits matched the recorded results on these inputs. These checks
 do not prove a rewrite correct for all inputs.
-[Reproduce the checks](docs/reference.md#reproduce-the-compiler-experiments).
+Current [compiler experiments](docs/reference.md#reproduce-the-compiler-experiments) use explicit regressions and proof obligations.
 
 ### When the generic rule and the compiler disagree
 

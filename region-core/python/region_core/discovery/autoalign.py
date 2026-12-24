@@ -1,46 +1,33 @@
-"""Alignment search for two abstract programs. Untrusted search.
-
-Input: two programs of the IR of `relfind`, and nothing else. The caller gives
-no cut, no phase, no hit count and no invariant. `proposals` reads only the
-control flow and lists alignments in a fixed order:
-
-1. `sync`: one old loop iteration for one new loop iteration;
-2. `stop-k`: the side with the smaller loop goes round up to `k` times for one
-   round of the other side (a stop rule at the loop header);
-3. `phased`: cut pairs inside the larger loop (`half`, `tail`).
-
-`solve` tries them in that order. A proposal that the relation discoverer
-cannot close is a recoverable failure: the next proposal is tried. A found
-solution goes to Lean, and only a proof that Lean accepts ends the search with
-`CHECKED`. A concrete counterexample ends it with `REFUTED`, because it does
-not depend on the alignment. Each round is logged with its proposal, its
-failure and the digest of the fixed contract, which no round may change.
-"""
+"""Dominance cuts and alignments derived from symbolic changes to loop guards."""
 import hashlib
 import json
 
 from . import relfind
 from .relfind import Prog, succs
 
-MAX_HITS = 4
 ROUNDS = 6
 
 
 def shape(prog):
     """Entry, return blocks and natural loops (header to block set) of one program."""
-    entry, seen, stack, back = prog.order[0], set(), [], []
-
-    def walk(b):
-        seen.add(b)
-        stack.append(b)
-        for t in succs(prog, b):
-            if t in stack:
-                back.append((b, t))
-            elif t not in seen:
-                walk(t)
-        stack.pop()
-    walk(entry)
-    preds = {b: [p for p in prog.order if p in seen and b in succs(prog, p)] for b in prog.order}
+    entry = prog.order[0]
+    seen, todo = set(), [entry]
+    while todo:
+        b = todo.pop()
+        if b not in seen:
+            seen.add(b)
+            todo.extend(succs(prog, b))
+    preds = {b: [p for p in prog.order if p in seen and b in succs(prog, p)] for b in seen}
+    dom = {b: {entry} if b == entry else seen.copy() for b in seen}
+    changed = True
+    while changed:
+        changed = False
+        for b in prog.order:
+            if b in seen and b != entry:
+                smaller = {b} | set.intersection(*(dom[p] for p in preds[b]))
+                if smaller != dom[b]:
+                    dom[b], changed = smaller, True
+    back = [(p, h) for h in prog.order if h in seen for p in preds[h] if h in dom[p]]
     loops = {}
     for latch, head in back:
         body, todo = loops.setdefault(head, {head}), [latch]
@@ -61,7 +48,7 @@ def contract_digest(old, new, total):
 
 
 def proposals(old, new):
-    """Yield `(name, alignment)` in the fixed order. Only the control flow is read."""
+    """Pair headers, then group paths by the change in distance to the exit."""
     old = old if isinstance(old, Prog) else Prog(old, "old")
     new = new if isinstance(new, Prog) else Prog(new, "new")
     a, b = shape(old), shape(new)
@@ -77,15 +64,24 @@ def proposals(old, new):
     cuts = [entry, ("H", ho, hn), exits]
     frame = [("P", "H", True, True), ("H", "X", True, True)]
     yield "sync", dict(cuts=cuts, arcs=[*frame, ("H", "H", True, True)])
-    if len(lo) == len(ln):
+    old_trip, new_trip = relfind.trip(old, ho, "o"), relfind.trip(new, hn, "n")
+    if not old_trip or not new_trip or old_trip[0] != new_trip[0]:
         return
-    # The side with the smaller loop body takes more rounds for one round of the other side.
-    small, large, loop, head = ("oldHit", "new", ln, hn) if len(lo) < len(ln) else ("newHit", "old", lo, ho)
-    prog = new if large == "new" else old
-
-    def stop(k):
-        return dict(cuts=cuts, arcs=[*frame, *[("H", "H", True, True, {small: j}) for j in range(k, 1, -1)],
-                                     ("H", "H", True, True)])
+    left, right = old_trip[1], new_trip[1]
+    if max(left) > max(right):
+        small, large, loop, head, prog = "newHit", "old", lo, ho, old
+        left, right = right, left
+    else:
+        small, large, loop, head, prog = "oldHit", "new", ln, hn, new
+    if len(left) != 1 or any(d % left[0] for d in right):
+        return
+    counts = sorted({d // left[0] for d in right}, reverse=True)
+    if counts[0] <= 1:
+        return
+    arcs = [("H", "H", True, True, {small: j}) if j > 1 else ("H", "H", True, True) for j in counts]
+    yield f"stop-{counts[0]}", dict(cuts=cuts, arcs=[*frame, *arcs])
+    if counts != [2, 1]:
+        return
 
     def phased(inner):
         # The smaller side is at its header at both inner cuts. The larger side is at its header, then inside.
@@ -95,14 +91,11 @@ def proposals(old, new):
         return dict(cuts=[entry, ("H", ho, hn), ("half", *at(head)), ("tail", *at(inner)), exits],
                     arcs=[*frame, ("H", "half", *moves(True, False)), ("half", "H", True, True),
                           ("H", "tail", True, True), ("tail", "H", *moves(False, True))])
-    yield "stop-2", stop(2)
     for inner in loop:
         # An inner block that can go back to the header early, and can also stay in the loop.
         after = succs(prog, inner)
         if inner != head and head in after and any(t in loop and t != head for t in after):
             yield "phased-" + inner, phased(inner)
-    for k in range(3, min(MAX_HITS, len(loop)) + 1):
-        yield f"stop-{k}", stop(k)
 
 
 def first_failure(sol):
@@ -114,7 +107,7 @@ def first_failure(sol):
     return None, None
 
 
-def solve(old, new, *, total=False, budget=None, root=None, rounds=ROUNDS, proposer=proposals, seed=1,
+def solve(old, new, *, total=False, budget=None, root=None, rounds=ROUNDS, proposer=proposals,
           name="auto"):
     """Search an alignment and its relations. Lean decides when `root` is given.
 
@@ -136,7 +129,7 @@ def solve(old, new, *, total=False, budget=None, root=None, rounds=ROUNDS, propo
         row = dict(round=k, proposal=label, contract=fixed,
                    alignment=dict(cuts=[list(c) for c in alignment["cuts"]], arcs=[list(a) for a in alignment["arcs"]]))
         try:
-            sol = relfind.discover(old, new, alignment, total=total, budget=budget, name=f"{name}-{label}", seed=seed)
+            sol = relfind.discover(old, new, alignment, total=total, budget=budget, name=f"{name}-{label}")
         except ValueError as exc:
             log.append(dict(row, status="UNKNOWN", failure="try-other-cut", need=str(exc)))
             continue
@@ -152,7 +145,7 @@ def solve(old, new, *, total=False, budget=None, root=None, rounds=ROUNDS, propo
         # The abstract search has no separate local proofs, so no proof is reused between rounds.
         row["reusedLocalProofs"] = []
         if sol["status"] == "REFUTED":
-            log.append(dict(row, counterexample=sol["counterexample"]))
+            log.append(dict(row, counterexample=sol["counterexample"], failure=None, need=None))
             return dict(status="REFUTED", solution=sol, rounds=log, contract=fixed, partial=None)
         if sol["status"] == "DISCOVERED":
             if root is None:

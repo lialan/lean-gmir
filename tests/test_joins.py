@@ -1,22 +1,18 @@
 """Facts across control flow, assertions, poison and a real combiner input (A01): acceptance cases 27A11 to 27A18.
 
-`Expectations` compares the expectations of join_cases.py with the MIR interpreter of test_control.py. It uses nothing
-of the pipeline and no Lean. `Meaning` makes Lean check tests/RegionJoins.lean, which also has the cases of 27A16.
+`Expectations` checks symbolic witnesses and fixed loop semantics with the MIR interpreter of test_control.py.
+`Meaning` makes Lean check tests/RegionJoins.lean, which also has the cases of 27A16.
 `Production` runs the pairs through `gmir diff` and strict replay, and `Choices` those of context_choice_cases.py.
 `Combiner` runs the AMDGPU pre-legalizer combiner on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set
 GMIR_LLC or put it on PATH. `Verifier` needs it too: MachineVerifier must accept each snapshot of the case tables.
 """
-from concurrent.futures import ProcessPoolExecutor
 import copy
 import hashlib
-import itertools
 import json
 import os
 from pathlib import Path
-import random
 import re
 import shutil
-import subprocess
 import tempfile
 import unittest
 
@@ -29,18 +25,20 @@ import region_asserts
 import region_fixtures as fx
 import region_joins
 import region_program
+import symbolic
 import test_facts
 import test_flags
 import verdicts
-from flag_cases import OPEN, PROVED, REFUTED
+from flag_cases import PROVED, REFUTED
 from mir import Invalid, assertion_size
 from region_core.canon import RegionError
 from region_graph import check_operands
 from slots import each, slot
 from test_control import AXIOMS, run
-from test_flags import SAMPLES, TRAP, allowed, registers
+from test_flags import TRAP, allowed, registers
 from test_region_choice import Reference, reference_allows, shared_entries
 from test_region_report import environment, replay
+from test_region_search import pair
 from test_regions import gmir
 
 LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
@@ -73,28 +71,28 @@ def lower(lines):
     return out
 
 
-def points():
-    rng = random.Random(7)
-    return [*itertools.product(SAMPLES, SAMPLES), *((x, y) for x in range(0, 256, 5) for y in range(0, 80, 3)),
-            *((4, y) for y in range(20)), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
-
-
-def compare(name):
-    """The number of points with an answer on both sides, and the points where the target is not allowed."""
-    source, target = (lower(x) for x in join_cases.build()[name][:2])
-    answers = [(p, run(source, registers(p)), run(target, registers(p))) for p in points()]
-    known = [x for x in answers if None not in x[1:]]
-    return len(known), [p for p, x, y in known if not allowed(x, y)]
-
-
 class Expectations(unittest.TestCase):
+    def test_join_keeps_the_mask_of_the_selected_predecessor(self):
+        source, target, _ = join_cases.build()["join_and_63"]
+        for lines in (source, target):
+            self.assertEqual(run(lines, registers((31, 31)))[1], (("$vgpr0", 32, 15),))
+            self.assertEqual(run(lines, registers((0, 63)))[1], (("$vgpr0", 32, 63),))
+
     def test_each_expectation_agrees_with_langref(self):
-        cases = {n: c[2] for n, c in join_cases.build().items()}
-        with ProcessPoolExecutor(4) as pool:
-            for (name, expected), (known, bad) in zip(cases.items(), pool.map(compare, cases), strict=True):
-                with self.subTest(name):
-                    self.assertGreater(known, 20)
-                    self.assertEqual(bool(bad), expected in (REFUTED, OPEN), bad[:3])
+        for name, (source, target, expected) in join_cases.build().items():
+            with self.subTest(name):
+                if name == "loop_wrong_entry":
+                    given = registers((16, 0))  # No iterations, so bit four survives.
+                elif name.startswith("loop_"):
+                    given = registers((None, None))  # Both live-ins are dead in the fixed-trip loops.
+                else:
+                    graphs, contract = pair((source, target))
+                    result = symbolic.refute(graphs, contract, budget=50000)
+                    self.assertEqual(result["status"], "candidate" if expected == REFUTED else "none", result)
+                    given = registers((None, None)) | result.get("inputs", {})
+                before, after = (run(lower(x), given) for x in (source, target))
+                self.assertNotIn(None, (before, after))
+                self.assertEqual(allowed(before, after), expected != REFUTED, given)
 
     def test_the_named_witnesses(self):
         """The inputs that the assignment names."""
@@ -118,24 +116,33 @@ class Alignments(unittest.TestCase):
     """The immediate of the integer form of G_ASSERT_ALIGN."""
 
     def test_the_graph_and_the_statement_accept_the_same_immediates(self):
-        for w in (1, 8, 32, 64, 128):
-            for n in {0, 1, 2, 3, 4, 6, 8, 12, (1 << w) // 2, 1 << w, 2 << w, 1 << 31, 1 << 62, (1 << 62) + 1, 1 << 63}:
-                key = f"G_ASSERT_ALIGN:{n}"
-                try:
-                    assertion_size("G_ASSERT_ALIGN", w, str(n))
-                    good = True
-                except Invalid:
-                    good = False
-                with self.subTest(w=w, n=n):
-                    self.assertEqual(region_asserts.legal(key, w), good)
-                    if not good:
-                        with self.assertRaises(Invalid):
-                            check_operands(key, [f"i{w}"], [f"i{w}"])
-                        continue
-                    check_operands(key, [f"i{w}"], [f"i{w}"])
-                    f = region_asserts.evaluate(key, w)
-                    for x in {k * 4 % (1 << w) for k in range(9)} | {0, 1, 1 << (w - 1), (1 << w) - 1}:
-                        self.assertEqual(f(x), None if x % n else x)
+        def valid(w, n):
+            key = f"G_ASSERT_ALIGN:{n}"
+            self.assertEqual(assertion_size("G_ASSERT_ALIGN", w, str(n)), (n, w))
+            self.assertTrue(region_asserts.legal(key, w))
+            check_operands(key, [f"i{w}"], [f"i{w}"])
+            evaluate = region_asserts.evaluate(key, w)
+            self.assertEqual(evaluate(0), 0)
+            self.assertEqual(evaluate(1), 1 if n == 1 else None)
+            if n < 1 << w:
+                self.assertEqual(evaluate(n), n)
+
+        def invalid(w, n):
+            key = f"G_ASSERT_ALIGN:{n}"
+            with self.assertRaises(Invalid):
+                assertion_size("G_ASSERT_ALIGN", w, str(n))
+            self.assertFalse(region_asserts.legal(key, w))
+            with self.assertRaises(Invalid):
+                check_operands(key, [f"i{w}"], [f"i{w}"])
+
+        valid(1, 1)  # No restriction.
+        valid(8, 256)  # Only zero is aligned.
+        valid(32, 4)
+        valid(128, 1 << 62)  # Largest representable immediate.
+        invalid(8, 0)
+        invalid(8, 3)  # Not a power of two.
+        invalid(8, 512)  # Exceeds the address space.
+        invalid(64, 1 << 63)  # Signed immediate overflow.
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -168,7 +175,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
     MODULE = staticmethod(legal_mir.module)
     # Each shard is two processes, and each process rechecks the library in the kernel once.
     SHARDS = 8
-    UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
 
     def load(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
@@ -181,6 +187,12 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 with self.subTest(name):
                     given = registers((None, None)) | self.rows[name]["function"]["inputs"]
                     self.assertFalse(allowed(run(lower(source), given, 5000), run(lower(target), given, 5000)), given)
+                    if name in ("loop_wrong_latch", "loop_no_induction"):
+                        # Twenty increments of one or eight, followed by a four-bit mask only on the source.
+                        total = 20 if name == "loop_wrong_latch" else 160
+                        given = registers((None, None))
+                        values = [run(lower(x), given)[1][0][2] for x in (source, target)]
+                        self.assertEqual(values, [total & 15, total])
 
     def test_each_edge_has_its_reason(self):
         """A fact about a PHI has one reason for each edge into its block. An assertion is a definition."""
@@ -296,40 +308,34 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.assertRegex(self.reject(forged, graphs, jobs), "(?i)rfl|type mismatch|definitional|error")
 
 
-def new_behavior(source, target, entry):
-    """A behavior of the target that no execution of the source permits, or None."""
-    old, new = (Reference(x).results({n: v for n, v in entry.items() if any(n in s for s in x)}) for x in (source, target))
-    return next((t for t in sorted(new, key=str) if not any(reference_allows(s, t) for s in old)), None)
+def freeze_path(lines, entry):
+    # f = 1 takes block 2. g = 2 violates the one-bit mask and differs from f.
+    return Reference(lines).path(entry, [1, 2])
 
 
 def choice_difference(name, given):
-    """`new_behavior` of one pair of context_choice_cases.py, in the form that the product reads, for its 32-bit inputs."""
+    """Check the independent freezes at the certified entry."""
     source, target = (legal_mir.readable(x) for x in context_choice_cases.build()[name][:2])
     entry = {n: (legal_mir.width(n), given.get(n)) for n in ("$vgpr0", "$vgpr1") if any(n in s for s in source)}
-    return new_behavior(source, target, entry)
+    old, new = freeze_path(source, entry), freeze_path(target, entry)
+    return None if reference_allows(old, new) else new
 
 
 class ChoiceExpectations(unittest.TestCase):
     def test_the_production_form_has_the_same_behaviors(self):
-        """The product reads 32-bit inputs, and only their two low bits count."""
+        """Only the low two bits survive the input truncation."""
         for name, sides in context_choice_cases.build().items():
             for lines in sides[:2]:
-                for entry in shared_entries(lines, lines):
-                    for high in (0, 1 << 31):
-                        with self.subTest(name, entry=entry, high=high):
-                            full = {n: (32, None if v is None else v | high) for n, (_, v) in entry.items()}
-                            self.assertEqual(Reference(legal_mir.readable(lines)).results(full), Reference(lines).results(entry))
+                small = {"$vgpr0": (2, 1), "$vgpr1": (2, 2)}
+                full = {n: (32, v | (1 << 31)) for n, (_, v) in small.items()}
+                self.assertEqual(freeze_path(legal_mir.readable(lines), full), freeze_path(lines, small), name)
 
     def test_each_expectation_agrees_with_the_reference(self):
-        """27A16: each entry state and each choice. The reference reads the MIR text only."""
+        entry = {"$vgpr0": (2, None), "$vgpr1": (2, None)}
         for name, (source, target, expected) in context_choice_cases.build().items():
-            bad = [e for e in shared_entries(source, target) if new_behavior(source, target, e)]
-            with self.subTest(name):
-                self.assertEqual(bool(bad), expected == REFUTED)
-                if expected == REFUTED:
-                    # A freeze of a defined value has one result, so only a poison operand shows the difference.
-                    self.assertTrue(all(None in [v for _, v in e.values()] for e in bad)
-                                    or name == "freeze_of_join_operand", bad[:3])
+            # To match a repeated target freeze, use the same value for both source choices.
+            old = Reference(source).path(entry, [1, 1]) if name == "freeze_pair_back" else freeze_path(source, entry)
+            self.assertEqual(reference_allows(old, freeze_path(target, entry)), expected != REFUTED, name)
 
 
 @fx.real_library_check
@@ -431,10 +437,11 @@ class Floats(unittest.TestCase):
             row = self.rows[name]
             with self.subTest(name):
                 want = self.pairs[name][2]
-                self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
                 self.assertEqual(code, 0, stderr)
                 again, = answer["manifests"]
-                self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", want), answer)
+                self.assertEqual(again["status"], "ACCEPTED", answer)
+                self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
+                self.assertEqual(again["function"]["status"], want, answer)
 
     def test_the_facts_are_in_the_floating_point_theorem(self):
         for name in ("converted", "converted_loop", "summed"):

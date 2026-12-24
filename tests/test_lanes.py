@@ -5,7 +5,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import carry
 from lanes import evaluate, verify
-from replay import sample
+from test_worker import evaluate as evaluate_row
+from replay import binding
 from worker import canonical, checked_registry
 
 
@@ -16,12 +17,12 @@ class Lanes(unittest.TestCase):
 
     def setUp(self):
         poison = ["poison","00000000","00000000"]
-        one = sample(32,1)
-        xs = [[sample(32,-1),one], [poison,one], [one,one]]
-        self.job = dict(lanes=3,source=[2,1,0,0],target=[2,1,0,0],dag=carry(),samples=[xs])
+        one = binding(32,1)
+        xs = [[binding(32,-1),one], [poison,one], [one,one]]
+        self.job = dict(lanes=3,source=[2,1,0,0],target=[2,1,0,0],dag=carry(),inputs=[xs])
 
     def test_paired(self):
-        result, = evaluate(self.job)
+        result, = evaluate(self.job, evaluate_row)
         self.assertEqual([[a[0] for a in r["outputs"]] for r in result],
                          [["00000002","0"],["poison","poison"],["00000000","1"],["00000000","1"]])
         cert = verify(self.job,self.registry)

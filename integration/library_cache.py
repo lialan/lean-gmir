@@ -23,7 +23,7 @@ from worker import LIBRARY_LIMIT, ROOT, canonical, digest
 
 VARIABLE = "GMIR_TEST_LIBRARY_CACHE"
 REPLAY = "GMIR_TEST_LIBRARY_CACHE_REPLAY"
-FORMAT = 3
+FORMAT = 4
 # Longer than one library check (LIBRARY_LIMIT). After it, a waiting process runs its own check.
 WAIT = LIBRARY_LIMIT + 60
 # The files that Lean and the loader read: module parts and shared libraries. Lean does not read Lake's

@@ -61,10 +61,17 @@ def decode(obj, layout):
     width, result = widths.pop()
     dag = dict(freeze=width, inputs=list(inputs.values()), outputs=outputs)
     if width != result:
-        if "witness" in search(outputs):
+        if not projectable(outputs):
             raise Unsupported("unmatched projected freeze choices")
         dag["low"] = result
     return list(inputs), dag, layout
+
+
+def projectable(outputs):
+    """Projection requires preserved live-ins and a single target choice per shared source."""
+    targets = {}
+    return all((x is None or x == y) and targets.setdefault(a, b) == b
+               for (x, a), (y, b) in outputs)
 
 
 def search(outputs):

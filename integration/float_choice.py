@@ -1,36 +1,18 @@
 """Search for the results that a proof selects for the fast-math flags of the old side (Phase 2.9, C2). Untrusted.
 
 A flag of the old side is a choice (float_flags.py). A proof can select one result of each choice before it compares the two
-functions. `candidates` proposes selections, the most similar function first. The kernel checks the selected program and the proof
+functions. `candidates` uses the def-use graph of the target to select an arm. The kernel checks the selected program and the proof
 about it (`FPProgram.Refines.chosen` in GMIR/FPFlagRules.lean).
 """
-from collections import Counter
-import itertools
 
 from float_format import FORMATS
 from region_compose import literal, reads
-from region_float import MARKS, choose, is_fp, shape
+from region_float import MARKS, is_fp, shape
 from region_program import target
-
-PICKS = 6       # All selections of so many picks. With more picks, one pick changes at a time.
-SIGNS = 2       # The zeros for which `candidates` tries both signs.
-TRIES = 3       # The selections of the picks that the composer sees.
 
 
 def is_pick(inst):
     return inst[:2] == ("pick", 1)
-
-
-def unknown_picks(insts):
-    """The choices between a rewrite without a rule and another value: the pick -> its rewrite."""
-    made = {target(i): i for i in insts}
-    found = {}
-    for i in insts:
-        if type(i[0]) is int and i[2][:2] == ("op", "G_SELECT"):
-            pick, other, *_ = (made.get(x) for x in reads(i))
-            if pick and is_pick(pick) and other and other[0] == "rewrite":
-                found[pick] = other
-    return found
 
 
 def live(blocks, merge=False):
@@ -66,16 +48,6 @@ def live(blocks, merge=False):
     return seen, sites
 
 
-def profile(blocks):
-    """The floating-point operations that the end of the function can need."""
-    seen, sites = live(blocks)
-    return Counter(sites[k] for k in seen if k in sites)
-
-
-def distance(a, b):
-    return sum(((a - b) + (b - a)).values())
-
-
 def zeros(blocks):
     """(some, constants). `some` has the zero that the user of a flipped constant needs: the register -> (constant, zero). The neutral
     constant of G_FADD is -0. `constants` has each flipped constant."""
@@ -98,55 +70,43 @@ def zeros(blocks):
 
 
 def candidates(old, new):
-    """(selection, zeros) for the composer. The selection is None if the old side has no choice of a flag."""
-    where = [(b, k, i) for b, (insts, _) in enumerate(old.blocks) for k, i in enumerate(insts)]
-    # A rewrite without a rule is a result only if the new side has the same expression.
-    wanted = Counter(shape(i) for insts, _ in new.blocks for i in insts if i[0] == "rewrite")
-    fixed, kept = {}, {}
-    for b, (insts, _) in enumerate(old.blocks):
-        unknown = unknown_picks(insts)
-        for k, i in enumerate(insts):
-            if is_pick(i) and i in unknown:
-                text = shape(unknown[i])
-                (kept if wanted[text] > 0 else fixed)[b, k] = 0
-                wanted[text] -= 1
-    picks = [(b, k) for b, k, i in where if is_pick(i) and (b, k) not in fixed and (b, k) not in kept]
-    marks = [(b, k) for b, k, i in where if i[0] in MARKS]
-    if not marks:
+    """Use the rewrite arm when it produces a required operation, else the original.
+
+    An unmatched rewrite has no semantics to use in a proof. A matched pair
+    can keep the pick and relate both arms. Each selection needs Refines.chosen.
+    """
+    if not any(i[0] in MARKS for body, _ in old.blocks for i in body):
         return [(None, {})]
-    present = [i for insts, _ in new.blocks for i in insts if not (is_pick(i) and i in unknown_picks(insts))]
+    seen, sites = live(new.blocks)
+    wanted = {op for k, op in sites.items() if k in seen}
+    rewrites = {shape(i) for body, _ in new.blocks for i in body if i[0] == "rewrite"}
+    chosen, paired = [], []
+    for body, _ in old.blocks:
+        made = {target(i): i for i in body}
 
-    def selection(chosen):
-        chosen = {**fixed, **chosen}
-        return [[chosen.get((b, k)) for k in range(len(insts))] for b, (insts, _) in enumerate(old.blocks)]
-    found = []
-    if not picks or any(map(is_pick, present)):
-        found.append({})
-        if kept:
-            found.append(kept)
-    if picks:
-        goal = profile(new.blocks)
+        def producer(key):
+            inst = made.get(key)
+            while inst and inst[0] in MARKS:
+                inst = made.get(reads(inst)[0])
+            return inst
 
-        def score(row):
-            chosen = {**fixed, **dict(zip(picks, row))}
-            blocks = [([choose(i, chosen.get((b, k))) for k, i in enumerate(insts)], term) for b, (insts, term) in enumerate(old.blocks)]
-            return distance(profile(blocks), goal), sum(row)
-        if len(picks) <= PICKS:
-            rows = sorted(itertools.product((0, 1), repeat=len(picks)), key=score)[:TRIES]
-        else:
-            row, best = [0] * len(picks), None
-            while best is None or score(row) < best:
-                best = score(row)
-                row = min((row, *([*row[:k], 1 - row[k], *row[k + 1:]] for k in range(len(row)))), key=score)
-            rows = [row, [0] * len(picks)]
-        found += [dict(zip(picks, row)) for row in rows]
-        if kept:
-            found += [{**kept, **dict(zip(picks, row))} for row in rows]
-    # A flip of a constant can give the other zero. If the new side has a flip too, the two can be one step.
-    some, constants = zeros(old.blocks)
-    order = [some, {}] if some and not any(i[0] == "flip" for i in present) else [{}, some] if some else [{}]
-    # Then each constant has a sign that the proof selects, so that an operation on constants has one result.
-    free = [r for r, c in constants.items() if c % (1 << r[0] - 1) == 0][:SIGNS]
-    more = [{r: (c, c ^ (1 << r[0] - 1) if r in other else c) for r, c in constants.items()} for n in range(len(free) + 1)
-              for other in itertools.combinations(free, n)] if constants else []
-    return [(selection(chosen), given) for some in (order, more) for chosen in found for given in some]
+        arms = {}
+        for inst in body:
+            if is_fp(inst) or type(inst[0]) is str or inst[2][:2] != ("op", "G_SELECT") or len(reads(inst)) != 3:
+                continue
+            cond, yes, no = reads(inst)
+            pick, form = made.get(cond), producer(yes)
+            if pick and is_pick(pick) and form:
+                if form[0] == "rewrite" and shape(form) in rewrites:
+                    continue
+                arms[cond] = int(is_fp(form) and shape(form) in wanted)
+        chosen.append([arms.get(target(i)) if is_pick(i) else None for i in body])
+        paired.append([None] * len(body))
+    neutral, constants = zeros(old.blocks)
+    signs = {k: neutral.get(k, (v, v)) for k, v in constants.items()}
+    found = [(chosen, neutral)]
+    if signs != neutral:
+        found.append((chosen, signs))
+    if chosen != paired or neutral:
+        found.append((paired, {}))
+    return found

@@ -1,6 +1,5 @@
 """Concrete integer semantics for the untrusted executor. The families have the arithmetic (`Operation.run`).
 
-Tests compare each operation with the Lean evaluator on random samples.
 Poison propagates through every operand except the arm that a select skips.
 """
 from functools import cache
@@ -8,16 +7,24 @@ import re
 
 import families
 from family import Shape
-import float_ops
+from worker import require_evaluation
 from mir import FLAGS, Invalid
 from region_graph import check_operands, results
-import region_pointer
 from region_core.exec import POISON, Unsupported
 
 
 @cache
 def function(op, flags, ins, outs):
-    """Compile one operation to a Python function that returns a tuple."""
+    """Only operand execution needs an active entry. Type checks stay pure."""
+    compiled = compile_operation(op, flags, ins, outs)
+
+    def apply(*xs):
+        require_evaluation()
+        return compiled(*xs)
+    return apply
+
+
+def compile_operation(op, flags, ins, outs):
     if op == "not":
         return lambda a: (POISON if a == POISON else a ^ 1,)
     if len(outs) != results(op, outs) or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
@@ -61,19 +68,11 @@ def function(op, flags, ins, outs):
 
 def traps(op, types, values):
     """Immediate undefined behavior, as `Expr.traps` of GMIR/Program.lean."""
+    require_evaluation()
     decl, extra = families.split(op)
     return bool(decl and decl.traps and decl.traps(int(types[1][1:]), values, extra))
 
 
-def limit(op, outs):
-    """The operand that has a limit, and the limit. A shift by the width of the value or more is poison."""
-    decl, _ = families.split(op)
-    return (decl.limit, int(outs[0][1:])) if decl and decl.limit is not None and re.fullmatch("i[1-9][0-9]*", outs[0]) else None
-
-
 class Semantics:
     function = staticmethod(function)
-    limit = staticmethod(limit)
-    place = staticmethod(region_pointer.place)
-    corners = staticmethod(float_ops.corners)
     traps = staticmethod(traps)

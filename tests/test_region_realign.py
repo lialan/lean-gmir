@@ -4,7 +4,7 @@ After the composer refuses a plan, the batch asks the planner for the next
 attempt: a wider region when the composer names context pairs, else the next
 plan of the aligner. The contract never changes. Each round is in the report
 row (`alignmentRounds`) and in `attempts.jsonl`. When no round gives the
-function theorem, the first plan and its local evidence come back.
+function theorem, retain the first plan with complete local proofs.
 """
 from argparse import Namespace
 import json
@@ -18,6 +18,7 @@ import gisel
 import region_compose
 import region_replay
 import region_schedule
+import regions
 from region_core.canon import digest, expand, loads
 from worker import BIN
 
@@ -29,7 +30,7 @@ NEW = "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %x, %y"
 # The changed fragment is `%a` and `%r`. The shared instruction `s` needs `%a`, and `%r` needs `s`.
 CYCLE = ("%a = G_ADD %x, %y\n%s = G_MUL %a, %y\n%r = G_XOR %s, %a",
          "%a = G_ADD %y, %x\n%s = G_MUL %a, %y\n%r = G_XOR %a, %s")
-# The next plan of the aligner has the same local statement as the first one.
+# The XOR operands exchange places. The two orders need different local statements.
 OTHER = ("%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %s\n%t = G_MUL %s, %r",
          "%b = G_AND %x, #15\n%s = G_ADD %y, %x\n%r = G_XOR %s, %b\n%t = G_MUL %r, %s")
 # The changed fragment needs the shared `%a`, and the shared `s` stands between them.
@@ -133,9 +134,52 @@ class Realign(unittest.TestCase):
     @fx.real_library_check
     def test_a_later_round_uses_the_local_proof_of_the_first_round_again(self):
         rounds = self.retried(OTHER, "%r %t", "realign")
-        # The local statement of the first round has its answer. The later round proves nothing again.
-        self.assertEqual((rounds[0]["reusedLocalProofs"], rounds[1]["reusedLocalProofs"], rounds[1]["newLocalProofs"]),
-                         (None, 1, 0))
+        # Producer order pairs the two ANDs and the two ADDs. Positional
+        # order needs two different obligations. Widening recovers the first.
+        self.assertEqual([r["status"] for r in rounds[:3]],
+                         ["REGIONS_PROVED", "REGIONS_REFUTED", "REGIONS_PROVED"])
+        self.assertEqual([(r["reusedLocalProofs"], r["newLocalProofs"]) for r in rounds[1:3]],
+                         [(0, 2), (1, 0)])
+
+    @fx.real_library_check
+    def test_equal_producers_pair_by_dependencies(self):
+        # All four producers are ANDs. The definitions of the masks depend
+        # on different entry registers, even across an extra instruction.
+        old = "%a = G_AND %x, #255\n%b = G_AND %a, #15\n%c = G_AND %y, #255\n%d = G_AND %c, #7\n%r = G_XOR %b, %d"
+        new = "%d = G_AND %y, #7\n%b = G_AND %x, #15\n%r = G_XOR %d, %b"
+        pair = tuple(ended(t, "%r") for t in (old, new))
+        row, path, out = run(self.root, "f", pair)
+        self.assertEqual(row["regionCounts"], {"REGION_PROVED": 1})
+        if "alignmentRounds" in row:
+            self.assertNotEqual(row["alignmentRounds"][0]["status"], "REGIONS_REFUTED")
+        plan = loads((path / "alignment.json").read_bytes())
+        self.assertEqual([x["kind"] for x in plan["alternatives"]], ["commute"])
+        self.assertEqual(region_replay.strict(out)["manifests"][0]["status"], "ACCEPTED")
+
+    @fx.real_library_check
+    def test_positional_counterexample_does_not_win(self):
+        pair = tuple(ended(t, "%r %t") for t in OTHER)
+        align = regions.align
+        queries = []
+        local, whole = regions.symbolic.refute_path, regions.symbolic.refute
+
+        def query(kind, solve):
+            def call(*args, **kwargs):
+                queries.append(kind)
+                return solve(*args, **kwargs)
+            return call
+
+        with (patch.object(regions, "align", lambda *args: align(*args)[::-1]),
+              patch.object(regions.symbolic, "refute_path", query("path", local)),
+              patch.object(regions.symbolic, "refute", query("whole", whole))):
+            row, path, out = run(self.root, "f", pair)
+        self.assertEqual(queries[:3], ["path", "path", "whole"])
+        rounds = row["alignmentRounds"]
+        self.assertEqual(rounds[0]["status"], "REGIONS_REFUTED")
+        self.assertEqual(row["status"], "REGIONS_PROVED")
+        self.assertNotEqual(loads((path / "alignment.json").read_bytes())["id"], rounds[0]["alignment"])
+        answer, = region_replay.strict(out)["manifests"]
+        self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", "REGIONS_PROVED"))
 
     def veto(self, times):
         """A composer that refuses the first `times` plans and names one context pair to move."""

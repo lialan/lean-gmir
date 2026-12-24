@@ -10,8 +10,9 @@ import region_bulk_search as bulk
 import region_load_search as loads
 import region_weave_search as weaves
 from region_alias_search import resolve
-from region_choice import evaluate, is_site
+from region_choice import is_site
 from region_core.exec import POISON
+from region_plan import constant_result
 from traps import DIVISIONS
 
 # The number of steps from a value to the reason that it is poison.
@@ -45,7 +46,7 @@ def broken(mem, inst):
         if root is None and c % 2 ** v >= inst[0]:
             return True
     known = {(a[2], a[1]): resolve(mem.facts, a[2], a[1]) for a in e[3] if a[0] == "in"}
-    return all(p is None for p, _ in known.values()) and evaluate(
+    return all(p is None for p, _ in known.values()) and constant_result(
         inst, {x: k % 2 ** x[0] for x, (_, k) in known.items()}) == POISON
 
 
@@ -108,9 +109,14 @@ def fills(mem, site):
     """Yield (high bit, rows) for the extension `site`. The high bit is "0", "1" or the number of the sign in the root."""
     _, v, w, d, a = site
     root, bits = loads.row_fact(mem.bits, v, a)
-    for high in dict.fromkeys(("0", "1", bits[v - 1])):
-        if high != "?":
-            yield high, [] if root == (w, d) else [(w, d, (root, bits[:v] + (high,) * (w - v)))]
+    # All applicable constructors of Bit.free. These are symbolic Fact.filled
+    # derivations, with the free premise checked again by MemorySim.fill.
+    sign = bits[v - 1]
+    constructors = [str(bit) for bit in range(2)]
+    if isinstance(sign, int):
+        constructors.append(sign)
+    for high in constructors:
+        yield high, [] if root == (w, d) else [(w, d, (root, bits[:v] + (high,) * (w - v)))]
 
 
 def overlaps(mem, old, inst):

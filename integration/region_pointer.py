@@ -76,7 +76,6 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 """
 from functools import lru_cache
 import hashlib
-from itertools import product
 import json
 from pathlib import Path
 import re
@@ -88,7 +87,6 @@ if str(ROOT / "region-core/python") not in sys.path:
 
 from mir import Invalid  # noqa: E402
 from region_core.canon import RegionError  # noqa: E402
-from region_core.exec import POISON, run  # noqa: E402
 import target  # noqa: E402
 
 # Pointer width and index width of the integral spaces that this model accepts.
@@ -388,26 +386,6 @@ def described(name):
     return m[1], m[2].rpartition(".")[0], int(m[3]), int(m[4]), m[5]
 
 
-def place(row):
-    """Give the object inputs of one sample possible addresses. The other inputs stay. Not trusted."""
-    names = sorted(filter(described, row), key=lambda x: (described(x)[0], described(x)[1].zfill(9)))
-    if not names:
-        return row
-    row, at, most = dict(row), 4096, max([described(x)[3] for x in names if described(x)[0] == "frame"], default=0)
-    for x in names:
-        cls, _, size, align, _ = described(x)
-        if cls == "global":
-            at = -(-at // align) * align + row[x] % 4 * align
-            row[x], at = at, at + size + 16
-            continue
-        # The frame has one base, and the objects follow each other in the order of the index.
-        if most:
-            at, most = -(-at // most) * most + row[x] % 4 * most, 0
-        row[x] = -(-at // align) * align
-        at = row[x] + size
-    return row
-
-
 def fixed(graphs):
     """The registers of `FIXED` that one function reads or observes."""
     reads = [r for g in graphs.values() for i in g["instrs"] for r in i["reads"]]
@@ -415,26 +393,31 @@ def fixed(graphs):
     return {r["loc"] for r in reads if r.get("loc", "").startswith(FIXED)}
 
 
-def independent(graphs, witness, types, semantics):
-    """A counterexample that does not select a register of `FIXED`, or `witness` if the search finds none. Not trusted.
-
-    The register is poison in the runs, so a defined result does not depend on it. `types` gives the type of each input.
-    """
-    given = witness["inputs"]
-    omitted = [x for x in given if x.startswith(FIXED)]
-    if not omitted:
-        return witness
-    free = [x for x in given if x not in omitted and not described(x)][:3]
-    corners = [list(dict.fromkeys([given[x], *(v % (1 << int(types[x][1:])) for v in (0, 1, -1, (1 << 32) - 1))])) for x in free]
-    for values in product(*corners):
-        row = {**{x: v for x, v in given.items() if x not in omitted}, **dict(zip(free, values, strict=True))}
-        old, new = (run(g, {**dict.fromkeys(types, POISON), **row}, semantics, limit=2000) for g in graphs)
-        if old["status"] == new["status"] == "done" and old["observed"].keys() == new["observed"].keys() and \
-                POISON not in new["observed"].values():
-            for slot, x in old["observed"].items():
-                if x != POISON and x != new["observed"][slot]:
-                    return dict(witness, inputs=row, slot=slot[1], old=x, new=new["observed"][slot])
-    return witness
+def layout_constraints(c, entry, graphs):
+    """A nonzero, aligned, disjoint allocation in the address range of require_layout."""
+    from symbolic_bits import bits, resize
+    spans, conditions = [], []
+    fixed_inputs = fixed(graphs)
+    for name, (_, (word, poison)) in entry.items():
+        if name in fixed_inputs:
+            conditions.append(poison)  # The theorem must cover all aperture values.
+        if obj := described(name):
+            cls, _, size, align, _ = obj
+            w = len(word)
+            conditions.extend((-poison, c.any(word), -c.any(word[:align.bit_length() - 1]),
+                               c.less(word, bits(w, LIMIT - size + 1))))
+            end = c.add(word, bits(w, size))[0]
+            for space, lo, hi in spans:
+                if cls == space:
+                    conditions.append(c.either(-c.less(word, hi), -c.less(lo, end)))
+            spans.append((cls, word, end))
+    for name, (_, (word, poison)) in entry.items():
+        if not described(name):
+            for _, lo, hi in spans:
+                w = max(len(word), len(lo))
+                value = resize(word, w)
+                conditions.append(c.any((poison, c.less(value, resize(lo, w)), c.less(resize(hi, w), value))))
+    return c.all(conditions)
 
 
 def require_layout(graphs, inputs):
@@ -528,7 +511,7 @@ def require_each_place(old, new, objects):
         demand(second is None, op)
         return name, (offset + value if op == "G_ADD" else offset - value) % (1 << w)
 
-    def evaluate(state, inst):
+    def transfer(state, inst):
         w, _, expr = inst
         if expr[0] != "op":
             return read(state, expr)
@@ -548,7 +531,7 @@ def require_each_place(old, new, objects):
             b = waiting.pop()
             state, (insts, term) = dict(entry[b]), blocks[b]
             for inst in insts:
-                state[inst[0], inst[1]] = evaluate(state, inst)
+                state[inst[0], inst[1]] = transfer(state, inst)
             if term[0] == "ret":
                 found[b] = [read(state, ("in", r, w)) for w, r in term[2]]
                 continue
@@ -557,7 +540,7 @@ def require_each_place(old, new, objects):
                 demand(all(name is None for name, _ in read(state, ("in", term[1], 1))), "branch")
                 edges = [term[2:4], term[4:6]]
             for target, moves in edges:
-                after = {**state, **{(m[0], m[1]): evaluate(state, m) for m in moves}}
+                after = {**state, **{(m[0], m[1]): transfer(state, m) for m in moves}}
                 known = entry.get(target, after)
                 joined = {k: known.get(k, unknown) | after.get(k, unknown) for k in {*known, *after}}
                 demand(all(len(v) <= FORMS for v in joined.values()), "loop")

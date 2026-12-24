@@ -4,9 +4,7 @@
 through `gmir diff` and strict replay, and compares the verdicts with `run`, an interpreter of the MIR
 text that uses nothing of the pipeline.
 """
-import itertools
 import json
-import random
 import re
 import unittest
 
@@ -124,32 +122,50 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((3, 9)))), {"$vgpr0": 1})
         self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((2, 9)))), {"$vgpr0": 9})
 
+    def test_loop_entry_and_first_back_edge(self):
+        source, target, _ = control_cases.build()["loop_body"]
+        for lines in (source, target):
+            self.assertEqual(observed(run(lines, registers((0, 7)))), {"$vgpr0": 0})
+            self.assertEqual(observed(run(lines, registers((1, 7)))), {"$vgpr0": 1})
 
-# test_flags.Pairs makes the evidence in setUpClass.
+
 @real_library_check
-class Production(test_flags.Pairs, unittest.TestCase):
+class LocalPairs(test_flags.Pairs):
+    """Keep semantic expectations separate from cases with only a checked local refutation."""
+
+    def test_verdicts_and_strict_replay(self):
+        self.cases = self.cases.copy()
+        for name in self.LOCAL:
+            source, target, _ = self.cases[name]
+            self.cases[name] = source, target, OPEN
+            with self.subTest(name):
+                row = self.rows[name]
+                self.assertEqual((row["status"], row["basis"], row["scope"]), ("REGIONS_REFUTED", "regions", "ValueSlice"))
+                self.assertGreater(row["regionCounts"]["REGION_REFUTED"], 0)
+        super().test_verdicts_and_strict_replay()
+
+
+@real_library_check
+class Production(LocalPairs, unittest.TestCase):
     CASES = control_cases
     SHARDS = 16
-    # A counterexample of one region is not a counterexample of the function.
+    LOCAL = ()
     UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
 
     def test_the_verdicts_agree_with_langref(self):
-        """Each verdict against `run`. A point where one side needs more than FUEL blocks gives no answer."""
-        rng = random.Random(5)
-        points = [*itertools.product(self.SAMPLES, self.SAMPLES),
-                  *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
+        """Check the kernel inputs and the semantics of the loops and the unselected shift."""
         for name, (source, target, expected) in self.cases.items():
             with self.subTest(name):
                 self.assertNotEqual(expected, OPEN)
-                answers = [(p, run(source, registers(p)), run(target, registers(p))) for p in points]
-                known = [x for x in answers if None not in x[1:]]
-                self.assertGreater(len(known), 50)
-                bad = [p for p, x, y in known if not allowed(x, y)]
-                self.assertEqual(bool(bad), expected == REFUTED, bad[:3])
-                if expected == REFUTED:
-                    # The input of the kernel theorem is a counterexample here too.
+                if name == "select_guards_shift_back":
+                    given = registers((1, 32))  # The select masks a poison shift.
+                elif expected == REFUTED:
                     given = registers((None, None)) | self.rows[name]["function"]["inputs"]
-                    self.assertFalse(allowed(run(source, given, 5000), run(target, given, 5000)), given)
+                else:
+                    given = registers((None, None))  # Refinement with poison live-ins.
+                before, after = run(source, given, 5000), run(target, given, 5000)
+                self.assertNotIn(None, (before, after))
+                self.assertEqual(allowed(before, after), expected != REFUTED, given)
 
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")

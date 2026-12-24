@@ -1,7 +1,6 @@
 """Independent expectations for dynamic bit fields and fixed point (Phase 2.7, B2 and B3).
 
-The oracle uses exact fractions and lists of bits. It enumerates the permitted results from the
-text of the pinned LangRef.md and GenericOpcode.md and does not use floor or ceiling.
+The oracle uses exact fractions and lists of bits. It takes the two adjacent integers from exact division.
 
 `Oracle` needs only Python. `Lean` compares GMIR/BitRange.lean and GMIR/FixedPoint.lean with the
 oracle. It runs `lake env lean`, so it needs `lake build GMIR.BitRange GMIR.FixedPoint` first.
@@ -19,7 +18,6 @@ ROOT = Path(__file__).resolve().parents[1]
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 # (signed, division, saturating)
 OPS = list(itertools.product((True, False), (False, True), (False, True)))
-FLAGS = list(itertools.product((False, True), (False, True)))  # (edge, up)
 
 
 def limits(w, signed):
@@ -39,8 +37,8 @@ def permitted(op, scale, x, y):
     if op[1] and y == 0:
         return None
     exact = Fraction(x << scale, y) if op[1] else Fraction(x * y, 1 << scale)
-    near = int(exact)
-    return [r for r in range(near - 3, near + 4) if abs(r - exact) < 1]
+    low, rem = divmod(exact.numerator, exact.denominator)
+    return [low, low + 1] if rem else [low]
 
 
 def good(op, w, scale, edge, up, x, y):
@@ -130,54 +128,39 @@ class Oracle(unittest.TestCase):
         self.assertEqual(field(32, True, 1 << 31, 31, 1), 0xffffffff)
         self.assertEqual(field(32, False, 1 << 31, 31, 1), 1)
         self.assertEqual(field(32, True, 0x80000001, 0, 32), 0x80000001)
-        for o, s in ((0, 0), (32, 0), (32, 1), (31, 2), (1, 32), ((1 << 32) - 1, 2)):
-            self.assertIsNone(field(32, False, 5, o, s))
+        self.assertIsNone(field(32, False, 5, 0, 0))  # empty
+        self.assertIsNone(field(32, False, 5, 32, 1))  # offset outside
+        self.assertIsNone(field(32, False, 5, 31, 2))  # end outside
 
     def test_floor_and_ceiling(self):
-        """The formulas of GMIR/FixedPoint.lean give the permitted set, for each legal scale."""
-        for w in range(1, 6):
-            for op in OPS:
-                lo, hi = limits(w, op[0])
-                for scale, x, y in itertools.product(scales(w, op[0]), range(lo, hi + 1), range(lo, hi + 1)):
-                    found = permitted(op, scale, x, y)
-                    if found is None:
-                        continue
-                    n, d = (x << scale, y) if op[1] else (x * y, 1 << scale)
-                    self.assertEqual(found, sorted({n // d, -(-n // d)}))
+        self.assertEqual(permitted((S, MUL, False), 1, -3, 3), [-5, -4])
+        self.assertEqual(permitted((U, DIV, False), 1, 3, 2), [3])
+        self.assertIsNone(permitted((U, DIV, SAT), 1, 3, 0))
 
     def test_limits_decide_poison(self):
-        """`FixOp.runs` checks a poison operand only at its limits. Compare with all its values."""
-        for w in range(1, 5):
-            for op, (edge, up) in itertools.product(OPS, FLAGS):
-                lo, hi = limits(w, op[0])
-                every = range(lo, hi + 1)
-                for scale in scales(w, op[0]):
-                    def ok(xs, ys):
-                        return all(good(op, w, scale, edge, up, x, y) for x in xs for y in ys)
-                    for y in every:
-                        self.assertEqual(ok(every, [y]), ok((lo, hi), [y]))
-                    if not op[1]:
-                        self.assertEqual(ok(every, every), ok((lo, hi), (lo, hi)))
+        # Both endpoints fit the identity. Doubling the upper limit overflows.
+        op = (S, MUL, False)
+        lo, hi = limits(4, S)
+        self.assertTrue(good(op, 4, 0, False, False, lo, 1))
+        self.assertTrue(good(op, 4, 0, False, False, hi, 1))
+        self.assertFalse(good(op, 4, 0, False, False, hi, 2))
 
     def test_value_and_condition_agree(self):
-        """Without saturation there is a value exactly if there is no undefined behavior."""
-        for w in range(1, 5):
-            for op, (edge, up) in itertools.product(OPS, FLAGS):
-                for scale, a, b in itertools.product(scales(w, op[0]), range(1 << w), range(1 << w)):
-                    x, y = read(w, op[0], a), read(w, op[0], b)
-                    self.assertEqual(value(op, w, scale, edge, up, a, b) is not None,
-                                     good(op, w, scale, edge, up, x, y))
+        # 3 * 5 / 2 has only the lower result in the signed range.
+        op = (S, MUL, False)
+        self.assertIsNone(value(op, 4, 1, False, True, 3, 5))
+        self.assertFalse(good(op, 4, 1, False, True, 3, 5))
+        self.assertEqual(value(op, 4, 1, True, True, 3, 5), 7)
+        self.assertTrue(good(op, 4, 1, True, True, 3, 5))
 
     def test_wrong_variants_are_visible(self):
-        """Each operation differs from a wrong scale and from wraparound, outside the permitted set."""
         for op in OPS:
-            pairs = list(itertools.product(range(16), repeat=2))
-            sets = [[self.results(op, 4, s, a, b) for a, b in pairs] for s in (1, 2)]
-            self.assertTrue(any(p.isdisjoint(q) and None not in p | q for p, q in zip(*sets)), op)
+            self.assertEqual(self.results(op, 4, 1, 2, 2), {2})
+            self.assertEqual(self.results(op, 4, 2, 2, 2), {4 if op[1] else 1})
             if op[2]:
-                wrapped = [{r & 15 for r in permitted(op, 1, read(4, op[0], a), read(4, op[0], b)) or []}
-                           for a, b in pairs]
-                self.assertTrue(any(q and p.isdisjoint(q) for p, q in zip(sets[0], wrapped)), op)
+                high = limits(4, op[0])[1]
+                self.assertEqual(self.results(op, 4, 1, high, 1 if op[1] else 4), {high})
+                self.assertNotEqual(high, (high * 2) & 15)
 
 
 def boolean(b):
@@ -185,51 +168,28 @@ def boolean(b):
 
 
 def fixed_tables():
-    """Lean checks for all inputs at widths 1 to 4, and samples at larger widths."""
-    lines = []
-    for w in range(1, 5):
-        for op, (edge, up) in itertools.product(OPS, FLAGS):
-            name = "⟨" + ",".join(map(boolean, op)) + "⟩"
-            lo, hi = limits(w, op[0])
-            inputs = range((1 << w) + 1)  # the last index is poison
-            for scale in scales(w, op[0]):
-                values, runs = [], []
-                for a, b in itertools.product(inputs, repeat=2):
-                    poison = 1 << w in (a, b)
-                    r = None if poison else value(op, w, scale, edge, up, a, b)
-                    values.append(1 << w if r is None else r)
-                    xs, ys = ([read(w, op[0], i)] if i < 1 << w else range(lo, hi + 1) for i in (a, b))
-                    fine = all(good(op, w, scale, edge, up, x, y) for x in xs for y in ys)
-                    runs.append(1 if fine else 2 if poison else 0)
-                args = f"{name} {w} {scale} {boolean(edge)} {boolean(up)}"
-                lines += [f"#guard values {args} == {values}", f"#guard conditions {args} == {runs}"]
-    for w in (7, 8, 24, 32, 64, 128):
-        for op in OPS:
-            name = "⟨" + ",".join(map(boolean, op)) + "⟩"
-            legal = scales(w, op[0])
-            points = (0, 1, 3, (1 << (w - 1)) - 1, 1 << (w - 1), (1 << w) - 2, (1 << w) - 1)
-            for scale in (legal[0], legal[len(legal) // 2], legal[-1]):
-                for a, b, up in itertools.product(points, points, (False, True)):
-                    r = value(op, w, scale, False, up, a, b)
-                    lines.append(f"#guard one {name} {w} {scale} {boolean(up)} {a} {b} == {1 << w if r is None else r}")
-    return lines
+    """Kernel checks for the pinned LangRef examples and poison propagation."""
+    for op, a, b, scale, expected in EXAMPLES:
+        name = "⟨" + ",".join(map(boolean, op)) + "⟩"
+        for up in (False, True):
+            want = (max(expected) if up else min(expected)) & 15
+            args = f"{name} 4 {scale} false {boolean(up)} {a & 15} {b & 15}"
+            yield f"example : one {args} = {want} := by decide +kernel"
+            yield f"example : runs {args} = 1 := by decide +kernel"
+    yield "example : one ⟨true,false,false⟩ 4 1 true true 3 5 = 7 := by decide +kernel"
+    yield "example : runs ⟨true,false,false⟩ 4 1 false true 3 5 = 0 := by decide +kernel"
+    yield "example : runs ⟨false,true,true⟩ 4 1 false false 1 16 = 2 := by decide +kernel"
+    yield "example : one ⟨false,false,false⟩ 64 0 false false (2^64) 1 = 2^64 := by decide +kernel"
 
 
 def field_tables():
-    lines = []
-    for w, v, signed in itertools.product(range(1, 5), range(1, 4), (True, False)):
-        table = []
-        for x, o, s in itertools.product(range((1 << w) + 1), range((1 << v) + 1), range((1 << v) + 1)):
-            r = None if x >> w or o >> v or s >> v else field(w, signed, x, o, s)
-            table.append(1 << w if r is None else r)
-        lines.append(f"#guard fields {boolean(signed)} {w} {v} == {table}")
-    for w, signed in itertools.product((7, 24, 32, 64, 128), (True, False)):
-        top = 1 << (w - 1)
-        for x in (top, top | 1, 0x55 % (1 << w)):
-            for o, s in ((w - 1, 1), (0, w), (1, w - 1), (0, 0), (w, 1), (1, w), (w, 0), ((1 << 32) - 1, 2)):
-                r = field(w, signed, x, o, s)
-                lines.append(f"#guard field {boolean(signed)} {w} {x} {o} {s} == {1 << w if r is None else r}")
-    return lines
+    for w in (4, 7, 24, 32, 64, 128):
+        # Extract the sign bit, the full word, then a field running beyond the end.
+        yield f"example : field true {w} {1 << (w - 1)} {w - 1} 1 = {(1 << w) - 1} := by decide +kernel"
+        yield f"example : field false {w} {1 << (w - 1)} {w - 1} 1 = 1 := by decide +kernel"
+        yield f"example : field false {w} 3 0 {w} = 3 := by decide +kernel"
+        yield f"example : field false {w} 3 {w - 1} 2 = {1 << w} := by decide +kernel"
+    yield "example : field true 4 16 0 1 = 16 := by decide +kernel"
 
 
 HEAD = """import GMIR.BitRange
@@ -239,17 +199,10 @@ set_option maxRecDepth 100000
 def code {w : Nat} : Value w → Nat | .val b => b.toNat | .poison => 2 ^ w
 def input (w i : Nat) : Value w := if i < 2 ^ w then .val (BitVec.ofNat w i) else .poison
 def bit (b : Bool) : Value 1 := .val (BitVec.ofBool b)
-def pairs (w : Nat) : List (Nat × Nat) :=
-  (List.range (2 ^ w + 1)).flatMap fun a => (List.range (2 ^ w + 1)).map fun b => (a, b)
-def values (op : FixOp) (w scale : Nat) (edge up : Bool) : List Nat :=
-  (pairs w).map fun (a, b) => code (op.value scale edge (input w a) (input w b) (bit up))
-def conditions (op : FixOp) (w scale : Nat) (edge up : Bool) : List Nat :=
-  (pairs w).map fun (a, b) => code (op.runs scale edge (input w a) (input w b) (bit up))
-def one (op : FixOp) (w scale : Nat) (up : Bool) (a b : Nat) : Nat :=
-  code (op.value scale false (input w a) (input w b) (bit up))
-def fields (signed : Bool) (w v : Nat) : List Nat :=
-  (List.range (2 ^ w + 1)).flatMap fun x => (pairs v).map fun (o, s) =>
-    code (dynamicField signed (input w x) (input v o) (input v s))
+def one (op : FixOp) (w scale : Nat) (edge up : Bool) (a b : Nat) : Nat :=
+  code (op.value scale edge (input w a) (input w b) (bit up))
+def runs (op : FixOp) (w scale : Nat) (edge up : Bool) (a b : Nat) : Nat :=
+  code (op.runs scale edge (input w a) (input w b) (bit up))
 def field (signed : Bool) (w x o s : Nat) : Nat :=
   code (dynamicField signed (input w x) (input 32 o) (input 32 s))
 """

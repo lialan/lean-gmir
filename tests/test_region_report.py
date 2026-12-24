@@ -4,7 +4,6 @@ Only a function theorem or refutation can decide a function claim.
 Rejected indexes include attempts to restore a retired rewrite basis.
 """
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,7 @@ import unittest
 
 import legal_pairs
 import region_fixtures as fx
-from slots import HELD, each
+from slots import each
 from test_region_replay import edit
 from test_regions import chain, gmir
 
@@ -103,13 +102,7 @@ class Basis(unittest.TestCase):
             assert (path / "run.json").read_bytes() != before, name
             cls.forged[name] = path
         jobs = {**{"ok-" + m: p for m, p in cls.outputs.items()}, **cls.forged}
-        # Each replay can run a complete library check. So at most 8 replays run at the same time, and
-        # each one also holds a shared slot (tests/slots.py). A process that holds a slot runs them in order.
-        if HELD in os.environ:
-            cls.replays = dict(zip(jobs, each(replay, jobs.values())))
-        else:
-            with ThreadPoolExecutor(min(8, len(jobs))) as pool:
-                cls.replays = dict(zip(jobs, pool.map(lambda p: each(replay, [p])[0], jobs.values())))
+        cls.replays = dict(zip(jobs, each(replay, jobs.values()), strict=True))
 
     @classmethod
     def forgeries(cls):
@@ -218,7 +211,14 @@ class Basis(unittest.TestCase):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL)):
             row, _, _ = self.agree(mode, "field_kept_wrong", "REGIONS_REFUTED", "regions", conclusion)
             self.assertEqual(row["scope"], "ValueSlice")
-            self.assertTrue(row["function"]["reason"].startswith("refutation:"), row["function"])
+            self.assertIsNone(row["function"])
+            self.assertTrue(any(d.startswith("unspecified-result:") for d in row["diagnostics"]))
+            self.assertEqual(row["regionCounts"], {"REGION_REFUTED": 1})
+            path = self.outputs[mode] / self.runs[mode]["field_kept_wrong"]["path"]
+            instance, = json.loads((path / "instances.json").read_text())["instances"]
+            self.assertEqual(instance["instanceKey"], row["regions"][0]["instanceKey"])
+            self.assertEqual(instance["status"], "REFUTED")
+            self.assertTrue((path / instance["certificate"]).is_file())
             self.agree(mode, "two_consumers_wrong", "REFUTED", "function-refutation", conclusion)
 
     def test_forged_index(self):

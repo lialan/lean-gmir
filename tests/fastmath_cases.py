@@ -638,3 +638,220 @@ APPROXIMATE = {
     **{n: (key, *live(*approximate(n, line))) for n, (key, line) in FORMS.items()},
     **{n + "_afn": (FORMS[n][0], *live(*approximate(n, FORMS[n][1], N))) for n in ("fsin", "fexp2", "fpow", "rcp")},
     **{n + "_kept": (FORMS[n][0], *live(*approximate(n, FORMS[n][1], keep=True))) for n in ("fsin", "flog2", "rcp", "rsq")}}
+
+# Phase 29 C, long-41. Each plain side is the identical text with the flags removed.
+# The test supplies the direction. No input register or choice is supplied to the verifier.
+LONG_CHAINS = {
+    # r25. Each contract permits the separate multiply and subtract. The unfused chain ends in +0 - 1.
+    "drop_contraction": (PROVED, """\
+%v14:_(f32) = G_FCONSTANT float f0x80000000
+%v15:_(f32) = G_FCONSTANT float f0x80000000
+%v13:_(f32) = contract G_FMUL %v14, %v15
+%v16:_(f32) = G_FCONSTANT float f0x4B800000
+%v12:_(f32) = contract G_FSUB %v13, %v16
+%v17:_(f32) = G_FCONSTANT float f0x80000000
+%v11:_(f32) = contract G_FMUL %v12, %v17
+%v18:_(f32) = G_FCONSTANT float f0x80000000
+%v10:_(f32) = contract G_FSUB %v11, %v18
+%v19:_(f32) = G_FCONSTANT float f0x80000000
+%v9:_(f32) = contract G_FMUL %v10, %v19
+%v20:_(f32) = G_FCONSTANT float f0x4B800000
+%v8:_(f32) = contract G_FSUB %v9, %v20
+%v21:_(f32) = G_FCONSTANT float f0x80000000
+%v7:_(f32) = contract G_FMUL %v8, %v21
+%v22:_(f32) = G_FCONSTANT float f0x80000000
+%v6:_(f32) = contract G_FSUB %v7, %v22
+%v23:_(f32) = G_FCONSTANT float f0x4B800000
+%v5:_(f32) = contract G_FMUL %v6, %v23
+%v24:_(f32) = G_FCONSTANT float f0x4B800000
+%v4:_(f32) = contract G_FSUB %v5, %v24
+%v25:_(f32) = G_FCONSTANT float f0x4B800000
+%v3:_(f32) = contract G_FMUL %v4, %v25
+%v26:_(f32) = G_FCONSTANT float f0x80000000
+%v2:_(f32) = contract G_FSUB %v3, %v26
+%v27:_(f32) = G_FCONSTANT float f0x80000000
+%v1:_(f32) = contract G_FMUL %v2, %v27
+%v28:_(f32) = G_FCONSTANT float f0x3F800000
+%v0:_(f32) = contract G_FSUB %v1, %v28
+$vgpr0 = COPY %v0(f32)""".splitlines()),
+    # r131. The original left-to-right sum is one permitted parenthesization at every step.
+    "drop_reassociation": (PROVED, """\
+%v13:_(f32) = G_FCONSTANT float f0x3F800000
+%v14:_(f32) = G_FCONSTANT float f0x3F800000
+%v12:_(f32) = reassoc G_FADD %v13, %v14
+%v15:_(f32) = G_FCONSTANT float f0x3F800000
+%v11:_(f32) = reassoc G_FSUB %v12, %v15
+%v16:_(f32) = G_FCONSTANT float f0x3F800000
+%v10:_(f32) = reassoc G_FADD %v11, %v16
+%v17:_(f32) = G_FCONSTANT float f0x3F800000
+%v9:_(f32) = reassoc G_FSUB %v10, %v17
+%v18:_(f32) = G_FCONSTANT float f0x3F800000
+%v8:_(f32) = reassoc G_FADD %v9, %v18
+%v19:_(f32) = G_FCONSTANT float f0x00200000
+%v7:_(f32) = reassoc G_FSUB %v8, %v19
+%v20:_(f32) = G_FCONSTANT float f0x3F800000
+%v6:_(f32) = reassoc G_FADD %v7, %v20
+%v21:_(f32) = G_FCONSTANT float f0x3F800001
+%v5:_(f32) = reassoc G_FSUB %v6, %v21
+%v22:_(f32) = G_FCONSTANT float f0x3F800000
+%v4:_(f32) = reassoc G_FADD %v5, %v22
+%v23:_(f32) = G_FCONSTANT float f0x3F800001
+%v3:_(f32) = reassoc G_FSUB %v4, %v23
+%v24:_(f32) = G_FCONSTANT float f0x00200000
+%v2:_(f32) = reassoc G_FADD %v3, %v24
+%v25:_(f32) = G_FCONSTANT float f0x3F800001
+%v1:_(f32) = reassoc G_FSUB %v2, %v25
+%v26:_(f32) = G_FCONSTANT float f0x3F800000
+%v0:_(f32) = reassoc G_FADD %v1, %v26
+$vgpr0 = COPY %v0(f32)""".splitlines()),
+    # r4. The first dividend is a signaling NaN. The source returns a NaN, but nnan poisons the target.
+    "forbid_signaling_dividend": (REFUTED, """\
+%v15:_(f32) = G_FCONSTANT float f0x7F800001
+%v16:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v14:_(f32) = arcp nnan G_FDIV %v15, %v16
+%v17:_(f32) = G_FCONSTANT float f0x3F800000
+%v13:_(f32) = arcp nnan G_FDIV %v14, %v17
+%v18:_(f32) = G_FCONSTANT float f0x7F800001
+%v12:_(f32) = arcp nnan G_FDIV %v13, %v18
+%v19:_(f32) = G_FCONSTANT float f0x3F800000
+%v11:_(f32) = arcp nnan G_FDIV %v12, %v19
+%v20:_(f32) = G_FCONSTANT float f0x7F800001
+%v10:_(f32) = arcp nnan G_FDIV %v11, %v20
+%v21:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v9:_(f32) = arcp nnan G_FDIV %v10, %v21
+%v22:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v8:_(f32) = arcp nnan G_FDIV %v9, %v22
+%v23:_(f32) = G_FCONSTANT float f0x3F800000
+%v7:_(f32) = arcp nnan G_FDIV %v8, %v23
+%v24:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v6:_(f32) = arcp nnan G_FDIV %v7, %v24
+%v25:_(f32) = G_FCONSTANT float f0x3F800000
+%v5:_(f32) = arcp nnan G_FDIV %v6, %v25
+%v26:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v4:_(f32) = arcp nnan G_FDIV %v5, %v26
+%v27:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v3:_(f32) = arcp nnan G_FDIV %v4, %v27
+%v28:_(f32) = G_FCONSTANT float f0x3F7FFFFE
+%v2:_(f32) = arcp nnan G_FDIV %v3, %v28
+%v29:_(f32) = G_FCONSTANT float f0x3F800000
+%v1:_(f32) = arcp nnan G_FDIV %v2, %v29
+%v30:_(f32) = G_FCONSTANT float f0x7F800001
+%v0:_(f32) = arcp nnan G_FDIV %v1, %v30
+$vgpr0 = COPY %v0(f32)""".splitlines()),
+    # r65. Adding a quiet NaN to +0 violates nnan even before reassociation. Plain addition propagates a NaN.
+    "forbid_quiet_addend": (REFUTED, """\
+%v13:_(f32) = G_FCONSTANT float f0x00000000
+%v14:_(f32) = G_FCONSTANT float f0x7FC00000
+%v12:_(f32) = reassoc nnan G_FADD %v13, %v14
+%v15:_(f32) = G_FCONSTANT float f0x3F800000
+%v11:_(f32) = reassoc nnan G_FSUB %v12, %v15
+%v16:_(f32) = G_FCONSTANT float f0x3F800000
+%v10:_(f32) = reassoc nnan G_FADD %v11, %v16
+%v17:_(f32) = G_FCONSTANT float f0x7FC00000
+%v9:_(f32) = reassoc nnan G_FSUB %v10, %v17
+%v18:_(f32) = G_FCONSTANT float f0x3F800000
+%v8:_(f32) = reassoc nnan G_FADD %v9, %v18
+%v19:_(f32) = G_FCONSTANT float f0x7FC00000
+%v7:_(f32) = reassoc nnan G_FSUB %v8, %v19
+%v20:_(f32) = G_FCONSTANT float f0x00000000
+%v6:_(f32) = reassoc nnan G_FADD %v7, %v20
+%v21:_(f32) = G_FCONSTANT float f0x3F800000
+%v5:_(f32) = reassoc nnan G_FSUB %v6, %v21
+%v22:_(f32) = G_FCONSTANT float f0x00000000
+%v4:_(f32) = reassoc nnan G_FADD %v5, %v22
+%v23:_(f32) = G_FCONSTANT float f0x3F800000
+%v3:_(f32) = reassoc nnan G_FSUB %v4, %v23
+%v24:_(f32) = G_FCONSTANT float f0x00000000
+%v2:_(f32) = reassoc nnan G_FADD %v3, %v24
+%v25:_(f32) = G_FCONSTANT float f0x3F800000
+%v1:_(f32) = reassoc nnan G_FSUB %v2, %v25
+%v26:_(f32) = G_FCONSTANT float f0x7FC00000
+%v0:_(f32) = reassoc nnan G_FADD %v1, %v26
+$vgpr0 = COPY %v0(f32)""".splitlines()),
+    # r138. Both operands are numbers, but -0 / -0 gives a NaN. The result check of nnan poisons the target.
+    "forbid_invalid_quotient": (REFUTED, """\
+%v15:_(f32) = G_FCONSTANT float f0x80000000
+%v16:_(f32) = G_FCONSTANT float f0x80000000
+%v14:_(f32) = arcp nnan G_FDIV %v15, %v16
+%v17:_(f32) = G_FCONSTANT float f0x3F800000
+%v13:_(f32) = arcp nnan G_FDIV %v14, %v17
+%v18:_(f32) = G_FCONSTANT float f0x40400000
+%v12:_(f32) = arcp nnan G_FDIV %v13, %v18
+%v19:_(f32) = G_FCONSTANT float f0x3F800000
+%v11:_(f32) = arcp nnan G_FDIV %v12, %v19
+%v20:_(f32) = G_FCONSTANT float f0x40400000
+%v10:_(f32) = arcp nnan G_FDIV %v11, %v20
+%v21:_(f32) = G_FCONSTANT float f0x80000000
+%v9:_(f32) = arcp nnan G_FDIV %v10, %v21
+%v22:_(f32) = G_FCONSTANT float f0x40400000
+%v8:_(f32) = arcp nnan G_FDIV %v9, %v22
+%v23:_(f32) = G_FCONSTANT float f0x3F800000
+%v7:_(f32) = arcp nnan G_FDIV %v8, %v23
+%v24:_(f32) = G_FCONSTANT float f0x80000000
+%v6:_(f32) = arcp nnan G_FDIV %v7, %v24
+%v25:_(f32) = G_FCONSTANT float f0x40400000
+%v5:_(f32) = arcp nnan G_FDIV %v6, %v25
+%v26:_(f32) = G_FCONSTANT float f0x80000000
+%v4:_(f32) = arcp nnan G_FDIV %v5, %v26
+%v27:_(f32) = G_FCONSTANT float f0x80000000
+%v3:_(f32) = arcp nnan G_FDIV %v4, %v27
+%v28:_(f32) = G_FCONSTANT float f0x80000000
+%v2:_(f32) = arcp nnan G_FDIV %v3, %v28
+%v29:_(f32) = G_FCONSTANT float f0x80000000
+%v1:_(f32) = arcp nnan G_FDIV %v2, %v29
+%v30:_(f32) = G_FCONSTANT float f0x3F800000
+%v0:_(f32) = arcp nnan G_FDIV %v1, %v30
+$vgpr0 = COPY %v0(f32)""".splitlines()),
+}
+
+
+# Phase 29 C, old-31. The two sides keep flags on the same operation.
+FLAGGED_SUMS = {
+    # r4. Neither contraction nor a reciprocal applies to this finite sum. Exchanging the addends preserves its rounding.
+    "commute_finite_addends": ((),
+        [
+            "%v1:_(f32) = G_FCONSTANT float f0xCB800000",
+            "%v2:_(f32) = G_FCONSTANT float f0x3F800001",
+            "%v0:_(f32) = contract arcp G_FADD %v1, %v2",
+            "$vgpr0 = COPY %v0(f32)",
+        ],
+        [
+            "%v1:_(f32) = G_FCONSTANT float f0x3F800001",
+            "%v2:_(f32) = G_FCONSTANT float f0xCB800000",
+            "%v0:_(f32) = contract arcp G_FADD %v1, %v2",
+            "$vgpr0 = COPY %v0(f32)",
+        ],
+        PROVED),
+    # r11. Two sign flips preserve every bit of the same flagged result, including the sign.
+    "negate_afn_sum_twice": ((),
+        [
+            "%v1:_(f32) = G_FCONSTANT float f0x4B800000",
+            "%v2:_(f32) = G_FCONSTANT float f0x80000000",
+            "%v0:_(f32) = afn G_FADD %v1, %v2",
+            "$vgpr0 = COPY %v0(f32)",
+        ],
+        [
+            "%v1:_(f32) = G_FCONSTANT float f0x4B800000",
+            "%v2:_(f32) = G_FCONSTANT float f0x80000000",
+            "%v0:_(f32) = afn G_FADD %v1, %v2",
+            "%n:_(f32) = G_FNEG %v0",
+            "%p:_(f32) = G_FNEG %n",
+            "$vgpr0 = COPY %p(f32)",
+        ],
+        PROVED),
+    # r70. The new flags are a subset. Keeping the ordinary sum -0 + 3 is permitted.
+    "narrow_sum_permissions": ((),
+        [
+            "%v1:_(f32) = G_FCONSTANT float f0x80000000",
+            "%v2:_(f32) = G_FCONSTANT float f0x40400000",
+            "%v0:_(f32) = arcp contract afn reassoc G_FADD %v1, %v2",
+            "$vgpr0 = COPY %v0(f32)",
+        ],
+        [
+            "%v1:_(f32) = G_FCONSTANT float f0x80000000",
+            "%v2:_(f32) = G_FCONSTANT float f0x40400000",
+            "%v0:_(f32) = contract arcp G_FADD %v1, %v2",
+            "$vgpr0 = COPY %v0(f32)",
+        ],
+        PROVED),
+}

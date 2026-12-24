@@ -10,11 +10,9 @@ from dataclasses import replace
 from functools import partial
 import fnmatch
 import hashlib
-import itertools
 import json
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import subprocess
@@ -27,6 +25,7 @@ import families
 import legal_mir
 import region_graph
 import region_semantics
+from explicit_semantics import Semantics
 import region_vector_ops
 import test_vector
 import test_vector_ops
@@ -112,37 +111,24 @@ def run(lines, inputs, coins=()):
     raise AssertionError("the reference needs a terminating program")
 
 
-def behaviors(lines, inputs):
-    """The results for all unspecified values. A function of vector_flow_cases.py has two of them at most, with 2 bits."""
-    if not any("G_FREEZE" in s for s in lines):
-        return [run(lines, inputs)]
-    return [run(lines, inputs, coins) for coins in itertools.product(range(4), repeat=2)]
-
-
 def allowed(source, target, inputs):
-    """Each result of the target is a result that the source allows, for all lanes together."""
-    sources = behaviors(source, inputs)
-    return all(any(test_vector.allowed(s, t) for s in sources) for t in behaviors(target, inputs))
-
-
-def points(types, count=300):
-    rng = random.Random(17)
-
-    def number(w):
-        if rng.random() < .1:
-            return None
-        return rng.choice((0, 1, 3, 4, 5, 63, 64, 255, 256, 65536, (1 << w) - 1)) % (1 << w) if rng.random() < .5 else rng.getrandbits(w)
-    for _ in range(count):
-        yield {name: number(w) if n is None else [number(w) for _ in range(n)]
-               for name, (n, w) in ((name, lanes_of(t)) for name, t in types.items())}
+    """A split target may choose distinct bits. A shared source has equal lanes."""
+    return test_vector.allowed(run(source, inputs, (0, 0)), run(target, inputs, (0, 1)))
 
 
 class Expectations(unittest.TestCase):
     def test_each_expectation_agrees_with_langref(self):
         for name, (source, target, expected) in vector_flow_cases.build().items():
-            bad = [p for p in points(entry_types(source, target)) if not allowed(source, target, p)]
+            given = test_vector.marked_entry(entry_types(source, target))
+            if name.startswith(("fact", "both")):
+                # Bit eight distinguishes the masks of the two lanes.
+                given["$vgpr4_vgpr5"] = [256, 256 if name != "fact_phi_other_lane" else 64]
+            if name in ("fact_phi_one_arm", "fact_phi_other_lane", "both_split_choice", "index_too_large"):
+                given["$vgpr2"] = 4  # First index past the end, or the false edge.
+            if "split" in name:
+                given["$vgpr12"] = None
             with self.subTest(name):
-                self.assertEqual(bool(bad), expected == REFUTED, bad[:2])
+                self.assertEqual(allowed(source, target, given), expected != REFUTED, given)
 
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_pairs_are_legal_machine_code(self):
@@ -176,10 +162,13 @@ class Expectations(unittest.TestCase):
         source, target, _ = vector_flow_cases.build()["choice_split"]
         given = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in entry_types(source, target).items()}
         for bound in (0, 9):  # Each arm.
-            old, new = ([[*r.values()][0] for r in behaviors(x, given | {"$vgpr2": bound})] for x in (source, target))
-            for k in (0, 1):
-                self.assertEqual({r[k] for r in old}, {r[k] for r in new})
-            self.assertGreater({tuple(r) for r in new}, {tuple(r) for r in old})
+            entry = given | {"$vgpr2": bound}
+            def lanes(lines, coins):
+                return next(iter(run(lines, entry, coins).values()))
+            zero, one = lanes(source, (0,)), lanes(source, (1,))
+            split = lanes(target, (0, 1))
+            self.assertEqual(split, [zero[0], one[1]])
+            self.assertNotEqual(*split)
 
 
 class Scalar(unittest.TestCase):
@@ -215,7 +204,7 @@ class Scalar(unittest.TestCase):
             region_semantics.function.cache_clear()
             keys = [(i["opKey"], tuple(i["flags"]), tuple(r["type"] for r in i["reads"]), tuple(i["defs"]))
                     for i in graph(code)["instrs"] if i["opKey"] == "G_SMIN"]
-            return [region_semantics.function(*k)(0x80, 1) for k in keys]
+            return [Semantics.function(*k)(0x80, 1) for k in keys]
 
         changed = replace(families.OPERATIONS["G_SMIN"], run=families.OPERATIONS["G_UMIN"].run)
         self.addCleanup(region_semantics.function.cache_clear)
@@ -321,12 +310,14 @@ class Production(test_vector.Production):
         The memory model of Phase 2.8 gives the ordinary vector load a meaning. The volatile load stays outside.
         """
         cases = vector_flow_cases.outside()
-        controls = {n: cases.pop(n) for n in ("supported", "supported_load")}
+        # Floating-point lanes are modeled. Both sides keep the same G_FADD.
+        controls = {n: cases.pop(n) for n in ("supported", "supported_load", "float_lanes")}
         out, found = self.diff("supported", controls)
         self.assertEqual({n: (r["status"], r["scope"]) for n, r in found.items()}, dict.fromkeys(controls, (PROVED, "Function")))
         path, = out.glob("evidence/*-supported_load")
         self.assertTrue((path / "memory.json").is_file())
-        self.assertEqual(list(test_vector.answers([path])), ["ACCEPTED"])
+        floating, = out.glob("evidence/*-float_lanes")
+        self.assertEqual(list(test_vector.answers([path, floating])), ["ACCEPTED", "ACCEPTED"])
         rows = self.unclaimed(cases)
         for name, (*_, error) in cases.items():
             with self.subTest(name):

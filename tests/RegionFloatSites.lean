@@ -28,7 +28,7 @@ elab "kernel_exact " t:term : tactic => Elab.Tactic.withMainContext do
   Elab.Tactic.replaceMainGoal []
 
 /-- The number of `$vgpr0`. -/
-def vgpr0 : Nat := 41190471791152
+def vgpr0 : Nat := 1048576
 
 /-! ## Programs -/
 

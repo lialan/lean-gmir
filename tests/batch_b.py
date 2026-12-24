@@ -75,7 +75,7 @@ CAPTURES = dict(combiner=flows.Combiner, legalizer=flows.RealLegalizer, carry=fl
 OFFLINE = "base.after_refines_base.before:"
 # A saved directory of these cases has no patched compiler. The report must say so. It must also say which functions did not change.
 NO_PATCH, ABSENT, SAME = "patched.after_refines_patched.before", "NO_COMPARABLE_GMIR", "NO_GMIR_CHANGE"
-# ID -> the cases, the theorems that a Lean test file audits, and the tests that show a refusal or an exhaustive comparison.
+# ID -> the cases, the theorems that a Lean test file audits, and the tests that show a refusal or a semantic comparison.
 LEDGER = {
     "27B01": dict(cases=r"(scalar|several|pinned|bit|remainder|copy):\w+ shared:u(add|sub)sat_\w+",
                   tests="test_scalar_forms.Forms test_scalar_pairs.Inventory test_bits.Functions"),
@@ -105,8 +105,7 @@ LEDGER = {
     "27B15": dict(cases=r"wide:(barrier|freeze)_\w+"),
     "27B16": dict(cases=r"scalar:\w+_i(1|7|8|24|64|96|128)(_\w+)? scalar:(rot|fsh)[lr]_\w+ field:extract_i\d+\w* truth:(samesign|unpredictable)_\w+",
                   tests="test_scalar_forms.Forms test_flags.Production"),
-    # The comparison of the batch is part of this case: each refutation has a counterexample in an interpreter. The tests have the
-    # exhaustive domains, and docs/phase27/scalar-domains.json has their sizes.
+    # The interpreter checks certified inputs. The scalar domain counts describe the saved run.
     "27B17": dict(cases="", tests="test_scalar_domains test_bcore_semantics test_bits.Semantics test_multi_result.Semantics"),
     "27B18": dict(cases=r"(real|mutant)-\w+:\w+", tests="test_integer_flows.RealLegalizer test_integer_flows.RealCarry"),
 }
@@ -213,8 +212,9 @@ def difference(source, target, inputs):
     for place, value in inputs.items():
         for k, r in enumerate(flows.parts(place)):
             given[r] = value >> 32 * k & 0xffffffff if isinstance(value, int) else None
-    # One choice of the target is enough. The bits of a choice are independent, so all zeros and all ones differ in each bit.
-    return not all(flows.permitted(source, target, given, choose) for choose in (lambda w: 0, lambda w: (1 << w) - 1))
+    # In undef_part_expanded the source clears the high byte. Set its low bit
+    # in the independent target byte. Deterministic targets never read it.
+    return not flows.permitted(source, target, given, lambda w: 1)
 
 
 def parts(kind):
@@ -298,8 +298,8 @@ def table(doc):
            "P is a function proof, R is a refutation, G is a case that must have no verdict, T is a general theorem and I is the",
            "captured run. `batch_b.py check` decides P, R, G and I, and compares the input of each refutation with an interpreter.",
            "T needs [RegionScalars.lean](../../tests/RegionScalars.lean), [RegionReading.lean](../../tests/RegionReading.lean) and",
-           "[RegionRange.lean](../../tests/RegionRange.lean). The named tests have the refusals and the exhaustive comparisons",
-           "([domains](scalar-domains.json)). The stage gate runs them.", "",
+           "[RegionRange.lean](../../tests/RegionRange.lean). The named tests check refusals and semantic cases.",
+           "The [domain counts](scalar-domains.json) describe the historical run.", "",
            "| ID | State | Outcomes | Proved | Refuted | No verdict | Theorems | Tests |", "|" + " --- |" * 8]
     for number, x in doc["ledger"].items():
         states = Counter(doc["cases"][n]["status"] for n in x["cases"])

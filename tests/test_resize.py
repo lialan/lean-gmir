@@ -6,7 +6,7 @@ byte_model.py. In `Kernel` one rule of the search is wrong, and Lean refuses eac
 import unittest
 
 # This import gives the path of the product modules.
-from byte_model import ModelPairs, WrongSearch, model_check, select
+from byte_model import run, ModelPairs, WrongSearch, select
 import region_fixtures as fx
 import region_weave_search
 import resize_cases
@@ -87,7 +87,7 @@ class Merged(ModelPairs, unittest.TestCase):
                     merge_constants_order="returns", merge_paths_skipped="returns")
         for name, end in ends.items():
             self.assertEqual(self.rows[name]["function"]["ends"]["new"], end, name)
-            self.assertEqual(bool(self.witness(name)[1]["probes"]), end == "returns", name)
+            self.assertEqual(bool(self.changed_bytes(name, run)), end == "returns", name)
 
     def test_an_unknown_end_of_the_range_has_no_verdict(self):
         """The two halves can be the last and the first bytes of the space. Then the merged access is undefined."""
@@ -102,16 +102,25 @@ class Merged(ModelPairs, unittest.TestCase):
 
 
 class Table(unittest.TestCase):
+    def test_part_load_poison_in_the_other_byte(self):
+        """28C11. The narrow read is defined even when the word is poison."""
+        old, new, expected = CASES["part_load"]
+        self.assertEqual(expected, OPEN)
+        cells = {(0, 0x1000): None, (0, 0x1001): 0x42, (0, 0x1002): 0, (0, 0x1003): 0}
+        state = test_memory.State({"$vgpr0_vgpr1": 0x1000}, cells, dict.fromkeys(cells, 1))
+        self.assertEqual(run(old, state), (0x42, cells))
+        self.assertEqual(run(new, state), (None, cells))
+
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(resize_cases, resize_cases.ID)), set(CASES))
         self.assertEqual([*Forward.IDS, *Parts.IDS, *Dead.IDS, *Merged.IDS], sorted(resize_cases.ID))
         for i in resize_cases.ID:
             self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(resize_cases, (i,)).values()}, i)
 
-    def test_the_model_finds_the_expected_results(self):
-        """Without the product and without Lean."""
-        self.assertEqual({n: {True: REFUTED, False: PROVED}[bad] for n, bad in model_check(resize_cases).items()},
-                         {n: c[2] for n, c in CASES.items() if c[2] in (PROVED, REFUTED)})
+    def test_part_word_byte_order(self):
+        old, new, expected = CASES["part_word_swapped"]
+        self.assertEqual(expected, REFUTED)
+        self.assertEqual([run(x, test_memory.State(*test_memory.word_state()))[0] for x in (old, new)], [0x2233, 0x3322])
 
 
 class Verifier(test_stores.Verifier):

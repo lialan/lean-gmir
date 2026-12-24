@@ -5,7 +5,7 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "integration"))
 from siblings import schedules, verify
-from replay import sample
+from replay import binding
 from worker import issue, replay
 
 
@@ -41,7 +41,7 @@ class Siblings(unittest.TestCase):
         args = ([32,32],SUB,(ULT,),("G_UADDO",32,X,Y),(("G_UADDO#1",1,X,Y),))
         _, (dag,) = schedules(*args,MAPS[:1])
         # At (0,128) the wrapped sum and difference are identical.
-        jobs = [dict(dag=dag,samples=[[sample(8,0),sample(8,128)]])]
+        jobs = [dict(dag=dag,witness=[binding(8,0),binding(8,128)])]
         cert, = replay(jobs,issue(jobs))
         self.assertEqual(cert["status"],"refuted")
         self.assertEqual(cert["observed"]["outputs"],[["80","80"],["1","0"]])

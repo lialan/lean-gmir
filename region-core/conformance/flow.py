@@ -129,15 +129,14 @@ class Semantics:
         return lambda *xs: (POISON if POISON in xs else f(*xs) % size,)
 
 
-def rename(doc, seed):
-    """Reorder independent operations and give every instruction a new id."""
+def rename(doc):
+    """Give priority to the last independent instruction and renumber definitions."""
     import copy
-    import random
-    rng, doc = random.Random(seed), copy.deepcopy(doc)
+    doc = copy.deepcopy(doc)
     table = {i["id"]: i for i in doc["instrs"]}
     names, instrs = {}, []
     for block in doc["blocks"]:
-        left, done, fresh = list(block["instrs"]), set(), []
+        left, fresh = list(block["instrs"]), []
         while left:
             def ready(k):
                 x = table[left[k]]
@@ -148,7 +147,7 @@ def rename(doc, seed):
                 if any(table[y]["opKey"] == "phi" for y in left[:k]):
                     return False
                 return not {r["def"].partition("#")[0] for r in x["reads"] if "def" in r} & set(left[:k])
-            pick = rng.choice([k for k in range(len(left)) if ready(k)])
+            pick = next(k for k in reversed(range(len(left))) if ready(k))
             fresh.append(left.pop(pick))
         for k, x in enumerate(fresh):
             names[x] = f"{block['id']}/{k}"

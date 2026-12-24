@@ -3,17 +3,79 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from opcheck import compare, fold_jobs
+from catalog import bits, literal
+from opcheck import OPS, PROBES, STATUS, check_observations, fold_jobs, number, scalar_jobs
+from worker import exchange, require
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
 
 
+def probe(name, rows):
+    jobs = []
+    for row in rows:
+        operands = []
+        for encoded in row["ops"]:
+            w, x = encoded.split(":")
+            operands.append([int(w),bits(int(w), number(int(w),x))])
+        require(("rm" in row) == name.startswith("G_STRICT_") and
+                ("status" in row) == (name in STATUS), "fold environment")
+        jobs.append([name,row.get("rm",1),row["w"],row.get("pred",row.get("imm")),
+                     row.get("res",0),operands])
+    for i in range(0,len(jobs),4096):
+        requests = [("evalPinnedFold",jobs[j:j+128]) for j in range(i,min(i+4096,len(jobs)),128)]
+        results = (r for batch in exchange(requests) for r in batch)
+        for row, got in zip(rows[i:i+4096],results,strict=True):
+            w, expected = row["w"], row["out"]
+            want = None if expected is None else bits(w,number(w,expected))
+            require(type(got) is list and len(got) == 2 and got[0] == want and
+                    ("status" not in row or got[1] == row["status"]),
+                    f"{name} {row} evaluated to {got}")
+    return len(rows)
+
+
+def compare(name, rows):
+    if name in PROBES:
+        return probe(name, rows)
+    if name not in OPS:
+        return 0
+    statements = scalar_jobs(name, rows)
+    for start in range(0, len(statements), 64):
+        check_observations(statements[start:start+64], "GMIR.Quote", name)
+    return len(statements)
+
+
+def division_jobs(samples):
+    """Check both DIVREM slots against llc's separate DIV and REM results."""
+    for prefix in ("G_U","G_S"):
+        div, rem = prefix+"DIV", prefix+"REM"
+        for q, r in zip(samples[div],samples[rem],strict=True):
+            w = q["w"]
+            require(q.keys() == r.keys() == {"w","ops","out"} and
+                    type(w) is int and w == r["w"] and len(q["ops"]) == 2 and
+                    q["ops"] == r["ops"] and
+                    (q["out"] is None) == (r["out"] is None), "unpaired division")
+            args = []
+            for operand in q["ops"]:
+                width, x = operand.split(":")
+                require(int(width) == w, "division width")
+                args.append(literal(w,number(w,x)))
+            if q["out"] is None:
+                continue
+            nodes = [[div,[w],args], [rem,[w],args], [div+"REM",[w,w],args]]
+            values = [literal(w,number(w,row["out"])) for row in (q,r)]
+            outputs = []
+            for refs in ((["n",0,0],["n",1,0]), (["n",2,0],["n",2,1])):
+                for value, ref in zip(values,refs,strict=True):
+                    outputs.extend([[value,ref],[ref,value]])
+            yield dict(nodes=nodes,inputs=[],guard=["true"],outputs=outputs)
+
+
 class FoldSamples(unittest.TestCase):
     def test_closed_results(self):
         from candidates import prove_chunk
-        from worker import call
+        from test_worker import call
 
         low = dict(w=8, ops=["8:ff","8:01"], res=0, out="00")
         carry = dict(low, w=1, res=1, out="1")
@@ -23,15 +85,14 @@ class FoldSamples(unittest.TestCase):
         pair, = fold_jobs("G_UADDO",[carry,low])
         self.assertEqual(pair["nodes"][0][1], [8,1])
         wrong, = fold_jobs("G_UADDO",[low,dict(carry,out="0")])
-        result, = call("evalBatch",[dict(dag=wrong,samples=[[]])])
-        self.assertFalse(result["rows"][0]["refines"])
+        result, = call("eval", [dict(dag=wrong, inputs=[])])
+        self.assertFalse(result["refines"])
         reverse, = fold_jobs("G_BITREVERSE",[dict(w=32,ops=["32:1"],out="80000000")])
         self.assertEqual(len(prove_chunk([pair,reverse])),2)
 
     def test_paired_division(self):
         from candidates import prove_chunk
-        from opcheck import division_jobs
-        from worker import call
+        from test_worker import call
 
         q = dict(w=8,ops=["8:f9","8:03"],out="fe")
         r = dict(q,out="ff")
@@ -49,8 +110,7 @@ class FoldSamples(unittest.TestCase):
         dag, = jobs(q,r)
         self.assertEqual(len(prove_chunk([dag])),1)
         swapped, = jobs(r,q)
-        result, = call("evalBatch",[dict(dag=swapped,samples=[[]])])
-        row, = result["rows"]
+        row, = call("eval", [dict(dag=swapped, inputs=[])])
         self.assertFalse(row["refines"])
         self.assertEqual(len(row["outputs"]),8)
         self.assertTrue(all(a != b for a,b in row["outputs"]))
@@ -63,7 +123,7 @@ class FoldSamples(unittest.TestCase):
 
     def test_all_conversion_results(self):
         from candidates import prove_chunk
-        from worker import call
+        from test_worker import call
 
         rows = [dict(w=8,ops=["16:"+x],out=y) for x,y in
                 [("7c00","7f"),("fc00","80"),("7e01","00")]]
@@ -71,13 +131,13 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(len(jobs),3)
         jobs.extend(fold_jobs("G_FPTRUNC",[dict(w=16,ops=["32:3f801000"],out="3c00")]))
         for op in ("G_FPTOSI","G_FPTOUI"):
-            samples = [dict(w=8,ops=["16:"+x],out=y) for x,y in
+            observations = [dict(w=8,ops=["16:"+x],out=y) for x,y in
                        [("3c00","01"),("4000","02"),("7c00",None)]]
-            jobs.extend(fold_jobs(op,samples))
+            jobs.extend(fold_jobs(op,observations))
         self.assertEqual(len(prove_chunk(jobs)),8)
         wrong, = fold_jobs("G_FPTOUI_SAT",rows[:1])
-        result, = call("evalBatch",[dict(dag=wrong,samples=[[]])])
-        self.assertFalse(result["rows"][0]["refines"])
+        result, = call("eval", [dict(dag=wrong, inputs=[])])
+        self.assertFalse(result["refines"])
         for bad in (rows + rows[:1], [dict(rows[0],out=None)]):
             with self.assertRaises(ValueError):
                 list(fold_jobs("G_FPTOSI_SAT",bad))
@@ -113,7 +173,7 @@ class FoldSamples(unittest.TestCase):
             compare("G_FNEG",[dict(w=16,ops=["16:7c01"],out="fe01")])
 
     def test_overflow_pair(self):
-        from worker import call
+        from test_worker import call
         for name, result in [("G_UADDO","0"),("G_SADDO","1"),("G_SMULO","1"),
                              ("G_UMULO","0"),("G_USUBO","1"),("G_SSUBO","0")]:
             refs = [["n",0,i] for i in range(2)]
@@ -121,14 +181,14 @@ class FoldSamples(unittest.TestCase):
                        nodes=[[name,[8,1],[["in",0,8],["in",1,8]]]])
             xs = ("01","02") if "SUB" in name else ("7f","02")
             values = [["poison","00","00"],["02","00","00"]]
-            samples = [[[x,"00","00"] for x in xs], values]
-            a,b = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+            observations = [[[x,"00","00"] for x in xs], values]
+            a,b = call("eval", [dict(dag=dag, inputs=row) for row in observations])
             self.assertEqual(a["outputs"][1], [result,result])
             self.assertEqual(b["outputs"], [["poison","poison"]]*2)
 
     @real_library_check
     def test_strict_status(self):
-        from worker import call
+        from test_worker import call
         a = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
         self.assertEqual(compare("G_STRICT_FDIV",[a]),1)
         for key, val in (("rm",5),("out","fc00"),("status",0)):
@@ -142,7 +202,6 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
 
     def test_scalar_observations(self):
-        from opcheck import scalar_jobs, check_observations
 
         carry = dict(w=1,ops=["8:ff","8:01"],res=1,out="1")
         shift = dict(w=8,ops=["8:01","8:08"],out=None)
@@ -246,7 +305,7 @@ class FoldSamples(unittest.TestCase):
             floating_jobs("G_STRICT_FLDEXP",[dict(scale,ops=["16:0","16:0"])])
 
     def test_rounding(self):
-        from worker import call
+        from test_worker import call
         # Halfway between 1 and its successor in binary16.
         rows = [["G_STRICT_FADD",rm,16,None,0,[[16,"3c00"],[16,"1000"]]]
                 for rm in range(5)]
@@ -266,7 +325,7 @@ class FoldSamples(unittest.TestCase):
             compare("G_FMINIMUM",[dict(w=16,ops=["16:7d00","16:3c00"],out="7e00")])
 
     def test_minmax_single_nan(self):
-        from worker import call
+        from test_worker import call
         for w, snan, qnan, one in [(16,"7d00","7f00","3c00"),
                                    (32,"7f800001","7fc00001","3f800000"),
                                    (64,"7ff0000000000001","7ff8000000000001","3ff0000000000000")]:
@@ -279,7 +338,7 @@ class FoldSamples(unittest.TestCase):
                                          [[one,0],[qnan if x == snan else one,0]])
 
     def test_integer_fold_widths(self):
-        from worker import call
+        from test_worker import call
         jobs = [[op,1,8,k,0,[[8,"01"]]] for op in ("G_ASSERT_SEXT","G_ASSERT_ZEXT")
                 for k in (7,8,9)]
         jobs.extend([["G_INSERT",1,8,0,0,[[8,"a1"],[4,"b"]]],
@@ -292,7 +351,7 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(results[-2:], [["ab",0],[None,0]])
 
     def test_bitfield_index_types(self):
-        from worker import call
+        from test_worker import call
         for op, expected in [("G_SBFX","f8"), ("G_UBFX","08")]:
             for i,k in [(8,16), (16,8), (16,16)]:
                 args = [[8,"80"],[i,"04".zfill(i//4)],[k,"04".zfill(k//4)]]

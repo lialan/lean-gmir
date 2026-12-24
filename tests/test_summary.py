@@ -8,7 +8,7 @@ import json
 import unittest
 
 # This import gives the path of the product modules.
-from byte_model import ModelPairs, WrongSearch, model_check, select
+from byte_model import run, ModelPairs, WrongSearch, select
 import region_fixtures as fx
 import region_memory
 import region_memory_search
@@ -173,10 +173,10 @@ class Table(unittest.TestCase):
         self.assertEqual(set(select(summary_cases, summary_cases.ID)), set(CASES))
         self.assertEqual({*Regions.IDS, *Order.IDS}, set(summary_cases.ID))
 
-    def test_the_model_finds_the_expected_results(self):
-        """Without the product and without Lean."""
-        self.assertEqual({n: {True: REFUTED, False: PROVED}[bad] for n, bad in model_check(summary_cases).items()},
-                         {n: c[2] for n, c in CASES.items() if c[2] in (PROVED, REFUTED)})
+    def test_read_after_write_on_alias(self):
+        old, new, expected = CASES["order_write_read_swapped"]
+        self.assertEqual(expected, REFUTED)
+        self.assertEqual([run(x, test_memory.State(*test_memory.word_state()))[0] for x in (old, new)], [7, 0x04030201])
 
 
 class Verifier(test_stores.Verifier):

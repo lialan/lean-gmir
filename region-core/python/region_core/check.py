@@ -66,7 +66,7 @@ def prepare(directory, adapter):
     regions, relations = files["regions.json"]["regions"], files["relations.json"]
     records = files["instances.json"]["instances"]
     demand(manifest["checkerDeps"] == adapter.checker_digest(), "manifest.checkerDeps", "checker sources changed")
-    schema.check(manifest["budget"], "Budget/v1")
+    schema.check(manifest["budget"], "Budget/v2")
     demand(all(0 <= value <= evidence.LIMITS[k] for k, value in manifest["budget"]["limits"].items()),
            "manifest.budget.limits")
     certificates = {}
@@ -276,8 +276,7 @@ def prepare(directory, adapter):
             demand(duties == relations["obligations"], "relations.obligations")
         if refutation:
             # The kernel runs both rebuilt functions on the recorded entry state again.
-            checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
-                                               refutation["ends"], contract, **{k: v for k, v in refutation.items() if k == "memory"})
+            checked = adapter.recorded_refutation(dict(old=old.doc, new=new.doc), refutation, contract, manifest)
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),

@@ -25,14 +25,14 @@ FILES = {"captureHash": "capture.json", "contractHash": "contract.json", "alignm
 
 
 def budget(**changes):
-    doc = schema.stamp("Budget/v1", maxAlignments=4, maxRelationSets=8, maxExpansions=2, differentialInputs=64,
+    doc = schema.stamp("Budget/v2", maxAlignments=4, maxRelationSets=8, maxExpansions=2,
                        maxVisitedNodes=None, maxCandidatePlans=None, wallMs=None, limits=dict(LIMITS))
     limits = changes.pop("limits", {})
     require(set(changes) <= set(doc) and set(limits) <= set(LIMITS), "budget field")
     require(all(v <= LIMITS[k] for k, v in limits.items()), "budget limits exceed the verifier")
     doc.update(changes)
     doc["limits"].update(limits)
-    return schema.check(doc, "Budget/v1")
+    return schema.check(doc, "Budget/v2")
 
 
 def manifest(files, regions, certificates, *, search_deps, checker_deps, used_budget, trust, identity):

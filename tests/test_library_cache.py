@@ -625,7 +625,7 @@ class Fake(unittest.TestCase):
             self.assertEqual(self.check(), (0, 1))
             path, = self.entries()
             path.write_bytes(path.read_bytes()[:-20])
-            self.assertEqual(self.replay(), (1, 0))
+            self.assertEqual(self.replay(), (1, 0), "truncated cache entry")
             # A damaged library fails in each mode. The failure is not stored.
             self.replace(self.library / "GMIR/Rule.olean")
             (self.root / "fail").touch()
@@ -636,15 +636,15 @@ class Fake(unittest.TestCase):
                     self.check()
             self.assertEqual(self.entries(), [path])
             (self.root / "fail").unlink()
-            self.assertEqual(self.replay(), (1, 0))
+            self.assertEqual(self.replay(), (1, 0), "previous kernel failure")
             self.write(self.root / "change", str(self.library / "GMIR.olean"))
             self.write(self.library / "GMIR.olean", "another library")
             entries = self.entries()
-            self.assertEqual(self.replay(), (1, 0))
+            self.assertEqual(self.replay(), (1, 0), "library changed during the check")
             self.assertEqual(self.entries(), entries)
         self.replace(self.library / "GMIR/Rule.olean")
         (self.root / "fail").touch()
-        with self.assertRaisesRegex(proof.Rejected, "wrong declaration"):
+        with self.assertRaisesRegex(proof.Rejected, "wrong declaration", msg="outside replay cache"):
             self.replay()
 
     def test_strict_replay_ignores_both_variables(self):
@@ -652,7 +652,7 @@ class Fake(unittest.TestCase):
             self.check()
             self.assertEqual(self.replay(), (0, 1))
             (self.root / "fail").touch()
-            self.assertEqual(self.replay(), (0, 1))
+            self.assertEqual(self.replay(), (0, 1), "before entering strict mode")
             with mock.patch.object(library_cache, "reuse", side_effect=AssertionError):
                 with self.assertRaisesRegex(proof.Rejected, "wrong declaration"):
                     proof.check_library("", replaying=True)
@@ -685,8 +685,9 @@ class Fake(unittest.TestCase):
     def test_the_strict_modules_and_the_gates_turn_the_cache_off(self):
         modules = isolated_modules()
         self.assertLessEqual({"test_region_replay", "test_region_report", "test_region_hardening", "test_refinement",
-                              "test_region_mutants", "test_region_loop_mutants", "test_region_chunks",
+                              "test_region_loop_mutants", "test_region_chunks",
                               "test_region_discovery"}, set(modules))
+        self.assertNotIn("test_region_mutants", modules)  # Extraction only.
         real, seen = library_isolation.real_library_checks, []
 
         class Stop(Exception):

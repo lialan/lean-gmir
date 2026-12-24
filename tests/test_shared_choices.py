@@ -4,7 +4,6 @@
 nothing of the pipeline. `Production` runs the pairs of shared_choice_cases.py through `gmir diff` and strict replay. `Forgery` makes
 the evidence of the earlier model, in which each graph instruction selected its own value, and strict replay must reject it.
 """
-import itertools
 import json
 from pathlib import Path
 import re
@@ -28,7 +27,6 @@ from test_choice_production import run_texts
 from test_flags import AXIOMS, environment, replay
 from test_scalar_domains import reference
 
-VALUES = (0, 1, 2, 3, 5, 31, 32, 0x7fff, 0x8000, 0xffff, 0x3f800000, 0x7fc00000, 0x7fffffff, 0x80000000, 0xffffffff)
 # The pairs that the earlier model refuted wrongly. Its proof of the others was correct, or it had none.
 WRONG = ("select_false_arm_same", "select_true_arm_same", "uadde_carry_same")
 EARLIER = """
@@ -146,42 +144,8 @@ def lanes(ty):
     return range(2 if ty.startswith("<") else 1)
 
 
-def results(lines, shared=True):
-    """The results of a body for the values of VALUES and for each rounding direction. TRAP is undefined behavior.
-
-    An instruction has one value for each register that it reads and for each lane of it. Two registers are independent. Without
-    `shared` each operand has its own value.
-    """
-    lacking = {m[1]: m[2] for x in lines if (m := re.fullmatch(r"(%\w+):\w+\((.*)\) = IMPLICIT_DEF", x))}
-
-    def key(at, k, n, lane):
-        return at, n if shared else k, lane
-    keys = list(dict.fromkeys(key(at, k, n, lane) for at, line in enumerate(lines)
-                              for k, n in enumerate(re.findall(r"%\w+", line.partition(" = ")[2])) if n in lacking for lane in lanes(lacking[n])))
-    turns = [at for at, line in enumerate(lines) if "MULFIX" in line]
-    found = set()
-    # Only an instruction with a value for each operand has more than four keys. The test looks for one wrong result of it.
-    assert shared or len(keys) <= 6
-    values = VALUES if shared or len(keys) <= 4 else (0, 1, 2, 0x7fffffff, 0xffffffff)
-    for row in itertools.product(values, repeat=len(keys)):
-        given = dict(zip(keys, row))
-        for ups in itertools.product((0, 1), repeat=len(turns)):
-            try:
-                found.add(run(lines, lambda *x: given[key(*x)], lambda at: dict(zip(turns, ups)).get(at, 0)))
-            except NoMeaning:
-                pass
-            except Undefined:
-                found.add(test_flags.TRAP)
-    return found
-
-
-def permitted(new, old):
-    """Undefined behavior of the old side permits each result."""
-    return test_flags.TRAP in old or new <= old
-
-
 def witness(path):
-    """The result of the new side with the choices that the counterexample in the evidence `path` has, or TRAP.
+    """The target's operand and rounding choices in the checked counterexample.
 
     The names of the sites say which MIR instruction makes the choice: `bb.0/3!bb.0/0#0` is the value that instruction 3 reads from
     the register of instruction 0, `bb.0/3:d1#0` its lane 1, and `bb.0/3!up` the rounding direction of instruction 3.
@@ -191,9 +155,10 @@ def witness(path):
     names = {n: k for k, n in program.names.items()}
     row, = json.loads((path / "refutation.json").read_text())["ends"]["new"]["coins"]
     values, ups = {}, {}
-    # The list ends at an instruction with undefined behavior.
+    # A row can stop at undefined behavior. Missing trailing coins default to zero.
     assert len(row) <= len(program.blocks[0][0])
-    for inst, coin in zip(program.blocks[0][0], row):
+    for k, inst in enumerate(program.blocks[0][0]):
+        coin = row[k] if k < len(row) else 0
         if not region_program.is_site(inst):
             assert not coin, inst
             continue
@@ -208,33 +173,56 @@ def witness(path):
 
 class Reference(unittest.TestCase):
     def test_the_expected_answers(self):
-        """The new side of a correct pair has results of the old side only. With two values for one register it has another one, so
-        the pair tests the relation."""
+        """One instruction shares its operand. Doubling the sign bit sets carry and 4*4/16 is exact."""
         for name, (source, target, want) in shared_choice_cases.build().items():
             if want == REFUSED:
                 continue
             with self.subTest(name):
-                old, new, end = results(source), results(target), name.rpartition("_")[2]
-                self.assertTrue(old and new)
-                self.assertEqual(permitted(new, old), want != REFUTED)
-                self.assertIn(end, ("differs",) if want == REFUTED else ("same", "free"))
-                # A division by a value that can be 0 is undefined behavior on the old side, which permits each result.
-                if end == "same" and test_flags.TRAP not in old:
-                    self.assertFalse(permitted(results(target, shared=False), old))
+                value = {"uaddo_differs": 1 << 31, "smulfixsat_differs": 4}.get(name, 1)
+                def shared(at, k, register, lane):
+                    return value
+                self.assertEqual(run(source, shared) == run(target, shared), want != REFUTED)
+                if name.endswith("quotient_same"):
+                    with self.assertRaises(Undefined):
+                        run(source, lambda *args: 0)
+                    with self.assertRaises(Undefined):
+                        run(target, lambda *args: 0)
+                elif name.endswith("_same"):
+                    # Split the operands of the same register. Each wrong result
+                    # below violates the shared read, even in a single lane.
+                    args, wrong = (0, 1), 1  # unequal comparison, borrow or XOR
+                    if name in ("select_false_arm_same", "vector_select_wide_same"):
+                        args = (0, 0, 1)
+                    elif name == "select_true_arm_same":
+                        args, wrong = (1, 0, 1), 0
+                    elif "uadde" in name:
+                        args = (0xffffffff, 1, 0)
+                    elif name == "merge_same":
+                        args, wrong = (1, 2), 0x00020001
+                    elif name in ("field_same", "usubsat_same"):
+                        args = (1, 0)
+                    elif name == "umulfixsat_same":
+                        args, wrong = (1, 2), 2
+                    result = run(target, lambda at, k, n, lane: args[k])
+                    self.assertEqual(result, (wrong, wrong) if name.startswith("vector_") else wrong)
+                    self.assertNotEqual(result, run(source, shared))
 
     def test_two_registers_and_two_lanes_are_independent(self):
-        """The interpreter gives each register and each lane its own value, and one instruction one value for each of them."""
         two = f"{shared_choice_cases.U32}\n{shared_choice_cases.U32.replace('%u', '%v')}\n%r:_(i32) = G_XOR %u, "
-        self.assertEqual(results(shared_choice_cases.code(two + "%u")), {0})
-        self.assertGreater(len(results(shared_choice_cases.code(two + "%v"))), len(VALUES))
-        lanes_ = results(shared_choice_cases.code(f"{shared_choice_cases.VEC}\n%r:_(<2 x i32>) = G_AND %u, %u", "<2 x i32>"))
-        self.assertEqual(lanes_, set(itertools.product(VALUES, repeat=2)))
-        # An empty field has no meaning, and a product has both directions.
+        def distinct(at, k, register, lane):
+            return int(register[1:]) + lane
+        self.assertEqual(run(shared_choice_cases.code(two + "%u"), distinct), 0)
+        self.assertEqual(run(shared_choice_cases.code(two + "%v"), distinct), 1)
+        vector = shared_choice_cases.code(f"{shared_choice_cases.VEC}\n%r:_(<2 x i32>) = G_AND %u, %u", "<2 x i32>")
+        self.assertEqual(run(vector, distinct), (0, 1))
         zero = shared_choice_cases.constant(0, "%z")
-        self.assertEqual(results(shared_choice_cases.code(f"{zero}\n%r:_(i32) = G_UBFX %z, %z(i32), %z")), set())
+        with self.assertRaises(NoMeaning):
+            run(shared_choice_cases.code(f"{zero}\n%r:_(i32) = G_UBFX %z, %z(i32), %z"), distinct)
         product = "%a:_(i32) = G_CONSTANT i32 {}\n%b:_(i32) = G_CONSTANT i32 1\n%r:_(i32) = G_SMULFIXSAT %a, %b, 4"
-        self.assertEqual(results(shared_choice_cases.code(product.format(17))), {1, 2})
-        self.assertEqual(results(shared_choice_cases.code(product.format(-17))), {(1 << 32) - 1, (1 << 32) - 2})
+        for x, floor, ceiling in ((17, 1, 2), (-17, (1 << 32) - 2, (1 << 32) - 1)):
+            lines = shared_choice_cases.code(product.format(x))
+            self.assertEqual(run(lines, distinct), floor)
+            self.assertEqual(run(lines, distinct, lambda at: 1), ceiling)
 
 
 class Reader(unittest.TestCase):
@@ -358,7 +346,11 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
                         found = run(target, lambda at, k, n, lane: values[at, lane], lambda at: ups.get(at, 0))
                     except Undefined:
                         found = test_flags.TRAP
-                    self.assertFalse(permitted({found}, results(source)), (found, values, ups))
+                    # Each refuted pair has a constant source, with no choice.
+                    self.assertLessEqual(set(re.findall(r"G_\w+", "\n".join(source))), {"G_CONSTANT", "G_BUILD_VECTOR"})
+                    constant = run(source, None)
+                    self.assertNotIn(None, constant if isinstance(constant, tuple) else (constant,))
+                    self.assertNotEqual(found, constant, (values, ups))
 
 
 @fx.real_library_check

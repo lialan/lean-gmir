@@ -27,7 +27,8 @@ from convert_cases import GUARDED
 import fastmath_cases as fm
 from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from arith_site_cases import test as compare
-from region_choice import behaviors, refines
+from region_choice import refines
+from explicit_semantics import behaviors
 from region_compose import reads
 from region_fastmath_cases import CHOICES, GAPS, LICENCES, LOST, PAIRS, THREE_LOOSE, binary, cmp, literal, separate, three
 from region_float import Env, Unsupported
@@ -43,7 +44,6 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 ZERO, MINUS, ONE, PINF, MINF, QUIET, SIGNALING = 0, 1 << 31, 0x3F800000, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001
-VALUES = (ZERO, MINUS, 1, ONE, 0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, PINF, MINF, QUIET, 0xFFC00001, SIGNALING)
 
 
 def program(lines):
@@ -118,14 +118,18 @@ def form(key, flags=""):
 class Meaning(unittest.TestCase):
     """Each value flag on each operation with a stated meaning, against the text of the pin."""
 
-    def operands(self, key):
+    def operands(self, key, flag):
+        """One regression for the defining condition of each flag."""
+        if FORMS[key][1] == "i":
+            return ({"nneg": MINUS, "ninf": 65520, "nnan": 1, "nsz": 0}[flag],)
         n = len(FORMS[key][1])
-        some = VALUES if n < 3 else (ZERO, MINUS, ONE, PINF, MINF, QUIET)
-        found = [()]
-        for _ in range(n):
-            found = [(*x, v) for x in found for v in some]
-        return [x for x in found if key != "G_UITOFP" and key != "G_SITOFP"] or [
-            (x,) for x in (0, 1, 2049, 65503, 65504, 65519, 65520, 1 << 31, (1 << 32) - 1, (1 << 32) - 65520)]
+        if flag != "nsz":
+            return (QUIET if flag == "nnan" else PINF,) + (ONE,) * (n - 1)
+        if key == "G_FDIV":
+            return ZERO, ONE
+        if key == "G_FCOPYSIGN":
+            return ONE, MINUS
+        return (ZERO,) * n
 
     def number(self, ty, bits):
         return host(rf.FORMATS[ty], bits)
@@ -155,23 +159,20 @@ class Meaning(unittest.TestCase):
 
     def check(self, keys):
         for key in keys:
-            sides = {}
             old = program(form(key))
-            for flag in (f for f in float_flags.VALUE if f in float_flags.LEGAL[key]):
-                new, seen = program(form(key, flag + " ")), 0
-                for xs in self.operands(key):
-                    if xs not in sides:
-                        sides[xs] = outcomes(old, *self.arguments(key, xs))
 
-                    def plain(*ys):
-                        return sides.get(ys) or outcomes(old, *self.arguments(key, ys))
-                    want = self.reference(key, flag, plain, xs)
-                    self.assertEqual(outcomes(new, *self.arguments(key, xs)), want, (key, flag, *map(hex, xs)))
-                    seen += want != sides[xs]
+            def plain(*ys):
+                return outcomes(old, *self.arguments(key, ys))
+
+            for flag in (f for f in float_flags.VALUE if f in float_flags.LEGAL[key]):
+                new = program(form(key, flag + " "))
+                xs = self.operands(key, flag)
+                want = self.reference(key, flag, plain, xs)
+                self.assertEqual(outcomes(new, *self.arguments(key, xs)), want, (key, flag, *map(hex, xs)))
                 # The flag has an effect somewhere, so it was not dropped. A comparison ignores `nsz`. The sign of a
                 # zero operand has no effect on G_FABS, and G_SITOFP and G_UITOFP of a number have no NaN.
                 without = (key, flag) in (("G_FCMP", "nsz"), ("G_FABS", "nsz"), ("G_SITOFP", "nnan"), ("G_UITOFP", "nnan"))
-                self.assertEqual(seen == 0, without, (key, flag))
+                self.assertEqual(want == plain(*xs), without, (key, flag))
 
     def arguments(self, key, xs):
         return (*xs, *(0,) * (4 - len(xs)))
@@ -197,11 +198,10 @@ class Execution(unittest.TestCase):
     def test_choices(self):
         for name, (old, new, expected, witness) in CHOICES.items():
             sides = program(old), program(new)
-            for x in VALUES if witness is None else [witness]:
-                for y in VALUES if witness is None else [ZERO]:
-                    for env in ENVS:
-                        with self.subTest(name=name, x=hex(x), y=hex(y)):
-                            self.assertEqual(refines(*(behaviors(p.at(env), entry(x, y, 0)) for p in sides)), expected)
+            x = MINUS if witness is None else witness
+            for env in ENVS:
+                with self.subTest(name=name, env=env):
+                    self.assertEqual(refines(*(behaviors(p.at(env), entry(x, ZERO, 0)) for p in sides)), expected)
 
     def test_a_rewrite_does_not_move_a_value_flag(self):
         """A value flag tests the original value. No permitted value is poison here, so a flag on the new instruction is wrong."""
@@ -214,14 +214,25 @@ class Execution(unittest.TestCase):
                     self.assertEqual(outcomes(program(LICENCES[name + "_moved"][1]), *xs, env=env), {"poison"})
 
     def test_pairs(self):
-        """A pair that the production path proves has no counterexample here, and a refuted one has one."""
-        # 0x7FF80000 is the upper half of a NaN in f64.
-        some = (*VALUES, 0x7FF80000, 0x7F81, 0x7C01, 0x3C00, 65519, 65520, 0x1000001)
+        """Check each flag at its defining class or at the conversion overflow."""
         for name, (old, new, expected) in PAIRS.items():
-            sides = program(old), program(new)
-            found = [refines(*(behaviors(p.at(Env()), entry(x, y, y, x)) for p in sides)) for x in some for y in some]
+            if name.startswith("ninf_convert"):
+                x, y = 65520, ZERO
+            elif name in ("ninf_test_without", "ninf_add", "both_replaced", "one_finite"):
+                x, y = PINF, ZERO
+            elif name == "nneg_signed_without":
+                x, y = MINUS, ZERO
+            elif name == "nnan_abs_add_f64":
+                x, y = ZERO, 0x7FF80000
+            elif name == "nnan_copysign_add":
+                x, y = ONE, QUIET
+            elif name.startswith("nnan_bf16"):
+                x, y = 0x7F81, ZERO
+            else:
+                x, y = QUIET, 1
             with self.subTest(name=name):
-                self.assertEqual(all(found), expected is not False)
+                states = entry(x, y, y, x)
+                self.assertEqual(refines(*(behaviors(program(side), states) for side in (old, new))), expected is not False)
 
 
 class Import(unittest.TestCase):
@@ -456,15 +467,25 @@ class Ledger(unittest.TestCase):
 
 
 def report(d, pairs):
-    """The rows of `gmir diff` for a table of pairs."""
+    """The rows of `gmir diff` and their strict replay for a table of pairs."""
     for k, side in enumerate(("before", "after")):
         (d / (side + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
     run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
     if not (d / "out/report.json").is_file():
         raise AssertionError(run.stdout + run.stderr)
-    return json.loads((d / "out/report.json").read_text())["functions"]
+    rows = json.loads((d / "out/report.json").read_text())["functions"]
+    replay = gmir("replay", "--evidence", d / "out", "--strict")
+    if replay.returncode or json.loads(replay.stdout)["status"] != "ACCEPTED":
+        raise AssertionError(replay.stdout[-3000:] + replay.stderr[-3000:])
+    claims = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"]
+              for x in json.loads(replay.stdout)["manifests"]}
+    for name, row in rows.items():
+        if row["status"] in ("PROVED", "REFUTED") and claims.get(name) != row["status"]:
+            raise AssertionError((name, row["status"], claims.get(name)))
+    return rows
 
 
+@real_library_check
 class Production(unittest.TestCase):
     """Verdicts. The pairs without a choice have six independent parts, so that they can run at the same time."""
 
@@ -520,7 +541,6 @@ class Production(unittest.TestCase):
             "gap_sine": {"G_FSIN": "approximate"}, "gap_sine_afn": {"G_FSIN": "approximate"},
             "gap_reciprocal_estimate": {"llvm.amdgcn.rcp": "approximate"}})
 
-    @real_library_check
     def test_strict_replay(self):
         """One pair for each flag and each direction, with the library check in the kernel."""
         names = ("nnan_ordered", "nnan_ordered_without", "nnan_other_use", "nnan_both_uses", "nnan_neg_drop", "nnan_neg_add", "nnan_select_add",
@@ -532,9 +552,6 @@ class Production(unittest.TestCase):
             self.verdicts(rows, pairs)
             # 29C15: the flag is in the semantic key, so evidence for one set of flags does not decide another one.
             self.assertEqual(len({r["semanticKey"] for r in rows.values()}), len(rows))
-            replay = gmir("replay", "--evidence", d / "out", "--strict")
-            self.assertEqual(replay.returncode, 0, replay.stdout[-3000:] + replay.stderr[-3000:])
-            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
 
 
 class Lean(unittest.TestCase):

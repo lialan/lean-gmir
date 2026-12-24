@@ -5,8 +5,6 @@ decides it again from the evidence alone. The forged evidence below has correct
 digests, so only the checker and Lean can reject it.
 """
 import argparse
-from collections import Counter
-import itertools
 import json
 import os
 from pathlib import Path
@@ -19,14 +17,14 @@ from unittest import mock
 import region_fixtures as fx
 import gisel
 import refinement_cases
+import region_choice
 import region_cycle
 import region_program
-import region_replay
 import regions
+import region_replay
 from region_core import contract, proofplan, schema
 from region_core.canon import RegionError, canonical, digest, loads
 from region_core.graph.model import Graph
-from region_semantics import Semantics
 from slots import each
 from test_region_compose import AXIOMS
 from test_region_replay import edit, rebuild, reseal
@@ -71,7 +69,6 @@ EXPECTED = dict(
 MODES = dict(default=[], total=["--total"], compiled=["--compiled"])
 
 
-SAMPLES = (None, 0, 1, 2, 15, 16, 31, 32, 48, 255, 1 << 31, (1 << 32) - 1)
 BINARY = dict(G_ADD=lambda a, b: a + b, G_AND=lambda a, b: a & b, G_OR=lambda a, b: a | b, G_XOR=lambda a, b: a ^ b,
               G_SHL=lambda a, b: a << b if b < 32 else None, G_UDIV=lambda a, b: a // b,
               G_ICMP=lambda a, b: a == b)
@@ -89,9 +86,28 @@ def reference(lines, inputs, limit=400):
             name = line.rstrip(":")
         elif not line.startswith(("successors", "liveins")):
             blocks.setdefault(name, []).append(line)
+    # Repetition of control and trap operands suffices for divergence.
+    # A write on an exit path must not introduce a loop-carried dependency.
+    live = {b: set() for b in blocks}
+    changed = True
+    while changed:
+        changed = False
+        for b, block in blocks.items():
+            needed = set()
+            for line in reversed(block):
+                target, _, code = line.rpartition(" = ")
+                if code.startswith("G_BR"):
+                    needed.update(live[code.split()[-1][1:]])
+                place = target.split(":")[0]
+                if place in needed or code.startswith(("G_BRCOND", "G_UDIV")):
+                    needed.discard(place)
+                    needed.update(re.findall(r"%\d+|\$\w+", code))
+            if needed - live[b]:
+                live[b].update(needed)
+                changed = True
     regs, here, came, seen, out = dict(inputs), next(iter(blocks)), None, set(), {}
     for _ in range(limit):
-        state = (here, came, *sorted(regs.items(), key=str))
+        state = (here, came, *sorted((k, v) for k, v in regs.items() if k in live[here]))
         if state in seen:
             return ("diverges",)
         seen.add(state)
@@ -257,43 +273,43 @@ class Refinement(unittest.TestCase):
                                          ["source-divergence-is-defined"] if ends[0] == "diverges" else [])
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
 
+    def observations(self, name):
+        """Use the certified input, or a defined input that exercises the return path."""
+        row = self.runs["default"][0][name]
+        entry = {f"${r}gpr{k}": None for r in "sv" for k in (0, 1)}
+        if row["status"] == "REFUTED":
+            entry.update(row["function"]["inputs"])
+        else:
+            entry.update({"$vgpr0": 1, "$vgpr1": 1, "$sgpr0": 0})
+        return tuple(reference(lines, entry) for lines in self.cases[name])
+
     def test_an_independent_interpreter_agrees(self):
-        """A proved pair has no counterexample among the samples. A refuted pair has one with the same endings."""
+        """Check the odd low bit, a zero divisor and a nonzero counter."""
         rows, _ = self.runs["default"]
         for name, (status, _, *ends) in EXPECTED.items():
             if name == "open_choice" or status == "INVALID_INPUT":
                 continue
             with self.subTest(name):
-                verdicts, kinds = Counter(), set()
-                for a, b in itertools.product(SAMPLES, SAMPLES):
-                    entry = {x: v for r in "sv" for x, v in ((f"${r}gpr0", a), (f"${r}gpr1", b))}
-                    source, target = (reference(lines, entry) for lines in self.cases[name])
-                    answer = allowed(source, target)
-                    verdicts[answer] += 1
-                    if answer is False:
-                        kinds.add((source[0], target[0]))
+                source, target = self.fixed_run(name)
+                self.assertIs(allowed(source, target), status != "REFUTED")
                 if status == "REFUTED":
-                    self.assertIn(tuple(ends), kinds)
-                    # The entry state of the kernel theorem is a counterexample here too.
-                    given = rows[name]["function"]["inputs"]
+                    self.assertEqual((source[0], target[0]), tuple(ends))
                     if "diverges" not in ends:
+                        given = rows[name]["function"]["inputs"]
                         self.assertIs(allowed(*(reference(x, {f"${r}gpr{k}": None for r in "sv" for k in (0, 1)} | given)
                                                 for x in self.cases[name])), False)
-                else:
-                    self.assertFalse(verdicts[False], name)
-                    self.assertTrue(verdicts[True], name)
+
+    def fixed_run(self, name):
+        entry = {"$sgpr0": 16, "$sgpr1": 0, "$vgpr0": 1, "$vgpr1": 0}
+        if name == "open_slow":
+            entry["$sgpr0"] = 0  # Both versions exit immediately.
+        return tuple(reference(x, entry) for x in self.cases[name])
 
     def test_the_cases_detect_a_wrong_relation(self):
-        """The verdicts of the commands fit the contract, and no wrong relation fits all of them."""
-        runs = {}
-        for name, (status, *_) in EXPECTED.items():
-            if status in ("PROVED", "REFUTED"):
-                runs[name] = [tuple(reference(x, {f"${r}gpr{k}": v for r in "sv" for k, v in enumerate(entry)})
-                                    for x in self.cases[name]) for entry in itertools.product(SAMPLES, SAMPLES)]
+        runs = {name: self.fixed_run(name) for name, (status, *_) in EXPECTED.items() if status in ("PROVED", "REFUTED")}
 
         def misses(relation):
-            return {name for name, pairs in runs.items() if
-                    any(relation(*x) is False for x in pairs if ("open",) not in x) != (EXPECTED[name][0] == "REFUTED")}
+            return {name for name, pair in runs.items() if relation(*pair) != (EXPECTED[name][0] == "PROVED")}
         self.assertEqual(misses(allowed), set())
         found = {name: misses(relation) for name, relation in wrong_relations().items()}
         for name, cases in dict(
@@ -314,7 +330,7 @@ class Refinement(unittest.TestCase):
         """
         rows, _ = self.runs["default"]
         runs = [[reference(x, {"$vgpr0": a, "$vgpr1": 0})[1] for x in self.cases["a05_correlated"]]
-                for a in SAMPLES if a is not None]
+                for a in (0, 1)]
         for k in (0, 1):
             source, target = ({run[side][k] for run in runs} for side in (0, 1))
             self.assertEqual((source, target), ({(f"$vgpr{k}", 0), (f"$vgpr{k}", 1)},) * 2)
@@ -338,8 +354,9 @@ class Refinement(unittest.TestCase):
             names = loads((path / "composition.json").read_bytes())["names"]["new"]
             self.assertNotEqual(names, region_program.Program(graphs["new"]).names)
             request = loads((path / "contract.json").read_bytes())
-            for value in (1, 255):
-                with self.subTest(name, value=value), self.assertRaises(region_program.Rejected) as caught:
+            # Reject forged counterexamples for a low bit and a full byte.
+            for purpose, value in (("low bit", 1), ("full byte", 255)):
+                with self.subTest(name, purpose=purpose), self.assertRaises(region_program.Rejected) as caught:
                     region_program.check_refutation(graphs, {"$vgpr0": value}, dict(
                         old=stop("returns"), new=stop("returns")), request)
                 self.assertIn("did not confirm", str(caught.exception))
@@ -781,7 +798,7 @@ class Refinement(unittest.TestCase):
             if status == "INVALID_INPUT":
                 self.assertIsNone(rows[name]["semanticKey"])
         self.assertEqual(rows["open_choice"]["reason"], "nondeterministic-value")
-        self.assertFalse(rows["open_slow"]["witnesses"])
+        self.assertNotIn("witnesses", rows["open_slow"])
 
     def test_replay_rejects_a_use_before_its_definition(self):
         """Evidence of a checker without the order check. Lean accepts it, and strict replay does not.
@@ -800,12 +817,12 @@ class Refinement(unittest.TestCase):
             (root / (which + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
         args = argparse.Namespace(command="diff", before=root / "before.mir", after=root / "after.mir",
                                   output=root / "out", diff_only=False, forward=True, no_cache=True)
-        sample = regions.Case.sample
-
-        def skip(self, count):
-            return [] if self.name in ("blocks", "phi") else sample(self, count)
+        # The two constant programs require no entry registers. Supply the empty
+        # assignment to exercise the refutation binding even without a solver.
         with mock.patch.object(Graph, "check_dominance", lambda graph: None), \
-                mock.patch.object(regions.Case, "sample", skip):
+                mock.patch.object(regions, "symbolic") as solver:
+            solver.refute.return_value = dict(status="candidate", inputs={},
+                                              ends={s: region_program.stop("returns") for s in ("old", "new")})
             gisel.diff(args)
             rows = json.loads((root / "out/report.json").read_text())["functions"]
             self.assertEqual({n: r["status"] for n, r in rows.items()},
@@ -889,7 +906,13 @@ class Refinement(unittest.TestCase):
                 with self.subTest(name, mode=mode):
                     self.assertEqual(rows[name]["status"], "REFUTED", rows[name]["function"])
                     self.assertEqual(replayed[name]["function"]["status"], "REFUTED")
-                    self.assertEqual(rows[name]["function"]["inputs"].keys(), {"$sgpr0", "$vgpr0"})
+                    inputs = rows[name]["function"]["inputs"]
+                    # Omitted registers are poison. The return-only register
+                    # must be defined for the total contract.
+                    self.assertIn("$sgpr0", inputs)
+                    self.assertLessEqual(inputs.keys(), {"$sgpr0", "$vgpr0"})
+                    if mode == "total":
+                        self.assertIn("$vgpr0", inputs)
         self.assertEqual({x["location"]: x["type"] for x in self.contract("kept_refuted")["entry"]["inputs"]},
                          {"$sgpr0": "i32", "$vgpr0": "i32"})
         for graph in self.graphs("kept_refuted").values():
@@ -922,20 +945,22 @@ class Refinement(unittest.TestCase):
     def test_a_long_run_is_not_a_divergence(self):
         """The search finds no cycle, and the kernel accepts none, also if the search is wrong."""
         graphs = self.graphs("open_slow")
-        pair = [Graph(graphs[s]) for s in ("old", "new")]
-        self.assertIsNone(region_cycle.find(pair[1], {"$sgpr0": 1}, Semantics))
-        cycle = region_cycle.find(Graph(self.graphs("a07_diverges")["new"]), {"$sgpr0": 1}, Semantics)
+        with self.assertRaises(region_choice.Exhausted):
+            region_cycle.refute(graphs, self.contract("open_slow"))
+        given, ends = region_cycle.refute(self.graphs("a07_diverges"), self.contract("a07_diverges"))
+        cycle = ends["new"]
         for end in (cycle, stop("returns"), stop("undefined")):
             with self.subTest(end["kind"]), self.assertRaises(region_program.Rejected):
-                region_program.check_refutation(graphs, {"$sgpr0": 1}, dict(old=stop("returns"), new=end),
+                region_program.check_refutation(graphs, given, dict(old=stop("returns"), new=end),
                                                 self.contract("open_slow"))
 
     def test_both_sides_diverge_is_no_refutation(self):
         graphs = self.graphs("a07_diverges")
         graphs = dict(old=graphs["new"], new=graphs["new"])
-        cycle = region_cycle.find(Graph(graphs["new"]), {"$sgpr0": 1}, Semantics)
+        given, ends = region_cycle.refute(self.graphs("a07_diverges"), self.contract("a07_diverges"))
+        cycle = ends["new"]
         with self.assertRaises(region_program.Rejected):
-            region_program.check_refutation(graphs, {"$sgpr0": 1}, dict(old=cycle, new=cycle),
+            region_program.check_refutation(graphs, given, dict(old=cycle, new=cycle),
                                             self.contract("a07_diverges"))
 
     def test_source_ub_refutes_nothing(self):

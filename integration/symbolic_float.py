@@ -1,0 +1,305 @@
+"""SAT encoding of FPProgram.refutes. Only the original kernel check gives a verdict."""
+import region_program as rp
+import region_float
+import region_partial
+import symbolic
+from region_compose import reads
+from region_core import contract as rules
+from symbolic_bits import Circuit, Limit, Unsupported, bits, resize, value
+from symbolic_float_sites import alternatives, free, Pattern
+from symbolic_ops import Value, decided, traps
+from symbolic_program import expression, missing, order, registers
+
+
+def abstract(x):
+    return x is None or isinstance(x, Pattern)
+
+
+def pattern_op(c, key, w, args):
+    """symBits. Unsupported literal combinations are SVal.unknown."""
+    x = args[0].word
+    if any(a.word is None for a in args):
+        return None
+    if key in ("G_TRUNC", "G_ZEXT"):
+        return Pattern(resize(x, w))
+    if key in ("G_SHL", "G_LSHR"):
+        amount = args[1].word
+        if any(b not in (1, -1) for b in amount):
+            raise Unsupported("variable shift of a literal pattern")
+        n = value({1}, amount)
+        if n < w:
+            return Pattern(resize(x[n:], w) if key == "G_LSHR" else (bits(n, 0) + x)[:w])
+        return None
+    if key not in ("G_AND", "G_OR", "G_XOR"):
+        return None
+    result = []
+    for a, b in zip(x, args[1].word, strict=True):
+        if isinstance(b, tuple):
+            a, b = b, a
+        if not isinstance(a, tuple):
+            result.append({"G_AND": c.both, "G_OR": c.either, "G_XOR": c.xor}[key](a, b))
+        elif a == b:
+            result.append(-1 if key == "G_XOR" else a)
+        elif isinstance(b, tuple):
+            if a[0] is b[0]:
+                raise Unsupported("symbolic polarity on repeated pattern")
+            return None
+        elif key == "G_XOR":
+            result.append((a[0], c.xor(a[1], b)))
+        elif b in (1, -1):
+            result.append(a if (key == "G_AND") == (b == 1) else b)
+        else:
+            raise Unsupported("variable mask on a literal pattern")
+    return Pattern(result)
+
+
+def atom(regs, arg):
+    if arg[0] == "lit":
+        return Value(bits(arg[1], int(arg[2], 16)))
+    return regs.get((arg[2], arg[1]), missing(arg[2]))
+
+
+def deterministic(c, regs, inst):
+    w, _, expr = inst
+    if expr[0] != "op":
+        yield 1, atom(regs, expr)
+        return
+    _, key, _, args = expr
+    items = [atom(regs, a) for a in args]
+    x, px = items[0]
+    if any(abstract(a.word) for a in items):
+        if key == "G_SELECT" and not abstract(x) and all(a[0] == "in" for a in args):
+            yield px, Value(None)
+            yield c.both(-px, x[0]), items[1]
+            yield c.both(-px, -x[0]), items[2]
+            return
+        if rp.can_trap(inst):
+            raise Unsupported("trap on an unknown value")
+        poison = c.any(a.poison for a in items)
+        yield poison, Value(None)
+        yield -poison, Value(pattern_op(c, key, w, items))
+        return
+    trap = traps(c, key.partition("+")[0], items)
+    yield trap, None
+    if trap != 1:
+        yield -trap, expression(c, regs, rp.tree_of(key, w, args))
+
+
+def choices(c, regs, inst, coin):
+    """choiceAlts. An arbitrary word is bound once, even when read twice."""
+    tag = inst[0]
+    w, _ = rp.target(inst)
+    if tag == "pick":
+        enabled = 1
+    elif tag in ("freeze", "use", "anyext"):
+        _, fields = rp.site_fields(inst)
+        v = fields.v if tag == "anyext" else w
+        src = regs.get((v, fields.src), missing(v))
+        if tag == "anyext":
+            high = free(w-v) if coin is None else coin[v:]
+            yield src.poison, missing(w)
+            yield -src.poison, Value(None if src.word is None else Pattern(src.word + high))
+            return
+        if tag == "freeze":
+            enabled = src.poison
+            yield -enabled, Value(free(w)) if src.word is None else src
+        else:
+            flag, bad = regs.get((1, fields.flag), missing(1))
+            if abstract(flag):
+                yield 1, Value(None)
+                return
+            yield bad, Value(None)
+            enabled = c.both(-bad, flag[0])
+            yield c.both(-bad, -flag[0]), src
+    else:
+        raise Unsupported("choice " + tag)
+    if coin is not None:
+        yield enabled, Value(coin)
+    elif w == 1:
+        yield enabled, Value((-1,))
+        yield enabled, Value((1,))
+    else:
+        yield enabled, Value(free(w))
+
+
+def transfer(c, regs, inst, coin):
+    if not rp.is_site(inst):
+        yield from deterministic(c, regs, inst)
+    elif not region_float.is_fp(inst):
+        yield from choices(c, regs, inst, coin)
+    elif inst[0] == "rewrite":
+        # FPInst.alts returns .unknown even when the ordinary value is poison.
+        # symArm can still select an independent, modeled alternative.
+        yield 1, Value(None)
+    else:
+        operands = [regs.get(key, missing(key[0])) for key in reads(inst)]
+        poison = c.any(a.poison for a in operands)
+        yield poison, missing(rp.target(inst)[0])
+        if poison != 1:
+            for guard, word in alternatives(c, inst, [a.word for a in operands], coin):
+                yield c.both(-poison, guard), Value(word)
+
+
+def execute(c, program, entry, selectors=None):
+    """Guarded CFG paths. Index target choices by dynamic row and instruction."""
+    order(program.blocks)
+    todo = [(1, 0, 0, entry)]
+    steps = 0
+    while todo:
+        guard, depth, b, regs = todo.pop()
+        body, term = program.blocks[b]
+        if selectors is not None:
+            if depth == len(selectors):
+                selectors.append([])
+            row = selectors[depth]
+            row.extend([()] * (len(body)-len(row)))
+        # At a return, paths that agree on every remaining read have the
+        # same continuation. Keep the union of their guards, including
+        # every source choice. Other blocks retain the entire PHI state.
+        remaining = {}
+        if term[0] == "ret":
+            needed = set(term[2])
+            for k in reversed(range(len(body))):
+                remaining[k] = sorted(needed)
+                needed.discard(rp.target(body[k]))
+                needed.update(reads(body[k]))
+        states = {tuple(regs.items()): guard}
+        for k, inst in enumerate(body):
+            key = rp.target(inst)
+            coin = None
+            if selectors is not None and rp.is_site(inst):
+                width = region_float.formats(inst)[-1].coins + 2 if region_float.is_fp(inst) else key[0]
+                if len(row[k]) < width:
+                    row[k] += c.word(width-len(row[k]))
+                coin = row[k][:width]
+            following = {}
+            steps += len(states)
+            if steps > 16000:
+                raise Limit("floating-point path limit")
+            for state, guard in states.items():
+                regs = dict(state)
+                # Every reached reading must satisfy the function range.
+                # A failing reading cannot simply be removed from the union.
+                if not rp.is_site(inst) and region_partial.limited(inst[2]):
+                    _, op, _, args = inst[2]
+                    operands = [atom(regs, a) for a in args]
+                    if any(abstract(v.word) for v in operands):
+                        raise Unsupported("range on a literal pattern")
+                    c.clauses.append((-guard, decided(c, op, operands)))
+                for condition, item in transfer(c, regs, inst, coin):
+                    path = c.both(guard, condition)
+                    if path == -1:
+                        continue
+                    if item is None:
+                        yield path, None
+                        continue
+                    after = {**regs, key: item}
+                    next_state = tuple((r, after[r]) for r in remaining.get(k, after) if r in after)
+                    following[next_state] = c.either(following.get(next_state, -1), path)
+            states = following
+        steps += len(states)
+        if steps > 16000:
+            raise Limit("floating-point path limit")
+        for state, guard in states.items():
+            regs = dict(state)
+            if term[0] == "ret":
+                yield guard, (term[1], [(w, max(r, rp.LOCATIONS-1), regs.get((w, r), missing(w))) for w, r in term[2]])
+                continue
+            if term[0] == "br":
+                edges = [(guard, *term[1:])]
+            else:
+                cond, bad = regs.get((1, term[1]), missing(1))
+                if abstract(cond):
+                    raise Unsupported("branch on a literal pattern")
+                yield c.both(guard, bad), None
+                live = c.both(guard, -bad)
+                edges = [(c.both(live, cond[0]), *term[2:4]), (c.both(live, -cond[0]), *term[4:6])]
+            for path, dest, phis in edges:
+                if path != -1:
+                    updates = {(w, r): atom(regs, expr) for w, r, expr in phis}
+                    todo.append((path, depth+1, dest, {**regs, **updates}))
+
+
+def clash(c, old, new):
+    """SEnd.clash. Eliminate a free literal by collecting its required polarities."""
+    if old is None:
+        return -1
+    if new is None or old[0] != new[0] or len(old[1]) != len(new[1]):
+        return 1
+    needs, bad = {}, -1
+    for (w, r, (x, px)), (v, s, (y, py)) in zip(old[1], new[1]):
+        if (w, r) != (v, s):
+            return 1
+        if x is None:
+            continue
+        bad = c.either(bad, c.both(-px, py))
+        if y is None:
+            continue
+        active = c.both(-px, -py)
+        for a, b in zip(x, y, strict=True):
+            if isinstance(b, tuple):
+                a, b = b, a
+            if isinstance(b, tuple):
+                continue
+            if not isinstance(a, tuple):
+                bad = c.either(bad, c.both(active, c.xor(a, b)))
+                continue
+            key, phase = a
+            bit = c.xor(phase, b)
+            zero, one = needs.get(key, (-1, -1))
+            zero = c.either(zero, c.both(active, -bit))
+            one = c.either(one, c.both(active, bit))
+            needs[key] = zero, one
+            bad = c.either(bad, c.both(zero, one))
+    return bad
+
+
+def solve(source, target, inputs, budget):
+    if rp.shared_storage(name for name, _ in inputs):
+        raise Unsupported("overlapping entry registers")
+    c, selectors = Circuit(), []
+    entry = {name: ((w, rp.location(name)), Value(c.word(w), c.fresh())) for name, w in inputs}
+    regs = dict(entry.values())
+    left = list(execute(c, source, regs))
+    right = list(execute(c, target, regs, selectors))
+    if len(left)*len(right) > 20000:
+        raise Limit("floating-point observation pairs")
+    clash_all = c.all(c.either(-c.both(g, h), clash(c, x, y))
+                      for g, x in left for h, y in right if g != -1 and h != -1)
+    returns = c.any(g for g, x in right if x is not None)
+    undefined = c.any(g for g, x in right if x is None)
+    goal = c.all((c.any(g for g, _ in left), clash_all, c.xor(returns, undefined)))
+    if goal == -1:
+        return None
+    model = c.solve(goal, budget)
+    if model is None:
+        return None
+    coins = [[value(model, word) for word in row] for row in selectors]
+    kind = "returns" if returns in model else "undefined"
+    ends = dict(old=dict(kind="returns", fuel=len(source.blocks), every=True), new=dict(kind=kind, coins=coins))
+    return registers(entry, model), ends
+
+
+def propose(sides, contract, budget):
+    if (contract["direction"] != rules.DIRECTION or rules.target_gaps(contract)
+            or contract["conclusion"] != rules.REFINES or contract["admissible"] != {"and": []}
+            or contract["events"] or contract.get("placement")
+            or contract.get("memory", {}).get("accesses", "none") != "none"):
+        raise Unsupported("non-scalar or restricted contract")
+    inputs = [(x["location"], rp.width(x["type"])) for x in contract["entry"]["inputs"]]
+    found = solve(sides["old"], sides["new"], inputs, budget)
+    if found is None:
+        return dict(status="none", reason="no separating observation under the witness constraint")
+    given, ends = found
+    if not sides["old"].CHOICES:
+        ends = {s: dict(kind=end["kind"], fuel=len(sides[s].blocks)) for s, end in ends.items()}
+    return dict(status="candidate", inputs=given, ends=ends, facts={})
+
+
+def query(graphs, contract, budget):
+    from symbolic_program import query as program_query
+    return program_query(graphs, contract, budget)
+
+
+def refute(graphs, contract, *, budget):
+    return symbolic.attempt(query, graphs, contract, budget)

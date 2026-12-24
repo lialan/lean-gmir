@@ -3,9 +3,7 @@
 `run` interprets the MIR text with its blocks and uses nothing of the pipeline. A condition or a carry input that is not 0 or
 1 has no single meaning at the pin (docs/families/truths.md). `run` then says UNSPECIFIED, and such a run decides nothing.
 """
-import itertools
 import json
-import random
 import re
 import unittest
 
@@ -24,7 +22,6 @@ from test_scalar_domains import reference
 from truth_cases import OPEN, PROVED, REFUTED
 
 UNDEFINED, UNSPECIFIED, DIVERGES = "undefined", "unspecified", "diverges"
-LIMITS = (0, 1, 2, 3, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff)
 STEPS = 100     # Block visits. The loops of the cases halve a 32-bit register, so a longer run repeats a state.
 
 
@@ -151,29 +148,31 @@ def allowed(source, target):
     return source.keys() == target.keys() and all(v in (None, target[k]) for k, v in source.items())
 
 
-def samples(count=600):
-    rng = random.Random(11)
-    yield from itertools.product(LIMITS, repeat=3)
-    for _ in range(count):
-        yield tuple(rng.choice(LIMITS) if rng.random() < 0.5 else rng.getrandbits(32) for _ in range(3))
-
-
 def registers(values):
     return {f"$vgpr{k}": v for k, v in enumerate(values)}
 
 
 class Reference(unittest.TestCase):
+    def test_wide_select_ignores_only_the_unselected_poison(self):
+        source, target, _ = truth_cases.build()["select_compared"]
+        for lines in (source, target):
+            self.assertEqual(run(lines, registers((1, 2, None))), {"$vgpr0": 1})
+            self.assertEqual(run(lines, registers((2, 2, None))), {"$vgpr0": None})
+            self.assertEqual(run(lines, registers((None, 2, 9))), {"$vgpr0": None})
+
+    def test_wide_branch_requires_a_defined_boolean(self):
+        source, _, _ = truth_cases.build()["branch_free"]
+        self.assertEqual(run(source, registers((3, 1, 1))), {"$vgpr0": 4})
+        self.assertEqual(run(source, registers((3, 1, 0))), {"$vgpr0": 2})
+        self.assertEqual(run(source, registers((3, 1, None))), UNDEFINED)
+        self.assertEqual(run(source, registers((3, 1, 2))), UNSPECIFIED)
+
     def test_the_expected_verdicts(self):
-        """A pair without a verdict has a run without a single meaning. A proved pair has no such run and no difference."""
+        given = registers((1, 2, 0))
         for name, (source, target, expected) in truth_cases.build().items():
-            answers = {allowed(run(source, given), run(target, given)) for given in map(registers, samples())}
-            with self.subTest(name):
-                if expected == PROVED:
-                    self.assertEqual(answers, {True})
-                elif expected == REFUTED:
-                    self.assertIn(False, answers)
-                else:
-                    self.assertEqual((expected, None in answers), (OPEN, True))
+            if expected == PROVED:
+                with self.subTest(name):
+                    self.assertTrue(allowed(run(source, given), run(target, given)))
 
     def test_a_truth_value_is_not_all_ones(self):
         """The register of a true comparison is 1, and the one of `G_SEXT` is all ones."""

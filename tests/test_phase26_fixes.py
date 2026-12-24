@@ -32,12 +32,13 @@ import traps
 import worker
 from control_cases import END, HEAD, branch, graph as control
 from division_cases import arm, lowered
-from mir import Unsupported, evaluate, read_rewrite, sample
+from mir import Unsupported, evaluate, read_rewrite, encode_inputs
 from region_core import contract
 from region_core.binding import BindingError, check_binding, check_function, relate
 from region_core.canon import RegionError, canonical, digest, loads
-from region_core.discovery import veto
-from region_core.exec import boundary_rows, check_statement, limits, run as execute
+from region_core.discovery import discover
+from test_worker import explicit
+from region_core.exec import run as execute
 from region_core.graph.ports import check_order, joints_of
 from region_core.storage import shared_inputs
 from region_graph import Syntax
@@ -331,13 +332,20 @@ class NoContract(Folder):
 
 
 class Samples(unittest.TestCase):
-    """F26-009, F26-011, F26-012 and F26-016: rows of the untrusted search. Lean checks each witness later."""
+    """Regression witnesses for truncation, shifts and hidden traps."""
 
-    def witness(self, old, new):
-        case, _ = fx.extract((old, new))
-        self.assertTrue(case.witness)
-        given = case.witness["inputs"]
-        ends = [execute(g, given, Semantics) for g in (case.old, case.new)]
+    @staticmethod
+    def outcome(lines, given, side="old"):
+        graph = project(fx.module(dict(f=lines)), "f", side)[2]
+        with explicit(given):
+            return execute(graph, given, Semantics)
+
+    def witness(self, given, old, new):
+        from test_region_realign import run
+        with tempfile.TemporaryDirectory() as tmp:
+            row, _, _ = run(Path(tmp), "wrong", (old, new))
+            self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row)
+        ends = [self.outcome(old, given), self.outcome(new, given, "new")]
         self.assertEqual([e["status"] for e in ends], ["done", "done"])
         self.assertNotEqual(*(e["observed"] for e in ends))
         return [given[f"$vgpr{k}"] for k in range(len(given))]
@@ -349,7 +357,8 @@ class Samples(unittest.TestCase):
             code = (f"%t:_(i7) = {{}}G_TRUNC %{d}(i32)\n%e = G_ZEXT %t(i7)\n%f = G_XOR %{a}, %{b}\n%g = G_XOR %f, %{c}\n"
                     "%r = G_XOR %g, %e")
             with self.subTest(order):
-                given = self.witness(*(fx.block(code.format(f), "%r", 4) for f in ("nuw ", "nsw ")))
+                inputs = {f"$vgpr{k}": 64 if c == d else 0 for k, c in enumerate("xyzw")}
+                given = self.witness(inputs, *(fx.block(code.format(f), "%r", 4) for f in ("nuw ", "nsw ")))
                 value = given["xyzw".index(d)]
                 self.assertTrue(64 <= value < 128, given)
 
@@ -358,7 +367,7 @@ class Samples(unittest.TestCase):
         code = ["%x:_(i32) = COPY $vgpr0", "%c:_(i96) = G_CONSTANT i96 2", "%s:_(i96) = {}G_SHL %c, %x(i32)",
                 "%k:_(i32) = G_CONSTANT i32 64", "%h:_(i96) = G_LSHR %s, %k(i32)", "%q:_(i32) = G_TRUNC %h(i96)",
                 "$vgpr0 = COPY %q(i32)"]
-        self.assertEqual(self.witness(*(fx.number([x.format(f) for x in code]) for f in ("", "nuw "))), [95])
+        self.assertEqual(self.witness({"$vgpr0": 95}, *(fx.number([x.format(f) for x in code]) for f in ("", "nuw "))), [95])
 
     def test_an_unreachable_shift(self):
         """F26-012: an instruction of an unreachable block has no operands."""
@@ -368,38 +377,24 @@ class Samples(unittest.TestCase):
         graph = project(fx.module(dict(f=lines)), "f", "old")[2]
         shift, = [i for i, x in enumerate(graph.instrs) if x["opKey"] == "G_SHL"]
         self.assertNotIn(shift, graph.reach_instr)
-        self.assertEqual(limits((graph, graph), Semantics), [])
-        inputs = [dict(location=f"$vgpr{k}", type="i32") for k in range(2)]
-        self.assertTrue(boundary_rows(inputs, (graph, graph), Semantics))
-
-    @staticmethod
-    def dag(nodes, outputs):
-        return dict(inputs=["i32", "i32"], nodes=nodes, outputs=outputs)
+        given = {"$vgpr0": 1, "$vgpr1": 32}
+        with explicit(given):
+            self.assertEqual(execute(graph, given, Semantics)["status"], "done")
 
     def test_a_hidden_trap(self):
         """F26-016: the select hides the quotient of a division by zero. The division is undefined all the same."""
-        x, y, zero = ["in", 0], ["in", 1], ["lit", "i32", "00000000"]
-        total = ["G_ADD", [], ["i32"], [x, y]]
-        nodes = [total, ["G_ICMP:eq", [], ["i1"], [y, zero]], ["G_UDIV", [], ["i32"], [x, y]],
-                 ["G_SELECT", [], ["i32"], [["n", 1, 0], x, ["n", 2, 0]]]]
-        same = nodes + [["G_SELECT", [], ["i32"], [["n", 1, 0], x, zero]]]
-        # The target selects its operand `x` for a zero divisor, and it traps before that.
-        guarded = same + [["G_ADD", [], ["i32"], [["n", 3, 0], zero]]]
-        found = check_statement(self.dag(guarded, [[["n", 3, 0], ["n", 5, 0]]]), Semantics)
-        self.assertIsNone(found)
-        only_target = [["G_ICMP:eq", [], ["i1"], [y, zero]], ["G_UDIV", [], ["i32"], [x, y]],
-                       ["G_SELECT", [], ["i1"], [["n", 0, 0], ["n", 0, 0], ["n", 0, 0]]],
-                       ["G_ICMP:eq", [], ["i1"], [["n", 1, 0], ["n", 1, 0]]],
-                       ["G_SELECT", [], ["i1"], [["n", 0, 0], ["n", 0, 0], ["n", 3, 0]]]]
-        found = check_statement(self.dag(only_target, [[["lit", "i1", "1"], ["n", 4, 0]]]), Semantics)
-        self.assertEqual((found["output"], found["new"]), (None, "undefined"))
-        self.assertIn(found["inputs"][1], (0, "poison"))
-        # The other direction: the source is undefined for a zero divisor, and equal for each other one.
-        self.assertIsNone(check_statement(self.dag(only_target, [[["n", 4, 0], ["lit", "i1", "1"]]]), Semantics))
+        head = "%c:_(i1) = G_ICMP intpred(eq), %y(i32), #0\n"
+        body = "%q = G_UDIV %x, %y\n%r = G_SELECT %c(i1), %x, %q"
+        given = {"$vgpr0": 1, "$vgpr1": 0}
+        plain = self.outcome(fx.block(head + "%r = G_SELECT %c(i1), %x, #0", "%r"), given)
+        hidden = self.outcome(fx.block(head + body, "%r"), given, "new")
+        guarded = self.outcome(fx.block(head + body + "\n%s = G_ADD %r, #0", "%s"), given)
+        self.assertEqual((plain["status"], hidden["status"], guarded["status"]), ("done", "undefined", "undefined"))
+        self.assertEqual(guarded["observed"], hidden["observed"])
 
 
 class BranchSamples(unittest.TestCase):
-    """F26-019: a value on one path only has no sample on the other path. The two sides keep the same sample."""
+    """F26-019: a path-local definition may move to the entry block."""
     LESS = "%d:_(i1) = G_ICMP intpred({}), %x(i32), %y\n"
 
     def nested(self, early, late, jump):
@@ -416,24 +411,19 @@ class BranchSamples(unittest.TestCase):
                 same=self.nested("%d:_(i1) = G_ICMP intpred(sgt), %y(i32), %x\n", "", branch("%d", 3, 4))).items():
             with self.subTest(name):
                 case, _ = fx.extract((old, new))
-                self.assertIsNone(case.witness)
-                self.assertEqual([a["failure"] for a in case.attempts], [None])
-                rows = [b[s][n] for b in case.banks for s, n in (("old", "bb.1/0#0"), ("new", "bb.0/7#0"))]
-                self.assertIn(None, rows[0])
-                self.assertNotIn(None, rows[1])
-        # A wrong condition is still refused, by the samples that both sides have.
-        case, _ = fx.extract((old, self.nested(self.LESS.format("sge"), "", branch("%d", 3, 4))))
-        self.assertTrue(case.witness)
+                self.assertTrue(all(row["status"] != "REFUTED" for row in case.answers.values()))
+                relation, _ = discover(case.planner.plan, case.regions, case.old, case.new, case.contract, case.budget)
+                self.assertEqual(relation["regionIds"], [r["id"] for r in case.regions])
+        wrong = self.nested(self.LESS.format("sge"), "", branch("%d", 3, 4))
+        Samples().witness({"$vgpr0": 1, "$vgpr1": 0}, old, wrong)
 
     def test_the_veto_uses_common_samples(self):
-        def bank(old, new):
-            return dict(source="data", old=dict(a=old), new=dict(b=new))
-        for old, new, want in (((None, (1,)), ((0,), (1,)), True), ((None, (1,)), ((1,), (0,)), False)):
-            self.assertEqual(veto([bank(old, new)], "a", "b")[0], want)
-        # A bank without a common sample says nothing. The next one decides.
-        empty = bank((None, (1,)), ((1,), None))
-        for value, want in ((1, True), (0, False)):
-            self.assertEqual(veto([empty, bank(((1,),), ((value,),))], "a", "b")[0], want)
+        """Only the common path compares the two definitions. The other bypasses the change."""
+        old = self.nested("", self.LESS.format("slt"), branch("%d", 3, 4))
+        wrong = self.nested(self.LESS.format("sge"), "", branch("%d", 3, 4))
+        bypass = {"$vgpr0": 0, "$vgpr1": 1}
+        self.assertEqual(Samples.outcome(old, bypass)["observed"], Samples.outcome(wrong, bypass, "new")["observed"])
+        Samples().witness({"$vgpr0": 1, "$vgpr1": 0}, old, wrong)
 
 
 @fx.real_library_check
@@ -668,17 +658,23 @@ class DivisionStatements(Folder):
                                "%s:_(i32) = G_UREM %x, %y\nret %s\n")
         names, dag, _ = read_rewrite(text)
         minimum, ones = "80000000", "ffffffff"
-        rows = [sample(names, dag, dict(zip(names, p, strict=True))) for p in
+        rows = [encode_inputs(names, dag, dict(zip(names, p, strict=True))) for p in
                 (("00000005", "00000000"), (minimum, ones), ("00000007", "00000002"))]
-        forward, back = (evaluate(d, rows) for d in (dag, proof.reverse_dag(dag, True)))
+        def results(d):
+            answers = []
+            for row in rows:
+                with explicit(row):
+                    answers.append(evaluate(d, row))
+            return answers
+        forward, back = (results(d) for d in (dag, proof.reverse_dag(dag, True)))
         # Zero is undefined for both. The signed overflow is undefined for the signed operation only.
         self.assertEqual([r["refines"] for r in forward], [True, True, True])
         self.assertEqual([r["refines"] for r in back], [True, False, True])
         self.assertEqual([r["outputs"][0][0] == "poison" for r in back], [True, False, False])
         again = proof.reverse_dag(proof.reverse_dag(dag, True), True)
-        self.assertEqual(evaluate(again, rows), forward)
+        self.assertEqual(results(again), forward)
         with self.assertRaisesRegex(Unsupported, "unsupported divisor"):
-            evaluate(proof.reverse_dag(dag), rows)  # The outputs exchanged without new conditions.
+            results(proof.reverse_dag(dag))  # The outputs exchanged without new conditions.
 
     def test_the_node_limit_counts_used_nodes(self):
         """F26-015: a statement with 64 nodes in each direction. Between them, the encoding has unused nodes."""
@@ -732,7 +728,7 @@ class RegionPorts(Folder):
         region, = case.regions
         plan = case.planner.divide(region["id"])
         self.assertIsNotNone(plan)
-        return case, plan, case.planner.measured(plan)[0]
+        return case, plan, case.planner.measured(plan)
 
     @staticmethod
     def copy(doc):
@@ -769,8 +765,9 @@ class RegionPorts(Folder):
         """The new arm reads two values and the old arm one. The planner does not guess."""
         case, _ = fx.extract((arm("%d = G_AND %y, %x", "%r = G_ADD %d, #0"),
                               arm("%d = G_AND %x, %y\n%e = G_XOR %y, %y", "%r = G_ADD %d, %e")))
-        region, = case.regions
-        self.assertIsNone(case.planner.divide(region["id"]))
+        self.assertEqual(len(case.regions), 2)
+        for region in case.regions:
+            self.assertIsNone(case.planner.divide(region["id"]))
 
     def test_the_checker_derives_the_port(self):
         case, plan, closed = self.divided(self.UREM)
@@ -877,7 +874,7 @@ class RegisterOverlap(Pairs):
                           for n in self.cases() if n != "same"})
         self.assertEqual((rows["same"]["status"], rows["same"]["scope"]), ("PROVED", "Function"))
         for x in region_replay.strict(out)["manifests"]:
-            name = x["evidence"].split("-", 1)[1]
+            name = Path(x["evidence"]).name.split("-", 1)[1]
             self.assertEqual(x.get("function") is not None, name == "same", x)
 
     def test_evidence_of_the_earlier_rule_fails(self):
@@ -967,7 +964,7 @@ class DefinedResults(Pairs):
                 self.assertNotEqual(rows[name]["status"], "PROVED")
                 self.assertIn("missing-rank", rows[name]["function"]["reason"])
         for x in region_replay.strict(out)["manifests"]:
-            name = x["evidence"].split("-", 1)[1]
+            name = Path(x["evidence"]).name.split("-", 1)[1]
             self.assertEqual((x.get("function") or {}).get("status") == "PROVED", name in self.PROVED, x)
 
     def test_the_checker_rejects_a_wrong_claim(self):
@@ -1272,16 +1269,14 @@ runpy.run_path(%r, run_name="__main__")
         return "\n".join([*lines, *(f"{n}:_(i1) = G_FREEZE {r}" for n, r in freezes.items()), "ret " + ", ".join(outputs), ""])
 
     @staticmethod
-    def results(side, x):
-        """The results in `ChoiceProgram`: a value for each definition, and a value for each freeze of poison."""
+    def constraints(side, poison):
+        """Equalities shared by all outputs. Every fresh symbol is independent."""
         freezes, outputs = side
-        found = set()
-        for u, v, *coins in itertools.product((0, 1), repeat=4):
-            values = {"%x": x, "%u": u, "%v": v}
-            for (name, read), coin in zip(freezes.items(), coins):
-                values[name] = coin if values[read] is None else values[read]
-            found.add(tuple(values[n] for n in outputs))
-        return found
+        values = {"%x": None if poison else "%x", "%u": "%u", "%v": "%v"}
+        for name, read in freezes.items():
+            values[name] = values[read] or name
+        terms = [values[n] for n in outputs] + ["%x"]
+        return {(i, j) for i, a in enumerate(terms) for j, b in enumerate(terms) if i < j and a == b}
 
     def test_each_small_statement_agrees_with_the_choice_model(self):
         import frozen
@@ -1289,7 +1284,7 @@ runpy.run_path(%r, run_name="__main__")
         exec(self.EARLIER.replace("import frozen, inspect", "").replace("vars(frozen)", "earlier"),
              dict(frozen=frozen, inspect=inspect, earlier=earlier))
         sides = list({self.text(s): s for s in self.sides()}.values())
-        table = {self.text(s): [self.results(s, x) for x in (0, 1, None)] for s in sides}
+        table = {self.text(s): [self.constraints(s, poison) for poison in (False, True)] for s in sides}
 
         def shared(side):
             reads = [r for r in side[0].values() if r in ("%u", "%v")]
@@ -1298,7 +1293,7 @@ runpy.run_path(%r, run_name="__main__")
         for old, new in itertools.product(sides, repeat=2):
             a, b = self.text(old), self.text(new)
             text = "inputs %x:_(i1)\n" + a + "=>\n" + b
-            want = "PROVED" if all(t <= s for s, t in zip(table[a], table[b])) else "REFUTED"
+            want = "PROVED" if all(s <= t for s, t in zip(table[a], table[b])) else "REFUTED"
             if shared(old) or shared(new):
                 counts["refused"] += 1
                 with self.assertRaisesRegex(Unsupported, self.REASON):

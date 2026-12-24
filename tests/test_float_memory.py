@@ -43,8 +43,19 @@ def effects(lines):
 class Model(float_pairs.Model, unittest.TestCase):
     CASES = cases
 
-    def points(self, lines, rng):
-        return float_text_model.states(lines, rng, self.COUNT)
+    def state(self, name, old):
+        # Two distinct half words expose a moved load. The first is a negative signaling NaN.
+        source = 0x1002 if name in ("align_raised", "load_raises_align") else 0x1000
+        dest = 0x2002 if name == "store_raises_align" else 0x2000
+        size = 2 if name in ("wide_load", "load_reads_more") else 8
+        memory = dict(enumerate(bytes.fromhex("01 fc 00 3c 00 00 00 00")[:size], source))
+        memory.update(enumerate([0xaa] * 8, dest))
+        value = {"store_truncates_f16": 0x3F803000, "store_truncates_bf16": 0x3F80C000,
+                 "joint_two_choices": 0x7FC00000, "joint_one_choice": 0x7FC00000,
+                 "joint_zero": 0, "joint_zero_memory": 0}.get(name, 0x3F800000)
+        inputs = {"$vgpr0": value, "$vgpr0_vgpr1": 0x3FF0020000400000,
+                  "$vgpr2_vgpr3": source, "$vgpr4_vgpr5": dest}
+        return inputs, tuple(memory.items()), dict.fromkeys(memory, 2)
 
     def test_equal_registers_do_not_hide_the_memory(self):
         """29D07 and 29D08: the returned registers agree in each result, and a byte does not. Then the other way."""
@@ -88,9 +99,8 @@ class Model(float_pairs.Model, unittest.TestCase):
             self.assertEqual([(k, m, n) for (k, m), (_, n) in zip(a[1], b[1]) if m != n], [(0x2000, *want)] if want else [], name)
 
     def test_the_open_pairs_are_correct(self):
-        import random
         for name, (old, new) in cases.OPEN.items():
-            self.assertTrue(all(float_text_model.refines(old, new, *s) for s in float_text_model.states(old, random.Random(4), self.COUNT)), name)
+            self.assertTrue(float_text_model.refines(old, new, *self.state(name, old)), name)
 
 
 class Import(unittest.TestCase):

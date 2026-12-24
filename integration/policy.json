@@ -5,8 +5,7 @@
   "comparison": {
     "status": "provisional",
     "minimumPairs": 5,
-    "confidence": 0.95,
-    "pairedMethod": "paired bootstrap by workload family",
+    "pairedMethod": "paired differences with observed range",
     "maxThroughputLoss": 0.05,
     "maxP95Increase": 0.10,
     "maxPeakRSSIncrease": 0.10,
@@ -18,7 +17,7 @@
     "maxPerFileByteIncrease": 0,
     "campaignSeconds": 180,
     "workers": 16,
-    "seeds": [17, 29],
+    "parallelRounds": 2,
     "heldOutFamilies": []
   }
 }

@@ -174,6 +174,11 @@ def follow(program, entry, coins=None, limit=100000, good=examined):
     `LookupError` if the run repeats a state or is too long, because the kernel needs its end.
     """
     from region_choice import jump, run_one
+    from region_program import location
+    from worker import current_inputs, require
+    expected = {location(name): v for name, v in current_inputs().items()}
+    require(len(entry) == len(expected) and {r: v for (_, r), v in entry.items()} == expected,
+            "wrong execution entry")
     at, regs, seen = 0, dict(entry), set()
     for n in range(limit if coins is None else len(coins)):
         row = [] if coins is None else coins[n]

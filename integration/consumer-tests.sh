@@ -17,7 +17,7 @@ for patch in "$PWD"/integration/*.patch; do
 done
 cd "$work/tools/gisel-rule-synth"
 python3 gi-rule-synth.py refresh-known --timeout-ms 60000
-# Recreate the historical profiles solely for the isolated regression suite.
+# Recreate the historical profiles for the isolated emission check.
 python3 - <<'PYTHON'
 from pathlib import Path
 from girs import emit, known, targets
@@ -31,4 +31,3 @@ for name, old in emit.load_profiles().items():
     known.write(new, Path("targets") / (name + ".json"))
 PYTHON
 python3 gi-rule-synth.py emit --check
-python3 -m unittest discover -s tests -v

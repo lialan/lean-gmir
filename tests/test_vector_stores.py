@@ -12,7 +12,7 @@ import region_memory
 import test_memory
 import test_memory_forms
 import vector_store_cases
-from byte_model import ModelPairs, select
+from byte_model import ModelPairs, run, select
 
 
 class Layout(ModelPairs, unittest.TestCase):
@@ -29,7 +29,8 @@ class Layout(ModelPairs, unittest.TestCase):
     def test_only_the_next_bytes_are_different(self):
         """The larger vector has the same lanes 0 and 1."""
         inputs, memory = self.witness("neighbour")
-        self.assertTrue({a - inputs["$vgpr0_vgpr1"] for _, a in memory["probes"]} <= {2, 3}, memory)
+        changed = self.changed_bytes("neighbour", run)
+        self.assertTrue(changed and {a - inputs["$vgpr0_vgpr1"] for _, a in changed} <= {2, 3}, memory)
 
     def test_a_smaller_effect_is_rejected(self):
         """28A14: the range, the alignment and each lane of the vector store are a part of the evidence."""
@@ -67,6 +68,8 @@ class Layout(ModelPairs, unittest.TestCase):
 class Effects(ModelPairs, unittest.TestCase):
     """28A14: a new vector store, and each form without a model."""
     TABLE, IDS = vector_store_cases, ("28A14.store",)
+    # LLVM requires exactly one MMO for a generic store. Exercise the negative importer cases separately.
+    ILLEGAL = ("gap_two", "gap_two_new")
     REASON = dict(volatile="volatile-effect", atomic="atomic-effect", nontemporal="unmodeled-memory-attribute",
                   two="multiple-memory-operands")
 
@@ -80,7 +83,8 @@ class Effects(ModelPairs, unittest.TestCase):
             inputs, memory = self.witness(name)
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
             first = 0 if name == "new_store" else 4
-            self.assertTrue({a - inputs["$vgpr0_vgpr1"] for _, a in memory["probes"]} <= set(range(first, 8)), memory)
+            changed = self.changed_bytes(name, run)
+            self.assertTrue(changed and {a - inputs["$vgpr0_vgpr1"] for _, a in changed} <= set(range(first, 8)), memory)
 
 
 class Reader(unittest.TestCase):

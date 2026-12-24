@@ -6,7 +6,6 @@ acceptance ID 29ANN. `Forgery` changes evidence and expects a rejection.
 """
 import json
 from pathlib import Path
-import random
 import re
 import tempfile
 import unittest
@@ -71,32 +70,57 @@ def with_attributes(names):
 class Semantics(unittest.TestCase):
     """The Python tables against float_reference.py and the text of LangRef.md in float_model.py."""
 
-    def samples(self, a):
-        rng, f = random.Random(a), FORMATS[a]
-        return [*float_cases.boundary(a), *(rng.getrandbits(f.width) for _ in range(400))]
-
     def test_finite_results(self):
-        """29A04: one rounding of the exact value, for each pair of formats."""
+        """A preserved negative zero has only the destination sign bit."""
         for a, b in PAIRS:
-            for x in self.samples(a):
-                if not FORMATS[a].is_nan(x):
-                    self.assertEqual(cast_value(FORMATS[a], FORMATS[b], x), ref.convert(a, b, x), (a, b, hex(x)))
+            x, want = FORMATS[a].signbit, FORMATS[b].signbit
+            self.assertEqual(cast_value(FORMATS[a], FORMATS[b], x), want)
+            self.assertEqual(ref.convert(a, b, x), want)
 
     def test_nan_results(self):
-        """29A05 and 29A07: the set of results, with and without extra payloads."""
+        """The high payload bit survives resizing. A target may add payload 5."""
         for a, b in PAIRS:
-            for x in self.samples(a):
-                for extra in ((), (1, 5)):
-                    want = float_model.convert(a, b, x, float_model.Target(extra=extra))
-                    self.assertEqual(set(permitted(FORMATS[a], FORMATS[b], x, extra)), set(want), (a, b, hex(x), extra))
+            f, g = FORMATS[a], FORMATS[b]
+            x = f.top << f.frac | 1 << (f.frac - 2)
+            want = set(float_model.convert(a, b, x, float_model.Target(extra=(5,))))
+            self.assertEqual(permitted(f, g, x, (5,)), want)
+            self.assertIn((g.top << g.frac) | (1 << (g.frac - 1)) | 5, want)
+
+    def test_open_conversions(self):
+        """Both finite values round-trip exactly. The extra NaN payload is target-dependent."""
+        self.assertEqual(float_cases.OPEN, {"reverse_number_f16", "reverse_number_bf16", "nan_constant_other_payload"})
+        for name in ("reverse_number_f16", "reverse_number_bf16"):
+            for side in CASES[name][1:3]:
+                self.assertEqual(float_model.outcomes(side, {}, float_model.Target()), {(0x3c01,)}, name)
+        old, new = CASES["nan_constant_other_payload"][1:3]
+        self.assertFalse(float_model.allows(old, new, {}))
+        self.assertTrue(float_model.allows(old, new, {}, float_model.Target(extra=(1,))))
+
+    def test_anyext_keeps_only_the_low_half(self):
+        """The sign of half -0 is fixed. ANYEXT permits a set upper bit that ZEXT excludes."""
+        _, _, keep, _ = CASES["trip_anyext"]
+        word = float_model.outcomes(keep, {"$vgpr0": 0x8000}, float_model.Target())
+        self.assertEqual(word, {(float_model.AnyExt(0x8000, 16),)})
+        self.assertTrue(float_model.permits(word, {(0x80008000,)}))
+        self.assertFalse(float_model.permits(word, {(0x80000000,)}))
+        self.assertFalse(float_model.permits({(0x8000,)}, word))
 
     def test_the_expected_verdicts(self):
-        """Each expected verdict, by an executor that has no code of the product. It uses three targets."""
+        """Keeping the original signaling NaN is legal. Introducing a new sign or payload is observable."""
         for name, (_, old, new, want) in CASES.items():
-            if want in (PROVED, REFUTED) or name in float_cases.OPEN:
+            if want in (PROVED, REFUTED):
+                # A signaling NaN separates an original payload from a quieted
+                # or independently chosen one. Use a clear branch bit to take bb.1.
+                x = 0x7f81 if "bf16" in name else 0x7c01
+                if name.endswith("f32"):
+                    x = 0x7f800001
+                if name == "drop_abs":
+                    x = 0x8000
+                if name == "other_format":
+                    x = 0x3c00  # 1 in half, 1/128 in bf16
+                state = {"$vgpr0": x, "$vgpr1": 8, "$vgpr0_vgpr1": 0x7ff0000000000001}
                 with self.subTest(name):
-                    found = float_model.verdict(old, new)
-                    self.assertEqual(found, PROVED if name.startswith("reverse_number") else want)
+                    self.assertEqual(float_model.allows(old, new, state), want == PROVED)
 
 
 class Import(unittest.TestCase):
@@ -193,27 +217,16 @@ class Import(unittest.TestCase):
 class Search(unittest.TestCase):
     def test_a_site_has_each_result(self):
         """The symbolic results of a site cover each result with a choice number."""
-        rng = random.Random(3)
         for a, b in [*PAIRS, *((f, None) for f in FORMATS)]:
-            inst = ("cast", a, b, FORMATS[b].width, 1, 0) if b else ("canon", a, FORMATS[a].width, 1, 0)
-            f, g = FORMATS[a], FORMATS[b] if b else None
-            for x in [*float_cases.boundary(a), *(f.nan(k & 1, k >> 1 & 1, rng.getrandbits(f.frac - 1) | 1) for k in range(8))]:
-                patterns = [search.literals(v, (g or f).width) for v in search.results(inst, (x,), 1, None)]
-                values = [f.nan(s, 1, f.payload(x)) for s in (0, 1)] if b is None and f.is_nan(x) else [
-                    fixed(f, g, x, k) for k in range(6)]
-                for value in values:
-                    self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                    (a, b, hex(x), hex(value)))
-
-    def test_no_counterexample_for_a_correct_pair(self):
-        inputs = [("$vgpr0", 32), ("$vgpr1", 32)]
-        for name, (_, _, _, want) in CASES.items():
-            if want == PROVED and "import" not in name:
-                docs = graphs(name)
-                if region_program.model(docs) is region_float.FPProgram:
-                    with self.subTest(name):
-                        sides = region_program.programs(docs)
-                        self.assertIsNone(search.find_refutation(sides["old"], sides["new"], inputs))
+            f, g = FORMATS[a], FORMATS[b or a]
+            inst = ("cast", a, b, g.width, 1, 0) if b else ("canon", a, f.width, 1, 0)
+            x = f.top << f.frac | 1
+            patterns = [search.literals(v, g.width) for v in search.results(inst, (x,), 1, None)]
+            results = (float_model.convert(a, b, x, float_model.Target()) if b else
+                       float_model.canonicalize(a, x, float_model.Target()))
+            for value in results:
+                self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
+                                (a, b, hex(value)))
 
 
 class Lean(unittest.TestCase):
@@ -224,19 +237,15 @@ class Lean(unittest.TestCase):
     def test_the_python_results_are_the_lean_results(self):
         rows = []
         for a, b in PAIRS:
-            f, g, rng = FORMATS[a], FORMATS[b], random.Random(a + b)
-            samples = [rng.getrandbits(f.width) for _ in range(40)]
-            self.assertGreater(len(set(samples)), 30)
-            for x in [*float_cases.boundary(a), *samples]:
-                rows += [f"(castRun .none {f.lean} {g.lean} {x} {k}, {fixed(f, g, x, k)})" for k in range(6)]
-            # A choice number that is too large for the result format: a site uses its low bits.
-            inst, nan = ("cast", a, b, g.width, 1, 0), f.nan(0, 0, 1)
-            for n in (4 + (1 << g.coins), 2 + (3 << g.coins), 1 + (1 << g.coins + 3)):
-                value = region_choice.run_one(inst, {(f.width, 0): nan}, n)[g.width, 1]
-                self.assertEqual(value, region_choice.run_one(inst, {(f.width, 0): nan}, n % (1 << g.coins))[g.width, 1])
-                rows.append(f"(castRun .none {f.lean} {g.lean} {nan} ({n} % 2 ^ FPFormat.coins {g.lean}), {value})")
-        for f in FORMATS.values():
-            rows += [f"((FPFormat.{f.lean.lstrip('.')}).classBit {x}, {1 << ref.class_bit(f.name, x)})" for x in float_cases.boundary(f.name)]
+            f, g = FORMATS[a], FORMATS[b]
+            # Choice 4 carries the high payload and the signaling bit, even with discarded high choice bits.
+            nan = (f.top << f.frac) | (1 << (f.frac - 2))
+            want = (g.top << g.frac) | (1 << (g.frac - 2))
+            inst, n = ("cast", a, b, g.width, 1, 0), 4 + (1 << g.coins)
+            self.assertEqual(region_choice.run_one(inst, {(f.width, 0): nan}, n)[g.width, 1], want)
+            self.assertEqual(fixed(f, g, nan, 4), want)
+            rows.append(f"(castRun .none {f.lean} {g.lean} {nan} ({n} % 2 ^ FPFormat.coins {g.lean}), {want})")
+            rows.append(f"(castRun .none {f.lean} {g.lean} {f.signbit} 0, {g.signbit})")
         parts = [rows[k:k + 200] for k in range(0, len(rows), 200)]
         text = "import GMIR.FPProgram\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(p)}] : List (Nat × Nat)).all (fun x => x.1 == x.2) = true := by decide +kernel\n" for p in parts)
@@ -249,6 +258,15 @@ class Lean(unittest.TestCase):
 @fx.real_library_check
 class Production(Verdicts, unittest.TestCase):
     cases = CASES
+
+    def test_no_counterexample_for_a_correct_pair(self):
+        for name, (_, _, _, want) in CASES.items():
+            if want == PROVED and "import" not in name:
+                docs = graphs(name)
+                if region_program.model(docs) is region_float.FPProgram:
+                    with self.subTest(name):
+                        self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                        self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""

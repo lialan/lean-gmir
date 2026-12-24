@@ -2,7 +2,6 @@
 from collections import Counter
 from math import ceil, isfinite
 import os
-import random
 import statistics
 
 from candidates import proof_identity
@@ -25,27 +24,24 @@ def losses(pairs):
 def assess(pairs, policy):
     require(len(pairs) >= policy["minimumPairs"], "missing pairs")
     for pair in pairs:
-        require(sorted(pair["order"]) == ["lean","oracle"], "incomplete pair")
+        require(pair["order"] == ["oracle","lean"], "incomplete pair")
         for arm in pair["order"]:
             for key in ("wallSeconds","maxProcessRSSKiB"):
                 v = pair[arm][key]
                 require(type(v) in (float,int) and isfinite(v) and v > 0, "invalid measurement")
 
-    rng = random.Random(policy["seeds"][0])
-    samples = [losses(rng.choices(pairs, k=len(pairs))) for _ in range(5000)]
-    tail = round((1-policy["confidence"]) * len(samples) / 2)
+    individual = [losses([pair]) for pair in pairs]
     keys = ["maxThroughputLoss", "maxP95Increase", "maxPeakRSSIncrease"]
     results = {}
-    for key, point, draws in zip(keys, losses(pairs), zip(*samples), strict=True):
-        ordered = sorted(draws)
-        lo, hi = ordered[tail], ordered[-tail-1]
+    for key, point, values in zip(keys, losses(pairs), zip(*individual), strict=True):
+        lo, hi = min(point, *values), max(point, *values)
         limit = policy[key]
         verdict = "outside" if lo > limit else "within" if hi <= limit else "inconclusive"
-        results[key] = dict(estimate=point, interval=[lo,hi], limit=limit, verdict=verdict)
+        results[key] = dict(estimate=point, observedRange=[lo,hi], limit=limit, verdict=verdict)
     return results
 
 
-def check_group(name, group, rows, policy, rng, replay):
+def check_group(name, group, rows, policy, replay):
     expected = digest(rows)
     branches = sum(len(ds) for _,ds in rows)
     roles = Counter(r["role"] for r,_ in rows)
@@ -59,7 +55,7 @@ def check_group(name, group, rows, policy, rng, replay):
     require(replay["kernelProofs"] == pending and replay["registryQueries"] == branches - pending,
             "unexpected proof coverage")
     for p in pairs:
-        require(p["order"] == rng.sample(["oracle","lean"],2), "changed pair order")
+        require(p["order"] == ["oracle","lean"], "changed pair order")
         oracle, lean = p["oracle"], p["lean"]
         for arm, fields in [(oracle, ["seconds"]),
                             (lean, ["seconds","initSeconds","replaySeconds","kernelSeconds"])]:
@@ -84,13 +80,11 @@ def run():
     require(threads > 0 and canonical(report) == canonical(expected), "stale timing")
     require(report["results"].keys() == COUNTS.keys(), "missing catalog")
     output = {}
-    rng = random.Random(policy["seeds"][0])
-    # The timing runner shares one RNG across catalogs. JSON sorts the keys.
     for name in COUNTS:
         group = report["results"][name]
         rows = workload(name)
         # Agreement across repetitions would also accept the same forged digest in every pair.
-        check_group(name, group, rows, policy, rng, kernel(rows))
+        check_group(name, group, rows, policy, kernel(rows))
         output[name] = assess(group["pairs"],policy)
         for arm in ("oracle","lean"):
             mean = group["summary"][arm]["mean"]

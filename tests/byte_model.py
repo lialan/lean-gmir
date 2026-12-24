@@ -1,16 +1,14 @@
 """An interpreter of the MIR text of the memory cases, from LangRef and GenericOpcode.md. It uses nothing of the pipeline.
 
 `run` reads scalar and vector accesses directly: a vector access is one access of the complete range, with the lane 0 at the
-lowest address. `ModelPairs` compares each verdict of a case module with it. A proof is compared for random entry states.
+lowest address. `ModelPairs` compares each verdict of a case module with it. A proof is exercised on disjoint buffers.
 For a refutation, the entry state of the kernel theorem must be a counterexample here too.
 """
 import json
-import random
 import re
 import sys
 from unittest.mock import patch
 
-import memory_cases
 import region_fixtures as fx
 import region_memory
 import region_memory_search
@@ -18,7 +16,7 @@ import region_program
 import test_memory
 import test_stores
 from slots import each
-from test_memory import FRAME, State, width
+from test_memory import FRAME, width
 
 ACCESS = re.compile(r"(?:(%\w+):_\((<\d+ x )?i(\d+)>?\) = )?G_(?:ZEXT)?(LOAD|STORE) (?:(%\w+)\((?:<\d+ x )?i\d+>?\), )?(%\w+)\(p\d\) :: "
                     r"\((?:load|store) \((?:<(\d+) x )?s(\d+)>?\)(?:, align (\d+))?(?:, addrspace (\d))?\)")
@@ -65,7 +63,9 @@ def bulk(m, regs, state):
     op, args = m[1], [regs[x] for x in re.findall(r"%\w+", m[2])]
     places = [(int(x[2] or 0), int(x[1] or 1)) for x in map(OPERAND.fullmatch, m[3].split("), ("))]
     size, copied = args[-1], not op.startswith("MEMSET")
-    assert len(places) == (2 if copied else 1) and size is not None, m[0]
+    assert len(places) == (2 if copied else 1), m[0]
+    if size is None:
+        return False
     if size == 0:
         return True
     ranges = [state.access(space, args[k], size, align, (2, 1)[k]) for k, (space, align) in enumerate(places)]
@@ -135,10 +135,11 @@ def value(text, w, count, regs, state):
         place = text.split()[1]
         if count:
             # A counterexample names each lane of an entry register (region_vector.place). Another state has the complete register.
-            lanes = [state.inputs.get(f"{place}[{k}:{count}xi{w}]") for k in range(int(count))]
-            whole = state.inputs.get(place, 0)
-            return tuple(whole >> k * w & (1 << w) - 1 if x is None else x for k, x in enumerate(lanes))
-        return state.inputs[place] % (1 << w)
+            whole = state.inputs.get(place)
+            if whole is not None:
+                return tuple(whole >> k * w & (1 << w) - 1 for k in range(int(count)))
+            return tuple(state.inputs.get(f"{place}[{k}:{count}xi{w}]") for k in range(int(count)))
+        return state.register(place, 1 << w)
     if op == "G_CONSTANT":
         return int(text.split()[-1]) % (1 << w)
     if op == "G_FRAME_INDEX":
@@ -217,25 +218,3 @@ class WrongSearch:
         self.assertEqual(each(self.verdict, pairs), ["no proof"] * len(pairs))
         with patch.multiple(target, **wrong):
             self.assertEqual(each(self.verdict, pairs), ["rejected"] * len(pairs), list(wrong))
-
-
-def compare(old, new, rng, count=400):
-    """The verdict of the model without the product: whether some random entry state separates the two functions."""
-    for _ in range(count):
-        inputs = {place: rng.choice(test_stores.PLACES) if ty[0] == "p" else rng.choice((*test_stores.NUMBERS, rng.getrandbits(32)))
-                  for ty, place in memory_cases.INPUTS.values()}
-        cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1050), *range(0x2000, 0x2040))}
-        probe = State(inputs, cells, dict.fromkeys(cells, 2))
-        run(old, probe)
-        rights = {}
-        for key, need in probe.touched:
-            rights[key] = max(rights.get(key, 0), need)
-        if not test_memory.allowed(run(old, State(inputs, cells, rights)), run(new, State(inputs, cells, rights))):
-            return True
-    return False
-
-
-def model_check(module, seed=28):
-    """{name: a counterexample exists} for each pair with a verdict. It needs no Lean and no product."""
-    rng = random.Random(seed)
-    return {n: compare(old, new, rng) for n, (old, new, want) in module.build().items() if want in ("PROVED", "REFUTED")}

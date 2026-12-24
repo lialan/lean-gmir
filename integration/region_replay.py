@@ -22,7 +22,7 @@ from region_core.canon import RegionError, digest, expand, sha256
 from region_core import contract, evidence, schema
 from region_core.contract import observes_memory
 from region_core.graph.model import Graph, content_digest
-from worker import HEADER, run_tree
+from worker import HEADER, evaluate_for, run_tree
 
 SIDES = dict(old="before", new="after")
 # These pairing fields come from the request. The manifest repeats them.
@@ -202,6 +202,13 @@ class Adapter:
         except (region_program.Unsupported, RegionError) as exc:
             raise BindingError("composition.contexts[].region: " + str(exc)[:600]) from exc
 
+    def recorded_refutation(self, graphs, record, contract, manifest):
+        """Bind the replay entry to the manifest verified by region_core.check.prepare."""
+        demand(digest(record) == manifest["refutationHash"], "manifest.refutationHash")
+        inputs = record["inputs"]
+        return evaluate_for("replay-witness", inputs, lambda: self.refutation_check(
+            graphs, inputs, record["ends"], contract, record.get("memory")))
+
     def refutation_check(self, graphs, inputs, ends, contract, memory=None):
         """Let the kernel check the recorded ending of both functions again."""
         self.audit()
@@ -249,6 +256,7 @@ def function_key(request, graphs):
 def check_unbound(path, manifest):
     """Check a record without a contract. It states no result, but it names its capture and the trust of it."""
     schema.check(manifest, "EvidenceManifest/v1")
+    schema.check(manifest["budget"], "Budget/v2")
     capture = evidence.read(path, "capture.json", "Capture/v1")
     demand(digest(capture) == manifest["captureHash"], "manifest.captureHash")
     core.check_trust(capture, manifest)

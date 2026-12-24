@@ -52,7 +52,8 @@ def run(lines, state, picks):
 
     A function without S_ENDPGM returns each physical register that it writes. `picks` gives the high bits without a rule.
     """
-    picks, regs, at, block, came = iter(picks), {}, 0, None, None
+    trace = picks if isinstance(picks, test_memory.ChoiceTrace) else None
+    picks, regs, at, block, came = None if trace else iter(picks), {}, 0, None, None
 
     def ends(names):
         kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
@@ -63,6 +64,8 @@ def run(lines, state, picks):
         at += 1
         if line.startswith("bb."):
             came, block = block, line[:-1]
+            if trace:
+                picks = trace.enter(int(block[3:]))
             # All PHIs of a block read the registers before the block.
             before, new = dict(regs), {}
             while at < len(lines) and " = G_PHI " in lines[at]:
@@ -119,8 +122,7 @@ def run(lines, state, picks):
         w, op, args = bits(ty), re.search(r"COPY|G_[A-Z_]+", text)[0], [x for x in re.findall(r"%\w+", text)]
         if op == "COPY" and not args:
             place = text.split()[1]
-            # The offset of `index_register` is no input of memory_cases.py. It is small, so the access can be valid.
-            regs[name] = state.inputs.get(place, state.inputs["$vgpr6"] % 4 * 4) % (1 << w)
+            regs[name] = state.register(place, 1 << w)
             continue
         if op == "G_CONSTANT":
             regs[name] = int(text.split()[-1]) % (1 << w)
@@ -215,7 +217,7 @@ class Indexed(FormPairs, unittest.TestCase):
             source, target, _ = self.cases[name]
             doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
-            given = {**dict.fromkeys((p for _, p in form_cases.memory_cases.INPUTS.values()), 0), **doc["inputs"]}
+            given = doc["inputs"]
             rows = doc["memory"]["rows"]
             rights = {(s, a): level for s, first, size, level in rows for a in range(first, first + size)}
             cells = dict.fromkeys(rights, 0) | {(s, a): v for s, a, v in doc["memory"]["cells"]}
@@ -227,7 +229,7 @@ class Indexed(FormPairs, unittest.TestCase):
         """28B09: the counterexample of `index_value_only` has other bytes at p and at p + 4."""
         source, target, _ = self.cases["index_value_only"]
         doc = json.loads((self.evidence("index_value_only") / "refutation.json").read_bytes())
-        base = doc["inputs"].get("$vgpr0_vgpr1", 0)
+        base = doc["inputs"]["$vgpr0_vgpr1"]
         cells = {(s, a): v for s, a, v in doc["memory"]["cells"]}
         self.assertNotEqual(*([cells.get((0, base + at + k), 0) for k in range(4)] for at in (0, 4)))
 

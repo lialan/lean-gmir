@@ -8,8 +8,8 @@ windows, a plan for each old site, and the text of that statement:
   (`PlannedComposer.demands`). A window claims only these pairs, so a register
   whose unspecified bits nobody reads has no claim.
 * Each choice of the new side is an input, a coin. The plan gives each old
-  choice as an expression over the registers and the coins. Random values reject
-  most wrong plans, and `verify_batch` proves the statement.
+  choice as an expression over the registers and the coins. Symbolic refinement filters
+  the expressions and `verify_batch` proves the statement.
 * If a window has no plan, it grows over the unchanged instructions that define
   its inputs or read its results.
 
@@ -17,44 +17,373 @@ The result is a `Composition/v1` document with steps `planned`. The renderer in
 region_program.py makes the statement again from the two programs, and Lean
 compares it with the certificate. Nothing here is trusted.
 """
-import random
+
+from typing import NamedTuple
 
 from region_core import evidence
 from region_core.canon import sha256
-from region_core.exec import POISON
-from region_core.exec import Unsupported as NotExecutable
+from region_core.exec import POISON, Unsupported as NotExecutable
 from region_core.statement import limit_gap, render
 
 import fixed_point
+import float_ops
+from float_format import DOUBLE, HALF, SINGLE
 import region_compose
 import region_traps
-from region_choice import high_bits, is_site, plannable
+from region_choice import Exhausted, high_bits, is_site, plannable
 from region_compose import Failure, fail, literal, reads
 from region_float import floating
 from region_graph import Syntax
 from region_program import LOCATIONS, UP, can_trap, opcode, signature, target
-from region_semantics import function, traps
 
-VECTORS = 192       # Random assignments of the inputs for one window.
+WORK_LIMIT = "symbolic diagram work limit"
 NODES = 40          # The largest plan of one site, as a tree.
 ANCHORS = 6         # The largest number of unchanged instructions to try as the only planned step.
 STEPS = 4000        # The largest number of candidates for one window.
 
 
-class Terms:
-    """Interned expressions over the inputs of one window, with their values on random assignments."""
+class Variable(NamedTuple):
+    bit: int
+    group: int
+    serial: int
 
-    def __init__(self, seed=1):
-        self.ids, self.rows, self.widths, self.values = {}, [], [], []
-        self.random = random.Random(seed)
-        self.special = lambda w: ()     # More values of an input, for example the infinities of a format.
+
+class Logic:
+    """Reduced ordered binary decision diagrams. A word is (defined, low bits first).
+
+    Edges 0 and 1 are the constants. Interleave operands by bit position so carries
+    and equalities share subgraphs. The diagrams only guide search, never a verdict.
+    """
+
+    variable = Variable
+    work_limit = 2400000  # ITE results, including calls that reuse an existing node.
+
+    def __init__(self, limit=150000):
+        self.limit, self.serial = limit, 0
+        self.nodes = [None, None]
+        self.unique, self.cache = {}, {}
+
+    def node(self, key, lo, hi):
+        if lo == hi:
+            return lo
+        row = key, lo, hi
+        if row not in self.unique:
+            if len(self.nodes) >= self.limit:
+                raise Exhausted("symbolic bit diagram limit")
+            self.unique[row] = len(self.nodes)
+            self.nodes.append(row)
+        return self.unique[row]
+
+    def fresh(self, w, defined=True, group=1):
+        self.serial += 1
+
+        def var(i):
+            # Keep choice parameters next to the input bits at each carry,
+            # even though they have different quantifiers.
+            return self.node(self.variable(bit=i, group=group, serial=self.serial), 0, 1)
+        return 1 if defined else var(-1), tuple(var(i) for i in range(w))
+
+    def ite(self, c, x, y):
+        if c == 1 or x == y:
+            return x
+        if c == 0:
+            return y
+        if x == 1 and y == 0:
+            return c
+        args = c, x, y
+        if args not in self.cache:
+            top = min(self.nodes[n][0] for n in args if n > 1)
+
+            def branch(k):
+                return self.ite(*(self.nodes[n][k] if n > 1 and self.nodes[n][0] == top else n for n in args))
+            result = self.node(top, branch(1), branch(2))
+            if len(self.cache) >= self.work_limit:
+                raise Exhausted(WORK_LIMIT)
+            self.cache[args] = result
+        return self.cache[args]
+
+    def neg(self, x):
+        return self.ite(x, 0, 1)
+
+    def both(self, x, y):
+        return self.ite(x, y, 0)
+
+    def either(self, x, y):
+        return self.ite(x, 1, y)
+
+    def xor(self, x, y):
+        return self.ite(x, self.neg(y), y)
+
+    def all(self, bits):
+        out = 1
+        for bit in bits:
+            out = self.both(out, bit)
+            if not out:
+                break
+        return out
+
+    def any(self, bits):
+        return self.neg(self.all(self.neg(b) for b in bits))
+
+    def support(self, bits):
+        """The variables on which these bits depend."""
+        pending, seen = list(bits), set()
+        while pending:
+            n = pending.pop()
+            if n > 1 and n not in seen:
+                seen.add(n)
+                key, lo, hi = self.nodes[n]
+                yield key
+                pending.extend((lo, hi))
+
+    def forall(self, variables, formula):
+        """Eliminate all source coins, retaining the shared entry and the target coins."""
+        saved = {0: 0, 1: 1}
+
+        def visit(n):
+            if n not in saved:
+                key, lo, hi = self.nodes[n]
+                a, b = visit(lo), visit(hi)
+                saved[n] = self.both(a, b) if key in variables else self.node(key, a, b)
+            return saved[n]
+        return visit(formula)
+
+    def model(self, condition):
+        """Decode a satisfying path. Variables outside it are unconstrained."""
+        if not condition:
+            return None
+        assignment = set()
+        while condition > 1:
+            key, lo, hi = self.nodes[condition]
+            if not lo:
+                assignment.add(key)
+            condition = lo or hi
+
+        def bit(n):
+            while n > 1:
+                key, lo, hi = self.nodes[n]
+                n = hi if key in assignment else lo
+            return n
+
+        def value(word):
+            ok, bits = word
+            return sum(bit(x) << i for i, x in enumerate(bits)) if bit(ok) else None
+        return value
+
+    @staticmethod
+    def lit(w, value):
+        return int(value is not None), tuple((value or 0) >> i & 1 for i in range(w))
+
+    def mux(self, c, a, b):
+        return self.ite(c, a[0], b[0]), tuple(self.ite(c, x, y) for x, y in zip(a[1], b[1], strict=True))
+
+    def equal(self, a, b):
+        if a == b:
+            return 1
+        pairs = [(x, y) for x, y in zip(a, b, strict=True) if x != y]
+        if any(x == self.neg(y) for x, y in pairs):
+            return 0
+        return self.all(self.ite(x, y, self.neg(y)) for x, y in reversed(pairs))
+
+    def differs(self, a, b):
+        return self.both(a[0], self.neg(self.both(b[0], self.equal(a[1], b[1]))))
+
+    def add(self, a, b, sub=False):
+        carry, result = int(sub), []
+        for x, y in zip(a, b, strict=True):
+            y = self.neg(y) if sub else y
+            diff = self.xor(x, y)
+            result.append(self.xor(diff, carry))
+            carry = self.ite(diff, carry, x)
+        return tuple(result), self.neg(carry) if sub else carry
+
+    def multiply(self, a, b):
+        w = len(a)
+        bits = (0,) * w
+        for i, bit in enumerate(b):
+            if bit:
+                term = (0,) * i + tuple(self.both(bit, x) for x in a[:w - i])
+                bits = self.add(bits, term)[0]
+        return bits
+
+    def divide(self, a, b):
+        """Unsigned restoring division. The caller handles a trapping divisor."""
+        w = len(a)
+        rem, quotient = (0,) * w, []
+        for bit in reversed(a):
+            extended = (bit, *rem)
+            diff, borrow = self.add(extended, (*b, 0), True)
+            rem = self.mux(borrow, (1, extended), (1, diff))[1][:w]
+            quotient.append(self.neg(borrow))
+        return tuple(reversed(quotient)), rem
+
+    def from_integer(self, f, op, word):
+        """Normalize at the leading set bit and round to nearest, ties to even."""
+        ok, x = word
+        sign = x[-1] if op == "G_SITOFP" else 0
+        mag = self.mux(sign, (ok, self.add((0,) * len(x), x, True)[0]), word)[1]
+        result = self.lit(f.width, 0)
+        for i, bit in enumerate(mag):
+            if not bit:
+                continue
+            exp = min(f.top, f.bias + i)
+            value = self.lit(f.width - 1, exp << f.frac)[1]
+            if exp < f.top:
+                cut = i - f.frac
+                frac = (0,) * max(0, -cut) + mag[max(0, cut):i]
+                up = self.both(mag[cut - 1], self.any((*mag[:cut - 1], mag[cut]))) if cut > 0 else 0
+                value = self.add(frac + value[f.frac:], (up,) + (0,) * (f.width - 2))[0]
+            result = self.mux(bit, (1, (*value, sign)), result)
+        return ok, result[1]
+
+    def to_integer(self, w, op, word):
+        """Truncate a finite significand toward zero. Out-of-range results are poison."""
+        ok, bits = word
+        f = {16: HALF, 32: SINGLE, 64: DOUBLE}.get(len(bits))
+        if f is None:
+            raise NotExecutable(op)
+        exp, sign = bits[f.frac:-1], bits[-1]
+        result = self.lit(w, 0)
+        for i in range(min(w, f.top - f.bias)):
+            match = self.equal(exp, self.lit(len(exp), f.bias + i)[1])
+            frac = (0,) * max(0, i - f.frac) + bits[max(0, f.frac - i):f.frac]
+            result = self.mux(match, (1, (*frac, 1, *((0,) * (w - i - 1)))), result)
+        mag = result[1]
+        limit = self.lit(len(exp), min(f.top, f.bias + w))[1]
+        small = self.add(exp, limit, True)[1]
+        if op == "G_FPTOSI":
+            fits = self.either(self.neg(mag[-1]), self.both(sign, self.neg(self.any(mag[:-1]))))
+        else:
+            fits = self.neg(self.both(sign, self.any(mag)))
+        return self.all((ok, small, fits)), self.mux(sign, (1, self.add((0,) * w, mag, True)[0]), result)[1]
+
+    def operation(self, w, name, args):
+        """Bit transfer for a deterministic instruction. Unsupported operators have no model here."""
+        op, flags, outs, slot = signature(name, w, len(args[0][1]))
+        ok = self.all(x[0] for x in args)
+        a, *rest = [x[1] for x in args]
+        b = rest[0] if rest else ()
+        binary = {"G_AND": self.both, "G_OR": self.either, "G_XOR": self.xor}
+        if op in ("G_ADD", "G_SUB", "G_UADDO", "G_USUBO") and set(flags) <= {"nuw", "nsw"}:
+            sub = op in ("G_SUB", "G_USUBO")
+            bits, overflow = self.add(a, b, sub)
+            if "nuw" in flags:
+                ok = self.both(ok, self.neg(overflow))
+            if "nsw" in flags:
+                changed = self.xor(a[-1], bits[-1])
+                unlike = self.xor(a[-1], b[-1])
+                ok = self.both(ok, self.neg(self.both(changed, unlike if sub else self.neg(unlike))))
+            return ok, (overflow,) if slot else bits
+        if op == "G_OR" and flags == ("disjoint",):
+            ok = self.both(ok, self.neg(self.any(map(self.both, a, b))))
+        elif flags:
+            raise NotExecutable(name)
+        if op in ("G_SITOFP", "G_UITOFP"):
+            return self.from_integer({16: HALF, 32: SINGLE, 64: DOUBLE}[w], op, args[0])
+        if op in ("G_FPTOSI", "G_FPTOUI"):
+            return self.to_integer(w, op, args[0])
+        if op in ("G_FCMP:oeq", "G_FCMP:olt", "G_FCMP:ogt"):
+            frac = float_ops.FRACTION[len(a)]
+            nan = self.any(self.both(self.all(x[frac:-1]), self.any(x[:frac])) for x in (a, b))
+            equal = self.either(self.equal(a, b), self.neg(self.any((*a[:-1], *b[:-1]))))
+            if op == "G_FCMP:oeq":
+                return ok, (self.both(equal, self.neg(nan)),)
+            less = self.ite(self.xor(a[-1], b[-1]), a[-1], self.xor(a[-1], self.add(a[:-1], b[:-1], True)[1]))
+            ordered = self.neg(self.either(nan, equal))
+            return ok, (self.both(ordered, less if op == "G_FCMP:olt" else self.neg(less)),)
+        if op.startswith("G_IS_FPCLASS:"):
+            frac = float_ops.FRACTION[len(a)]
+            mask = int(op.partition(":")[2])
+            exp, mant = a[frac:-1], self.any(a[:frac])
+
+            def signed(negative, positive):
+                return self.ite(a[-1], int(bool(mask & negative)), int(bool(mask & positive)))
+            nan = self.ite(a[frac - 1], int(bool(mask & 2)), mask & 1)
+            top = self.ite(mant, nan, signed(4, 512))
+            tiny = self.ite(mant, signed(16, 128), signed(32, 64))
+            return ok, (self.ite(self.all(exp), top, self.ite(self.any(exp), signed(8, 256), tiny)),)
+        if op == "G_MERGE_VALUES":
+            return ok, tuple(bit for _, part in args for bit in part)
+        if op == "G_UNMERGE_VALUES":
+            return ok, a[w * slot:w * (slot + 1)]
+        if op in ("G_UADDSAT", "G_USUBSAT"):
+            sub = op == "G_USUBSAT"
+            bits, overflow = self.add(a, b, sub)
+            return ok, self.mux(overflow, (1, (int(not sub),) * w), (1, bits))[1]
+        if op in ("G_UADDE", "G_USUBE"):
+            sub = op == "G_USUBE"
+            bits, first = self.add(a, b, sub)
+            bits, second = self.add(bits, args[2][1] + (0,) * (len(bits) - 1), sub)
+            return ok, (self.either(first, second),) if slot else bits
+        if op in ("G_UDIV", "G_UREM", "G_UDIVREM"):
+            quotient, rem = self.divide(a, b)
+            return ok, rem if slot or op == "G_UREM" else quotient
+        if op in ("G_UMIN", "G_UMAX", "G_SMIN", "G_SMAX"):
+            if op.startswith("G_S"):
+                a, b = ((*x[:-1], self.neg(x[-1])) for x in (a, b))
+            less = self.add(a, b, True)[1]
+            return ok, self.mux(less if op.endswith("MIN") else self.neg(less), args[0], args[1])[1]
+        if op in binary:
+            return ok, tuple(map(binary[op], a, b))
+        if op in ("G_TRUNC", "G_SEXT", "G_ZEXT") or op.startswith("G_SEXT_INREG:"):
+            if op.startswith("G_SEXT_INREG:"):
+                a = a[:int(op.partition(":")[2])]
+            return ok, (a + (a[-1] if op.startswith("G_SEXT") else 0,) * w)[:w]
+        if op == "G_SELECT":
+            valid, bits = self.mux(a[0], args[1], args[2])
+            return self.both(args[0][0], valid), bits
+        if op.startswith("G_ICMP:") and w == 1:
+            pred = op[7:]
+            if pred in ("eq", "ne"):
+                eq = self.equal(a, b)
+                return ok, (eq if pred == "eq" else self.neg(eq),)
+            if pred[0] == "s":
+                a, b = ((*x[:-1], self.neg(x[-1])) for x in (a, b))
+            if pred[1:] in ("gt", "le"):
+                a, b = b, a
+            less = self.add(a, b, True)[1]
+            return ok, (self.neg(less) if pred.endswith("e") else less,)
+        if op in ("G_SHL", "G_LSHR", "G_ASHR"):
+            bits = a
+            for i, bit in enumerate(b):
+                k = min(1 << i, w)
+                other = (0,) * k + bits[:w - k] if op == "G_SHL" else bits[k:] + (bits[-1] if op == "G_ASHR" else 0,) * k
+                bits = self.mux(bit, (1, other), (1, bits))[1]
+            if w < 1 << len(b):
+                ok = self.both(ok, self.add(b, self.lit(len(b), w)[1], True)[1])
+            return ok, bits
+        if op == "G_MUL":
+            return ok, self.multiply(b, a) if max(a) < 2 else self.multiply(a, b)
+        raise NotExecutable(name)
+
+
+def constant_result(inst, known):
+    """Transfer a non-trapping instruction whose register operands are known constants."""
+    w, _, (_, name, _, args) = inst
+    logic = Logic()
+    words = [logic.lit(a[1], int(a[2], 16)) if a[0] == "lit" else logic.lit(a[2], known[a[2], a[1]]) for a in args]
+    try:
+        ok, bits = logic.operation(w, name, words)
+    except NotExecutable:
+        return None
+    if not ok:
+        return POISON
+    return sum(bit << i for i, bit in enumerate(bits))
+
+
+class Terms:
+    """Interned expressions and their symbolic bits over a window's inputs."""
+
+    def __init__(self):
+        self.ids, self.rows, self.widths, self.words = {}, [], [], []
+        self.logic = Logic()
 
     def node(self, w, *key):
         if (w, key) not in self.ids:
             self.ids[w, key] = len(self.rows)
             self.rows.append(key)
             self.widths.append(w)
-            self.values.append(self.evaluate(w, key))
+            self.words.append(self.transfer(w, key))
         return self.ids[w, key]
 
     def slot(self, w, old, new, coin=False):
@@ -67,25 +396,18 @@ class Terms:
     def op(self, w, name, *args):
         return self.node(w, "op", name, args)
 
-    def draw(self, w, coin):
-        top, pick = (1 << w) - 1, self.random.random()
-        if not coin and pick < 0.2:
-            return POISON
-        if pick < 0.6:
-            return self.random.choice((0, 1, top, top >> 1, 1 << w - 1, *self.special(w))) & top
-        return self.random.getrandbits(w)
-
-    def evaluate(self, w, key):
+    def transfer(self, w, key):
         if key[0] == "in":
-            return [self.draw(w, key[3]) for _ in range(VECTORS)]
+            return self.logic.fresh(w, key[3])
+        if key[0] == "parameter":
+            return self.logic.fresh(w)
         if key[0] == "lit":
-            return [key[1]] * VECTORS
-        _, name, args = key
-        op, flags, outs, slot = signature(name, w, self.widths[args[0]])
-        types = tuple(f"i{self.widths[a]}" for a in args)
-        run = function(op, flags, types, outs)
-        rows = zip(*(self.values[a] for a in args))
-        return [POISON if traps(op, types, row) else run(*row)[slot] for row in rows]
+            return self.logic.lit(w, key[1])
+        try:
+            return self.logic.operation(w, key[1], [self.words[a] for a in key[2]])
+        except NotExecutable:
+            # An opaque node only matches the same interned expression.
+            return self.logic.fresh(w, False)
 
     def atom(self, state, a):
         if a[0] == "lit":
@@ -100,7 +422,7 @@ class Terms:
         return self.op(w, expr[1], *(self.atom(state, a) for a in expr[3]))
 
     def refines(self, src, dst):
-        return all(a == POISON or a == b for a, b in zip(self.values[src], self.values[dst]))
+        return src == dst or not self.logic.differs(self.words[src], self.words[dst])
 
     def replace(self, term, table, memo):
         if term not in memo:
@@ -155,7 +477,7 @@ class Window:
         found += [k for k in observed if k not in own]
         return [k for k in dict.fromkeys(found) if self.constant(side, *k) is None]
 
-    def guess(self, value=None):
+    def pair_outside(self, value=None):
         """Pair the outside registers that only one side has. The code before the window must give the relation.
 
         `value` gives a number for the value of a register, if the caller knows one. Equal values are the first choice.
@@ -168,7 +490,7 @@ class Window:
             for w, a in list(left):
                 mates = [b for v, b in right if v == w and not (self.paired(w, a) and self.paired(w, b)) and (
                     not exact or value("old", (w, a)) == value("new", (w, b)) is not None)]
-                if mates:
+                if len(mates) == 1:
                     left.remove((w, a))
                     right.remove((w, mates[0]))
                     self.alias["old", w, a] = self.alias["new", w, mates[0]] = a, mates[0]
@@ -203,20 +525,40 @@ class Window:
         return state, coins, tracks
 
     def claim(self, src, dst):
-        """The mask that makes `src ⊑ dst` hold on the samples, and the new right side, or None."""
+        """The mask that makes `src ⊑ dst` hold on symbolic inputs, and the new right side, or None."""
         t = self.terms
-        for mask in self.masks:
-            table = {}
-            for k, (coin, operand) in enumerate(self.tracks):
-                if mask >> k & 1:
-                    table.setdefault(coin, operand)
-            after = t.replace(dst, table, {}) if table else dst
-            if t.refines(src, after):
-                return mask, src, after
-        return None
+        if t.refines(src, dst):
+            return 0, src, dst
+        if not self.tracks:
+            return None
+        # One selector per tracked freeze. Solve for a single substitution
+        # that works for every valuation of the rule inputs and coins.
+        logic = t.logic
+        selectors = logic.fresh(len(self.tracks), group=-1)
+        cache = {coin: logic.mux(bit, t.words[operand], t.words[coin])
+                 for bit, (coin, operand) in zip(selectors[1], self.tracks)}
+
+        def masked(x):
+            if x not in cache:
+                row = t.rows[x]
+                cache[x] = t.words[x] if row[0] != "op" else logic.operation(
+                    t.widths[x], row[1], [masked(a) for a in row[2]])
+            return cache[x]
+        try:
+            valid = logic.neg(logic.differs(t.words[src], masked(dst)))
+        except NotExecutable:
+            return None
+        inputs = {key for key in logic.support([valid]) if key.group != -1}
+        model = logic.model(logic.forall(inputs, valid))
+        if not model:
+            return None
+        mask = model(selectors)
+        table = {coin: operand for k, (coin, operand) in enumerate(self.tracks) if mask >> k & 1}
+        after = t.replace(dst, table, {})
+        return (mask, src, after) if t.refines(src, after) else None
 
     def defined(self, term):
-        return POISON not in self.terms.values[term]
+        return self.terms.words[term][0] == 1
 
     def express(self, term, state):
         """An expression over the old registers and the coins that `state` maps to `term`, or None."""
@@ -242,20 +584,65 @@ class Window:
             return ["op", row[1], w, args] if None not in args and plannable(row[1]) else None
         return walk(term)
 
-    def candidates(self, inst, state, read):
+    def literal(self, k, state, targets):
+        """Solve for constant source choices that refine all live outputs for every input."""
+        t, regs = self.terms, dict(state)
+        logic = t.logic
+        read = self.reader("old", regs)
+        valid, first, parameters = 1, None, set()
+        for index, inst in enumerate(self.olds[k:], k):
+            w, dst = target(inst)
+            if is_site(inst):
+                if inst[0] not in ("pick", "use"):
+                    return None
+                free = t.node(w, "parameter", index)
+                # Interleave parameter bits with operand bits for carries.
+                # Quantification depends on identity, independently of BDD order.
+                parameters.update(logic.support(t.words[free][1]))
+                if first is None:
+                    first = t.words[free]
+                value = free if inst[0] == "pick" else t.op(w, "G_SELECT", read(1, inst[4]), free, read(w, inst[3]))
+            else:
+                if can_trap(inst):
+                    op = opcode(inst[2])
+                    if op not in region_traps.traps.DIVISIONS:
+                        return None
+                    ok, bits = t.words[t.atom(read, inst[2][3][1])]
+                    valid = logic.all((valid, ok, logic.any(bits)))
+                    if op.startswith("G_S"):
+                        valid = logic.both(valid, logic.neg(logic.all(bits)))
+                value = t.apply(read, inst)
+            regs[w, dst] = value
+        for (w, r, _), x in zip(self.outs, targets, strict=True):
+            mismatch = logic.differs(t.words[read(w, r)], t.words[x])
+            valid = logic.both(valid, logic.neg(mismatch))
+        inputs = set(logic.support([valid])) - parameters
+        model = logic.model(logic.forall(inputs, valid))
+        return t.lit(len(first[1]), model(first)) if model else None
+
+    def candidates(self, k, state, read, targets):
         """Yield (expression, term) for the plan of one old site. A freeze can also stay without a plan."""
+        inst = self.olds[k]
         t, (w, _) = self.terms, target(inst)
         seen = set()
         pool = [x for x in self.values if t.widths[x] == w]
-        # One comes first: it is a divisor without a trap.
-        literals = [t.lit(w, v) for v in dict.fromkeys((1, 0, (1 << w) - 1))]
         kind, first = inst[0], []
         if kind == "freeze":
             first = [read(w, inst[3])]
         elif kind == "anyext":
             low = read(inst[1], inst[4])
             first = [t.op(w, "G_ZEXT", low), t.op(w, "G_SEXT", low)]
-        for x in [*first, *pool, *(x for (v, _), x in state.items() if v == w), *literals]:
+
+        def terms():
+            yield from pool
+            yield from first
+            yield from (x for (v, _), x in state.items() if v == w)
+            if kind in ("pick", "use"):
+                value = self.literal(k, state, targets)
+                if value is not None:
+                    yield value
+
+        for x in terms():
             if kind == "use":
                 x = t.op(w, "G_SELECT", read(1, inst[4]), x, read(w, inst[3]))
             if x not in seen:
@@ -286,14 +673,11 @@ class Window:
         """Return the fields of the step and the statement, or None."""
         try:
             return self.search()
-        except NotExecutable as exc:
+        except (NotExecutable, Exhausted, RecursionError) as exc:
             fail("need-stronger-fact", f"an operation has no model: {exc}")
 
     def search(self):
         after, coins, self.tracks = self.new_side()
-        self.masks = [0, *(1 << k for k in range(len(self.tracks)))]
-        if len(self.tracks) > 1:
-            self.masks.append((1 << len(self.tracks)) - 1)
         read = self.reader("new", after)
         targets = [read(w, b) for w, _, b in self.outs]
         # The values of the new side are the first candidates: the old choice follows the new result.
@@ -313,7 +697,7 @@ class Window:
                 return None if None in rows else (plans, [*claims, *rows], [m for m, *_ in rows])
             inst = self.olds[k]
             kept = {r: n for r, n in frozen.items() if r != target(inst)}
-            for expr, x in self.candidates(inst, state, look):
+            for expr, x in self.candidates(k, state, look, targets):
                 self.budget -= 1
                 if self.budget < 0:
                     return None
@@ -409,7 +793,7 @@ class PlainSyntax(Syntax):
 class PlannedComposer(region_compose.Composer):
     """A composition whose changed code is a list of planned windows."""
     PLANS = LOOSE = True
-    guesses = True
+    pair_inputs = True
 
     def start(self):
         # A window can write a location that it reads. The relation at the entry keeps the location until then.
@@ -586,7 +970,7 @@ class PlannedComposer(region_compose.Composer):
             numbers = [n for p in (self.old, self.new) for n in p.names.values() if n < LOCATIONS]
             window = Window(olds, news, outs, self.constant, self.paired, max(numbers, default=0) + 1)
             self.prepare(window, b, start)
-            if self.guesses:
+            if self.pair_inputs:
                 self.relate(window)
             self.solved[key] = window.solve()
         found = self.solved[key]
@@ -596,10 +980,10 @@ class PlannedComposer(region_compose.Composer):
         return [dict(found, kind="planned", old=len(olds), new=len(news), wo=wo, wn=wn, lo=lits[0], ln=lits[1])]
 
     def prepare(self, window, b, start):
-        """A subclass can set `window.spare` and `window.terms.special`."""
+        """A subclass can set `window.spare`."""
 
     def relate(self, window):
-        window.guess()
+        window.pair_outside()
 
     def grow(self, b, start, end, trail):
         """Add unchanged instructions to a window without a plan.
@@ -639,15 +1023,15 @@ class PlannedComposer(region_compose.Composer):
         self.facts()
 
 
-def proposal(kind, graphs, coverage, instances, guesses, forced=()):
+def proposal(kind, graphs, coverage, instances, pair_inputs, forced=()):
     composer = kind(graphs, coverage, instances)
-    composer.guesses = guesses
+    composer.pair_inputs = pair_inputs
     composer.forced |= set(forced)
     composer.finish(composer.arrange())
     return composer, composer.document()
 
 
-def anchored(kind, graphs, coverage, instances, guesses, first):
+def anchored(kind, graphs, coverage, instances, pair_inputs, first):
     """A composition with one planned step over an unchanged instruction, or None.
 
     A change that only removes or adds unused code needs no statement. Strict replay then asks for a certificate
@@ -660,7 +1044,7 @@ def anchored(kind, graphs, coverage, instances, guesses, first):
              and plannable(insts[at][2][1])]
     for at in plain[:ANCHORS]:
         try:
-            composer, doc = proposal(kind, graphs, coverage, instances, guesses, [at])
+            composer, doc = proposal(kind, graphs, coverage, instances, pair_inputs, [at])
         except Failure:
             continue
         if evidence.alone(doc):
@@ -677,15 +1061,15 @@ def compose(graphs, coverage, instances):
 
 
 def composed(kind, graphs, coverage, instances):
-    for guesses in (True, False):
+    for pair_inputs in (True, False):
         try:
-            composer, doc = proposal(kind, graphs, coverage, instances, guesses)
+            composer, doc = proposal(kind, graphs, coverage, instances, pair_inputs)
         except Failure:
-            # A guessed pair of registers can have no relation. Then the windows must grow.
-            if guesses:
+            # A structural pairing can fail its entry obligation. Then the windows must grow.
+            if pair_inputs:
                 continue
             raise
         if not evidence.alone(doc):
-            composer, doc = anchored(kind, graphs, coverage, instances, guesses, composer) or (composer, doc)
+            composer, doc = anchored(kind, graphs, coverage, instances, pair_inputs, composer) or (composer, doc)
         texts = [u["text"] for part in composer.units for u in part if u["kind"] == "planned"]
         return doc, list(dict.fromkeys(texts))

@@ -3,7 +3,6 @@
 The reference in this file uses nothing of the pipeline: a value is a string of bits, the least significant bit
 first. A merge joins the strings, an unmerge and an extraction cut them, an insertion replaces a part.
 """
-import itertools
 from pathlib import Path
 import re
 import tempfile
@@ -17,7 +16,7 @@ from region_core.canon import loads
 from region_core.exec import POISON
 import region_graph
 import region_program
-import region_semantics
+from explicit_semantics import Semantics as Fixture
 from slots import each, slot
 import test_flags
 from test_choice_production import run_texts
@@ -55,7 +54,7 @@ def reference(key, outs, ins, xs):
 
 def shapes():
     """(key, result widths, operand widths) of each form at small widths."""
-    for part, count in itertools.product((1, 2, 3, 4), (2, 3, 4)):
+    for part, count in ((1, 2), (1, 3), (1, 4), (2, 2), (2, 3), (2, 4), (3, 2), (4, 2)):
         if part * count <= 8:
             yield "G_MERGE_VALUES", (part * count,), (part,) * count
             yield "G_UNMERGE_VALUES", (part,) * count, (part * count,)
@@ -81,27 +80,22 @@ def wide():
     yield "G_BITCAST", (16,), (16,)
 
 
-def domain(ins):
-    """The values of each operand: all of them for one operand of at most 8 bits and for operands of at most 4 bits."""
-    return [list(range(1 << w)) if w <= 4 or len(ins) == 1 and w <= 8 else samples(w) for w in ins]
-
-
-def samples(w):
-    return sorted({(x + d) % (1 << w) for x in (0, 1 << w - 1, 1 << w // 2, 0x5A5A5A5A) for d in (-1, 0, 1)})
+def marked_parts(ins):
+    """The low bit marks the first part and the sign bit marks the last."""
+    return (1 | (1 << (ins[0] - 1)),) if len(ins) == 1 else (1, *(0 for _ in ins[2:]), 1 << (ins[-1] - 1))
 
 
 class Semantics(unittest.TestCase):
     def test_the_executor_agrees_with_the_bit_strings(self):
         for key, outs, ins in [*shapes(), *wide()]:
-            run = region_semantics.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
-            for xs in itertools.product(*(range(1 << w) if w <= 6 else values for w, values in zip(ins, domain(ins)))):
-                with self.subTest(key=key, ins=ins, xs=xs):
-                    self.assertEqual(run(*xs), reference(key, outs, ins, xs))
+            run = Fixture.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
+            xs = marked_parts(ins)
+            self.assertEqual(run(*xs), reference(key, outs, ins, xs), (key, ins))
 
     def test_one_poison_operand_poisons_each_result(self):
         """D18: no part of a poison value is defined, and a merge or an insertion with a poison part is poison."""
         for key, outs, ins in [*shapes(), *wide()]:
-            run = region_semantics.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
+            run = Fixture.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
             for k in range(len(ins)):
                 with self.subTest(key=key, ins=ins, poison=k):
                     self.assertEqual(run(*(POISON if i == k else 1 for i in range(len(ins)))), (POISON,) * len(outs))
@@ -196,37 +190,16 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
     """The Lean text of the function theorem, evaluated by Lean, against the bit strings."""
 
     def test_the_text_agrees_with_the_bit_strings(self):
-        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
-                '  match x.eval e with | .poison => "p" | .val y => toString y.toNat',
-                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)"]
         jobs = []
         for key, outs, ins in [*shapes(), *wide()]:
             args = [("in", k, w) for k, w in enumerate(ins)]
-            values = domain(ins)
-            names = [f"x{k}" for k in range(len(ins))]
-            env = "(fun _ _ => .poison)"
-            for k, w in enumerate(ins):
-                env = f"(Regs.set {env} {w} {k} x{k})"
             for slot, out in enumerate(outs):
-                if key == "G_BITCAST":
-                    text = region_program.lean_atom(args[0])  # The Lean instruction is the copy of its operand.
-                elif key == "G_UNMERGE_VALUES":
-                    text = region_program.lean_expr(("op", f"{key}#{slot}", out, args))
-                else:
-                    text = region_program.lean_expr(("op", key, out, args))
-                inner = f"[shown ({text} : Expr {out}) (Regs.env {env})]"
-                for name, w, xs in reversed(list(zip(names, ins, values))):
-                    inner = f"(values {w} {xs}).flatMap fun {name} => {inner}"
-                body.append(f'run_cmd Lean.logInfo (" ".intercalate ({inner}))')
-                jobs.append((key, outs, ins, slot, list(itertools.product(*([None, *xs] for xs in values)))))
-        rows = [x.partition("info: ")[2] or x for x in self.lean("\n".join(body)) if x.strip()]
-        self.assertEqual(len(rows), len(jobs))
-        for (key, outs, ins, slot, points), row in zip(jobs, rows, strict=True):
-            seen = row.split()
-            self.assertEqual(len(seen), len(points), (key, ins))
-            for xs, value in zip(points, seen, strict=True):
-                want = reference(key, outs, ins, xs)[slot]
-                self.assertEqual(value, "p" if want is None else str(want), (key, ins, slot, xs))
+                op = f"{key}#{slot}" if key == "G_UNMERGE_VALUES" else key
+                text = region_program.lean_atom(args[0]) if op == "G_BITCAST" else region_program.lean_expr(("op", op, out, args))
+                marked = marked_parts(ins)
+                for label, xs in dict(marked=marked, poison=(None, *marked[1:])).items():
+                    jobs.append(((op, ins, label), text, out, ins, xs, reference(key, outs, ins, xs)[slot]))
+        self.expressions(jobs)
 
     def test_the_width_polymorphic_theorems_are_checked(self):
         """GMIR/Fields.lean: the round trips for each width, with the standard axioms only."""

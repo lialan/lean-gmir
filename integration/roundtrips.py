@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 from applications import BASELINE, digest
 from catalog import Graph, TOOL
 from coverage_report import OUT, inventory
-from replay import sample
-from worker import call, canonical, checked_registry, issue, replay, require, unique
+from replay import binding
+from worker import ROOT, canonical, checked_registry, issue, load, replay, require, unique
 
 sys.path.insert(0, str(TOOL))
 from eval_fp_conversions import fixture
@@ -32,22 +32,23 @@ def request(row):
             outer["flags"] == inner["flags"] == [] and
             (inner["op"],outer["op"]) == ((from_fp,to_fp) if fp else (to_fp,from_fp)),
             "wrong conversion window")
+    controls = load(ROOT / "tests/gmir/fixtures/conversion-controls.json")
     if fp:
         facts = x["fp_facts"]
         require(x["def"] == to_fp and facts["integral"] is True and
                 facts["classes"] == 320 and facts["lower"] == "0x0" and
                 facts["upper"] == "0x477FFF00", "missing integral input")
         guard = ["integral32"]
-        good, bad = sample(32,0x477fff00), sample(32,0x80000000)  # -0 becomes +0.
+        bad = binding(32,int(controls["negativeZero"], 16))
     else:
         require(x["def"] == "G_AND" and int(x["zero"],16) == 0xffff0000 and
                 int(x["one"],16) == 0, "missing precision bound")
         guard = ["fits32",signed == "1"]
-        good, bad = sample(32,65535,0xffff0000), sample(32,2**24+1)
+        bad = binding(32,int(controls["inexactInteger"], 16))
     a = ["in",0,32]
     expr = outer["op"],32,[(inner["op"],32,[a])]
     dag = Graph().dag([32],guard,[(expr,a)])
-    return [dict(dag=dag,samples=[[good],[bad]]),dict(dag=dict(dag,guard=["true"]),samples=[[bad]])]
+    return [dict(dag=dag),dict(dag=dict(dag,guard=["true"]),witness=[bad])]
 
 
 def collect(registry):
@@ -70,14 +71,10 @@ def collect(registry):
             "conversion catalog mismatch")
     evidence = issue(jobs)
     certs = replay(jobs,evidence)
-    for job, result, proof, mutant in zip(jobs[::2],call("evalBatch",jobs[::2]),
-                                         certs[::2],certs[1::2],strict=True):
-        good, bad = result["rows"]
-        require(good["guard"] and good["refines"] and not bad["guard"] and not bad["refines"],
-                "wrong conversion guard")
+    for job, control, proof, mutant in zip(jobs[::2],jobs[1::2],certs[::2],certs[1::2],strict=True):
         require(proof["status"] == "proved" and proof["lemma"] == registry[canonical(job["dag"])]
-                and mutant["status"] == "refuted" and mutant["witness"] == job["samples"][1]
-                and mutant["observed"] == dict(bad,guard=True), "wrong conversion evidence")
+                and mutant["status"] == "refuted" and mutant["witness"] == control["witness"],
+                "wrong conversion evidence")
     return dict(training=training,windows=windows,compiler=digest(BASELINE),evidence=evidence)
 
 

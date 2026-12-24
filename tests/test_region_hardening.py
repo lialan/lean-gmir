@@ -39,7 +39,10 @@ BRANCHES = fx.ROOT / "tests/gmir/fixtures/23.1.4/branches"
 
 def outputs(text, name, entry):
     graph = project(text, name, "old")[2]
-    result = run(graph, {k: v for k, v in entry.items() if k in graph.locations}, Semantics)
+    from test_worker import explicit
+    inputs = {k: v for k, v in entry.items() if k in graph.locations}
+    with explicit(inputs):
+        result = run(graph, inputs, Semantics)
     return result["status"], list((result["observed"] or {}).values())
 
 
@@ -79,18 +82,21 @@ class Branches(unittest.TestCase):
             with self.subTest(name=name):
                 same, real = case_of([self.before] * 2, name), case_of([self.before, self.after], name)
                 self.assertEqual((same.files["coverage.json"]["status"], same.regions), ("complete", []))
-                self.assertIsNone(real.witness)
+                self.assertNotIn("refutation.json", real.files)
                 self.assertIsNone(real.reason)
 
     def test_wrong_destination(self):
         wrong = self.before.replace("G_BRCOND %2(s1), %bb.1\n    G_BR %bb.2", "G_BRCOND %2(s1), %bb.2\n    G_BR %bb.1")
         self.assertNotEqual(wrong, self.before)
-        self.assertIsNotNone(case_of([self.before, wrong], "two_jump").witness)
+        entry = {"$sgpr0": 1, "$sgpr1": 0}
+        self.assertEqual(outputs(wrong, "two_jump", entry), ("done", [1]))
+        self.assertEqual(outputs(self.before, "two_jump", entry), ("done", [0]))
         # One value for both outcomes: the phi transfer of each edge changes.
         wrong = re.sub(r"G_PHI %1\(s32\), %bb\.0\n", "G_PHI %0(s32), %bb.0\n", self.before)
         self.assertNotEqual(wrong, self.before)
         case = case_of([self.before, wrong], "same_phi")
-        self.assertIsNotNone(case.witness)
+        self.assertEqual(outputs(wrong, "same_phi", entry), ("done", [1]))
+        self.assertEqual(outputs(self.before, "same_phi", entry), ("done", [0]))
         uses = [u for r in case.regions for o in r["exits"][0]["outputs"] for u in o["uses"]]
         self.assertEqual([u["kind"] for u in uses], ["edge", "edge"])
 
@@ -111,7 +117,8 @@ class LoopTransfer(unittest.TestCase):
         self.assertIn("%7:_(s32) = " + old, text)
         changed = text.replace("%7:_(s32) = " + old, "%7:_(s32) = G_PHI %1(s32), %bb.0, %7(s32), %bb.2")
         case = case_of([text, changed], "count_mask", bytes=1)
-        self.assertIsNotNone(case.witness)
+        self.assertEqual(outputs(text, "count_mask", {"$sgpr0": 1}), ("done", [1]))
+        self.assertEqual(outputs(changed, "count_mask", {"$sgpr0": 1}), ("done", [0]))
         region, = case.regions
         self.assertEqual((region["source"]["coveredIds"], region["target"]["coveredIds"]), ([], []))
         self.assertEqual(len(region["control"]["loops"]), 1)

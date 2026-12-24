@@ -1,29 +1,3 @@
---- a/tools/gisel-rule-synth/gi-rule-synth.py
-+++ b/tools/gisel-rule-synth/gi-rule-synth.py
-@@ -259,6 +259,14 @@
-     --llc, both with the constant folding of the compiler; with
-     --update, writes the operator table of the compiler to
-     girs/gmir_ops.json."""
-+    if getattr(args, 'lean_samples', False):
-+        if sys.argv[1:] != ['check-ops', '--lean-samples']:
-+            sys.exit('expected check-ops --lean-samples without other options')
-+        directory = os.path.join(os.path.dirname(paths.REPO), 'integration')
-+        for script in ('opcheck.py', 'intrinsics.py'):
-+            subprocess.run([sys.executable, '-S', os.path.join(directory, script)],
-+                           check=True)
-+        return 0
-     from girs import opcheck, ops, targets
-     rc = 0
-     n, bad = opcheck.check_models(samples=args.samples, seed=args.seed)
-@@ -2011,6 +2019,8 @@
-     p.add_argument('--update', action='store_true')
-     p.add_argument('--samples', type=int, default=40)
-     p.add_argument('--seed', type=int, default=0)
-+    p.add_argument('--lean-samples', action='store_true',
-+                   help='compare Lean with the fixed compiler and intrinsic samples')
-     p.set_defaults(fn=cmd_check_ops)
- 
-     p = sub.add_parser('emit', help='generate TableGen and C++')
 --- a/tools/gisel-egraph/verify_rules.py
 +++ b/tools/gisel-egraph/verify_rules.py
 @@ -58,13 +58,22 @@

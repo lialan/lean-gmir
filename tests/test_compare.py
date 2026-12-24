@@ -1,5 +1,4 @@
 from pathlib import Path
-import random
 import sys
 import unittest
 
@@ -9,7 +8,7 @@ from worker import ROOT, digest, load
 
 
 def pair(t):
-    return dict(order=["lean","oracle"], oracle=dict(wallSeconds=1,maxProcessRSSKiB=10),
+    return dict(order=["oracle","lean"], oracle=dict(wallSeconds=1,maxProcessRSSKiB=10),
                 lean=dict(wallSeconds=t,maxProcessRSSKiB=12))
 
 
@@ -23,6 +22,15 @@ class Comparison(unittest.TestCase):
         mixed = assess([pair(1)]*4+[pair(2)], self.policy)
         self.assertEqual(mixed["maxThroughputLoss"]["verdict"], "inconclusive")
         self.assertEqual(mixed["maxP95Increase"]["verdict"], "inconclusive")
+        self.assertEqual(mixed["maxThroughputLoss"]["observedRange"], [0.0, 0.5])
+
+    def test_parallel_order(self):
+        from parallel import schedule
+        windows = {"z": None, "a": None}
+        rows = list(schedule(windows, self.policy))
+        self.assertEqual([(r["workers"], r["windows"]) for r in rows],
+                         [(1, ["a", "z"]), (self.policy["workers"], ["a", "z"])] *
+                         (self.policy["minimumPairs"] * self.policy["parallelRounds"]))
 
     def test_incomplete(self):
         for pairs in [[pair(1)]*4, [pair(float("nan"))]*5, [pair(0)]*5,
@@ -47,13 +55,10 @@ class Comparison(unittest.TestCase):
 
     def test_catalog_schedule(self):
         rows = [(dict(role="joint"), [{}])] * 42
-        seed = self.policy["seeds"][0]
-        rng = random.Random(seed)
         replay = dict(registryQueries=42, kernelProofs=0, proofDigest=digest([]), certificateBytes=300)
         pairs = []
         for _ in range(5):
             p = pair(1)
-            p["order"] = rng.sample(["oracle","lean"],2)
             p["oracle"].update(calls=42, seconds=0.5, workload=digest(rows), version="5.3.3")
             p["lean"].update(replay, workload=digest(rows), seconds=0.1, replaySeconds=0.1,
                              initSeconds=0.5, kernelSeconds=0.01)
@@ -62,7 +67,7 @@ class Comparison(unittest.TestCase):
                      summary=compare(pairs,self.policy))
 
         def check(data):
-            check_group("joint", data, rows, self.policy, random.Random(seed), replay)
+            check_group("joint", data, rows, self.policy, replay)
 
         check(group)
         for arm, fields in [("oracle", ["seconds"]),

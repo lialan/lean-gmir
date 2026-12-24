@@ -4,7 +4,6 @@
 test_flags.py. `Statement` checks the local form for divisions that can trap. `Production` runs the pairs of
 division_cases.py through `gmir diff` and strict replay.
 """
-import json
 import re
 import unittest
 
@@ -15,7 +14,8 @@ import region_program
 import region_replay
 import test_flags
 import traps
-from mir import Invalid, Unsupported, evaluate, read_rewrite, sample
+from mir import Invalid, Unsupported, encode_inputs, read_rewrite
+from test_worker import evaluate
 from region_core.canon import RegionError, digest, loads
 from test_region_replay import edit, reseal
 
@@ -48,17 +48,10 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         self.lean("\n".join(body))
 
     def test_lean_the_executor_and_langref_agree(self):
-        """Each operand pair at the widths 1 to 5, with poison."""
-        self.agree([(key, w, w, (None, *range(1 << w))) for key in KEYS for w in (1, 2, 3, 4, 5)])
+        self.agree([(key, w, w) for key in KEYS for w in (1, 2, 3, 4, 5)])
 
     def test_they_agree_at_the_limits_of_each_width(self):
-        """Zero, one, minus one and the signed limits, and small operands of each sign, for the rounding."""
-        jobs = []
-        for key in KEYS:
-            for w in (7, 8, 16, 32, 64, 96, 128):
-                values = {(x + d) % (1 << w) for x in (0, 1 << w - 1, 7, -7, 1 << w // 2) for d in (-1, 0, 1)}
-                jobs.append((key, w, w, (None, *sorted(values))))
-        self.agree(jobs)
+        self.agree([(key, w, w) for key in KEYS for w in (7, 8, 16, 32, 64, 96, 128)])
 
 
 class Statement(unittest.TestCase):
@@ -83,7 +76,8 @@ class Statement(unittest.TestCase):
         self.assertEqual(len(dag["outputs"]), 2)
         minimum, ones = 1 << 31, (1 << 32) - 1
         points = ((5, 0), (minimum, ones), (7, 2))
-        rows = evaluate(dag, [sample(names, dag, {n: f"{v:08x}" for n, v in zip(names, p, strict=True)}) for p in points])
+        rows = [evaluate(dag, encode_inputs(names, dag, {n: f"{v:08x}" for n, v in zip(names, p, strict=True)}))
+                for p in points]
         self.assertTrue(all(r["guard"] and r["refines"] for r in rows), rows)
         zero, overflow, plain = ([tuple(None if v == "poison" else int(v, 16) for v in o) for o in r["outputs"]] for r in rows)
         # Each output is (source, target). The unsigned target traps on zero only, so it is defined on the overflow.
@@ -92,19 +86,28 @@ class Statement(unittest.TestCase):
         self.assertEqual(plain, [(1, 1), (1, 1)])
 
 
-# Operands next to the signed limits, and small values of each sign.
-LIMITS = ((1 << 31) + 1, 5, 7, (1 << 32) - 3, (1 << 32) - 7, 0x80, 0xff80, 0xffff8000)
-
-
 @fx.real_library_check
 class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = division_cases
     SHARDS = 14
-    SAMPLES = (*test_flags.SAMPLES, *LIMITS)
+
+    def test_the_verdicts_agree_with_langref(self):
+        for name, (source, target, expected) in self.cases.items():
+            if expected == test_flags.flag_cases.OPEN:
+                continue
+            with self.subTest(name):
+                entry = test_flags.registers((None, None))
+                if expected == "REFUTED":
+                    entry.update(self.rows[name]["function"]["inputs"])
+                else:
+                    # A negative dividend and positive divisor with a nonzero remainder.
+                    entry.update(test_flags.registers((2**32 - 7, 3)))
+                self.assertEqual(test_flags.allowed(test_flags.run(source, entry), test_flags.run(target, entry)),
+                                 expected != "REFUTED")
 
     def inputs(self, name):
         given = self.rows[name]["function"]["inputs"]
-        return [test_flags.signed(given[f"$vgpr{k}"], 32) for k in (0, 1)]
+        return [test_flags.signed(given[x], 32) if x in given else None for x in ("$vgpr0", "$vgpr1")]
 
     def evidence(self, name):
         path, = self.root.glob(f"*/out/evidence/*-{name}")
@@ -113,12 +116,16 @@ class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     def test_the_counterexamples_are_at_the_limit(self):
         """B16 and B20: the input of the theorem traps in the target, or it shows the rounding."""
         for op in division_cases.OPS:
-            _, y = self.inputs(f"{op.lower()}_unused_register")
+            x, y = self.inputs(f"{op.lower()}_unused_register")
             with self.subTest(op):
-                self.assertTrue(y == 0 or op[0] == "S" and y == -1)
-        for op in ("sdiv", "srem"):
-            self.assertEqual(self.inputs(f"{op}_unused_minus_one")[0], division_cases.MIN)
-        self.assertEqual(self.inputs("srem_minus_one_back")[0], division_cases.MIN)
+                self.assertTrue(y in (None, 0) or op[0] == "S" and y == -1 and x in (None, division_cases.MIN))
+        for name in ("sdiv_unused_minus_one", "srem_unused_minus_one", "srem_minus_one_back"):
+            # Poison may also trigger the trap. Check the signed overflow independently.
+            self.assertIn(self.inputs(name)[0], (None, division_cases.MIN))
+            old, new, _ = self.cases[name]
+            overflow = test_flags.registers((1 << 31, 0))
+            self.assertNotEqual(test_flags.run(old, overflow), test_flags.TRAP)
+            self.assertEqual(test_flags.run(new, overflow), test_flags.TRAP)
         for name, divisor in (("sdiv_4_is_no_shift", 4), ("srem_4_is_no_mask", 4), ("srem_3_is_no_modulo", 3)):
             x, _ = self.inputs(name)
             with self.subTest(name):

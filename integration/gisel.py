@@ -422,13 +422,34 @@ def validate(args):
     return save(directory, report, cache)
 
 
+def dump_functions(text):
+    """Read a YAML snapshot or one complete debug dump per machine function."""
+    from region_graph import flags_of, read_functions
+    from region_capture import instruction_lines
+    result = functions(text, "dump", forward=True)
+    names = re.findall(r"^# Machine code for function (.+?): .*", text, re.M)
+    if not names:
+        return result
+    ends = re.findall(r"^# End machine code for function (.+)\.$", text, re.M)
+    require(not result and names == ends and len(set(names)) == len(names), "ambiguous machine dump")
+    parsed = read_functions(text)
+    require(list(parsed) == names, "inconsistent machine dump")
+    for name, function in parsed.items():
+        flags = flags_of(function)
+        stage = tuple(str(flags[k]).lower() for k in ("legalized", "regBankSelected", "selected"))
+        valid = flags["isSSA"] and not flags["failedISel"] and stage in STAGES
+        body = list(instruction_lines(function))
+        result[name] = (body, STAGES.index(stage)) if valid and body else None
+    return result
+
+
 def diff(args):
     base, a = snapshot(args.before)
     head, b = snapshot(args.after)
     require(same_target((base, head), (a, b)), "incompatible targets")
-    left, right = (functions(t, "dump", forward=True) for t in (base, head))
+    left, right = map(dump_functions, (base, head))
     a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
-    require(left and right, "expected LLVM YAML MIR dumps")
+    require(left and right, "expected LLVM MIR dumps")
     directory = output_dir(args)
     cache, results = {}, {}
     report = dict(base=a, head=b, functions=results, forwardOnly=args.forward)

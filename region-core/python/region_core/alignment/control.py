@@ -59,11 +59,6 @@ class Shape:
                     ways=len(self.out[b])), ops
 
 
-def similarity(a, b):
-    (p, x), (q, y) = a, b
-    return 4 * sum(p[k] == q[k] for k in p) + sum((x & y).values()) - sum(((x - y) + (y - x)).values())
-
-
 def branch(shape, head):
     """Two-way branch as (condition, {taken: path}), or None."""
     out = shape.out[head]
@@ -73,21 +68,8 @@ def branch(shape, head):
     return conds[0][0], {c[1]: row for c, row in zip(conds, out, strict=True)}
 
 
-def exchanged(x, y):
-    """The positions say that the two branches have the same two targets in the opposite order.
-
-    A pass that inverts a condition keeps the block list, so this is a good guess and not more.
-    """
-    old, new = ([row[w][1] for w in (True, False)] for row in (x, y))
-    return old[0] != old[1] and old == new[::-1]
-
-
-def lockstep(old, new, flips, layout=False):
-    """Walk both shapes from entry. Report conflicts instead of guessing.
-
-    `flips` are branches whose first guess is reversed. `layout` lets the positions of the blocks decide
-    where the contents of the successors do not. The result has all reversed branches in `flips`.
-    """
+def lockstep(old, new, flips):
+    """Pair CFG successors. Both polarities require a guard proof."""
     flips = set(flips)
     pairs, routes, gaps, open_choices = {}, [], [], []
     back = {}
@@ -102,18 +84,17 @@ def lockstep(old, new, flips, layout=False):
         rows = []
         x, y = branch(old, a), branch(new, b)
         if x and y:
-            scores = []
-            for flip in (False, True):
-                scores.append(sum(similarity(old.signature(x[1][w][1]), new.signature(y[1][w ^ flip][1]))
-                                  for w in (True, False)
-                                  if x[1][w][1] is not None and y[1][w ^ flip][1] is not None))
-            flip = scores[1] > scores[0]
-            if scores[0] == scores[1]:
-                open_choices.append(a)
-                if layout and exchanged(x[1], y[1]):
-                    flips.add(a)
-            if a in flips:
-                flip = not flip
+            def same_shape(flip):
+                for w in (True, False):
+                    s, t = x[1][w][1], y[1][w ^ flip][1]
+                    if s is None or t is None or old.signature(s) != new.signature(t):
+                        return False
+                return True
+
+            if same_shape(True) and not same_shape(False):
+                flips.symmetric_difference_update([a])
+            open_choices.append(a)
+            flip = a in flips
             for w in (True, False):
                 rows.append((x[1][w], y[1][w ^ flip], dict(old=x[0], new=y[0], view="not" if flip else "same",
                                                          when=w)))
@@ -145,12 +126,7 @@ def candidates(old, new, limit):
     found = [base]
     todo = [frozenset([b]) for b in base["choices"]]
     if len(todo) > 1:
-        # Several branches can change together. One reversed branch at a time does not find that.
-        together = frozenset(lockstep(*shapes, frozenset(), layout=True)["flips"])
-        if len(together) > 1:
-            todo.insert(0, together)
-    if base["gaps"]:
-        todo += [frozenset([a]) for a in base["pairs"] if branch(shapes[0], a) and a not in base["choices"]]
+        todo.append(frozenset(base["choices"]))
     truncated = False
     for flips in todo:
         if len(found) >= limit:

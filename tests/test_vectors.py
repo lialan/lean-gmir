@@ -5,9 +5,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from candidates import prove
-from replay import sample
+from replay import binding
 from vectors import feedback, lower, lower_pairs, synthesize, verify
-from worker import call
+from complete_domain import complete, finite
+from test_worker import evaluate, evaluations
 from girs import ops
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -37,10 +38,9 @@ class Vectors(unittest.TestCase):
     def test_permutation(self):
         wrong = ("G_SHUFFLE_VECTOR:3.0.3.5",V4,X,Y)
         dag, _ = lower([V4,V4], BUILD, wrong)
-        xs = [sample(8,k) for k in range(8)]
+        xs = [binding(8,k) for k in range(8)]
         xs[5] = ["poison","00","00"]
-        result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
-        row, = result["rows"]
+        row = evaluate(dag, xs)
         self.assertFalse(row["refines"])
         self.assertEqual(row["outputs"], [["03","03"],["00","00"],
                                           ["poison","03"],["03","poison"]])
@@ -48,7 +48,7 @@ class Vectors(unittest.TestCase):
     def test_checked_feedback(self):
         from girs import precond, vector
         src = ("G_INSERT_VECTOR_ELT:1",V2,X,Y)
-        xs = [sample(8,3,252,1), ["poison","fc","01"], sample(8,9,240,1)]
+        xs = [binding(8,3,252,1), ["poison","fc","01"], binding(8,9,240,1)]
         saved = feedback([V2,8],src,X,xs)
         self.assertEqual(saved["env"], ((3,None),9))
         vw, facts, rw = saved["counterexample"]
@@ -75,13 +75,11 @@ class Vectors(unittest.TestCase):
         # requires Y to be defined in the first lane as well.
         mix = ("G_SHUFFLE_VECTOR:0.3",V2,X,Y)
         src, dst = ("G_XOR",V2,mix,mix), ("G_XOR",V2,Y,Y)
-        a = sample(8,1)
+        a = binding(8,1)
         xs = [a,a,["poison","00","00"],a]
-        valid, stats, rejected = synthesize([V2,V2],src,dst,[(0,0,True)]*2,[xs])
-        self.assertEqual(stats["counterexamples"], 1)
-        self.assertEqual(stats["pruned_by_cex"], 1)
-        self.assertEqual(rejected[0]["env"], ((1,1),(None,1)))
-        (pred, saved), = valid
+        evidence = feedback([V2,V2],src,dst,xs)
+        self.assertEqual(evidence["env"], ((1,1),(None,1)))
+        (pred, saved), = synthesize([V2,V2],src,dst)
         self.assertEqual(pred, (("def",1),))
         self.assertEqual(saved["dag"]["guard"], ["and",["defined",8,2],["defined",8,3]])
         verify([V2,V2],src,dst,saved,defined=1)
@@ -90,30 +88,23 @@ class Vectors(unittest.TestCase):
 
     def test_four_lane_guard(self):
         dag, _ = lower([V4,V4],BUILD,MIX,defined=0)
-        samples = [[sample(8,1)] * 8 for _ in range(9)]
-        for i in range(8):
-            samples[i][i] = ["poison","00","00"]
-        result, = call("evalBatch", [dict(dag=dag, samples=samples)])
-        self.assertEqual([row["guard"] for row in result["rows"]], [False]*4 + [True]*5)
+        # All single-poison positions and the all-defined state.
+        entries = [[["poison","00","00"] if j == i else binding(8,1) for j in range(8)]
+                   for i, in finite((9,))]
+        self.assertEqual([row["guard"] for row in evaluations(dag, entries)], [False]*4 + [True]*5)
 
     def test_four_lane_synthesis(self):
         mix = ("G_SHUFFLE_VECTOR:0.5.6.7",V4,X,Y)
         src, dst = ("G_XOR",V4,mix,mix), ("G_XOR",V4,Y,Y)
-        xs = [sample(8,1)] * 8
+        xs = [binding(8,1)] * 8
         xs[4] = ["poison","00","00"]
-        valid, stats, rejected = synthesize([V4,V4],src,dst,[(0,0,True)]*2,[xs])
-        self.assertEqual(len(rejected), 1)
-        self.assertEqual(stats["unknown"], 0)
-        (pred, saved), = valid
+        self.assertEqual(feedback([V4,V4],src,dst,xs)["env"][1][0], None)
+        (pred, saved), = synthesize([V4,V4],src,dst)
         self.assertEqual(pred, (("def",1),))
         verify([V4,V4],src,dst,saved,defined=1)
 
     def test_inconclusive_search(self):
-        # Identical samples alone cannot prove that two registers agree.
-        xs = [sample(8,0)] * 4
-        valid, stats, rejected = synthesize([V2,V2],X,Y,[(0,0)]*2,[xs])
-        self.assertEqual((valid,rejected), ([],[]))
-        self.assertEqual((stats["unknown"],stats["pruned_by_cex"]), (1,0))
+        self.assertEqual(synthesize([V2,V2],X,Y), [])
 
     def test_shared_scalar(self):
         src = ("G_INSERT_VECTOR_ELT:1",V2,("G_BUILD_VECTOR",V2,X,X),Y)
@@ -148,7 +139,7 @@ class Vectors(unittest.TestCase):
         mask = ("var",2)
         src = ("G_SELECT",V2,mask,X,Y)
         poison = ["poison","00","00"]
-        a, b = sample(8,10), sample(8,11)
+        a, b = binding(8,10), binding(8,11)
         for ty, bits, expected in [(1,[1],["0a","poison"]),
                                    (ops.vec(2,1),[1,0],["0a","0b"])]:
             def lane(i):
@@ -157,9 +148,9 @@ class Vectors(unittest.TestCase):
                 return ("G_SELECT",8,cond,(index,8,X),(index,8,Y))
             dst = ("G_BUILD_VECTOR",V2,lane(0),lane(1))
             dag, _ = lower([V2,V2,ty],src,dst)
-            values = [a,poison,poison,b] + [sample(1,i) for i in bits]
-            result, = call("evalBatch",[dict(dag=dag,samples=[values])])
-            self.assertEqual(result["rows"][0]["outputs"],[[x,x] for x in expected])
+            values = [a,poison,poison,b] + [binding(1,i) for i in bits]
+            result = evaluate(dag, values)
+            self.assertEqual(result["outputs"],[[x,x] for x in expected])
         for ty in [8,ops.vec(2,8),ops.vec(4,1)]:
             with self.assertRaises(ValueError):
                 lower([V2,V2,ty],src,src)
@@ -170,21 +161,20 @@ class Vectors(unittest.TestCase):
         for iw in (1,2,3):
             n = 1 << iw
             vec = ops.vec(n,8)
-            xs = [sample(8,k+1) for k in range(n)]
+            xs = [binding(8,k+1) for k in range(n)]
             xs[1] = poison
             for insert in (False,True):
                 e = (("G_INSERT_VECTOR_ELT",vec,X,("var",2),Y) if insert
                      else ("G_EXTRACT_VECTOR_ELT",8,X,Y))
                 dag, _ = lower([vec,iw,8],e,e)
                 jobs.append(dag)
-                samples = [xs+[sample(iw,i),sample(8,42)] for i in range(n)]
-                samples.append(xs+[["poison","0","0"],sample(8,42)])
-                results, = call("evalBatch",[dict(dag=dag,samples=samples)])
-                for i, row in enumerate(results["rows"]):
+                entries = [xs+[binding(iw,i) if i is not None else ["poison","0","0"],binding(8,42)]
+                           for i, in complete((iw,), True)]
+                for i, row in enumerate(evaluations(dag, entries)):
                     if i == n:
                         expected = [poison] * (n if insert else 1)
                     elif insert:
-                        expected = xs[:i] + [sample(8,42)] + xs[i+1:]
+                        expected = xs[:i] + [binding(8,42)] + xs[i+1:]
                     else:
                         expected = [xs[i]]
                     self.assertEqual(row["outputs"],[[x[0],x[0]] for x in expected])
@@ -213,16 +203,16 @@ class Vectors(unittest.TestCase):
                            ("G_INSERT_VECTOR_ELT",ops.vec(limit,8),prefix,("var",2),Y))
                 dag, _ = lower(widths,insert,changed,defined=1)
                 jobs.append(dag)
-                xs = [sample(8,j) for j in range(n)]
-                samples = [xs+[sample(iw,j),sample(8,42)] for j in range(limit)]
-                samples.append(xs+[["poison","0","0"],sample(8,42)])
-                a,b = call("evalBatch",[dict(dag=d,samples=samples) for d in jobs[-2:]])
-                for j,(r,t) in enumerate(zip(a["rows"],b["rows"],strict=True)):
+                xs = [binding(8,j) for j in range(n)]
+                entries = [xs+[binding(iw,j) if j is not None else ["poison","0","0"],binding(8,42)]
+                           for j, in complete((iw,), True)]
+                a,b = (evaluations(d, entries) for d in jobs[-2:])
+                for j,(r,t) in enumerate(zip(a,b,strict=True)):
                     value = xs[j][0] if j < limit else "poison"
                     self.assertEqual(r["outputs"],[[value,value]])
                     self.assertEqual(t["guard"],j < limit)
                     if j < limit:
-                        expected = xs[:j]+[sample(8,42)]+xs[j+1:]
+                        expected = xs[:j]+[binding(8,42)]+xs[j+1:]
                         self.assertEqual(t["outputs"],[[x[0]]*2 for x in expected])
         self.assertEqual(len(prove(jobs)),20)
 
@@ -241,13 +231,11 @@ class Vectors(unittest.TestCase):
                             continue
                         dag, _ = lower([v,iw,8],expr,expr)
                         jobs.append(dag)
-                        xs = [sample(8,j) for j in range(n)]
-                        values = [0,n-1,n,(1 << iw)-1]
-                        samples = [xs+[sample(iw,j),sample(8,42)] for j in values]
-                        result, = call("evalBatch",[dict(dag=dag,samples=samples)])
-                        for j,row in zip(values,result["rows"],strict=True):
-                            i = j % d
-                            expected = [xs[i]] if expr[1] == 8 else xs[:i]+[sample(8,42)]+xs[i+1:]
+                        xs = [binding(8,j) for j in range(n)]
+                        # Check each residue after one wrap of the dividend.
+                        cases = [xs+[binding(iw,d+i),binding(8,42)] for i, in finite((d,))]
+                        for i,row in enumerate(evaluations(dag, cases)):
+                            expected = [xs[i]] if expr[1] == 8 else xs[:i]+[binding(8,42)]+xs[i+1:]
                             self.assertEqual(row["outputs"],[[x[0]]*2 for x in expected])
         self.assertEqual(len(prove(jobs)),36)
 
@@ -257,7 +245,7 @@ class Vectors(unittest.TestCase):
         for iw in (32,64):
             for k, n in ((1,2),(2,4),(3,8)):
                 v = ops.vec(n,8)
-                lanes = [sample(8,j) for j in range(n)]
+                lanes = [binding(8,j) for j in range(n)]
                 lanes[0] = poison
                 for raw, idx in [(iw,("G_AND",iw,Y,("const",iw,n-1))),
                                  (k,("G_ZEXT",iw,Y))]:
@@ -266,15 +254,14 @@ class Vectors(unittest.TestCase):
                     for expr in (src,read):
                         dag, _ = lower([v,raw,8],expr,expr)
                         jobs.append(dag)
-                        indices = [sample(raw,(1<<raw)-n+j) for j in range(n)]
-                        indices.append(["poison",*sample(raw,0)[1:]])
-                        samples = [lanes+[value,sample(8,42)] for value in indices]
-                        result, = call("evalBatch",[dict(dag=dag,samples=samples)])
-                        for j,row in enumerate(result["rows"]):
+                        indices = [binding(raw,(1<<raw)-n+j) if j is not None else ["poison",*binding(raw,0)[1:]]
+                                   for j, in complete((k,), True)]
+                        entries = [lanes+[value,binding(8,42)] for value in indices]
+                        for j,row in enumerate(evaluations(dag, entries)):
                             if j == n:
                                 expected = [poison] * (n if expr == src else 1)
                             elif expr == src:
-                                expected = lanes[:j] + [sample(8,42)] + lanes[j+1:]
+                                expected = lanes[:j] + [binding(8,42)] + lanes[j+1:]
                             else:
                                 expected = [lanes[j]]
                             self.assertEqual(row["outputs"],[[x[0]]*2 for x in expected])
@@ -330,21 +317,20 @@ class Vectors(unittest.TestCase):
             expr = ("G_VECTOR_COMPRESS",ty,X,Y,passthrough)
             dag, _ = lower(widths,expr,expr)
             jobs.append(dag)
-            xs = [sample(8,j) for j in range(n)]
-            ps = [sample(8,16+j) for j in range(n)]
+            xs = [binding(8,j) for j in range(n)]
+            ps = [binding(8,16+j) for j in range(n)]
             rows, expected = [], []
-            for bits in range(1 << n):
+            for bits, in complete((n,), False):
                 mask = [(bits >> j) & 1 for j in range(n)]
-                rows.append(xs + [sample(1,m) for m in mask] + ps)
+                rows.append(xs + [binding(1,m) for m in mask] + ps)
                 kept = [x for x,m in zip(xs,mask) if m]
                 expected.append([[x[0]]*2 for x in kept + ps[len(kept):]])
-            reply, = call("evalBatch",[dict(dag=dag,samples=rows)])
-            self.assertEqual([r["outputs"] for r in reply["rows"]],expected)
+            self.assertEqual([r["outputs"] for r in evaluations(dag, rows)],expected)
         self.assertEqual(len(prove(jobs)),4)
         expr = ("G_VECTOR_COMPRESS",V2,X,Y,passthrough)
         widths = [V2,ops.vec(2,1),V2]
-        xs = [sample(8,3),sample(8,5),sample(1,1),["poison","0","0"],
-              sample(8,7),sample(8,9)]
+        xs = [binding(8,3),binding(8,5),binding(1,1),["poison","0","0"],
+              binding(8,7),binding(8,9)]
         saved = feedback(widths,X,expr,xs)
         self.assertEqual(saved["env"],((3,5),(1,None),(7,9)))
         for invalid in ([V2,1,V2],[V2,V2,V2],[V2,ops.vec(2,1),V4]):
@@ -355,7 +341,7 @@ class Vectors(unittest.TestCase):
         jobs = []
         for n in range(2,6):
             ty = ops.vec(n,8)
-            for bits in range(1 << n):
+            for bits, in complete((n,), False):
                 mask = [(bits >> j) & 1 for j in range(n)]
                 cond = ("G_BUILD_VECTOR",ops.vec(n,1),*(("const",1,m) for m in mask))
                 src = ("G_VECTOR_COMPRESS",ty,X,cond,Y)
@@ -439,9 +425,9 @@ class Vectors(unittest.TestCase):
         dst = ("G_BUILD_VECTOR",V2,("G_TRUNC",8,X),("G_TRUNC",8,Y))
         dag, _ = lower([16,16],src,dst)
         self.assertEqual(len(prove([dag])),1)
-        xs = [sample(16,0xabcd),["poison","0000","0000"]]
-        result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
-        self.assertEqual(result["rows"][0]["outputs"],[["cd"]*2,["poison"]*2])
+        xs = [binding(16,0xabcd),["poison","0000","0000"]]
+        result = evaluate(dag, xs)
+        self.assertEqual(result["outputs"],[["cd"]*2,["poison"]*2])
         for widths in [[8,8],[16,32]]:
             with self.assertRaises(ValueError):
                 lower(widths,src,src)
@@ -495,16 +481,16 @@ class Vectors(unittest.TestCase):
         dag, _ = lower([halves],split,split)
         self.assertEqual(dag["nodes"],[["G_UNMERGE_VALUES",[8,8],[["in",j,16]]] for j in range(2)])
         self.assertEqual(dag["outputs"],[[["n",j,k]]*2 for j in range(2) for k in range(2)])
-        xs = [sample(16,0x1234),["poison","0000","0000"]]
-        result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
-        self.assertEqual(result["rows"][0]["outputs"],[[x,x] for x in ("34","12","poison","poison")])
+        xs = [binding(16,0x1234),["poison","0000","0000"]]
+        result = evaluate(dag, xs)
+        self.assertEqual(result["outputs"],[[x,x] for x in ("34","12","poison","poison")])
         jobs = [lower([halves],packed,X)[0]]
         # Packing makes the entire word poison if any of its lanes is poison.
         wide = ("G_BITCAST:r",halves,X)
         unpacked = ("G_BITCAST:r",V4,wide)
         jobs.append(lower([V4],unpacked,X)[0])
         self.assertEqual(len(prove(jobs)),2)
-        bad = [sample(8,1),["poison","00","00"],sample(8,2),sample(8,3)]
+        bad = [binding(8,1),["poison","00","00"],binding(8,2),binding(8,3)]
         observed = feedback([V4],X,unpacked,bad)
         self.assertEqual(observed["env"], ((1,None,2,3),))
         feedback([V4],X,unpacked,bad,observed)
@@ -538,7 +524,7 @@ class Vectors(unittest.TestCase):
                 lower([V4,V4,8,8], expr, MIX)
 
     def test_integer_lanes(self):
-        from generic import probes, probe_literals
+        from generic_cases import probes, probe_literals
         from catalog import bits
         jobs, expected = [], []
         for op, ins, outs, xs, values in probes():
@@ -553,13 +539,14 @@ class Vectors(unittest.TestCase):
                                     for width,a in zip(ins,args,strict=True)))
             dst = ("G_BUILD_VECTOR",ops.vec(2,w),lane(0),lane(1))
             dag, _ = lower([ops.vec(2,width) for width in ins],src,dst)
-            samples = [sample(width,x) for width,x in zip(ins,xs,strict=True) for _ in range(2)]
+            samples = [binding(width,x) for width,x in zip(ins,xs,strict=True) for _ in range(2)]
             samples[1][0] = "poison"
-            jobs.append(dict(dag=dag,samples=[samples]))
+            jobs.append(dict(dag=dag,inputs=samples))
             expected.append([[bits(w,values[0])]*2,["poison"]*2])
         self.assertEqual(len(jobs),54)
-        for result, want in zip(call("evalBatch",jobs),expected,strict=True):
-            self.assertEqual(result["rows"][0]["outputs"],want)
+        for job, want in zip(jobs,expected,strict=True):
+            result = evaluate(job["dag"], job["inputs"])
+            self.assertEqual(result["outputs"],want)
         self.assertEqual(len(prove([job["dag"] for job in jobs])),len(jobs))
 
     def test_compare_lanes(self):
@@ -574,7 +561,7 @@ class Vectors(unittest.TestCase):
         dst = ("G_ICMP:ult",ops.vec(2,1),X,Y)
         with patch.object(vector.Lanes,"_of",changed), self.assertRaisesRegex(ValueError,"lane expansion"):
             lower([V2,V2],src,dst)
-        xs = [sample(8,x) for x in (0,128,0,1)]
+        xs = [binding(8,x) for x in (0,128,0,1)]
         evidence = feedback([V2,V2],src,dst,xs)
         self.assertEqual(evidence["env"], ((0,128),(0,1)))
         for key in ("G_ICMP:", "G_ICMP:bad", "G_SEXT_INREG:03", "G_SEXT_INREG:8", "G_SHL:1"):
@@ -602,9 +589,9 @@ class Vectors(unittest.TestCase):
             self.assertEqual(len(nodes),2)
             self.assertEqual([b for _,b in dag["outputs"]],
                              [["n",i,j] for j in (0,1) for i in nodes])
-            xs = [sample(8,x),["poison","00","00"],sample(8,y),sample(8,y)]
-            result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
-            self.assertEqual(result["rows"][0]["outputs"],
+            xs = [binding(8,x),["poison","00","00"],binding(8,y),binding(8,y)]
+            result = evaluate(dag, xs)
+            self.assertEqual(result["outputs"],
                              [[x,x] for x in (f"{expected:02x}","poison","1","poison")])
         self.assertEqual(len(prove(jobs)),6)
 
@@ -625,9 +612,9 @@ class Vectors(unittest.TestCase):
         carry = ("G_UADDO#1",mask,X,Y)
         swapped = ("G_SHUFFLE_VECTOR:1.0",mask,carry,carry)
         dag, _ = lower_pairs([V2,V2],[(total,total),(carry,swapped)])
-        xs = [sample(8,x) for x in (255,0,1,1)]
+        xs = [binding(8,x) for x in (255,0,1,1)]
         from worker import issue, replay
-        jobs = [dict(dag=dag,samples=[xs])]
+        jobs = [dict(dag=dag,witness=xs)]
         cert, = replay(jobs,issue(jobs))
         self.assertEqual(cert["status"],"refuted")
         self.assertEqual(cert["witness"],xs)
@@ -646,9 +633,9 @@ class Vectors(unittest.TestCase):
             self.assertEqual(len(nodes),2)
             self.assertEqual([b for _,b in dag["outputs"]],
                              [["n",i,j] for j in (0,1) for i in nodes])
-            xs = [sample(8,249),["poison","00","00"]]
-            row, = call("evalBatch",[dict(dag=dag,samples=[xs])])
-            self.assertEqual(row["rows"][0]["outputs"],[[v,v] for v in (q,"poison",r,"poison")])
+            xs = [binding(8,249),["poison","00","00"]]
+            row = evaluate(dag, xs)
+            self.assertEqual(row["outputs"],[[v,v] for v in (q,"poison",r,"poison")])
         self.assertEqual(len(prove(jobs)),2)
 
     def test_hidden_division_trap(self):

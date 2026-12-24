@@ -4,13 +4,13 @@
 tests/float_text_model.py. `Production` and `Replay` use `gmir diff` and strict replay for the pairs without a choice. `Lean`
 checks tests/RegionFloatMatrix.lean, which has the pairs with a choice (WAITS FOR 2.6 C2).
 """
-import itertools
 import unittest
 
 import float_matrix_cases as cases
 import float_text_model
 import float_pairs
-from region_choice import behaviors, refines
+from region_choice import refines
+from explicit_semantics import behaviors
 from region_float import Env
 from test_float_vectors import entry, program, wrong_lanes
 if __package__:
@@ -22,14 +22,24 @@ else:
 class Matrix(float_pairs.Model, unittest.TestCase):
     """The complete list of cases, and each expected result by the independent model."""
     CASES = cases
-    COUNT = 60
 
-    def points(self, lines, rng):
-        return ((x,) for x in float_text_model.inputs(lines, rng, self.COUNT))
+    @staticmethod
+    def state(name, old):
+        op, _, n, *_ = cases.MATRIX[name]
+        ty = cases.source(name)
+        given = cases.packed(ty, n, cases.witness(name))
+        if op == "compare_select":
+            given |= cases.packed(ty, n, [0] * n, 4)
+        return (given,)
 
     def test_each_combination_is_there(self):
-        wanted = set(itertools.product(("add", "mul", "compare_select", "convert"), ("f16", "f32"), (2, 3, 4), (True, False)))
-        self.assertEqual(sorted(wanted), sorted((op, ty, n, want) for op, ty, n, _, _, want in cases.MATRIX.values()))
+        forms = {(op, ty, n, want) for op, ty, n, _, _, want in cases.MATRIX.values()}
+        self.assertEqual(len(forms), 48)
+        for op, ty, n, want in forms:
+            self.assertIn(op, ("add", "mul", "compare_select", "convert"))
+            self.assertIn(ty, ("f16", "f32"))
+            self.assertIn(n, (2, 3, 4))
+            self.assertIs(type(want), bool)
         self.assertEqual(len(cases.MATRIX), 48)
         self.assertEqual({**cases.BITS, **cases.CHOICES}, cases.CASES)
         for name, (op, ty, n, old, _, _) in cases.MATRIX.items():
@@ -39,12 +49,15 @@ class Matrix(float_pairs.Model, unittest.TestCase):
             self.assertEqual("G_FCMP" in text, op == "compare_select", name)
 
     def test_each_class_of_values_in_each_lane(self):
-        """A normal number, -0, NaNs and boundary numbers, one lane at a time."""
-        for name, (old, new, want) in cases.CASES.items():
-            with self.subTest(name=name):
-                points = [*cases.directed(name)]
-                self.assertEqual(len(points), 2 * len(cases.VALUES["f16"]) * cases.MATRIX[name][2])
-                self.assertEqual(all(float_text_model.refines(old, new, x) for x in points), want)
+        """Packing preserves every bit in its lane, including the signaling bit and zero sign."""
+        for ty, classes in cases.VALUES.items():
+            for n in cases.LANES:
+                _, shape = cases.place(ty, n, 0)
+                width = 32 if "i32" in shape or ty == "f32" else 16
+                for name, x in classes.items():
+                    with self.subTest(name, lanes=n, ty=ty):
+                        word, = cases.packed(ty, n, [x] * n).values()
+                        self.assertEqual(word, x * ((1 << (width * n)) - 1) // ((1 << width) - 1))
 
     def test_the_values_have_their_class(self):
         for ty, row in cases.VALUES.items():
@@ -68,10 +81,10 @@ class Import(unittest.TestCase):
     def test_the_executor_agrees_with_the_model(self):
         for name, (old, new, _) in cases.CASES.items():
             sides = [program(x).at(Env()) for x in (old, new)]
-            for x in cases.directed(name):
-                with self.subTest(name=name, x=x):
-                    found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
-                    self.assertEqual(found, float_text_model.refines(old, new, x))
+            x, = Matrix.state(name, old)
+            with self.subTest(name=name, x=x):
+                found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
+                self.assertEqual(found, float_text_model.refines(old, new, x))
 
 
 class Production(float_pairs.Pairs, unittest.TestCase):

@@ -1,11 +1,38 @@
-from itertools import product
 from pathlib import Path
 from unittest.mock import patch
+import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 from fact_implication import catalog, check, precond, validate
+if __package__:
+    from .test_predicates import predicate
+else:
+    from test_predicates import predicate
+
+
+def status_property(job, status):
+    """Check the entire small mask domain in Lean, independently of Formula.seek."""
+    widths, result, premise, conclusion = job
+    w, v = widths
+    domain = f"""∀ (z o : BitVec {w}) (a b : BitVec {v}) (defined : Bool),
+      z &&& o = 0 → a &&& b = 0 →
+      let e : Env := ⟨fun _ _ => if defined then .val 0 else .poison,
+        fun n i => if i == 0 then ⟨z.setWidth n, o.setWidth n⟩ else ⟨a.setWidth n, b.setWidth n⟩⟩
+      ({predicate(premise, widths, result)}) = true → """
+    rhs = " || ".join(f"({predicate(q, widths, result)})" for q in conclusion) or "false"
+    empty = f"({domain}False)"
+    implies = f"({domain}({rhs}) = true)"
+    if status == "vacuous":
+        goal = empty
+    elif status == "proved":
+        goal = f"¬ {empty} ∧ {implies}"
+    else:
+        assert status == "refuted"
+        goal = f"¬ {implies}"
+    return f"example : {goal} := by decide +kernel"
+
 
 
 class Facts(unittest.TestCase):
@@ -22,16 +49,27 @@ class Facts(unittest.TestCase):
         targets = [[], [empty], sign, *[[p] for p in masks]]
         jobs = [([2,1], 1, p, d) for p in masks for d in targets]
         answers = check(jobs)
-        facts = [[(z,o,b),(0,0,False)] for z,o,b in product(range(4),range(4),[True,False])
-                 if not z & o]
+        self.check_models(jobs, answers)
+        # An unknown sign falsifies both disjuncts. Contradictory known bits
+        # make every implication vacuous.
+        for (_, _, p, d), result in zip(jobs, answers, strict=True):
+            if p == zero + one:
+                self.assertEqual(result["status"], "vacuous")
+            elif d in ([empty], [p]):
+                self.assertEqual(result["status"], "proved")
+            elif not d or (not p and d == sign):
+                self.assertEqual(result["status"], "refuted")
+
+    def check_models(self, jobs, answers):
+        properties = ["import GMIR.Region", "open GMIR", "set_option maxHeartbeats 4000000"]
+        properties.extend(status_property(job, answer["status"]) for job, answer in zip(jobs, answers, strict=True))
+        subprocess.run(["lake", "env", "lean", "--stdin"], text=True, check=True,
+                       input="\n".join(properties))
         for (vw,rw,p,d), result in zip(jobs, answers, strict=True):
-            models = [f for f in facts if precond.eval_pred(p,f,vw,rw)]
-            ok = all(precond.eval_dnf(d,f,vw,rw) for f in models)
-            expected = "vacuous" if not models else "proved" if ok else "refuted"
-            self.assertEqual(result["status"],expected,(p,d))
-            if expected == "refuted":
-                self.assertIn(result["facts"],models)
-                self.assertFalse(precond.eval_dnf(d,result["facts"],vw,rw))
+            if result["status"] == "refuted":
+                facts = result["facts"]
+                self.assertTrue(precond.eval_pred(p,facts,vw,rw))
+                self.assertFalse(precond.eval_dnf(d,facts,vw,rw))
 
     def test_relations(self):
         for vw in ([2, 2], [2, 1], [1, 2]):
@@ -40,14 +78,19 @@ class Facts(unittest.TestCase):
             if vw[0] == vw[1]:
                 atoms.append(("all2",("O",0),("Z",1)))
             masks = [[a] for a in atoms] + [[], [("all",("O",0)), ("ltw",0,1)]]
-            facts = list(product(*[[(z,o,False) for z,o in product(range(1 << w), repeat=2)
-                                    if not z & o] for w in vw]))
-            jobs = [(vw,1,p,[q]) for p,q in product(masks,repeat=2)]
-            for (_,_,p,d), result in zip(jobs, check(jobs), strict=True):
-                models = [f for f in facts if precond.eval_pred(p,f,vw,1)]
-                ok = all(precond.eval_dnf(d,f,vw,1) for f in models)
-                expected = "vacuous" if not models else "proved" if ok else "refuted"
-                self.assertEqual(result["status"],expected,(vw,p,d))
+            jobs = [(vw,1,p,[q]) for p in masks for q in masks]
+            answers = check(jobs)
+            self.check_models(jobs, answers)
+            # Implication is reflexive and transitive on the entire clause set.
+            follows = {i: set() for i in range(len(masks))}
+            for k, answer in enumerate(answers):
+                i, j = divmod(k, len(masks))
+                if answer["status"] != "refuted":
+                    follows[i].add(j)
+            for i, consequences in follows.items():
+                self.assertIn(i, consequences)
+                for j in consequences:
+                    self.assertLessEqual(follows[j], consequences)
 
     def test_wide_union(self):
         # Once the shared first union holds, choosing the bits of the second

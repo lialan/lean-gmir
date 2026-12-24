@@ -4,10 +4,10 @@ import sys
 
 from candidates import proof_identity, prove, prove_chunk
 from catalog import Graph, TOOL, literal
-from worker import call, canonical, issue, replay, require
+from worker import canonical, issue, replay, require
 
 sys.path.insert(0, str(TOOL))
-from girs import ir, ops, synth, vector
+from girs import ir, ops, vector
 
 
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
@@ -284,7 +284,7 @@ def feedback(widths, source, target, witness, saved=None, *, defined=None):
     for group in lanes.var_lanes:
         require(all(witness[k][1:] == witness[group[0]][1:] for k in group),
                 "inconsistent register masks")
-    jobs = [dict(dag=dag, samples=[witness])]
+    jobs = [dict(dag=dag, witness=witness)]
     request = dict(widths=widths, source=source, target=target, defined=defined, origins=origins)
     evidence = issue(jobs) if saved is None else saved["evidence"]
     cert, = replay(jobs, evidence)
@@ -304,39 +304,24 @@ def feedback(widths, source, target, witness, saved=None, *, defined=None):
     return result
 
 
-def synthesize(widths, source, target, facts, samples):
-    """Search one fixed schedule for an unconditional or single definedness guard."""
-    from types import SimpleNamespace
+def synthesize(widths, source, target):
+    """Require definedness only for a register newly read by an output lane."""
+    dag, origins = lower(widths, source, target)
+    reads = []
 
-    schedule = [(source, target, widths, {})]
-    backend = SimpleNamespace(calls=0)
-    rejected = []
+    def dependencies(ref):
+        if ref[0] == "lit":
+            return set()
+        return {ref[1]} if ref[0] == "in" else reads[ref[1]]
 
-    def check(sched, dnf, counter, const_vars):
-        require(sched == schedule and not const_vars, "unexpected vector schedule")
-        pred, = dnf
-        if pred:
-            atom, = pred
-            if atom[0] != "def":
-                return "unknown", None
-            defined = atom[1]
-        else:
-            defined = None
-        counter.calls += 1
-        dag, _ = lower(widths, source, target, defined=defined)
-        reply, = call("evalBatch", [dict(dag=dag, samples=samples)])
-        for row, witness in zip(reply["rows"], samples, strict=True):
-            if row["guard"] and not row["refines"]:
-                result = feedback(widths, source, target, witness, defined=defined)
-                rejected.append(result)
-                return "invalid", result["counterexample"]
-        probe, = prove_chunk([dag], probe=True)
-        if "diagnostic" in probe:
-            return "unknown", None
-        return "valid", verify(widths, source, target, defined=defined)
-
-    vw, rw = vector.precond_widths(widths, ir.width(source,widths))
-    valid, stats = synth.synthesize_precondition(
-        source, target, widths, facts, schedule, backend, synth.SynthLimits(max_atoms=1),
-        fvw=vw, frw=rw, verify_fn=check)
-    return valid, stats, rejected
+    for _, _, args in dag["nodes"]:
+        reads.append(set().union(*(dependencies(a) for a in args)))
+    extra = {origins[i][0] for left,right in dag["outputs"]
+             for i in dependencies(right) - dependencies(left)}
+    for defined in [None, *sorted(extra)]:
+        statement, _ = lower(widths, source, target, defined=defined)
+        result, = prove_chunk([statement], probe=True)
+        if "diagnostic" not in result:
+            pred = () if defined is None else (("def",defined),)
+            return [(pred, verify(widths, source, target, defined=defined))]
+    return []

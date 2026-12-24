@@ -158,17 +158,3 @@ def witness(name):
     ty = source(name)
     one, zero = VALUES[ty]["normal"], VALUES[ty]["negative zero"]
     return [zero] * n if op == "add" else [one] * n if op == "mul" else [*[one] * (n - 1), zero]
-
-
-def directed(name):
-    """Each class of values in each lane. The other lanes and the second operand are normal numbers, then zeros."""
-    op, _, n, *_ = MATRIX[name]
-    ty = source(name)
-    for rest in ("normal", "negative zero"):
-        for value in VALUES[ty].values():
-            for k in range(n):
-                lanes = [value if i == k else VALUES[ty][rest] for i in range(n)]
-                found = packed(ty, n, lanes)
-                if op == "compare_select":
-                    found |= packed(ty, n, [0] * n, 4)
-                yield found

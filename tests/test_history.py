@@ -23,7 +23,7 @@ class History(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.db = Path(directory.name)/"history.db"
         dag = call("capabilities",[])["checked"][0]
-        self.job = dict(dag=dag, samples=[])
+        self.job = dict(dag=dag)
         self.registry = {canonical(dag):call("verifyBatch",[self.job])[0]["lemma"]}
 
     def test_race_and_resume(self):
@@ -69,16 +69,30 @@ class History(unittest.TestCase):
         self.assertEqual(run(self.db,[self.job],self.registry,1)[1]["hits"],0)
 
     def test_large_batches(self):
-        rows = [[[f"{n:016x}", "0"*16, "0"*16]] for n in range(256)]
-        jobs = [dict(self.job,samples=rows[i:]) for i in range(24)]
-        answers, counts = run(self.db,jobs,self.registry,2)
+        # Cross the worker item limit with distinct, registered statements.
+        jobs = [dict(dag=d) for d in call("capabilities",[])["checked"][:128]]
+        self.assertEqual(len(jobs),128)
+        certs = call("verifyBatch", jobs)
+        registry = {canonical(c["dag"]):c["lemma"] for c in certs}
+        answers, counts = run(self.db,jobs,registry,2)
         self.assertEqual([a["status"] for a in answers], ["proved"]*len(jobs))
         self.assertEqual(counts["attempts"],4)
         self.assertEqual(counts["timeouts"],0)
 
+    def test_mixed_cache_replays_the_witnesses(self):
+        from catalog import obligations
+        from history_timing import measure
+        from replay import examples
+
+        jobs = [self.job, *examples(list(obligations()))]
+        result = measure(self.db.parent, jobs, self.registry, dict(minimumPairs=1, workers=2))
+        for pair in result["samples"]:
+            self.assertEqual(pair["empty"]["verified"], len(jobs))
+            self.assertEqual(pair["verified"]["hits"], len(jobs))
+
     def test_benchmark_cache_state(self):
         from history_timing import measure
-        policy = dict(seeds=[17], minimumPairs=1, workers=16)
+        policy = dict(minimumPairs=1, workers=16)
         jobs = [{"case":n} for n in range(3)]
         replies = [dict(status="refuted")]*3
         empty = dict(logical=3, hits=0, verified=3, replayed=3)
@@ -99,13 +113,13 @@ class History(unittest.TestCase):
     def test_benchmark_replay(self):
         from copy import deepcopy
         from history_timing import measure, validate
-        policy = dict(seeds=[17], minimumPairs=1, workers=16)
+        policy = dict(minimumPairs=1, workers=16)
         jobs = [{"case":n} for n in range(3)]
         replies = [dict(status="refuted")]*3
         empty = dict(logical=3, hits=0, verified=3, replayed=3, attempts=2, timeouts=0)
         hit = dict(empty, hits=3, verified=0, attempts=1)
         with patch("history_timing.run", side_effect=[(replies,c) for c in
-                   (empty,hit,empty,empty,empty,hit)]):
+                   (empty,empty,hit,empty,empty,hit)]):
             data = measure(self.db.parent,jobs,{},policy)
         counts = dict(empty=empty, verified=hit)
         def check(result):

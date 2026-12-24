@@ -1,6 +1,5 @@
 """Optional differential timing for the nine pilot queries, outside the release path."""
 from math import ceil
-import random
 import statistics
 import sys
 import time
@@ -36,7 +35,7 @@ def legacy():
 
 
 def lean(rows, batch, registry):
-    jobs = [dict(dag=d,samples=[]) for _,_,_,d in rows]
+    jobs = [dict(dag=d) for _,_,_,d in rows]
     chunks = [jobs[i:i+batch] for i in range(0,len(jobs),batch)]
     start = time.perf_counter()
     replies = exchange([("verifyBatch",c) for c in chunks])
@@ -58,11 +57,8 @@ def lean(rows, batch, registry):
     return dict(seconds=elapsed,replaySeconds=replay_time,certificateBytes=len(canonical(replies)))
 
 
-def interval(values, confidence, seed):
-    rng = random.Random(seed)
-    draws = sorted(statistics.mean(rng.choices(values,k=len(values))) for _ in range(5000))
-    tail = round((1-confidence)*len(draws)/2)
-    return [draws[tail],draws[-tail-1]]
+def observed_range(values):
+    return [min(values), max(values)]
 
 
 def run():
@@ -72,8 +68,6 @@ def run():
     path = ROOT/".build/paired.json"
     path.unlink(missing_ok=True)
     policy = load(ROOT/"integration/policy.json")["comparison"]
-    seed = policy["seeds"][0]
-    rng = random.Random(seed)
     verify = legacy()
     t = time.perf_counter()
     registry = checked_registry()
@@ -85,7 +79,7 @@ def run():
         arms = ["z3","batch"] + (["single"] if count > 1 else [])
         pairs = []
         for _ in range(policy["minimumPairs"]):
-            order = rng.sample(arms,len(arms))
+            order = arms
             runs = {}
             for arm in order:
                 if arm == "z3":
@@ -101,12 +95,12 @@ def run():
             deltas = [t-p["runs"]["z3"]["seconds"] for p,t in zip(pairs,times,strict=True)]
             summary[arm] = dict(queriesPerSecond=count/statistics.mean(times),
                                 p95Seconds=sorted(times)[ceil(.95*len(times))-1],
-                                pairedSecondsCI=interval(deltas,policy["confidence"],seed))
+                                pairedSecondsRange=observed_range(deltas))
         families[name] = dict(rows=rows,pairs=pairs,summary=summary)
         print(name, summary)
-    path.write_bytes(canonical(dict(checker=identity(),z3=version,seed=seed,
+    path.write_bytes(canonical(dict(checker=identity(),z3=version,
         scope="Fresh worker per arm, prechecked registry versus fresh solver queries. No release decision.",
-        registrySeconds=kernel,confidence=policy["confidence"],families=families)))
+        registrySeconds=kernel,families=families)))
 
 
 if __name__ == "__main__":

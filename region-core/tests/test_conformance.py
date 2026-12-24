@@ -4,22 +4,16 @@ import subprocess
 import sys
 import unittest
 
-from support import CORE, closed, expected, flow, observe, setup, stored
+from support import CORE, closed, different_outputs, expected, flow, observe, setup, stored
 import cases
 from region_core import evidence
 from region_core.alignment import align, validate
 from region_core.canon import RegionError
 from region_core.closure import close
-from region_core.discovery import agrees, discover
+from region_core.discovery import discover
 from region_core.effects import demand
-from region_core.exec import check_statement, differential
+from region_core.exec import POISON
 from region_core.planner import Planner
-
-
-def evaluate(dag):
-    class Both(flow.Semantics):
-        TABLE = {**flow.Semantics.TABLE, **{"G_" + k.upper(): f for k, f in flow.Semantics.TABLE.items()}}
-    return check_statement(dag, Both)
 
 
 class Files(unittest.TestCase):
@@ -36,16 +30,15 @@ class Benchmarks(unittest.TestCase):
             for name in names:
                 graphs = stored(f"{case}/{name}")
                 wrong = name in want.get("differs", ())
-                rows = [[observe(g, r["entry"]) for g in graphs] for r in want.get("runs", ())]
-                with self.subTest(case=case, name=name):
-                    for (old, new), r in zip(rows, want.get("runs", ())):
+                for r in want.get("runs", ()):
+                    with self.subTest(case=case, name=name, entry=r["entry"]):
+                        old, new = (observe(g, r["entry"]) for g in graphs)
                         self.assertEqual(old, r["observed"])
-                        if not wrong:
-                            self.assertEqual(new, r["observed"])
-                    if wrong:
-                        self.assertTrue(any(a != b for a, b in rows))
-                    if value := want.get("wrong", {}).get(name):
-                        self.assertEqual(rows[0][1], value)
+                        if case == "B02" and wrong:
+                            # The left arm returns x. The right arm returns y or x + 2.
+                            self.assertEqual(new, [0] if r["entry"]["$x"] == 0 else [5])
+                        else:
+                            self.assertEqual(new, want["wrong"][name] if wrong else r["observed"])
 
     def test_loops_of_both_forms(self):
         # E15: one analysis serves graphs with and without phi nodes.
@@ -129,9 +122,11 @@ class Alignment(unittest.TestCase):
             old, new = stored(name)
             base = self.shape(old, new)
             self.assertEqual(base[2], regions)
-            for seed in range(4):
-                (a, left), (b, right) = (flow.rename(g.doc, seed + k) for k, g in enumerate((old, new)))
-                self.assertEqual(self.shape(flow.load(a), flow.load(b), (left, right)), base, (name, seed))
+            a, left = flow.rename(old.doc)
+            b, right = flow.rename(new.doc)
+            self.assertEqual(self.shape(flow.load(a), new, (left, {})), base, name)
+            self.assertEqual(self.shape(old, flow.load(b), ({}, right)), base, name)
+            self.assertEqual(self.shape(flow.load(a), flow.load(b), (left, right)), base, name)
 
     def test_sa01_interleaved(self):
         _, done = closed(*stored("SA01/interleaved"))
@@ -148,18 +143,23 @@ class Alignment(unittest.TestCase):
                 done = close(p, old, new, made, used["limits"])
                 self.assertTrue(all(a["guardRefs"] for a in p.doc["arcs"]))
                 self.assertEqual(p.doc["gaps"], [])
-                bad = [r for r in done.regions if r["id"] in done.failures or evaluate(done.statements[r["id"]]["dag"])]
+                bad = [r for r in done.regions if r["id"] in done.failures or different_outputs(done.statements[r["id"]]["dag"])]
                 if not bad:
                     passed.append({g["view"] for a in p.doc["arcs"] for g in a["guardRefs"]})
             # A swapped branch passes only with the complement of its condition, never by its shape.
             self.assertEqual(passed, [{"not"}] if name == "inverted" else [])
 
-    def test_samples_of_a_loop_have_their_own_poison(self):
-        for old, new, flip, good in (((0, "poison"), (0, 7), False, True), ((0, "poison"), (1, 1), True, True),
-                                     (("poison", 0), (1, 0), True, False), ((0, 1), (0, "poison"), False, False),
-                                     ((0, 1), (0,), False, False), ("poison", 3, False, True), (1, 0, True, True)):
-            with self.subTest((old, new, flip)):
-                self.assertEqual(agrees(old, new, flip), good)
+    def test_poison_is_local_to_a_loop_iteration(self):
+        # Poison in the second iteration cannot hide a difference in the first.
+        def refines(source, target):
+            return source == POISON or source == target
+
+        old, new = (0, POISON), (1, 1)
+        self.assertEqual([refines(x, y) for x, y in zip(old, new, strict=True)], [False, True])
+        self.assertTrue(refines("poison", 7))
+        self.assertFalse(refines(1, "poison"))
+        self.assertFalse(refines(0, 1))
+        self.assertTrue(refines(1, 1))
 
     def test_sa03_choices(self):
         old, new = stored("SA03/repeated")
@@ -206,11 +206,11 @@ class Alignment(unittest.TestCase):
     def test_sa05_names(self):
         old, new = stored("SA05/names")
         _, done = closed(old, new)
-        self.assertIsNotNone(evaluate(done.statements[done.regions[0]["id"]]["dag"]))
+        self.assertTrue(different_outputs(done.statements[done.regions[0]["id"]]["dag"]))
         _, done = closed(*stored("SA05/conditional"))
         self.assertEqual(len(done.regions), 1)
         self.assertEqual(done.regions[0]["source"]["coveredIds"], [])
-        self.assertIsNotNone(evaluate(done.statements[done.regions[0]["id"]]["dag"]))
+        self.assertTrue(different_outputs(done.statements[done.regions[0]["id"]]["dag"]))
 
     def plan_by_hand(self, steps):
         """Old takes the loop twice while new takes it once.
@@ -263,29 +263,17 @@ class Alignment(unittest.TestCase):
         with self.assertRaisesRegex(RegionError, "not connected"):
             validate(doc, old, new)
 
-    def test_sa07_samples(self):
-        """Samples rank or veto. They never change a checked statement."""
-        for name in ("SA01/chain", "SA04/two_consumers", "SA04/suffix"):
+    def test_sa07_structure_alone(self):
+        """The second consumer sees high bits that the suffix alone masks out."""
+        for name, mismatch in (("SA01/chain", False), ("SA04/two_consumers", True), ("SA04/suffix", True)):
             old, new = stored(name)
-            made, used, plain = setup(old, new)
-
-            class Both(flow.Semantics):
-                TABLE = {**flow.Semantics.TABLE, "COPY": lambda a: a,
-                         **{"G_" + k.upper(): f for k, f in flow.Semantics.TABLE.items()}}
-            good = differential(old, new, made, Both, 16)["banks"][0]
-            wrong = dict(good, new={k: tuple(7 for _ in v) for k, v in good["new"].items()})
-            lies = dict(good, new={k: good["old"].get(k, v) for k, v in good["new"].items()})
-            few = dict(good, old={k: v[:1] for k, v in good["old"].items()})
-            for bank in (wrong, lies, few, dict(good, old={}, new={}), None):
-                plans = align(old, new, made, None, used, providers=[bank] if bank else [])
-                drive = Planner(old, new, made, used, plans, evaluate)
-                drive.prepare()
-                bad = [r for r in drive.closed.regions if r["id"] not in drive.closed.failures and
-                       evaluate(drive.closed.statements[r["id"]]["dag"])]
-                self.assertEqual(bool(bad), name == "SA04/two_consumers", (name, bank and bank["new"]))
-                relations, _ = discover(drive.plan, drive.closed.regions, old, new, made, used, [bank] if bank else [])
-                rows = [x for b in relations["boundaries"] for x in b["candidates"]]
-                self.assertLessEqual({(x["source"], x["status"]) for x in rows}, {("data", "unresolved")})
+            made, used, plans = setup(old, new)
+            done = close(plans[0], old, new, made, used["limits"])
+            self.assertFalse(done.failures)
+            self.assertEqual(any(different_outputs(x["dag"]) for x in done.statements.values()), mismatch, name)
+            relations, _ = discover(plans[0], done.regions, old, new, made, used)
+            rows = [x for b in relations["boundaries"] for x in b["candidates"]]
+            self.assertTrue(all(x["status"] == "unresolved" for x in rows))
 
 
 class Planning(unittest.TestCase):
@@ -293,22 +281,30 @@ class Planning(unittest.TestCase):
         # Section 6.3: the suffix hides the difference of the two values.
         old, new = stored("SA04/suffix")
         made, used, plans = setup(old, new)
-        drive = Planner(old, new, made, used, plans, evaluate)
+        drive = Planner(old, new, made, used, plans)
         drive.prepare()
-        rows = [a for a in drive.attempts if a["strategy"] == "expand"]
-        self.assertEqual([a["failure"] for a in rows], ["need-weaker-interface"])
-        self.assertEqual(drive.local, {})
+        region, = drive.closed.regions
+        self.assertTrue(different_outputs(drive.closed.statements[region["id"]]["dag"]))
+        release = drive.wider(region)
+        self.assertTrue(release)
+        drive.retry(release, drive.plan)
+        self.assertFalse(drive.closed.failures)
+        self.assertEqual([different_outputs(x["dag"]) for x in drive.closed.statements.values()], [[]])
         self.assertNotEqual(drive.plan.doc["id"], plans[0].doc["id"])
         self.assertEqual(drive.plan.doc["parent"], plans[0].doc["id"])
 
     def test_spent_budget(self):
         old, new = stored("SA04/suffix")
         made, _, _ = setup(old, new)
-        used = evidence.budget(maxExpansions=0)
-        drive = Planner(old, new, made, used, align(old, new, made, None, used), evaluate)
+        used = evidence.budget(maxExpansions=1)
+        drive = Planner(old, new, made, used, align(old, new, made, None, used))
         drive.prepare()
-        self.assertTrue(drive.exhausted)
-        self.assertEqual(drive.settle(drive.closed.regions[0], "REFUTED"), ("UNKNOWN", "local-counterexample"))
+        region, = drive.closed.regions
+        self.assertTrue(drive.wider(region))
+        # A local difference remains inconclusive after the last expansion.
+        drive.expansions = used["maxExpansions"]
+        self.assertEqual(drive.settle(region, "REFUTED"), ("UNKNOWN", "local-counterexample"))
+        self.assertEqual(drive.expansions, used["maxExpansions"])
 
 
 if __name__ == "__main__":

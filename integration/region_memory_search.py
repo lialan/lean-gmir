@@ -18,9 +18,8 @@ complete region, and region_bulk_search.py the steps for the test of a copy. Aft
 chains of steps.
 """
 from copy import copy
-from itertools import chain, islice, product, takewhile
-import random
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import region_alias_search as alias
 import region_bulk_search as bulk
@@ -33,28 +32,25 @@ import region_pointer
 import region_summary as summaries
 import region_unread
 import region_weave_search as weaves
+import symbolic
+import symbolic_memory
 from region_alias_search import covers, resolve, store_of
-from region_choice import Exhausted, evaluate, is_site, jump, numbers, run_one
+from region_choice import Exhausted, is_site
+from region_cycle import Transfer, read
 from region_compose import literal
 from region_core import evidence
 from region_core.canon import digest, expand
 from region_core.contract import REFINES
 from region_core.exec import POISON
+from region_plan import constant_result
 from region_core.schema import stamp
 from region_program import LOCATIONS, can_trap, location, width
 
 STEPS = 8000
 # The steps after a first proof of a block that leaves a new difference of the memories, to find one that leaves none.
 TIDY = 200
-# The first entry state with pointers a few bytes apart.
-CLOSE = 96
 # The rules that keep a constant of the instructions that they take (`litsOf` in Lean). A certificate can read it.
 CONSTANT = {"newOnly", "again", "sums", "certified"}
-# Entry states for a counterexample. The last ones of the first group have close pointers, and the second group has numbers at
-# the constants of the functions. Each state has its own seed, and the seed gives the kind.
-SAMPLES, NEAR = CLOSE + 64, 48
-# The states of `shifted` have the numbers from here.
-SHIFTED = SAMPLES + NEAR
 
 
 class Failure(Exception):
@@ -122,7 +118,7 @@ def root(facts, inst):
         # `Inst.fold`: a value from known constants. Without a constant for each operand the planner proposes none.
         known = {(v, q): resolve(facts, v, q) for v, q in reads(inst)}
         if all(p is None for p, _ in known.values()):
-            value = evaluate(inst, {x: k % 2 ** x[0] for x, (_, k) in known.items()})
+            value = constant_result(inst, {x: k % 2 ** x[0] for x, (_, k) in known.items()})
             return None if value in (None, POISON) else (None, value)
     return None
 
@@ -823,28 +819,30 @@ class Planner:
             rounds[b] += 1
             self.at = b, gamma[b]       # After a Failure this is the block without a proof.
             plans[b] = self.block(b, gamma[b], entry[b])
-            for (pairs, mem), (target, xs, ys, condition) in product(plans[b].ends(), self.edges(b)):
-                # The rules of the stores keep a relation as it is, so a pair that no later block reads goes away here.
-                live = self.reads[1][target].union(*(self.reads[1][c] for c in self.after[target]))
-                after = frozenset(p for p in self.cross(pairs, xs, ys) if (p[0], p[2]) in live)
-                if target == 0 or not carry:
-                    # Nothing is known at the entry of the function, also if an edge leads there.
-                    facts = Memory(lost=mem.coarse(lambda d: True).lost)
-                else:
-                    facts = flow.cross(mem.taken(*condition) if condition else mem, xs, old, root)
-                    # After some rounds, take the complete stores: then the rounds have an end.
-                    facts = facts.coarse(lambda d: rounds[target] > 3)
-                    self.unrooted |= any(d[1] in again[target] for d in facts.dirty)
-                    if rooted:
-                        facts = facts.coarse(lambda d: d[1] in again[target])
-                if target == 0:
-                    after = frozenset()
-                merged = after if gamma[target] is None else gamma[target] & after
-                known = facts if entry[target] is None else flow.meet(entry[target], facts, {x[:2] for x in xs})
-                if merged != gamma[target] or entry[target] is None or known.key() != entry[target].key():
-                    gamma[target], entry[target] = merged, known
-                    if target not in work:
-                        work.append(target)
+            edges = list(self.edges(b))
+            for pairs, mem in plans[b].ends():
+                for target, xs, ys, condition in edges:
+                    # The rules of the stores keep a relation as it is, so a pair that no later block reads goes away here.
+                    live = self.reads[1][target].union(*(self.reads[1][c] for c in self.after[target]))
+                    after = frozenset(p for p in self.cross(pairs, xs, ys) if (p[0], p[2]) in live)
+                    if target == 0 or not carry:
+                        # Nothing is known at the entry of the function, also if an edge leads there.
+                        facts = Memory(lost=mem.coarse(lambda d: True).lost)
+                    else:
+                        facts = flow.cross(mem.taken(*condition) if condition else mem, xs, old, root)
+                        # After some rounds, take the complete stores: then the rounds have an end.
+                        facts = facts.coarse(lambda d: rounds[target] > 3)
+                        self.unrooted |= any(d[1] in again[target] for d in facts.dirty)
+                        if rooted:
+                            facts = facts.coarse(lambda d: d[1] in again[target])
+                    if target == 0:
+                        after = frozenset()
+                    merged = after if gamma[target] is None else gamma[target] & after
+                    known = facts if entry[target] is None else flow.meet(entry[target], facts, {x[:2] for x in xs})
+                    if merged != gamma[target] or entry[target] is None or known.key() != entry[target].key():
+                        gamma[target], entry[target] = merged, known
+                        if target not in work:
+                            work.append(target)
         for b in range(size):
             if plans[b] is None:
                 # No path leads to this block, but the theorem has a proof for each block.
@@ -943,143 +941,6 @@ def search(graphs, request, records=(), contexts=(), sides=None):
 # Counterexamples
 
 
-def kind(seed):
-    return "random" if seed < CLOSE else "close" if seed < SAMPLES else "near" if seed < SHIFTED else "shifted"
-
-
-class Entry:
-    """One entry state. `rows` has the permissions as in `GMIR.entryMemory`, and `cells` the bytes."""
-
-    def __init__(self, regs, rows, seed, memory, near=()):
-        self.regs, self.rows, self.seed, self.memory, self.near = regs, rows, seed, memory, near
-
-    def byte(self, store, at):
-        if store >= 16:
-            return POISON
-        if kind(self.seed) == "near" and self.near:
-            # Each aligned word of 32 bits has one of the numbers.
-            return random.Random(f"{self.seed}/{store}/{at // 4}").choice(self.near) >> 8 * (at % 4) & 255
-        # Some states have one byte everywhere, because a random byte seldom is at the end of a range.
-        edge = {4: 0xff, 5: 0x80, 6: 0x7f, 7: 0}.get(self.seed % 8) if kind(self.seed) != "shifted" else None
-        return random.Random(f"{self.seed}/{store}/{at}").randrange(256) if edge is None else edge
-
-    def level(self, place, at):
-        if place[0] == "frame":
-            return 2 if at < self.memory["frames"][place[1]]["size"] else 0
-        store = store_of(place)
-        found = next((r[3] for r in self.rows if r[0] == store and r[1] <= at < r[1] + r[2]), 0)
-        return int(found == 1) if place[1] == 4 else found
-
-
-class Run:
-    """`GMIR.World` with the bytes that the execution wrote. `touched` has the bytes that it needed."""
-
-    def __init__(self, entry, regs, written=None):
-        self.entry, self.regs, self.written = entry, regs, written or {}
-
-    def byte(self, key):
-        return self.written[key] if key in self.written else self.entry.byte(*key)
-
-
-def cell(e, regs):
-    at = regs.get((e["aw"], e["addr"]), POISON)
-    if at == POISON or at % e["align"] or at + e["size"] > 1 << e["aw"]:
-        return None
-    if e["place"][0] == "space":
-        return at
-    base = regs.get((e["aw"], e["place"][2]), POISON)
-    return None if base == POISON else (at - base) % (1 << e["aw"])
-
-
-def step(run, inst, number, trace):
-    """`MemoryInst.run`. `trace` gets (effect, address, reads a poison byte) for each access with an address."""
-    if inst[0] != "access":
-        regs = run_one(inst, run.regs, number)
-        return None if regs is None else Run(run.entry, regs, run.written)
-    e = inst[1]
-    at, store = cell(e, run.regs), store_of(e["place"])
-    if at is None:
-        return None
-    keys = [(store, at + i) for i in range(e["size"])]
-    level = 1 if e["kind"] == "load" else 2
-    good = all(run.entry.level(e["place"], a) >= level for _, a in keys)
-    if e["kind"] == "load":
-        found = [run.byte(k) for k in keys]
-        trace.append((e, at, good and POISON in found))
-        value = POISON if POISON in found else int.from_bytes(bytes(found), "little")
-        return Run(run.entry, {**run.regs, (e["w"], e["reg"]): value}, run.written) if good else None
-    trace.append((e, at, False))
-    value = run.regs.get((e["w"], e["reg"]), POISON)
-    data = [POISON] * e["size"] if value == POISON else value.to_bytes(e["size"], "little")
-    return Run(run.entry, run.regs, {**run.written, **dict(zip(keys, data))}) if good else None
-
-
-def amount(every):
-    """`len`, also for a range with more than 2^63 numbers."""
-    return max(0, -((every.start - every.stop) // every.step)) if type(every) is range else len(every)
-
-
-def ends(inst, regs):
-    """Some choice numbers, for an instruction with many: no high bit, the lowest one, and all of them."""
-    every = numbers(inst, regs)
-    return every if amount(every) <= 256 else [every[k] for k in (0, 1, -1)]
-
-
-def few(inst, regs):
-    """Some choice numbers, for an instruction with many: no high bit, all of them, and each one alone."""
-    every = numbers(inst, regs)
-    return every if amount(every) <= 256 else [every[k] for k in (0, -1, *(1 << i for i in range((amount(every) - 1).bit_length())))]
-
-
-def executions(program, entry, limit, choices=numbers):
-    """Yield (coins, end, bytes written, trace) for each execution. `end` is as in `region_choice.jump`.
-
-    With `ends` or `few` as `choices`, some executions can be missing. This is enough to find an execution of the new side.
-    """
-    spent, stack = 0, [(0, 0, Run(entry, dict(entry.regs)), [], [], [])]
-    while stack:
-        at, k, run, coins, taken, trace = stack.pop()
-        spent += 1
-        if spent > limit:
-            raise Exhausted(f"more than {limit} steps")
-        insts, term = program.blocks[at]
-        if k == len(insts):
-            end, coins = jump(term, run.regs), [*coins, taken]
-            if end[0] == "next":
-                stack.append((end[1], 0, Run(entry, end[2], run.written), coins, [], trace))
-            else:
-                yield coins, end, run.written, trace
-            continue
-        inst, after = insts[k], []
-        every = range(1) if inst[0] == "access" else choices(inst, run.regs)
-        if amount(every) > limit:
-            raise Exhausted(f"more than {limit} choices")
-        for n in every:
-            here = list(trace)
-            done = step(run, inst, n, here)
-            if done is None:
-                yield [*coins, [*taken, n]], ("undefined",), {}, here
-            else:
-                after.append((at, k + 1, done, coins, [*taken, n], here))
-        stack += reversed(after)
-
-
-def difference(entry, old, new):
-    """The keys of the bytes that separate two results, () for the registers, or None if the old result allows the new one."""
-    (end, one), (last, two) = old, new
-    if last[0] == "undefined":
-        return ()
-    if end[1] != last[1] or len(end[2]) != len(last[2]) or any(
-            a[:2] != b[:2] or a[2] not in (POISON, b[2]) for a, b in zip(end[2], last[2])):
-        return ()
-    for key in sorted({*one, *two}):
-        if key[0] < 16:
-            a, b = (w.get(key, entry.byte(*key)) for w in (one, two))
-            if a not in (POISON, b):
-                return key
-    return None
-
-
 def merge(rows):
     """Permission rows (store, first byte, length, level) from single accesses. The higher level wins."""
     level = {}
@@ -1094,108 +955,6 @@ def merge(rows):
         else:
             out.append([store, at, 1, need])
     return out
-
-
-def constants(sides):
-    """The constants of both functions and the numbers next to them. A range of values ends there."""
-    found = {n for p in sides.values() for insts, _ in p.blocks for i in insts
-             if not is_site(i) and i[0] >= 8 and literal(i) is not None for n in (literal(i) - 1, literal(i), literal(i) + 1)}
-    return sorted(n for n in found if n >= 0)[:64]
-
-
-def entries(request, seeds, numbers=()):
-    """Yield register values: apart and equal pointers, and small, large and random numbers, or one of `numbers`."""
-    names = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
-    integers = {x["location"] for x in request["entry"]["inputs"] if x["type"].startswith("i")}
-    for k in seeds:
-        rng, regs = random.Random(k), {}
-        gap = random.Random(f"gap/{k}").choice((0, 0, 1, 1, 2, 4))
-        for n, (name, w) in enumerate(names):
-            if region_pointer.described(name):
-                regs[name] = 0      # `region_pointer.place` gives the objects one possible layout below its LIMIT.
-            elif kind(k) == "near" and numbers and name in integers and rng.randrange(4) < (1 if w == 64 else 3):
-                # An input of 64 bits is mostly an address. The other inputs keep the usual choice below.
-                regs[name] = rng.choice(numbers) % (1 << w)
-            elif w >= 32:
-                # Above each frame object, so that no input is an address of one.
-                place, near = 0x20000 * (n + 1), 0x20000 + 4 * rng.randrange(4)
-                regs[name] = place if k < 2 else rng.choice([place, place, near, 0, rng.randrange(1 << 8), rng.randrange(1 << w)])
-                if kind(k) == "close":
-                    # Pointers that are equal or differ in a few bytes, and small numbers around zero.
-                    page, few = 0x20000, rng.randrange(8)
-                    regs[name] = rng.choice([page, page, page + gap, page + gap, few, (1 << w) - 1 - few])
-            else:
-                regs[name] = rng.choice([0, 1, (1 << w) - 1, rng.randrange(1 << w)]) if k else 0
-        yield k, region_pointer.place(regs)
-
-
-def bases(program, inputs):
-    """{"load": rows, "store": rows}, with a row (size of the access, input register of its address, constant that is added)."""
-    every = [i for insts, _ in program.blocks for i in insts]
-    made = {region_unread.defined(i) if is_site(i) else i[1]: i for i in every if i[0] != "access"}
-    found = dict(load=set(), store=set())
-    for e in (i[1] for i in every if i[0] == "access"):
-        seen, left = set(), [(e["addr"], 0)]
-        while left:
-            reg, more = left.pop()
-            if reg in inputs:
-                found[e["kind"]].add((e["size"], reg, more % (1 << e["aw"])))
-            if reg in seen or reg not in made:
-                continue
-            seen.add(reg)
-            reads = sorted(region_unread.operands(made[reg]))
-            fixed = {r: literal(made[r]) for r in reads if r in made and not is_site(made[r]) and literal(made[r]) is not None}
-            if not is_site(made[reg]) and made[reg][2][:2] == ("op", "G_ADD"):
-                more += sum(fixed.values())
-            left += [(r, more) for r in reads if r not in fixed]
-    return found
-
-
-def shifted(sides, request, limit=4):
-    """Yield states in which a stored range and a loaded range are a few bytes apart, in both directions.
-
-    Two ranges that overlap separate a move from accesses in a wrong order. `entries` has few such states with a distance that
-    is no multiple of 4. Here each distance is a power of two below the size of the larger access.
-    """
-    inputs = {location(x["location"]): (x["location"], width(x["type"])) for x in request["entry"]["inputs"]
-              if width(x["type"]) >= 32 and not region_pointer.described(x["location"])}
-    rows = [bases(p, inputs) for p in sides.values()]
-    loads, stores = (sorted(set().union(*(r[k] for r in rows)), reverse=True)[:64] for k in ("load", "store"))
-    # The largest accesses come first: the ranges of a move contain those of its expansion.
-    chosen = {}
-    for (one, a, more), (two, b, less) in sorted(product(stores, loads), key=lambda x: -max(x[0][0], x[1][0])):
-        if a != b and inputs[a][1] == inputs[b][1]:
-            chosen.setdefault((a, b, less - more), max(one, two))
-    seed = SHIFTED
-    for (a, b, apart), size in islice(chosen.items(), limit):
-        for k in takewhile(lambda k: k < size, (1 << n for n in range(5))):
-            for gap in (k, -k):
-                rng = random.Random(seed)
-                regs = {x["location"]: 0 if region_pointer.described(x["location"]) else rng.randrange(1 << width(x["type"]))
-                        for x in request["entry"]["inputs"]}
-                (name, w), page = inputs[a], 0x10000 if inputs[a][1] == 64 else 0x1000
-                regs[name], regs[inputs[b][0]] = (page + apart + gap) % (1 << w), page
-                yield seed, region_pointer.place(regs)
-                seed += 1
-
-
-def grant(program, regs, memory, limit, seed=0, near=()):
-    """The permissions with which the function has no undefined access, if the entry admits them.
-
-    `seed` and `near` give the bytes, because a branch can read them. The states with random bytes use one memory for this.
-    """
-    rows = []
-    for _ in range(64):
-        entry = Entry(regs, merge(rows), seed, memory, near)
-        # Some of the executions are sufficient for a proposal.
-        yield_rows = [(store_of(e["place"]), at, e["size"], 1 if e["kind"] == "load" else 2)
-                      for _, _, _, trace in islice(executions(program, entry, limit, ends), 64)
-                      for e, at, _ in trace
-                      if e["place"][0] == "space"]
-        if merge([*rows, *yield_rows]) == merge(rows):
-            break
-        rows += yield_rows
-    return rows
 
 
 def through(graphs, request, old):
@@ -1213,49 +972,216 @@ def through(graphs, request, old):
         return old, {}
 
 
-def refutation(graphs, request, samples=SAMPLES, limit=20000):
-    """(inputs, ends, witness) for `region_memory.render_refutation`, or None. Raises region_program.Unsupported."""
+class MemoryVariable(NamedTuple):
+    # Resolve every address bit before the permissions and bytes it selects.
+    group: int
+    bit: int
+    serial: int
+
+
+class World(Transfer):
+    """Finite array constraints for MemoryEffect.cell and entryMemory.
+
+    Equal (store, address) terms share both byte and permission, even across
+    programs. Store forwarding uses the last equal address on the current path.
+    The only possible final differences are at addresses written on either side.
+    """
+
+    variable = MemoryVariable
+
+    def __init__(self, inputs, frames, programs):
+        super().__init__([])
+        self.limit = 600000
+        # Put address bits before the values controlled by alias tests.
+        insts = [i for p in programs for body, _ in p.blocks for i in body]
+        addresses = {(e["aw"], e["addr"]) for tag, e, *_ in insts if tag == "access"}
+        # PHIs on back edges can introduce new base registers and displacements.
+        for program in programs:
+            for _, term in program.blocks:
+                if term[0] == "br":
+                    insts.extend(term[2])
+                elif term[0] == "brcond":
+                    insts.extend([*term[3], *term[5]])
+        previous = -1
+        while previous != len(addresses):
+            previous = len(addresses)
+            for i in reversed(insts):
+                if defined(i) in addresses and i[0] != "access":
+                    addresses.update(used(i))
+        # A packed range of N bytes with alignment A needs at most N+A-1
+        # bytes. Sum those bounds, include null and all constant displacements.
+        # Solve for bases in that interval, without fixing order, separation
+        # or overlap. This sufficient domain can miss non-affine addresses.
+        extent = 1 + sum(e["size"] + e["align"] - 1 for tag, e, *_ in insts if tag == "access")
+        for inst in insts:
+            if not is_site(inst) and defined(inst) in addresses and inst[2][0] == "lit":
+                v = int(inst[2][2], 16)
+                extent += min(v, (1 << inst[0]) - v)
+        objects = {frame["object"] for frame in frames}
+        # A single input base needs no packing for relative placements.
+        bases = {(w, location(n)) for n, w in inputs if n not in objects} & addresses
+        for name, w in inputs:
+            if name in objects:
+                continue
+            if region_pointer.described(name) or name.startswith(region_pointer.FIXED):
+                raise Failure("a memory refutation cannot select the address " + name)
+            key = w, location(name)
+            if key in addresses:
+                size = min(w, extent.bit_length()) if len(bases) > 1 else w
+                if size < w:
+                    self.limits.add("packed address bound")
+                ok, bits = self.fresh(size, False, -2)
+                word = ok, bits + (0,) * (w - size)
+            else:
+                word = self.fresh(w, False)
+            self.inputs[name] = self.entry[key] = word
+        self.frames, self.cells = frames, {}
+        # Interleave like bits of loaded lanes for lane-wise arithmetic.
+        self.lane = min((i[0] for i in insts if type(i[0]) is int and i[0] % 8 == 0), default=8)
+        # Solve the ordered, aligned, disjoint frame intervals by their least
+        # possible starts. The frame base cancels from frame-relative accesses.
+        self.frame_end = 1
+        for frame in frames:
+            name = frame["object"]
+            _, _, size, align, _ = region_pointer.described(name)
+            base = -(-self.frame_end // align) * align
+            self.frame_end = base + size
+            if self.frame_end > region_pointer.LIMIT:
+                raise Failure("no space for aligned frame objects")
+            self.inputs[name] = self.entry[32, location(name)] = self.lit(32, base)
+            # require_layout excludes non-object inputs even at the one-past address.
+            for reg, (ok, bits) in self.inputs.items():
+                if reg in objects or base >= 1 << len(bits):
+                    continue
+                before = self.add(bits, self.lit(len(bits), base)[1], True)[1]
+                end = self.frame_end + 1
+                after = self.neg(self.add(bits, self.lit(len(bits), end)[1], True)[1]) if end < 1 << len(bits) else 0
+                self.domain = self.both(self.domain, self.any((self.neg(ok), before, after)))
+
+    def initial(self, store, address, value):
+        key = store, address
+        if key in self.cells:
+            return self.cells[key]
+        # A model must give one finite array independent of all source coins.
+        if not self.universal.isdisjoint(self.support(address)):
+            raise Failure("source choice affects an access address")
+        # Keep the two access bits of a byte adjacent in the decision order.
+        readable, writable = (self.fresh(1, group=-1)[1][0] for _ in range(2))
+        # Do not grant a null byte or place external private storage in a frame.
+        valid = self.any(reversed(address)) if store == 0 else self.neg(self.all(reversed(address)))
+        if store == 5 and self.frames:
+            valid = self.both(valid, self.neg(self.add(address, self.lit(32, self.frame_end)[1], True)[1]))
+        level = (1, (self.both(valid, self.either(readable, writable)), self.both(valid, writable)))
+        for (other, at), (byte, perm) in self.cells.items():
+            if store == other:
+                aliasing = self.equal(address, at)
+                value = self.mux(aliasing, byte, value)
+                level = self.mux(aliasing, perm, level)
+        self.cells[key] = value, level
+        return value, level
+
+    def byte(self, store, address, writes):
+        value = self.lit(8, None) if store >= 16 else self.cells[store, address][0]
+        for i in reversed(range(len(writes))):
+            other, at, data = writes[i]
+            if store == other and address == at:
+                value, writes = data, writes[i + 1:]
+                break
+        for other, at, data in writes:
+            if store == other:
+                value = self.mux(self.equal(address, at), data, value)
+        return value
+
+    def access(self, e, regs, writes):
+        place, w, size = e["place"], e["aw"], e["size"]
+        store, loading = store_of(place), e["kind"] == "load"
+        if place[0] == "space" and place[1] == 4 and not loading:
+            return writes, 0, 1
+        ok, addr = read(regs, (w, e["addr"]))
+        low = e["align"].bit_length() - 1
+        valid = [ok, self.neg(self.any(addr[:low])),
+                 self.neg(self.add(addr, self.lit(w, size - 1)[1])[1])]
+        # Only the aligned branch can observe a cell. Propagate those known
+        # bits before building alias predicates, retaining the original guard.
+        addr = (0,) * low + addr[low:]
+        if place[0] == "frame":
+            good, base = read(regs, (w, place[2]))
+            addr = self.add(addr, base, True)[0]
+            count = self.frames[place[1]]["size"] - size + 1
+            valid.extend((good, self.add(addr, self.lit(w, count)[1], True)[1] if count > 0 else 0))
+        key = e["w"], e["reg"]
+        val, data = read(regs, key)
+        initial = tuple(bit for k in range(0, 8 * size, self.lane)
+                        for bit in self.fresh(min(self.lane, 8 * size - k))[1])
+        loaded = []
+        for i in range(size):
+            address = self.add(addr, self.lit(w, i)[1])[0]
+            span = slice(8 * i, 8 * (i + 1))
+            if store < 16:
+                _, (_, (r, wr)) = self.initial(store, address, (1, initial[span]))
+                valid.append(self.both(r, self.neg(wr)) if place[1] == 4 else r if loading else wr)
+            if loading:
+                loaded.append(self.byte(store, address, writes))
+            else:
+                writes = (*writes, (store, address, (val, data[span])))
+        safe = self.all(valid)
+        defined = self.all(x[0] for x in loaded)
+        if loading:
+            regs[key] = defined, tuple(b for _, bits in loaded for b in bits)
+        return writes, safe, self.either(self.neg(safe), defined)
+
+    def differences(self, a, b):
+        yield from super().differences(a, b)
+        if a.end["kind"] != "returns" or b.end["kind"] != "returns" or a.writes == b.writes:
+            return
+        keys = dict.fromkeys((s, at) for s, at, _ in (*a.writes, *b.writes) if s < 16)
+        for s, at in keys:
+            yield self.differs(self.byte(s, at, a.writes), self.byte(s, at, b.writes))
+
+    def witness(self, model):
+        cells, rows = {}, []
+        for (store, address), (byte, level) in self.cells.items():
+            at = model((1, address))
+            cells[store, at] = model(byte)
+            if permission := model(level):
+                rows.append((store, at, 1, permission.bit_length()))
+        return dict(rows=merge(rows), cells=[[*k, v] for k, v in sorted(cells.items())],
+                    probes=[list(k) for k in sorted(cells)])
+
+
+def refutation(graphs, request):
+    """One model of the joint register, permission and byte difference, for check_refutation."""
     sides, memory = region_memory.programs(graphs, request, refute=True)
-    # Lean removes the same choices (`region_memory.render_refutation`).
     source, more = through(graphs, request, sides["old"])
-    sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(source.blocks)))
-    near = constants(sides)
-    seeds = [*range(samples), *(range(SAMPLES, SAMPLES + NEAR) if near else ())]
-    for seed, inputs in chain(entries(request, seeds, near), shifted(sides, request)):
-        types = {x["location"]: width(x["type"]) for x in request["entry"]["inputs"]}
-        regs = {(types[n], location(n)): v for n, v in inputs.items()}
-        try:
-            bytes_ = (seed, near) if kind(seed) == "near" else ()
-            needs = grant(sides["old"], regs, memory, limit, *bytes_)
-            # Start with bytes that both sides can use, so that the final memory shows the difference. Then use only
-            # the bytes that the old side needs, so that an additional access of the new side is undefined.
-            for rows in (merge([*needs, *grant(sides["new"], regs, memory, limit, *bytes_)]), merge(needs)):
-                # No object is at address 0 of the spaces 0, 1 and 4 (region_memory.render_refutation).
-                found = all(r[0] or r[1] for r in rows) and not region_memory.wraps(rows) and separate(sides, Entry(regs, rows, seed, memory, near), limit)
-                if found:
-                    return inputs, dict(old=dict(kind="returns"), new=dict(kind=found[1])), dict(found[0], **more)
-        except Exhausted:
-            continue
+    source = SimpleNamespace(blocks=region_unread.without(source.blocks))
+    inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
+    try:
+        world = World(inputs, memory["frames"], sides.values())
+        found = world.solve(source, sides["new"])
+    except Exhausted as exc:
+        raise Failure(str(exc)) from exc
+    if found:
+        given, fuel, coins, kind, model = found
+        witness = dict(world.witness(model), coins=coins, fuel=fuel, **more)
+        return given, dict(old=dict(kind="returns"), new=dict(kind=kind)), witness
     return None
 
 
-def separate(sides, entry, limit):
-    """(witness, end of the new side) if an execution of the new side is no result of the old side, or None."""
-    olds, fuel = [], 0
-    for coins, end, written, _ in executions(sides["old"], entry, limit):
-        if end[0] != "returns":
-            return None
-        olds.append((end, written))
-        fuel = max(fuel, len(coins))
-    # `few` has many executions if there are several sites, so the short list comes first.
-    for coins, end, written, trace in chain(executions(sides["new"], entry, limit, ends), executions(sides["new"], entry, limit, few)):
-        if any(poison for *_, poison in trace):
-            continue
-        gaps = [difference(entry, o, (end, written)) for o in olds]
-        if None in gaps:
-            continue
-        cells = sorted({(store_of(e["place"]), at + i) for part in (trace, *(t for *_, t in executions(sides["old"], entry, limit)))
-                        for e, at, _ in part for i in range(e["size"]) if e["place"][0] == "space"})
-        return dict(rows=[list(r) for r in entry.rows], cells=[[*key, entry.byte(*key)] for key in cells], coins=coins,
-                    probes=[list(p) for p in dict.fromkeys(g for g in gaps if g)], fuel=fuel), end[0]
-    return None
+def refute_memory(graphs, request, *, budget):
+    """Confirm a diagram witness or use Solve's independent full-address query."""
+    try:
+        found = refutation(graphs, request)
+    except Failure as exc:
+        reason = str(exc)
+    else:
+        if found is None:
+            return dict(status="none", reason="no separating memory path")
+        checked = symbolic.attempt(region_memory.check_refutation, graphs, *found, request)
+        if "theorem" in checked:
+            given, ends, witness = found
+            return dict(status="candidate", inputs=given, ends=ends, memory=witness, facts=checked)
+        reason = checked["reason"]
+    answer = symbolic_memory.refute(graphs, request, budget=budget)
+    if answer["status"] != "candidate":
+        return dict(status="limit", reason=f"{reason}. SAT {answer['status']}: {answer['reason']}")
+    return answer

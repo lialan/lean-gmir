@@ -1,9 +1,8 @@
 """Repeat the frozen pilot search with fresh Lean requests in each arm."""
 from concurrent.futures import ThreadPoolExecutor
-import random
 from time import perf_counter
 
-from discover import PATH, joint_search, propose, run, search
+from discover import PATH, check_joint_variants, propose, run, search
 from emit import joint, ordinary
 from pilot import MANIFEST, OUT
 from worker import ROOT, canonical, checked_registry, digest, identity, load, require
@@ -15,7 +14,7 @@ def recover(record, registry):
         (_, dag, mask), = [p for p in propose(row) if p[0] == record["dropped"]]
         result = search(dag, mask, registry)
     else:
-        result = joint_search(row, registry)
+        result = check_joint_variants(row, registry)
     for key in ("retained", "counterexamples", "evidence"):
         require(canonical(result[key]) == canonical(record[key]), "changed search " + key)
     return result["evidence"]["body"]["certificates"]
@@ -34,14 +33,11 @@ def render(groups, selection):
 
 
 def schedule(records, policy):
-    # Hold the window order fixed within a pair and vary it between pairs.
     keys = sorted(records)
-    for seed in policy["seeds"]:
-        rng = random.Random(seed)
+    for run in range(policy["parallelRounds"]):
         for pair in range(policy["minimumPairs"]):
-            windows = rng.sample(keys, len(keys))
-            for workers in rng.sample([1, policy["workers"]], 2):
-                yield dict(seed=seed, pair=pair, workers=workers, windows=windows)
+            for workers in (1, policy["workers"]):
+                yield dict(round=run, pair=pair, workers=workers, windows=keys)
 
 
 def main():

@@ -18,6 +18,52 @@ QUIET = 1 << 22
 TRUE = "%9:_(i1) = G_CONSTANT i1 true"
 
 
+def arithmetic_cases(ty):
+    """Binary results in round-to-nearest-even. None denotes an invalid operation."""
+    m = FRACTION[ty]
+    sign = 1 << (WIDTH[ty] - 1)
+    inf = sign - (1 << m)
+    one, two = (inf - (1 << m)) // 2, (inf + (1 << m)) // 2
+    half, three = one - (1 << m), two + (1 << (m - 1))
+    # 1/3 = 1.010101... * 2^-2. The remainder of 2^(m+2) / 3 is never a tie.
+    third = ((one >> m) - 3 << m) + ((1 << (m + 2)) + 1) // 3
+    return {
+        "add_cancel": ("add", one, sign | one, 0),
+        "add_negative_zeros": ("add", sign, sign, sign),
+        "add_tie_even": ("add", one, one - ((m + 1) << m), one),
+        "add_overflow": ("add", inf - 1, inf - 1, inf),
+        "add_opposite_infinities": ("add", inf, sign | inf, None),
+        "sub_least_spacing": ("sub", 1 << m, (1 << m) - 1, 1),
+        "sub_infinite": ("sub", one, inf, sign | inf),
+        "sub_equal_infinities": ("sub", inf, inf, None),
+        "mul_last_finite": ("mul", inf - 1, one, inf - 1),
+        "mul_overflow": ("mul", inf - 1, two, inf),
+        "mul_underflow_tie": ("mul", 1, half, 0),
+        "mul_zero_inf": ("mul", 0, inf, None),
+        "div_exact": ("div", one, two, half),
+        "div_rounded": ("div", one, three, third),
+        "div_negative_zero": ("div", one, sign, sign | inf),
+        "div_zero_zero": ("div", 0, 0, None),
+        "div_infinities": ("div", inf, inf, None),
+    }
+
+
+def roots(ty):
+    m, sign = FRACTION[ty], 1 << (WIDTH[ty] - 1)
+    inf = sign - (1 << m)
+    two = (inf + (1 << m)) // 2
+    return {"negative_zero": (sign, sign), "negative": (sign | two, None), "infinity": (inf, inf),
+            "perfect_square": (two + (1 << m), two),
+            "irrational": (two, dict(f16=0x3da8, bf16=0x3fb5, f32=0x3fb504f3, f64=0x3ff6a09e667f3bcd)[ty])}
+
+
+def comparison_cases(ty):
+    sign = 1 << (WIDTH[ty] - 1)
+    inf = sign - (1 << FRACTION[ty])
+    return {"equal_zeros": (sign, 0, 1), "greater": (inf, 1, 2), "less": (sign | 1, 0, 4),
+            "unordered": (inf | 1, 0, 8)}
+
+
 def swapped(p):
     """The predicate for exchanged operands: GT (2) and LT (4) change places."""
     k = PREDICATES.index(p)

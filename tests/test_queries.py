@@ -1,4 +1,4 @@
-from itertools import product
+from complete_domain import complete
 from pathlib import Path
 import sys
 import unittest
@@ -9,8 +9,8 @@ from worker import call
 
 class Queries(unittest.TestCase):
     def test_cubes(self):
-        masks = list(product(range(4), repeat=2))
-        models = {m: {x for x in range(4) if not x & m[0] and x & m[1] == m[1]} for m in masks}
+        masks = complete((2, 2), poison=False)
+        models = {m: {x for x, in complete((2,), poison=False) if not x & m[0] and x & m[1] == m[1]} for m in masks}
         lhs = [dict(width=2,lhs=list(map(str,m))) for m in masks]
         for m,r in zip(masks,call("feasible",lhs),strict=True):
             if models[m]:

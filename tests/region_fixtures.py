@@ -1,10 +1,10 @@
 """Build small YAML MIR snapshots for the region tests."""
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import sys
+import tempfile
 
 if __package__:  # loaded as tests.region_fixtures
     from .library_isolation import COMMAND_LIMIT, real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
@@ -146,10 +146,9 @@ def renumber(text, rename):
     return re.sub(r"%(\d+)\b", lambda m: f"%{rename(int(m[1]))}", text)
 
 
-def permutation(text, seed=7):
+def permutation(text, *, reverse=True):
     ids = sorted({int(x) for x in re.findall(r"%(\d+)\b", text)})
-    to = list(ids)
-    random.Random(seed).shuffle(to)
+    to = reversed(ids) if reverse else ids[1:] + ids[:1]
     return dict(zip(ids, to)).__getitem__
 
 
@@ -380,8 +379,22 @@ def projected():
             yield f"{path}.{side}.json", doc
 
 
-def extract(pair, **kw):
-    """Run extraction and binding without Lean. Samples stand in for proofs."""
+def prove_local(case, directory, answers=None):
+    import regions
+    batch = regions.Batch(directory, "diff", cache=False)
+    if answers is None:
+        batch.cases.append((case, None))
+        batch.prove()
+    else:
+        # Only extraction tests share answers. Rebind every instance, including each mutant.
+        batch.answers = answers
+        batch.prove_more([case])
+    case.answers = batch.answers
+    case.settle(batch.answers)
+
+
+def extract(pair, *, answers=None, **kw):
+    """Bind only the actual local proof results."""
     import region_capture
     import regions
     from region_core import evidence
@@ -392,12 +405,8 @@ def extract(pair, **kw):
         pairing=regions.pairing(name, source="x"), source="supplied", pair=dict(status="not-run", checks={}),
         snapshots={k: dict(sha256=sha256(t.encode())) for k, t in zip(("base.before", "base.after"), texts)})
     case = regions.Case(texts, name, capture, "base.after_refines_base.before", evidence.budget(), regions.Clock(), **kw)
-    case.answers = {}
-    for rid, text in case.goals():
-        found = regions.evaluate(case.statements[rid]["dag"])
-        case.answers[text] = dict(status="REFUTED" if found else "PROVED", rewrite=sha256(text.encode()) + ".mir",
-                                  counterexample=found)
-    case.settle(case.answers)
+    with tempfile.TemporaryDirectory() as tmp:
+        prove_local(case, Path(tmp), answers)
     return case, case.report()
 
 

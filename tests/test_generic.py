@@ -1,17 +1,24 @@
-from itertools import product
+from functools import cache
+import subprocess
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import bits
+from test_worker import check_jobs
 from worker import call, issue, replay
-from generic import operation
+from generic_cases import operation
 
 
 def evaluate(*args):
-    result, = call("evalBatch", [operation(*args)])
+    result, = check_jobs([operation(*args)])
     return [[pair[0] for pair in row["outputs"]] for row in result["rows"]]
+
+
+@cache
+def complete_domains():
+    subprocess.run(["lake", "env", "lean", "tests/CompleteDomains.lean"], check=True)
 
 
 class GenericIntegers(unittest.TestCase):
@@ -39,25 +46,24 @@ class GenericIntegers(unittest.TestCase):
                          [["poison"],["8000000000000000"],["poison"]])
 
     def test_division(self):
-        for w in (1,2,3,4):
-            for signed in (True,False):
-                prefix = "G_S" if signed else "G_U"
-                lo = -(1 << (w-1)) if signed else 0
-                domain = range(lo,lo+(1<<w))
-                for d in domain:
-                    if d in (0,-1):
-                        continue
-                    expected = []
-                    for x in domain:
-                        q = abs(x)//abs(d)
-                        if (x < 0) != (d < 0):
-                            q = -q
-                        expected.append([bits(w,q),bits(w,x-q*d)])
-                    expected.append(["poison","poison"])
-                    values = [(i,) for i in domain] + [(None,)]
-                    for op,start,end in [("DIVREM",0,2),("DIV",0,1),("REM",1,2)]:
-                        got = evaluate(prefix+op,[w],[w]*(end-start),values,[(w,d)])
-                        self.assertEqual(got,[row[start:end] for row in expected],(op,w,d))
+        checks = ["import GMIR.Region", "open GMIR", "set_option maxHeartbeats 4000000"]
+        for w in (1,2,3,4,5):
+            checks.append(f"""
+example : ∀ (a b : BitVec {w}), b ≠ 0 → ¬(a.toInt = -{1 << (w-1)} ∧ b.toInt = -1) →
+    let q := a.toInt.tdiv b.toInt
+    divRem true a b = (BitVec.ofInt {w} q, BitVec.ofInt {w} (a.toInt - q * b.toInt)) := by
+  decide +kernel
+example : ∀ (a b : BitVec {w}), b ≠ 0 →
+    let q := a.toNat / b.toNat
+    divRem false a b = (BitVec.ofNat {w} q, BitVec.ofNat {w} (a.toNat - q * b.toNat)) := by
+  decide +kernel
+""")
+        subprocess.run(["lake", "env", "lean", "--stdin"], input="\n".join(checks), text=True, check=True)
+        # Check both result projections and poison propagation in the decoder.
+        for prefix, result in [("G_S", ["e","f"]), ("G_U", ["3","0"])]:
+            for op,start,end in [("DIVREM",0,2),("DIV",0,1),("REM",1,2)]:
+                got = evaluate(prefix+op,[4],[4]*(end-start),[(9,),(None,)],[(4,3)])
+                self.assertEqual(got, [result[start:end], ["poison"] * (end-start)])
 
     def test_literal_division(self):
         for op in ("G_SDIV","G_SREM","G_SDIVREM"):
@@ -65,54 +71,53 @@ class GenericIntegers(unittest.TestCase):
             self.assertEqual(evaluate(op,[],widths,[()],[(1,0),(1,1)]), [["0"]*len(widths)])
             for x,d in [(1,1),(0,0),(1,0)]:
                 job = operation(op,[],widths,[()],[(1,x),(1,d)])
-                self.assertEqual(call("evalBatch",[job])[0]["diagnostic"],"unsupported")
+                self.assertEqual(check_jobs([job])[0]["diagnostic"],"unsupported")
 
     def test_literal_count(self):
         for op, fits, over in [("G_CTLZ",0x40,0x20),("G_CTTZ",2,4),
                                ("G_CTLS",0x20,0x10),("G_CTPOP",1,3)]:
             self.assertEqual(evaluate(op,[],[1],[()],[(8,fits)]), [["1"]])
             job = operation(op,[],[1],[()],[(8,over)])
-            self.assertIn("diagnostic",call("evalBatch",[job])[0])
+            self.assertIn("diagnostic",check_jobs([job])[0])
             requests = [[op,1,1,None,0,[[8,bits(8,x)]]] for x in (fits,over)]
             self.assertEqual(call("evalFold",requests), [["1",0],[None,0]])
 
     def test_carry(self):
+        # Quantification over BitVec gives the kernel the complete domain.
+        checks = ["import GMIR.BitOps", "open GMIR", "set_option maxHeartbeats 4000000"]
         for w in (1, 2, 3, 4):
-            mod = 1 << w
-            for signed, sub in product((True, False), repeat=2):
-                op = "G_" + ("S" if signed else "U") + ("SUBE" if sub else "ADDE")
-                lo = -mod // 2 if signed else 0
-                domain = range(lo, lo + mod)
-                values = list(product(domain, domain, (0, 1)))
-                for i in range(0, len(values), 256):
-                    chunk = values[i:i+256]
-                    rows = evaluate(op, [w, w, 1], [w, 1], chunk)
-                    for (a, b, c), row in zip(chunk, rows, strict=True):
-                        exact = a - b - c if sub else a + b + c
-                        self.assertEqual(row, [bits(w, exact), str(int(exact not in domain))],
-                                         (op, w, a, b, c))
-                rows = evaluate(op, [w, w, 1], [w, 1], [(None, 0, 1), (1, None, 0), (0, 1, None)])
+            for kind in ("sadd", "ssub", "uadd", "usub"):
+                signed = kind.startswith("s")
+                lo = -(1 << (w-1)) if signed else 0
+                hi = lo + (1 << w)
+                read = "toInt" if signed else "toNat"
+                op = "-" if kind.endswith("sub") else "+"
+                checks.append(f"""
+example : ∀ (a b : BitVec {w}) (c : BitVec 1),
+    let n : Int := (a.{read} : Int) {op} ((b.{read} : Int) + c.toNat)
+    Carry.eval .{kind} (.val a) (.val b) (.val c) =
+      (.val (BitVec.ofInt {w} n), .val (BitVec.ofBool (decide (n < {lo} ∨ n ≥ {hi})))) := by
+  decide +kernel
+""")
+                rows = evaluate("G_" + kind.upper() + "E", [w, w, 1], [w, 1],
+                                [(None, 0, 1), (1, None, 0), (0, 1, None)])
                 self.assertEqual(rows, [["poison", "poison"]] * 3)
+        subprocess.run(["lake", "env", "lean", "--stdin"], input="\n".join(checks), text=True, check=True)
 
     def test_counts(self):
-        values = [(i,) for i in range(256)]
-        for op in ("CTLZ", "CTTZ", "CTPOP", "CTLS", "CTLZ_ZERO_POISON", "CTTZ_ZERO_POISON"):
-            rows = evaluate("G_" + op, [8], [4], values)
-            for i, row in enumerate(rows):
-                count = dict(CTLZ=8-i.bit_length(), CTTZ=(i & -i).bit_length()-1 if i else 8,
-                             CTPOP=i.bit_count(), CTLS=7-min(i, 255-i).bit_length())
-                expected = "poison" if i == 0 and op.endswith("POISON") else bits(4, count[op.partition("_")[0]])
-                self.assertEqual(row, [expected], (op, i))
+        complete_domains()
 
     def test_zero_direction(self):
         for op in ("G_CTLZ", "G_CTTZ"):
-            job = operation(op+"_ZERO_POISON", [8], [8], [(0,), (1,), (None,)])
+            job = operation(op+"_ZERO_POISON", [8], [8], [(0,)])
             dag = job["dag"]
             dag["nodes"].append([op, [8], [["in", 0, 8]]])
             dag["outputs"][0][1] = ["n", 1, 0]
-            cert, = replay([job], issue([job]))
+            unconditional = dict(dag=dag)
+            cert, = replay([unconditional], issue([unconditional]))
             self.assertEqual(cert["status"], "proved")
             dag["nodes"].reverse()
+            job = dict(dag=dag, witness=job["samples"][0])
             cert, = replay([job], issue([job]))
             self.assertEqual(cert["status"], "refuted")
             self.assertEqual(cert["observed"]["outputs"], [["08", "poison"]])
@@ -140,12 +145,7 @@ class GenericIntegers(unittest.TestCase):
             self.assertEqual(rows, [["80"], [expected], ["poison"], ["poison"], ["poison"]])
 
     def test_saturating_trunc(self):
-        domain = [(i,) for i in range(-128, 128)]
-        for op, low, high in (("SSAT_S", -8, 7), ("SSAT_U", 0, 15), ("USAT_U", 0, 15)):
-            rows = evaluate("G_TRUNC_"+op, [8], [4], domain)
-            for (x,), row in zip(domain, rows, strict=True):
-                value = x % 256 if op == "USAT_U" else x
-                self.assertEqual(row, [bits(4, min(high, max(low, value)))])
+        complete_domains()
 
     def test_fields(self):
         for i in range(6):
@@ -153,13 +153,7 @@ class GenericIntegers(unittest.TestCase):
                              [[bits(3, 0x95 >> i)]])
             rows = evaluate(f"G_INSERT:{i}", [8,3], [8], [(0xff, 0), (0, 5), (0, None)])
             self.assertEqual(rows, [[bits(8, 255 ^ (7 << i))], [bits(8, 5 << i)], ["poison"]])
-            for op in ("G_SBFX", "G_UBFX"):
-                rows = evaluate(op, [8], [8], [(x,) for x in range(256)], [(16, i), (16, 3)])
-                for x, row in enumerate(rows):
-                    field = (x >> i) & 7
-                    if op == "G_SBFX" and field >= 4:
-                        field -= 8
-                    self.assertEqual(row, [bits(8, field)])
+        complete_domains()
         for count in range(2, 9):
             parts = tuple(range(count))
             rows = evaluate("G_MERGE_VALUES", [3]*count, [3*count], [parts, parts[:-1]+(None,)])
@@ -181,11 +175,11 @@ class GenericIntegers(unittest.TestCase):
             return job
         for count in (2, 8, 9, 12, 16, 63, 64):
             places = sorted({0, 1, count // 2, count - 1})
-            for k, result in zip(places, call("evalBatch", [merge(count, k) for k in places]), strict=True):
+            for k, result in zip(places, check_jobs([merge(count, k) for k in places]), strict=True):
                 got = [[pair[0] for pair in row["outputs"]] for row in result["rows"]]
                 self.assertEqual(got, [[bits(count, 1 << k)], [bits(count, ~(1 << k))], ["poison"], ["poison"]], (count, k))
         for count in (1, 65):
-            result, = call("evalBatch", [merge(count, 0)])
+            result, = check_jobs([merge(count, 0)])
             self.assertIn("diagnostic", result, count)
 
     def test_fields_from_registers(self):
@@ -210,4 +204,4 @@ class GenericIntegers(unittest.TestCase):
         jobs.extend(operation("G_UBFX", [8], [8], [], literals) for literals in
                     ([(8, 0), (8, 0)], [(8, 7), (8, 2)], [(8, 0), (16, 1)]))
         jobs.append(operation("G_MERGE_VALUES", [1], [65], [], [(1, 0)]*64))
-        self.assertTrue(all("diagnostic" in r for r in call("evalBatch", jobs)))
+        self.assertTrue(all("diagnostic" in r for r in check_jobs(jobs)))

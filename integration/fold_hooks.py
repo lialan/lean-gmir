@@ -1,11 +1,13 @@
 """Typed witnesses for the pinned offline verifier's fold-* hooks."""
 from collections import Counter
 from functools import partial
+import json
+import subprocess
 
 from candidates import prove, prove_chunk
 from catalog import literal
 from fold_regions import FOLD_PROVER, fold_signatures
-from worker import call, digest, require
+from worker import ROOT, canonical, digest, require
 
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 FLOATS = (16, 32, 64)
@@ -91,18 +93,25 @@ def inventory():
             yield name, dag, None
 
 
+def closed_results(jobs):
+    """Normalize closed expressions. Only the subsequent kernel proof is evidence."""
+    source = ["import GMIR.Quote", "open GMIR Lean"]
+    for dag in jobs:
+        require(not dag["inputs"] and dag["guard"] == ["true"], "not a closed fold")
+        term = json.dumps(canonical(dag).decode())
+        source.append(f"#eval IO.println (toJson ((gmir% {term}).observations Assignment.empty)).compress")
+    output = subprocess.check_output(["lake", "env", "lean", "--stdin"], cwd=ROOT, text=True,
+                                     input="\n".join(source))
+    return [json.loads(line) for line in output.splitlines()]
+
+
 def propose(jobs):
-    # The worker proposes constants. The kernel checks the entire tuple.
-    for i in range(0,len(jobs),64):
-        batch = [dict(dag=d, samples=[[]]) for d in jobs[i:i+64]]
-        for item, reply in zip(batch,call("evalBatch",batch),strict=True):
-            dag = item["dag"]
-            require("rows" in reply, f"unsupported fold {dag}")
-            row, = reply["rows"]
-            require(row["guard"] is True and row["refines"] is True, "invalid fold evaluation")
-            for pair, w, (x,y) in zip(dag["outputs"],dag["nodes"][0][1],row["outputs"],strict=True):
-                require(x == y and x != "poison", "undefined fold witness")
-                pair[1] = ["lit",w,x]
+    for i in range(0, len(jobs), 64):
+        batch = jobs[i:i+64]
+        for dag, row in zip(batch, closed_results(batch), strict=True):
+            for pair, w, (x, y) in zip(dag["outputs"], dag["nodes"][0][1], row, strict=True):
+                require(x == y and type(x) is int, "undefined fold witness")
+                pair[1] = literal(w, x)
 
 
 def evidence():

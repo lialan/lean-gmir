@@ -7,8 +7,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from discover import propose, search
 from worker import call, canonical, digest
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
+@real_library_check
 class Search(unittest.TestCase):
     def setUp(self):
         x = dict(w=8, type="s8", zero="0x0", one="0x0")
@@ -52,26 +57,44 @@ class Search(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(propose(row))
 
+    def test_joint_mask_replay(self):
+        from catalog import JOINT, XOR, bits
+        from replay import examples, check_examples
+        from worker import issue, replay
+
+        (_, xor, _), = propose(self.row)
+        joint, = [d for d in call("capabilities", [])["checked"] if d["inputs"] == [64]
+                  and [n[0] for n in d["nodes"]] == ["G_AND", "G_SUB", "G_XOR"]]
+        # The lowest set bit is outside this mask. The OR mutant must
+        # preserve both it and the selected bit from inside the mask.
+        joint["nodes"][0][2][0][2] = bits(64, 0x30)
+        jobs = examples([(XOR, [[8, 8]], "dnf", xor), (JOINT, [], "joint", joint)])
+        certs = replay(jobs, issue(jobs))
+        check_examples(jobs, certs)
+        certs[1]["observed"]["outputs"][1].reverse()
+        with self.assertRaisesRegex(ValueError, "wrong counterexample"):
+            check_examples(jobs, certs)
+
     def test_joint_search(self):
         from catalog import JOINT, obligations
-        from discover import joint_search
+        from discover import check_joint_variants
         dag, = [d for name,_,_,d in obligations() if name == JOINT]
         registry = {canonical(dag):"andSub"}
         row = dict(inputs=[dict(w=64),dict(const="0xF")],
                    instrs=[dict(op="G_AND"),dict(op="G_SUB")])
         with patch("discover.check_joint"):
-            result = joint_search(row,registry)
+            result = check_joint_variants(row,registry)
             self.assertEqual(result["retained"], [dag])
             self.assertEqual(result["counterexamples"], 5)
             manifest = result["evidence"]
-            self.assertEqual(joint_search(row,registry,manifest), result)
+            self.assertEqual(check_joint_variants(row,registry,manifest), result)
             bad = deepcopy(manifest)
             bad["body"]["certificates"].pop()
             with self.assertRaises(ValueError):
-                joint_search(row,registry,bad)
+                check_joint_variants(row,registry,bad)
             row["inputs"][1]["const"] = "0x1F"
             with self.assertRaises(ValueError):
-                joint_search(row,registry,manifest)
+                check_joint_variants(row,registry,manifest)
 
     def test_parallel_evidence(self):
         from parallel import recover

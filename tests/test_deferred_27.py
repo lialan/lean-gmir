@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 
+from test_worker import explicit
 import batch_results
 import fact_cases
 import families
@@ -170,15 +171,24 @@ class Graphs(unittest.TestCase):
         asked = dict(entry=dict(inputs=[dict(location=x, type="i16") for x in (low, high)]), conclusion="behavioral_refinement")
         for order in ("%3(i16), %5(i16)", "%5(i16), %3(i16)"):
             graphs = dict(old=old, new=graph([*head, *wide, f"%9:_(<2 x i16>) = G_BUILD_VECTOR {order}", *ends]))
-            good = region_program.decisive(graphs, asked)
+            from region_partial import require_whole_lanes
+            def good(given):
+                entry = {(16, region_program.location(n)): v for n, v in given.items()}
+                try:
+                    with explicit(given):
+                        require_whole_lanes(region_program.programs(graphs)["new"], graphs["new"], entry)
+                except LookupError:
+                    return False
+                return True
             for given in ({low: 0}, {high: 0}):
                 with self.subTest(order, given=given):
                     self.assertFalse(good(given))
-                    with self.assertRaisesRegex(region_program.Unsupported, "^bitcast-poison: "):
+                    with explicit(given), self.assertRaisesRegex(region_program.Unsupported, "^bitcast-poison: "):
                         region_program.render_refutation(graphs, given, returns, asked)
             for given in ({}, {low: 1, high: 0}):
                 self.assertTrue(good(given))
-                region_program.render_refutation(graphs, given, returns, asked)
+                with explicit(given):
+                    region_program.render_refutation(graphs, given, returns, asked)
 
     def test_an_operation_that_depends_on_the_revision(self):
         """F27-044: an undefined mask element is poison at the pin. Older revisions gave an undefined value."""

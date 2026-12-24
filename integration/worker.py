@@ -1,5 +1,7 @@
 """Local data-only transport. Each exchange has one supervised process."""
+from contextvars import ContextVar
 import hashlib
+import sys
 import json
 import os
 from pathlib import Path
@@ -21,7 +23,7 @@ if WORKER not in ("gmir", "gmir-core"):
     raise ValueError("GMIR_WORKER")
 BIN = ROOT / ".lake/build/bin" / WORKER
 FEEDBACK = ROOT / "integration/Feedback.lean"
-HEADER = dict(protocol=1, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+HEADER = dict(protocol=2, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde",
               profile="pure-stable-scalar-v1")
 
 
@@ -86,6 +88,69 @@ def run_tree(command, *, timeout, input=None, **kw):
     return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
 
+_source = ContextVar("evaluation_source", default=None)
+_encoded = ContextVar("evaluation_encoding", default=None)
+
+
+def evaluate_for(purpose, inputs, action):
+    """Bind one user input, model or decoded witness for this synchronous call."""
+    require(_source.get() is None, "nested evaluation")
+    frame = sys._getframe(1)
+    origin = (Path(frame.f_code.co_filename).resolve(), frame.f_code.co_name)
+    here = ROOT / "integration"
+    allowed = {
+        "user-eval": {(here / "cli.py", "dispatch")},
+        "check-model": {(here / "proof.py", "model_witness"), (here / "regions.py", "refute"),
+                        (here / "symbolic_program.py", "query"), (here / "symbolic_memory.py", "query")},
+        "replay-witness": {(here / "proof.py", "restore"), (here / "region_replay.py", "recorded_refutation")},
+    }
+    require(origin in allowed.get(purpose, ()), "unbound evaluation source")
+    data = canonical(inputs)
+    sys.audit("gmir.evaluate", purpose, data)
+    from region_core import exec as execution
+    token = _source.set((purpose, data))
+    entry = execution._entry.set(data)
+    try:
+        return action()
+    finally:
+        execution._entry.reset(entry)
+        _source.reset(token)
+
+
+def current_inputs():
+    source = _source.get()
+    require(source is not None, "unbound execution")
+    return json.loads(source[1])
+
+
+def require_evaluation():
+    require(_source.get() is not None, "unbound execution")
+
+
+def require_source(inputs):
+    source = _source.get()
+    require(source is not None and source[1] == canonical(inputs), "wrong evaluation inputs")
+    return source[0]
+
+
+def evaluate_encoded(inputs, rows, action):
+    """Only the MIR decoder may project the bound input to scalar worker rows."""
+    require_source(inputs)
+    require(_encoded.get() is None and Path(sys._getframe(1).f_code.co_filename).resolve() == ROOT / "integration/mir.py",
+            "unbound encoding")
+    token = _encoded.set(tuple(map(canonical, rows)))
+    try:
+        return action()
+    finally:
+        _encoded.reset(token)
+
+
+def evaluation_purpose(row):
+    source = _source.get()
+    require(source is not None and canonical(row) in (_encoded.get() or (source[1],)), "unbound evaluation")
+    return source[0]
+
+
 def validate_evaluation(item, reply):
     require(type(reply) is dict, "evaluation response")
     if "diagnostic" in reply:
@@ -93,8 +158,6 @@ def validate_evaluation(item, reply):
                 reply["diagnostic"] in ("malformed","unsupported") and
                 type(reply["reason"]) is str, "evaluation diagnostic")
         return
-    require(reply.keys() == {"rows"} and type(reply["rows"]) is list and
-            len(reply["rows"]) == len(item["samples"]), "evaluation coverage")
     dag = item["dag"]
     widths = []
     for (kind,i,j), _ in dag["outputs"]:
@@ -105,26 +168,29 @@ def validate_evaluation(item, reply):
         else:
             require(kind == "lit", "unexpected output reference")
             widths.append(i)
-    for row in reply["rows"]:
-        require(type(row) is dict and row.keys() == {"guard","refines","outputs"} and
-                type(row["guard"]) is bool and type(row["outputs"]) is list and
-                len(row["outputs"]) == len(widths), "evaluation row")
-        valid = True
-        for pair, width in zip(row["outputs"], widths, strict=True):
-            require(type(pair) is list and len(pair) == 2, "evaluation pair")
-            for value in pair:
-                require(value == "poison" or
-                        (type(value) is str and len(value) == (width+3)//4 and
-                         all(c in "0123456789abcdef" for c in value) and
-                         int(value,16) < 1 << width), "evaluation bits")
-            valid &= pair[0] == "poison" or pair[0] == pair[1]
-        require(row["refines"] is valid, "inconsistent refinement")
+    row = reply
+    require(type(row) is dict and row.keys() == {"guard","refines","outputs"} and
+            type(row["guard"]) is bool and type(row["outputs"]) is list and
+            len(row["outputs"]) == len(widths), "evaluation row")
+    valid = True
+    for pair, width in zip(row["outputs"], widths, strict=True):
+        require(type(pair) is list and len(pair) == 2, "evaluation pair")
+        for value in pair:
+            require(value == "poison" or
+                    (type(value) is str and len(value) == (width+3)//4 and
+                     all(c in "0123456789abcdef" for c in value) and
+                     int(value,16) < 1 << width), "evaluation bits")
+        valid &= pair[0] == "poison" or pair[0] == pair[1]
+    require(row["refines"] is valid, "inconsistent refinement")
 
 
 def exchange(requests, timeout=15, binary=BIN):
     require(0 < len(requests) <= 256, "job count")
     data = bytearray()
     for method, items in requests:
+        if method == "eval":
+            for item in items:
+                require(item.get("purpose") == evaluation_purpose(item["inputs"]), "wrong evaluation purpose")
         body = canonical(dict(HEADER, method=method, items=items))
         require(len(body) <= 262144, "request size")
         data.extend(struct.pack(">I", len(body)) + body)
@@ -144,7 +210,7 @@ def exchange(requests, timeout=15, binary=BIN):
                     result["llvm"] == HEADER["llvm"], "profile")
         else:
             require(type(result) is list and len(result) == len(items), "batch coverage")
-            if method == "evalBatch":
+            if method == "eval":
                 for item, reply in zip(items, result, strict=True):
                     validate_evaluation(item, reply)
         results.append(result)
@@ -193,7 +259,12 @@ def checked_registry():
 
 
 def issue(items):
-    certs = call("verifyBatch", items)
+    certs = [None] * len(items)
+    for method in ("verifyBatch", "checkWitness"):
+        indices = [i for i, item in enumerate(items) if ("witness" in item) == (method == "checkWitness")]
+        if indices:
+            for i, reply in zip(indices, call(method, [items[i] for i in indices]), strict=True):
+                certs[i] = reply
     for item, c in zip(items, certs, strict=True):
         require(c.get("status") in ("proved", "refuted") and
                 canonical(c["dag"]) == canonical(item["dag"]), "inconclusive")
@@ -208,7 +279,7 @@ def check_refutations(certs):
             continue
         require(cert["status"] == "refuted", "inconclusive feedback")
         row = cert["observed"]
-        validate_evaluation(dict(dag=cert["dag"], samples=[cert["witness"]]), dict(rows=[row]))
+        validate_evaluation(cert, row)
         failures = [i for i, (s, t) in enumerate(row["outputs"]) if s != "poison" and s != t]
         require(row["guard"] is True and row["refines"] is False and failures, "no failing output")
         jobs.append(dict(dag=cert["dag"], witness=cert["witness"], output=failures[0],
@@ -234,11 +305,13 @@ def replay(items, manifest):
     expected = dict(checker=identity(), requests=items, certificates=certs)
     require(canonical(manifest) == canonical(dict(body=expected, sha256=digest(expected))),
             "stale or corrupt evidence")
-    jobs = [dict(j, certificate=c) for j, c in zip(items, certs, strict=True)]
+    jobs = [dict(dag=j["dag"], certificate=c) for j, c in zip(items, certs, strict=True)]
     replies = call("replay", jobs)
     for item, c, r in zip(items, certs, replies, strict=True):
         require(canonical(item["dag"]) == canonical(c["dag"]), "wrong replay statement")
         require(canonical(r) == canonical(dict(status="replay_accepted", checked=c)),
                 "replay rejected")
     check_refutations(certs)
+    for item, cert in zip(items, certs, strict=True):
+        require(item.get("witness") == cert.get("witness"), "wrong replay witness")
     return certs

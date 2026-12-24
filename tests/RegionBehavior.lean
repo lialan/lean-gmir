@@ -462,11 +462,19 @@ def entries : List (Code (Option Bool)) :=
 def subset (n : Nat) : List (Code (Option Bool)) :=
   (entries.zipIdx.filter fun p => n.testBit p.2).map (·.1)
 
-def row (s : Nat) : String :=
-  String.ofList ((List.range 255).map fun t =>
-    if refinesB poisonR (subset (s+1)) (subset (t+1)) then '1' else '0')
+/-- Each nonempty mask on the declared menu has an index. -/
+abbrev MaskIndex := Fin (2 ^ entries.length - 1)
 
-#eval (List.range 255).forM fun s => IO.println s!"table {row s}"
+def indices := List.finRange (2 ^ entries.length - 1)
+
+theorem indices_complete (i : MaskIndex) : i ∈ indices := by
+  simp [indices]
+
+def row (s : MaskIndex) : String :=
+  String.ofList (indices.map fun t =>
+    if refinesB poisonR (subset (s.val+1)) (subset (t.val+1)) then '1' else '0')
+
+#eval indices.forM fun s => IO.println s!"table {row s}"
 
 #print axioms menu_refines
 #print axioms A05_correlated

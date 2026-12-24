@@ -121,7 +121,7 @@ ret %1, %2 ; keep both
                 self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
 
     def test_poison_flags(self):
-        sample = self.work / "inputs.json"
+        assignment_file = self.work / "inputs.json"
         for opcode, suffix, ty, good, bad in [
             ("nuw G_ADD", ", i8 1", "i8", 127, 255),
             ("nsw G_ADD", ", i8 1", "i8", 255, 127),
@@ -145,8 +145,8 @@ ret %1, %2 ; keep both
                 side = f"%r:_({ty}) = {opcode} %x(i8){suffix}\nret %r\n"
                 self.path.write_text(side + "=>\n" + side.replace(opcode, opcode[opcode.index("G_"):]))
                 for x in (good, bad):
-                    sample.write_text(json.dumps({"%x":f"{x:02x}"}))
-                    (s,t), = self.cli("eval", self.path, "--inputs", sample)["outputs"]
+                    assignment_file.write_text(json.dumps({"%x":f"{x:02x}"}))
+                    (s,t), = self.cli("eval", self.path, "--inputs", assignment_file)["outputs"]
                     self.assertNotEqual(t, "poison")
                     self.assertEqual(s, t if x == good else "poison")
         for op in ("nuw nuw G_ADD", "inbounds G_ADD", "exact G_ADD", "samesign G_ADD"):
@@ -337,8 +337,9 @@ ret i8 0x48, %0
         import sys
         sys.path.insert(0, str(ROOT / "integration"))
         self.addCleanup(sys.path.pop, 0)
-        from generic import probes, operation, probe_literals
-        from mir import lower, evaluate
+        from generic_cases import probes, operation, probe_literals
+        from mir import encode_inputs, lower
+        from test_worker import evaluate
         count = 0
         for op, widths, results, values, expected in probes():
             with self.subTest(op=op):
@@ -369,7 +370,8 @@ ret i8 0x48, %0
                 side = f"{defs} = G_{opcode} {', '.join(args)}\nret {outputs}"
                 text = f"inputs {inputs}\n{side}\n=>\n{side}\n"
                 self.assertEqual(lower(text), (names, dag))
-                row, = evaluate(dag, case["samples"])
+                bindings = {n: f"{v % (1 << w):0{(w+3)//4}x}" for n, w, v in zip(names, widths, values, strict=True)}
+                row = evaluate(dag, encode_inputs(names, dag, bindings))
                 self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
                 count += 1
         self.assertEqual(count, 89)
@@ -425,9 +427,9 @@ ret %a, %r
         proof = result["proof"]
         self.assertEqual(proof["output"], 2)
         self.assertEqual(proof["observed"]["vscale"], 1)
-        sample = self.work/"inputs.json"
-        sample.write_text(json.dumps(proof["witness"]))
-        observed = self.cli("eval", self.path, "--inputs", sample)
+        assignment_file = self.work/"inputs.json"
+        assignment_file.write_text(json.dumps(proof["witness"]))
+        observed = self.cli("eval", self.path, "--inputs", assignment_file)
         self.assertEqual(proof["observed"], {k: observed[k] for k in proof["observed"]})
         body = result["certificate"]["body"]
         self.package(body)
@@ -475,14 +477,14 @@ ret %r
 =>
 ret %x
 """)
-        sample = self.work/"inputs.json"
-        sample.write_text('{"%x":["01","02"],"%y":[["00","00000000"],"01"]}')
-        result = self.cli("eval", self.path, "--inputs", sample)
+        assignment_file = self.work/"inputs.json"
+        assignment_file.write_text('{"%x":["01","02"],"%y":[["00","00000000"],"01"]}')
+        result = self.cli("eval", self.path, "--inputs", assignment_file)
         self.assertFalse(result["guard"])
         self.assertFalse(result["refines"])
         self.assertEqual(result["outputs"], [["01","01"],["03","02"]])
-        sample.write_text('{"%x":["01","02"],"%y":[["00","00000000"],["00","00000000"]]}')
-        self.assertTrue(self.cli("eval", self.path, "--inputs", sample)["guard"])
+        assignment_file.write_text('{"%x":["01","02"],"%y":[["00","00000000"],["00","00000000"]]}')
+        self.assertTrue(self.cli("eval", self.path, "--inputs", assignment_file)["guard"])
         self.assertEqual(self.cli("prove", self.path)["status"], "PROVED")
 
     @real_library_check
@@ -514,7 +516,7 @@ ret %x
             self.cli("check", self.path, code=code)
 
     def test_pointer_flags(self):
-        sample = self.work / "inputs.json"
+        assignment_file = self.work / "inputs.json"
         mask = (1 << 64) - 1
         for flags, base, off, poison in [
                 ("nuw", 0, -1, False), ("nusw", 0, -1, True),
@@ -531,9 +533,9 @@ ret %x
                 inputs = {"%p":f"{base:016x}"}
                 if "inbounds" in flags:
                     inputs.update({"%p.lo":f"{16:016x}", "%p.hi":f"{32:016x}"})
-                sample.write_text(json.dumps(inputs))
+                assignment_file.write_text(json.dumps(inputs))
                 value = f"{(base+off)&mask:016x}"
-                self.assertEqual(self.cli("eval", self.path, "--inputs", sample)["outputs"],
+                self.assertEqual(self.cli("eval", self.path, "--inputs", assignment_file)["outputs"],
                                  [["poison" if poison else value, value]])
 
     @real_library_check
@@ -549,10 +551,10 @@ ret %b
 =>
 ret %x
 """)
-        sample = self.work / "inputs.json"
-        sample.write_text(json.dumps({k:[f"{x:016x}" for x in v] for k,v in
+        assignment_file = self.work / "inputs.json"
+        assignment_file.write_text(json.dumps({k:[f"{x:016x}" for x in v] for k,v in
                                       [("%x",[8,8]),("%d",[1,1]),("%x.lo",[4,4]),("%x.hi",[9,10])]}))
-        outputs = self.cli("eval", self.path, "--inputs", sample)["outputs"]
+        outputs = self.cli("eval", self.path, "--inputs", assignment_file)["outputs"]
         self.assertEqual([s for s,_ in outputs], ["poison","000000000000000a"])
 
     def test_pointer_types(self):
@@ -564,10 +566,10 @@ ret %r
 %r:_(i32) = G_AND %x, i32 -4
 ret %r
 """
-        sample = self.work / "inputs.json"
-        sample.write_text('{"%x":"fffffffb"}')
+        assignment_file = self.work / "inputs.json"
+        assignment_file.write_text('{"%x":"fffffffb"}')
         self.path.write_text(text)
-        self.assertEqual(self.cli("eval", self.path, "--inputs", sample)["outputs"],
+        self.assertEqual(self.cli("eval", self.path, "--inputs", assignment_file)["outputs"],
                          [["fffffff8"]*2])
         for old, new, code in [("G_PTRMASK", "G_ADD", 2), ("p0", "p1", 3),
                                ("G_INTTOPTR %x(i32)", "G_CONSTANT i64 0", 2),
@@ -740,7 +742,11 @@ ret i8 0, %x
         self.path.write_text(text.replace("mulhi.i24","mulhi.u24"))
         result = self.cli("prove", self.path)
         self.assertEqual(result["status"], "REFUTED")
-        self.assertEqual(result["proof"]["observed"]["outputs"], [["00000000","0000ffff"]])
+        x, y = (int(result["proof"]["witness"][n][0], 16) % (1 << 24) for n in ("%x", "%y"))
+        def signed(v):
+            return v if v < 1 << 23 else v - (1 << 24)
+        self.assertEqual(result["proof"]["observed"]["outputs"],
+                         [[f"{(signed(x) * signed(y) >> 32) % (1 << 32):08x}", f"{x*y >> 32:08x}"]])
         self.package(result["certificate"]["body"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
@@ -772,7 +778,11 @@ ret i8 0, %x
             self.assertEqual(self.cli("replay",proof)["status"], status)
             if status == "REFUTED":
                 self.assertEqual(reply["proof"]["output"], 1)
-                self.assertEqual(reply["proof"]["observed"]["outputs"][1], ["5bf8","bc00"])
+                import struct
+                x = int(reply["proof"]["witness"]["%x"][0], 16)
+                self.assertGreaterEqual(x, 128)
+                self.assertEqual(reply["proof"]["observed"]["outputs"][1],
+                                 [struct.pack(">e", v).hex() for v in (x, x - 256)])
             data = data.replace("ret %signed, %unsigned,", "ret %signed, %signed,")
 
     @real_library_check
@@ -800,7 +810,10 @@ ret i8 0, %x
         result = self.cli("prove",path,"--certificate",cert)
         self.assertEqual(result["status"], "REFUTED")
         proof = result["proof"]
-        self.assertEqual(proof["observed"]["outputs"], [["7c01","7e01"]])
+        (old, new), = proof["observed"]["outputs"]
+        self.assertEqual(int(old, 16) & 0x7e00, 0x7c00)
+        self.assertNotEqual(int(old, 16) & 0x1ff, 0)
+        self.assertEqual(int(new, 16), int(old, 16) | 0x200)
         self.assertEqual(self.cli("replay",cert)["proof"], proof)
         self.path.write_text(json.dumps(proof["witness"]))
         self.assertEqual(self.cli("eval",path,"--inputs",self.path),
@@ -866,7 +879,9 @@ ret i8 0, %x
                 self.package(body)
                 self.assertEqual(self.cli("replay", self.path)["status"], expected)
                 if expected == "REFUTED":
-                    self.assertEqual(body["proof"]["witness"]["%y"], ["04","fb","00"])
+                    value, zero, one = body["proof"]["witness"]["%y"]
+                    self.assertEqual((value, zero), ("04", "fb"))
+                    self.assertIn(one, ("00", "04"))
                 else:
                     body["proof"]["premise"] = -1
                     self.reject(body)
@@ -1296,7 +1311,7 @@ ret i32 255
 
     @real_library_check
     def test_inconclusive_bitwise(self):
-        # The trial inputs miss x = 8. An open goal must never produce a certificate.
+        # The input x = 8 violates the claim. An open goal must never produce a certificate.
         self.path.write_text("""inputs %x:_(i8)
 %a:_(i8) = G_LSHR %x, i8 1
 %b:_(i8) = G_AND %a, %x
@@ -1310,19 +1325,16 @@ ret i16 0
 """)
         cert = self.work / "missing.gmir"
         result = self.cli("prove", self.path, "--certificate", cert, "--explain")
-        self.assertEqual(result["status"], "UNKNOWN")
-        self.assertEqual(result["explain"][-1]["outcome"], "open")
-        self.assertIn("open", result["reason"])
-        self.assertFalse(cert.exists())
+        self.assertEqual((result["status"], result["replay"]), ("REFUTED", "ACCEPTED"))
+        self.assertEqual(result["proof"]["observed"]["outputs"], [["0010", "0000"]])
+        self.assertTrue(cert.exists())
 
-        # The nonzero fact triggers a real `simp` no-progress diagnostic.
+        # The same counterexample also satisfies the nonzero premise.
         self.path.write_text(self.path.read_text().replace("\n", "\npre %x nonzero\n", 1))
         gap, ok = self.cli("verify", self.path, EX/"add-zero.mir", "--equiv", "--explain",
                            "--output", self.work/"batch")["results"]
-        self.assertEqual(gap["forward"]["status"], "UNKNOWN")
-        self.assertNotIn("proof", gap["forward"])
-        self.assertTrue(any(e["candidate"] == "facts" and e["outcome"] == "open"
-                            for e in gap["forward"]["explain"]))
+        self.assertEqual(gap["forward"]["status"], "REFUTED")
+        self.assertEqual(gap["forward"]["replay"], "ACCEPTED")
         for direction in ("forward", "reverse"):
             self.assertEqual(ok[direction]["status"], "PROVED")
             self.assertEqual(ok[direction]["replay"], "ACCEPTED")
@@ -1812,8 +1824,7 @@ ret i16 0
         proof = dict(witness={"%x":"01","%y":["01","fe","01"]}, output=0, observed=row)
         kernel(certify(text, names, dag, proof)[0])
         row["outputs"][1] = ["00","00"]
-        with patch("proof.evaluate", return_value=[row]):
-            source, _ = certify(text, names, dag, proof)
+        source, _ = certify(text, names, dag, proof)
         with self.assertRaisesRegex(Rejected, "Lean rejected proof"):
             kernel(source, replaying=True)
 

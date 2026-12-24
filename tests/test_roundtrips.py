@@ -4,7 +4,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from roundtrips import request
-from worker import call, issue, replay
+from test_worker import evaluations
+from worker import issue, replay
 
 
 def window(fp):
@@ -25,8 +26,10 @@ class RoundTrips(unittest.TestCase):
             jobs = request(window(fp))
             good, bad = replay(jobs,issue(jobs))
             self.assertEqual((good["status"],bad["status"]),("proved","refuted"))
-            self.assertEqual(bad["witness"],jobs[0]["samples"][1])
-            rows = call("evalBatch", jobs[:1])[0]["rows"]
+            self.assertEqual(bad["witness"],jobs[1]["witness"])
+            self.assertEqual(bad["witness"][0][0], "80000000" if fp else "01000001")
+            defined = ["477fff00","00000000","00000000"] if fp else ["0000ffff","ffff0000","00000000"]
+            rows = evaluations(jobs[0]["dag"], [[defined], bad["witness"]])
             self.assertEqual([r["guard"] for r in rows],[True,False])
 
     def test_changed_window(self):

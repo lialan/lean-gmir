@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 # This import gives the path of the product modules.
-from byte_model import ModelPairs, model_check, select
+from byte_model import run, ModelPairs, select
 import acceptance_cases
 import bulk_cases
 import memory_cases
@@ -23,6 +23,7 @@ import region_fixtures as fx
 import region_memory
 import region_replay
 import store_cases
+import test_memory
 import test_stores
 from flag_cases import PROVED, REFUTED
 from slots import each
@@ -41,7 +42,7 @@ class Lanes(ModelPairs, unittest.TestCase):
     def test_the_counterexample_selects_lanes(self):
         for name, place in (("lanes_wrong", "$vgpr8_vgpr9"), ("lanes_result_wrong", "$vgpr16_vgpr17")):
             inputs, _ = self.witness(name)
-            values = [inputs[f"{place}[{k}:2xi32]"] for k in range(2)]
+            values = [inputs.get(f"{place}[{k}:2xi32]") for k in range(2)]
             self.assertNotEqual(*values, name)
 
     def test_two_views_of_one_register_have_no_verdict(self):
@@ -240,13 +241,12 @@ class OtherTarget(unittest.TestCase):
 
 
 class Table(unittest.TestCase):
-    def test_the_model_finds_the_expected_results(self):
-        """Without the product: a counterexample exists exactly for the pairs that must be REFUTED."""
-        found = model_check(acceptance_cases)
-        # The model has one value for a register that no input names, so it needs the kernel state for these two pairs (`Lanes`).
-        for name in ("lanes_result_wrong", "lanes_result_wrong_result"):
-            found.pop(name)
-        self.assertEqual(found, {n: CASES[n][2] == REFUTED for n in found})
+    def test_result_register_has_distinct_entry_lanes(self):
+        inputs, cells, rights = test_memory.word_state()
+        inputs["$vgpr16_vgpr17"] = (9 << 32) | 7
+        old, new, expected = CASES["lanes_result_wrong_result"]
+        self.assertEqual(expected, REFUTED)
+        self.assertEqual([run(x, test_memory.State(inputs, cells, rights))[0] for x in (old, new)], [9, 7])
 
     def test_each_pair_is_in_a_class(self):
         self.assertEqual(set(select(acceptance_cases, acceptance_cases.ID)), set(CASES))

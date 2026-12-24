@@ -16,7 +16,6 @@ class Plan:
     doc: dict
     context: list
     stats: dict = field(default_factory=dict)
-    vetoes: list = field(default_factory=list)
 
 
 def positional(old, new, control, pairs):
@@ -260,7 +259,7 @@ def build(old, new, contract_hash, shapes, control, found, *, alternatives, trun
                                  blocks="coverage"))
     doc, context = finish(old, new, contract_hash, pairs, cuts, arcs, gaps,
                           dict(alternatives=alternatives, truncated=truncated, parent=None, expansions=[]))
-    return Plan(doc, context, found["stats"], found["vetoes"])
+    return Plan(doc, context, found["stats"])
 
 
 def excluded_pairs(old, new, arcs):

@@ -1,10 +1,13 @@
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".consumer/tools/gisel-rule-synth"))
-from girs import corpus, discover, known, smt, synth
+from girs import corpus, discover, smt, synth
+sys.path.insert(0, str(ROOT / "integration"))
+from choices import check_outputs, records
 
 X = ("var", 0)
 EXT = ("G_ANYEXT", 16, X)
@@ -23,10 +26,7 @@ class Choices(unittest.TestCase):
         broken = ("G_XOR", 16, EXT, ("const", 16, 0x1201))
         sched = synth.schedules(broken, ZERO, (8,), LIMIT)
         self.assertEqual(synth.verify(sched, [()], be)[0], "invalid")
-        for x in range(256):
-            self.assertEqual([h for h in range(256) if (h << 8 | x) ^ 0x1200 == x], [18])
-            self.assertEqual([h for h in range(256) if (h << 8 | x) >> 8 == x], [x])
-            self.assertFalse(any((h << 8 | x) ^ 0x1201 == x for h in range(256)))
+        subprocess.run(["lake", "env", "lean", "integration/ChoiceProbe.lean"], cwd=ROOT, check=True)
 
     def test_residual(self):
         import z3
@@ -66,11 +66,8 @@ class Choices(unittest.TestCase):
                 seen.add(tgt)
                 be = smt.Z3Backend()
                 self.assertEqual(discover.prove_concrete(i, tgt, be).status, "unsat")
-                worker = synth.Synthesizer(be, LIMIT)
-                rid = worker.add(i, tgt)
-                self.assertTrue(rid)
-                worker.finalize([i])
-                r = synth.strip_private(worker.rules[rid])
-                idx = known.Index(known.stamp({"rules": [r]}))
-                self.assertEqual(idx.covers(i, tgt), None if name == "shared3" else rid)
+                # The shared observer constrains the same ANYEXT. Match both
+                # roots explicitly, then use the universal shared-fill theorem.
+                check_outputs(records(ROOT / ".build" / (name + ".jsonl")),
+                              "literal" if tgt == ZERO else "bswap", name == "shared3", False)
             self.assertEqual(seen, {ZERO} if name == "choices" else {ZERO, X})

@@ -1,0 +1,54 @@
+{
+  "revision": "1d35b66c0787bd424819a5f2bbb00eb9ab7d149a",
+  "command": [
+    "/home/nod/llvm-pr241191/build-fix/bin/llc",
+    "-mtriple=amdgpu6.00",
+    "-run-pass=amdgpu-prelegalizer-combiner",
+    "-verify-machineinstrs",
+    "-print-before=amdgpu-prelegalizer-combiner",
+    "-print-after=amdgpu-prelegalizer-combiner",
+    "input.mir",
+    "-o",
+    "after.mir"
+  ],
+  "inputRevision": "1d35b66c0787bd424819a5f2bbb00eb9ab7d149a",
+  "llcSHA256": "b736af31bcf57f6216d98562cb3e27db0bdee5192aafcf84cbeacaf7c3098924",
+  "files": {
+    "input.mir": "f40074c732c2e5cad61f7bd963a2232b137d9576612762533cfd4dab0069b721",
+    "after.mir": "c7c8891c0c3b633a86fa1f46d36026d85a64fec5ac9d5d44ac661d3f476b5162",
+    "snapshots.log": "8d11c461a8c1bbb7de3220f9e22f25fc206050811a5800b5553ea5f49a90491f",
+    "version.txt": "39619c935987c87d1b6e00d426754908534d98fe16e6326be10d02a44820c765"
+  },
+  "frames": 30,
+  "functions": [
+    "shl_and_positive_control",
+    "sshlsat_and_1",
+    "sshlsat_and_2",
+    "sshlsat_and_3",
+    "sshlsat_or_1",
+    "sshlsat_or_2",
+    "sshlsat_or_3",
+    "sshlsat_xor",
+    "ushlsat_and_1",
+    "ushlsat_and_2",
+    "ushlsat_and_3",
+    "ushlsat_or_1",
+    "ushlsat_or_2",
+    "ushlsat_or_3",
+    "ushlsat_xor"
+  ],
+  "version": [
+    "LLVM (http://llvm.org/):",
+    "  LLVM version 24.0.0git",
+    "  Optimized build with assertions.",
+    "  Default target: ",
+    "  Host CPU: znver4",
+    "",
+    "  Registered Targets:",
+    "    amdgcn - legacy name for amdgpu",
+    "    amdgpu - AMDGPU gfx6+",
+    "    r600   - AMD GPUs HD2XXX-HD6XXX"
+  ],
+  "snapshotTrailingNewlines": 2,
+  "moduleSHA256": "e6a9b67603d2e4e7d227fd5c702bd0f5ed9860e7a7097cbd4fcd37326acee8fd"
+}

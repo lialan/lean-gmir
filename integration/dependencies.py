@@ -23,6 +23,7 @@ CHECKER = (
     "region-core/schema/*.json", f"{CORE}/*.py", f"{CORE}/binding/*.py", f"{CORE}/graph/*.py",
     f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")
 SEARCH = (
+    "integration/symbolic*.py",
     *(f"integration/{n}" for n in (
         "cfg.py", "cli.py", "compilers.py", "float_choice.py", "gisel.py", "live_ir.py", "live_pr.py", "live_slices.py", "offline.py",
         "region_alias_search.py", "region_bulk_search.py", "region_compose.py", "region_cycle.py", "region_facts.py", "region_float_search.py", "region_flow_search.py", "region_invariants.py", "region_free_search.py", "region_load_search.py", "region_memory_facts.py", "region_memory_search.py", "region_plan.py", "region_rank.py", "region_summary.py", "region_weave_search.py", "regions.py", "slices.py", "verify.py")),
@@ -35,7 +36,7 @@ OTHER = (
     *(f"integration/{n}.py" for n in (
         "access", "applications", "archive", "archive_replay", "baseline", "borrow", "candidates", "catalog",
         "catalog_timing", "choices", "clients", "codegen", "compare", "coverage_report", "discover", "dominance",
-        "egraph", "emit", "eval_timing", "fact_implication", "fact_oracle", "fold_hooks", "fold_oracle",
+        "egraph", "emit", "fact_implication", "fact_oracle", "fold_hooks", "fold_oracle",
         "fold_regions", "freeze", "generic", "historical", "history", "history_timing", "instances", "intrinsics",
         "joint_check", "lanes", "ledger", "logic_audit", "materialize", "mibench", "opcheck", "ordinary_check",
         "paired", "parallel", "pilot", "projections", "recheck", "recipe_emit", "recipes", "replay", "results",
@@ -58,4 +59,4 @@ def checker_files():
 @cache
 def search_digest():
     from worker import digest
-    return digest(digests(SEARCH))
+    return digest(dict(version=3, files=digests(SEARCH)))

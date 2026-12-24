@@ -11,14 +11,14 @@ KINDS = sorted(json.loads(p.read_text())["schema"] for p in (CORE / "schema").gl
 SCALARS = dict(str="x", int=1, bool=True, any=None, num=1)
 
 
-def sample(kind, defs):
+def fixture(kind, defs):
     """The smallest document that one schema node accepts."""
     if isinstance(kind, str):
-        return SCALARS[kind] if kind in SCALARS else sample(defs[kind], defs)
+        return SCALARS[kind] if kind in SCALARS else fixture(defs[kind], defs)
     if "enum" in kind:
         return kind["enum"][0]
     if "object" in kind:
-        return {k: sample(v, defs) for k, v in kind["object"].items()}
+        return {k: fixture(v, defs) for k, v in kind["object"].items()}
     return [] if "list" in kind else {} if "map" in kind else None
 
 
@@ -26,7 +26,7 @@ class Schemas(unittest.TestCase):
     def minimal(self, kind):
         path, = (p for p in (CORE / "schema").glob("*.json") if json.loads(p.read_text())["schema"] == kind)
         spec = json.loads(path.read_text())
-        return dict(sample(spec["body"], spec.get("defs", {})), schema=kind, revision=spec["revision"])
+        return dict(fixture(spec["body"], spec.get("defs", {})), schema=kind, revision=spec["revision"])
 
     def test_four_errors(self):
         self.assertGreaterEqual(len(KINDS), 18)

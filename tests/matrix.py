@@ -28,6 +28,8 @@ GROUPS = {
 # Module to (group, number of parallel parts), one in each line. A module that a family declares needs no line: it is in
 # group 12 with one part (`place`). Another module of tests/ is in group 2 with one part.
 MODULES = dict(
+    test_no_fuzzing=(1, 1),
+    test_cut=(1, 1),
     test_logic_audit=(1, 1),
     test_library_cache=(1, 4),
     test_run_groups=(1, 3),
@@ -35,6 +37,8 @@ MODULES = dict(
     test_cli_automatic=(2, 12),
     test_pipeline=(2, 4),
     test_regions=(2, 2),
+    test_symbolic=(12, 2),
+    test_symbolic_float=(12, 2),
     test_live_extraction=(2, 2),
     test_region_report=(2, 2),
     test_region_capture=(2, 3),

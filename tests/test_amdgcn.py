@@ -3,6 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from test_worker import check_jobs
 from worker import call
 
 
@@ -27,7 +28,7 @@ class Intrinsics(unittest.TestCase):
                           "ffe9","b800","bf000000","poison"])
 
     def test_dag_signatures(self):
-        from generic import operation
+        from generic_cases import operation
         from intrinsics import signatures
 
         prefix = "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn."
@@ -37,14 +38,14 @@ class Intrinsics(unittest.TestCase):
             item = operation(prefix+op, ws, [w], rows)
             jobs.append(item)
             bad = operation(prefix+op, ws, [8], [])
-            self.assertEqual(call("evalBatch",[bad])[0]["reason"], "intrinsic signature")
+            self.assertEqual(check_jobs([bad])[0]["reason"], "intrinsic signature")
         self.assertEqual(len(jobs), 20)
-        for item, reply in zip(jobs,call("evalBatch",jobs),strict=True):
+        for item, reply in zip(jobs,check_jobs(jobs),strict=True):
             self.assertEqual([r["outputs"] for r in reply["rows"]],
                              [[["poison","poison"]]] * len(item["samples"]))
         for other in ("gfx900", "gfx1101"):
             item = operation(prefix.replace("gfx1100",other)+"mulhi.i24", [32,32], [32], [])
-            self.assertIn("diagnostic", call("evalBatch",[item])[0])
+            self.assertIn("diagnostic", check_jobs([item])[0])
 
     def test_high_word(self):
         jobs = [job("mulhi."+kind,32,[32,32],["ff800000","00000002"])

@@ -15,7 +15,6 @@ from region_core.binding.audit import check_loops  # noqa: E402
 from region_core.canon import RegionError, canonical  # noqa: E402
 from region_core.closure import close  # noqa: E402
 from region_core.discovery import discover  # noqa: E402
-from region_core.exec import check_statement  # noqa: E402
 from region_core.graph.model import Graph, load  # noqa: E402
 
 
@@ -40,9 +39,18 @@ def closed(old, new, k=0, **kw):
     return plans[k], close(plans[k], old, new, made, used["limits"])
 
 
+def execute(graph, state, semantics):
+    from region_core import exec as execution
+    token = execution._entry.set(canonical(state))
+    try:
+        return execution.run(graph, state, semantics)
+    finally:
+        execution._entry.reset(token)
+
+
 def observe(graph, entry):
     state = {k: tuple(v) if isinstance(v, list) else v for k, v in entry.items()}
-    result = flow.run(graph, state, flow.Semantics)
+    result = execute(graph, state, flow.Semantics)
     return [list(v) if isinstance(v, tuple) else v for _, v in sorted((result["observed"] or {}).items())]
 
 
@@ -50,6 +58,34 @@ class Syntax:
     """Any injective text serves the abstract operations."""
     literal = staticmethod(lambda ty, bits: f"{ty} {bits}")
     render = staticmethod(lambda op, flags, args: " ".join([op, *flags, *args]))
+
+
+def different_outputs(dag):
+    """Compare expression trees of the abstract fixtures after their local identities.
+
+    A mismatch is an obligation in the test, never a semantic verdict.
+    """
+    nodes = []
+
+    def read(r):
+        if r[0] == "lit":
+            return int(r[2], 16)
+        return nodes[r[1]] if r[0] == "n" else tuple(r)
+
+    for op, flags, types, args in dag["nodes"]:
+        assert not flags and len(types) == 1
+        op = op.removeprefix("G_").lower()
+        a, *rest = map(read, args)
+        if op == "copy" or op == "add" and rest == [0]:
+            term = a
+        elif op == "xor" and types == ["i1"] and rest == [1]:
+            term = ("not", a)
+        elif op == "and" and isinstance(a, tuple) and a[0] == "and" and isinstance(a[2], int) and isinstance(rest[0], int):
+            term = ("and", a[1], a[2] & rest[0])
+        else:
+            term = (op, a, *rest)
+        nodes.append(term)
+    return [k for k, (x, y) in enumerate(dag["outputs"]) if read(x) != read(y)]
 
 
 class Verdict:
@@ -70,7 +106,7 @@ class Verdict:
             dag = done.statements[r["id"]]["dag"]
             row = dict(inputs=r["entry"]["inputs"], outputs=r["exits"][0]["outputs"], frame=r["frame"], dag=dag)
             binding.check_binding(old, new, self.contract, relation, r, row, Syntax)
-            (self.bad if check_statement(dag, flow.Semantics) else self.good).append(r)
+            (self.bad if different_outputs(dag) else self.good).append(r)
         self.status = self.coverage["status"]
         self.relations, _ = discover(self.plan, self.regions, old, new, self.contract, used)
         self.proof = proofplan.build(self.plan.doc, self.contract, self.coverage, self.regions, self.relations, [])

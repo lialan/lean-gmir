@@ -7,7 +7,7 @@ from pathlib import Path
 from applications import BASELINE, JOINT as REGION, XOR as FIXTURE, digest as file_digest
 from catalog import Graph, JOINT, XOR, bits, literal, obligations
 from instances import check_joint, facts
-from replay import sample
+from replay import binding
 from worker import ROOT, call, canonical, checked_registry, digest, issue, load, replay, require
 
 PATH = ROOT / ".build/discovery.json"
@@ -45,38 +45,31 @@ def search(dag, z, registry, resume=None):
                for m in masks]
     jobs = []
     for q, model, m in zip(queries, call("implies",queries), masks, strict=True):
-        samples = []
+        job = dict(dag=dict(dag, guard=guard(w,m)))
         if model.get("status") == "refuted":
-            samples = [[sample(w,0), [model["value"], *q["lhs"]]]]
+            job["witness"] = [binding(w,0), [model["value"], *q["lhs"]]]
         else:
             require(model == {"status":"proved"}, "inconclusive implication")
-        jobs.append(dict(dag=dict(dag,guard=guard(w,m)), samples=samples))
+        jobs.append(job)
 
-    # The alternate replacement needs its own checked counterexample.
+    # x XOR y differs from y iff x is nonzero. y = 0 satisfies every zero mask.
     other = dict(jobs[0]["dag"], outputs=[[["n",0,0],["in",1,w]]])
-    jobs.append(dict(dag=other, samples=[[sample(w,1),sample(w,0,z)]]))
+    jobs.append(dict(dag=other, witness=[binding(w,1),binding(w,0,z)]))
     manifest = issue(jobs) if resume is None else resume
     certs = replay(jobs, manifest)
-    bank = []
+    keep = []
     for job, c in zip(jobs, certs, strict=True):
         if c["status"] == "proved":
             require(registry[canonical(job["dag"])] == c["lemma"], "unregistered rewrite")
+            keep.append(c["dag"])
         else:
-            require(c["status"] == "refuted" and job["samples"] == [c["witness"]]
-                    and c["observed"]["guard"] and not c["observed"]["refines"], "bad feedback")
-            bank.append(c["witness"])
-
-    # Reuse all checked witnesses in a second enumeration. Try both operands.
-    candidates = [jobs[0]["dag"], other]
-    evals = call("evalBatch",[dict(dag=d,samples=bank) for d in candidates])
-    keep = [d for d,result in zip(candidates,evals,strict=True)
-            if not any(r["guard"] and not r["refines"] for r in result["rows"])]
-    proved = [c["dag"] for c in certs if c["status"] == "proved"]
-    require(keep == proved and len(keep) <= 1, "feedback or minimization mismatch")
-    return dict(evidence=manifest, retained=keep, counterexamples=len(bank))
+            require(c["status"] == "refuted" and job.get("witness") == c["witness"]
+                    and c["observed"]["guard"] and not c["observed"]["refines"], "bad refutation")
+    require(len(keep) <= 1, "duplicate rewrite")
+    return dict(evidence=manifest, retained=keep, counterexamples=len(certs)-len(keep))
 
 
-def joint_search(row, registry, resume=None):
+def check_joint_variants(row, registry, resume=None):
     check_joint(row, "and_sub")
     x, c = row["inputs"]
     w = x["w"]
@@ -84,27 +77,34 @@ def joint_search(row, registry, resume=None):
     inp = ["in",0,w]
     retained = mask["op"], w, [literal(w,int(c["const"],16)),inp]
     old = subtract["op"], w, [inp,retained]
-    # Try the bitwise replacements and both assignments to the live users.
+    # Let a = x & c and b = x & ~c. Then x - a = b = x XOR a.
+    # The two other operations give a and x. Choosing a and b nonempty
+    # separates all three expressions and both output orders at once.
+    inside = int(c["const"],16)
+    outside = ((1 << w) - 1) ^ inside
+    require(0 < inside < (1 << w) - 1, "expected a partial mask")
+    model = (inside & -inside) | (outside & -outside)
     jobs = []
     for op in ("G_AND","G_OR","G_XOR"):
         new = op, w, [inp,retained]
         for left, right in [(retained,new),(new,retained)]:
             dag = Graph().dag([w], ["defined",w,0], [(retained,left),(old,right)])
-            jobs.append(dict(dag=dag, samples=[[sample(w,17)]]))
+            job = dict(dag=dag)
+            if canonical(dag) not in registry:
+                job["witness"] = [binding(w,model)]
+            jobs.append(job)
     evidence = issue(jobs) if resume is None else resume
     certs = replay(jobs,evidence)
-    bank = [c["witness"] for c in certs if c["status"] == "refuted"]
-    results = call("evalBatch",[dict(j,samples=bank) for j in jobs])
     keep = []
-    for c, result in zip(certs,results,strict=True):
-        require(len(result["rows"]) == len(bank), "missing feedback")
-        rejected = any(r["guard"] and not r["refines"] for r in result["rows"])
-        require(rejected == (c["status"] == "refuted"), "joint feedback mismatch")
-        if not rejected:
-            require(registry[canonical(c["dag"])] == c["lemma"], "unregistered joint rewrite")
+    for job, c in zip(jobs, certs, strict=True):
+        if "witness" in job:
+            require(c["status"] == "refuted" and c["witness"] == job["witness"], "wrong joint witness")
+        else:
+            require(c["status"] == "proved" and registry[canonical(c["dag"])] == c["lemma"],
+                    "unregistered joint rewrite")
             keep.append(c["dag"])
-    require(len(keep) == 1 and len(bank) == 5, "joint coverage")
-    return dict(evidence=evidence, retained=keep, counterexamples=len(bank))
+    require(len(keep) == 1 and len(certs) == 6, "joint coverage")
+    return dict(evidence=evidence, retained=keep, counterexamples=len(certs)-len(keep))
 
 
 def run(resume=False):
@@ -126,7 +126,7 @@ def run(resume=False):
     unstable, = [r for r in regions if r["fn"] == "and_sub_not_noundef"]
     require(unstable["inputs"][0]["defined"] is False, "unstable negative control")
     key = digest(stable)
-    result = joint_search(stable, registry, old[key]["evidence"] if resume else None)
+    result = check_joint_variants(stable, registry, old[key]["evidence"] if resume else None)
     records[key] = dict(result,window=stable)
     compiler = file_digest(BASELINE)
     for record in records.values():

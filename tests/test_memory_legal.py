@@ -31,7 +31,7 @@ ILLEGAL = {
     "operand_store_operand": (0, "Missing mayStore flag"), "operand_equal_size": (0, "must have a narrower memory type"),
     "operand_too_wide": (0, "memory size cannot exceed result size"), "operand_unknown_size": (0, "unknown LocationSize"),
     # A loop that reads the input registers again. LLVM permits no such live-in register of a block after the entry.
-    "shared_loop_late": (0, "undefined physical register")}
+    "shared_loop_late": (0, "MBB has allocatable live-in")}
 ILLEGAL |= {n + "_new": (1, why) for n, (_, why) in ILLEGAL.items() if n != "shared_loop_late"}
 
 
@@ -80,7 +80,9 @@ class Forms(unittest.TestCase):
         for name, (side, reason) in ILLEGAL.items():
             with self.subTest(name):
                 self.assertEqual(tables[name][2], "OPEN")
-                text = store_cases.module({"f": tables[name][side]}).replace(legal_pairs.SSA, legal_pairs.SSA + legal_pairs.TRACKED)
+                text = store_cases.module({"f": tables[name][side]})
+                if legal_pairs.TRACKED not in text:
+                    text = text.replace(legal_pairs.SSA, legal_pairs.SSA + legal_pairs.TRACKED)
                 self.assertIn(reason, legal_mir.errors(fx.LLC, text) or "")
 
 

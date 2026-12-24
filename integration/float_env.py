@@ -62,7 +62,8 @@ def limit(key):
 
 def reported(names):
     """The first reason of `limit` in the names of some gaps. The other gaps of such an instruction only follow from it."""
-    return next((n for n in names if n.startswith(("fp-strict: ", "fp-environment-access: ", "fp-rounding-mode: ", "fp-approximate: "))), None)
+    reasons = ("fp-environment", "fp-flags", "fp-strict: ", "fp-rounding-mode: ", "fp-approximate: ")
+    return next((n for n in names if n.startswith(reasons)), None)
 
 
 class Mode(NamedTuple):

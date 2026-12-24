@@ -9,7 +9,8 @@ from egraph import PROJECTIONS, SCOPE, projection_evidence
 from egraph import byte_casts, cast_evidence, integer_trips, trip_evidence
 from egraph import ROUNDTRIP, roundtrip_jobs, check_roundtrip, LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
-from worker import call, issue, replay
+from test_worker import call, evaluations
+from worker import issue, replay
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -67,44 +68,45 @@ class EGraph(unittest.TestCase):
             expected = "1" if pred.endswith("e") else "0"
             bound = minimum if pred[1:] in ("lt","ge") else maximum
             self.assertEqual(forward["nodes"][0][2][1], ["lit",8,bound])
-            def sample(v):
+            def binding(v):
                 return [[v,"00","00"]]
-            samples = [sample(v) for v in (minimum,maximum,"poison")]
-            result, = call("evalBatch",[dict(dag=forward,samples=samples)])
-            self.assertEqual([row["outputs"][0] for row in result["rows"]],
+            assignments = [binding(v) for v in (minimum,maximum,"poison")]
+            result = evaluations(forward, assignments)
+            self.assertEqual([row["outputs"][0] for row in result],
                              [[expected]*2,[expected]*2,["poison",expected]])
-            bad.append(dict(dag=dict(reverse,guard=["true"]),samples=samples[-1:]))
+            bad.append(dict(dag=dict(reverse,guard=["true"]),witness=assignments[-1]))
             forward["nodes"][0][2][1][2] = "01"
-            bad.append(dict(dag=forward,samples=samples[:2]))
+            bad.append(dict(dag=forward,witness=binding(bound)))
         self.assertEqual(len(prove(proofs)), 112)
         for cert in replay(bad,issue(bad)):
             self.assertEqual(cert["status"], "refuted")
 
     def test_known_bits_hooks(self):
         from candidates import prove
-        from egraph import WIDTHS, fact_statements, witness_inputs
+        from egraph import WIDTHS, fact_statements
+        from replay import binding
         jobs, good, blocked, bad = [], [], [], []
         for name, lhs, rhs, _ in fact_patterns():
             for w in WIDTHS if "#c" in lhs else WIDTHS[1:]:
-                sample = witness_inputs(name,[w,w])
+                assignment = ([binding(w,1,-2), binding(w,2,-3)] if "-disjoint-to-" in name else
+                          [binding(w,1,-2,1)] * 2)
                 for d in fact_statements(lhs,rhs,w):
                     jobs.append(d)
-                    good.append(dict(dag=d,samples=[sample]))
+                    good.append(dict(dag=d,inputs=assignment))
             forward, reverse = fact_statements(lhs,rhs,8)
             x, zero = ["01","fe","01"], ["00","ff","00"]
-            sample = [zero,x] if lhs.startswith("(G_OR") and "#c" in lhs else (
+            assignment = [zero,x] if lhs.startswith("(G_OR") and "#c" in lhs else (
                 [x,zero] if "#c" in lhs else [x,x])
             for d in (forward,reverse):
-                blocked.append(dict(dag=d,samples=[sample]))
-                bad.append(dict(dag=dict(d,guard=["true"]),samples=[sample]))
+                blocked.append(dict(dag=d,inputs=assignment))
+                bad.append(dict(dag=dict(d,guard=["true"]),witness=assignment))
             if "#c" in lhs:
                 # Dropping definedness admits a poison mask in the reverse rule.
                 bad.append(dict(dag=dict(reverse,guard=reverse["guard"][1]),
-                                samples=[[x,["poison","fe","01"]]]))
+                                witness=[x,["poison","fe","01"]]))
         self.assertEqual(len(prove(jobs)), 64)
         for expected, group in [(True,good), (False,blocked)]:
-            for result in call("evalBatch",group):
-                row, = result["rows"]
+            for row in call("eval", group):
                 self.assertIs(row["guard"], expected)
                 self.assertIs(row["refines"], expected)
         self.assertEqual(len(bad),12)
@@ -127,13 +129,13 @@ class EGraph(unittest.TestCase):
         evidence = cast_evidence()
         dags = evidence["statements"]
         self.assertEqual(len(dags), 12)
-        samples = [[[v,"00","00"]] for v in ("ff","80","7f","poison")]
-        results = call("evalBatch", [dict(dag=dag, samples=samples) for dag in dags.values()])
+        assignments = [[[v,"00","00"]] for v in ("ff","80","7f","poison")]
+        results = [evaluations(dag, assignments) for dag in dags.values()]
         for result in results:
-            self.assertTrue(all(r["outputs"][0][0] == r["outputs"][0][1] for r in result["rows"]))
-            self.assertEqual(result["rows"][-1]["outputs"], [["poison","poison"]])
-        self.assertEqual(results[5]["rows"][0]["outputs"], [["0","0"]])
-        self.assertEqual(results[-1]["rows"][0]["outputs"], [["00ff","00ff"]])
+            self.assertTrue(all(r["outputs"][0][0] == r["outputs"][0][1] for r in result))
+            self.assertEqual(result[-1]["outputs"], [["poison","poison"]])
+        self.assertEqual(results[5][0]["outputs"], [["0","0"]])
+        self.assertEqual(results[-1][0]["outputs"], [["00ff","00ff"]])
         wrong = list(dags.values())
         wrong[-1]["nodes"][-1][0] = "G_SEXT"
         with patch("egraph.subprocess.check_output",
@@ -210,8 +212,7 @@ class EGraph(unittest.TestCase):
                 proofs.append(dag)
                 values = [[v,"00","00"] for v in ["80","7f"][:len(dag["inputs"])]]
                 poison = [["poison","00","00"], *values[1:]]
-                job = dict(dag=dag, samples=[values,poison])
-                good, bad = call("evalBatch",[job])[0]["rows"]
+                good, bad = evaluations(dag, [values,poison])
                 self.assertEqual(good["outputs"], [[want,want]], name)
                 self.assertEqual(bad["guard"], not (reverse and drops), name)
                 pair = ["poison","00" if drops else "poison"]
@@ -231,13 +232,13 @@ class EGraph(unittest.TestCase):
             for reverse, dag in enumerate(statements(lhs, rhs, drops, 8)):
                 # Nine modulo eight rotates by one. At zero the retained
                 # operand is the high half for FSHL and the low half for FSHR.
-                samples = [[["81","00","00"],["09","00","00"]]]
+                assignments = [[["81","00","00"],["09","00","00"]]]
                 if drops:
-                    samples.append([["poison" if c == drops else "23","00","00"] for c in "ab"])
+                    assignments.append([["poison" if c == drops else "23","00","00"] for c in "ab"])
                 else:
-                    samples.append([["81","00","00"],["poison","00","00"]])
-                result, = call("evalBatch", [dict(dag=dag,samples=samples)])
-                good, bad = result["rows"]
+                    assignments.append([["81","00","00"],["poison","00","00"]])
+                result = evaluations(dag, assignments)
+                good, bad = result
                 expected = {"fshl-zero":"81","fshr-zero":"09",
                             "fshl-self-to-rotl":"03","fshr-self-to-rotr":"c0"}[name]
                 self.assertEqual(good["outputs"], [[expected,expected]])
@@ -265,14 +266,14 @@ class EGraph(unittest.TestCase):
                 slot = int(name.split("-")[3])
                 count = len(dag["inputs"])
                 order = [slot] + [i for i in range(count) if i != slot]
-                sample = [[v,"00","00"] for v in ("12","34","56","78")[:count]]
-                samples = [sample]
+                assignment = [[v,"00","00"] for v in ("12","34","56","78")[:count]]
+                assignments = [assignment]
                 for i in order[1:]:
-                    row = sample.copy()
+                    row = assignment.copy()
                     row[i] = ["poison","00","00"]
-                    samples.append(row)
-                good, *poisons = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
-                self.assertEqual(good["outputs"], [[sample[i][0]]*2 for i in order])
+                    assignments.append(row)
+                good, *poisons = evaluations(dag, assignments)
+                self.assertEqual(good["outputs"], [[assignment[i][0]]*2 for i in order])
                 for i, row in zip(order[1:],poisons,strict=True):
                     self.assertEqual((row["guard"],row["refines"]), (not reverse,not reverse))
                     self.assertEqual(row["outputs"][1:], [["poison"]*2]*(count-1))
@@ -281,7 +282,7 @@ class EGraph(unittest.TestCase):
                         guards = [["defined",8,k] for k in order[1:] if k != i]
                         guard = (["and",*guards] if len(guards) == 2 else
                                  guards[0] if guards else ["true"])
-                        bad.append(dict(dag=dict(dag,guard=guard),samples=[samples[order.index(i)]]))
+                        bad.append(dict(dag=dict(dag,guard=guard),witness=assignments[order.index(i)]))
         self.assertEqual(total, 246)
         self.assertEqual(len(prove_chunk(proofs)), 30)
         self.assertEqual(len(bad), 20)
@@ -306,16 +307,15 @@ class EGraph(unittest.TestCase):
             ws, _, _, src, dst = next(row for row in instances if row[1:3] == (16,16))
             values = [[v,"0000","0000"] for v in ["0123","4080","0013"][:len(ws)]]
             poison = [["poison","0000","0000"], *values[1:]]
-            job = dict(dag=Graph().dag(ws,["true"],[(src,dst)]), samples=[values,poison])
-            good, bad = call("evalBatch",[job])[0]["rows"]
+            good, bad = evaluations(Graph().dag(ws,["true"],[(src,dst)]), [values,poison])
             self.assertTrue(good["refines"], name)
             self.assertEqual(bad["outputs"], [["poison","poison"]])
             if name.endswith("-xor-const"):
                 # Using the matched literal directly in place of its inverse is unsound.
                 dst[2][0][2][1] = ["in",1,16]
                 dag = Graph().dag(ws,["true"],[(src,dst)])
-                result, = call("evalBatch",[dict(dag=dag,samples=[values])])
-                self.assertFalse(result["rows"][0]["refines"], name)
+                result = evaluations(dag, [values])
+                self.assertFalse(result[0]["refines"], name)
         self.assertEqual(total, 229)
 
     def test_select_folds(self):
@@ -331,10 +331,10 @@ class EGraph(unittest.TestCase):
                                       if row[0][1] == w and row[2] == out)
             dag = Graph().dag(ws,["true"],[(src,dst)])
             d = "01" if name.endswith(("shl","lshr","ashr","shlsat")) else "0a"
-            samples = [[[c,"0","0"]] + [
+            assignments = [[[c,"0","0"]] + [
                 [x.zfill(w//4), "0"*(w//4), "0"*(w//4)] for x in ["80","03",d][:len(ws)-1]]
                        for c in ("0","1","poison")]
-            rows = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+            rows = evaluations(dag, assignments)
             self.assertTrue(all(row["refines"] for row in rows), name)
             self.assertEqual(rows[-1]["outputs"], [["poison","poison"]])
             if name in ("select-fold-sub-l","select-fold-sub"):
@@ -344,15 +344,18 @@ class EGraph(unittest.TestCase):
                     args = target[2] if swap_branches else target[2][2][2]
                     args[-2:] = reversed(args[-2:])
                     bad = Graph().dag(ws,["true"],[(src,target)])
-                    cert, = issue([dict(dag=bad,samples=samples)])["body"]["certificates"]
+                    cert, = issue([dict(dag=bad,witness=assignments[0])])["body"]["certificates"]
                     self.assertEqual(cert["status"], "refuted")
 
     def test_computed_witnesses(self):
-        from egraph import witness_inputs, WIDTHS
+        from egraph import WIDTHS, computed_instances
         for w in WIDTHS[1:]:
             for rule in ("add-negconst", "mul-negconst"):
-                _, constant = witness_inputs(rule, [w,w])
-                self.assertTrue(1 << (w-1) < int(constant[0],16) < 1 << w)
+                instance, = [row for row in computed_instances(rule) if row[0] == [w,w]]
+                # The hook negates the actual second input, including non-minimal negative constants.
+                self.assertEqual(instance[3][2][1], ["in",1,w])
+                negated = instance[4][2][1] if rule == "add-negconst" else instance[4][2][1][2][1]
+                self.assertEqual(negated, ("G_SUB",w,[["lit",w,"0"*((w+3)//4)],["in",1,w]]))
 
     def test_sext_low_bit(self):
         from candidates import prove_chunk
@@ -388,19 +391,19 @@ class EGraph(unittest.TestCase):
                 key = (8,5,8)
             self.assertCountEqual([(ws[0],n,out) for ws,n,out,_,_ in cases],domain)
             ws, _, _, src, dst = next(row for row in cases if (row[0][0],*row[1:3]) == key)
-            samples = [[["7f","00","00"],["fd","00","00"]][:len(ws)],
+            assignments = [[["7f","00","00"],["fd","00","00"]][:len(ws)],
                        [["poison","00","00"],["fd","00","00"]][:len(ws)]]
             want = expected.pop(name)
             for pair in [(src,dst),(dst,src)]:
                 dag = Graph().dag(ws,["true"],[pair])
                 proofs.append(dag)
-                good, bad = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                good, bad = evaluations(dag, assignments)
                 self.assertEqual(good["outputs"], [[want,want]], name)
                 self.assertEqual(bad["outputs"], [["poison","poison"]])
             if name == "extract-to-trunc-lshr":
                 dst[2][0][2][1] = literal(8,4)
                 wrong = Graph().dag(ws,["true"],[(src,dst)])
-                cert, = issue([dict(dag=wrong,samples=samples)])["body"]["certificates"]
+                cert, = issue([dict(dag=wrong,witness=assignments[0])])["body"]["certificates"]
                 self.assertEqual(cert["status"], "refuted")
         self.assertFalse(expected)
         self.assertEqual(len(prove_chunk(proofs)),20)
@@ -415,15 +418,15 @@ class EGraph(unittest.TestCase):
                 proofs.append(dag)
                 if (w,d) != (8,3):
                     continue
-                samples = [[[x,"00","00"]] for x in ("f6","poison")]
-                row, poison = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                assignments = [[[x,"00","00"]] for x in ("f6","poison")]
+                row, poison = evaluations(dag, assignments)
                 expected = "ff" if name.startswith("s") else "00"
                 self.assertEqual(row["outputs"], [[expected]*2])
                 self.assertEqual(poison["outputs"], [["poison"]*2])
                 wrong = deepcopy(dag)
                 mul, = [n for n in wrong["nodes"] if n[0] == "G_MUL"]
                 mul[2][1] = ["lit",8,"04"]
-                bad.append(dict(dag=wrong,samples=samples))
+                bad.append(dict(dag=wrong,witness=assignments[0]))
         self.assertEqual(len(prove(proofs)),126)
         self.assertEqual(len(bad),4)
         for cert in replay(bad,issue(bad)):
@@ -443,19 +446,19 @@ class EGraph(unittest.TestCase):
                 proofs.append(dag)
                 if (w,d) != (8,3):
                     continue
-                samples = [[[c,"0","0"],["f6","00","00"],["05","00","00"]]
+                assignments = [[[c,"0","0"],["f6","00","00"],["05","00","00"]]
                            for c in ("1","0","poison")]
-                result, = call("evalBatch",[dict(dag=dag,samples=samples)])
+                result = evaluations(dag, assignments)
                 first = {"sdiv":"fd","srem":"ff","udiv":"52","urem":"00"}[op]
                 second = "01" if op.endswith("div") else "02"
-                self.assertEqual([r["outputs"][0] for r in result["rows"]],
+                self.assertEqual([r["outputs"][0] for r in result],
                                  [[first]*2,[second]*2,["poison"]*2])
                 swapped = deepcopy(dag)
                 division = swapped["outputs"][0][int(reverse)]
                 select = swapped["nodes"][division[1]][2][0]
                 args = swapped["nodes"][select[1]][2]
                 args[1],args[2] = args[2],args[1]
-                bad.append(dict(dag=swapped,samples=samples))
+                bad.append(dict(dag=swapped,witness=assignments[0]))
         self.assertEqual(len(prove(proofs)),252)
         self.assertEqual(len(bad),8)
         for cert in replay(bad,issue(bad)):
@@ -479,15 +482,15 @@ class EGraph(unittest.TestCase):
                 self.assertEqual(pair[2],slot)
                 self.assertEqual(dag["outputs"][1], [["n",pair[1],1-slot]]*2)
                 # 0xf6 is -10 signed and 246 unsigned.
-                samples = [[[x,"00","00"]] for x in ("f6","poison")]
-                row, poison = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                assignments = [[[x,"00","00"]] for x in ("f6","poison")]
+                row, poison = evaluations(dag, assignments)
                 expected = ["fd","ff"] if signed else ["52","00"]
                 self.assertEqual(row["outputs"], [[v,v] for v in expected[::1-2*slot]])
                 self.assertEqual(poison["outputs"], [["poison","poison"]]*2)
                 for i in (0,1):
                     swapped = deepcopy(dag)
                     swapped["outputs"][i][int(reverse)] = ["n",pair[1],(slot+i+1)%2]
-                    bad.append(dict(dag=swapped,samples=samples[:1]))
+                    bad.append(dict(dag=swapped,witness=assignments[0]))
             for w in WIDTHS:
                 ds = set(range(1,2**w)) if w <= 3 else {1,2,3,2**(w-1),2**w-2,2**w-1}
                 if signed:
@@ -512,7 +515,7 @@ class EGraph(unittest.TestCase):
             if drops:
                 _, reverse = statements(lhs,rhs,drops,8)
                 self.assertEqual(reverse["guard"],["defined",8,0])
-                bad.append(dict(dag=dict(reverse,guard=["true"]),samples=[[["poison","00","00"]]]))
+                bad.append(dict(dag=dict(reverse,guard=["true"]),witness=[["poison","00","00"]]))
         self.assertEqual(len(prove_chunk(proofs)),52)
         for cert in replay(bad,issue(bad)):
             self.assertEqual(cert["status"],"refuted")
@@ -553,7 +556,7 @@ class EGraph(unittest.TestCase):
                       if (v,m,o) == ([8],32,8)]
         _, width, args = src[2][0]
         src[2][0] = ("G_SEXT",width,args)
-        jobs = [dict(dag=Graph().dag([8],["true"],[pair]),samples=[[["ff","00","00"]]])
+        jobs = [dict(dag=Graph().dag([8],["true"],[pair]),witness=[["ff","00","00"]])
                 for pair in ((src,dst),(dst,src))]
         for cert in replay(jobs,issue(jobs)):
             self.assertEqual(cert["status"], "refuted")
@@ -581,8 +584,7 @@ class EGraph(unittest.TestCase):
             values = [[x,"0"*len(x),"0"*len(x)] for x in args]
             poison = [["poison",*v[1:]] for v in values]
             for pair in ((src,dst),(dst,src)):
-                job = dict(dag=Graph().dag(ws,["true"],[pair]),samples=[values,poison])
-                rows = call("evalBatch",[job])[0]["rows"]
+                rows = evaluations(Graph().dag(ws,["true"],[pair]), [values,poison])
                 self.assertEqual([r["outputs"] for r in rows],[[[want,want]],[["poison","poison"]]])
         self.assertFalse(cases)
 
@@ -657,13 +659,8 @@ class EGraph(unittest.TestCase):
             fresh = [dict(index=i, dag=d, tier="kernel", axioms=[]) for i,d in enumerate(jobs)]
             with patch("egraph.prove",return_value=fresh):
                 self.assertEqual(validate(graph, recheck=True), 2)
-                witness = dict(guard=True,refines=True,outputs=[["00","00"]])
-                for bad in (dict(witness,guard=False),dict(witness,guard=1),
-                            dict(witness,refines=False),dict(witness,outputs=[]),
-                            dict(witness,outputs=[["poison","poison"]])):
-                    with patch("egraph.call", return_value=[dict(rows=[witness]),dict(rows=[bad])]):
-                        with self.subTest(bad=bad), self.assertRaisesRegex(ValueError,"defined witness"):
-                            validate(graph, recheck=True)
+                with self.assertRaisesRegex(ValueError, "refuted rules"):
+                    validate(dict(graph, refuted={}), recheck=True)
                 forged = [dict(checks[0], axioms=["propext"]), checks[1]]
                 with self.assertRaisesRegex(ValueError,"changed e-graph proof"):
                     validate(dict(graph, checks=forged), recheck=True)
@@ -673,12 +670,12 @@ class EGraph(unittest.TestCase):
 
     def test_direction(self):
         forward, reverse = statements("(G_XOR ?a ?a)", "0", "a", 8)
-        jobs = [dict(dag=d, samples=[[["poison","00","00"]]])
+        jobs = [dict(dag=d, inputs=[["poison","00","00"]])
                 for d in [forward, reverse, dict(reverse,guard=["true"])]]
-        rows = [r["rows"][0] for r in call("evalBatch",jobs)]
+        rows = call("eval", jobs)
         self.assertEqual([(r["guard"],r["refines"]) for r in rows],
                          [(True,True),(False,False),(True,False)])
-        bad = jobs[-1:]
+        bad = [dict(dag=jobs[-1]["dag"], witness=jobs[-1]["inputs"])]
         cert, = replay(bad, issue(bad))
         self.assertEqual(cert["status"], "refuted")
 
@@ -688,19 +685,19 @@ class EGraph(unittest.TestCase):
                 continue
             jobs = []
             for dag in statements(lhs, rhs, drops, 8):
-                sample = [[v,"00","00"] for v in ("80","7f")[:len(dag["inputs"])]]
-                jobs.append(dict(dag=dag, samples=[sample]))
+                assignment = [[v,"00","00"] for v in ("80","7f")[:len(dag["inputs"])]]
+                jobs.append(dict(dag=dag, inputs=assignment))
             value = {"icmp-sge-self":"1", "smin-from-select-slt":"80", "umax-from-select-uge":"80"}[name]
-            for result in call("evalBatch",jobs):
-                self.assertEqual(result["rows"][0]["outputs"], [[value,value]])
+            for result in call("eval", jobs):
+                self.assertEqual(result["outputs"], [[value,value]])
 
     def test_select_condition_guard(self):
         for direction, dag in enumerate(statements("(G_SELECT ?c ?a ?a)", "?a", "c", 8)):
             self.assertEqual(dag["inputs"], [1,8])
             rows = [[[c,"0","0"],[a,"00","00"]] for c,a in
                     [("poison","ff"),("1","poison"),("0","01")]]
-            result, = call("evalBatch",[dict(dag=dag,samples=rows)])
-            self.assertEqual([(r["guard"],r["refines"]) for r in result["rows"]],
+            result = evaluations(dag, rows)
+            self.assertEqual([(r["guard"],r["refines"]) for r in result],
                              [(not direction,not direction),(True,True),(True,True)])
 
     def test_factor_select(self):
@@ -712,8 +709,8 @@ class EGraph(unittest.TestCase):
                 rows = [[[c,"0","0"],["07","00","00"],[x,"00","00"],[y,"00","00"]]
                         for c,x,y in [("1","03","poison"),("0","poison","03"),
                                       ("poison","03","03"),("0","03","poison")]]
-                result, = call("evalBatch",[dict(dag=d,samples=rows)])
-                outputs = [r["outputs"][0] for r in result["rows"]]
+                result = evaluations(d, rows)
+                outputs = [r["outputs"][0] for r in result]
                 self.assertTrue(all(x == y for x,y in outputs))
                 self.assertNotIn("poison",outputs[0]+outputs[1])
                 self.assertEqual(outputs[2:], [["poison","poison"]]*2)
@@ -726,15 +723,15 @@ class EGraph(unittest.TestCase):
                 continue
             for dag in statements(lhs,rhs,drops,8):
                 rows = [[["80","00","00"],[b,"00","00"]] for b in ("7f","poison")]
-                result, = call("evalBatch",[dict(dag=dag,samples=rows)])
-                self.assertEqual([r["outputs"] for r in result["rows"]],
+                result = evaluations(dag, rows)
+                self.assertEqual([r["outputs"] for r in result],
                                  [[["80","80"]],[["poison","poison"]]])
 
     def test_usubsat_left_zero(self):
         for i, dag in enumerate(statements("(G_USUBSAT 0 ?a)", "0", "a", 1)):
             rows = [[[x,"0","0"]] for x in ("0","1","poison")]
-            result, = call("evalBatch",[dict(dag=dag,samples=rows)])
-            a, b, poison = result["rows"]
+            result = evaluations(dag, rows)
+            a, b, poison = result
             self.assertEqual(a["outputs"], [["0","0"]])
             self.assertEqual(b["outputs"], a["outputs"])
             self.assertEqual(poison["guard"], i == 0)
@@ -743,8 +740,8 @@ class EGraph(unittest.TestCase):
     def test_saturation_one_bit(self):
         for op in ("G_SADDSAT","G_UADDSAT","G_SSHLSAT","G_USHLSAT"):
             for dag in statements(f"({op} ?a 0)", "?a", False, 1):
-                result, = call("evalBatch",[dict(dag=dag,samples=[[["1","0","0"]]])])
-                self.assertEqual(result["rows"][0]["outputs"], [["1","1"]])
+                result = evaluations(dag, [[["1","0","0"]]])
+                self.assertEqual(result[0]["outputs"], [["1","1"]])
 
     def test_carry_saturation_and_high_product(self):
         from candidates import prove_chunk
@@ -762,12 +759,11 @@ class EGraph(unittest.TestCase):
             for reverse, dag in enumerate(statements(lhs,rhs,drops,8)):
                 inputs = [[v,"00","00"] for v in values]
                 poison = [["poison","00","00"], *inputs[1:]]
-                job = dict(dag=dag,samples=[inputs,poison])
-                good, blocked = call("evalBatch",[job])[0]["rows"]
+                good, blocked = evaluations(dag, [inputs,poison])
                 self.assertEqual(good["outputs"], [[x,x] for x in expected])
                 if name == "umulh-one" and reverse:
                     self.assertFalse(blocked["guard"])
-                    bad.append(dict(dag=dict(dag,guard=["true"]),samples=[poison]))
+                    bad.append(dict(dag=dict(dag,guard=["true"]),witness=poison))
                 elif not drops:
                     self.assertEqual(blocked["outputs"], [["poison","poison"]]*len(expected))
         self.assertFalse(cases)
@@ -777,15 +773,14 @@ class EGraph(unittest.TestCase):
 
     def test_overflow_flag_and_retained_word(self):
         lhs = "(G_USUBO:1 ?a ?b)"
-        jobs = [dict(dag=d,samples=[[["00","00","00"],["01","00","00"]]])
+        jobs = [dict(dag=d,inputs=[["00","00","00"],["01","00","00"]])
                 for d in statements(lhs,"(G_ICMP:ult ?a ?b)",False,8)]
-        for result in call("evalBatch",jobs):
-            self.assertEqual(result["rows"][0]["outputs"], [["1","1"],["ff","ff"]])
+        for result in call("eval", jobs):
+            self.assertEqual(result["outputs"], [["1","1"],["ff","ff"]])
         for slot in (0,1):
             op = f"G_UADDO:{slot}"
             for d in statements(f"({op} ?a ?b)",f"({op} ?b ?a)",False,8):
-                job = dict(dag=d,samples=[[["ff","00","00"],["01","00","00"]]])
-                row, = call("evalBatch",[job])[0]["rows"]
+                row, = evaluations(d, [[["ff","00","00"],["01","00","00"]]])
                 self.assertEqual(row["outputs"], [["00","00"],["1","1"]][::1-2*slot])
 
     def test_zero_carry(self):
@@ -800,8 +795,8 @@ class EGraph(unittest.TestCase):
                 rhs = f"(G_{op}O:{slot} ?a ?b)"
                 for dag in statements(lhs, rhs, None, 8):
                     proofs.append(dag)
-                    samples = [[[a,"00","00"],[y,"00","00"]] for a in (x,"poison")]
-                    row, poison = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                    assignments = [[[a,"00","00"],[y,"00","00"]] for a in (x,"poison")]
+                    row, poison = evaluations(dag, assignments)
                     self.assertEqual(row["outputs"], [[word,word],["1","1"]][::1-2*slot])
                     self.assertEqual(poison["outputs"], [["poison","poison"]]*2)
                     retained = dag["outputs"][1]
@@ -815,7 +810,7 @@ class EGraph(unittest.TestCase):
         swapped = deepcopy(dag)
         swapped["outputs"][0][1][2] = 1
         dag["nodes"][0][2][2][2] = "1"
-        jobs = [dict(dag=d,samples=[[["1","0","0"]]*2]) for d in (swapped,dag)]
+        jobs = [dict(dag=d,witness=[["1","0","0"]]*2) for d in (swapped,dag)]
         for cert in replay(jobs,issue(jobs)):
             self.assertEqual(cert["status"],"refuted")
 
@@ -825,14 +820,14 @@ class EGraph(unittest.TestCase):
         self.assertIn(1,widths("umulo-overflow-one"))
         # The bit pattern for one at i1 means -1. Its square overflows.
         dag, _ = statements("(G_SMULO:1 ?a 1)", "0", "a", 1)
-        job = dict(dag=dag,samples=[[["1","0","0"]]])
+        job = dict(dag=dag,witness=[["1","0","0"]])
         self.assertEqual(issue([job])["body"]["certificates"][0]["status"], "refuted")
 
     def test_keep_overflow_slot(self):
         for dag in statements("(G_UADDO:0 ?a ?b)", "(G_ADD ?a ?b)", False, 8):
-            sample = [["ff","00","00"],["01","00","00"]]
-            result, = call("evalBatch",[dict(dag=dag,samples=[sample])])
-            self.assertEqual(result["rows"][0]["outputs"], [["00","00"],["1","1"]])
+            assignment = [["ff","00","00"],["01","00","00"]]
+            result = evaluations(dag, [assignment])
+            self.assertEqual(result[0]["outputs"], [["00","00"],["1","1"]])
             self.assertEqual([n[0] for n in dag["nodes"]].count("G_UADDO"), 1)
 
 
@@ -849,8 +844,8 @@ class Materialization(unittest.TestCase):
         # The same stable register on both reads conceals this difference.
         dag = Graph().dag([32]*3, ["true"], [(src,dst)])
         row = [[f"{v:08x}","00000000","00000000"] for v in (0,1,1)]
-        result, = call("evalBatch", [dict(dag=dag,samples=[row])])
-        self.assertEqual(result["rows"][0]["outputs"], [["00000001","00000002"]])
+        result = evaluations(dag, [row])
+        self.assertEqual(result[0]["outputs"], [["00000001","00000002"]])
         for bad in (first, ("G_OR",32,[first,y])):
             with self.assertRaisesRegex(ValueError, "read count"):
                 couple_reads(2, [original,bad])
@@ -876,7 +871,7 @@ class Materialization(unittest.TestCase):
         bad[3] = bad[3].replace("16","17")
         _, dst = body(bad)
         dag = Graph().dag([32],["true"],[(src,dst)])
-        jobs = [dict(dag=dag,samples=[[["00000000","00000000","00000000"]]])]
+        jobs = [dict(dag=dag,witness=[["00000000","00000000","00000000"]])]
         cert, = replay(jobs,issue(jobs))
         self.assertEqual(cert["status"], "refuted")
         self.assertEqual(cert["observed"]["outputs"], [["00000010","00000011"]])

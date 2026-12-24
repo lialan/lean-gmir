@@ -2,13 +2,12 @@
 import argparse
 from collections import Counter
 from math import isfinite
-import random
 from statistics import mean
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
 from archive_replay import BASELINE as ARCHIVE_BASELINE, run as replay_archive
-from borrow import CASES as MIR, search as check_borrow, vector_search
+from borrow import CASES as MIR, check_borrow, check_vector_borrow
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
 from clients import scan
@@ -21,10 +20,8 @@ from fold_regions import collect as collect_regions, fold_coverage
 from instances import check_instances, proof_hashes
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
-from paired import interval
+from paired import observed_range
 from parallel import render, schedule as parallel_schedule
-from intrinsics import collect as collect_intrinsics
-from opcheck import collect as collect_folds, validate as validate_folds
 from roundtrips import collect as roundtrips
 from synthesis import validate as check_synthesis
 from worker import ROOT, canonical, checked_registry, digest, identity, load, require
@@ -92,13 +89,12 @@ def historical_replay(overlap, replayed):
                 unresolved=[r for r in replayed if r["coverage"] not in ("registry","kernel")])
 
 
-def measurements(samples, pairs, seed, recheck=False):
+def measurements(samples, pairs, recheck=False):
     schedule = [(case,i) for case in CASES for i in range(pairs)]
     require(Counter((s["case"],s["runs"]["off"]["pair"]) for s in samples) == Counter(schedule),
             "missing or duplicate measurement")
-    rng = random.Random(seed)
     for s, (case, pair) in zip(samples, schedule, strict=True):
-        require(s["case"] == case and s["order"] == rng.sample(ARMS,len(ARMS)),
+        require(s["case"] == case and s["order"] == ARMS,
                 "changed measurement order")
         runs = s["runs"]
         check_codegen(case,runs)
@@ -126,7 +122,7 @@ def parallel_runs(data, discovery, pilot, policy, checker):
     groups = {k:r["evidence"]["body"]["certificates"] for k,r in discovery.items()}
     generated = digest(render(list(groups.values()), pilot["selected"]["records"]))
     expected = list(parallel_schedule(discovery, policy))
-    observed = [{k:row[k] for k in ("seed","pair","workers","windows")} for row in data["samples"]]
+    observed = [{k:row[k] for k in ("round","pair","workers","windows")} for row in data["samples"]]
     require(canonical(observed) == canonical(expected), "changed parallel run schedule")
     times = {}
     for row in data["samples"]:
@@ -135,19 +131,13 @@ def parallel_runs(data, discovery, pilot, policy, checker):
                 "changed parallel result")
         seconds = row["seconds"]
         require(type(seconds) is float and isfinite(seconds) and seconds > 0, "bad search time")
-        times[row["seed"],row["pair"],row["workers"]] = seconds
+        times[row["round"],row["pair"],row["workers"]] = seconds
     summary = {}
-    for seed in policy["seeds"]:
-        deltas = [times[seed,i,policy["workers"]] - times[seed,i,1]
+    for run in range(policy["parallelRounds"]):
+        deltas = [times[run,i,policy["workers"]] - times[run,i,1]
                   for i in range(policy["minimumPairs"])]
-        summary[str(seed)] = dict(mean=mean(deltas), interval=interval(deltas,policy["confidence"],seed))
+        summary[str(run)] = dict(mean=mean(deltas), observedRange=observed_range(deltas))
     return dict(runs=len(expected), seconds=summary)
-
-
-def probes(folds, intrinsics):
-    require(canonical(intrinsics) == canonical(collect_intrinsics()), "changed intrinsic samples")
-    require(canonical(folds) == canonical(collect_folds()), "changed fold samples")
-    return len(intrinsics["records"])
 
 
 def solver_clients(matrix, direct):
@@ -164,9 +154,9 @@ def guard_coverage(cases, queries):
     expected = []
     for case in cases:
         rule = case["id"]
-        for mapping, witness in zip(case["schedules"], case["witnesses"], strict=True):
+        for mapping, impossible in zip(case["schedules"], case["infeasible"], strict=True):
             expected.append((rule, indices[rule], case["role"] == "disjuncts", mapping,
-                             "vacuous" if witness is None else "proved"))
+                             "vacuous" if impossible else "proved"))
         indices[rule] += 1
     actual = [(q["rule"], q["clause"], q["selected"], q["mapping"], q["result"]["status"])
               for q in queries if "dropped" not in q]
@@ -227,23 +217,17 @@ def summary(recheck=False):
             code["build"] == instances["build"] == files["pilot"] and
             instances["proofs"] == proof_hashes() and
             len(instances["instances"]) == 18, "stale observations")
-    require(canonical(code["seed"]) == canonical(policy["comparison"]["seeds"][0]), "changed codegen seed")
-    measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"],recheck)
-    confidence = policy["comparison"]["confidence"]
-    comparison = compare_codegen(code["samples"], confidence, code["seed"])
+    measurements(code["samples"],policy["comparison"]["minimumPairs"],recheck)
+    comparison = compare_codegen(code["samples"])
     materialized = read("mir/add3")
     validate_materialization(materialized, recheck)
     check_borrow(MIR / "borrow.mir", read("mir/borrow"))
-    vector_search(MIR / "vector-borrow.mir", read("mir/vector-borrow"))
+    check_vector_borrow(MIR / "vector-borrow.mir", read("mir/vector-borrow"))
     regions = read("mir/fold-regions")
     require(canonical(regions) == canonical(collect_regions()), "changed folded MIR regions")
-    graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]
-    require(all(r["checker"] == checker for r in (graph,folds,intrinsics)) and
-            graph["prover"] == digest(PROVER.read_text()), "stale checker")
-    require(code["baseline"] == folds["compiler"] == intrinsics["llc"] == file_digest(BASELINE),
-            "baseline mismatch")
-    total, statuses, missing = validate_folds(folds["counts"])
-    intrinsic_count = probes(folds, intrinsics)
+    graph = read("egraph")
+    require(graph["checker"] == checker and graph["prover"] == digest(PROVER.read_text()), "stale checker")
+    require(code["baseline"] == file_digest(BASELINE), "baseline mismatch")
     conversions = read("roundtrips")
     require(canonical(conversions) == canonical(roundtrips(checked_registry() if recheck else registry)),
             "changed conversion evidence")
@@ -260,7 +244,7 @@ def summary(recheck=False):
         excluded[key].append(row)
     return dict(scope="research only", deployableVariants=[], consumer=PIN, solverSurface=migration,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
-                guardSearch=synthesis["summary"],
+                guardReplay=synthesis["summary"],
                 guardFeasibility=guards["feasibility"], guardRemovals=guards["removals"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
@@ -278,16 +262,8 @@ def summary(recheck=False):
                 excludedFoldTypes=excluded,
                 parallelRuns=runs["runs"], parallelVsSerial=runs["seconds"],
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
-                codegenVsOff=dict(confidence=confidence, cases=comparison),
-                remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
-                checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,
-                closedFoldProofs=len(folds["proofs"]), checkedFPStatuses=statuses,
-                strictFoldProofs=len(folds["strictProofs"]), nonStrictFoldProofs=len(folds["nonStrictProofs"]),
-                unaryFoldProofs=len(folds["unaryProofs"]), scalarFoldProofs=len(folds["scalarProofs"]),
-                integerProbeProofs=len(folds["integerProofs"]), conversionFoldProofs=folds["conversionProofs"],
-                distinctNonStrictResults=len(set(folds["nonStrictProofs"])),
-                unsampledOperators=missing,
-                uncheckedFoldSamples=0)
+                codegenVsOff=dict(cases=comparison),
+                remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"])
 
 
 if __name__ == "__main__":

@@ -3,22 +3,23 @@
 `Import` and `Execution` use Python only. `Lean` runs the kernel: it checks
 tests/RegionChoice.lean and compares the Lean programs with the Python ones.
 """
-import itertools
 import json
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
 import tempfile
 import unittest
 
 import region_fixtures as fx
+from complete_domain import complete
 import choice_cases
 import region_choice
+import region_cycle
 import region_graph
 import region_program
-from region_choice import ChoiceProgram, Exhausted, Unsupported, behaviors, execute, refines, sharing
+from region_choice import ChoiceProgram, Exhausted, Unsupported, refines, sharing
+from explicit_semantics import behaviors, execute, paths
 from mir import Invalid
 from region_core.canon import RegionError
 from region_core.exec import POISON
@@ -37,10 +38,14 @@ def program(lines):
     return ChoiceProgram(graph(lines))
 
 
+def input_widths(lines):
+    return {m[2]: int(m[1]) for s in lines if (m := re.search(r"\(i(\d+)\) = COPY (\$\w+)", s))}
+
+
 def entries(lines):
-    """Every entry state of the physical inputs. None is poison."""
-    inputs = sorted({(m[2], int(m[1])) for s in lines if (m := re.search(r"\(i(\d+)\) = COPY (\$\w+)", s))})
-    for values in itertools.product(*([None, *range(1 << w)] for _, w in inputs)):
+    """The entire finite input domain of a semantic test. None represents poison."""
+    inputs = sorted(input_widths(lines).items())
+    for values in complete(tuple(w for _, w in inputs), poison=True):
         yield {name: (w, v) for (name, w), v in zip(inputs, values)}
 
 
@@ -203,18 +208,16 @@ def plain(results):
 
 def shared_entries(source, target):
     """Every entry state of the inputs of both sides."""
-    inputs = {n: w for lines in (source, target) for e in entries(lines) for n, (w, _) in e.items()}
-    for values in itertools.product(*([None, *range(1 << w)] for w in inputs.values())):
-        yield {n: (w, v) for (n, w), v in zip(inputs.items(), values)}
+    yield from entries([*source, *target])
 
 
 def evidence(source, target):
-    """(entry, fuel, coins) of the first entry state that refutes the pair, or None."""
-    a, b = program(source), program(target)
-    for entry in shared_entries(source, target):
-        found = region_choice.refutation(a, b, registers(entry))
-        if found:
-            return entry, *found
+    """Derive the shared entry and joint observation from the two symbolic transfers."""
+    inputs = input_widths([*source, *target])
+    found = region_cycle.refute_choices(program(source), program(target), inputs.items())
+    if found:
+        given, ends = found
+        return {n: (w, given.get(n)) for n, w in inputs.items()}, ends["old"]["fuel"], ends["new"]["coins"]
     return None
 
 
@@ -402,7 +405,7 @@ class Execution(unittest.TestCase):
 
     def test_legal_inputs(self):
         """F26-025: the cases with inputs of 32 bits. The high bits have no effect."""
-        checked, rng = 0, random.Random(25)
+        checked = 0
         for name, (*sides, _) in CASES.items():
             for lines in sides:
                 wide = choice_cases.legal(lines)
@@ -414,7 +417,7 @@ class Execution(unittest.TestCase):
                                  sum(" = COPY $" in s for s in lines))
                 p, r = program(wide), Reference(lines)
                 for entry in entries(lines):
-                    inputs = {n: (32, v if v is None else v | rng.randrange(1 << 32) >> w << w) for n, (w, v) in entry.items()}
+                    inputs = {n: (32, v if v is None else v | ((1 << 32) - (1 << w))) for n, (w, v) in entry.items()}
                     with self.subTest(name=name, entry=inputs):
                         self.assertEqual(plain(behaviors(p, registers(inputs))), r.results(entry))
                         checked += 1
@@ -441,7 +444,7 @@ class Execution(unittest.TestCase):
                 self.assertEqual(evidence(source, target) is None, expected)
                 p = program(source)
                 for entry in entries(source):
-                    ends = {end for _, end in region_choice.paths(p, registers(entry))}
+                    ends = {end for _, end in paths(p, registers(entry))}
                     self.assertEqual(ends, behaviors(p, registers(entry)))
 
     def test_output_by_output_matching_is_not_enough(self):
@@ -468,7 +471,7 @@ class Execution(unittest.TestCase):
                                   "G_BR %bb.1"]))
         self.assertEqual(behaviors(spin, {}), {("diverges",)})
         with self.assertRaises(Exhausted):
-            list(region_choice.paths(spin, {}, limit=100))
+            list(paths(spin, {}, limit=100))
 
     def test_divergence_and_undefined_behavior(self):
         spin = fx.number("""bb.0:
@@ -491,15 +494,14 @@ S_ENDPGM 0""".splitlines())
             behaviors(program(choice_cases.block("%r:_(i32) = G_IMPLICIT_DEF", ("%r", 32))), {}, limit=1000)
 
     def test_one_execution_is_one_of_the_behaviors(self):
-        rng = random.Random(3)
         for name, (source, target, _) in CASES.items():
             for lines in (source, target):
                 p = program(lines)
                 for entry in entries(lines):
                     everything = behaviors(p, registers(entry))
-                    for _ in range(5):
-                        coins = [[rng.randrange(8) for _ in range(12)] for _ in range(6)]
-                        self.assertIn(execute(p, coins, registers(entry)), everything, name)
+                    for coins, end in paths(p, registers(entry)):
+                        self.assertEqual(execute(p, coins, registers(entry)), end, name)
+                        self.assertIn(end, everything, name)
 
 
 class Sharing(unittest.TestCase):
@@ -638,15 +640,15 @@ class Lean(unittest.TestCase):
 
     def test_the_numbers_and_the_block_order_of_a_composition(self):
         """A composition numbers and orders the new side in another way. `relabel` and `rename` give the claim."""
-        rng, text = random.Random(9), ["import GMIR.ChoiceMove", "open GMIR Lean"]
+        text = ["import GMIR.ChoiceMove", "open GMIR Lean"]
         for k, lines in enumerate(x for *sides, _ in CASES.values() for x in sides):
             doc = graph(lines)
             p, count = ChoiceProgram(doc), len(doc["blocks"])
             given = [n for n in p.names if "!" not in n]
-            order = [0, *rng.sample(range(1, count), count - 1)]
-            aligned = ChoiceProgram(doc, dict(zip(given, rng.sample(range(2 * len(given)), len(given)))), order)
+            order = [0, *reversed(range(1, count))]
+            aligned = ChoiceProgram(doc, dict(zip(given, reversed(range(1, 2 * len(given), 2)))), order)
             self.assertEqual(aligned.names.keys(), p.names.keys())
-            entry = registers({n: (w, 1) for n, (w, _) in next(entries(lines), {}).items()})
+            entry = registers({n: (w, 1) for n, w in input_widths(lines).items()})
             self.assertEqual(behaviors(aligned, entry), behaviors(p, entry))
             pairs = [(aligned.names[n], p.names[n]) for n in p.names]
             size = max([1, *(x for y in pairs for x in y)]) + 1
@@ -662,16 +664,16 @@ class Lean(unittest.TestCase):
             self.assertEqual(self.lean(path), "")
 
     def test_programs_and_executions_agree(self):
-        """Lean prints each program and the end of sampled executions. Python computes both again."""
-        rng, text, want = random.Random(5), ["import GMIR.Choice", "open GMIR Lean"], []
+        """Lean prints each program and the default choice execution of every entry. Python computes both again."""
+        text, want = ["import GMIR.Choice", "open GMIR Lean"], []
         for k, lines in enumerate(x for *sides, _ in CASES.values() for x in sides):
             p = program(lines)
             text.append(f"def p{k} : ChoiceProgram := {p.lean()}")
             text.append(f"#eval IO.println p{k}.json.compress")
             want.append(p.echo())
-            rows = list(entries(lines))
-            for entry in rng.sample(rows, min(3, len(rows))):
-                coins = [[rng.randrange(8) for _ in range(12)] for _ in range(6)]
+            for entry in entries(lines):
+                # Empty rows exercise the default coin of ChoiceProgram.follow.
+                coins = [[] for _ in p.blocks] + [[] for _, t in p.blocks if t[0] == "brcond"]
                 text.append(f"#eval IO.println (p{k}.traceEnd {coins} {entry_text(entry)}).compress")
                 end = execute(p, coins, registers(entry))
                 want.append(list(end) if end[0] != "returns" else

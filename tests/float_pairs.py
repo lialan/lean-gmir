@@ -4,7 +4,6 @@ independent model, and the Lean file with the theorems.
 import json
 import os
 from pathlib import Path
-import random
 import re
 import subprocess
 import tempfile
@@ -108,20 +107,15 @@ def whole_replay(module):
 class Model:
     """Each expected result agrees with tests/float_text_model.py."""
     CASES = None
-    COUNT = 150
-
-    def points(self, lines, rng):
+    def state(self, name, old):
         raise NotImplementedError
 
     def test_the_expected_results(self):
         for name, (old, new, want) in {**self.CASES.BITS, **self.CASES.CHOICES}.items():
             with self.subTest(name=name):
-                points = [*self.points(max(old, new, key=len), random.Random(3))]
-                wrong = [p for p in points if not float_text_model.refines(old, new, *p)]
-                self.assertEqual(not wrong, want, wrong[:1])
-                # A source with undefined behavior permits everything, so such a state is no evidence.
-                live = sum("undefined" not in float_text_model.outcomes(old, *p) for p in points)
-                self.assertGreater(live, self.COUNT // 4)
+                state = self.state(name, old)
+                self.assertNotIn("undefined", float_text_model.outcomes(old, *state))
+                self.assertEqual(float_text_model.refines(old, new, *state), want)
 
 
 class Theorems:

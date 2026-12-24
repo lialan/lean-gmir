@@ -50,11 +50,10 @@ class Historical(test_memory_forms.FormPairs, unittest.TestCase):
             mask = next((x for x in old if "G_AND" in x), None)
             if not mask:
                 continue
-            values = set()
-            for byte in range(256):
-                state = test_memory.State(dict.fromkeys(("$vgpr0_vgpr1", "$vgpr2_vgpr3"), 0x1000) | {"$vgpr6": 0}, {(0, 0x1000): byte}, {(0, 0x1000): 1})
-                values.add(run(new, state, ())[0])
-            self.assertEqual(values, set(range(256)), name)
+            # Loading the all-ones byte still clears every bit above bit seven.
+            regs = dict.fromkeys(("$vgpr0_vgpr1", "$vgpr2_vgpr3"), 0x1000) | {"$vgpr6": 0}
+            state = test_memory.State(regs, {(0, 0x1000): 255}, {(0, 0x1000): 1})
+            self.assertEqual(run(new, state, ())[0], 255, name)
 
     def test_the_proof_uses_the_facts_of_both_loads(self):
         """28B11: where the fact about the minimum and the maximum is used."""

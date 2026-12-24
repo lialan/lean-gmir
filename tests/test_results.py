@@ -1,14 +1,13 @@
 from copy import deepcopy
 from pathlib import Path
 import json
-import random
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from codegen import ARMS, CASES
-from results import cohorts, measurements, parallel_runs, probes
+from results import cohorts, measurements, parallel_runs
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -36,8 +35,8 @@ class Measurements(unittest.TestCase):
 
     def test_guard_coverage(self):
         from results import guard_coverage
-        first = dict(id="r", role="disjuncts", schedules=[[[8,8]]], witnesses=[None])
-        other = dict(first, role="unselected_disjuncts", witnesses=[["sample"]])
+        first = dict(id="r", role="disjuncts", schedules=[[[8,8]]], infeasible=[True])
+        other = dict(first, role="unselected_disjuncts", infeasible=[False])
         q = dict(rule="r", clause=0, selected=True, mapping=[[8,8]], result=dict(status="vacuous"))
         r = dict(q, clause=1, selected=False, result=dict(status="proved"))
         guard_coverage([first,other], [q,r,dict(q,dropped=0)])
@@ -77,37 +76,33 @@ class Measurements(unittest.TestCase):
             cohorts(data)
 
     def test_incomplete_or_mixed(self):
-        rng = random.Random(17)
         groups = []
         for case in CASES:
             for pair in range(2):
                 runs = {a:dict(arm=a,pair=pair,source="hash",seconds=0.01,
                              command=[],instructions=2,code="abcd",assembly="hash",log="hash") for a in ARMS}
-                groups.append(dict(case=case,order=rng.sample(ARMS,len(ARMS)),runs=runs))
+                groups.append(dict(case=case,order=list(ARMS),runs=runs))
         data = dict(instructions=2,code="abcd",assembly="hash",log="hash")
         with (patch("results.check_codegen"), patch("results.file_digest",return_value="hash"),
               patch("results.metrics",return_value=data), patch("results.command",return_value=[])):
-            measurements(groups,2,17)
-            for seed in [29, True]:
-                with self.assertRaisesRegex(ValueError,"order"):
-                    measurements(groups,2,seed)
+            measurements(groups,2)
             for order in [ARMS[:-1], ARMS[:1]*3, groups[0]["order"][::-1]]:
                 with self.assertRaisesRegex(ValueError,"order"):
-                    measurements([dict(groups[0], order=order), *groups[1:]],2,17)
+                    measurements([dict(groups[0], order=order), *groups[1:]],2)
             for bad in [groups[:-1],groups[1:]+groups[1:2]]:
                 with self.assertRaisesRegex(ValueError,"missing or duplicate"):
-                    measurements(bad,2,17)
+                    measurements(bad,2)
             for k,v in (("seconds",0),("seconds",True),("seconds",float("inf")),
                         ("pair",False),("arm","off"),("pair",1),("source","changed")):
                 bad = deepcopy(groups)
                 bad[0]["runs"]["pilot"][k] = v
                 with self.assertRaisesRegex(ValueError,"identity"):
-                    measurements(bad,2,17)
+                    measurements(bad,2)
             for k in ("assembly","log","instructions","code","command"):
                 bad = deepcopy(groups)
                 bad[1]["runs"]["off"][k] = "wrong"
                 with self.assertRaisesRegex(ValueError,"compiler output"):
-                    measurements(bad,2,17)
+                    measurements(bad,2)
 
     def test_paired_codegen(self):
         from codegen import compare
@@ -121,9 +116,9 @@ class Measurements(unittest.TestCase):
                                  codeLenInByte=2 if off else 1, TotalNumSgprs=32, NumVgprs=2,
                                  ScratchSize=0, trace="trace")
             samples.append(dict(case="xor", runs=runs))
-        report = compare(samples, 0.95, 17)
+        report = compare(samples)
         self.assertEqual(report["xor"]["pilot"]["seconds"],
-                         dict(mean=-0.125, interval=[-0.125, -0.125]))
+                         dict(mean=-0.125, observedRange=[-0.125, -0.125]))
         self.assertEqual(report["xor"]["historical"]["delta"],
                          dict(instructions=-1, codeLenInByte=-1, TotalNumSgprs=0,
                               NumVgprs=0, ScratchSize=0))
@@ -133,7 +128,7 @@ class Measurements(unittest.TestCase):
             for arm in ARMS[1:]:
                 bad[-1]["runs"][arm][field] = value
             with self.subTest(field=field), self.assertRaisesRegex(ValueError,"unstable"):
-                compare(bad, 0.95, 17)
+                compare(bad)
 
     def test_guard_alone_cannot_establish_a_change(self):
         from codegen import ROOT, XOR, check_trace
@@ -186,14 +181,13 @@ class Measurements(unittest.TestCase):
         from worker import digest
         records = {key:dict(evidence=dict(body=dict(certificates=[key]))) for key in "abc"}
         pilot = dict(selected=dict(records=[]))
-        policy = dict(minimumPairs=2, workers=16, seeds=[17,29], confidence=0.95)
+        policy = dict(minimumPairs=2, workers=16, parallelRounds=2)
         samples = []
-        for seed in policy["seeds"]:
-            rng = random.Random(seed)
+        for run in range(policy["parallelRounds"]):
             for i in range(2):
-                windows = rng.sample(list(records), 3)
-                for n in rng.sample([1,16], 2):
-                    samples.append(dict(seed=seed, pair=i, workers=n, windows=windows,
+                windows = sorted(records)
+                for n in [1,16]:
+                    samples.append(dict(round=run, pair=i, workers=n, windows=windows,
                                         proofs=digest([[key] for key in windows]),
                                         generated=digest(["matcher"]), seconds=1.0 if n == 1 else 0.5))
         data = dict(scope="frozen XOR and joint windows only", checker="a",
@@ -201,8 +195,8 @@ class Measurements(unittest.TestCase):
         args = records, pilot, policy, "a"
         summary = parallel_runs(data,*args)
         self.assertEqual(summary["runs"],8)
-        for seed in ("17","29"):
-            self.assertEqual(summary["seconds"][seed],dict(mean=-0.5,interval=[-0.5,-0.5]))
+        for run in ("0","1"):
+            self.assertEqual(summary["seconds"][run],dict(mean=-0.5,observedRange=[-0.5,-0.5]))
         render.assert_called_once_with([["a"],["b"],["c"]], [])
         for key in ("checker","corpus","pilot","scope"):
             with self.assertRaisesRegex(ValueError,"stale"):
@@ -211,30 +205,10 @@ class Measurements(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"parallel run"):
                 parallel_runs(dict(data,samples=other),*args)
         for k,v in (("pair",1),("pair",False),("workers",True),("workers",2),("seconds",float("inf")),
-                    ("windows",samples[0]["windows"][::-1]),("seed",17.0),("seed",29),
+                    ("windows",samples[0]["windows"][::-1]),("round",0.0),("round",1),
                     ("proofs","other"),("generated","other")):
             with self.subTest(k=k,v=v), self.assertRaises(ValueError):
                 parallel_runs(dict(data,samples=[{**samples[0],k:v}, *samples[1:]]),*args)
-
-    def test_probe_evidence(self):
-        folds = dict(dump="original",counts={"G_ADD":1})
-        intrinsics = dict(opt="compiler",records=[["query","result"]])
-        with (patch("results.collect_folds",return_value=folds),
-              patch("results.collect_intrinsics",return_value=intrinsics)):
-            self.assertEqual(probes(folds,intrinsics),1)
-            for bad in (dict(intrinsics,records=[]),dict(intrinsics,opt="other"),
-                        dict(intrinsics,records=[["query","wrong"]])):
-                with self.assertRaisesRegex(ValueError,"intrinsic samples"):
-                    probes(folds,bad)
-            for bad in (dict(folds,dump="other"),dict(folds,counts={"G_SUB":1})):
-                with self.assertRaisesRegex(ValueError,"fold samples"):
-                    probes(bad,intrinsics)
-
-    def test_fold_coverage(self):
-        from opcheck import validate
-        for name, statuses, checked in (("G_STRICT_FADD",0,1), ("G_FADD",1,1), ("G_INSERT",0,0)):
-            with self.assertRaisesRegex(ValueError,"fold coverage"):
-                validate({name:dict(samples=1,checked=checked,statuses=statuses)})
 
     def test_archive_coverage(self):
         from archive import classify

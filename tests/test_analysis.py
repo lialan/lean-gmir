@@ -5,6 +5,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+if __package__:
+    from .complete_domain import complete
+else:
+    from complete_domain import complete
+
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import COMMAND_LIMIT, real_library_check
 else:
@@ -385,7 +390,7 @@ body: |
         text = self.cli("analyze", self.path, "--rewrite", self.row, raw=True)
         self.assertEqual(text, "pre ranges(%x, 252, 9, 32, 40)\n" + self.row.read_text())
         self.path.write_text(text)
-        for n in [0, 8, 9, 31, 32, 39, 40, 251, 252, 255]:
+        for n, in complete((8,), poison=False):
             self.assertEqual(self.evaluate(f"{n:02x}")["guard"], n >= 252 or n < 9 or 32 <= n < 40)
 
     def test_value_facts(self):
@@ -417,11 +422,14 @@ ret %x(<2 x i8>)
 %r:_(<2 x i8>) = G_ASSERT_SEXT %x, 4
 ret %r
 """)
-        for second, expected in [("poison", True), ("f8", True), ("02", True),
-                                 ("00", False), ("03", False), ("08", False)]:
+        for n, in complete((8,), poison=True):
+            second = "poison" if n is None else f"{n:02x}"
+            signed = None if n is None else n if n < 128 else n - 256
+            expected = signed is None or (-8 <= signed <= 6 and signed != 0 and signed % 2 == 0)
             result = self.evaluate(["fe", second])
-            self.assertEqual(result["guard"], expected)
-        self.assertEqual(result["outputs"][1], ["08", "poison"])
+            self.assertEqual(result["guard"], expected, second)
+            if n == 8:
+                self.assertEqual(result["outputs"][1], ["08", "poison"])
 
     def test_fp_classes(self):
         for name, bits in zip("snan qnan ninf nnorm nsub nzero pzero psub pnorm pinf".split(),

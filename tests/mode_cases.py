@@ -2,16 +2,14 @@
 
 `build` maps a name to (cases of docs/phase29/ledger.json, attribute, old body, new body, expected). `attribute` is the text of
 `denormal_fpenv`, or None for the default. `expected` is PROVED, REFUTED, the start of the reason for "no verdict", or None if the
-answer depends on an open point of docs/phase29/forms.json. float_model.py gives the same verdicts without code of the product.
+answer depends on an open point of docs/phase29/forms.json.
 
 The rules of LangRef.md, "denormal_fpenv": the first entry is the output mode and the second one is the input mode. A flushed
 input "must" be zero. A flushed output "may" be zero. The entry `float:` is for f32 only.
 """
-import random
 import re
 
 import convert_cases
-import float_model
 import region_fixtures as fx
 from float_cases import KEYWORD, WIDTH, canonical, declared, keep, live, number, observed, trip
 
@@ -72,54 +70,125 @@ OUT, OUT_PLUS = "preservesign|ieee, float: ieee", "positivezero|ieee, float: iee
 SPLITS = dict(all="preservesign", base="preservesign, float: ieee", single="float: preservesign", plus="positivezero")
 
 
-def edges(a, b):
-    """The least and the largest subnormal and the least normal value of `a`, and the values of `a` that are these values of `b`."""
-    found = []
-    for f in (a, b):
-        m = float_model.FORMATS[f][1]
-        for x in (1, (1 << m) - 1, 1 << m):
-            for s in (0, 1 << WIDTH[f] - 1):
-                y = s | x if f == a else float_model.ref.convert(b, a, s | x)
-                if f == a or WIDTH[a] > WIDTH[b] and float_model.ref.convert(a, b, y) == s | x:
-                    found.append(y)
-    return list(dict.fromkeys(found))
+# Named site results. The last three fields are the choice, answer and environment-independent answer.
+# A lowered bf16 conversion reads the intermediate f32. A direct conversion has only one rounding.
+IEEE, SIGN, PLUS = "ieee", "preservesign", "positivezero"
+DIRECT = (False, False, False, False)
+WIDE = (True, False, False, False)
+STEPPED = (True, False, False, True)
+VIA = (IEEE, SIGN, IEEE, IEEE)
+SITES = {
+    "input_sign": ("f16", "f32", 0x8001, (SIGN, SIGN, IEEE, IEEE), DIRECT, 0, 0x80000000, 0x80000000),
+    "input_positive": ("f16", "f32", 0x8001, (PLUS, PLUS, IEEE, IEEE), DIRECT, 0, 0, 0),
+    "output_kept": ("f32", "f16", 0xb3800000, (IEEE, IEEE, IEEE, SIGN), DIRECT, 0, 0x8001, 0x8001),
+    "output_flushed": ("f32", "f16", 0xb3800000, (IEEE, IEEE, IEEE, SIGN), DIRECT, 1, 0x8000, 0x8000),
+    "shift_keeps_bits": ("bf16", "f32", 1, (SIGN, IEEE, IEEE, IEEE), WIDE, 0, 0x10000, None),
+    "direct_tie": ("f64", "bf16", MIDDLE, VIA, DIRECT, 0, 2, None),
+    "intermediate_odd": ("f64", "bf16", MIDDLE, VIA, WIDE, 0, 3, None),
+    "last_step_flush": ("f64", "bf16", MIDDLE, VIA, STEPPED, 0, 0, None),
+    "first_step_flush": ("f64", "bf16", MIDDLE, (IEEE, IEEE, SIGN, IEEE), WIDE, 2, 0, None),
+    "canon_optional": ("f16", None, 1, (IEEE, SIGN), DIRECT, 0, 1, None),
+    "canon_mandated": ("f16", None, 1, (IEEE, SIGN), (False, True, False, False), 0, 0, None),
+    "canon_sign": ("f16", None, 0x8001, (PLUS, IEEE), (False, False, True, False), 0, 0x8000, None),
+}
 
 
-def between(a, b, count):
-    """Values of f64 near the subnormal range of f32, for the conversion to bf16 through f32: each side of a middle of two bf16
-    values, of the least values and of the least normal value, and random ones. No value for another pair of formats."""
-    if (a, b) != ("f64", "bf16"):
-        return []
-    rng = random.Random(29)
-    some = [MIDDLE, 0x3790000000000000, 0x37A8000000000000, 0x3690000000000000, 0x36A0000000000000, 0x380FC00000000000,
-            0x380FE00000000000, 0x3810000000000000, 0x380FFFFFF0000000]
-    found = [x + d for x in some for d in (-1, 0, 1, -(1 << 29), 1 << 29)]
-    # A value with few bits is exact in f32, and it is often a middle of two values of bf16.
-    for k in range(count):
-        found.append(rng.randrange(0x368, 0x383) << 52 | (rng.getrandbits(9) << 43 if k % 2 else rng.getrandbits(52)))
-    return [x | s for x in found for s in (0, MINUS)]
+def live_in(name):
+    """The split exposes a signaling NaN. A round trip exposes the least subnormal."""
+    return 0x7c01 if name == "split_flush32" else 1
+
+
+# Each pair has a conversion whose meaning depends on the lowering only in the listed modes.
+# For an integer shift the subnormal survives. The direct operation flushes it.
+# For bf16 -> f64 only the lowered conversion reads the f32 mode.
+# For f64 -> bf16 a flush of the intermediate f32 can lose the least bf16.
+# For f64 -> f16 an integer lowering keeps the negative sign on underflow.
+OPEN_CASTS = {
+    ("bf16", "f32"): {"all": (1, 0x10000), "base": (1, 0x10000), "plus": (1, 0x10000)},
+    ("f32", "bf16"): {"all": (0x10000, 1), "single": (0x10000, 1), "plus": (0x10000, 1)},
+    ("bf16", "f64"): {"base": (1, 0x37A0000000000000), "single": (1, 0)},
+    ("f64", "bf16"): {"all": (MIDDLE, 3), "single": (MIDDLE, 0), "plus": (MIDDLE, 3)},
+    ("f64", "f16"): {"plus": (MINUS | 1, 0x8000)},
+}
+
+
+# A single multi-output function observes both ends of the subnormal range and
+# the first normal. The powers in each row have the same exact value in both formats.
+# Each row gives (least subnormal, greatest subnormal, least normal) of the narrower format.
+EXTENDED = {
+    ("f16", "f32"): (0x33800000, 0x387fc000, 0x38800000),
+    ("f16", "f64"): (0x3e70000000000000, 0x3f0ff80000000000, 0x3f10000000000000),
+    ("bf16", "f32"): (0x10000, 0x7f0000, 0x800000),
+    ("bf16", "f64"): (0x37a0000000000000, 0x380fc00000000000, 0x3810000000000000),
+    ("f32", "f64"): (0x36a0000000000000, 0x380fffffc0000000, 0x3810000000000000),
+}
 
 
 def format_pairs():
-    """Each pair of formats in each mode of `SPLITS`: the permitted results, a result that is wrong, and one that is open."""
+    """29A10. Specify simultaneous live-outs directly, including signs on underflow."""
     c = {}
     for a, b in PAIRS:
+        narrow, wide = sorted((a, b), key=WIDTH.get)
+        least, greatest, normal = EXTENDED[narrow, wide]
+        step = 1 << dict(f16=10, bf16=7, f32=23)[narrow]
         for key, attribute in SPLITS.items():
-            sets = {x: [set(float_model.convert(a, b, x, t)) for t in float_model.targets(attribute)] for x in edges(a, b)}
-            safe = {x: set.intersection(*rows) for x, rows in sets.items()}
-            exact = {x: float_model.ref.convert(a, b, x) for x in sets}
-            good = {x: min(ys, key=lambda y: (y == exact[x], y)) for x, ys in safe.items() if ys}     # The flushed result
             name = f"pair_{a}_{b}_{key}"
-            c[name] = ("29A10.format_pairs",), attribute, converted(a, b, good), words(good.values(), WIDTH[b]), PROVED
-            some = {x: set.union(*rows) for x, rows in sets.items()}
-            # The exact result of an operand that must be zero. If there is none, another value.
-            wrong = next(((x, exact[x]) for x in some if exact[x] not in some[x]), None) or next(
-                (x, exact[x] ^ 1) for x in some if exact[x] ^ 1 not in some[x])
-            c[name + "_wrong"] = ("29A10.format_pairs",), attribute, converted(a, b, [wrong[0]]), words([wrong[1]], WIDTH[b]), REFUTED
-            x = next((x for x in some if some[x] - safe[x]), None)
-            if x is not None:
-                c[name + "_open"] = ("29A10.format_pairs",), attribute, converted(a, b, [x]), words(
-                    [min(some[x] - safe[x])], WIDTH[b]), None
+            sign, result_sign = 1 << (WIDTH[a] - 1), 1 << (WIDTH[b] - 1)
+            base, single = key != "single", key != "base"
+            flush = single if narrow == "f32" else base
+            good = {}
+
+            def both(x, y, lose_sign=False):
+                good[x] = y
+                good[sign | x] = 0 if lose_sign else result_sign | y
+
+            if a == narrow:
+                # A shifted bf16 can disagree with a flushed input. For extension
+                # to f32 only, the output mode can still permit a common zero.
+                if a != "bf16" or base == single or (b == "f32" and single):
+                    zero = flush or (a == "bf16" and single)
+                    both(1, 0 if zero else least, key == "plus")
+                    both(step - 1, 0 if zero else greatest, key == "plus")
+                both(step, normal)
+            else:
+                # Source underflow. Truncating f32 to bf16 can round the greatest
+                # subnormal up to a normal unless f32 inputs have been flushed.
+                positive = key == "plus"
+                if positive and (a, b) in (("f64", "f16"), ("f32", "bf16")):
+                    good[1] = 0  # An integer lowering can retain the negative sign.
+                else:
+                    both(1, 0, positive)
+                if (a, b) == ("f32", "bf16"):
+                    if not single:
+                        both(0x7fffff, step)
+                else:
+                    source_normal = 1 << (23 if a == "f32" else 52)
+                    if positive and (a, b) == ("f64", "f16"):
+                        good[source_normal - 1] = 0
+                    else:
+                        both(source_normal - 1, 0, positive)
+                    if positive and b == "bf16":
+                        # Round-to-odd makes -minNormal64 a negative f32 subnormal.
+                        # A final input flush can discard the sign of its rounded zero.
+                        good[source_normal] = 0
+                    else:
+                        both(source_normal, 0)
+                # Destination underflow. An intermediate flush in f32 alone
+                # gives no common result for a nonzero bf16 subnormal.
+                if b != "bf16" or not single or base:
+                    both(least, 0 if flush else 1, positive)
+                    both(greatest, 0 if flush else step - 1, positive)
+                both(normal, step)
+            ids = ("29A10.format_pairs",)
+            c[name] = ids, attribute, converted(a, b, good), words(good.values(), WIDTH[b]), PROVED
+            # A mandatory input flush excludes the exact widening. Otherwise the
+            # low bit cannot survive a widening or appear on underflow to zero.
+            exact = least if a == narrow else 0
+            wrong = exact if a == narrow and flush and (a != "bf16" or b == "f64" and single) else exact ^ 1
+            c[name + "_wrong"] = ids, attribute, converted(a, b, [1]), words([wrong], WIDTH[b]), REFUTED
+            if key in OPEN_CASTS.get((a, b), {}):
+                x, y = OPEN_CASTS[a, b][key]
+                c[name + "_open"] = ids, attribute, converted(a, b, [x]), words([y], WIDTH[b]), None
     return c
 
 

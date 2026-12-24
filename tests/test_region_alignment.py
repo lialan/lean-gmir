@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import subprocess
@@ -27,6 +26,25 @@ from test_regions import gmir
 LLC = fx.LLC
 
 
+def extract(pair):
+    """Bind real local certificates before inspecting alignment and keys."""
+    from test_region_repairs import case_of
+    texts = pair if isinstance(pair[0], str) else [fx.module(dict(f=x)) for x in pair]
+    case = case_of(texts, re.search(r"^name: +(\S+)", texts[0], re.M)[1])
+    with tempfile.TemporaryDirectory() as tmp:
+        batch = regions.Batch(Path(tmp), "diff", cache=False)
+        batch.cases.append((case, None))
+        batch.prove()
+        case.answers = batch.answers
+        case.settle(batch.answers)
+        if case.joined and case.planner.expansions < batch.budget["maxExpansions"]:
+            case.release = sorted(case.joined)
+            case.realign()
+            batch.prove_more([case])
+            case.settle(batch.answers)
+        return case, case.report()
+
+
 def graphs(name):
     s = fx.saved(name)
     for side, k in (("old", "before"), ("new", "after")):
@@ -35,10 +53,18 @@ def graphs(name):
 
 
 class Projection(unittest.TestCase):
+    def test_distinct_register_bijections_preserve_uses(self):
+        text = "%2 = COPY %9\n%5 = G_ADD %2, %9"
+        self.assertEqual(fx.renumber(text, fx.permutation(text)), "%9 = COPY %2\n%5 = G_ADD %9, %2")
+        self.assertEqual(fx.renumber(text, fx.permutation(text, reverse=False)), "%5 = COPY %2\n%9 = G_ADD %5, %2")
+
     def test_conformance_files(self):
-        for name, doc in fx.projected():
-            path = fx.ROOT / "region-core/conformance" / name
-            self.assertEqual(digest(json.loads(path.read_text())), digest(doc), name)
+        from unittest.mock import patch
+        # The saved projections include the original transport version in profileRef.
+        with patch.dict(region_graph.HEADER, protocol=1):
+            for name, doc in fx.projected():
+                path = fx.ROOT / "region-core/conformance" / name
+                self.assertEqual(digest(json.loads(path.read_text())), digest(doc), name)
 
     def test_the_profile_names_the_families(self):
         """The conformance files have a fixed digest. A real profile has the digest of integration/families/."""
@@ -51,7 +77,7 @@ class Projection(unittest.TestCase):
     def test_diamond(self):
         # E30: a cut at the join, with one port value per incoming edge.
         s = fx.saved("diamond")
-        case, row = fx.extract((s["before"], s["after"]))
+        case, row = extract((s["before"], s["after"]))
         self.assertEqual((row["status"], row["coverage"]), ("REGIONS_PROVED", "complete"))
         cuts = [c for c in case.files["alignment.json"]["cuts"] if c["kind"] == "control"]
         self.assertEqual([c["role"] for c in cuts], ["entry", "join"])
@@ -62,13 +88,13 @@ class Projection(unittest.TestCase):
         s = fx.saved("banked")
         plain = [re.sub(r":[sv]gpr\(", ":_(", s[k]).replace("regBankSelected: true", "regBankSelected: false")
                  for k in ("before", "after")]
-        (a, x), (b, y) = fx.extract((s["before"], s["after"])), fx.extract(plain)
+        (a, x), (b, y) = extract((s["before"], s["after"])), extract(plain)
         self.assertEqual([r["statementKey"] for r in x["regions"]], [r["statementKey"] for r in y["regions"]])
         self.assertEqual(x["status"], "REGIONS_PROVED")
         keys = [[c["members"] if "members" in c else c for c in z.files["seeds.json"].get("classes", [])] for z in (a, b)]
         self.assertEqual(*keys)
         body = fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #0", "%r")
-        _, row = fx.extract((body, fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #1", "%r")))
+        _, row = extract((body, fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #1", "%r")))
         self.assertIn("unmodeled-target-opcode", [g["name"] for g in row["gaps"]])
 
 
@@ -79,9 +105,9 @@ class Keys(unittest.TestCase):
         import region_core.alignment as alignment
         real = alignment.align
         for name in ("two_independent", "two_consumers_wrong", "same_name_different_source"):
-            base = fx.extract(fx.pairs()[name])[1]
+            base = extract(fx.pairs()[name])[1]
             with mock.patch.object(regions, "align", lambda *a, **kw: real(*a, **{**kw, "hints": {"short": lambda k: 0}})):
-                row = fx.extract(fx.pairs()[name])[1]
+                row = extract(fx.pairs()[name])[1]
             self.assertEqual(row["status"], base["status"])
             self.assertEqual(row["regions"], base["regions"])
 
@@ -107,9 +133,10 @@ class Keys(unittest.TestCase):
     def test_hash_seed(self):
         # E22
         code = ("import sys; sys.path[:0] = sys.argv[1:]; import region_fixtures as fx, hashlib, json\n"
+                "from test_region_alignment import extract\n"
                 "from region_core.canon import canonical\n"
                 "for n in ('chain-n10', 'count-mask'):\n"
-                "    s = fx.saved(n); c, r = fx.extract((s['before'], s['after']))\n"
+                "    s = fx.saved(n); c, r = extract((s['before'], s['after']))\n"
                 "    print([hashlib.sha256(canonical(c.files[k])).hexdigest() for k in sorted(c.files)],"
                 " sorted(c.texts_of.items()), [(x['statementKey'], x['instanceKey']) for x in r['regions']])")
         out = [subprocess.run([sys.executable, "-S", "-c", code, str(fx.ROOT / "tests")], check=True, capture_output=True,
@@ -121,19 +148,19 @@ class Keys(unittest.TestCase):
 class Evaluator(unittest.TestCase):
     """The untrusted table of operations agrees with the Lean evaluator."""
 
-    def test_random_samples(self):
-        from mir import PARTIAL, Invalid, Unsupported, is_partial, read_rewrite, sample
-        from worker import exchange
-        rng, jobs = random.Random(3), []
+    def test_operand_semantics(self):
+        from mir import PARTIAL, Invalid, Unsupported, is_partial, encode_inputs, read_rewrite
+        from test_worker import exchange, explicit
+        jobs = []
         closed = set()
         for op in region_graph.opcode_table()["operations"]:
-            for shape, result in self.shapes(op):
+            flags_for_op = [(), ("nuw",), ("nsw",)] if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else [()]
+            for shape, result, flags in ((s, r, f) for s, r in self.shapes(op) for f in flags_for_op):
                 # `i32=7` is a constant operand.
                 fixed = [int(t.partition("=")[2]) if "=" in t else None for t in shape]
                 types = tuple(t.partition("=")[0] for t in shape)
                 immediate = families.split(op)[0].immediate
                 key = op + (":5" if shape[0] == "i8" else ":8") if immediate and not immediate.values else op
-                flags = rng.choice([(), ("nuw",), ("nsw",)]) if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else ()
                 args = [f"%x{k}" if c is None else region_graph.Syntax.literal(t, f"{c:x}")
                         for k, (t, c) in enumerate(zip(types, fixed))]
                 free = [k for k, c in enumerate(fixed) if c is None]
@@ -152,34 +179,44 @@ class Evaluator(unittest.TestCase):
                     continue
                 except (Invalid, Unsupported):
                     continue
-                rows, widths = [], [int(t[1:]) for t in types]
-                for _ in range(16):
-                    rows.append([POISON if rng.random() < .08 else rng.choice(
-                        [0, 1, (1 << w) - 1, 1 << (w - 1), rng.getrandbits(w), rng.randrange(w)]) % (1 << w) for w in widths])
-                    rows[-1] = [x if c is None else c for x, c in zip(rows[-1], fixed)]
-                samples = [sample(names, dag, {n: x if x == POISON else f"{x:0{(w + 3) // 4}x}"
-                                               for n, x, w in zip(names, [row[k] for k in free],
-                                                                  [widths[k] for k in free])}) for row in rows]
-                jobs.append((op, types, flags, f, rows, dict(dag=dag, samples=samples)))
+                widths = [int(t[1:]) for t in types]
+                rows = [[x if c is None else c for x, c in zip(row, fixed, strict=True)]
+                        for row in self.operands(widths)]
+                inputs = [encode_inputs(names, dag, {n: POISON if row[k] == POISON else
+                          f"{row[k]:0{(widths[k] + 3) // 4}x}" for n, k in zip(names, free, strict=True)}) for row in rows]
+                for start in range(0, len(rows), 64):
+                    jobs.append((op, types, flags, f, rows[start:start+64],
+                                 [dict(dag=dag, inputs=r) for r in inputs[start:start+64]]))
         # The worker takes at most 256 requests at a time.
         answers = [x for k in range(0, len(jobs), 256)
-                   for x, in exchange([("evalBatch", [j[-1]]) for j in jobs[k:k + 256]], timeout=60)]
+                   for x in exchange([("eval", j[-1]) for j in jobs[k:k + 256]], timeout=60)]
         checked = set()
         for (op, types, flags, f, rows, _), answer in zip(jobs, answers, strict=True):
-            if "diagnostic" in answer:
+            if any("diagnostic" in r for r in answer):
                 continue
             checked.add(op)
-            for row, out in zip(rows, answer["rows"], strict=True):
+            for row, out in zip(rows, answer, strict=True):
                 lean = [old for old, _ in out["outputs"]]
-                with self.subTest(op=op, types=types, flags=flags, row=row):
+                with self.subTest(op=op, types=types, flags=flags, row=row), explicit(row):
                     self.assertEqual(list(f(*row)), [POISON if x == POISON else int(x, 16) for x in lean])
         missing = set(region_graph.opcode_table()["operations"]) - checked
         self.assertEqual(missing, closed - checked)
         self.assertEqual(missing, set())
 
+    def operands(self, widths):
+        """Check each bit in isolation, both polarities, plus operand-specific poison."""
+        for k in range(len(widths)):
+            yield [POISON if j == k else 1 for j in range(len(widths))]
+        for bit in range(max(widths)):
+            single = [1 << (bit % w) for w in widths]
+            yield single
+            yield [((1 << w) - 1) ^ x for w, x in zip(widths, single)]
+            # Contrast equal operands with a carry or borrow across this bit.
+            yield [x - 1 if k == 0 else 1 for k, x in enumerate(single)]
+        yield [0] * len(widths)
+        yield [(1 << w) - 1 for w in widths]
+
     def shapes(self, op):
-        if samples := families.split(op)[0].samples:
-            return samples
         widths = ("i8", "i16", "i32", "i64")
         if op.startswith("G_ICMP"):
             return [((w, w), "i1") for w in widths]
@@ -297,7 +334,7 @@ class Compiler(unittest.TestCase):
         identity = json.loads((fx.FROZEN / "identity.json").read_text())
         same = hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest() == identity["llc"]["sha256"]
         sizes = (5000, 50000) if os.environ.get("GMIR_LONG") else (5000,)
-        small = fx.extract([fx.saved("chain-n10")[k] for k in ("before", "after")])[1]["regions"][0]["statementKey"]
+        small = extract([fx.saved("chain-n10")[k] for k in ("before", "after")])[1]["regions"][0]["statementKey"]
         for n in sizes:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)

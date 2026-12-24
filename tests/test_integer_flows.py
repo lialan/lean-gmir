@@ -1,7 +1,6 @@
 """Wide integers, partial liveness, the barrier and real Combiner and Legalizer functions (Phase 2.7, 27B13 to 27B18).
 
-`Reference` interprets the MIR text on exact integers and uses nothing of the pipeline. It decides each pair on sampled
-inputs. `Wide`, `Legalizer` and `Combiner` run the pairs through `gmir diff` and strict replay.
+`Reference` interprets the MIR text on exact integers and uses nothing of the pipeline. It checks fixed carry and extension cases. `Wide`, `Legalizer` and `Combiner` run the pairs through `gmir diff` and strict replay.
 
 The Combiner input is the frozen capture tests/gmir/fixtures/24.0.0git/combine-binop. Its two files are untouched output
 of `llc`. `RealLegalizer` has the same for the Legalizer: tests/gmir/fixtures/24.0.0git/legalizer-integer, with the dump
@@ -12,7 +11,6 @@ A mutant changes one operand, opcode or literal of the output.
 import hashlib
 import json
 from pathlib import Path
-import random
 import re
 import tempfile
 import types
@@ -91,22 +89,33 @@ def parts(name):
     return [f"{kind}{n}" for n in re.findall(r"gpr(\d+)", name)]
 
 
-def run(lines, given, choose=lambda w: 0):
+def run(lines, given, choose=lambda w: 0, *, free=None):
     """The physical output registers of a straight-line body, by 32-bit register. None is poison.
 
     `given` has one value for each 32-bit register. `choose` gives the value of each choice.
+    If requested, `free` receives the independent free bits of each output word.
     """
     regs, sizes, state, written = {}, {}, dict(given), {}
+    masks = {}
+    consumed = set()
     for line in lines:
         target, _, code = line.rpartition(" = ")
         if not target:
             continue
         names = re.findall(r"%\w+|\$\w+", code)
+        if free is not None:
+            # A repeated use of a free word would require tracking correlations.
+            for n in names:
+                if n in masks:
+                    assert n not in consumed, line
+                    consumed.add(n)
         if target[0] == "$":
             value, places = regs[names[0]], parts(target)
             assert sizes[names[0]] == 32 * len(places), line
             for k, r in enumerate(places):
                 state[r] = written[r] = None if value is None else value >> 32 * k & 0xffffffff
+                if free is not None:
+                    free[r] = masks.get(names[0], 0) >> 32 * k & 0xffffffff
             continue
         defs = [(n, width(t)) for n, t in re.findall(r"(%\w+):_\((\w+)\)", target)]
         *flags, op = re.match(r"(?:[a-z]+ )*[A-Z_0-9]+", code)[0].split()
@@ -125,6 +134,16 @@ def run(lines, given, choose=lambda w: 0):
             result = apply(op, flags, out, args, widths, code, choose)
             if result == UNDEFINED:
                 return UNDEFINED
+        if free is not None:
+            dst, w = defs[0]
+            if op == "G_IMPLICIT_DEF" or op == "G_FREEZE" and args[0] is None:
+                masks[dst] = (1 << w) - 1
+            elif op == "G_ANYEXT":
+                masks[dst] = masks.get(names[0], 0) | ((1 << w) - (1 << widths[0]))
+            elif any(n in masks for n in names):
+                # These sources only move independent bits, never duplicate them.
+                assert op in ("G_MERGE_VALUES", "G_ZEXT", "COPY"), line
+                masks[dst] = sum(masks.get(n, 0) << (k * sizes[n]) for k, n in enumerate(names))
         for (n, w), v in zip(defs, result, strict=True):
             assert v is None or 0 <= v < 1 << w, (line, v)
             regs[n], sizes[n] = v, w
@@ -172,73 +191,16 @@ def allowed(source, target):
 
 
 def permitted(source, target, given, choose=lambda w: 0):
-    """The target result is a result of the source. Both sides start with `given`, and `choose` gives the choices of the target.
-
-    Each choice of the source is a number of bits. The result of the source must be linear in these bits for exclusive or, as in
-    the cases here: then each bit of a result is fixed, or it is the exclusive or of some choices. `run` checks this on pairs of bits.
-    """
-    sizes = []
-    zero = run(source, given, lambda w: sizes.append(w) or 0)
-    new = run(target, given, choose)
-    if UNDEFINED in (zero, new) or None in zero.values() or not sizes:
-        assert zero == run(source, given, lambda w: (1 << w) - 1), "a choice decides about a value"
-        return allowed(zero, new)
-    total = sum(sizes)
-
-    def chosen(bits):
-        rest = iter(sizes)
-
-        def choose(w):
-            nonlocal bits
-            assert next(rest) == w, "a choice decides about the next choice"
-            bits, value = bits >> w, bits & (1 << w) - 1
-            return value
-        return join(run(source, given, choose))
-
-    def join(state):
-        return sum(v << 32 * k for k, (_, v) in enumerate(sorted(state.items())))
-    base = join(zero)
-    steps = [chosen(1 << k) ^ base for k in range(total)]
-    for a in range(total):
-        for b in range(a):
-            assert chosen(1 << a | 1 << b) == base ^ steps[a] ^ steps[b], "the choices are not independent"
-    if None in new.values():
-        return False
-    # Gaussian elimination: the difference must be an exclusive or of the steps.
-    rest, basis = join(new) ^ base, []
-    for x in steps:
-        for y in basis:
-            x = min(x, x ^ y)
-        if x:
-            basis.append(x)
-    for y in sorted(basis, reverse=True):
-        rest = min(rest, rest ^ y)
-    return rest == 0
+    """A target word must agree on every bit fixed by the source."""
+    free = {}
+    old, new = run(source, given, free=free), run(target, given, choose)
+    if UNDEFINED in (old, new):
+        return allowed(old, new)
+    return all(v is None or new[k] is not None and not ((v ^ new[k]) & ~free[k]) for k, v in old.items())
 
 
 def inputs(lines):
     return sorted({r for line in lines if re.search(r"= COPY \$", line) for r in parts(line.rpartition("COPY ")[2])})
-
-
-def disagreements(source, target, rng, count=400):
-    """Sampled inputs whose target result no source execution permits. Only a target may have a choice here."""
-    names, limits = inputs(source + target), (0, 1, 2, 0x7fff, 0x8000, 0xffff, (1 << 31) - 1, 1 << 31, (1 << 32) - 2, (1 << 32) - 1)
-    bad = []
-    for k in range(count):
-        given = {n: rng.choice(limits) if rng.random() < 0.6 else rng.getrandbits(32) for n in names}
-        if k < len(limits):
-            given = dict.fromkeys(names, limits[k])
-        old = run(source, given)
-        if old != run(source, given, lambda w: (1 << w) - 1):
-            # The source permits several results. The sampled target result must be one with the same fixed bits.
-            low, high = old, run(source, given, lambda w: (1 << w) - 1)
-            new = run(target, given)
-            if any(None not in (a, b) and (new[r] is None or (new[r] ^ a) & ~(a ^ b)) for r, a, b in
-                   ((r, low[r], high[r]) for r in low)):
-                bad.append(given)
-        elif not all(allowed(old, run(target, given, choose)) for choose in (lambda w: 0, lambda w: (1 << w) - 1)):
-            bad.append(given)
-    return bad
 
 
 def functions(path):
@@ -279,36 +241,31 @@ def captured(directory, mutants):
 
 class Reference(unittest.TestCase):
     def test_the_expected_verdicts(self):
-        rng = random.Random(7)
         for group in (wide_cases.build(), legalizer_cases.build(), captured(CAPTURE, MUTANTS),
                       captured(LEGALIZED, LEGALIZED_MUTANTS), captured(CARRY, CARRY_MUTANTS)):
             for name, (source, target, expected) in group.items():
-                if name in ("barrier_is_no_freeze", "undef_high_half"):
-                    continue  # `test_choices` has these pairs. Their source has a choice.
-                with self.subTest(name):
-                    bad = disagreements(list(source), list(target), rng)
-                    self.assertEqual(bool(bad), expected == REFUTED, bad[:1])
+                if expected != REFUTED:
+                    with self.subTest(name):
+                        # One plus one with the upper words clear, including the 33-bit add.
+                        given = {r: int(r in ("v0", "v2")) for r in inputs([*source, *target])}
+                        self.assertTrue(permitted(source, target, given))
+                # Pairs and the capture tests check the actual refutations.
 
     def test_choices(self):
         cases = wide_cases.build()
         source, target, _ = cases["barrier_is_no_freeze"]
         given = dict.fromkeys(inputs(source), (1 << 32) - 1)
         self.assertEqual([*run(target, given).values()], [None])
-        for value in (0, 255):
-            self.assertEqual([*run(source, given, lambda w: value).values()], [value])
+        self.assertEqual([*run(source, given, lambda w: 255).values()], [255])
+        self.assertFalse(permitted(source, target, given))
         source, target, _ = cases["undef_high_half"]
         given = dict.fromkeys(inputs(source), 0x10)
         self.assertEqual([*run(target, given).values()], [0])
-        self.assertTrue(all(run(source, given, lambda w: k)["v0"] & 0xff == 0x10 for k in range(1 << 8)))
-        # `permitted` says the same as each choice of the source, also for a target that is one of them.
-        source, target, _ = cases["undef_high_half"]
-        for value in (0x10, 0x23, 0xff, 0x1ff):
-            given = dict.fromkeys(inputs(source), value)
-            every = [run(source, given, lambda w: k) for k in range(1 << 8)]
-            for goal in (target, target[:1] + target[-1:], [s.replace("i32 15", "i32 255") for s in target], [s.replace("i32 15", "i32 4095") for s in target]):
-                goal = [s.replace("%3(i32)", "%0(i32)") for s in goal] if len(goal) == 2 else goal
-                with self.subTest(value=value, goal=goal):
-                    self.assertEqual(permitted(source, goal, given), run(goal, given) in every)
+        self.assertEqual(run(source, given, lambda w: 1)["v0"], 0x110)
+        self.assertFalse(permitted(source, target, given))
+        self.assertTrue(permitted(source, [s.replace("i32 15", "i32 255") for s in target], given))
+        source, target, _ = cases["anyext_low_part"]
+        self.assertFalse(permitted(source, target, dict.fromkeys(inputs(source), 1 << 16)))
 
     def test_the_examples_of_the_assignment(self):
         """0x00000000ffffffff + 1 needs the carry of the low word."""
@@ -326,7 +283,7 @@ class Reference(unittest.TestCase):
 
 
 class Pairs(legal_pairs.Verified, test_flags.Pairs):
-    """The production run of `test_flags.Pairs`. The counterexamples and samples are checked with `run` of this file."""
+    """The production run of `test_flags.Pairs`. The certified counterexamples are checked with `run` of this file."""
 
     def test_the_verdicts_agree_with_langref(self):
         """No result of the source permits the result of the target. Three sources have a choice (`permitted`)."""

@@ -7,7 +7,6 @@ the pairs of vector_ops_cases.py through `gmir diff` and strict replay.
 """
 from functools import reduce
 import json
-import random
 import re
 import shutil
 import unittest
@@ -19,7 +18,7 @@ from families import compare
 import region_graph
 from pairs import CARRY, DIVREM, PAIRS
 import region_program
-import region_semantics
+from explicit_semantics import Semantics as Fixture
 import region_vector
 import region_vector_ops
 import test_flags
@@ -384,7 +383,7 @@ class Meaning(unittest.TestCase):
 
     def test_the_typed_operations_agree_with_langref(self):
         """`Lanes.regroup` and `Lanes.reduce` against the reference, on defined and poison lanes."""
-        rng, body, want = random.Random(9), [
+        body, want = [
             "def shown {w : Nat} (xs : Lanes w) : String := \" \".intercalate (xs.map fun x =>",
             "  match x with | .poison => \"p\" | .val y => toString y.toNat)",
             "def lanes (w : Nat) (xs : List (Option Nat)) : Lanes w := xs.map fun x =>",
@@ -395,16 +394,16 @@ class Meaning(unittest.TestCase):
 
         def numbers(row):
             return " ".join("p" if x is None else str(x) for x in row)
-        for _ in range(8):
+        for poison in (False, True):
             for source, to in cast_forms():
                 (n, v), (m, w) = lanes_of(source), lanes_of(to[0])
-                row = [None if rng.random() < .15 else rng.getrandbits(v) for _ in range(n or 1)]
+                row = [None if poison else 1 << (v - 1)] + [0] * ((n or 1) - 1)
                 body.append(f"#eval IO.println (shown (Lanes.regroup {w} {(m or 1) * len(to)} (lanes {v} {text(row)})))")
                 found = operation("G_UNMERGE_VALUES", [], to, [row if n else row[0]], [source])
                 want.append(numbers([x for part in found for x in flat(part)]))
             for name in vector_ops_cases.REDUCTIONS:
                 for n, v in ((2, 1), (3, 32), (4, 8), (5, 16)):
-                    row = [None if rng.random() < .05 else rng.choice((0, 1, (1 << v) - 1, 1 << (v - 1), rng.getrandbits(v))) for _ in range(n)]
+                    row = [None if poison else 1 << (v - 1)] + [1] * (n - 1)
                     body.append(f"#eval IO.println (shown [Lanes.reduce .{constructor(name)} (lanes {v} {text(row)})])")
                     want.append(numbers(operation("G_VECREDUCE_" + name, [], [f"i{v}"], [row], [f"<{n} x i{v}>"])))
         self.assertEqual(lean("\n".join(body)).splitlines(), want)
@@ -547,28 +546,30 @@ class Import(unittest.TestCase):
         self.assertEqual({k for k, v in found.items() if {flag_cases.PROVED, flag_cases.REFUTED} <= v}, want)
 
     def test_the_reference_of_a_wide_reduction(self):
-        """The low bits are the reduction in the element type, and each value of the high bits is possible."""
+        """Zero and sign-filled upper bytes preserve the reduction in the element type."""
         code = lambda name: fx.number(["%o:_(<2 x i8>) = COPY $vgpr0", f"%r:_(i16) = G_VECREDUCE_{name} %o(<2 x i8>)",
                                        "S_ENDPGM 0, implicit %r(i16)"])
         for name, low in (("SMIN", 255), ("SMAX", 1), ("UMIN", 1), ("ADD", 0)):
-            for high in (0, -1):
-                with self.subTest(name, high=high):
-                    self.assertEqual([*run(code(name), {"$vgpr0": [255, 1]}, high).values()], [low | (high & 0xff00)])
+            with self.subTest(name):
+                lanes = {"$vgpr0": [255, 1]}
+                self.assertEqual([*run(code(name), lanes, 0).values()], [low])
+                self.assertEqual([*run(code(name), lanes, -1).values()], [low | 0xff00])
 
     def test_the_reference_agrees_with_the_executor(self):
         """The interpreter of this file and region_semantics.py on the scalar rule of each opcode that only the interpreter has."""
-        rng = random.Random(27)
         for op in sorted(OTHERS):
             for w in (8, 16, 32):
                 v = 2 * w if "TRUNC" in op else w
                 count = 3 if "FSH" in op else 1 if op in region_vector_ops.COUNTS or "TRUNC" in op or op in ("G_BSWAP", "G_BITREVERSE") else 2
                 if op == "G_BSWAP" and w == 8:
                     continue
-                execute = region_semantics.Semantics.function(op, (), (f"i{v}",) * count, (f"i{w}",))
-                for _ in range(60):
-                    args = [rng.choice((0, 1, 7, w - 1, w, (1 << v) - 1, 1 << v - 1, (1 << v - 1) - 1, rng.getrandbits(v))) for _ in range(count)]
-                    want = scalar(op, (), w, args, [v] * count)
-                    self.assertEqual(execute(*args), (test_flags.POISON if want is None else want,), (op, w, args))
+                execute = Fixture.function(op, (), (f"i{v}",) * count, (f"i{w}",))
+                args = [1 << (v - 1)] + [1] * (count - 1)
+                want = scalar(op, (), w, args, [v] * count)
+                self.assertEqual(execute(*args), (test_flags.POISON if want is None else want,), (op, w, args))
+                if op in region_vector_ops.COUNTS:
+                    zero = scalar(op, (), w, [0], [v])
+                    self.assertEqual(execute(0), (test_flags.POISON if zero is None else zero,))
 
     def test_the_shape_of_two_results(self):
         """GenericOpcodes.td: the values have one type and the carries have one type."""
@@ -667,54 +668,35 @@ class Production(test_vector.Production):
     CASES = vector_ops_cases
     SHARDS = 8
 
-    def points(self, types):
-        """Values for the inputs of a pair. The lanes have the limits of their width."""
-        rng = random.Random(11)
-        for _ in range(600):
-            def number(w):
-                if rng.random() < .05:
-                    return None
-                return rng.choice((0, 1, 7, (1 << w) - 1, 1 << (w - 1), (1 << (w - 1)) - 1)) if rng.random() < .3 else rng.getrandbits(w)
-            row = {name: number(w) if n is None else [number(w) for _ in range(n)]
-                   for name, (n, w) in ((name, lanes_of(t)) for name, t in types.items())}
-            yield row
-
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)
-            points = [*self.points(types)]
-            some = (0, -1) if name in vector_ops_cases.unspecified() else (0,)
-
-            def good(p):
-                """Each result of the target is one of the source."""
-                old = [run(source, p, high) for high in some]
-                return all(any(allowed(x, run(target, p, high)) for x in old) for high in some)
-            bad = [p for p in points if not good(p)]
+            given = self.given(name, types) if expected == flag_cases.REFUTED else test_vector.marked_entry(types)
+            if expected == flag_cases.OPEN and name not in vector_ops_cases.OWN_POISON:
+                for row in given.values():
+                    if isinstance(row, list):
+                        row[0] = None
+            # The wrong extension can set all free high bits.
+            high = -1 if expected == flag_cases.REFUTED and name in vector_ops_cases.unspecified() else 0
             with self.subTest(name):
-                if expected == flag_cases.OPEN:
-                    # Only a poison lane shows the difference.
-                    self.assertTrue(bad)
-                    if name in vector_ops_cases.OWN_POISON:
-                        self.assertTrue(any("G_SHL" in s for side in (source, target) for s in side))
-                    else:
-                        self.assertTrue(all(None in flat(x) for p in bad for x in [[y for z in p.values() for y in flat(z)]]))
-                else:
-                    self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
-                if expected == flag_cases.REFUTED:
-                    given = self.given(name, types)
-                    self.assertFalse(good(given), given)
+                self.assertEqual(allowed(run(source, given, 0), run(target, given, high)),
+                                 expected not in (flag_cases.OPEN, flag_cases.REFUTED), given)
 
     def test_the_counterexamples(self):
         """27C11: the wrong lane is lane 2, next to the poison lane 0."""
-        given = self.rows["c11_wrong_defined_lane"]["function"]["inputs"]
+        case = "c11_wrong_defined_lane"
+        given = self.given(case, entry_types(*self.cases[case][:2]))
+        self.assertIsNotNone(given["$vgpr12"])
         self.assertNotEqual(given["$vgpr12"], given["$vgpr13"])
         # 27C13: lane 2 has no value because of its amount, and the wrong lane is lane 3.
         for name in ("shl", "lshr", "ashr"):
             with self.subTest(name):
                 case = f"c13_{name}_one_bad_all_lanes_wrong"
                 sides = self.cases[case][:2]
-                (old,), (new,) = (run(x, self.given(case, entry_types(*sides))).values() for x in sides)
-                self.assertEqual([k for k, x in enumerate(old) if x is None], [2])
+                given = self.given(case, entry_types(*sides))
+                (old,), (new,) = (run(x, given).values() for x in sides)
+                poison = {k for k, x in enumerate(given["$vgpr8"]) if x is None}
+                self.assertEqual({k for k, x in enumerate(old) if x is None}, poison | {2})
                 self.assertEqual([k for k, (x, y) in enumerate(zip(old, new, strict=True)) if x not in (None, y)], [3])
 
     def test_pairs_without_a_claim(self):

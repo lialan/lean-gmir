@@ -292,11 +292,12 @@ body: |
             unchanged, changed = [pr["runs"][0]["functions"]["identity"] for pr in report["prs"]]
             self.assertEqual(unchanged["status"], "NO_GMIR_CHANGE")
             self.assertNotIn("forward", unchanged)
-            self.assertEqual(data["checkedDirections"], {"PROVED": 1})
-            self.assertEqual(changed["classification"], "FORWARD_PROVED_REVERSE_UNKNOWN")
+            self.assertEqual(data["checkedDirections"], {"PROVED": 1, "REFUTED": 1})
+            self.assertEqual(changed["classification"], "FORWARD_REFINEMENT")
             self.assertEqual(changed["forward"]["replay"], "ACCEPTED")
-            self.assertEqual(changed["reverse"]["status"], "UNKNOWN")
-            self.assertNotIn("certificate", changed["reverse"])
+            self.assertEqual(changed["reverse"]["status"], "REFUTED")
+            self.assertEqual(changed["reverse"]["replay"], "ACCEPTED")
+            self.assertTrue(changed["reverse"]["certificate"])
 
     def test_implementation_files_are_only_for_patch_application(self):
         cpp = "llvm/lib/Transform.cpp"

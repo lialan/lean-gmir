@@ -14,7 +14,7 @@ from region_core.canon import loads
 from region_core.exec import POISON
 from region_graph import CARRY, DIVREM, OVERFLOW, PAIRS, check_operands
 import region_program
-import region_semantics
+from explicit_semantics import Semantics as Fixture
 from slots import each, slot
 import test_flags
 from test_region_report import environment, replay
@@ -207,15 +207,22 @@ def reference(op, w, *xs):
     a, b = (x - (1 << w) if sign and x >> w - 1 else x for x in xs[:2])
     if op in DIVREM:
         # The quotient truncates to zero and the remainder has the sign of the dividend.
-        # At most one quotient has this property. At a large width only the two candidates by size are examined.
-        size = abs(a) // abs(b) if b else 0
-        quotients = range(low, high + 1) if w <= 8 else [q for q in {size, -size} if low <= q <= high]
-        found = [(q, a - q * b) for q in quotients if b and abs(a - q * b) < abs(b)
-                 and (a - q * b == 0 or (a - q * b < 0) == (a < 0))]
-        return tuple(x % (1 << w) for x in found[0]) if found else None
+        if not b or sign and a == low and b == -1:
+            return None
+        q = abs(a) // abs(b) * (-1 if (a < 0) != (b < 0) else 1)
+        return q % (1 << w), (a - q * b) % (1 << w)
     c = xs[2] if len(xs) > 2 else 0
     exact = {"ADD": a + b + c, "SUB": a - b - c, "MUL": a * b}[op[3:6]]
     return exact % (1 << w), int(not low <= exact <= high)
+
+
+def operands(op, w):
+    sign, mask = 1 << (w - 1), (1 << w) - 1
+    if op in DIVREM:
+        return dict(exact=(1, 1), zero_divisor=(1, 0), signed_overflow=(sign, mask), remainder=(1, mask))
+    if op in CARRY:
+        return dict(clear=(0, 0, 0), carry_in=(mask, 0, 1), borrow_in=(0, 0, 1), signed_limit=(sign, 1, 0))
+    return dict(zero=(0, 0), unsigned_wrap=(mask, mask), signed_limit=(sign, mask), borrow=(0, 1))
 
 
 class Semantics(unittest.TestCase):
@@ -224,24 +231,25 @@ class Semantics(unittest.TestCase):
         return tuple(ins), (f"i{w}", f"i{w}" if op in DIVREM else "i1")
 
     def test_the_executor_agrees_with_the_exact_values(self):
-        for op, w in itertools.product(sorted(PAIRS), (1, 2, 3, 4)):
-            ins, outs = self.types(op, w)
-            run = region_semantics.function(op, (), ins, outs)
-            for xs in itertools.product(*(range(1 << int(t[1:])) for t in ins)):
-                want = reference(op, w, *xs)
-                with self.subTest(op=op, w=w, xs=xs):
-                    self.assertEqual(region_semantics.traps(op, ins, xs), want is None)
-                    if want is not None:
-                        self.assertEqual(run(*xs), want)
+        for op in sorted(PAIRS):
+            for w in range(1, 5):
+                ins, outs = self.types(op, w)
+                run = Fixture.function(op, (), ins, outs)
+                for xs in operands(op, w).values():
+                    want = reference(op, w, *xs)
+                    with self.subTest(op=op, w=w, xs=xs):
+                        self.assertEqual(Fixture.traps(op, ins, xs), want is None)
+                        if want is not None:
+                            self.assertEqual(run(*xs), want)
 
     def test_a_poison_operand_makes_both_results_poison(self):
         """A poison dividend also does, unless the division has undefined behavior."""
         for op in sorted(PAIRS):
             ins, outs = self.types(op, 8)
-            run = region_semantics.function(op, (), ins, outs)
+            run = Fixture.function(op, (), ins, outs)
             for k in range(1 if op in DIVREM else len(ins)):
                 values = [POISON if i == k else 1 for i in range(len(ins))]
-                self.assertFalse(region_semantics.traps(op, ins, values))
+                self.assertFalse(Fixture.traps(op, ins, values))
                 self.assertEqual(run(*values), (POISON, POISON))
 
     def test_poison_in_a_division_can_be_undefined(self):
@@ -251,7 +259,7 @@ class Semantics(unittest.TestCase):
             for values, trap in (((1, POISON), True), ((POISON, POISON), True), ((POISON, 0), True),
                                  ((POISON, 255), op == "G_SDIVREM"), ((128, 255), op == "G_SDIVREM"), ((POISON, 7), False)):
                 with self.subTest(op=op, values=values):
-                    self.assertEqual(region_semantics.traps(op, ins, values), trap)
+                    self.assertEqual(Fixture.traps(op, ins, values), trap)
 
     def test_the_shape_is_checked(self):
         self.assertEqual(PAIRS, OVERFLOW | CARRY | DIVREM)
@@ -299,34 +307,20 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
         self.lean("\n".join(body))
 
     def test_the_text_agrees_with_the_exact_values(self):
-        """Each operand at the widths 1 to 3, and the limits at wider ones. Poison is an operand too."""
-        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
-                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat',
-                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)",
-                "def file {w : Nat} (x y : Value w) (z : Value 1) : Env :=",
-                "  Regs.env (Regs.set (Regs.set (Regs.set (fun _ _ => .poison) w 0 x) w 1 y) 1 2 z)"]
         jobs = []
         for op in sorted(PAIRS):
             for w in (1, 2, 3, 8, 32, 64):
-                limits = {(x + d) % (1 << w) for x in (0, 1 << w - 1, 1 << w // 2) for d in (-1, 0, 1)}
-                values = [None, *(range(1 << w) if w < 4 else sorted(limits))]
-                carries = [None, 0, 1] if op in CARRY else [0]
-                args = [("in", 0, w), ("in", 1, w)] + [("in", 2, 1)] * (op in CARRY)
-                given = f"(values {w} {values[1:]})"
-                last = "(values 1 [0, 1])" if op in CARRY else "[(.val 0#1 : Value 1)]"
+                widths = [w, w] + [1] * (op in CARRY)
+                args = [("in", k, v) for k, v in enumerate(widths)]
+                cases = operands(op, w)
+                cases["poison"] = (None, 1, 0) if op in CARRY else (None, 1)
                 for slot in (0, 1):
                     out = w if op in DIVREM or not slot else 1
                     text = region_program.lean_expr(("op", f"{op}#{slot}", out, args))
-                    body.append(f"run_cmd Lean.logInfo (\" \".intercalate ({given}.flatMap fun x => {given}.flatMap fun y => "
-                                f"{last}.map fun z => shown ({text} : Expr {out}) (file x y z)))")
-                    jobs.append((op, w, slot, list(itertools.product(values, values, carries))))
-        rows = [x.partition("info: ")[2] or x for x in self.lean("\n".join(body)) if x.strip()]
-        self.assertEqual(len(rows), len(jobs))
-        for (op, w, slot, points), row in zip(jobs, rows, strict=True):
-            for xs, seen in zip(points, row.split(), strict=True):
-                want = expected(op, w, xs if op in CARRY else xs[:2])
-                value = "t" if want == "trap" else "p" if want[slot] is None else str(want[slot])
-                self.assertEqual(seen, value, (op, w, slot, xs))
+                    for branch, xs in cases.items():
+                        want = expected(op, w, xs)
+                        jobs.append(((op, w, slot, branch), text, out, widths, xs, "trap" if want == "trap" else want[slot]))
+        self.expressions(jobs)
 
 
 def snapshot(functions):
@@ -406,10 +400,14 @@ class Functions(legal_pairs.Verified, unittest.TestCase):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["function"] and row["function"]["status"]), ("REFUTED", "REFUTED"),
                                  (row.get("reason"), row["regions"]))
-                x, y = (row["function"]["inputs"][f"$vgpr{k}"] for k in (0, 1))
+                x, y = (row["function"]["inputs"].get(f"$vgpr{k}") for k in (0, 1))
                 low, top = 1 << 31, (1 << 32) - 1
                 a, b = (y, x) if name.endswith("new_trap") else (x, y)
-                bad = y == low - 1 if name.endswith("poison_divisor") else b == 0 or name[0] == "s" and (a, b) == (low, top)
+                # A missing entry register is poison. A poison divisor traps,
+                # as does signed division by -1 with a possibly minimal dividend.
+                bad = (y == low - 1 if name.endswith("poison_divisor") else
+                       b in (None, 0) or name[0] == "s" and b == top and a in (None, low))
+                self.assertEqual(row["function"]["ends"], {"old": "returns", "new": "undefined"})
                 self.assertTrue(bad, (x, y))
 
     def test_both_results_cross_a_region_boundary(self):

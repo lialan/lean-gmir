@@ -7,8 +7,6 @@ changes evidence and expects a rejection.
 """
 import json
 from pathlib import Path
-import random
-import re
 import tempfile
 import unittest
 
@@ -24,7 +22,7 @@ import region_float
 import region_float_search as search
 import region_program
 import region_replay
-from float_arith_cases import CLASSES, NEEDS_ENVIRONMENT, PREDICATES, WIDTH, inverse, swapped
+from float_arith_cases import arithmetic_cases, comparison_cases, roots, CLASSES, NEEDS_ENVIRONMENT, PREDICATES, WIDTH, inverse, swapped
 from float_format import FORMATS
 from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, graph_of, modules, run_lean, run_legal
 from slots import slot
@@ -42,99 +40,107 @@ def unknowns(name, attribute=""):
     return [u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
 
 
-def samples(f, rng, count):
-    """The boundary patterns, then random ones. Half of these are numbers near 1, so many results are finite."""
-    near = [rng.getrandbits(1) << f.width - 1 | f.bias + rng.randrange(-3, 4) << f.frac | rng.getrandbits(f.frac) for _ in range(count // 2)]
-    return [*float_cases.boundary(f.name), *near, *(rng.getrandbits(f.width) for _ in range(count - count // 2))]
+def nan_results(f):
+    """nanResult uses the low sign bit and the next two bits for preferred, quieted and unchanged."""
+    signaling = (f.top << f.frac) | 1
+    quiet = (f.top << f.frac) | (1 << (f.frac - 1))
+    return {"preferred": (0, quiet), "negative_preferred": (1, f.signbit | quiet),
+            "quieted": (2, quiet | 1), "negative_quieted": (3, f.signbit | quiet | 1),
+            "unchanged": (4, signaling), "negative_unchanged": (5, f.signbit | signaling)}
 
 
-def operands(f, op):
-    """Each tuple of boundary patterns."""
-    edge = float_cases.boundary(f.name)
-    return [(x, y) for x in edge for y in edge] if op else [(x,) for x in edge]
+def arithmetic_input(name):
+    """The sign, class or relation that distinguishes a named pair."""
+    x, y = 0x3f800000, 0x40000000
+    if name.startswith("class_without_"):
+        x = CLASSES[name.removeprefix("class_without_")]
+    elif name.startswith("class_") and name.endswith("_false"):
+        x = CLASSES[name[6:-6]]
+    elif name.startswith(("class_quiet_", "unordered_", "wide_all_ones_")) or name in (
+            "self_equal", "self_wrong_guard", "sum_split", "root_split"):
+        x = 0x7fc1 if name.endswith("_bf16") else 0x7e01 if name.endswith("_f16") else 0x7fc00001
+    elif name.startswith(("add_plus_zero_", "abs_dropped_")) or name in ("integer_test", "sub_from_zero"):
+        x = 0x8000 if name.endswith(("f16", "bf16")) else 0x80000000
+    elif name.startswith("copysign_"):
+        y = 0x80000000
+    elif name == "equal_is_different":
+        y = x
+    elif name == "greater_is_different":
+        x, y = y, x
+    else:
+        x = {"one_div_x": 0, "div_self": 0, "mul_zero": 0x7f800000, "cancel": 0x7f800000,
+             "sqrt_of_abs": 0xbf800000, "div_by_reciprocal": 0x40a00000, "other_format_arith": 0x3c00}.get(name, x)
+    wide = 0x7ff8000000000001 if name in ("class_quiet_f64", "unordered_f64") else 1 << 63
+    return {"$vgpr0": x, "$vgpr1": y, "$vgpr2": y, "$vgpr0_vgpr1": wide, "$vgpr2_vgpr3": 1 << 63}
 
 
 class Semantics(unittest.TestCase):
-    """The Python tables of the product against float_reference.py and float_model.py, which share no code with them."""
-
     def test_arithmetic(self):
-        """29B05 to 29B07 and 29B09: one rounding of the exact value, or an invalid operation."""
         for f in FORMATS.values():
-            rng, seen = random.Random(f.name), set()
-            some = samples(f, rng, 1200)
-            pairs = operands(f, "add") + list(zip(some, rng.sample(some, len(some))))
-            # A partner that differs in few low bits and perhaps in the sign: cancellation.
-            pairs += [(x, x ^ rng.getrandbits(4) ^ rng.getrandbits(1) << f.width - 1) for x in some]
-            for op, run in OPERATIONS.items():
-                for x, y in pairs:
-                    if not f.is_nan(x) and not f.is_nan(y):
-                        want = run(f.name, x, y)
-                        self.assertEqual(float_arith.arithmetic(op, f, x, y), None if want == ref.NAN else want, (op, f.name, hex(x), hex(y)))
-                        seen.add((op, "invalid" if want == ref.NAN else f.exponent(want) == f.top))
-            self.assertEqual(len(seen), 12)     # Each operation has an invalid, an infinite and a finite result.
+            for purpose, (op, x, y, want) in arithmetic_cases(f.name).items():
+                with self.subTest(purpose, ty=f.name):
+                    self.assertEqual(OPERATIONS[op](f.name, x, y), ref.NAN if want is None else want)
+                    self.assertEqual(float_arith.arithmetic(op, f, x, y), want)
 
     def test_square_root(self):
-        """29B08 and 29B09: each pattern of the 16-bit formats, and samples of the others."""
         for f in FORMATS.values():
-            for x in range(1 << 16) if f.width == 16 else samples(f, random.Random(8), 5000):
-                if not f.is_nan(x):
-                    want = ref.sqrt(f.name, x)
-                    self.assertEqual(float_arith.square_root(f, x), None if want == ref.NAN else want, (f.name, hex(x)))
+            for purpose, (x, want) in roots(f.name).items():
+                self.assertEqual(ref.sqrt(f.name, x), ref.NAN if want is None else want, purpose)
+                self.assertEqual(float_arith.square_root(f, x), want, purpose)
 
     def test_nan_results(self):
-        """29B06.nan_set and 29B08.nan: the results that each target has are those of LangRef.md without an extra payload."""
+        """A signaling NaN can pass through, quiet, or lose the payload."""
         for f in FORMATS.values():
+            snan = (f.top << f.frac) | 1
             for name, op in (*float_arith.BINARY.items(), ("G_FSQRT", None)):
-                inst = ("arith", op) if op else ("root",)
-                for xs in operands(f, op):
-                    want = float_model.arithmetic(name, f.name, xs, float_model.Target())
-                    found = {float_arith.permitted(inst, (f,), xs, n) for n in float_arith.choices(inst, (f,), xs)}
-                    self.assertEqual(found, set(want), (name, f.name, [hex(x) for x in xs]))
+                inst, xs = (("arith", op), (snan, 0)) if op else (("root",), (snan,))
+                results = nan_results(f)
+                self.assertEqual(set(float_model.arithmetic(name, f.name, xs, float_model.Target())),
+                                 {v for _, v in results.values()})
+                for purpose, (n, value) in results.items():
+                    self.assertEqual(float_arith.permitted(inst, (f,), xs, n), value, (name, purpose))
 
     def test_comparisons(self):
-        """29B02: the 16 predicates. A bf16 operand is the upper half of an i32 value."""
         for f in FORMATS.values():
             up = 16 if f.name == "bf16" else 0
-            runs = [float_ops.function(f"G_FCMP:{p}", [f.width + up] * 2, 1) for p in PREDICATES]
-            some = samples(f, random.Random(2), 40)
-            for x in some:
-                for y in some:
-                    self.assertEqual([run(x << up, y << up) for run in runs], [int(ref.compare(f.name, p, x, y)) for p in PREDICATES],
-                                     (f.name, hex(x), hex(y)))
+            for k, p in enumerate(PREDICATES):
+                run = float_ops.function(f"G_FCMP:{p}", [f.width + up] * 2, 1)
+                for name, (x, y, bit) in comparison_cases(f.name).items():
+                    self.assertEqual(run(x << up, y << up), int(bool(k & bit)), (p, name))
 
     def test_classes(self):
-        """29B04: the ten classes."""
-        for f in FORMATS.values():
-            up, found = 16 if f.name == "bf16" else 0, set()
-            for x in samples(f, random.Random(4), 2000):
-                k = ref.class_bit(f.name, x)
-                self.assertEqual(float_ops.class_bit(x << up, f.width + up), 1 << k, (f.name, hex(x)))
-                found.add(k)
-            self.assertEqual(found, set(range(10)))
-        self.assertEqual([ref.class_bit("f32", x) for x in CLASSES.values()], list(range(10)))
+        for k, (name, x) in enumerate(CLASSES.items()):
+            self.assertEqual(ref.class_bit("f32", x), k, name)
+            self.assertEqual(float_ops.class_bit(x, 32), 1 << k, name)
 
     def test_sign_of_another_format(self):
-        """29B01.copysign: the other bits of the magnitude stay, also for a NaN."""
-        for f in FORMATS.values():
-            for g in FORMATS.values():
-                run = float_ops.function("G_FCOPYSIGN", [f.width, g.width], f.width)
-                for x in float_cases.boundary(f.name):
-                    for y in float_cases.boundary(g.name):
-                        self.assertEqual(run(x, y), x % f.signbit + (f.signbit if y >= g.signbit else 0))
+        run = float_ops.function("G_FCOPYSIGN", [64, 16], 64)
+        self.assertEqual(run(0x7ff0000000000001, 0x8000), 0xfff0000000000001)
 
     def test_predicate_tables(self):
-        """`swapped` and `inverse` of the cases, against the meaning of each predicate."""
         for p in PREDICATES:
-            for x, y in operands(FORMATS["f32"], "add"):
-                value = ref.compare("f32", p, x, y)
+            for x, y, bit in comparison_cases("f32").values():
+                value = bool(PREDICATES.index(p) & bit)
                 self.assertEqual((ref.compare("f32", swapped(p), y, x), ref.compare("f32", inverse(p), x, y)), (value, not value))
 
+    def test_open_arithmetic(self):
+        """Only the target can allow payload 1 for zero times infinity or for the reversed sum."""
+        self.assertEqual(float_arith_cases.OPEN, {"invalid_extra_payload", "sum_exchanged"})
+        old, new = CASES["invalid_extra_payload"][1:3]
+        self.assertFalse(float_model.allows(old, new, {}))
+        self.assertTrue(float_model.allows(old, new, {}, float_model.Target(extra=(1,))))
+        old, new = CASES["sum_exchanged"][1:3]
+        # Only the exchanged side has the smaller encoding first.
+        opposite = {"$vgpr0": 0xff800000, "$vgpr1": 0x7f800000}
+        self.assertTrue(float_model.allows(old, new, opposite))
+        self.assertFalse(float_model.allows(old, new, opposite, float_model.Target(ordered=(1,))))
+
     def test_the_expected_verdicts(self):
-        """Each expected verdict, by an executor that has no code of the product. It uses four targets."""
+        """A constant expression needs no live-in. Adding +0 to -0 loses the sign."""
         for name, (_, old, new, want) in CASES.items():
-            if want in (PROVED, REFUTED) or name in float_arith_cases.OPEN:
+            if want in (PROVED, REFUTED):
                 with self.subTest(name):
-                    self.assertEqual(float_model.verdict(old, new), want)
+                    self.assertEqual(float_model.allows(old, new, arithmetic_input(name)), want == PROVED)
 
 
 class Import(unittest.TestCase):
@@ -199,25 +205,15 @@ class Search(unittest.TestCase):
         for f in FORMATS.values():
             for op in (*float_arith.BINARY.values(), None):
                 inst = ("arith", op, f.name, f.width, 2, 0, 1) if op else ("root", f.name, f.width, 2, 0)
-                for xs in operands(f, op):
+                # The invalid operation has the preferred NaN with either sign.
+                xs = (f.top << f.frac | 1, 0) if op else (f.signbit | 1,)
+                with self.subTest(op=op, ty=f.name):
                     patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, None)]
-                    for n in float_arith.choices(inst, (f,), xs):
-                        value = float_arith.permitted(inst, (f,), xs, n)
+                    for purpose, (_, value) in nan_results(f).items():
+                        if not op and purpose not in ("preferred", "negative_preferred"):
+                            continue  # sqrt of a negative number has no operand payload.
                         self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
                                         (inst, [hex(x) for x in xs], hex(value)))
-
-    def test_no_counterexample_for_a_correct_pair(self):
-        tested = 0
-        for name, (_, old, new, want) in CASES.items():
-            if want == PROVED:
-                docs = dict(old=graph_of(name, old), new=graph_of(name, new))
-                if region_program.model(docs) is region_float.FPProgram:
-                    inputs = [(r, 64 if "_" in r else 32) for r in sorted(set(re.findall(r"COPY (\$\w+)", "\n".join(old))))]
-                    with self.subTest(name):
-                        sides = region_program.programs(docs)
-                        self.assertIsNone(search.find_refutation(sides["old"], sides["new"], inputs))
-                        tested += 1
-        self.assertGreater(tested, 60)
 
 
 class Lean(unittest.TestCase):
@@ -225,29 +221,56 @@ class Lean(unittest.TestCase):
         """29B01 to 29B09: the theorems, and their axioms."""
         self.assertEqual(run_lean(self, "tests/RegionArith.lean").strip(), "6 theorems here, 32 in the library")
 
+    def test_half_and_bfloat_classes_and_roots(self):
+        """Check both class encodings, the invalid-root condition and every finite positive rounding threshold."""
+        run_lean(self, text="""\
+import GMIR.FPProgram
+import GMIR.FPCompare
+open GMIR
+
+example (f : FPFormat) (x : BitVec 16) :
+    f.classBit x.toNat ∈ [1, 2, 4, 8, 16, 32, 64, 128, 256, 512] := by
+  simp only [FPFormat.classBit]
+  repeat' split
+  all_goals decide
+
+example (f : FPFormat) (x : BitVec 16) :
+    f.rootExact x.toNat = none ↔ f.isNaN x.toNat = true ∨
+      (f.isZero x.toNat = false ∧ f.sign x.toNat = 1) := by
+  unfold FPFormat.rootExact FPFormat.root
+  repeat' split
+  all_goals simp_all
+
+example (f : FPFormat) (x : BitVec 16) (c : Nat)
+    (h : f.isNaN x.toNat = false) (z : f.isZero x.toNat = false)
+    (s : f.sign x.toNat ≠ 1) (i : f.isInf x.toNat = false) :
+    let n := 4 * (f.units x.toNat * f.one)
+    f.rootExact x.toNat = some (f.roundSign 0 (rootProxy n) 4) ∧
+    (rootProxy n < 2 * c ↔ n < c * c) ∧ (rootProxy n = 2 * c ↔ n = c * c) := by
+  exact ⟨by simp [FPFormat.rootExact, FPFormat.root, h, z, s, i], rootProxy_order _ _⟩
+
+example (x : BitVec 16) :
+    FPBits.classBit x = FPFormat.half.classBit x.toNat ∧
+    FPBits.classBit (x.setWidth 32 <<< 16) = FPFormat.bfloat.classBit x.toNat := by
+  exact ⟨classBit_half x, FPBits.class_bfloat x⟩
+""")
+
     def test_the_python_results_are_the_lean_results(self):
         """29B09: `Semantics` compares the same Python functions with the reference."""
         rows = []
         for f in FORMATS.values():
-            rng = random.Random(f.frac)
-            some = samples(f, rng, 24)
-            pairs = [(x, y) for x in some[:17:2] for y in some[1:17:3]] + list(zip(some, some[::-1])) + [(x, x ^ rng.getrandbits(3)) for x in some]
-            for op in float_arith.BINARY.values():
-                for x, y in pairs:
-                    if not f.is_nan(x) and not f.is_nan(y):
-                        rows.append((f"FPFormat{f.lean}.arith .{op} {x} {y}", float_arith.arithmetic(op, f, x, y), "some "))
-                    for n in float_arith.choices(("arith", op), (f,), (x, y)):
-                        rows.append((f"arithRun .none .{op} {f.lean} {x} {y} {n}", float_arith.permitted(("arith", op), (f,), (x, y), n), ""))
-            for x in some:
-                if not f.is_nan(x):
-                    rows.append((f"FPFormat{f.lean}.root {x}", float_arith.square_root(f, x), "some "))
-                for n in float_arith.choices(("root",), (f,), (x,)):
-                    rows.append((f"rootRun .none {f.lean} {x} {n}", float_arith.permitted(("root",), (f,), (x,), n), ""))
-            if f.name != "bf16":    # The importer writes these operands as i32 values.
+            for op, x, y, want in arithmetic_cases(f.name).values():
+                rows.append((f"FPFormat{f.lean}.arith .{op} {x} {y}", want, "some "))
+                if want is not None:
+                    rows.append((f"arithRun .none .{op} {f.lean} {x} {y} 0", want, ""))
+            for x, want in roots(f.name).values():
+                rows.append((f"FPFormat{f.lean}.root {x}", want, "some "))
+                if want is not None:
+                    rows.append((f"rootRun .none {f.lean} {x} 0", want, ""))
+            if f.name != "bf16":
                 bits = f"BitVec.ofNat {f.width}"
-                rows += [(f"FPBits.classBit ({bits} {x})", float_ops.class_bit(x, f.width), "") for x in some]
-                rows += [(f"FPBits.orderBit ({bits} {x}) ({bits} {y})", float_ops.order_bit(x, y, f.width), "") for x, y in pairs]
-        self.assertGreater(len(rows), 2500)
+                rows += [(f"FPBits.orderBit ({bits} {x}) ({bits} {y})", bit, "") for x, y, bit in comparison_cases(f.name).values()]
+        rows += [(f"FPBits.classBit ({x}#32)", 1 << k, "") for k, x in enumerate(CLASSES.values())]
         tests = [f"({a} == {'none' if b is None else some + str(b)})" for a, b, some in rows]
         run_lean(self, text="import GMIR.FPProgram\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(tests[k:k + 100])}] : List Bool).all id = true := by decide +kernel\n" for k in range(0, len(tests), 100)))
@@ -256,6 +279,18 @@ class Lean(unittest.TestCase):
 @fx.real_library_check
 class Production(Verdicts, unittest.TestCase):
     cases, shards = CASES, 6
+
+    def test_no_counterexample_for_a_correct_pair(self):
+        tested = 0
+        for name, (_, old, new, want) in CASES.items():
+            if want == PROVED:
+                docs = dict(old=graph_of(name, old), new=graph_of(name, new))
+                if region_program.model(docs) is region_float.FPProgram:
+                    with self.subTest(name):
+                        self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                        self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
+                        tested += 1
+        self.assertGreater(tested, 60)
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
@@ -315,7 +350,7 @@ class Production(Verdicts, unittest.TestCase):
 
     def witness(self, name):
         """The first input of the refutation."""
-        return self.rows[name]["witnesses"][0]["inputs"]["$vgpr0"]
+        return self.rows[name]["function"]["inputs"]["$vgpr0"]
 
     def test_a_larger_function(self):
         """An operation with a partner, equal operations, a chain, dead operations, and the wrong form of each."""

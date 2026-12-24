@@ -122,11 +122,9 @@ class Production(test_vector.Production):
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)
-            bad = [p for p in test_vector_flow.points(types) if not test_vector_flow.allowed(source, target, p)]
+            given = self.given(name, types) if expected == REFUTED else test_vector.marked_entry(types)
             with self.subTest(name):
-                self.assertEqual(bool(bad), expected == REFUTED, bad[:2])
-                if expected == REFUTED:
-                    self.assertFalse(test_vector_flow.allowed(source, target, self.given(name, types)))
+                self.assertEqual(test_vector_flow.allowed(source, target, given), expected != REFUTED, given)
 
     def test_no_region_of_an_aliased_function_has_a_verdict(self):
         """The review of the draft found REGIONS_REFUTED with $vgpr0 as a free input of a function that writes it."""
@@ -138,7 +136,8 @@ class Production(test_vector.Production):
                 self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", ALIAS), row)
                 self.assertTrue(row["regions"])
                 self.assertEqual({(r["status"], r["reason"]) for r in row["regions"]}, {("UNSUPPORTED", ALIAS)})
-                self.assertFalse(row["witnesses"])
+                self.assertNotIn("witnesses", row)
+                self.assertFalse(any("counterexample" in r for r in row["regions"]))
                 self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"))
         code, answer, err = replay(out)
         self.assertEqual(code, 0, err)

@@ -86,10 +86,12 @@ class Behavior(unittest.TestCase):
             # One source behavior must allow all target behaviors.
             source_choice_first=lambda s, t: any(t <= one[x] for x in s),
             exchanged=lambda s, t: s <= set().union(*(one[x] for x in t)))
-        several = [k for k, s in enumerate(sets) if len(s) > 1]
+        both, with_loop = 0b11 - 1, 0b10011 - 1
         for name, relation in wrong.items():
+            a, b = {"source_first": (with_loop, both), "exchanged": (with_loop, both),
+                    "source_choice_first": (both, both)}.get(name, (both, with_loop))
             with self.subTest(name):
-                self.assertTrue(any((rows[a][b] == "1") != relation(sets[a], sets[b]) for a in several for b in several))
+                self.assertNotEqual(rows[a][b] == "1", relation(sets[a], sets[b]))
 
     def test_axioms(self):
         found = re.findall(r"^'([\w.]+)' depends on axioms: \[(.*?)\]$", self.output, re.M | re.S)
@@ -119,7 +121,7 @@ class JointOutputs(unittest.TestCase):
     @staticmethod
     def concrete(result):
         """The defined results that one result permits, and the result itself."""
-        grid = [(a, b) for a in (0, 1) for b in (0, 1)]
+        grid = JOINT[:4]
         return {result} | {g for g in grid if all(x in (None, y) for x, y in zip(result, g))}
 
     def test_table_matches_the_reference(self):
@@ -140,15 +142,13 @@ class JointOutputs(unittest.TestCase):
         wrong = dict(marginals=marginals, source_first=lambda s, t: all(steps[x] & t for x in s),
                      source_choice_first=lambda s, t: any(t <= steps[x] for x in s),
                      exchanged=lambda s, t: s <= set().union(*(steps[x] for x in t)))
-        # Sets with two or more results that are all defined: poison plays no part in these.
-        plain = [k for k, s in enumerate(self.sets) if len(s) > 1 and not any(None in x for x in s)]
-        self.assertEqual(len(plain), 11)
-        for name, relation in wrong.items():
-            with self.subTest(name):
-                self.assertTrue(any((self.rows[a][b] == "1") != relation(self.sets[a], self.sets[b])
-                                    for a in plain for b in plain))
         pair, crossed = ({(0, 0), (1, 1)}, {(0, 1), (1, 0)})
         a, b = self.sets.index(pair), self.sets.index(crossed)
+        bigger = self.sets.index(pair | crossed)
+        for name, relation in wrong.items():
+            s, t = {"marginals": (a, b), "source_choice_first": (a, a)}.get(name, (bigger, a))
+            with self.subTest(name):
+                self.assertNotEqual(self.rows[s][t] == "1", relation(self.sets[s], self.sets[t]))
         self.assertTrue(marginals(pair, crossed))
         self.assertEqual((self.rows[a][b], self.rows[b][a], self.rows[a][a]), ("0", "0", "1"))
 

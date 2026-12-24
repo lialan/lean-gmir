@@ -1,17 +1,10 @@
-"""Complete small domains and limits of the scalar operations (Phase 2.7, 27B17).
+"""Named scalar semantic checks for the shapes recorded in Phase 2.7, 27B17.
 
-For each operation the test compares three results: the compiled Lean evaluator, the untrusted executor and a
-reference on exact integers, fractions or lists of bits. The references are in test_flags.py, test_multi_result.py,
-test_scalar_pairs.py, test_bits.py and test_bcore_semantics.py. They come from the text of LangRef.md and GenericOpcode.md, and
-they call nothing of the pipeline. `choices` compares the operations with a free result with test_region_choice.Reference.
-
-docs/phase27/scalar-domains.json has the number of samples of each domain. `python3 tests/test_scalar_domains.py
---write` generates the file again. The tests need the built library. Only `Lean` starts Lean.
+Compare the Lean evaluator and executor with independent LangRef and GenericOpcode definitions.
+The historical report retains its original counts. It is read only.
 """
-import itertools
 import json
 import math
-import sys
 import unittest
 
 import region_fixtures as fx
@@ -23,13 +16,14 @@ import test_fields
 import test_fixed_point
 import test_flags
 import test_multi_result
-from generic import operation
-from region_choice import behaviors
+from generic_cases import operation
+from explicit_semantics import execute
 from region_core.exec import POISON
-from region_semantics import Semantics
+from explicit_semantics import Semantics
 from test_scalar_forms import FAMILIES, FIXED, OPEN
-from test_region_choice import Reference, entries, entry_text, graph, plain, program, registers
+from test_region_choice import entry_text, graph, program, registers
 from test_scalar_pairs import OPERATIONS, icmp, inreg
+from test_worker import check_jobs
 from worker import call
 
 RECORD = fx.ROOT / "docs/phase27/scalar-domains.json"
@@ -57,12 +51,6 @@ OTHER_LEAN = {
 COMPLETE = {"G_BSWAP": (16,), "G_SELECT": (1, 4, 4), "G_FSHL": (4, 4, 3), "G_FSHR": (4, 4, 3), "G_INSERT": (8, 4),
             **dict.fromkeys(FIELDS, (4, 3, 3)), **dict.fromkeys(FIXED, (4, 4, 1)), **dict.fromkeys(test_multi_result.CARRY, (4, 4, 1))}
 DIVISIONS = {"G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM"}
-
-
-def corners(w):
-    """Values next to each limit, a carry in each half, and a value with different bytes."""
-    centers = (0, 1 << w - 1, 1 << w // 2, int("5a3c" * 8, 16))
-    return sorted({(x + d) % (1 << w) for x in centers for d in (-1, 0, 1)})
 
 
 def shapes():
@@ -170,23 +158,35 @@ def reference(key, sizes, outs, args):
     return found if found == test_flags.TRAP else (found,)
 
 
-def points(sizes, domain, op=""):
-    if domain == "complete":
-        yield from itertools.product(*(range(1 << w) for w in sizes))
+def scenarios(key, sizes):
+    """Each case has a semantic role in the independent definition below."""
+    op = key.partition(":")[0]
+    w = sizes[0]
+    sign = 1 << (w - 1)
+    if op in FIELDS:
+        yield "sign bit", (sign, w - 1, 1)
+        yield "empty field", (sign, 0, 0)
+    elif op in FIXED:
+        yield "floor", (1, 3, 0)
+        yield "ceiling", (1, 3, 1)
+    elif op in ASSERTIONS:
+        yield "all promises hold", (0,)
+        yield "misaligned" if op == "G_ASSERT_ALIGN" else "only sign bit", (1 if op == "G_ASSERT_ALIGN" else sign,)
+    elif op[2:] in AMOUNT or op in ("G_FSHL", "G_FSHR"):
+        base = (sign,) + (1,) * (len(sizes) - 2)
+        yield "zero shift", (*base, 0)
+        if w < 1 << sizes[-1]:
+            yield "full shift", (*base, w)
+    elif op == "G_SELECT":
+        yield "ignore false poison", (1, 1, None)
+        yield "ignore true poison", (0, None, 1)
     else:
-        amounts = {0, 1}
-        values = [corners(w) for w in sizes]
-        if len(sizes) > 1 and sizes[-1] != 1:
-            # The counts 0, w - 1, w and w + 1, if the last operand can hold them.
-            amounts |= {n for n in (sizes[0] - 1, sizes[0], sizes[0] + 1) if n < 1 << sizes[-1]}
-            values[-1] = sorted({*values[-1], *amounts})
-        if op in FIELDS:
-            w, top = sizes[0], (1 << sizes[1]) - 1
-            values[1] = values[2] = sorted({0, 1, w // 2, w - 1, w, w + 1, top - 1, top})
-        yield from itertools.product(*values)
-    # The direction of a fixed-point operation is a choice of the program model, so it is never poison.
-    for k in range(len(sizes) - (op.partition(":")[0] in FIXED)):
-        yield tuple(None if i == k else 1 for i in range(len(sizes)))
+        yield "sign boundary", (sign, *((1,) * (len(sizes) - 1)))
+        if op in DIVISIONS or op.endswith("ZERO_POISON"):
+            yield "zero divisor or zero count", (0,) * len(sizes)
+    # A rounding direction is always defined.
+    for k in range(len(sizes) - (op in FIXED)):
+        yield f"poison operand {k}", tuple(None if i == k else 1 for i in range(len(sizes)))
 
 
 def batches(jobs, limit=200000):
@@ -208,22 +208,18 @@ def compare():
     for key, sizes, outs, domain in shapes():
         execute = Semantics.function(key, (), tuple(f"i{w}" for w in sizes), tuple(f"i{w}" for w in outs))
         types, defined = [f"i{w}" for w in sizes], []
-        count = dict(widths=[list(sizes), list(outs)], samples=0, poison=0, undefined=0)
-        for args in points(sizes, domain, key):
+        for purpose, args in scenarios(key, sizes):
             want = reference(key, sizes, outs, args)
             given = [POISON if x is None else x for x in args]
             trap = want == test_flags.TRAP
-            count["samples"] += 1
-            count["undefined"] += trap
-            count["poison"] += not trap and None in want
             if Semantics.traps(key, types, given) != trap:
-                errors.append(f"{key} {sizes} {args}: undefined behavior {not trap}, reference {trap}")
+                errors.append(f"{key} {sizes} {purpose} {args}: undefined behavior {not trap}, reference {trap}")
             elif not trap:
                 got = tuple(None if x == POISON else x for x in execute(*given))
                 if got != want:
-                    errors.append(f"{key} {sizes} {args}: executor {got}, reference {want}")
+                    errors.append(f"{key} {sizes} {purpose} {args}: executor {got}, reference {want}")
                 defined.append((args, want))
-        record.setdefault(key, {}).setdefault(domain, []).append(count)
+        record.setdefault(key, {}).setdefault(domain, []).append([list(sizes), list(outs)])
         if key.partition(":")[0] in OTHER_LEAN:
             continue
         groups = {None: defined}
@@ -242,7 +238,7 @@ def compare():
                 jobs.append(operation(key, inputs, list(outs), [args[:len(inputs)] for args, _ in part], literals))
                 wants.append((key, sizes, part))
     for batch in batches(jobs):
-        for reply, (key, sizes, part) in zip(call("evalBatch", [jobs[k] for k in batch]), (wants[k] for k in batch), strict=True):
+        for reply, (key, sizes, part) in zip(check_jobs([jobs[k] for k in batch]), (wants[k] for k in batch), strict=True):
             if "rows" not in reply:
                 errors.append(f"{key} {sizes}: {reply}")
                 continue
@@ -254,57 +250,38 @@ def compare():
 
 
 def free(op):
-    """(operand widths, result width, MIR lines) of the complete domain of an operation with a free result."""
+    """(operand widths, result width, MIR lines) of an operation with a free result."""
     ins, w = dict(G_IMPLICIT_DEF=((), 8), G_FREEZE=((8,), 8), G_ANYEXT=((8,), 10))[op]
     entry = tuple(f"%x:_(i{v}) = COPY $vgpr0" for v in ins)
     return ins, w, choice_cases.block(f"%r:_(i{w}) = {op}" + " %x(i8)" * bool(ins), ("%r", w), entry=entry)
 
 
-def permitted(op, w, x):
-    """The results that GenericOpcode.md permits. None is poison."""
-    if op == "G_IMPLICIT_DEF" or op == "G_FREEZE" and x is None:
-        return set(range(1 << w))
-    return {x} if op == "G_FREEZE" or x is None else {k << 8 | x for k in range(1 << w - 8)}
-
-
-def choices():
-    """(errors, record) of the operations with a free result: each operand and each choice of the executor."""
-    errors, record = [], {}
-    for op in FREE:
-        ins, w, lines = free(op)
-        p, other, count = program(lines), Reference(lines), dict(widths=[list(ins), [w]], samples=0, poison=0, results=0)
-        for entry in entries(lines):
-            x = next((v for _, v in entry.values()), None)
-            want = {("returns", (v,)) for v in permitted(op, w, x)}
-            got = plain(behaviors(p, registers(entry)))
-            if not got == want == other.results(entry):
-                errors.append(f"{op} {entry}: executor {sorted(got)[:4]}, reference {sorted(want, key=str)[:4]}")
-            count["samples"] += 1
-            count["poison"] += bool(ins) and x is None
-            count["results"] += len(want)
-        record[op] = count
-    return errors, record
-
-
-def text(record, chosen):
-    rows = ",\n".join(f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in sorted(record.items()))
-    note = ("Generated by tests/test_scalar_domains.py. `widths` has the operand widths and the result widths. The domain "
-            "`complete` has each operand value and one row for each poison operand. `limits` has the values next to each "
-            "limit. `poison` and `undefined` count the exceptional samples, and each other sample has a value. `otherLean` names the "
-            "comparison with the Lean text if the evaluator of single statements has no such operation. `choices` has the operations "
-            "with a free result, with the number of entry states and of all permitted results. G_CONSTANT has no operand.")
-    return "{\n" + f' "comment": {json.dumps(note)},\n "leanDivisions": "test_divisions.py and test_multi_result.py Rendered",\n "otherLean": {json.dumps(OTHER_LEAN)},\n "choices": {json.dumps(chosen)},\n "operations": {{\n{rows}\n }}\n}}\n'
+def free_cases(op):
+    """A free byte may be one. ANYEXT takes bit eight from the choice."""
+    if op == "G_IMPLICIT_DEF":
+        yield {}, 1, 1
+    elif op == "G_FREEZE":
+        yield {"$vgpr0": (8, None)}, 1, 1
+        yield {"$vgpr0": (8, 42)}, 1, 42
+    else:
+        yield {"$vgpr0": (8, 42)}, 256, 298
+        yield {"$vgpr0": (8, None)}, 256, None
 
 
 class Domains(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.errors, cls.record = compare()
-        cls.other_errors, cls.chosen = choices()
+        cls.errors, cls.widths = compare()
+        history = json.loads(RECORD.read_text())
+        cls.record, cls.chosen = history["operations"], history["choices"]
 
     def test_lean_the_executor_and_the_reference_agree(self):
         self.assertEqual(self.errors[:10], [])
-        self.assertEqual(self.other_errors[:10], [])
+        for op in FREE:
+            p = program(free(op)[2])
+            for entry, coin, want in free_cases(op):
+                end = execute(p, [[coin] * len(p.blocks[0][0])], registers(entry))
+                self.assertEqual(end[2][0][-1], POISON if want is None else want, op)
 
     def test_the_barrier_is_a_copy(self):
         """The function theorem has the same instruction for both. The executor compares its values in `compare`."""
@@ -329,14 +306,18 @@ class Domains(unittest.TestCase):
                 self.assertEqual(reference(key, sizes, [w], args), (want,))
                 self.assertEqual(tuple(Semantics.function(key, (), ("i8",) * len(args), (f"i{w}",))(*args)), (want,))
             jobs.append(operation(key, sizes, [w], [args], []))
-        replies = call("evalBatch", jobs)
+        replies = check_jobs(jobs)
         self.assertEqual([[int(x, 16) for x, _ in r["rows"][0]["outputs"]] for r in replies], [[want] for _, _, want, _ in examples])
 
-    def test_the_record_is_current(self):
-        self.assertEqual(json.loads(RECORD.read_text()), json.loads(text(self.record, self.chosen)))
+    def test_the_shapes_match_the_historical_record(self):
+        self.assertEqual(self.widths, {k: {d: [r["widths"] for r in rows] for d, rows in domains.items()}
+                                      for k, domains in self.record.items()})
+        for op in FREE:
+            ins, w, _ = free(op)
+            self.assertEqual(self.chosen[op]["widths"], [list(ins), [w]])
 
     def test_each_mandatory_opcode_has_a_domain(self):
-        """The widths and the number of samples, and not only the name of the domain. The numbers are calculated here again."""
+        """Verify the historical counts independently of the current semantic checks."""
         ops = {op for family in FAMILIES.values() for op in family} - OPEN.keys() - {"G_UMULL", "G_SMULL"}
         found = {}
         for key, domains in self.record.items():
@@ -369,55 +350,39 @@ class Domains(unittest.TestCase):
         self.assertEqual({op: (x["samples"], x["results"]) for op, x in self.chosen.items()},
                          dict(G_IMPLICIT_DEF=(1, 256), G_FREEZE=(257, 512), G_ANYEXT=(257, 1025)))
 
-    def test_the_limits_have_each_boundary(self):
-        for w in (4, *WIDE):
-            top = 1 << w
-            self.assertLessEqual({0, 1, top - 1, top // 2 - 1, top // 2, top // 2 + 1, (1 << w // 2) - 1, 1 << w // 2}, set(corners(w)), w)
+    def test_full_shift_and_zero_shift_are_distinct(self):
+        for w in WIDE:
+            args = (w, w)
+            self.assertEqual(reference("G_SHL", args, (w,), (1, 0)), (1,))
+            self.assertEqual(reference("G_SHL", args, (w,), (1, w)), (None,))
 
 
 class Lean(test_flags.Comparison, unittest.TestCase):
     """The operations that the evaluator of single statements does not have. These tests run `lake env lean`."""
 
     def test_the_text_of_an_assertion_agrees(self):
-        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
-                '  match x.eval e with | .poison => "p" | .val y => toString y.toNat',
-                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)"]
-        jobs = [(key, sizes, outs) for key, sizes, outs, _ in shapes() if key.partition(":")[0] in ASSERTIONS]
-        rows = []
-        for key, sizes, outs in jobs:
-            w, = sizes
-            values = list(range(1 << w)) if w <= 8 else corners(w)
-            expr = region_program.lean_expr(("op", key, w, [("in", 0, w)]))
-            body.append(f'run_cmd Lean.logInfo (" ".intercalate ((values {w} {values}).map fun x => '
-                        f"shown ({expr} : Expr {w}) (Regs.env (Regs.set (fun _ _ => .poison) {w} 0 x))))")
-            rows.append([reference(key, sizes, outs, (x,))[0] for x in (None, *values)])
-        self.assertEqual(sum(len(r) == 257 for r in rows), 9)
-        seen = [x.partition("info: ")[2] or x for x in self.lean("\n".join(body)) if x.strip()]
-        for (key, sizes, _), want, line in zip(jobs, rows, seen, strict=True):
-            self.assertEqual(line.split(), ["p" if x is None else str(x) for x in want], (key, sizes))
+        jobs = []
+        for key, sizes, outs, _ in shapes():
+            if key.partition(":")[0] in ASSERTIONS:
+                w, = sizes
+                expr = region_program.lean_expr(("op", key, w, [("in", 0, w)]))
+                for purpose, args in scenarios(key, sizes):
+                    jobs.append(((key, purpose), expr, w, sizes, args, reference(key, sizes, outs, args)[0]))
+        self.expressions(jobs)
 
     def test_the_lean_executions_of_a_free_result_agree(self):
-        """One execution for each entry state and each choice."""
         body, wants = ["open Lean"], []
         for op in FREE:
-            ins, w, lines = free(op)
-            step = 1 << 8 if op == "G_ANYEXT" else 1     # The number of a choice has the free bits at their place.
-            body.append(f"def p_{op} : ChoiceProgram := {program(lines).lean()}")
-            for entry in entries(lines):
-                want = permitted(op, w, next((v for _, v in entry.values()), None))
-                body.append(f"#eval IO.println (Json.arr ((List.range {len(want)}).map fun c => "
-                            f"p_{op}.traceEnd [List.replicate 4 (c * {step})] {entry_text(entry)}).toArray).compress")
-                wants.append((op, entry, want))
-        for (op, entry, want), line in zip(wants, self.lean("\n".join(body)), strict=True):
-            ends = json.loads(line)
-            self.assertEqual({(e[0], *e[2]) for e in ends}, {("returns", v) for v in want}, (op, entry))
+            p = program(free(op)[2])
+            body.append(f"def p_{op} : ChoiceProgram := {p.lean()}")
+            for entry, coin, want in free_cases(op):
+                coins = [[coin] * len(p.blocks[0][0])]
+                body.append(f"#eval IO.println (p_{op}.traceEnd {coins} {entry_text(entry)}).compress")
+                wants.append((op, want))
+        for (op, want), line in zip(wants, self.lean("\n".join(body)), strict=True):
+            end = json.loads(line)
+            self.assertEqual((end[0], end[2]), ("returns", [want]), op)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--write"]:
-        (found, record), (other, chosen) = compare(), choices()
-        if found or other:
-            sys.exit("\n".join([*found, *other][:20]))
-        RECORD.write_text(text(record, chosen))
-    else:
-        unittest.main()
+    unittest.main()

@@ -107,18 +107,23 @@ COMPARED = """
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
+    no_fuzzing="It audits the CLI with fixed fixtures and an isolated interpreter.",
+    test_cut="It injects rejected candidates and checks verifier control flow in process.",
     test_coverage="It reads the declarations and the case tables. It gives no request.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
     test_forms="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers. "
                         "The inventory docs/phase26/coverage.json has the answers to the probes, and `form_probes.py check` compares them.",
     test_gisel_ops="It calls the parser of rewrites. It gives no request.",
-    test_live_pr="`verify --pr` with a local repository: the PR numbers and the commits are random, and the answer names "
+    test_live_pr="`verify --pr` with a local repository: the PR numbers follow fixture order, and the answer names "
                  "them. test_entry_parity shows that `--pr` gives the answer of `diff`, and that one is compared.",
     test_region_choice="It calls the executor and the renderer for the pairs of choice_cases, which is a compared table.",
     test_ranges="It calls the renderer and the search for bounds, and checks their text with Lean. It gives no request.",
     test_region_core_exe="It tests the second executable `gmir-core`. Its pair is the count-mask fixture, which is compared.",
+    test_symbolic="It calls the symbolic engine and the witness checkers in its own process. It gives no gmir request.",
     test_scalar_domains="It compares the evaluators of the operations with a reference. It gives no request.",
     test_scalar_forms="It calls the reader and the renderer for each legal form. It gives no request.",
+    test_region_search="It calls search and the witness checkers in its own process. It gives no gmir request.",
+    test_symbolic_float="It checks generated circuits and a pair in the compared float_cases table.",
     test_worker="It tests the protocol of the worker process. It gives no request.",
     bench_regions="A benchmark, not a test.",
     bench_wordsym="A benchmark, not a test.",
@@ -144,8 +149,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_c batch_b batch_results form_evidence form_index pr_capture bench_library_cache bench_regions bench_wordsym byte_model fastmath_random float_captures float_pairs float_reference form_probes legal_mir legal_pairs library_isolation live_repo matrix production_requests reverse_requests "
-            "float_verdicts region_fixtures run_groups slots support verdicts".split())
+TOOLS = set("batch_a batch_b batch_c batch_results bench_library_cache bench_regions bench_wordsym byte_model complete_domain explicit_semantics no_fuzzing float_captures float_pairs float_reference float_verdicts form_evidence form_index form_probes legal_mir legal_pairs library_isolation live_repo matrix pr_capture production_requests region_fixtures reverse_requests run_groups slots support symbolic_encoding symbolic_float_cases symbolic_float_encoding verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}
 WRITTEN = {"--output": "{out}", "--certificate": "{out}.gmir"}
@@ -217,7 +221,7 @@ class Recorder:
         kind, *rest = map(str, args)
         if reason := ("strict replay: record --replay runs it" if kind == "replay" else
                       "the text of --help" if "--help" in rest else
-                      "random pull request" if "--pr" in rest else
+                      "fixture pull request" if "--pr" in rest else
                       "no command that gives an answer" if kind not in COMMANDS else
                       "false tools on PATH" if env.get("PATH") != self.path else
                       "the answer depends on a time limit" if "GMIR_LEAN_SECONDS" in env else None):

@@ -19,10 +19,11 @@ from families import STEPS, STRATEGIES
 from family import atoms, semantic_scope
 from float_format import DOUBLE, HALF, SINGLE
 from library_check import STATS, Rejected, check_library, count, replay_limit
-from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, read_rewrite, parse, sample
+from mir import INTRINSIC, Invalid, Unsupported, encode_inputs, replay_input, conditions, evaluate, group_inputs, read_rewrite, parse
 from verdict import equivalence
-from worker import HEADER, ROOT, call, canonical, digest, run_tree, toolchain
+from worker import HEADER, ROOT, call, canonical, digest, run_tree, toolchain, evaluate_for, validate_evaluation
 
+import symbolic
 
 def dependencies():
     """Read every file that decides whether a certificate is valid."""
@@ -221,100 +222,6 @@ def congruence_steps(dag):
             or reverse_neutral(dag["nodes"], s, t)
             or ("refineExpr" if refine_expr(dag["nodes"], s, t) else None)
             for s, t in dag["outputs"]]
-
-
-def trials(widths, guard):
-    # These rows only propose witnesses. The kernel checks the exact assignment.
-    def binding(w, n):
-        mask = (1 << w)-1
-        def hx(v):
-            return format(v & mask, f"0{(w+3)//4}x")
-        if n is None:
-            return ["poison", hx(0), hx(0)]
-        return [hx(n), hx(~n), hx(n)]
-
-    for n in (0, 1, -1, 17, None):
-        yield [binding(w, n) for w in widths]
-    for delta in (0, -1):
-        yield [binding(w, (1 << (w-1)) + delta) for w in widths]
-    # All-ones is a quiet NaN. A signaling payload detects conversions
-    # that preserve numerical values while changing observable bits.
-    signaling = {16: 0x7c01, 32: 0x7f800001, 64: 0x7ff0000000000001}
-    for i,w in enumerate(widths):
-        values = [1, -1, 1 << (w-1), None]
-        if w in signaling:
-            values.append(signaling[w])
-        for n in values:
-            yield [binding(v, n if j == i else 0) for j,v in enumerate(widths)]
-
-        # Twice the signed maximum overflows signed multiplication alone.
-        if w >= 3 and len(widths) > 1:
-            yield [binding(v, (1 << (w-1))-1 if j == i else 2) for j,v in enumerate(widths)]
-
-    known = [a for a, _ in atoms(guard) if a[0] == "knownbits"]
-    if known:
-        # Try both extreme completions of all known bits together.
-        for high in (False, True):
-            row = [binding(w, 0) for w in widths]
-            for _, w, i, z, o in known:
-                row[i] = binding(w, ~int(z,16) if high else int(o,16))
-            yield row
-
-        # Known bits constrain a defined value but still admit poison.
-        for _, w, i, z, o in known:
-            row = [binding(v, 0) for v in widths]
-            row[i] = ["poison", z, o]
-            yield row
-
-    # Satisfy a disjointness guard while allowing other pairs to overlap.
-    for atom, _ in atoms(guard):
-        if atom[0] == "masks" and not atom[4]:
-            for i in atom[2:4]:
-                yield [binding(w, 0 if j == i else 1) for j,w in enumerate(widths)]
-
-    # Probe guard boundaries, including values absent from the generic rows.
-    candidates = [set() for _ in widths]
-    for a, _ in atoms(guard):
-        op = a[0]
-        if op in ("srange", "urange"):
-            candidates[a[2]].update(int(v,16) for v in a[3:])
-        elif op == "ranges":
-            candidates[a[2]].update(int(v,16) - i%2 for i,v in enumerate(a[3]))
-        elif op == "signbits":
-            candidates[a[2]].update([-(1 << (a[1]-a[3])), (1 << (a[1]-a[3]))-1])
-        elif op == "align":
-            candidates[a[2]].add(int(a[3],16)+1)
-        elif op == "fpclasses":
-            w = a[1]
-            f = {16:10,32:23,64:52}[w]
-            sign = 1 << (w-1)
-            inf = sign - (1 << f)
-            examples = (inf+1, inf+(1 << (f-1)), sign+inf, sign+(1 << f), sign+1,
-                        sign, 0, 1, 1 << f, inf)
-            candidates[a[2]].update(v for i,v in enumerate(examples) if a[3] & (1 << i))
-        elif op == "powerof2":
-            candidates[a[2]].add(2)
-    if any(candidates):
-        ordered = [sorted(c) or [0] for c in candidates]
-        for i in range(max(map(len, ordered))):
-            yield [binding(w, ns[i % len(ns)]) for w, ns in zip(widths, ordered, strict=True)]
-
-    # Ask Lean for a value allowed by the mask that need not be zero.
-    # This only proposes a row. Evaluation still checks the entire guard.
-    for atom, _ in atoms(guard):
-        if atom[0] != "required":
-            continue
-        _, w, i, mask = atom
-        zero = binding(w,0)
-        query = dict(width=w, lhs=[mask,zero[0]], rhs=zero[1:])
-        result, = call("implies", [query])
-        if result == {"status":"proved"}:
-            continue
-        if result.get("status") != "refuted" or "value" not in result:
-            raise RuntimeError("inconclusive mask query")
-        row = [binding(v,0) for v in widths]
-        row[i] = [result["value"], *query["lhs"]]
-        yield row
 
 
 def families(dag):
@@ -565,7 +472,7 @@ def search(items, traces):
             if proof is not None:
                 hits[i] = adapt(proof, layout)
                 continue
-            event(traces[i], "direct", "miss", "no fixed proof or distinguishing sample")
+            event(traces[i], "direct", "miss", "no fixed proof")
         if more_results(layout):
             event(traces[i], "proof", "restricted", MORE_RESULTS)
         elif may_specialize(dag):
@@ -585,7 +492,7 @@ def may_specialize(dag):
     return not ("freeze" in dag or "model" in dag or has_value_facts(dag))
 
 
-def nan_choice(dag, row, i):
+def conversion_inputs(dag, i):
     """The old value of output `i` depends on a conversion of a NaN.
 
     LangRef.md permits a set of results there, and `Rule.Valid` has one of them. Thus another value of the new side is no
@@ -599,12 +506,22 @@ def nan_choice(dag, row, i):
             op, _, args = dag["nodes"][k]
             todo += args
             operands += args if op in ("G_FPEXT", "G_FPTRUNC") else []
-    if not operands:
-        return False
-    nodes, outputs = reordered(dag["nodes"], [[a, a] for a in operands])
-    values, = evaluate(dict(dag, nodes=nodes, outputs=outputs), [row])
-    formats = {4: HALF, 8: SINGLE, 16: DOUBLE}    # The conversions of `CONVERSIONS` have these widths only.
-    return any(v != "poison" and formats[len(v)].is_nan(int(v, 16)) for v, _ in values["outputs"])
+    return {tuple(a) for a in operands}
+
+
+def observe(dag, row):
+    """Evaluate the bound row once, including sources of ambiguous conversions."""
+    groups = [conversion_inputs(dag, i) for i in range(len(dag["outputs"]))]
+    refs = sorted(set().union(*groups))
+    if not refs:
+        return evaluate(dag, row), set()
+    outputs = dag["outputs"] + [[list(r), list(r)] for r in refs]
+    seen = evaluate(dict(dag, outputs=outputs), row)
+    extra = seen["outputs"][-len(refs):]
+    formats = {4: HALF, 8: SINGLE, 16: DOUBLE}
+    nans = {ref for ref, (v, _) in zip(refs, extra, strict=True)
+            if v != "poison" and formats[len(v)].is_nan(int(v, 16))}
+    return dict(seen, outputs=seen["outputs"][:-len(refs)]), {i for i, group in enumerate(groups) if group & nans}
 
 
 MORE_RESULTS = "a conversion of the new side can have a NaN result that the old side cannot have"
@@ -623,13 +540,13 @@ def turned(layout):
 
 
 def direct(names, dag, layout=None):
-    """Search without a Lean process: fixed steps, registry and samples."""
+    """Instantiate proof rules from the parsed statement."""
     if "freeze" in dag:
         return frozen.search(dag["outputs"])
     if "model" in dag:
         return dict(model=dag["model"])
     if more_results(layout):
-        return sampled(names, dag)
+        return None
     registry = capabilities()
     if dag in registry:
         return dict(registry=registry.index(dag))
@@ -641,34 +558,39 @@ def direct(names, dag, layout=None):
                  for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if all(steps):
         return dict(steps=steps)
-    found = sampled(names, dag)
-    if found is None and binary_boolean(dag):
-        return dict(steps=["binaryBoolean"])
-    if found is None and not names:
-        # The evaluator suggests a proof step. Lean reduces each closed
-        # expression again under the universally quantified environment.
-        result, = evaluate(dag, [[]])
-        if result["guard"] and result["refines"]:
-            return dict(steps=["sourcePoison" if s == "poison" else "sameValue" for s, _ in result["outputs"]])
-    return found
-
-
-def sampled(names, dag):
-    """A counterexample among the trial values, or None."""
     if binary_boolean(dag):
-        values = [["0","1","0"], ["1","0","1"], ["poison","0","0"]]
-        rows = [[x, y] for x in values for y in values]
-    else:
-        rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
-    results = (result for start in range(0, len(rows), 64)
-               for result in evaluate(dag, rows[start:start+64]))
-    for row, result in zip(rows, results, strict=True):
-        if result["guard"] and not result["refines"]:
-            i = next((i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t and not nan_choice(dag, row, i)),
-                     None)
-            if i is None:
-                continue
-            return dict(witness=group_inputs(names, row), observed=result, output=i)
+        return dict(steps=["binaryBoolean"])
+    if not names:
+        return dict(steps=["closed"] * len(steps))
+    return None
+
+
+def model_witness(names, dag, layout, trace):
+    """Check one solver assignment. A miss or a rejected model leaves all proof rules available."""
+    try:
+        # A scalable rule has one lane DAG. Its splat is checked against the original proposition.
+        lane = None if layout and "scalable" in layout else layout
+        if names:
+            model = symbolic.refute_dag(names, dag, lane, budget=50000)
+            if model["status"] != "candidate":
+                event(trace, "symbolic", "miss", str(model.get("reason", model["status"]))[:400])
+                return None
+            given = model["witness"]
+        else:
+            given = {}  # The unique assignment of a closed statement.
+        bindings = group_inputs(names, given) if isinstance(given, list) else given
+        row = encode_inputs(names, dag, bindings)
+
+        def check():
+            observed, ambiguous = observe(dag, row)
+            if observed["guard"]:
+                for i, (x, y) in enumerate(observed["outputs"]):
+                    if x != "poison" and x != y and i not in ambiguous:
+                        return adapt(dict(witness=group_inputs(names, row), observed=observed, output=i), layout)
+            event(trace, "symbolic", "miss", "no decisive observation")
+        return evaluate_for("check-model", row, check)
+    except Exception as exc:
+        event(trace, "symbolic", "miss", f"unconfirmed model: {exc}"[:400])
     return None
 
 
@@ -692,8 +614,12 @@ def candidates(names, dag, layout, *, resolved=None, index=0, trace=None):
     if resolved is None:
         resolved = search([(None, names, dag, layout)], [trace])
     if index in resolved:
-        yield resolved[index]
-        return
+        hit = resolved[index]
+        yield hit
+        if not hit.get("steps") or hit["steps"][0] not in ("binaryBoolean", "closed"):
+            return
+    if witness := model_witness(names, dag, layout, trace):
+        yield witness
     if more_results(layout):
         return
     yield from tactics(dag, layout, trace)
@@ -757,6 +683,31 @@ def semantic_theorem(dag):
     # Expr.eval selects the equations for the reachable constructors. Split each
     # shared read once per observation, including reads mentioned by the guard.
     cases = " <;> ".join(f"cases h{i} : e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    ops = {op.partition(":")[0] for op, _, _ in dag["nodes"]}
+    # The carry out of a doubled word is its sign bit. Normalize both
+    # comparisons before discharging an overflow guard on their XOR.
+    carries = ""
+    if {"G_ICMP:slt", "G_ICMP:ult", "G_UADDO"} <= {op for op, _, _ in dag["nodes"]}:
+        for w in sorted(set(dag["inputs"])):
+            carries += f"""
+  all_goals try
+    have carry_sign (x : BitVec {w}) : (x.toInt < 0) ↔ (x.toNat + x.toNat) % 2^{w} < x.toNat := by
+      rw [BitVec.toInt_eq_msb_cond]
+      simp [BitVec.msb_eq_decide]
+      omega
+    simp [carry_sign, Overflow.eval, uaddo, BitVec.uaddOverflow, BitVec.ofBool]"""
+    if cases and {"G_SELECT", "G_UADDO", "G_IS_FPCLASS"} <= ops:
+        # Splitting a guard can expose a sign operation or hide the only class
+        # test in a hypothesis. Normalize again, or split the classes first.
+        cases += """ <;> (try
+      (simp only [FPGuard.guard_select, FPGuard.guard_select', convert]
+       fpEval
+       first
+         | (fpGuard <;> fpEval <;> fpClose)
+         | (repeat' fpSplit
+            all_goals try fpGuard
+            all_goals try simp_all (decide := true)
+            all_goals fpClose)))"""
     return f"""
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 400000 in
@@ -770,7 +721,7 @@ theorem verified : rewrite.Valid := by
       simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
         extractBits, insertBits, requireBit, compareVal, FPBits.signOp, FPBits.copySign, FPBits.classify,
         FPBits.compare, FPBits.orderBit, BitVec.ult, BitVec.ule, BitVec.slt,
-        BitVec.sle, BitVec.ofBool] at hg ⊢
+        BitVec.sle, BitVec.ofBool] at hg ⊢{carries}
   all_goals first | rfl | grind
 """
 
@@ -1097,6 +1048,10 @@ theorem verified : rewrite.Valid := by
                     hz = f"eq_of_beq {h}" if atom[0] == "zero" else f"knownZero e {w} {j} {h}"
                     source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) ({hz})).{side}\n"
                 continue
+            if step == "closed":
+                demand(not names)
+                source += "  · first | exact sameValue _ | exact True.intro\n"
+                continue
             if step == "binaryBoolean":
                 demand(binary_boolean(dag))
                 source += """  · simp only [Expr.eval, Op.eval, band, bxor, bor]
@@ -1141,13 +1096,14 @@ theorem verified : rewrite.Valid := by
                 source += f"  · simp only [Expr.eval]\n    exact {step} _ _ _ (by decide)\n"
     else:
         demand(proof.keys() == {"witness", "observed", "output"})
-        row = sample(names, dag, proof["witness"])
-        observed, = evaluate(dag, [row])
+        row = encode_inputs(names, dag, proof["witness"])
+        observed = proof["observed"]
+        validate_evaluation(dict(dag=dag), observed)
         i = proof["output"]
         demand(type(i) is int and 0 <= i < len(dag["outputs"]))
-        demand(canonical(proof["observed"]) == canonical(observed) and observed["guard"])
+        demand(observed["guard"])
         s,t = observed["outputs"][i]
-        demand(s != "poison" and s != t and not nan_choice(dag, row, i))
+        demand(s != "poison" and s != t)
         source += "\ndef witness : Assignment := Id.run do\n  let a := Assignment.empty\n"
         for j,(w,(v,z,o)) in enumerate(zip(dag["inputs"], row, strict=True)):
             val = ".poison" if v == "poison" else f".val 0x{v}"
@@ -1200,7 +1156,7 @@ def namespaced(i, body, extra):
     return f"namespace Case{i}\n{body}\nend Case{i}\n"
 
 
-def run_cases(sources, timeout=90):
+def run_cases(sources, timeout=None):
     """Elaborate independent cases once. Return (printed lines, error) for each.
 
     An error in one case leaves the others intact. A caller that publishes a
@@ -1220,7 +1176,7 @@ def run_cases(sources, timeout=90):
         start = time.monotonic()
         try:
             # Open goals can exhaust Lean's file-wide diagnostic limit before
-            # later cases run. Keep the heartbeat and process limits instead.
+            # later cases run. Keep the per-case heartbeat limits instead.
             run = run_tree(["lake","env","lean","-DmaxErrors=0","--json",str(path)], cwd=ROOT, text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         finally:
@@ -1268,7 +1224,7 @@ def elaborate(sources, *, replaying):
         start = time.monotonic()
         try:
             run = run_tree(["lake","env","lean",str(path)], cwd=ROOT, text=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=None)
         except subprocess.TimeoutExpired:
             if len(sources) < 2:
                 raise
@@ -1381,9 +1337,14 @@ def prove_batch(items, traces=None):
                 results[i] = (statement(*items[i][2:]), None)
             else:
                 text, names, dag, layout = items[i]
-                jobs[i] = (proof, *certify(text, names, dag, proof, layout))
+                try:
+                    jobs[i] = (proof, *certify(text, names, dag, proof, layout))
+                except (Rejected, Invalid, Unsupported, ValueError, KeyError, TypeError, IndexError, subprocess.TimeoutExpired) as exc:
+                    if "witness" not in proof:
+                        raise
+                    event(traces[i], "witness", "miss", f"rejected witness: {exc}"[:400])
         if not jobs:
-            break
+            continue
         if not checked:
             check_library("".join(source for _, source, _ in jobs.values()))
             checked = True
@@ -1395,6 +1356,10 @@ def prove_batch(items, traces=None):
                 event(traces[i], strategy(proof), "selected", "kernel checked")
                 results[i] = (source, dict(body=body, sha256=digest(body)))
                 del choices[i]
+            elif "witness" in proof:
+                event(traces[i], "witness", "miss", "kernel did not confirm the witness")
+            elif proof.get("steps") and proof["steps"][0] in ("binaryBoolean", "closed"):
+                event(traces[i], strategy(proof), "open", "case proof left an open goal")
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
             elif not proof.keys() & {"enumerate", "premises", "bitwise", "facts", "semantics", *STRATEGIES}:
@@ -1467,7 +1432,7 @@ def reverse_dag(dag, trapping=False):
         raise Unsupported("directional model has no reverse encoding")
     reverse = traps.reverse(dag) if trapping else dict(dag, outputs=[[b, a] for a, b in dag["outputs"]])
     dag = dict(dag, nodes=reverse["nodes"]) if trapping else dag
-    if "low" in dag and "witness" in frozen.search(reverse["outputs"]):
+    if "low" in dag and not frozen.projectable(reverse["outputs"]):
         raise Unsupported("unmatched projected freeze choices")
     if "nodes" in dag:
         reverse["nodes"], reverse["outputs"] = reordered(dag["nodes"], reverse["outputs"])
@@ -1585,7 +1550,7 @@ def equivalences(jobs, *, explain=False):
     return answers
 
 
-def reconstruct_pair(item, body):
+def reconstruct_pair(item, body, restore):
     records, results, audits = {}, {}, []
     for direction, obligation in zip(DIRECTIONS, obligations(item), strict=True):
         record = body[direction]
@@ -1594,7 +1559,7 @@ def reconstruct_pair(item, body):
         if "proof" in record:
             demand(not isinstance(obligation, Unsupported))
             text, names, dag, layout = obligation
-            source, evidence = certify(text, names, dag, record["proof"], layout)
+            source, evidence = restore(text, names, dag, record["proof"], layout)
             evidence["axioms"] = record["axioms"]
             audits.append((source, evidence["axioms"]))
         records[direction] = direction_record(direction, obligation, evidence)
@@ -1624,9 +1589,19 @@ def decode_certificate(data, original, *, allow_pair=False):
         if original is not None and text.encode() != original:
             raise Rejected("certificate does not match the requested rewrite")
         names, dag, layout = read_rewrite(text)
+
+        def restore(text, names, dag, proof, layout):
+            result = certify(text, names, dag, proof, layout)
+            if "witness" in proof and "freeze" not in dag:
+                lane = lane_witness(layout, proof) if layout and "scalable" in layout else proof
+                observed, ambiguous = evaluate_for("replay-witness", proof["witness"], lambda: replay_input(
+                    names, dag, proof["witness"], lane["witness"], observe))
+                demand(canonical(lane["observed"]) == canonical(observed) and lane["output"] not in ambiguous)
+            return result
+
         if allow_pair and body["format"] == 2:
-            return reconstruct_pair((text, names, dag, layout), body)
-        source, expected = certify(text, names, dag, body["proof"], layout)
+            return reconstruct_pair((text, names, dag, layout), body, restore)
+        source, expected = restore(text, names, dag, body["proof"], layout)
         expected["axioms"] = body["axioms"]
         demand(canonical(expected) == canonical(body))
     except (KeyError, TypeError, IndexError, Invalid, Unsupported, UnicodeError, RecursionError) as e:

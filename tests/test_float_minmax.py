@@ -5,10 +5,9 @@ register that has no value (Phase 2.9, B3).
 MachineVerifier of llc on both sides of each pair. `Production` runs `gmir diff` and strict replay on each pair of
 float_minmax_cases.py. `Forgery` changes evidence and expects a rejection.
 """
-import itertools
 import json
-import random
-import re
+from pathlib import Path
+import tempfile
 import unittest
 
 import region_fixtures as fx
@@ -20,10 +19,9 @@ import region_float
 import region_float_search as search
 import region_program
 import region_replay
-from float_cases import boundary
 from float_format import FORMATS
 from float_minmax_cases import LIMIT, LIMITS, texts
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, run_lean
+from float_verdicts import PROVED, REFUTED, Forged, Verdicts, evident, run_lean, run_legal
 from float_wide_cases import EXTREMA
 from mode_cases import moded
 from region_core.exec import POISON
@@ -31,8 +29,6 @@ import test_region_fused
 
 CASES = float_minmax_cases.build()
 KINDS = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}
-MODES = [m for m in itertools.product(KINDS, KINDS) if m != ("ieee", "ieee")]      # (input, output)
-READINGS = [dict(zip(("zeros", "signaling", "obeyed"), x)) for x in itertools.product((False, True), repeat=3)]
 
 
 def graph(body, attribute=None):
@@ -49,47 +45,54 @@ def docs_of(name):
     return dict(old=graph(old, attribute), new=graph(new, attribute))
 
 
-def rows(rng, count):
-    """(format, opcode, constructor, operands, modes) with boundary patterns. The first operand is often subnormal."""
-    for f in FORMATS.values():
-        for name, op in float_wide.EXTREMA.items():
-            edge = boundary(f.name)
-            subnormal = [x for x in edge if f.subnormal(x)]
-            for k in range(count):
-                x, y = rng.choice(subnormal if k % 2 else edge), rng.choice(edge)
-                yield f, name, op, (x, y, y) if k % 4 < 2 else (y, x, x), rng.choice(MODES)
+def sites(f, op):
+    """Use the opposite normal operand so that the extremum returns the small operand."""
+    other = float_wide_cases.one(f.name) | (0 if op.startswith("min") else f.signbit)
+    tiny, negative = (1, other, other), (f.signbit | 1, other, other)
+    given, made = ("preservesign", "ieee"), ("ieee", "preservesign")
+    # Operands, modes, honors mode, choice, result, fixed, exact.
+    return {
+        "input_ignored": (tiny, given, False, 0, 1, None, None),
+        "input_flushed": (tiny, given, True, 0, 0, None, None),
+        "negative_zero": (negative, given, True, 0, f.signbit, None, None),
+        "sign_lost": (negative, ("positivezero", "ieee"), True, 0, 0, None, None),
+        "output_kept": (tiny, made, True, 0, 1, 1, None),
+        "output_flushed": (tiny, made, True, 2 << f.coins, 0, None, None),
+        "equal_normals": ((other,) * 3, made, True, 0, other, other, other),
+    }
 
 
 class Semantics(unittest.TestCase):
-    """The Python tables of the product against float_model.py, which shares no code with them."""
-
     def test_each_result_in_each_reading(self):
-        changed = 0
-        for f, name, op, xs, modes in rows(random.Random(1), 120):
-            every = []
-            for reading in READINGS:
-                pair = modes[::-1]      # `Target` has the output mode first.
-                target = float_model.Target(base=pair, single=pair, **reading)
-                want = set(float_model.wide(name, f.name, xs[:2], target))
-                every.append(want)
-                found = {float_wide.run(op, f, xs, n, modes, **reading) for n in float_wide.choices(op, f, xs, modes)}
-                self.assertEqual(found, want, (name, f.name, [hex(x) for x in xs], modes, reading))
-            found = {float_wide.permitted(op, f, xs, n, modes) for n in float_wide.choices(op, f, xs, modes)} - {None}
-            self.assertEqual(found, set.intersection(*every), (name, f.name, [hex(x) for x in xs], modes))
-            exact, union = float_wide.exact(op, f, xs, modes), set.union(*every)
-            self.assertEqual(exact, next(iter(union)) if len(union) == 1 else None)
-            changed += every[0] != every[1]
-        self.assertGreater(changed, 300)
+        for f in FORMATS.values():
+            for name, op in float_wide.EXTREMA.items():
+                for purpose, (xs, modes, obeyed, n, value, fixed, exact) in sites(f, op).items():
+                    with self.subTest(format=f.name, op=name, case=purpose):
+                        target = float_model.Target(base=modes[::-1], single=modes[::-1], obeyed=obeyed)
+                        self.assertIn(value, float_model.wide(name, f.name, xs[:2], target))
+                        self.assertEqual(float_wide.run(op, f, xs, n, modes, obeyed=obeyed), value)
+                        self.assertEqual(float_wide.permitted(op, f, xs, n, modes), fixed)
+                        self.assertEqual(float_wide.exact(op, f, xs, modes), exact)
 
     def test_the_expected_verdicts(self):
-        """Each expected verdict, by an executor that has no code of the product. An open pair depends on `flush-minmax`."""
+        entry = {"$vgpr0": 0x3f800000, "$vgpr1": 0xbf800000, "$vgpr2": 0}
         for name, (_, old, new, want, attribute) in CASES.items():
             with self.subTest(name):
-                if want in (PROVED, REFUTED) or name in LIMITS:
-                    self.assertEqual(float_model.verdict(old, new, attribute), LIMITS.get(name, want))
-                elif want is None:
-                    self.assertIsNone(float_model.verdict(old, new, attribute))
-                    self.assertTrue(float_model.depends(old, new, "obeyed", attribute))
+                if name.startswith("fmad_lack"):
+                    # The fused instruction uses one for both reads. Only the split side
+                    # of lack_split reads zero for the factor and one for the addend.
+                    def result(lines):
+                        factor = 0 if name == "fmad_lack_split" else 0x3f800000
+                        picks = {("%3", "%0"): factor, ("%4", "%0"): 0x3f800000}
+                        return float_model.outcomes(lines, entry, float_model.Target(), undef=picks)
+                    self.assertEqual(float_model.permits(result(old), result(new)), LIMITS.get(name, want) == PROVED)
+                elif want in (PROVED, REFUTED, None):
+                    direct = float_model.allows(old, new, entry, float_model.target_for(attribute))
+                    flushed = float_model.allows(old, new, entry, float_model.target_for(attribute, obeyed=True))
+                    if want is None:
+                        self.assertNotEqual(direct, flushed)
+                    else:
+                        self.assertEqual((direct, flushed), (want == PROVED,) * 2)
 
     def test_the_cases_are_complete(self):
         """Each of the eight operations has a proof, a refutation and an open pair in a mode."""
@@ -150,49 +153,42 @@ class Import(unittest.TestCase):
 
 class Search(unittest.TestCase):
     def test_a_site_has_each_result(self):
-        """The symbolic results of a site cover each result with a choice number, in each reading."""
-        for f, _, op, xs, modes in rows(random.Random(3), 30):
-            inst = ("wideIn", *modes, op, f.name, f.width, 3, 0, 1, 2)
-            for coin in (None, 0, 1, 2 << f.coins, 3 << f.coins | 1):
-                patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, coin) if v != POISON]
-                for reading in READINGS:
-                    for n in float_wide.choices(op, f, xs, modes) if coin is None else (coin,):
-                        value = float_wide.run(op, f, xs, n, modes, **reading)
+        for f in FORMATS.values():
+            for op in float_wide.EXTREMA.values():
+                for purpose, (xs, modes, _, n, value, _, _) in sites(f, op).items():
+                    inst = ("wideIn", *modes, op, f.name, f.width, 3, 0, 1, 2)
+                    for coin in (None, n):
+                        patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, coin) if v != POISON]
                         self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                        (inst, [hex(x) for x in xs], hex(value)))
+                                        (inst, purpose, coin))
 
-    def test_no_counterexample_for_a_pair_that_is_correct_in_a_reading(self):
-        tested = 0
-        for name, (_, old, _, want, _) in CASES.items():
-            if want in (PROVED, None) or LIMITS.get(name) == PROVED:
-                sides = region_program.programs(docs_of(name))
-                inputs = [(r, 32) for r in sorted(set(re.findall(r"= COPY (\$\w+)", "\n".join(old))))]
-                with self.subTest(name):
-                    self.assertIsNone(search.find_refutation(sides["old"], sides["new"], inputs, count=8))
-                    tested += 1
-        self.assertGreater(tested, 100)
 
+@fx.real_library_check
+class NaN(unittest.TestCase):
     def test_the_nan_of_each_operand(self):
         """The unchanged NaN of the third operand separates two results. The old side has only the first NaN."""
         code = [f"%{k}:_(f32) = G_FCONSTANT float f0x{x:08X}" for k, x in enumerate((0x7fc00001, 0x3f800000, 0x7fc00004, 0x7f800005))]
         old, new = ([*code, f"%4:_(f32) = G_FMA {args}", "$vgpr0 = COPY %4(f32)"] for args in ("%0, %1, %1", "%0, %2, %3"))
-        sides = region_program.programs(dict(old=graph(old), new=graph(new)))
-        self.assertIsNotNone(search.find_refutation(sides["old"], sides["new"], []))
+        name = "third_nan"
+        case = (), old, new, REFUTED, None
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, manifests = run_legal(Path(tmp) / "nan", texts({name: case}))
+            again, = manifests
+            evident(self, name, case, rows[name], again, REFUTED)
 
 
 class Lean(unittest.TestCase):
     def test_the_python_results_are_the_lean_results(self):
-        rng, tests = random.Random(9), []
-        for f, _, op, xs, modes in rows(rng, 16):
-            lean = f"(FPWide.extremeIn {' '.join(KINDS[m] for m in modes)} .{op} {f.lean})"
-            args, reading = " ".join(map(str, xs)), rng.choice(READINGS)
-            n = rng.choice(list(float_wide.choices(op, f, xs, modes)))
-            env = ", ".join(f"{'flushed' if k == 'obeyed' else k} := {str(v).lower()}" for k, v in reading.items())
-            tests.append(f"({lean}.run {{ FPEnv.none with {env} }} {args} {n} == {float_wide.run(op, f, xs, n, modes, **reading)})")
-            for call, value in ((f"{lean}.fixed {args} {n}", float_wide.permitted(op, f, xs, n, modes)),
-                                (f"{lean}.exact {args}", float_wide.exact(op, f, xs, modes))):
-                tests.append(f"({call} == {'none' if value is None else f'some {value}'})")
-        self.assertEqual(len(tests), 4 * 8 * 16 * 3)
+        tests = []
+        for f in FORMATS.values():
+            for op in float_wide.EXTREMA.values():
+                for xs, modes, obeyed, n, result, fixed, exact in sites(f, op).values():
+                    lean = f"(FPWide.extremeIn {' '.join(KINDS[m] for m in modes)} .{op} {f.lean})"
+                    args = " ".join(map(str, xs))
+                    env = f"{{ FPEnv.none with flushed := {str(obeyed).lower()} }}"
+                    tests.append(f"({lean}.run {env} {args} {n} == {result})")
+                    for call, value in ((f"{lean}.fixed {args} {n}", fixed), (f"{lean}.exact {args}", exact)):
+                        tests.append(f"({call} == {'none' if value is None else f'some {value}'})")
         run_lean(self, text="import GMIR.FPWideRules\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(tests[k:k + 100])}] : List Bool).all id = true := by decide +kernel\n" for k in range(0, len(tests), 100)))
 
@@ -206,6 +202,16 @@ class Production(Verdicts, unittest.TestCase):
     cases, shards = CASES, 6
     texts = staticmethod(texts)
 
+    def test_no_counterexample_for_a_pair_that_is_correct_in_a_reading(self):
+        tested = 0
+        for name, (_, old, _, want, _) in CASES.items():
+            if want in (PROVED, None) or LIMITS.get(name) == PROVED:
+                with self.subTest(name):
+                    self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                    self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
+                    tested += 1
+        self.assertGreater(tested, 100)
+
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none. Strict replay gives the same answer."""
         self.assertEqual(set(self.rows), set(CASES))
@@ -213,7 +219,24 @@ class Production(Verdicts, unittest.TestCase):
             names = [n for n, c in CASES.items() if c[3] == want]
             self.assertEqual(len(names), count, want)
             self.decided(want, *names)
-        self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
+        for name, (_, old, _, reason, _) in CASES.items():
+            if reason in (PROVED, REFUTED):
+                continue
+            row, again = self.rows[name], self.replays[name]
+            if not (reason or "").startswith("fp-environment") or row["reason"] != "unmodeled-opcode":
+                self.refused(name)
+                continue
+            with self.subTest(name):
+                # The two constants or negations precede the operation with the mode gap.
+                self.assertEqual((row["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2)
+                self.assertNotIn((row["function"] or {}).get("status"), (PROVED, REFUTED))
+                self.assertFalse(again.get("function"))
+                start = 0 if "G_FCONSTANT" in old[0] else 3
+                first, second, mode = row["gaps"][:3]
+                for k, gap in enumerate((first, second), start):
+                    self.assertEqual((gap["old"], gap["name"]), (f"bb.0/{k}", "unmodeled-opcode"))
+                self.assertEqual((mode["old"], mode["blocks"]), (f"bb.0/{start + 2}", "function"))
+                self.assertTrue(mode["name"].startswith(reason), mode)
 
     def test_the_rules(self):
         for name, rules in dict(fminimum_mode_two={"foldWide"}, fminimum_mode_same={"site"}, fminnum_mode_relaxed_flush={"relax"},

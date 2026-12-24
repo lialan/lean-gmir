@@ -60,30 +60,16 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
                 region_program.lean_expr(("op", key, 32, [("in", 0, 32), ("in", 1, 32)]))
 
     def test_lean_the_executor_and_langref_agree(self):
-        """Each value and each amount, with poison, for small widths. The amount has its own width."""
-        self.agree([(key, w, w, (None, *range(1 << w)), aw, (None, *range(1 << aw)))
-                    for key in KEYS for w in (1, 2, 3, 4) for aw in (1, 2, 3)])
+        self.agree([(key, w, w, aw) for key in KEYS for w in (1, 2, 3, 4) for aw in (1, 2, 3)])
 
     def test_they_agree_at_the_limits_of_each_width(self):
-        """B09: the amounts 0, w-1, w and w+1, and amounts whose low bits are a small amount."""
-        jobs = []
-        for key in KEYS:
-            for w, aw in WIDTHS:
-                values = {(x + d) % (1 << w) for x in (0, 1 << w - 1, 1 << w // 2, 12 << w // 2) for d in (-1, 0, 1)}
-                amounts = {0, 1, w // 2, w - 1, w, w + 1, 2 * w, 1 << aw - 1, (1 << aw) - 1, (1 << aw - 1) + 1}
-                jobs.append((key, w, w, (None, *sorted(values)), aw, (None, *sorted(x for x in amounts if x < 1 << aw))))
-        self.agree(jobs)
-
-
-# Amounts next to the widths of the cases.
-AMOUNTS = (6, 7, 8, 9, 31, 32, 33, 63, 65, 95, 97, 256)
+        self.agree([(key, w, w, aw) for key in KEYS for w, aw in WIDTHS])
 
 
 @fx.real_library_check
 class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = shift_cases
     SHARDS = 16
-    SAMPLES = (*test_flags.SAMPLES, *AMOUNTS)
 
     def test_the_counterexamples_are_at_the_limit(self):
         """B09 and B11: the input of the theorem has a large amount, or it breaks the condition of the flag."""

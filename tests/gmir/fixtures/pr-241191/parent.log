@@ -1,0 +1,504 @@
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shl_and_positive_control: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0, $sgpr1
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = COPY $sgpr1
+  %2:_(s32) = G_CONSTANT i32 2
+  %3:_(s32) = G_SHL %0:_, %2:_(s32)
+  %4:_(s32) = G_AND %3:_, %1:_
+  %5:_(s32) = G_SHL %4:_, %2:_(s32)
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function shl_and_positive_control.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shl_and_positive_control: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0, $sgpr1
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = COPY $sgpr1
+  %2:_(s32) = G_CONSTANT i32 2
+  %6:_(s32) = G_CONSTANT i32 4
+  %7:_(s32) = G_SHL %0:_, %6:_(s32)
+  %8:_(s32) = G_SHL %1:_, %2:_(s32)
+  %5:_(s32) = G_AND %7:_, %8:_
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function shl_and_positive_control.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_and_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 1073741820
+  %3:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %4:_(s32) = G_AND %3:_, %2:_
+  %5:_(s32) = G_USHLSAT %4:_, %1:_(s32)
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_and_1.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_and_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 1073741820
+  %6:_(s32) = G_CONSTANT i32 4
+  %7:_(s32) = G_USHLSAT %0:_, %6:_(s32)
+  %8:_(s32) = G_USHLSAT %2:_, %1:_(s32)
+  %5:_(s32) = G_AND %7:_, %8:_
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_and_1.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_and_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 5
+  %2:_(s32) = G_CONSTANT i32 536870880
+  %3:_(s32) = G_CONSTANT i32 3
+  %4:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_AND %4:_, %2:_
+  %6:_(s32) = G_USHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_and_2.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_and_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 536870880
+  %3:_(s32) = G_CONSTANT i32 3
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(s32) = G_USHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_USHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_AND %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_and_2.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_and_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 3
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %4:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_AND %4:_, %2:_
+  %6:_(s32) = G_USHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_and_3.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_and_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %7:_(s32) = G_CONSTANT i32 19
+  %8:_(s32) = G_USHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_USHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_AND %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_and_3.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_or_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 -1073741821
+  %3:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %4:_(s32) = G_OR %3:_, %2:_
+  %5:_(s32) = G_USHLSAT %4:_, %1:_(s32)
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_or_1.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_or_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 -1073741821
+  %6:_(s32) = G_CONSTANT i32 4
+  %7:_(s32) = G_USHLSAT %0:_, %6:_(s32)
+  %8:_(s32) = G_USHLSAT %2:_, %1:_(s32)
+  %5:_(s32) = G_OR %7:_, %8:_
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_or_1.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_or_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 5
+  %2:_(s32) = G_CONSTANT i32 -536870881
+  %3:_(s32) = G_CONSTANT i32 3
+  %4:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_OR %4:_, %2:_
+  %6:_(s32) = G_USHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_or_2.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_or_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 -536870881
+  %3:_(s32) = G_CONSTANT i32 3
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(s32) = G_USHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_USHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_OR %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_or_2.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_or_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 3
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %4:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_OR %4:_, %2:_
+  %6:_(s32) = G_USHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_or_3.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_or_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %7:_(s32) = G_CONSTANT i32 19
+  %8:_(s32) = G_USHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_USHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_OR %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_or_3.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_xor: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 3
+  %2:_(s32) = G_CONSTANT i32 43690
+  %3:_(s32) = G_CONSTANT i32 5
+  %4:_(s32) = G_USHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_XOR %4:_, %2:_
+  %6:_(s32) = G_USHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_xor.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function ushlsat_xor: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 43690
+  %3:_(s32) = G_CONSTANT i32 5
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(s32) = G_USHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_USHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_XOR %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function ushlsat_xor.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_and_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 1073741820
+  %3:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %4:_(s32) = G_AND %3:_, %2:_
+  %5:_(s32) = G_SSHLSAT %4:_, %1:_(s32)
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_and_1.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_and_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 1073741820
+  %6:_(s32) = G_CONSTANT i32 4
+  %7:_(s32) = G_SSHLSAT %0:_, %6:_(s32)
+  %8:_(s32) = G_SSHLSAT %2:_, %1:_(s32)
+  %5:_(s32) = G_AND %7:_, %8:_
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_and_1.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_and_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 5
+  %2:_(s32) = G_CONSTANT i32 536870880
+  %3:_(s32) = G_CONSTANT i32 3
+  %4:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_AND %4:_, %2:_
+  %6:_(s32) = G_SSHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_and_2.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_and_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 536870880
+  %3:_(s32) = G_CONSTANT i32 3
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(s32) = G_SSHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_SSHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_AND %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_and_2.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_and_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 3
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %4:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_AND %4:_, %2:_
+  %6:_(s32) = G_SSHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_and_3.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_and_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %7:_(s32) = G_CONSTANT i32 19
+  %8:_(s32) = G_SSHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_SSHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_AND %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_and_3.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_or_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 -1073741821
+  %3:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %4:_(s32) = G_OR %3:_, %2:_
+  %5:_(s32) = G_SSHLSAT %4:_, %1:_(s32)
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_or_1.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_or_1: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 2
+  %2:_(s32) = G_CONSTANT i32 -1073741821
+  %6:_(s32) = G_CONSTANT i32 4
+  %7:_(s32) = G_SSHLSAT %0:_, %6:_(s32)
+  %8:_(s32) = G_SSHLSAT %2:_, %1:_(s32)
+  %5:_(s32) = G_OR %7:_, %8:_
+  $sgpr0 = COPY %5:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_or_1.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_or_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 5
+  %2:_(s32) = G_CONSTANT i32 -536870881
+  %3:_(s32) = G_CONSTANT i32 3
+  %4:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_OR %4:_, %2:_
+  %6:_(s32) = G_SSHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_or_2.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_or_2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 -536870881
+  %3:_(s32) = G_CONSTANT i32 3
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(s32) = G_SSHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_SSHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_OR %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_or_2.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_or_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 3
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %4:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_OR %4:_, %2:_
+  %6:_(s32) = G_SSHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_or_3.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_or_3: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 65536
+  %3:_(s32) = G_CONSTANT i32 16
+  %7:_(s32) = G_CONSTANT i32 19
+  %8:_(s32) = G_SSHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_SSHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_OR %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_or_3.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_xor: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 3
+  %2:_(s32) = G_CONSTANT i32 43690
+  %3:_(s32) = G_CONSTANT i32 5
+  %4:_(s32) = G_SSHLSAT %0:_, %1:_(s32)
+  %5:_(s32) = G_XOR %4:_, %2:_
+  %6:_(s32) = G_SSHLSAT %5:_, %3:_(s32)
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_xor.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function sshlsat_xor: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %2:_(s32) = G_CONSTANT i32 43690
+  %3:_(s32) = G_CONSTANT i32 5
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(s32) = G_SSHLSAT %0:_, %7:_(s32)
+  %9:_(s32) = G_SSHLSAT %2:_, %3:_(s32)
+  %6:_(s32) = G_XOR %8:_, %9:_
+  $sgpr0 = COPY %6:_(s32)
+  SI_RETURN_TO_EPILOG implicit $sgpr0
+
+# End machine code for function sshlsat_xor.

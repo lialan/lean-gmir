@@ -11,7 +11,7 @@ the upper half of an i32 value (`class_bfloat` and `units_bfloat` in GMIR/FPComp
 makes these keys, so an operation that region_float.py did not read has no meaning.
 
 This module imports no other module. region_program.py uses `shape` and `lean`, region_semantics.py uses
-`function` and region-core uses `corners`.
+`function`.
 """
 import re
 
@@ -45,7 +45,7 @@ def lean(key, texts):
     return f".fpClass {int(extra)} {texts[0]}"
 
 
-# Execution. The results are untrusted: tests and searches use them, a proof never does.
+# Execution. The results are untrusted: tests use them, a proof never does.
 
 
 def class_bit(x, w):
@@ -85,23 +85,3 @@ def function(key, widths, out):
         return lambda x: int(class_bit(x, w) & mask != 0)
     sign, v = 1 << (w - 1), widths[1]
     return lambda x, y: x & (sign - 1) | (sign if y >> (v - 1) else 0)
-
-
-def boundary(w, f):
-    """One pattern or more of each class, and 1 and -1."""
-    sign, top = 1 << (w - 1), ((1 << (w - 1 - f)) - 1) << f
-    one = top >> 1 & ~((1 << f) - 1)
-    magnitudes = (0, 1, (1 << f) - 1, 1 << f, one, top - 1, top, top | 1, top | 1 << (f - 1))
-    return [m | s for m in magnitudes for s in (0, sign)]
-
-
-def corners(key, types):
-    """Patterns that show a difference between two operations. An i32 value can also have a `bf16` value."""
-    if not known(key):
-        return []
-    found = []
-    for w in sorted({int(t[1:]) for t in types if re.fullmatch("i(16|32|64)", t)}):
-        found += boundary(w, FRACTION[w])
-        if w == 32:
-            found += boundary(16, 7)
-    return found

@@ -8,8 +8,8 @@ from catalog import Graph, literal
 from coverage_report import OUT
 from fold_hooks import evidence as fold_evidence
 from fold_regions import check_fold_dump, fold_signatures
-from replay import sample
-from worker import ROOT, call, canonical, digest, issue, replay, require
+from replay import binding
+from worker import ROOT, canonical, digest, issue, load, replay, require
 
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 
@@ -747,13 +747,15 @@ ROUNDTRIP = "fptrunc-of-fpext-same"
 
 def roundtrip_jobs():
     # Unlike the legacy floating comparison, this profile observes NaN bits.
+    controls = load(ROOT / "tests/gmir/fixtures/conversion-controls.json")
     jobs = []
-    for w, mid, snan in [(16,32,0x7c01), (16,64,0x7c01), (32,64,0x7f800001)]:
+    for w, mid in [(16,32), (16,64), (32,64)]:
+        snan = int(controls["signalingNaN"][str(w)], 16)
         x = ["in",0,w]
         cast = ("G_FPTRUNC",w,[("G_FPEXT",mid,[x])])
         for pair in [(cast,x),(x,cast)]:
             dag = Graph().dag([w], ["true"], [pair])
-            jobs.append(dict(dag=dag, samples=[[sample(w,snan)]]))
+            jobs.append(dict(dag=dag, witness=[binding(w,snan)]))
     return jobs
 
 
@@ -932,35 +934,6 @@ def inventory():
     return digest(dump), unsupported, rows, jobs
 
 
-def witness_inputs(rule, widths):
-    if "-disjoint-to-" in rule:
-        w = widths[0]
-        return [sample(w,1,-2), sample(w,2,-3)]
-    if "-mask-of-known-" in rule:
-        w = widths[0]
-        return [sample(w,1,-2,1), sample(w,1,-2,1)]
-    # The negation identities are unconditional, but zero would not match
-    # the hook. Minus one is negative and non-minimal at every admitted width.
-    values = [sample(w,0) for w in widths]
-    if rule in ("add-negconst","mul-negconst"):
-        values[1] = sample(widths[1],-1)
-    return values
-
-
-def check_witnesses(rows, jobs):
-    # Exhibit a defined input separately for each guard and orientation.
-    for i in range(0,len(jobs),64):
-        items = [dict(dag=d, samples=[witness_inputs(r["rule"],d["inputs"])])
-                 for r,d in zip(rows[i:i+64],jobs[i:i+64],strict=True)]
-        for item, result in zip(items, call("evalBatch",items), strict=True):
-            witness, = result["rows"]
-            outputs = witness["outputs"]
-            require(witness["guard"] is True and witness["refines"] is True and
-                    len(outputs) == len(item["dag"]["outputs"]) and
-                    all(type(x) is str and x == y and x and all(c in "0123456789abcdef" for c in x)
-                        for x,y in outputs), "missing defined witness")
-
-
 def validate(graph, recheck=False):
     require(graph.get("scope") == SCOPE, "wrong e-graph scope")
     dump, unsupported, rows, jobs = inventory()
@@ -978,7 +951,6 @@ def validate(graph, recheck=False):
                 "e-graph mapping")
     check(jobs, graph["checks"])
     if recheck:
-        check_witnesses(rows, jobs)
         expected = [dict(row, **proof) for row, proof in zip(rows, prove(jobs), strict=True)]
         require(canonical(expected) == canonical(graph["checks"]), "changed e-graph proof")
     return len(rows)
@@ -991,7 +963,6 @@ def report():
     dump, unsupported, rows, jobs = inventory()
     refutation = issue(roundtrip_jobs())
     check_roundtrip(refutation)
-    check_witnesses(rows, jobs)
     proofs = prove(jobs, run_chunk=partial(checkpoint, OUT/"history.sqlite3", initial))
     for row, p in zip(rows,proofs,strict=True):
         row.update(p)

@@ -63,8 +63,8 @@ def count_mask_variants():
     base = [frozen("count-mask", w) for w in ("before", "after")]
     v = {"cm": base}
     # Each side gets its own register permutation.
-    v["cm_renamed"] = [frozen("count-mask", w, rename=fx.permutation(text(base[k]), seed=3 + k))
-                       for k, w in enumerate(("before", "after"))]
+    v["cm_renamed"] = [frozen("count-mask", "before", rename=lambda r: 2 * r + 1),
+                       frozen("count-mask", "after", rename=lambda r: 2 * r)]
     # The new decrement as `G_SUB x, 1` (the fixture has `G_ADD x, -1`).
     v["cm_new_sub"] = [base[0], [s.replace("G_CONSTANT i32 -1", "G_CONSTANT i32 1").replace("G_ADD %5, %13", "G_SUB %5, %13")
                                  for s in base[1]]]
@@ -409,7 +409,7 @@ class RD06(unittest.TestCase):
         self.assertLessEqual(set(KINDS), set(seen), seen)
         # Each kind comes from its own cause.
         self.assertIn(("rd01_one_consumer", "expand"), seen["need-weaker-interface"])
-        self.assertIn(("rd01_one_consumer", "rank-port"), seen["try-other-cut"])
+        self.assertIn(("rd01_one_consumer", "prove"), seen["try-other-cut"])
         # The loop that can run forever needs a rank that nothing gives.
         self.assertIn(("spin", "compose"), seen["need-stronger-fact"])
         self.assertIn("missing-rank", report("total")["spin"]["function"]["reason"])

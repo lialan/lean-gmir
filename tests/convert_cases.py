@@ -1,6 +1,6 @@
 """MIR pairs and tables for 29C01 to 29C07. The expected results come from LangRef.md, before any run.
 
-`ROWS` has single conversions: (operation, FP format, integer width, operand, result). The result None is poison.
+`ROWS` has single conversions (purpose, operation, FP format, integer width, operand, result). The result None is poison.
 `CASES` maps a name to (IDs of docs/phase29/ledger.json, old body, new body, expected), as in float_cases.py. `expected` is
 PROVED, REFUTED, the start of the reason for "no verdict", or None for a correct pair that gets no verdict (`OPEN`).
 """
@@ -150,45 +150,84 @@ LIMITS = [
     ("S", 64, "f64", 0x43DFFFFFFFFFFFFF, (1 << 63) - 1024, 0x43E0000000000000), ("S", 64, "f64", 0xC3E0000000000000, -(1 << 63), 0xC3E0000000000001),
     ("U", 64, "f64", 0x43EFFFFFFFFFFFFF, (1 << 64) - 2048, 0x43F0000000000000), ("U", 64, "f64", 0xBFEFFFFFFFFFFFFF, 0, 0xBFF0000000000000)]
 ROWS = [
-    # 29C04. Truncation toward zero, and the two zeros
-    ("G_FPTOSI", "f32", 32, 0x3FE00000, 1), ("G_FPTOSI", "f32", 32, 0xBFE00000, -1),        # 1.75, -1.75
-    ("G_FPTOUI", "f32", 32, 0x3FE00000, 1), ("G_FPTOUI", "f32", 32, 0xBFE00000, None),
-    ("G_FPTOSI", "f32", 32, 0x80000000, 0), ("G_FPTOUI", "f32", 32, 0x80000000, 0),         # -0
-    ("G_FPTOUI", "f32", 32, 0xBF000000, 0), ("G_FPTOUI", "f16", 16, 0xB800, 0), ("G_FPTOUI", "f64", 32, 0xBFE0000000000000, 0),
-    ("G_FPTOSI", "f32", 8, 0x42FF0000, 127), ("G_FPTOSI", "f32", 8, 0xC3008000, -128),      # 127.5, -128.5
-    ("G_FPTOUI", "f32", 32, 0xBF7FFFFF, 0), ("G_FPTOUI", "f32", 32, 0xBF800000, None),              # the value above -1, and -1
-    ("G_FPTOSI", "f64", 32, 0x41DFFFFFFFE00000, 2147483647),
-    ("G_FPTOUI", "f16", 16, 0x7BFF, 65504), ("G_FPTOSI", "f16", 32, 0x7BFF, 65504), ("G_FPTOSI", "f16", 16, 0xF800, -32768),
-    ("G_FPTOSI", "bf16", 32, 0x3FE0, 1), ("G_FPTOSI", "bf16", 32, 0x3C00, 0), ("G_FPTOSI", "bf16", 16, 0xC700, -32768),
-    *(row for s, w, f, last, result, first in LIMITS for row in ((f"G_FPTO{s}I", f, w, last, result), (f"G_FPTO{s}I", f, w, first, None))),
-    *((op, f, 32, x, None) for op in ("G_FPTOSI", "G_FPTOUI") for f, values in SPECIAL.items() for x in values),
-    # 29C05. 300 and -200 separate the limit from the low bits (44 and 56).
-    ("G_FPTOSI_SAT", "f32", 8, 0x43960000, 127), ("G_FPTOSI_SAT", "f32", 8, 0xC3480000, -128),
-    ("G_FPTOUI_SAT", "f32", 8, 0x43960000, 255), ("G_FPTOUI_SAT", "f32", 8, 0xC3480000, 0),
-    ("G_FPTOSI_SAT", "f32", 8, 0x42FE0000, 127), ("G_FPTOSI_SAT", "f32", 8, 0xC3000000, -128),
-    ("G_FPTOUI_SAT", "f32", 8, 0x437F0000, 255), ("G_FPTOUI_SAT", "f32", 8, 0xBF000000, 0),
-    *((f"G_FPTO{s}I_SAT", f, w, x, r) for f, (plus, minus, quiet, signaling) in SPECIAL.items() for w in (8, 16, 32, 64) for s in "SU"
-      for x, r in ((plus, (1 << w - 1) - 1 if s == "S" else (1 << w) - 1), (minus, -(1 << w - 1) if s == "S" else 0), (quiet, 0),
-                   (signaling, 0))),
-    # 29C06. The first integers without an exact value, ties to even, and one pattern with two values.
-    ("G_SITOFP", "f32", 32, 1 << 24, 0x4B800000), ("G_SITOFP", "f32", 32, (1 << 24) + 1, 0x4B800000),
-    ("G_SITOFP", "f32", 32, (1 << 24) + 2, 0x4B800001), ("G_SITOFP", "f32", 32, (1 << 24) + 3, 0x4B800002),
-    ("G_SITOFP", "f32", 32, -8, 0xC1000000), ("G_SITOFP", "f32", 32, -(1 << 24) - 1, 0xCB800000),
-    ("G_UITOFP", "f32", 32, (1 << 24) + 1, 0x4B800000),
-    ("G_SITOFP", "f64", 64, 1 << 53, 0x4340000000000000), ("G_SITOFP", "f64", 64, (1 << 53) + 1, 0x4340000000000000),
-    ("G_SITOFP", "f64", 64, (1 << 53) + 2, 0x4340000000000001), ("G_SITOFP", "f64", 64, -(1 << 53) - 1, 0xC340000000000000),
-    ("G_SITOFP", "f64", 64, -(1 << 53) - 3, 0xC340000000000002),
-    ("G_SITOFP", "f32", 32, -1, 0xBF800000), ("G_UITOFP", "f32", 32, -1, 0x4F800000),
-    ("G_SITOFP", "f64", 8, -1, 0xBFF0000000000000), ("G_UITOFP", "f64", 8, -1, 0x406FE00000000000),
-    ("G_SITOFP", "f16", 16, 2049, 0x6800), ("G_SITOFP", "f16", 16, 2051, 0x6802), ("G_SITOFP", "f16", 16, -32768, 0xF800),
-    ("G_UITOFP", "f16", 32, 65519, 0x7BFF), ("G_UITOFP", "f16", 32, 65520, 0x7C00), ("G_SITOFP", "f16", 32, -65520, 0xFC00),
-    ("G_SITOFP", "bf16", 16, 257, 0x4380), ("G_SITOFP", "bf16", 16, 259, 0x4382), ("G_UITOFP", "bf16", 8, 255, 0x437F),
-    ("G_SITOFP", "bf16", 8, -128, 0xC300), ("G_UITOFP", "bf16", 24, (1 << 24) - 1, 0x4B80),
-    # 2^24 + 2^16 + 1 is above the point between two bf16 values, and binary32 rounds it to that point.
-    ("G_SITOFP", "bf16", 32, 0x1010001, 0x4B81), ("G_UITOFP", "bf16", 64, 0x1010001, 0x4B81), ("G_SITOFP", "bf16", 32, -0x1010001, 0xCB81),
-    ("G_SITOFP", "bf16", 32, 0x1010000, 0x4B80), ("G_SITOFP", "bf16", 32, 0x100FFFF, 0x4B80), ("G_UITOFP", "bf16", 64, -1, 0x5F80),
-    *((op, f, w, 0, 0) for op in ("G_SITOFP", "G_UITOFP") for f in WIDTH for w in (8, 16, 32)),
-    ("G_SITOFP", "f32", 1, 1, 0xBF800000), ("G_UITOFP", "f32", 1, 1, 0x3F800000)]
+    # 29C04. Truncate toward zero before testing representability.
+    ("positive_fraction", "G_FPTOSI", "f32", 32, 0x3FE00000, 1),
+    ("negative_fraction", "G_FPTOSI", "f32", 32, 0xBFE00000, -1),
+    ("unsigned_fraction", "G_FPTOUI", "f32", 32, 0x3FE00000, 1),
+    ("negative_unsigned_poison", "G_FPTOUI", "f32", 32, 0xBFE00000, None),
+    ("negative_zero", "G_FPTOSI", "f32", 32, 0x80000000, 0),
+    ("negative_zero", "G_FPTOUI", "f32", 32, 0x80000000, 0),
+    ("negative_half", "G_FPTOUI", "f32", 32, 0xBF000000, 0),
+    ("negative_half", "G_FPTOUI", "f16", 16, 0xB800, 0),
+    ("negative_half", "G_FPTOUI", "f64", 32, 0xBFE0000000000000, 0),
+    ("truncate_positive_limit", "G_FPTOSI", "f32", 8, 0x42FF0000, 127),
+    ("truncate_negative_limit", "G_FPTOSI", "f32", 8, 0xC3008000, -128),
+    ("negative_fraction_above_minus_one", "G_FPTOUI", "f32", 32, 0xBF7FFFFF, 0),
+    ("minus_one_poison", "G_FPTOUI", "f32", 32, 0xBF800000, None),
+    ("signed_maximum", "G_FPTOSI", "f64", 32, 0x41DFFFFFFFE00000, 2147483647),
+    ("largest_finite", "G_FPTOUI", "f16", 16, 0x7BFF, 65504),
+    ("largest_finite", "G_FPTOSI", "f16", 32, 0x7BFF, 65504),
+    ("signed_minimum", "G_FPTOSI", "f16", 16, 0xF800, -32768),
+    ("truncate_positive_fraction", "G_FPTOSI", "bf16", 32, 0x3FE0, 1),
+    ("below_one", "G_FPTOSI", "bf16", 32, 0x3C00, 0),
+    ("signed_minimum", "G_FPTOSI", "bf16", 16, 0xC700, -32768),
+    *((purpose, f"G_FPTO{s}I", f, w, x, want) for s, w, f, last, result, first in LIMITS
+      for purpose, x, want in (("last_representable", last, result), ("first_poison", first, None))),
+    *((purpose, op, f, 32, x, None) for op in ("G_FPTOSI", "G_FPTOUI") for f, (plus, minus, quiet, signaling) in SPECIAL.items()
+      for purpose, x in (("positive_infinity", plus), ("negative_infinity", minus), ("quiet_nan", quiet), ("signaling_nan", signaling))),
+    # 29C05. Saturation clamps 300 and -200 instead of retaining their low bits.
+    ("clamp_high", "G_FPTOSI_SAT", "f32", 8, 0x43960000, 127),
+    ("clamp_low", "G_FPTOSI_SAT", "f32", 8, 0xC3480000, -128),
+    ("clamp_high", "G_FPTOUI_SAT", "f32", 8, 0x43960000, 255),
+    ("clamp_low", "G_FPTOUI_SAT", "f32", 8, 0xC3480000, 0),
+    ("exact_high", "G_FPTOSI_SAT", "f32", 8, 0x42FE0000, 127),
+    ("exact_low", "G_FPTOSI_SAT", "f32", 8, 0xC3000000, -128),
+    ("exact_high", "G_FPTOUI_SAT", "f32", 8, 0x437F0000, 255),
+    ("negative_half", "G_FPTOUI_SAT", "f32", 8, 0xBF000000, 0),
+    *((purpose, f"G_FPTO{s}I_SAT", f, w, x, want) for f, (plus, minus, quiet, signaling) in SPECIAL.items()
+      for w in (8, 16, 32, 64) for s in "SU"
+      for purpose, x, want in (("positive_infinity", plus, (1 << (w - 1 if s == "S" else w)) - 1),
+                               ("negative_infinity", minus, -(1 << (w - 1)) if s == "S" else 0),
+                               ("quiet_nan", quiet, 0), ("signaling_nan", signaling, 0))),
+    # 29C06. The first missing integer ties to the even significand.
+    ("exact_power", "G_SITOFP", "f32", 32, 1 << 24, 0x4B800000),
+    ("tie_even", "G_SITOFP", "f32", 32, (1 << 24) + 1, 0x4B800000),
+    ("exact_successor", "G_SITOFP", "f32", 32, (1 << 24) + 2, 0x4B800001),
+    ("tie_odd", "G_SITOFP", "f32", 32, (1 << 24) + 3, 0x4B800002),
+    ("exact_negative", "G_SITOFP", "f32", 32, -8, 0xC1000000),
+    ("negative_tie_even", "G_SITOFP", "f32", 32, -(1 << 24) - 1, 0xCB800000),
+    ("tie_even", "G_UITOFP", "f32", 32, (1 << 24) + 1, 0x4B800000),
+    ("exact_power", "G_SITOFP", "f64", 64, 1 << 53, 0x4340000000000000),
+    ("tie_even", "G_SITOFP", "f64", 64, (1 << 53) + 1, 0x4340000000000000),
+    ("exact_successor", "G_SITOFP", "f64", 64, (1 << 53) + 2, 0x4340000000000001),
+    ("negative_tie_even", "G_SITOFP", "f64", 64, -(1 << 53) - 1, 0xC340000000000000),
+    ("negative_tie_odd", "G_SITOFP", "f64", 64, -(1 << 53) - 3, 0xC340000000000002),
+    ("signed_all_ones", "G_SITOFP", "f32", 32, -1, 0xBF800000),
+    ("unsigned_all_ones", "G_UITOFP", "f32", 32, -1, 0x4F800000),
+    ("signed_all_ones", "G_SITOFP", "f64", 8, -1, 0xBFF0000000000000),
+    ("unsigned_all_ones", "G_UITOFP", "f64", 8, -1, 0x406FE00000000000),
+    ("tie_even", "G_SITOFP", "f16", 16, 2049, 0x6800),
+    ("tie_odd", "G_SITOFP", "f16", 16, 2051, 0x6802),
+    ("signed_minimum", "G_SITOFP", "f16", 16, -32768, 0xF800),
+    ("below_overflow", "G_UITOFP", "f16", 32, 65519, 0x7BFF),
+    ("overflow_tie", "G_UITOFP", "f16", 32, 65520, 0x7C00),
+    ("negative_overflow_tie", "G_SITOFP", "f16", 32, -65520, 0xFC00),
+    ("tie_even", "G_SITOFP", "bf16", 16, 257, 0x4380),
+    ("tie_odd", "G_SITOFP", "bf16", 16, 259, 0x4382),
+    ("exact_unsigned_maximum", "G_UITOFP", "bf16", 8, 255, 0x437F),
+    ("signed_minimum", "G_SITOFP", "bf16", 8, -128, 0xC300),
+    ("round_up_to_power", "G_UITOFP", "bf16", 24, (1 << 24) - 1, 0x4B80),
+    # 2^24 + 2^16 + 1 is above the bf16 midpoint. Rounding to f32 first loses the unit.
+    ("above_double_rounding_tie", "G_SITOFP", "bf16", 32, 0x1010001, 0x4B81),
+    ("above_double_rounding_tie", "G_UITOFP", "bf16", 64, 0x1010001, 0x4B81),
+    ("negative_double_rounding", "G_SITOFP", "bf16", 32, -0x1010001, 0xCB81),
+    ("tie_even_at_large_exponent", "G_SITOFP", "bf16", 32, 0x1010000, 0x4B80),
+    ("below_tie", "G_SITOFP", "bf16", 32, 0x100FFFF, 0x4B80),
+    ("unsigned_all_ones", "G_UITOFP", "bf16", 64, -1, 0x5F80),
+    *(("exact_zero", op, f, w, 0, 0) for op in ("G_SITOFP", "G_UITOFP") for f in WIDTH for w in (8, 16, 32)),
+    ("signed_one_bit", "G_SITOFP", "f32", 1, 1, 0xBF800000),
+    ("unsigned_one_bit", "G_UITOFP", "f32", 1, 1, 0x3F800000),
+]
 
 
 def precision(c):
@@ -396,7 +435,7 @@ WITNESSES = {
     "narrow_then_integer": 0x3FFFFFFF}
 # The correct pairs without a verdict. The reason is at each pair.
 OPEN = {"si_through_f64", "fact_zext_i32_bf16"}
-# 29C07.guarded: the fact of an edge. The pairs `wide` have one bit more than the format. The alignment does not pair the blocks of
-# the pairs `guarded_phi`, so they have no verdict. tests/RegionTripFact.lean has theorems about them.
+# 29C07.guarded: the fact of an edge. The pairs `wide` have one bit more than the format. The narrow `guarded_phi` still lacks
+# a block alignment. tests/RegionTripFact.lean has theorems about them.
 GUARDED = {"guarded_trip": (*live(*guarded(1 << 24)), PROVED), "guarded_trip_wide": (*live(*guarded(1 << 25)), REFUTED),
            "guarded_phi": (*live(*guarded_phi(1 << 24)), PROVED), "guarded_phi_wide": (*live(*guarded_phi(1 << 25)), REFUTED)}

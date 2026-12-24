@@ -2,31 +2,29 @@
 import argparse
 from math import isfinite
 from pathlib import Path
-import random
 import statistics
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from history import OUT, run, workload
-from paired import interval
+from paired import observed_range
 from worker import ROOT, canonical, checked_registry, digest, identity, load, require
 
 
 def measure(directory, jobs, registry, policy):
-    rng = random.Random(policy["seeds"][0])
     reference = None
     samples = []
     for i in range(policy["minimumPairs"]):
-        for workers in rng.sample([1, policy["workers"]], 2):
+        for workers in [1, policy["workers"]]:
             db = directory / f"{i}-{workers}.db"
-            # Populate a separate database before randomizing the two timed arms.
+            # Populate a separate database before running the two timed arms.
             warm, _ = run(db, jobs, registry, workers)
             require([r["status"] for r in warm] == ["proved"]*(len(jobs)-3)+["refuted"]*3,
                     "unexpected verdicts")
             if reference is None:
                 reference = warm
             require(warm == reference, "changed warmup")
-            order = rng.sample(["empty", "verified"], 2)
+            order = ["empty", "verified"]
             pair = dict(pair=i, workers=workers, order=order)
             for arm in order:
                 path = db if arm == "verified" else db.with_suffix(".empty")
@@ -49,10 +47,9 @@ def duration(seconds):
 
 
 def validate(result, reference, counts, policy):
-    rng = random.Random(policy["seeds"][0])
-    schedule = [(i, workers, rng.sample(["empty", "verified"], 2))
+    schedule = [(i, workers, ["empty", "verified"])
                 for i in range(policy["minimumPairs"])
-                for workers in rng.sample([1, policy["workers"]], 2)]
+                for workers in [1, policy["workers"]]]
     samples = []
     require(len(result["samples"]) == len(schedule), "incomplete timing")
     for sample, (i, workers, order) in zip(result["samples"], schedule, strict=True):
@@ -101,8 +98,7 @@ def main():
         pairs = [p for p in result["samples"] if p["workers"] == workers]
         deltas = [p["verified"]["seconds"] - p["empty"]["seconds"] for p in pairs]
         means = {arm:statistics.mean(p[arm]["seconds"] for p in pairs) for arm in ("empty","verified")}
-        summary[str(workers)] = dict(meanSeconds=means, verifiedMinusEmptyCI=interval(
-            deltas, policy["confidence"], policy["seeds"][0]))
+        summary[str(workers)] = dict(meanSeconds=means, verifiedMinusEmptyRange=observed_range(deltas))
     report = canonical(dict(result, checker=checker, policy=policy, workload=digest(jobs),
                             registrySeconds=init, summary=summary,
                             scope="warm registry, fresh worker processes, no candidate snapshot"))

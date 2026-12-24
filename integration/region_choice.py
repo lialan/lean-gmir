@@ -41,19 +41,16 @@ G_IMPLICIT_DEF and IMPLICIT_DEF thus have different rules:
 the refutation and strict replay then use it. The flags, the poison rules and the traps come from
 region_program.py and region_semantics.py, not from here.
 """
-import itertools
-import random
 import re
 
 from family import PARTS
-import region_partial
 from region_core.canon import require
 from region_core.exec import POISON
 import families
 from region_graph import check_operands, integer, results
 import region_vector
 from region_program import (FUEL, LOCATIONS, UP, Program, Unsupported, declared, echo_inst, echo_term, inexact, is_result, lean_atom,
-                            lean_inst, lean_list, lean_term, location, signature, site_fields, triples, width)
+                            lean_inst, lean_list, lean_term, signature, site_fields, triples, width)
 from region_semantics import function, traps
 
 REASON = "nondeterministic-value"
@@ -61,7 +58,7 @@ UNDEF = re.compile(r"undef:(\d+):(\w+):(\d+)")
 
 
 class Exhausted(Exception):
-    """The enumeration has more states than its limit. This says nothing about the program."""
+    """Search is incomplete. This says nothing about the program."""
 
 
 def pure_choice(ins):
@@ -777,22 +774,6 @@ def paths(program, entry, limit=200000):
                 yield here, end
 
 
-def refutation(source, target, entry, limit=200000):
-    """Return (fuel, coins) for `ChoiceProgram.refutes`, or None if this entry state refutes nothing.
-
-    The fuel bounds every source execution. The coins give one target execution that no source
-    execution allows. The result is a candidate: the Lean kernel decides.
-    """
-    ends, fuel = set(), 0
-    for coins, end in paths(source, entry, limit):
-        ends.add(end)
-        fuel = max(fuel, len(coins))
-    if any(end[0] != "returns" for end in ends):
-        return None
-    return next(((fuel, coins) for coins, end in paths(target, entry, limit)
-                 if not any(allows(s, end) for s in ends)), None)
-
-
 def lean_choice_ends(ends):
     """The evidence of `ChoiceProgram.refutes`: a bound for every source execution, and the choices of one target execution."""
     old, new = ends["old"], ends["new"]
@@ -803,81 +784,6 @@ def lean_choice_ends(ends):
     require(type(coins) is list and 1 <= len(coins) <= FUEL and all(
         type(row) is list and all(type(n) is int and n >= 0 for n in row) for row in coins), "refutation target choices")
     return old["fuel"], lean_list(lean_list(map(str, row)) for row in coins)
-
-
-def sampled(program, entry, choose, steps):
-    """One execution that `choose` controls, or None if it needs more than `steps` instructions."""
-    at, regs, coins = 0, dict(entry), []
-    while True:
-        insts, term = program.blocks[at]
-        steps -= 1 + len(insts)
-        if steps < 0:
-            return None
-        coins.append([])
-        for inst in insts:
-            n = choose(inst) if is_site(inst) else 0
-            coins[-1].append(n)
-            regs = run_one(inst, regs, n)
-            if regs is None:
-                return coins, ("undefined",)
-        end = jump(term, regs)
-        if end[0] != "next":
-            return coins, end
-        _, at, regs = end
-
-
-def entry_states(inputs, count, rng):
-    """Assignments of the inputs `(location, width)`. A missing input is poison."""
-    if sum(w for _, w in inputs) <= 8:
-        tables = [[None, *range(1 << w)] for _, w in inputs]
-        rows = itertools.islice(itertools.product(*tables), 4 * count)
-    else:
-        def corner(w):
-            top = (1 << w) - 1
-            value = rng.choice((None, 0, 1, 2, top, top - 1, 1 << w - 1, (1 << w - 1) - 1, rng.getrandbits(w)))
-            return value if value is None else value & top      # The value 2 does not fit in one bit.
-        # A freeze and a flag need a poison input, a comparison needs a boundary value.
-        fixed = [[None] * len(inputs), [0] * len(inputs), [1] * len(inputs), [(1 << w) - 1 for _, w in inputs]]
-        rows = itertools.chain(fixed, ([corner(w) for _, w in inputs] for _ in range(count)))
-    for row in rows:
-        yield {name: value for (name, _), value in zip(inputs, row) if value is not None}
-
-
-def find_refutation(source, target, inputs, *, count=64, limit=2000):
-    """Search `inputs` and `ends` for `render_choice_refutation`, or return None. The result is a candidate.
-
-    The source is examined completely, so a state with more than `limit` source steps gives no answer.
-    The target choices are the corner values and random values: any one of them is sufficient.
-    """
-    rng, widths = random.Random(1), dict(inputs)
-    limited = region_partial.needs_check(source, target)
-    for given in entry_states(sorted(inputs), count, rng):
-        entry = {(widths[name], location(name)): value for name, value in given.items()}
-        try:
-            found = list(paths(source, entry, limit))
-        except Exhausted:
-            continue
-        if any(end[0] != "returns" for _, end in found):
-            continue
-        # No unspecified result can take part in a counterexample (GMIR/InRange.lean).
-        if limited and not all(region_partial.follow(source, entry, coins) for coins, _ in found):
-            continue
-        ends, fuel = {end for _, end in found}, max(len(coins) for coins, _ in found)
-
-        def corner(inst):
-            w = inst[2 if inst[0] == "anyext" else 1]
-            return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-
-        def runs():
-            for fixed in (lambda inst: 0, lambda inst: 1, lambda inst: (1 << inst[2 if inst[0] == "anyext" else 1]) - 1):
-                yield sampled(target, entry, fixed, limit)
-            for _ in range(24):
-                yield sampled(target, entry, corner, limit)
-        for run in runs():
-            if run and not any(allows(s, run[1]) for s in ends) and not (
-                    limited and not region_partial.follow(target, entry, run[0])):
-                return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=run[1][0], coins=run[0]))
-    return None
 
 
 def allows(source, target):

@@ -28,9 +28,7 @@ def right(read):
 
 
 def shift(name, lean, f, flags=None):
-    return Operation(name, 2, amount(1), lean, below_width(f), True, flags=flags,
-                     # The search needs a limit only for the three plain shifts.
-                     limit=1 if flags else None)
+    return Operation(name, 2, amount(1), lean, below_width(f), True, flags=flags)
 
 
 def modular(name, operands, lean, f):

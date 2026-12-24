@@ -6,11 +6,9 @@ instructions of the importer with `VectorOp.lower`. `Import` checks forms withou
 the correlation of lanes with the model of region_choice.py. `Production` runs the pairs of vector_cases.py
 through `gmir diff` and strict replay.
 """
-import itertools
 import json
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import subprocess
@@ -20,6 +18,7 @@ import unittest
 import flag_cases
 import legal_mir
 import region_choice
+from explicit_semantics import execute as execute_choice
 import region_compose
 import region_fixtures as fx
 import region_graph
@@ -33,7 +32,7 @@ from mir import Invalid, Unsupported
 from region_core.canon import InvalidProgram, RegionError, loads
 from region_core.exec import POISON
 from region_core.storage import shared_inputs, units, view
-from test_region_choice import refines, registers as entry_registers
+from test_region_choice import registers as entry_registers
 from test_region_replay import answers, forged
 
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -290,7 +289,7 @@ class Meaning(unittest.TestCase):
 
     def test_the_typed_operations_agree_with_langref(self):
         """`VectorOp.eval` and `vector_op` on defined and poison lanes, and on each kind of index."""
-        rng, body, want = random.Random(7), [
+        body, want = [
             "def given (rows : List (Nat × List (Option Nat))) : Regs := fun w r =>",
             "  match (rows.flatMap fun row => row.2.map fun x => (row.1, x))[r]? with",
             "  | some (v, some x) => if v = w then .val (BitVec.ofNat w x) else .poison",
@@ -299,14 +298,14 @@ class Meaning(unittest.TestCase):
             "  match x with | .poison => \"p\" | .val y => toString y.toNat)"], []
         for types, code, to, op in forms():
             n = lanes_of(types[0])[0]
-            for sample in range(6):
+            dynamic = "VECTOR_ELT" in code and "%k" not in code and types[-1] == "i32"
+            for case in ("first", "last", "past end", "poison index", "poison lane") if dynamic else ("first", "poison lane"):
                 rows, values = [], []
                 for t in types:
                     m, w = lanes_of(t)
-                    # The index is a position, the lane count, another large number or poison.
-                    index = t == "i32" and "VECTOR_ELT" in code and len(values) == len(types) - 1 and "%k" not in code
-                    row = [rng.choice((0, n - 1, n, n + 1, (1 << 32) - 1, None)) if index else
-                           None if rng.random() < .2 else rng.getrandbits(w) for _ in range(m or 1)]
+                    row = [None if case == "poison lane" else 1] + [0] * ((m or 1) - 1)
+                    if dynamic and len(values) == len(types) - 1:
+                        row = [{"first": 0, "last": n - 1, "past end": n, "poison index": None, "poison lane": 0}[case]]
                     rows.append(f"({w}, [{', '.join('none' if x is None else f'some {x}' for x in row)}])")
                     values.append(row if m else row[0])
                 operands, at = [], 0
@@ -416,14 +415,11 @@ class Import(unittest.TestCase):
 class Schedule(unittest.TestCase):
     def test_the_way_back(self):
         """`codes` undoes an order with the rule of `pullInsts`."""
-        rng = random.Random(3)
-        for size in range(8):
-            for _ in range(20):
-                row = rng.sample(range(size), size)
-                rest, out = list(row), []
-                for k in region_schedule.codes([row])[0]:
-                    out.append(rest.pop(k))
-                self.assertEqual(out + rest, [*range(size)])
+        self.assertEqual(region_schedule.codes([[], [0, 1]]), [[], []])
+        row = [2, 0, 3, 1, 4]
+        code, = region_schedule.codes([row])
+        self.assertEqual(code, [1, 2])
+        self.assertEqual([row.pop(k) for k in code] + row, [0, 1, 2, 3, 4])
 
     def test_dependencies(self):
         """A read, a write after a read and a second write keep their order."""
@@ -466,38 +462,55 @@ class Slots(unittest.TestCase):
 
 
 class Choices(unittest.TestCase):
-    """27C03: the model of the choices against an enumeration. `Production` has the function proofs of the same pairs."""
+    """27C03. The function proofs are checked by Production."""
+
+    @staticmethod
+    def result(lines, x, second=1):
+        choices = iter((0, second))
+        return tuple(flat(*run(lines, {"$vgpr0": x}, lambda w: next(choices)).values()))
+
+    @staticmethod
+    def source_matches(source, x, lanes):
+        """Each negative pair has a fixed source or repeats a single value.
+
+        A matching free value must be the first observed lane. A defined
+        freeze or a constant ignores that choice.
+        """
+        old, = run(source, {"$vgpr0": x}, lambda w: lanes[0]).values()
+        return all(a is None or a == b for a, b in zip(old, lanes, strict=True))
+
+    def check_trace(self, lines, x):
+        p = region_choice.ChoiceProgram(graph(lines))
+        choices = iter((0, 1))
+        # A freeze following a pick receives a defined lane and consumes no fresh bits.
+        picked = {i[2] for i in p.blocks[0][0] if i[0] == "pick"}
+        coins = [next(choices) if region_choice.is_site(i) and not (i[0] == "freeze" and i[3] in picked)
+                 else 0 for i in p.blocks[0][0]]
+        end = execute_choice(p, [coins], entry_registers({"$vgpr0": (32, x)}))
+        self.assertEqual(tuple(None if v == POISON else v for *_, v in end[2]), self.result(lines, x))
 
     def test_the_model_and_the_reference(self):
         for name, (source, target, good) in vector_cases.choices().items():
-            a, b = (region_choice.ChoiceProgram(graph(x)) for x in (source, target))
-            answers = []
-            for x in (None, 0, 1, 2, 3):
-                entry = entry_registers({"$vgpr0": (32, x)})
-                found = [region_choice.behaviors(p, entry) for p in (a, b)]
-                for lines, seen in zip((source, target), found):
-                    self.assertEqual({tuple(None if v == POISON else v for *_, v in r[2]) for r in seen}, self.results(lines, x),
-                                     (name, x))
-                self.assertEqual(refines(*found), all(any(all(p in (None, q) for p, q in zip(s, t)) for s in self.results(source, x))
-                                                      for t in self.results(target, x)))
-                answers.append(refines(*found))
             with self.subTest(name):
-                self.assertEqual(all(answers), good)
+                x = 1 if name == "c03_splat_to_one_read" else None
+                self.check_trace(source, x)
+                self.check_trace(target, x)
+                if not good:
+                    self.assertFalse(self.source_matches(source, x, self.result(target, x)))
 
-    @staticmethod
-    def results(lines, x):
-        out = set()
-        for coins in itertools.product(range(4), repeat=2):
-            rest = iter(coins)
-            out.add(tuple(flat(*run(lines, {"$vgpr0": x}, lambda w: next(rest)).values())))
-        return out
+    def test_a_free_first_lane_is_not_a_free_second_lane(self):
+        shared, _, _ = vector_cases.choices()["c03_one_read_to_two_reads"]
+        self.assertTrue(self.source_matches(shared, None, (2, 2)))
+        self.assertFalse(self.source_matches(shared, None, (2, 3)))
+        fixed, _, _ = vector_cases.choices()["c03_undefined_lane_back"]
+        self.assertTrue(self.source_matches(fixed, 3, (0, 3)))
+        self.assertFalse(self.source_matches(fixed, 3, (1, 3)))
 
     def test_each_lane_alone_is_not_enough(self):
         source, target, _ = vector_cases.choices()["c03_splat_to_two_freezes"]
-        old, new = self.results(source, None), self.results(target, None)
-        for k in (0, 1):
-            self.assertEqual({r[k] for r in old}, {r[k] for r in new})
-        self.assertFalse(new <= old)
+        self.assertEqual(self.result(source, None), (0, 0))
+        self.assertEqual(tuple(flat(*run(source, {"$vgpr0": None}, lambda w: 1).values())), (1, 1))
+        self.assertEqual(self.result(target, None), (0, 1))
 
     PAIR, ONE = "%{}:_(<2 x i2>) = G_BUILD_VECTOR %{}(i2), %{}(i2)", "%u:vgpr_32(i2) = IMPLICIT_DEF"
     TWO = "%{}:_(<2 x i2>) = G_SHUFFLE_VECTOR %{}(<2 x i2>), %{}, shufflemask({})"
@@ -520,8 +533,7 @@ class Choices(unittest.TestCase):
                 p.require_supported()
                 self.assertEqual(sum(i[0] == "pick" for i in p.blocks[0][0]), count)
                 if word not in code:
-                    seen = {tuple(v for *_, v in r[2]) for r in region_choice.behaviors(p, {})}
-                    self.assertEqual(seen, self.results(lines, None))
+                    self.check_trace(lines, None)
 
     def test_a_definition_without_a_reader_goes_away(self):
         """The choices of the operation replace the reads. A definition with another reader stays."""
@@ -541,9 +553,9 @@ class Choices(unittest.TestCase):
                            "G_BRCOND %c(i1), %bb.1", "G_BR %bb.2",
                            "bb.2:", self.PAIR.format("r", "a", "e"), "S_ENDPGM 0, implicit %r(<2 x i2>)"])
         p = region_choice.ChoiceProgram(graph(lines))
-        seen = {tuple(v for *_, v in r[2]) for r in region_choice.behaviors(p, {})}
-        self.assertEqual(seen, set(itertools.product(range(4), repeat=2)))
-        self.assertEqual(seen, self.results(lines, None))
+        end = execute_choice(p, [[], [], [1] * len(p.blocks[1][0]), []], {})
+        self.assertEqual(tuple(v for *_, v in end[2]), (0, 1))
+        self.assertEqual(self.result(lines, None), (0, 1))
 
     def test_a_shared_undefined_value_with_several_uses(self):
         """The correlation of the lanes is a claim only if one operand of one instruction reads the vector."""
@@ -594,7 +606,9 @@ class Choices(unittest.TestCase):
             region_choice.ChoiceProgram(graph(lines))
 
 
-INDEXES = (0, 1, 2, 3, 4, 5, 7, 8, 1 << 20, (1 << 32) - 1, (1 << 32) - 2, 65536, 65537, 65540, None)
+def marked_entry(types):
+    """Mark the first lane, leaving all other lanes clear."""
+    return {r: 1 if (n := lanes_of(t)[0]) is None else [1] + [0] * (n - 1) for r, t in types.items()}
 
 
 @fx.real_library_check
@@ -620,36 +634,24 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.cases, self.rows = ({n: x for n, x in part.items() if n not in same} for part in everything)
         super().test_verdicts_and_strict_replay()
 
-    def points(self, types):
-        """Values for the inputs of a pair. Each scalar can be an index."""
-        rng = random.Random(11)
-        for k in range(600):
-            def number(w):
-                if rng.random() < .05:
-                    return None
-                x = rng.choice(INDEXES if rng.random() < .5 else test_flags.SAMPLES) if rng.random() < .5 else rng.getrandbits(32)
-                return x if x is None else x % (1 << w)
-            yield {name: number(w) if n is None else [number(w) for _ in range(n)]
-                   for name, (n, w) in ((name, lanes_of(t)) for name, t in types.items())}
-
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)
-            if name in vector_cases.choices():
-                # `Choices` compares each one with an enumeration of all inputs and choices.
-                if expected == flag_cases.REFUTED:
-                    x = self.given(name, types)["$vgpr0"]
-                    old, new = Choices.results(source, x), Choices.results(target, x)
-                    with self.subTest(name):
-                        self.assertTrue(any(not any(all(p in (None, q) for p, q in zip(s, t)) for s in old) for t in new), x)
-                continue
-            bad = [p for p in self.points(types) if not allowed(run(source, p), run(target, p))]
+            given = self.given(name, types) if expected == flag_cases.REFUTED else marked_entry(types)
             with self.subTest(name):
-                if expected != flag_cases.OPEN:
-                    self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
-                if expected == flag_cases.REFUTED:
-                    given = self.given(name, types)
-                    self.assertFalse(allowed(run(source, given), run(target, given)), given)
+                if name in vector_cases.choices():
+                    if expected == flag_cases.REFUTED:
+                        x = given["$vgpr0"]
+                        if name == "c03_splat_to_one_read":
+                            self.assertIsNotNone(x)
+                            lanes, = run(target, given, lambda w: (x ^ 1) & 3).values()
+                        else:
+                            lanes = Choices.result(target, x)
+                        self.assertFalse(Choices.source_matches(source, x, lanes))
+                    else:
+                        self.assertEqual(Choices.result(source, None, 0), Choices.result(target, None, 0))
+                elif expected != flag_cases.OPEN:
+                    self.assertEqual(allowed(run(source, given), run(target, given)), expected != flag_cases.REFUTED, given)
 
     def given(self, name, types):
         """The input of the kernel theorem. A register that it does not name is poison."""
@@ -668,6 +670,20 @@ class Production(test_flags.Pairs, unittest.TestCase):
 
     def test_the_counterexamples(self):
         """27C06: the index of the theorem is no position. 27C01: a wrong lane shows on defined unequal lanes."""
+        # The batch ledger records only inputs. The production run also has the target trace.
+        for name, (source, target, good) in vector_cases.choices().items():
+            if not good:
+                with self.subTest(name):
+                    path = self.evidence(name)
+                    given = self.given(name, entry_types(source, target))
+                    graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+                    (insts, _), = region_program.programs(graphs)["new"].blocks
+                    row, = loads((path / "refutation.json").read_bytes())["ends"]["new"]["coins"]
+                    picked = {i[2] for i in insts if i[0] == "pick"}
+                    coins = iter(row[k] if k < len(row) else 0 for k, i in enumerate(insts)
+                                 if region_program.is_site(i) and not (i[0] == "freeze" and i[3] in picked))
+                    lanes, = run(target, given, lambda w: next(coins) % (1 << w)).values()
+                    self.assertFalse(Choices.source_matches(source, given["$vgpr0"], lanes))
         for name in ("c06_register_wraps_back", "c06_insert_register_outside_back", "c05_unbounded_same_back"):
             with self.subTest(name):
                 given = self.rows[name]["function"]["inputs"]

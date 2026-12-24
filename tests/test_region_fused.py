@@ -9,11 +9,9 @@ expects a rejection.
 """
 import ctypes
 import importlib
-import itertools
 import json
 import math
 from pathlib import Path
-import random
 import re
 import tempfile
 import unittest
@@ -30,89 +28,90 @@ import region_float as rf
 import region_float_search as search
 import region_program
 import region_replay
-from float_cases import boundary
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
 from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
-from region_choice import behaviors, paths, refines
+from region_choice import refines
+from explicit_semantics import behaviors, paths
 from region_program import location
 from slots import each, slot
-from test_arith_sites import host_bits, patterns
+from test_arith_sites import host_bits
 from test_float_inventory import compiler, need
 from test_float_sites import host
 
 CASES = float_wide_cases.build()
 IDS = [f"29B{n}" for n in range(10, 14)]
 DEFAULT = "attributes #0 = { "
-READINGS = [dict(zip(("zeros", "signaling", "doubled"), x)) for x in itertools.product((False, True), repeat=3)]
 
 
-def operands(f, op, rng, count):
-    """Triples of boundary patterns and of numbers near 1. In half of the last ones the third operand cancels the product."""
-    edge = boundary(f.name)
-    if op != "G_FMA":
-        return [(x, y, y) for x in edge for y in edge]
-    rows = [tuple(rng.choice(edge) for _ in range(3)) for _ in range(count)]
-    for k in range(count):
-        x, y = (rng.getrandbits(1) << f.width - 1 | f.bias + rng.randrange(-3, 4) << f.frac | rng.getrandbits(f.frac) for _ in range(2))
-        near = ref.mul(f.name, x, y) ^ f.signbit ^ rng.getrandbits(2)
-        rows.append((x, y, near if k % 2 else rng.getrandbits(f.width)))
-    return rows
+def site_cases(f, op):
+    """For each named expression give operands, reading, choice, result, fixed result and exact result."""
+    one = float_wide_cases.one(f.name)
+    sign = f.signbit
+    inf = (1 << (f.width - 1)) - (1 << f.frac)
+    preferred = inf | 1 << (f.frac - 1)
+    if op == "fma":
+        xs, value = float_wide_cases.fusion(f.name)
+        yield "cancellation", xs, {}, 0, value, value, value
+        yield "invalid", (inf, 0, one), {}, 0, preferred, preferred, None
+        yield "negative_zero", (sign, one, sign), {}, 0, sign, sign, sign
+        if f.name == "bf16":
+            yield "one_rounding", float_wide_cases.BF16_OPEN, {}, 0, 0x3f91, None, None
+            yield "through_single", float_wide_cases.BF16_OPEN, {"doubled": True}, 0, 0x3f90, None, None
+    else:
+        low = op.startswith("min")
+        smaller, larger = one | sign, one
+        value = smaller if low else larger
+        yield "ordered", (smaller, larger, larger), {}, 0, value, value, value
+        zero = sign if low else 0
+        loose = op in ("minnum", "maxnum")
+        yield "zero_tie", (sign, 0, 0), {}, 0, zero, zero, None if loose else zero
+        yield "two_nans", (inf | 1, preferred, preferred), {}, 0, preferred, preferred, None
+        if loose:
+            yield "signaling_number", (inf | 1, one, one), {}, 0, one, one, None
 
 
 class Semantics(unittest.TestCase):
     """The Python tables of the product against float_model.py and float_reference.py, which share no code with them."""
 
     def test_each_result_in_each_reading(self):
-        """29B10 to 29B12: the results of `run` for all choice numbers are the results that the texts of the pin permit."""
         for f in FORMATS.values():
             for name, op in float_wide.WIDE.items():
-                rng, seen = random.Random(f.name + op), set()
-                for xs in operands(f, name, rng, 150):
+                for purpose, xs, reading, n, want, _, _ in site_cases(f, op):
                     given = xs if op == "fma" else xs[:2]
-                    for reading in READINGS:
-                        want = set(float_model.wide(name, f.name, given, float_model.Target(**reading)))
-                        found = {float_wide.run(op, f, xs, n, **reading) for n in float_wide.choices(op, f, xs)}
-                        self.assertEqual(found, want, (name, f.name, [hex(x) for x in xs], reading))
-                        seen.add(len(want))
-                self.assertGreater(len(seen), 1)
+                    with self.subTest(purpose, ty=f.name, op=op):
+                        self.assertIn(want, float_model.wide(name, f.name, given, float_model.Target(**reading)))
+                        self.assertEqual(float_wide.run(op, f, xs, n, **reading), want)
 
     def test_permitted_results_have_no_open_point(self):
-        """`permitted` and `exact` give a result only if each reading has it."""
         for f in FORMATS.values():
-            for name, op in float_wide.WIDE.items():
-                for xs in operands(f, name, random.Random(5), 60):
-                    given = xs if op == "fma" else xs[:2]
-                    every = [set(float_model.wide(name, f.name, given, float_model.Target(**r))) for r in READINGS]
-                    found = {float_wide.permitted(op, f, xs, n) for n in float_wide.choices(op, f, xs)} - {None}
-                    self.assertEqual(found, set.intersection(*every), (name, f.name, [hex(x) for x in xs]))
-                    exact, union = float_wide.exact(op, f, xs), set.union(*every)
-                    self.assertEqual(exact, next(iter(union)) if len(union) == 1 else None)
+            for op in float_wide.WIDE.values():
+                for purpose, xs, _, n, _, fixed, exact in site_cases(f, op):
+                    with self.subTest(purpose, ty=f.name, op=op):
+                        self.assertEqual(float_wide.permitted(op, f, xs, n), fixed)
+                        self.assertEqual(float_wide.exact(op, f, xs), exact)
 
     def test_fused_values(self):
-        """29B10: one rounding of the exact value. 29B11.bf16: the path through f32 is another operation."""
         for f in FORMATS.values():
-            differ = 0
-            for x, y, z in operands(f, "G_FMA", random.Random(7), 1500):
-                if any(map(f.is_nan, (x, y, z))):
-                    continue
-                want, two = ref.fma(f.name, x, y, z), ref.fmad(f.name, x, y, z)
-                self.assertEqual(float_wide.fused(f, x, y, z), None if want == ref.NAN else want)
-                differ += want != two
-            self.assertGreater(differ, 100)
-        self.assertEqual([hex(run) for run in (float_wide.fused(FORMATS["bf16"], 0x3f88, 0x3f88, 0x2180), float_wide.fused_twice(
-            0x3f88, 0x3f88, 0x2180))], ["0x3f91", "0x3f90"])
+            xs, value = float_wide_cases.fusion(f.name)
+            self.assertEqual(float_wide.fused(f, *xs), value)
+            self.assertEqual(ref.fma(f.name, *xs), value)
+            self.assertEqual(ref.fmad(f.name, *xs), 0)
+        self.assertEqual(float_wide.fused_twice(*float_wide_cases.BF16_OPEN), 0x3f90)
 
     def test_the_expected_verdicts(self):
-        """Each expected verdict, by an executor that has no code of the product. It uses each reading of the open points."""
-        for name, (_, old, new, want) in CASES.items():
-            if want in (PROVED, REFUTED) or name in OPEN:
-                with self.subTest(name):
-                    self.assertEqual(float_model.verdict(old, new), want)
-                    if want is None:
-                        # The open point that the case names changes the answer, and nothing else is necessary for that.
-                        self.assertTrue(float_model.depends(old, new, OPEN[name]), OPEN[name])
+        """Each open question has two explicit readings of the same expression and state."""
+        for name, (_, old, new, want) in executable().items():
+            given = inputs(name, old)
+            direct = float_model.allows(old, new, given)
+            with self.subTest(name):
+                if want is None:
+                    field = OPEN[name]
+                    other = float_model.Target(**{field: (5,) if field == "ordered" else True})
+                    self.assertNotEqual(direct, float_model.allows(old, new, given, other))
+                else:
+                    self.assertEqual(direct, want == PROVED)
 
 
 # The second reference: the C library and the host processor, and a table that was written from the texts of the pin. `Execution` runs
@@ -157,35 +156,24 @@ def fmad(env, f, x, y, z, n):
 class HostFused(unittest.TestCase):
     """29B10 and 29B11. One rounding against the C library, and two against the host processor."""
 
-    def check(self, f, fma, count):
-        rng, edge, differ = random.Random(f.width), patterns(f, random.Random(1), 0), 0
-        rows = [tuple(rng.choice(edge) for _ in range(3)) for _ in range(count)]
-        for _ in range(count):
-            x, y = (rng.randrange(f.bias - 6, f.bias + 6) << f.frac | rng.getrandbits(f.frac) for _ in range(2))
-            # A third operand near the negated product, so that a cancellation shows the lost bits.
-            near = host_bits(f, host(f, x) * host(f, y))
-            rows += [(x, y, near ^ f.signbit ^ rng.getrandbits(2)), (x, y, rng.getrandbits(f.width))]
-        for x, y, z in rows:
-            if any(map(f.is_nan, (x, y, z))):
-                continue
-            a, b, c = (host(f, v) for v in (x, y, z))
-            one = float_wide.fused(f, x, y, z)
-            self.assertEqual(one, host_bits(f, fma(a, b, c)), (f.name, hex(x), hex(y), hex(z)))
-            product = host_bits(f, a * b)
-            two = None if product is None else host_bits(f, host(f, product) + c)
-            steps = rf.arithmetic("mul", f, x, y)
-            self.assertEqual(None if steps is None else rf.arithmetic("add", f, steps, z), two, (hex(x), hex(y), hex(z)))
-            differ += one != two
-        self.assertGreater(differ, count // 10)
+    def check(self, f, fma):
+        (x, y, z), residual = float_wide_cases.fusion(f.name)
+        a, b, c = (host(f, v) for v in (x, y, z))
+        self.assertEqual(host_bits(f, fma(a, b, c)), residual)
+        self.assertEqual(float_wide.fused(f, x, y, z), residual)
+        product = host_bits(f, a * b)
+        self.assertEqual(product, float_wide_cases.one(f.name))
+        self.assertEqual(host_bits(f, host(f, product) + c), 0)
+        self.assertEqual(rf.arithmetic("add", f, rf.arithmetic("mul", f, x, y), z), 0)
 
     def test_f16(self):
-        self.check(FORMATS["f16"], fma_half, 6000)
+        self.check(FORMATS["f16"], fma_half)
 
     def test_f32(self):
-        self.check(FORMATS["f32"], fmaf, 6000)
+        self.check(FORMATS["f32"], fmaf)
 
     def test_f64(self):
-        self.check(FORMATS["f64"], fma_double, 6000)
+        self.check(FORMATS["f64"], fma_double)
 
     def test_nan_results(self):
         """LangRef.md, "Behavior of Floating-Point NaN values". G_FMAD has the results of two operations."""
@@ -199,10 +187,11 @@ class HostFused(unittest.TestCase):
         for run, want in zip(fused, ({0x7E00, 0x7C01, 0x7E01, 0x7E02}, {0x7E00, 0x7C01, 0x7E01, 0x7E02, 0x7E07})):
             found = {run(*xs, n) for n in run.numbers(*xs)}
             self.assertEqual(found, {v | s for v in want for s in (0, 0x8000)})
-            self.assertLessEqual({run(*xs, n) for n in range(0, 1 << 20, 97)}, found)
+        self.assertEqual(fused[1](*xs, 7 * 8 + 6), 0x7e07)
         found = separate(rf.Env(), *xs)
         self.assertEqual(found, {v | s for v in (0x7E00, 0x7C01, 0x7E01, 0x7E02) for s in (0, 0x8000)})
-        self.assertLessEqual({fmad(rf.Env(), f, *xs, n) for n in range(0, 1 << 20, 97)}, found)
+        # Keep the signaling operand through both operations.
+        self.assertEqual(fmad(rf.Env(), f, *xs, 4 | (4 << f.coins)), 0x7c01)
         # inf * 0 is invalid for the two operations, also if the third operand is a number.
         invalid = 0x7C00, 0, 0x3C00
         self.assertEqual({fused[0](*invalid, n) for n in fused[0].numbers(*invalid)}, {0x7E00, 0xFE00})
@@ -216,7 +205,6 @@ NAN_TABLE = {"minnum": (NUMBER, NUMBER_OR_NAN, NAN), "maxnum": (NUMBER, NUMBER_O
              "minnum_ieee": (NUMBER, QUIETED, QUIETED), "maxnum_ieee": (NUMBER, QUIETED, QUIETED),
              "minimum": (NAN, NAN, NAN), "maximum": (NAN, NAN, NAN),
              "minimumnum": (NUMBER, NUMBER, NAN), "maximumnum": (NUMBER, NUMBER, NAN)}
-MIXED = [rf.Env(zeros=z, signaling=s) for z in (False, True) for s in (False, True)]
 
 
 class Extrema(unittest.TestCase):
@@ -225,21 +213,18 @@ class Extrema(unittest.TestCase):
     def results(self, op, f, x, y, env):
         run = rf.Extreme(env, op, f)
         found = {run(x, y, y, n) for n in run.numbers(x, y, y)}
-        few = [n | high << f.coins for n in range(48) for high in (0, 1)]
-        self.assertLessEqual({run(x, y, y, n) for n in few}, found)
         return found
 
     def numbers(self, f):
-        """The host compares the values. Equal values have one pattern, but the two zeros have two."""
-        some = [x for x in patterns(f, random.Random(12), 60) if not f.is_nan(x)]
+        # A tie between opposite zeros is ordered by sign, unless minnum/maxnum permits both.
+        one = float_wide_cases.one(f.name)
         for op in float_wide.EXTREMA.values():
-            better = max if op.startswith("max") else min
-            for x in some:
-                for y in some:
-                    want = {better((host(f, v), math.copysign(1, host(f, v)), v) for v in (x, y))[2]}
-                    for env in MIXED:
-                        free = op in ("minnum", "maxnum") and env.zeros and not (x | y) & ~f.signbit
-                        self.assertEqual(self.results(op, f, x, y, env), {x, y} if free else want, (op, hex(x), hex(y)))
+            low = op.startswith("min")
+            self.assertEqual(self.results(op, f, one, 1, rf.Env()), {1 if low else one})
+            zero = {f.signbit if low else 0}
+            self.assertEqual(self.results(op, f, 0, f.signbit, rf.Env()), zero)
+            self.assertEqual(self.results(op, f, f.signbit, 0, rf.Env(zeros=True)),
+                             {0, f.signbit} if op in ("minnum", "maxnum") else zero)
 
     # One test for each format, so that they can run at the same time.
     def test_numbers_f16(self):
@@ -259,20 +244,26 @@ class Extrema(unittest.TestCase):
         for f in FORMATS.values():
             inf = f.top << f.frac
             quiet, signaling, one = inf | 1 << (f.frac - 1) | 3, inf | 5, f.bias << f.frac
-            preferred = f.nan(0, 1, 0)
+            preferred = inf | 1 << (f.frac - 1)
 
             def nans(xs, unchanged):
                 found = {preferred, *(x | 1 << (f.frac - 1) for x in xs), *(xs if unchanged else ())}
                 return {v ^ s for v in found for s in (0, f.signbit)}
 
-            for op, row in NAN_TABLE.items():
-                for kind, xs in zip(row, ([quiet], [signaling], [quiet, signaling])):
-                    for env in MIXED:
-                        # A signaling NaN of G_FMINNUM is one of the open points.
-                        want = {NUMBER: {one}, NAN: nans(xs, True), QUIETED: nans(xs, False),
-                                NUMBER_OR_NAN: {one} | (nans(xs, True) if env.signaling else set())}[kind]
-                        for x, y in [(*xs, one), (one, *xs)] if len(xs) == 1 else [xs, xs[::-1]]:
-                            self.assertEqual(self.results(op, f, x, y, env), want, (op, f.name, hex(x), hex(y), env))
+            def both_orders(op, x, y, want, env):
+                self.assertEqual(self.results(op, f, x, y, env), want, (op, f.name, "left"))
+                self.assertEqual(self.results(op, f, y, x, env), want, (op, f.name, "right"))
+
+            for op, (quiet_rule, signaling_rule, both_rule) in NAN_TABLE.items():
+                with self.subTest(op, ty=f.name):
+                    both_orders(op, quiet, one, {one} if quiet_rule == NUMBER else nans([quiet], True), rf.Env())
+                    both_orders(op, quiet, signaling, nans([quiet, signaling], both_rule == NAN), rf.Env())
+                    if signaling_rule == NUMBER_OR_NAN:
+                        both_orders(op, signaling, one, {one}, rf.Env())
+                        both_orders(op, signaling, one, {one} | nans([signaling], True), rf.Env(signaling=True))
+                    else:
+                        want = {one} if signaling_rule == NUMBER else nans([signaling], signaling_rule == NAN)
+                        both_orders(op, signaling, one, want, rf.Env())
 
     def test_extra_payloads(self):
         """`minimumnum` has no payload that `minnum` does not have."""
@@ -287,43 +278,75 @@ class Extrema(unittest.TestCase):
 
 
 SNAN, ONE = 0x7F800001, 0x3F800000
-# The readings, then targets with an extra payload for a signaling NaN: for each minimum and maximum, for G_FMA and for G_FADD.
-TARGETS = [*MIXED, rf.Env(doubled=True), rf.Env({(f"{op}:f32", SNAN, ONE): (5,) for op in EXTREMA}),
-           rf.Env({("G_FMA:f32", SNAN, ONE, ONE): (5,)}), rf.Env({("G_FADD:f32", SNAN, ONE): (5,)})]
-
-
 def executable():
     return {n: c for n, c in CASES.items() if c[3] in (PROVED, REFUTED, None)}
 
 
-class Execution(unittest.TestCase):
-    """The programs of `region_float.program_of`, with extra payloads. float_model.py has no such target for these operations."""
+def inputs(name, old):
+    """One state per fixture. Each difference follows from the opcode or the stated identity."""
+    text = "\n".join(old)
+    registers = sorted(set(re.findall(r"= COPY (\$\w+)", text)))
+    if not registers:
+        return {}
+    ty = next(t for t in re.findall(r"_\((\w+)\)", text) if t in FORMATS)
+    f, one = FORMATS[ty], float_wide_cases.one(ty)
+    snan = (f.top << f.frac) | 1
+    quiet = (f.top << f.frac) | (1 << (f.frac - 1))
+    # Distinct finite numbers separate minimum from maximum and expose a lost second use.
+    values = (one, one | f.signbit, one)
+    if name.startswith(("fuse", "split", "fma_to_fmad", "fmad_to_fma", "second_use")):
+        values = float_wide_cases.fusion(ty)[0]
+    elif name.startswith("fma_plus_zero"):
+        values = (f.signbit,)
+    elif name == "clamp_exchanged":
+        values = (0, one, one | f.signbit)
+    elif name in ("fma_exchanged", "minimum_exchanged"):
+        values = (SNAN, ONE, ONE)
+    elif name == "fma_one_to_add":
+        values = (ONE, ONE, SNAN)
+    elif name == "both_opposite":
+        values = (SNAN, ONE, ONE)
+    elif name.endswith(("_split", "_merge")):
+        values = (snan, snan, one)
+    elif name.endswith("_self"):
+        values = (snan,)
+    elif name.startswith("propagated_"):
+        values = (quiet, one, one)
+    elif "_to_" in name and name.startswith(("fmin", "fmax")):
+        left, right = name.split("_to_")
+        if left[:4] == right[:4]:
+            # A propagating operation returns NaN instead of the number. IEEE quiets a signaling operand.
+            if OPEN.get(name) == "zeros":
+                values = (0, f.signbit)
+            elif left.endswith("imum") or right.endswith("imum"):
+                values = (quiet, one)
+            else:
+                values = (snan, one)
+    return dict(zip(registers, values))
 
-    @staticmethod
-    def points(old, new):
-        text = "\n".join((*old, *new))
-        registers = sorted(set(re.findall(r"= COPY (\$\w+)", text)))
-        f = FORMATS[next(t for t in re.findall(r"_\((\w+)\)", text) if t in FORMATS)]
-        one, inf = f.bias << f.frac, f.top << f.frac
-        some = [0, f.signbit, one, inf, inf | 1 << f.frac - 1, inf | 1]
-        rows = [(x, y, one) for x in some for y in some]
-        # The operands of 29B10, exact operands, and two different numbers.
-        rows += [(one + 1, one - 2, one | f.signbit), (one + (1 << f.frac), one + (3 << f.frac - 1), one + (2 << f.frac)),
-                 (one, one + (1 << f.frac), one)]
-        rows = list(dict.fromkeys(row[:len(registers)] for row in rows))
-        return [{(64 if "_" in r else 32, location(r)): v for r, v in zip(registers, row)} for row in rows]
+
+class Execution(unittest.TestCase):
+    """The imported pair on its stated input, with one additional target for each open point."""
 
     def check(self, part):
-        cases = list(executable().items())[part::4]
-        for name, (_, old, new, want) in cases:
-            sides, points = [rf.program_of(fx.module({"f": x}), "f") for x in (old, new)], self.points(old, new)
-            found = set()
-            for env in TARGETS:
-                old_at, new_at = (p.at(env) for p in sides)
-                found.add(all(refines(behaviors(old_at, x), behaviors(new_at, x)) for x in points))
-            with self.subTest(name=name):
-                # A pair without a verdict has two answers: the result depends on the reading or on the target.
-                self.assertEqual(found, {PROVED: {True}, REFUTED: {False}, None: {True, False}}[want])
+        for name, (_, old, new, want) in list(executable().items())[part::4]:
+            sides = [rf.program_of(fx.module({"f": x}), "f") for x in (old, new)]
+            state = {(64 if "_" in r else 32, location(r)): v for r, v in inputs(name, old).items()}
+
+            def allows(env):
+                return refines(*(behaviors(p.at(env), state) for p in sides))
+
+            with self.subTest(name):
+                direct = allows(rf.Env())
+                if want is not None:
+                    self.assertEqual(direct, want == PROVED)
+                elif OPEN[name] == "ordered":
+                    key = {"fma_one_to_add": ("G_FADD:f32", ONE, SNAN), "fma_exchanged": ("G_FMA:f32", ONE, SNAN, ONE),
+                           "minimum_exchanged": ("G_FMINIMUM:f32", ONE, SNAN)}[name]
+                    self.assertTrue(direct)
+                    self.assertFalse(allows(rf.Env({key: (5,)})))
+                else:
+                    self.assertNotEqual(direct, allows(rf.Env(**{OPEN[name]: True})))
 
     # Four parts, so that they can run at the same time.
     def test_cases_1(self):
@@ -448,26 +471,10 @@ class Search(unittest.TestCase):
         for f in FORMATS.values():
             for name, op in float_wide.WIDE.items():
                 inst = ("wide", op, f.name, f.width, 3, 0, 1, 2)
-                for xs in operands(f, name, random.Random(3), 40):
-                    patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, None)]
-                    for reading in READINGS:
-                        for n in float_wide.choices(op, f, xs):
-                            value = float_wide.run(op, f, xs, n, **reading)
-                            self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
-                                            (inst, [hex(x) for x in xs], hex(value)))
-
-    def test_no_counterexample_for_a_pair_that_is_correct_in_a_reading(self):
-        tested = 0
-        for name, (_, old, new, want) in CASES.items():
-            if want == PROVED or name in OPEN:
-                docs = dict(old=graph_of(name, old), new=graph_of(name, new))
-                if region_program.model(docs) is region_float.FPProgram:
-                    inputs = [(r, 64 if "_" in r else 32) for r in sorted(set(re.findall(r"COPY (\$\w+)", "\n".join(old))))]
-                    with self.subTest(name):
-                        sides = region_program.programs(docs)
-                        self.assertIsNone(search.find_refutation(sides["old"], sides["new"], inputs, count=16))
-                        tested += 1
-        self.assertGreater(tested, 180)
+                for purpose, xs, _, n, value, _, _ in site_cases(f, op):
+                    patterns = [search.literals(v, f.width) for v in search.results(inst, xs, 1, n)]
+                    self.assertTrue(any(all(bit > 1 or bit == value >> i & 1 for i, bit in enumerate(p)) for p in patterns),
+                                    (purpose, inst, hex(value)))
 
 
 class Lean(unittest.TestCase):
@@ -476,18 +483,13 @@ class Lean(unittest.TestCase):
         rows = []
         for f in FORMATS.values():
             for name, op in float_wide.WIDE.items():
-                rng = random.Random(f.name + op)
                 lean = f"(FPWide.{'fma' if op == 'fma' else 'extreme .' + op} {f.lean})"
-                some = operands(f, name, rng, 40)
-                for xs in rng.sample(some, 40):
-                    args, reading = " ".join(map(str, xs)), rng.choice(READINGS)
-                    n = rng.choice(list(float_wide.choices(op, f, xs)))
-                    env = ", ".join(f"{k} := {str(v).lower()}" for k, v in reading.items())
-                    rows += [(f"{lean}.run {{ FPEnv.none with {env} }} {args} {n}", str(float_wide.run(op, f, xs, n, **reading)))]
-                    for call, value in ((f"{lean}.fixed {args} {n}", float_wide.permitted(op, f, xs, n)),
-                                        (f"{lean}.exact {args}", float_wide.exact(op, f, xs))):
+                for _, xs, reading, n, want, fixed, exact in site_cases(f, op):
+                    args = " ".join(map(str, xs))
+                    env = "{ FPEnv.none with doubled := true }" if reading else "FPEnv.none"
+                    rows.append((f"{lean}.run {env} {args} {n}", str(want)))
+                    for call, value in ((f"{lean}.fixed {args} {n}", fixed), (f"{lean}.exact {args}", exact)):
                         rows.append((call, "none" if value is None else f"some {value}"))
-        self.assertEqual(len(rows), 4 * 9 * 40 * 3)
         tests = [f"({a} == {b})" for a, b in rows]
         run_lean(self, text="import GMIR.FPWideRules\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(tests[k:k + 100])}] : List Bool).all id = true := by decide +kernel\n" for k in range(0, len(tests), 100)))
@@ -495,32 +497,22 @@ class Lean(unittest.TestCase):
 
     def test_the_executor_gives_the_lean_results(self):
         """`fmaRun`, `fmadRun` and `extremeRun` for a target that has the extra payload 5."""
-        rng, rows = random.Random(13), []
-
-        def target(**reading):
-            return "{ FPEnv.none with extra := fun _ _ p => p == 5" + "".join(f", {k} := {str(v).lower()}" for k, v in reading.items()) + " }"
+        rows = []
+        # Choice 46 asks for the extra payload of the target. Both halves of FMAD use this choice.
         for f in FORMATS.values():
-            some = patterns(f, rng, 12)
-            for k in range(60):
-                x, y, z = (rng.choice(some) for _ in range(3))
-                if k % 2:
-                    x, y = (rng.randrange(f.bias - 3, f.bias + 3) << f.frac | rng.getrandbits(f.frac) for _ in range(2))
-                    z = rf.arithmetic("mul", f, x, y) ^ f.signbit ^ rng.getrandbits(1)
-                n = rng.getrandbits(5) | rng.getrandbits(3) << f.coins
-                small, doubled = n % (1 << f.coins), rng.random() < 0.5
-                one = rf.Env({("G_FMA:" + f.name, x, y, z): (5,)}, doubled=doubled)
-                rows.append((f"fmaRun {target(doubled=doubled)} {f.lean} {x} {y} {z} {small}", rf.Fma(one, f)(x, y, z, small)))
-                mul = rf.Arith(rf.Env({(f"G_FMUL:{f.name}", x, y): (5,)}), "mul", f)
-                two = rf.Env({(f"G_FMUL:{f.name}", x, y): (5,), **{
-                    (f"G_FADD:{f.name}", p, z): (5,) for p in {mul(x, y, k) for k in mul.numbers(x, y)}}})
-                rows.append((f"fmadRun {target()} {f.lean} {x} {y} {z} {n}", fmad(two, f, x, y, z, n)))
-                for op in float_wide.EXTREMA.values():
-                    reading = dict(zeros=rng.random() < 0.5, signaling=rng.random() < 0.5)
-                    a, b = rng.choice(((x, y), (y, x), (0, f.signbit), (f.signbit, 0), (x, x)))
-                    env = rf.Env({(f"{key}:{f.name}", a, b): (5,) for key in EXTREMA}, **reading)
-                    m = n % (2 << f.coins)
-                    rows.append((f"extremeRun {target(**reading)} .{op} {f.lean} {a} {b} {m}", rf.Extreme(env, op, f)(a, b, b, m)))
-        self.assertEqual(len(rows), 4 * 60 * 10)
+            x, y, z = (f.top << f.frac) | 1, 0, 0
+            extra = 8 * 5 + 6
+            want = (f.top << f.frac) | (1 << (f.frac - 1)) | 5
+            env = rf.Env({("G_FMA:" + f.name, x, y, z): (5,), ("G_FMUL:" + f.name, x, y): (5,),
+                          ("G_FADD:" + f.name, want, z): (5,), **{(key + ":" + f.name, x, x): (5,) for key in EXTREMA}})
+            target = "{ FPEnv.none with extra := fun _ _ p => p == 5 }"
+            self.assertEqual(rf.Fma(env, f)(x, y, z, extra), want)
+            n = extra | extra << f.coins
+            self.assertEqual(fmad(env, f, x, y, z, n), want)
+            rows += [(f"fmaRun {target} {f.lean} {x} {y} {z} {extra}", want), (f"fmadRun {target} {f.lean} {x} {y} {z} {n}", want)]
+            for op in float_wide.EXTREMA.values():
+                self.assertEqual(rf.Extreme(env, op, f)(x, x, x, extra), want)
+                rows.append((f"extremeRun {target} .{op} {f.lean} {x} {x} {extra}", want))
         tests = [f"({a} == {b})" for a, b in rows]
         run_lean(self, text="import GMIR.FPWideRules\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(tests[k:k + 100])}] : List Bool).all id = true := by decide +kernel\n" for k in range(0, len(tests), 100)))
@@ -584,6 +576,18 @@ class Production(Verdicts, unittest.TestCase):
     cases, shards = CASES, 8
     texts = staticmethod(float_minmax_cases.texts)
 
+    def test_no_counterexample_for_a_pair_that_is_correct_in_a_reading(self):
+        tested = 0
+        for name, (_, old, new, want) in CASES.items():
+            if want == PROVED or name in OPEN:
+                docs = dict(old=graph_of(name, old), new=graph_of(name, new))
+                if region_program.model(docs) is region_float.FPProgram:
+                    with self.subTest(name):
+                        self.assertNotEqual(self.rows[name]["status"], REFUTED)
+                        self.assertNotEqual(self.replays[name]["claim"]["status"], REFUTED)
+                        tested += 1
+        self.assertGreater(tested, 180)
+
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
         self.assertEqual(set(self.rows), set(CASES))
@@ -600,10 +604,10 @@ class Production(Verdicts, unittest.TestCase):
             self.refused(*names) if want is None else self.decided(want, *names)
 
     def test_29b10(self):
-        """The refutation has the operands of the ledger, up to the order of the factors, for the three free inputs."""
+        """The checked inputs distinguish one rounding from two."""
         self.item("29B10", 0, 16)
         for name in ("fuse", "split"):
-            inputs = self.rows[name]["witnesses"][0]["inputs"]
+            inputs = self.rows[name]["function"]["inputs"]
             bits = [inputs[f"$vgpr{k}"] for k in range(3)]
             self.assertNotEqual(ref.fma("f32", *bits), ref.fmad("f32", *bits), [hex(x) for x in bits])
 

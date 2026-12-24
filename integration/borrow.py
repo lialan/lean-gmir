@@ -1,4 +1,4 @@
-"""Search the two unsigned overflow instructions for an extracted pair of roots."""
+"""Check the subtraction theorem and its addition mutant on extracted sibling roots."""
 import argparse
 import json
 import subprocess
@@ -7,10 +7,10 @@ from pathlib import Path
 
 from applications import BASELINE, CASES, OUT, digest
 from candidates import proof_identity, prove
-from replay import sample
+from replay import binding
 from vectors import lower_pairs, ops
 from siblings import schedules, sibling, verify
-from worker import call, canonical, issue, load, replay, require, unique
+from worker import canonical, issue, load, replay, require, unique
 
 
 def capture(source):
@@ -54,31 +54,31 @@ def bind(rows, pair):
     return x,y
 
 
-def search(source, saved=None):
+def check_borrow(source, saved=None):
     rows, pair = extract(source)
     x,y = bind(rows,pair)
     # The wrapped result agrees for both candidates. Only the flag distinguishes them.
-    witness = [sample(32,0),sample(32,1 << 31)]
+    w, _ = pair.inst.vw
+    # Solve 2*y = 0 mod 2^w and y > x with x = 0. Borrow is set and carry is clear.
+    witness = [binding(w,0),binding(w,1 << (w-1))]
     results = {}
     for op in ("G_UADDO","G_USUBO"):
         args = (pair.inst.vw,pair.inst.expr,pair.sibs,(op,32,x,y),((op+"#1",1,x,y),),
                 [[[1,1],[32,32]]])
-        _, (dag,) = schedules(*args)
-        jobs = [dict(dag=dag, samples=[witness])]
-        obs, = call("evalBatch",jobs)
-        row, = obs["rows"]
         prior = saved["results"][op] if saved is not None else None
-        if row["refines"]:
+        if op == "G_USUBO":
             results[op] = verify(*args,saved=prior)
         else:
+            _, (dag,) = schedules(*args)
+            jobs = [dict(dag=dag, witness=witness)]
             evidence = issue(jobs) if prior is None else prior
             cert, = replay(jobs,evidence)
-            require(cert["status"] == "refuted" and cert["observed"] == row, "unverified rejection")
+            require(cert["status"] == "refuted" and cert["witness"] == witness, "unverified rejection")
             results[op] = evidence
-    require("proofs" in results["G_USUBO"] and "body" in results["G_UADDO"], "borrow search")
+    require("proofs" in results["G_USUBO"] and "body" in results["G_UADDO"], "borrow regression")
     result = dict(source=digest(source), compiler=digest(BASELINE), rows=rows, results=results)
     if saved is not None:
-        require(canonical(result) == canonical(saved), "changed sibling search")
+        require(canonical(result) == canonical(saved), "changed sibling evidence")
     return result
 
 
@@ -144,14 +144,16 @@ def vector_dag(before, pair, after, op):
     return lower_pairs([v,v],pairs)[0]
 
 
-def vector_search(source, saved=None):
+def check_vector_borrow(source, saved=None):
     before, pair, good = vector_capture(source,"G_USUBO")
     other, _, bad = vector_capture(source,"G_UADDO")
     require(before == other, "different vector source")
     correct = vector_dag(before,pair,good,"G_USUBO")
     wrong = vector_dag(before,pair,bad,"G_UADDO")
-    witness = [sample(16,x) for x in (0,0,0,32768)]
-    jobs = [dict(dag=wrong,samples=[witness])]
+    # Apply the same borrow equation to the last lane.
+    *rest, w = wrong["inputs"]
+    witness = [binding(width,0) for width in rest] + [binding(w,1 << (w-1))]
+    jobs = [dict(dag=wrong,witness=witness)]
     refutation = issue(jobs) if saved is None else saved["refutation"]
     cert, = replay(jobs,refutation)
     require(cert["status"] == "refuted", "missing vector borrow refutation")
@@ -170,7 +172,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     check = parser.parse_args().check
-    for name, run in [("borrow",search),("vector-borrow",vector_search)]:
+    for name, run in [("borrow",check_borrow),("vector-borrow",check_vector_borrow)]:
         path = OUT / (name+".json")
         source = CASES / (name+".mir")
         if check:

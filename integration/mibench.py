@@ -5,7 +5,6 @@ from hashlib import sha256
 import subprocess
 from math import isfinite
 from pathlib import Path
-import random
 import re
 from statistics import mean
 import time
@@ -14,7 +13,7 @@ from applications import BASELINE, digest
 from catalog import PIN, TOOL, pinned
 from coverage_report import OUT
 from ordinary_check import check
-from paired import interval
+from paired import observed_range
 from worker import ROOT, canonical, load, require
 from girs import emit, measure, targets
 
@@ -123,16 +122,15 @@ def compare(off, on, allowed):
     return {k:on[k] - off[k] for k in ("insns", "code_bytes")}
 
 
-def schedule(files, repetitions, seed):
-    rng = random.Random(seed)
+def schedule(files, repetitions):
     for i in range(repetitions):
-        for name in rng.sample(sorted(files), len(files)):
-            yield i, name, rng.sample(ARMS, len(ARMS))
+        for name in sorted(files):
+            yield i, name, list(ARMS)
 
 
-def summarize(samples, files, repetitions, allowed, seed):
+def summarize(samples, files, repetitions, allowed):
     deltas, observations = {}, {}
-    for sample, expected in zip(samples, schedule(files, repetitions, seed), strict=True):
+    for sample, expected in zip(samples, schedule(files, repetitions), strict=True):
         name = sample["file"]
         require(canonical([sample["pair"],name,sample["order"]]) == canonical(expected)
                 and set(sample["runs"]) == set(expected[2]), "changed compiler schedule")
@@ -153,7 +151,7 @@ def summarize(samples, files, repetitions, allowed, seed):
     return deltas
 
 
-def timing(samples, confidence, seed, metric="seconds"):
+def timing(samples, metric="seconds"):
     # Each family gets one vote, regardless of the number of translation units.
     groups = {}
     for row in samples:
@@ -169,7 +167,7 @@ def timing(samples, confidence, seed, metric="seconds"):
             deltas = {k:mean(families[k]) for k in sorted(families)}
             values = list(deltas.values())
             result[role][arm] = dict(families=deltas, mean=mean(values),
-                                     interval=interval(values, confidence, seed))
+                                     observedRange=observed_range(values))
     return result
 
 
@@ -187,13 +185,12 @@ def run(root, recheck=False):
     compiler = digest(BASELINE)
     target = targets.get("AArch64")
     target.measure_code_bytes = True
-    seed = policy["seeds"][0]
     repetitions = policy["minimumPairs"]
     if recheck:
         samples = load(path)["samples"]
     else:
         samples = []
-        for i, name, order in schedule(files, repetitions, seed):
+        for i, name, order in schedule(files, repetitions):
             pair = {}
             for arm in order:
                 start = time.monotonic()
@@ -201,7 +198,7 @@ def run(root, recheck=False):
                                             synth=arm != "off", disabled=disabled[arm])
                 pair[arm] = dict(result, seconds=time.monotonic()-start)
             samples.append(dict(file=name, pair=i, order=order, runs=pair))
-    deltas = summarize(samples, files, repetitions, allowed, seed)
+    deltas = summarize(samples, files, repetitions, allowed)
     if recheck:
         # All repetitions already agree. Recompile all arms once per file.
         for sample in samples[:len(files)]:
@@ -212,15 +209,15 @@ def run(root, recheck=False):
                         "changed compilation " + sample["file"])
     shift = observe(root, target, files, disabled)
     require(compiler == digest(BASELINE) and files == inputs(root, manifest), "changed workload")
-    report = dict(scope="AArch64 historical and shift-only research pilot", seed=seed, pin=PIN, binary=compiler,
+    report = dict(scope="AArch64 historical and shift-only research pilot", pin=PIN, binary=compiler,
                   inventory=digest(OUT/"inventory.json"), manifest=manifest,
                   flags=target.ll_flags + ["-verify-machineinstrs"],
                   enabled={a:measure.synth_flags(target, disabled[a]) for a in ARMS[1:]},
                   selection=profile["baseline"],
-                  samples=samples, deltas=deltas, shift=shift, confidence=policy["confidence"],
-                  pairedSeconds=timing(samples, policy["confidence"], seed),
-                  pairedAssemblyCPUSeconds=timing(samples, policy["confidence"], seed, "user"),
-                  pairedObjectCPUSeconds=timing(samples, policy["confidence"], seed, "metric_user"))
+                  samples=samples, deltas=deltas, shift=shift,
+                  pairedSeconds=timing(samples),
+                  pairedAssemblyCPUSeconds=timing(samples, "user"),
+                  pairedObjectCPUSeconds=timing(samples, "metric_user"))
     if recheck:
         require(path.read_bytes() == canonical(report), "changed MiBench report")
     else:
@@ -232,7 +229,7 @@ def run(root, recheck=False):
             rows = [v[arm] for k,v in deltas.items() if k.startswith(role+"/")]
             stats = report["pairedSeconds"][role][arm]
             print(role, arm, len(rows), "files,", sum(r["insns"] for r in rows), "instructions,",
-                  sum(r["code_bytes"] for r in rows), "bytes delta,", stats["mean"], "seconds delta,", stats["interval"])
+                  sum(r["code_bytes"] for r in rows), "bytes delta,", stats["mean"], "seconds delta,", stats["observedRange"])
 
 
 if __name__ == "__main__":

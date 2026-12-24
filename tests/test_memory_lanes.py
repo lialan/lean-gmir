@@ -4,7 +4,6 @@ The importer lowers a vector before the function gets its Lean program. So this 
 vector load. `Meaning` compares the instructions with `VectorOp.lower`, about which `lower_sound` is a theorem, and the
 typed operations with `vector_op`, which uses nothing of the pipeline.
 """
-import random
 import re
 import tempfile
 import unittest
@@ -125,7 +124,7 @@ class Meaning(unittest.TestCase):
 
     def test_the_typed_operations_agree_with_langref(self):
         """`VectorOp.eval` and `vector_op` on defined and poison lanes, and on each kind of index."""
-        rng, want, body = random.Random(7), [], [
+        want, body = [], [
             "def given (rows : List (Nat × List (Option Nat))) : Regs := fun w r =>",
             "  match (rows.flatMap fun row => row.2.map fun x => (row.1, x))[r]? with",
             "  | some (v, some x) => if v = w then .val (BitVec.ofNat w x) else .poison",
@@ -134,14 +133,14 @@ class Meaning(unittest.TestCase):
             "  match x with | .poison => \"p\" | .val y => toString y.toNat)"]
         for types, code, to, op in forms():
             n = lanes_of(types[0])[0]
-            for _ in range(6):
+            dynamic = "VECTOR_ELT" in code and "%k" not in code and types[-1] == "i32"
+            for case in ("first", "last", "past end", "poison index", "poison lane") if dynamic else ("first", "poison lane"):
                 rows, values = [], []
                 for t in types:
                     m, w = lanes_of(t)
-                    # The index is a position, the lane count, another large number or poison.
-                    index = t == "i32" and "VECTOR_ELT" in code and len(values) == len(types) - 1 and "%k" not in code
-                    row = [rng.choice((0, n - 1, n, n + 1, (1 << 32) - 1, None)) if index else
-                           None if rng.random() < .2 else rng.getrandbits(w) for _ in range(m or 1)]
+                    row = [None if case == "poison lane" else 1] + [0] * ((m or 1) - 1)
+                    if dynamic and len(values) == len(types) - 1:
+                        row = [{"first": 0, "last": n - 1, "past end": n, "poison index": None, "poison lane": 0}[case]]
                     rows.append(f"({w}, [{', '.join('none' if x is None else f'some {x}' for x in row)}])")
                     values.append(row if m else row[0])
                 body.append(f"#eval IO.println (shown (VectorOp.eval (given [{', '.join(rows)}]) ({op.format(*operands_of(types))})))")

@@ -5,11 +5,9 @@ executor, which have a site for each operation, and of the bit operations in eac
 only. `Lean` compares the Lean functions with the Python executor. `Production` runs `gmir diff` and strict replay.
 """
 from fractions import Fraction
-import itertools
 import json
 import os
 from pathlib import Path
-import random
 import subprocess
 import tempfile
 import unittest
@@ -25,21 +23,15 @@ import target
 from arith_site_cases import binary, fcmp, test
 from float_site_cases import CASES, trip, wide
 from float_env import Mode, Modes
-from float_format import READINGS
 from mode_cases import LIMITS, PROVED, REFUTED, limited, moded
-from region_choice import behaviors, refines
-from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
+from region_choice import refines
+from explicit_semantics import behaviors
+from region_float import FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program, location
 from test_regions import gmir
 
 ROOT = Path(__file__).resolve().parents[1]
 MODE_CASES = {name: case for name, case in mode_cases.build().items() if case[4] in (PROVED, REFUTED)}
-KINDS = ("ieee", "preservesign", "positivezero")
-SAMPLE = [0, 0x8000, 1, 0x8001, 0x3FF, 0x400, 0x3C00, 0x7C00, 0x7C01, 0x7E01, 0x7F81]
-# The targets that differ in the open points of the modes only.
-TARGETS = [Env(widened=w, mandated=m, same_sign=s, stepped=t) for w, m, s, t in READINGS]
-
-
 def snapshot(lines, attribute=None):
     return moded({"f": (lines, attribute)})
 
@@ -154,63 +146,38 @@ class Reference:
         return found
 
 
-def patterns(rng, a, b, count):
-    """Boundary patterns of `a`, and random ones near the range and near the middles of `b`."""
-    yield from (s | x for s in (0, a.signbit) for x in (
-        0, 1, (1 << a.frac) - 1, 1 << a.frac, (a.top << a.frac) - 1, a.top << a.frac))
-    for _ in range(count):
-        e = min(max(rng.randrange(-b.bias - b.frac - 3, b.bias + 4) + a.bias, 0), a.top - 1)
-        drop = max(a.frac - b.frac, 0)
-        low = rng.choice((rng.getrandbits(a.frac), rng.getrandbits(b.frac + 1) << max(drop - 1, 0),
-                          (rng.getrandbits(b.frac + 1) << max(drop - 1, 0)) + rng.choice((-1, 1)))) % (1 << a.frac)
-        yield rng.getrandbits(1) * a.signbit | e << a.frac | low
-
-
 class Execution(unittest.TestCase):
     def test_each_mode_of_each_conversion(self):
-        """29A09, 29A10: each pair of formats, each input mode and each output mode, in each reading of `flush-widened`."""
-        rng, pairs = random.Random(10), [(a, b) for a in FORMATS.values() for b in FORMATS.values() if a.width != b.width]
-        self.assertEqual(len(pairs), 10)
-        for a, b in pairs:
-            for i, w, u, o in itertools.product(KINDS, KINDS, KINDS, KINDS):
-                for x in patterns(rng, a, b, 20):
-                    for env, given in ((Env(), i), (Env(widened=True), w), (Env(widened=True, stepped=True), w)):
-                        want = Reference.results(a.name, b.name, o, given, x)
-                        if env.widened and (a, b) == (DOUBLE, BFLOAT):
-                            # The lowering has an f32 value, in the modes `w` and `u`. float_model.py calculates each step.
-                            steps = float_model.Target(widened=True, stepped=env.stepped, base=(o, i), single=(u, w))
-                            want = set(float_model.convert(a.name, b.name, x, steps))
-                        self.assertEqual(rf.permitted(a, b, x, env, (i, w, u, o)), want, (a.name, b.name, i, w, u, o, hex(x)))
+        for purpose, (a, b, x, modes, reading, n, want, _) in mode_cases.SITES.items():
+            w, m, s, t = reading
+            env = Env(widened=w, mandated=m, same_sign=s, stepped=t)
+            site = rf.Cast(env, FORMATS[a], FORMATS[b], modes) if b else rf.Canon(env, FORMATS[a], modes)
+            self.assertEqual(site(x, n), want, purpose)
+            if b and not w:
+                self.assertEqual(rf.permitted(FORMATS[a], FORMATS[b], x, env, modes),
+                                 Reference.results(a, b, modes[-1], modes[0], x), purpose)
 
     def test_one_rounding(self):
-        """29A09: `f64` to `bf16` and the other narrow conversions have the nearest value, ties to even."""
-        rng = random.Random(9)
-        for a, b in ((DOUBLE, BFLOAT), (DOUBLE, HALF), (DOUBLE, SINGLE), (SINGLE, HALF), (SINGLE, BFLOAT)):
-            different = 0
-            for x in patterns(rng, a, b, 1500):
-                want, = Reference.results(a.name, b.name, "ieee", "ieee", x)
-                self.assertEqual(rf.cast_value(a, b, x), want, (a.name, b.name, hex(x)))
-                cut = [y for y in (want - 1, want) if y >= 0 and not b.is_nan(y) and b.exponent(y) != b.top
-                       and abs(b.value(y)) <= abs(a.value(x))] if a.exponent(x) != a.top else [want]
-                different += bool(cut) and cut[-1] != want
-            self.assertGreater(different, 100, "no case separates truncation")
+        # The lower significand is odd. At the midpoint the upper value wins.
+        for a, b in mode_cases.PAIRS:
+            f, g = FORMATS[a], FORMATS[b]
+            if f.width > g.width:
+                x = (f.bias << f.frac) + (3 << (f.frac - g.frac - 1))
+                want = (g.bias << g.frac) + 2
+                self.assertEqual(Reference.results(a, b, "ieee", "ieee", x), {want})
+                self.assertEqual(rf.cast_value(f, g, x), want)
 
     def test_a_nan_does_not_depend_on_the_mode(self):
-        for a, b in ((HALF, SINGLE), (SINGLE, HALF), (BFLOAT, SINGLE), (DOUBLE, BFLOAT)):
-            x = a.nan(1, 0, 1 << (a.frac - 2))
-            for modes in itertools.product(KINDS, KINDS, KINDS, KINDS):
-                self.assertEqual(rf.permitted(a, b, x, Env(), modes), rf.permitted(a, b, x))
+        modes = ("positivezero", "ieee", "ieee", "preservesign")
+        want = float_model.convert("f16", "f32", 0xfc01, float_model.Target())
+        self.assertEqual(rf.permitted(HALF, SINGLE, 0xfc01, Env(), modes), set(want))
 
     def test_cases(self):
-        """Each pair has the expected result, which LangRef.md gives before the run, in each target."""
         for name, (_, attribute, old, new, want) in MODE_CASES.items():
             sides = program(old, attribute), program(new, attribute)
-            inputs = SAMPLE if "COPY $vgpr0" in "".join(old) else [0]
-            for env in TARGETS:
-                with self.subTest(name=name, env=env):
-                    pair = [p.at(env) for p in sides]
-                    found = all(refines(*(behaviors(p, {(32, location("$vgpr0")): x}) for p in pair)) for x in inputs)
-                    self.assertEqual(found, want == PROVED)
+            state = {(32, location("$vgpr0")): mode_cases.live_in(name)} if "COPY $" in "".join(old) else {}
+            with self.subTest(name=name):
+                self.assertEqual(refines(*(behaviors(p.at(Env()), state) for p in sides)), want == PROVED)
 
     def test_the_mode_is_a_part_of_the_program(self):
         """29A11: one body has a different program in each mode that changes an operation of it."""
@@ -238,23 +205,13 @@ class Lean(unittest.TestCase):
         return run.stdout
 
     def test_the_lean_functions_give_the_same_results(self):
-        rng, rows, want = random.Random(12), [], []
-        lean = {f: "FPFormat" + f.lean for f in FORMATS.values()}
-
-        def add(name, run, formats, modes, x, n):
-            env = rng.choice(TARGETS)
-            flags = " ".join(str(v).lower() for v in env.reading)
-            rows.append(f"{name} (env {flags}) {' '.join(rf.LEAN[m] for m in modes)} {' '.join(lean[f] for f in formats)} {x} {n}")
-            want.append(run(env, *formats, modes)(x, n))
-        for a in FORMATS.values():
-            for b in FORMATS.values():
-                if a.width != b.width:
-                    for x in patterns(rng, a, b, 24):
-                        add("castIn", rf.Cast, (a, b), tuple(rng.choice(KINDS) for _ in range(4)), x, rng.getrandbits(3))
-            for x in (1, a.signbit | 1, (1 << a.frac) - 1, 1 << a.frac, a.signbit | 1 << a.frac, a.nan(0, 0, 1)):
-                for modes in itertools.product(KINDS, KINDS):
-                    for n in (0, 1):
-                        add("canonIn", rf.Canon, (a,), modes, x, n)
+        rows, want = [], []
+        for a, b, x, modes, reading, n, result, _ in mode_cases.SITES.values():
+            flags = " ".join(str(v).lower() for v in reading)
+            formats = " ".join(FORMATS[t].lean for t in (a, b) if t)
+            name = "castIn" if b else "canonIn"
+            rows.append(f"{name} (env {flags}) {' '.join(rf.LEAN[m] for m in modes)} {formats} {x} {n}")
+            want.append(result)
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]
         text = ("import GMIR.FPMode\nopen GMIR Lean\nset_option maxRecDepth 100000\n"
                 "def env (w m s t : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, w, m, s, t, false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩\n"

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from borrow import CASES, bind, extract, search
+from borrow import CASES, bind, extract, check_borrow
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
@@ -36,12 +36,12 @@ class Borrow(unittest.TestCase):
                 bind(rows,self.pair)
 
     def test_replay(self):
-        report = search(self.source)
+        report = check_borrow(self.source)
         refuted, = report["results"]["G_UADDO"]["body"]["certificates"]
         self.assertEqual(refuted["observed"]["outputs"],[["80000000","80000000"],["1","0"]])
         report["results"]["G_USUBO"]["proofs"][0]["dag"]["outputs"].reverse()
         with self.assertRaisesRegex(ValueError,"changed sibling evidence"):
-            search(self.source,report)
+            check_borrow(self.source,report)
 
 
 @real_library_check
@@ -75,8 +75,8 @@ class VectorBorrow(unittest.TestCase):
             vector_dag(self.before,pair,self.after,"G_USUBO")
 
     def test_vector_replay(self):
-        from borrow import vector_search
-        result = vector_search(self.source)
+        from borrow import check_vector_borrow
+        result = check_vector_borrow(self.source)
         cert, = result["refutation"]["body"]["certificates"]
         self.assertEqual(cert["observed"]["outputs"], [
             ["0000","0000"],["8000","8000"],["0","0"],["1","0"],
@@ -87,7 +87,7 @@ class VectorBorrow(unittest.TestCase):
         from candidates import proof_identity
         self.assertEqual(result["prover"], proof_identity()["prover"])
         with self.assertRaisesRegex(ValueError,"changed vector borrow"):
-            vector_search(self.source,dict(result,prover="stale"))
+            check_vector_borrow(self.source,dict(result,prover="stale"))
         result["after"]["G_USUBO"][3]["expr"]["mi"] = "%5"
         with self.assertRaisesRegex(ValueError,"changed vector borrow"):
-            vector_search(self.source,result)
+            check_vector_borrow(self.source,result)

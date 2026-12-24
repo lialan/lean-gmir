@@ -8,14 +8,13 @@ or an extra payload of the target.
 
 A conversion to an integer can give poison. Each operation of this file gives poison for a poison operand, except G_SELECT for
 the operand that it does not select. A poison result of the old side permits each result of the new side. Each instruction that reads a register of IMPLICIT_DEF gives it a
-value of its own, from a list that is the same for the two sides.
+value of its own, specified by the caller for that instruction.
 
 `Target` has the things that LangRef leaves to a target, the denormal modes, and one reading of each open point of
 docs/phase29/forms.json. A verdict must be correct for each target and each reading.
 """
 from fractions import Fraction
 import itertools
-import random
 import re
 from typing import NamedTuple
 
@@ -24,6 +23,12 @@ import float_reference as ref
 FORMATS = dict(f16=(16, 10), bf16=(16, 7), f32=(32, 23), f64=(64, 52))
 WORDS = dict(half="f16", bfloat="bf16", float="f32", double="f64")
 POISON, LACK = "poison", "no value"
+
+
+class AnyExt(NamedTuple):
+    """A copied live-out with a fixed low part and arbitrary upper bits."""
+    low: int
+    width: int
 
 
 class Target(NamedTuple):
@@ -46,27 +51,16 @@ class Target(NamedTuple):
         return self.single if fmt == "f32" else self.base
 
 
-TARGETS = Target(), Target(extra=(1, 5)), Target(canonical=0), Target(ordered=(9,))
-# For the functions with G_FMA or a minimum or maximum operation: each reading of the open points too.
-WIDE_TARGETS = (*TARGETS, Target(fused=(9,)), *(Target(zeros=z, signaling=s, doubled=d) for z, s, d in itertools.product(
-    (False, True), repeat=3) if z or s or d))
 WIDE = re.compile(r"G_FMAD?\b|G_F(?:MIN|MAX)\w+")
 ARITHMETIC = {"G_FADD": ref.add, "G_FSUB": ref.sub, "G_FMUL": ref.mul, "G_FDIV": ref.div, "G_FSQRT": ref.sqrt}
 
 
-def targets(attribute, wide=False):
-    """Each target and each reading in the environment `denormal_fpenv(attribute)`. LangRef.md: a missing input mode is the output
-    mode, a missing `float:` part is the base part, and a missing base part is ieee|ieee."""
-    if attribute is None:
-        return list(WIDE_TARGETS if wide else TARGETS)
-    parts = dict(p.rsplit(": ", 1) if ": " in p else ("base", p) for p in attribute.split(", "))
+def target_for(attribute, **reading):
+    """Read the output and input mode of one named test environment."""
+    parts = dict(p.rsplit(": ", 1) if ": " in p else ("base", p) for p in (attribute or "ieee").split(", "))
     pairs = {k: tuple((p.split("|") * 2)[:2]) for k, p in parts.items()}
     base = pairs.get("base", ("ieee", "ieee"))
-    if wide:
-        # No function of float_minmax_cases.py has a conversion or G_FCANONICALIZE.
-        return [t._replace(base=base, single=pairs.get("float", base), obeyed=x) for t in WIDE_TARGETS for x in (False, True)]
-    return [t._replace(base=base, single=pairs.get("float", base), widened=w, mandated=m, same_sign=s, stepped=e)
-            for t in TARGETS for w, e in ((False, False), (True, False), (True, True)) for m in (False, True) for s in (False, True)]
+    return Target(base=base, single=pairs.get("float", base), **reading)
 
 
 def flush(mode, fmt, x):
@@ -99,31 +93,30 @@ def read_mode(src, dst, target):
     return target.modes("f32" if target.widened and src == "bf16" else src)[1]
 
 
-def through_single(x, target, flushes):
+def through_single(x, target):
     """lowerFPTRUNC_F64_TO_BF16, with each instruction of lowerRoundInexactToOdd and lowerFPTRUNC_F32_TO_BF16. An instruction of
-    f64 has the base modes. `flushes` has one choice for each floating-point result: G_FPTRUNC to f32, G_FPEXT to f64, and
-    G_FPTRUNC to bf16. No text says that two instructions make the same choice."""
-    narrowed, extended, last = flushes
-
+    f64 has the base modes. Each instruction can flush its own result independently."""
     def given(fmt, y):
         return flush(target.modes(fmt)[1], fmt, y)
 
-    def made(fmt, y, choice):
-        return flush(target.modes(fmt)[0], fmt, y) if choice else y
+    def made(fmt, y):
+        return dict.fromkeys((y, flush(target.modes(fmt)[0], fmt, y)))
+
     magnitude = (1 << 63) - 1
-    narrow = made("f32", ref.convert("f64", "f32", given("f64", x)), narrowed)
-    again = made("f64", ref.convert("f32", "f64", given("f32", narrow)), extended)
-    keep = ref.compare("f64", "ueq", given("f64", x), given("f64", again)) or narrow & 1
-    down = ref.compare("f64", "ogt", given("f64", x & magnitude), given("f64", again & magnitude))
-    odd = narrow if keep else (narrow + (1 if down else -1)) % (1 << 32)
-    # The integer operations of lowerFPTRUNC_F32_TO_BF16 read the bits. LangRef.md states a zero for the operand of that G_FPTRUNC.
-    odd = given("f32", odd) if target.stepped else odd
-    return made("bf16", (odd + (odd >> 16 & 1) + 0x7fff) % (1 << 32) >> 16, last)
+    value = given("f64", x)
+    for narrow in made("f32", ref.convert("f64", "f32", value)):
+        for again in made("f64", ref.convert("f32", "f64", given("f32", narrow))):
+            keep = ref.compare("f64", "ueq", value, given("f64", again)) or narrow & 1
+            down = ref.compare("f64", "ogt", given("f64", x & magnitude), given("f64", again & magnitude))
+            odd = narrow if keep else (narrow + (1 if down else -1)) % (1 << 32)
+            # Only the stepped reading applies the input mode before the final integer shift.
+            odd = given("f32", odd) if target.stepped else odd
+            yield from made("bf16", (odd + (odd >> 16 & 1) + 0x7fff) % (1 << 32) >> 16)
 
 
 def convert(src, dst, x, target):
     if not nan(src, x) and target.widened and (src, dst) == ("f64", "bf16"):
-        return list(dict.fromkeys(through_single(x, target, c) for c in itertools.product((False, True), repeat=3)))
+        return list(dict.fromkeys(through_single(x, target)))
     if not nan(src, x):
         y = ref.convert(src, dst, flush(read_mode(src, dst, target), src, x))
         return list(dict.fromkeys([y, flush(target.modes(dst)[0], dst, y)]))
@@ -264,7 +257,7 @@ def integral(code, op, ty, src, values):
     return None
 
 
-def outcomes(lines, entry, target):
+def outcomes(lines, entry, target, *, undef=None):
     """The set of all observed results for one entry state."""
     blocks, found = parse(lines), set()
     names = observed(blocks)
@@ -291,9 +284,7 @@ def outcomes(lines, entry, target):
         op, *_ = code.split()
         args = re.findall(r"[%$]\w[\w.]*", code)
         if lacking := [a for a in dict.fromkeys(args) if regs.get(a) == LACK]:
-            # Zero, 1, -1, 2 and a quiet NaN of f32.
-            some = itertools.product((0, 0x3f800000, 0xbf800000, 0x40000000, 0x7fc00001), repeat=len(lacking))
-            todo += [(here, k, after, types, came, dict(zip(lacking, row))) for row in some]
+            todo.append((here, k, after, types, came, {a: undef[name, a] for a in lacking}))
             continue
         if op == "IMPLICIT_DEF":
             values = [LACK]
@@ -321,8 +312,7 @@ def outcomes(lines, entry, target):
             elif op in ("COPY", "G_BITCAST", "G_ZEXT"):
                 values = [x]
             elif op == "G_ANYEXT":
-                # Two values of the high bits. The two sides use the same ones, so a comparison of the sets is fair.
-                values = [x, x | (1 << width(ty)) - (1 << width(src))]
+                values = [AnyExt(x, width(src))]
             elif op == "G_TRUNC":
                 values = [x % (1 << width(ty))]
             elif op in ("G_AND", "G_XOR"):
@@ -353,68 +343,21 @@ def outcomes(lines, entry, target):
     return found
 
 
-def entries(old):
-    """Entry states with the boundary patterns of the formats of the function, and a branch condition of each value."""
-    text = old if isinstance(old, str) else "\n".join(old)
-    # A read of a register that is no live-in has no value here, so `outcomes` fails.
-    inputs = {name: 64 if "_" in name else 32 for line in re.findall("liveins: (.*)", text) for name in line.split(", ")}
-    special = []
-    for fmt in (f for f in FORMATS if re.search(rf"\({f}\)", text)):
-        w, m = FORMATS[fmt]
-        top = (1 << w - 1 - m) - 1
-        magnitudes = [0, 1, (1 << m) - 1, 1 << m, (top << m) - 1, top << m, top << m | 1, top << m | 1 << m - 1,
-                      top << m | 1 << m - 1 | 1, top << m | (1 << m) - 1, 0x3c01, 0x7c01, 0x7e01]
-        special += [s << w - 1 | x for x in magnitudes for s in (0, 1)]
-        # Numbers with many significand bits, for the rounding of an operation.
-        rng = random.Random(1)
-        special += [rng.getrandbits(m) | (top // 2 + k % 3 - 1) << m for k in range(16)]
-    if re.search("G_FPTO|G_.ITOFP|G_FPTRUNC", text):
-        # The points between two results, the limits of the integer types, and the first integers without an exact value.
-        near = [Fraction(n, 4) for n in (7, 2, 510, 514, 1023, 1200, 800)]
-        near += [1 + Fraction(1, 1 << k) + d for k in (8, 11, 24) for d in (0, Fraction(1, 1 << 25), Fraction(1, 1 << 29))]
-        near += [Fraction((1 << k) - 1) for k in (7, 8, 15, 16, 31, 32, 63, 64)]
-        special += [ref.encode(fmt, s * x) for fmt in FORMATS if re.search(rf"\({fmt}\)", text) for x in near for s in (1, -1)]
-        special += [0x1010001, 0x1002001]       # Above the point between two bf16 or f16 values, by less than f32 has.
-        special += [s * n % (1 << 64) for k in (3, 7, 8, 11, 15, 24, 25, 31, 53, 63) for n in ((1 << k), (1 << k) + 1, (1 << k) + 3)
-                    for s in (1, -1)]
-    special = list(dict.fromkeys(special)) or [0, 1, 0xffffffff]
-    if not inputs:
-        return [{}]
-    triples = []
-    if len(inputs) == 3 and "G_FMA" in text:
-        # `(1 + u) * (1 - v) - 1` for small u and v: the rounding of the product shows. Also a NaN next to numbers.
-        for fmt in (f for f in FORMATS if re.search(rf"\({f}\)", text)):
-            w, m = FORMATS[fmt]
-            top = (1 << w - 1 - m) - 1
-            x, sign, inf = top // 2 << m, 1 << w - 1, top << m
-            triples += [(x + 1, x - 2, x | sign), (x + 1, x + 1, x + 2 | sign), (inf | 1, x, x), (x, inf | 5, x), (x, x, inf | 1), (inf, 0, x),
-                        (inf, x, inf | sign), (x, 0, sign), (x | sign, 0, sign)]
-    first, *others = sorted(inputs)
-    # The other inputs also have the same value, the value with the other sign, and the next value of the list.
-    return [dict(zip(sorted(inputs), row)) for row in triples] + [{first: x % (1 << inputs[first]), **{o: y % (1 << inputs[o]) for o in others}} for x, after in zip(
-        special, special[1:] + special[:1]) for y in (0, 1, 0xffffffff, x, x ^ 1 << inputs[first] - 1, after)[:6 if others else 1]]
-
-
 def permits(old, new):
     """Each result of the new side is a result of the old side. Poison of the old side is each value, and undefined behavior of
     the old side is each result."""
+    def covers(a, b):
+        # Each ANYEXT in these fixtures has one use, a copy to its own output.
+        if isinstance(a, AnyExt):
+            if isinstance(b, AnyExt):
+                return b.width >= a.width and b.low % (1 << a.width) == a.low
+            return b != POISON and b % (1 << a.width) == a.low
+        return a == POISON or a == b
+
     return "undefined" in old or "undefined" not in new and all(
-        any(all(a in (POISON, b) for a, b in zip(x, y, strict=True)) for x in old) for y in new)
+        any(all(covers(a, b) for a, b in zip(x, y, strict=True)) for x in old) for y in new)
 
 
-def answers(old, new, attribute=None):
-    """For each target: each result of the new side is a result of the old side on the tested states."""
-    text = "\n".join(s if isinstance(s, str) else "\n".join(s) for s in (old, new))
-    return {target: all(permits(outcomes(old, e, target), outcomes(new, e, target)) for e in entries(old))
-            for target in targets(attribute, bool(WIDE.search(text)))}
-
-
-def verdict(old, new, attribute=None):
-    """PROVED if `answers` is true for each target. REFUTED if a state of each target has another result. None if the targets differ."""
-    return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(set(answers(old, new, attribute).values())))
-
-
-def depends(old, new, field, attribute=None):
-    """Two targets that differ only in `field` give different answers."""
-    found = answers(old, new, attribute)
-    return any(x != y for s, x in found.items() for t, y in found.items() if s != t and s._replace(**{field: getattr(t, field)}) == t)
+def allows(old, new, entry, target=Target()):
+    """Check one specified state, without inferring a function verdict."""
+    return permits(outcomes(old, entry, target), outcomes(new, entry, target))

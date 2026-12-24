@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from candidates import prove_chunk
 from fold_regions import FOLD_PROVER, cases, check_original, constants, fold_coverage, obligation
-from worker import call
+from test_worker import call
 
 
 class FoldRegions(unittest.TestCase):
@@ -34,8 +34,8 @@ class FoldRegions(unittest.TestCase):
         from unittest.mock import patch
         from fold_hooks import inventory, propose
         dag = next(d for _,d,_ in inventory() if d and len(d["outputs"]) == 1)
-        for pair in [["poison","poison"], ["0","1"]]:
-            with patch("fold_hooks.call",return_value=[dict(rows=[dict(guard=True,refines=True,outputs=[pair])])]):
+        for pair in [[None, None], [0, 1]]:
+            with patch("fold_hooks.closed_results", return_value=[[pair]]):
                 with self.assertRaisesRegex(ValueError, "undefined fold"):
                     propose([dag])
 
@@ -137,8 +137,8 @@ class FoldRegions(unittest.TestCase):
         jobs.append(obligation(nodes, [4], row))
         row["optimized"][0]["value"] = "0xFFFFFFFD"
         jobs.append(obligation(nodes, [-3], row))
-        rows = call("evalBatch", [dict(dag=d,samples=[[]]) for d in jobs])
-        self.assertEqual([r["rows"][0]["refines"] for r in rows], [True,False,False])
+        rows = call("eval", [dict(dag=d, inputs=[]) for d in jobs])
+        self.assertEqual([r["refines"] for r in rows], [True,False,False])
         for bad in ("0x2","0x100000001"):
             row["optimized"][1]["value"] = bad
             with self.assertRaisesRegex(ValueError, "out of range"):
@@ -183,8 +183,8 @@ class FoldRegions(unittest.TestCase):
                 outputs = [[["n",0,0],["lit",32,value]], [["n",0,1],["lit",1,str(carry)]],
                            [["n",1,0],["lit",32,f"{carry:08x}"]]]
                 dag = dict(inputs=[],nodes=nodes,guard=["true"],outputs=outputs)
-                result, = call("evalBatch",[dict(dag=dag,samples=[[]])])
-                self.assertTrue(result["rows"][0]["refines"], name)
+                result, = call("eval", [dict(dag=dag, inputs=[])])
+                self.assertTrue(result["refines"], name)
                 nodes[0][2][2] = ["lit",1,str(1-carry)]
-                wrong, = call("evalBatch",[dict(dag=dag,samples=[[]])])
-                self.assertFalse(wrong["rows"][0]["refines"], name)
+                wrong, = call("eval", [dict(dag=dag, inputs=[])])
+                self.assertFalse(wrong["refines"], name)

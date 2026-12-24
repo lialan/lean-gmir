@@ -6,7 +6,6 @@ tests/test_region_realign.py has the integer pair with strict replay.
 """
 import json
 from pathlib import Path
-import random
 import tempfile
 import unittest
 
@@ -24,14 +23,11 @@ AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 class Order(unittest.TestCase):
     def test_the_way_back(self):
         """`codes` undoes an order with the rule of `pullInsts`."""
-        rng = random.Random(3)
-        for size in range(8):
-            for _ in range(20):
-                row = rng.sample(range(size), size)
-                rest, out = list(row), []
-                for k in region_schedule.codes([row])[0]:
-                    out.append(rest.pop(k))
-                self.assertEqual(out + rest, [*range(size)])
+        self.assertEqual(region_schedule.codes([[], [0, 1]]), [[], []])
+        row = [2, 0, 3, 1, 4]
+        code, = region_schedule.codes([row])
+        self.assertEqual(code, [1, 2])
+        self.assertEqual([row.pop(k) for k in code] + row, [0, 1, 2, 3, 4])
 
     def test_dependencies(self):
         """A read, a write after a read and a second write keep their order."""

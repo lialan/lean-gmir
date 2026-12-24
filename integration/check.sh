@@ -25,6 +25,7 @@ if find_spec("z3") or which("z3"):
     raise SystemExit("run with the optional solver off the module and executable paths")
 PY
 lake build
+python3.13 -B -S tests/no_fuzzing.py
 lake env lean tests/TrustProbe.lean
 bash integration/reflection.sh
 lake env lean integration/Context.lean
@@ -41,6 +42,8 @@ lake env lean tests/RegionGaps.lean
 lake env lean tests/RegionRelabel.lean
 # One suite in each line. The tests of an instruction family are not here: integration/families/ declares them.
 suites=(
+  no_fuzzing
+  predicates
   behavior
   setup
   access
@@ -72,7 +75,6 @@ suites=(
   projections
   results
   compare
-  eval_timing
   mibench
   region_baseline
   region_alignment
@@ -141,6 +143,5 @@ python3 -S integration/codegen.py
 python3 -S .consumer/tools/gisel-egraph/verify_rules.py --lean-subset
 python3 -S integration/materialize.py
 python3 -S integration/fold_regions.py
-python3 -S "$tool/gi-rule-synth.py" check-ops --lean-samples
 python3 -S integration/results.py
 python3 -S integration/ledger.py

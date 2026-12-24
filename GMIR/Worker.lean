@@ -22,27 +22,27 @@ def Hardware.generic : Hardware := ⟨fun _ => throw "unsupported", GMIR.decode,
 def pin := "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 def profile := "pure-stable-scalar-v1"
 
-structure Sample where
+structure Binding where
   bits : Option Nat
   zero : Nat
   one : Nat
 
-def sample (w : Nat) (j : Json) : Result Sample := do
-  let [.str v, .str z, .str o] := (← j.getArr?).toList | throw "sample"
+def decodeBinding (w : Nat) (j : Json) : Result Binding := do
+  let [.str v, .str z, .str o] := (← j.getArr?).toList | throw "binding"
   let a ← hex w z
   let b ← hex w o
   if a &&& b != 0 then throw "conflicting masks"
   if v == "poison" then return ⟨none,a.toNat,b.toNat⟩
   let x ← hex w v
-  if x &&& a != 0 || x &&& b != b then throw "inadmissible sample"
+  if x &&& a != 0 || x &&& b != b then throw "inadmissible binding"
   return ⟨some x.toNat,a.toNat,b.toNat⟩
 
 def env (r : Rule) (row : Json) : Result Env := do
   let xs ← row.getArr?
-  if xs.size != r.inputs.length then throw "sample arity"
-  let vs ← r.inputs.mapIdxM fun i w => sample w xs[i]!
+  if xs.size != r.inputs.length then throw "binding arity"
+  let vs ← r.inputs.mapIdxM fun i w => decodeBinding w xs[i]!
   return {
-    read := fun w i => match vs[i]?.bind Sample.bits with
+    read := fun w i => match vs[i]?.bind Binding.bits with
       | some n => .val (BitVec.ofNat w n)
       | none => .poison
     facts := fun w i => match vs[i]? with
@@ -85,8 +85,11 @@ def query (method : String) (j : Json) : Result Json := do
   if j != Json.mkObj (("rhs",rhs)::fields) then throw "unexpected field"
   let g ← masks w rhs
   if empty then return verdict "vacuous"
-  for x in [f.one,~~~f.zero] do
-    if !cube g x then return model "refuted" x
+  -- A required one missing from f fails in its least model. A required zero
+  -- missing from f can be set without violating any of f's fixed bits.
+  if g.one &&& f.one != g.one then return model "refuted" f.one
+  let free := g.zero &&& ~~~f.zero
+  if free != 0 then return model "refuted" (f.one ||| free)
   return verdict "proved"
 
 -- Index once per worker. The key retains the entire canonical statement.
@@ -108,40 +111,42 @@ def resultOf (hw : Hardware) (method : String) (j : Json) : Result Json := do
     return .null
   let dag ← j.getObjVal? "dag"
   let r ← hw.decode dag
-  let rows ← (← j.getObjVal? "samples").getArr?
-  if rows.size > 256 then throw "samples"
-  let mut fields := [("dag",dag),("samples",.arr rows)]
-  if method == "replay" then fields := ("certificate",← j.getObjVal? "certificate") :: fields
-  if j != Json.mkObj fields then throw "unexpected field"
-  if method == "evalBatch" then
-    return Json.mkObj [("rows",.arr (← rows.mapM (evaluate r)))]
-  for row in rows do
-    discard <| env r row
+  let fields := [("dag",dag)]
+  if method == "validate" then
+    if j != Json.mkObj fields then throw "unexpected field"
+    return Json.mkObj [("status",.str "valid")]
+  if method == "eval" then
+    let inputs ← j.getObjVal? "inputs"
+    let purpose ← j.getObjValAs? String "purpose"
+    if !["check-model", "user-eval", "replay-witness"].contains purpose then throw "evaluation purpose"
+    if j != Json.mkObj (("purpose",.str purpose)::("inputs",inputs)::fields) then throw "unexpected field"
+    return ← evaluate r inputs
+  let replay := method == "replay"
+  let cert ← if replay then j.getObjVal? "certificate" else pure Json.null
+  let check := method == "checkWitness" ||
+    (replay && (cert.getObjVal? "status").toOption == some (.str "refuted"))
   let mut answer := Json.mkObj [("status",.str "unknown")]
-  if let some lemmaName := theoremIndex[dag.compress]? then
-    answer := Json.mkObj [("status",.str "proved"),("lemma",.str lemmaName),("dag",dag)]
+  if check then
+    let witness ← (if replay then cert else j).getObjVal? "witness"
+    if !replay && j != Json.mkObj (("witness",witness)::fields) then throw "unexpected field"
+    let row ← evaluate r witness
+    if (← row.getObjValAs? Bool "guard") && !(← row.getObjValAs? Bool "refines") then
+      answer := Json.mkObj [("status",.str "refuted"),("dag",dag),
+                            ("witness",witness),("observed",row)]
   else
-    -- Replay checks only the recorded assignment. Sample order belongs to search.
-    let candidates ← if method == "replay" then do
-      let cert ← j.getObjVal? "certificate"
-      pure #[← cert.getObjVal? "witness"]
-    else pure rows
-    for witness in candidates do
-      let row ← evaluate r witness
-      if (← row.getObjValAs? Bool "guard") && !(← row.getObjValAs? Bool "refines") then
-        answer := Json.mkObj [("status",.str "refuted"),("dag",dag),
-                              ("witness",witness),("observed",row)]
-        break
-  if method == "replay" then
-    if (← answer.getObjVal? "status") == .str "unknown" ||
-       (← j.getObjVal? "certificate") != answer then throw "evidence mismatch"
+    if !replay && j != Json.mkObj fields then throw "unexpected field"
+    if let some lemmaName := theoremIndex[dag.compress]? then
+      answer := Json.mkObj [("status",.str "proved"),("lemma",.str lemmaName),("dag",dag)]
+  if replay then
+    if j != Json.mkObj (("certificate",cert)::fields) || cert != answer ||
+       (← answer.getObjVal? "status") == .str "unknown" then throw "evidence mismatch"
     return Json.mkObj [("status",.str "replay_accepted"),("checked",answer)]
   return answer
 
 def request (hw : Hardware) (j : Json) : Result Json := do
   let method ← j.getObjValAs? String "method"
   let items ← (← j.getObjVal? "items").getArr?
-  if j != Json.mkObj [("protocol",toJson 1),("llvm",.str pin),("profile",.str profile),
+  if j != Json.mkObj [("protocol",toJson 2),("llvm",.str pin),("profile",.str profile),
                        ("method",.str method),("items",.arr items)] then throw "header"
   if items.size > 128 then throw "batch"
   if method == "capabilities" && items.isEmpty then
@@ -149,7 +154,7 @@ def request (hw : Hardware) (j : Json) : Result Json := do
       ("maxNodes",toJson 64), ("queries",toJson ["defined-mask-cube"]),("flags",toJson ([] : List String)),("effects",.str "pure"),
       ("gfx1100IEEE",toJson hw.names),
       ("checked",toJson (checkedRules.map fun c => c.rule.json))]
-  if !["evalFold","evalPinnedFold","evalIntrinsic","verifyBatch","evalBatch","wordSym","wordSymKind","replay","implies","feasible"].contains method then throw "unsupported"
+  if !["evalFold","evalPinnedFold","evalIntrinsic","verifyBatch","validate","eval","checkWitness","wordSym","wordSymKind","replay","implies","feasible"].contains method then throw "unsupported"
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf hw method i with
     | .ok j => j

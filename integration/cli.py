@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+from worker import evaluate_for
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
 from proof import Rejected, prove_batch, replay_many
 
@@ -159,7 +160,8 @@ def dispatch(args, parser):
     if args.command == "eval":
         if "model" in dag or "freeze" in dag:
             raise Unsupported("evaluation requires quantified choices or lanes")
-        result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
+        bindings = parse(args.inputs.read_bytes().decode())
+        result = evaluate_for("user-eval", bindings, lambda: evaluate_inputs(names, dag, layout, bindings))
         # The values do not depend on the limit of a proof.
         shown = {k: v for k, v in (layout or {}).items() if k != "moreResults"}
         return dict(status="EVALUATED", **result, **(dict(layout=shown) if shown else {}))

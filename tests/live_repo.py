@@ -1,7 +1,6 @@
 """Exercise the real Git and CLI paths with a local upstream and simulated GitHub metadata."""
 import json
 import os
-import secrets
 import subprocess
 
 
@@ -27,10 +26,10 @@ def verify(binary, root, changes, *, initial=None, main=None, conflict=False):
     tip = commit(main or {"README": "main"})
     commands = ["#!/bin/sh", 'case "$*" in']
     numbers = []
-    for files in changes:
+    for index, files in enumerate(changes, 1):
         git("checkout", "-q", "--detach", base)
         head = commit(files)
-        number = str(secrets.randbelow(10**9)+1)
+        number = str(index)
         numbers.append(number)
         git("branch", "pr-" + number, head)
         pr = dict(head=dict(sha=head), base=dict(sha=tip), changed_files=len(files))

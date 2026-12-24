@@ -524,6 +524,7 @@ class Production(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rows = self.diff(Path(tmp) / "claims", CLAIMS)
             self.assertEqual({n: r["status"] for n, r in rows.items()}, {n: p[2] for n, p in CLAIMS.items()})
+            self.assertEqual(rows["count_wrong"]["basis"], "function-refutation")
             self.replay(Path(tmp) / "claims/out")
 
     @fx.real_library_check

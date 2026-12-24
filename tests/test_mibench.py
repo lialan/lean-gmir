@@ -34,17 +34,17 @@ class MiBench(unittest.TestCase):
     def test_repetitions(self):
         on = dict(self.on, matched={SHIFT_RULE:1}, passed={SHIFT_RULE:1})
 
-        def sample(i, result):
+        def measurement(i, result):
             return dict(pair=i, file=SHIFT_FILE, runs=dict(off=self.off, historical=on, pilot=result),
-                        order=list(schedule({SHIFT_FILE}, 2, 17))[i][2])
+                        order=list(schedule({SHIFT_FILE}, 2))[i][2])
 
-        first = sample(0,on)
-        second = sample(1,on)
-        args = {SHIFT_FILE}, 2, {SHIFT_RULE}, 17
+        first = measurement(0,on)
+        second = measurement(1,on)
+        args = {SHIFT_FILE}, 2, {SHIFT_RULE}
         deltas = summarize([first,second], *args)
         self.assertEqual(deltas[SHIFT_FILE]["pilot"], dict(insns=-1, code_bytes=-4))
-        for rows in [[first], [first,first], [first,sample(1,dict(on,passed={}))],
-                     [sample(0,self.off),sample(1,self.off)], [first,sample(1,self.on)],
+        for rows in [[first], [first,first], [first,measurement(1,dict(on,passed={}))],
+                     [measurement(0,self.off),measurement(1,self.off)], [first,measurement(1,self.on)],
                      [second,first], [dict(first,pair=False),second],
                      [dict(first,order=first["order"][::-1]),second],
                      [dict(first,runs=dict(first["runs"],extra=self.off)),second]]:
@@ -52,26 +52,26 @@ class MiBench(unittest.TestCase):
                 summarize(rows, *args)
         for change in [dict(insns=7),dict(code_bytes=28),dict(insns=8),dict(code_bytes=29),dict(matched={SHIFT_RULE:1,"r":1})]:
             with self.assertRaises(ValueError):
-                summarize([sample(i,dict(on, **change)) for i in range(2)], *args)
+                summarize([measurement(i,dict(on, **change)) for i in range(2)], *args)
 
     def test_family_timing(self):
-        def sample(name, off, historical):
+        def measurement(name, off, historical):
             return dict(file=name, runs=dict(off=dict(seconds=off), pilot=dict(seconds=off-1),
                                              historical=dict(seconds=historical)))
 
-        rows = [sample("validation/a/x",2,4), sample("validation/a/y",7,11),
-                sample("validation/b/x",5,4), sample("heldout/c/x",3,3)]
-        report = timing(rows, 0.95, 17)
+        rows = [measurement("validation/a/x",2,4), measurement("validation/a/y",7,11),
+                measurement("validation/b/x",5,4), measurement("heldout/c/x",3,3)]
+        report = timing(rows)
         self.assertEqual(report["validation"]["historical"],
-                         dict(families={"a":3,"b":-1}, mean=1, interval=[-1,3]))
-        self.assertEqual(report["validation"]["pilot"]["interval"], [-1,-1])
+                         dict(families={"a":3,"b":-1}, mean=1, observedRange=[-1,3]))
+        self.assertEqual(report["validation"]["pilot"]["observedRange"], [-1,-1])
         self.assertEqual(report["heldout"]["historical"]["mean"], 0)
-        self.assertEqual(timing(rows[::-1], 0.95, 17), report)
+        self.assertEqual(timing(rows[::-1]), report)
         for row in rows:
             for arm, run in row["runs"].items():
                 run.update(user=1 if arm == "pilot" else 2, metric_user=0.5)
-        assembly = timing(rows, 0.95, 17, "user")
-        objects = timing(rows, 0.95, 17, "metric_user")
+        assembly = timing(rows, "user")
+        objects = timing(rows, "metric_user")
         self.assertEqual(assembly["validation"]["pilot"]["mean"], -1)
         self.assertEqual(objects["validation"]["pilot"]["mean"], 0)
 

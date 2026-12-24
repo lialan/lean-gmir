@@ -1,0 +1,5 @@
+{
+  "negativeZero": "80000000",
+  "inexactInteger": "01000001",
+  "signalingNaN": {"16": "7c01", "32": "7f800001"}
+}

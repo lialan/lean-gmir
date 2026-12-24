@@ -28,8 +28,8 @@ from region_program import can_trap, is_site, programs, signature, target
 
 # The size of one local statement. More facts than this do not help a proof that needs a few of them.
 DEFINITIONS, CONDITIONS = 24, 8
-# The number of PHIs that are compared with another PHI of their block, and how often the groups of equal PHIs can split.
-EQUAL, SPLITS = 64, 4
+# The number of PHIs that are compared with another PHI of their block.
+EQUAL = 64
 
 
 class Available:
@@ -64,8 +64,8 @@ class Available:
     def equal_phis(self):
         """Add the facts that a PHI is equal to an earlier PHI of its block.
 
-        The first guess is that all PHIs of one width are equal. An edge that gives two of them different terms divides
-        their group. The facts of the guess hold at a backedge, so the result is an induction like that of the ranges.
+        Partition by block and width, then split classes whose incoming terms differ on
+        an edge. Each failed obligation strictly decreases the number of related pairs.
         """
         into, leader = {}, {}
         for b in range(len(self.blocks)):
@@ -79,7 +79,7 @@ class Available:
         if not 0 < len(follow) <= EQUAL:
             return
         plain = {r: self.values.get(r, []) for r in follow}
-        for rest in range(SPLITS, -1, -1):
+        while follow:
             for r, (other, _) in follow.items():
                 ref = "value", *r, "COPY", other
                 self.add(ref, [r, (r[0], other)])
@@ -94,11 +94,8 @@ class Available:
                 self.values[r] = plain[r]
                 other, to = follow.pop(r)
                 head = heads.setdefault((r[0], other, to), r[1])
-                if head != r[1] and rest:
+                if head != r[1]:
                     follow[r] = head, to
-        # The last guess was wrong somewhere, and a fact that stays can rest on it.
-        for r in follow:
-            self.values[r] = plain[r]
         self.start = self.solve()
 
     def joint(self, b, slot, r, other):

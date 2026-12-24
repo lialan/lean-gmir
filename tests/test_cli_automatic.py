@@ -111,8 +111,11 @@ class Automatic(unittest.TestCase):
                 proof = negative[d]["proof"]
                 self.assertEqual(proof["output"], 1)
                 self.assertTrue(proof["observed"]["guard"])
-                expected = ["1d", "1f"] if d == "forward" else ["1f", "1d"]
-                self.assertEqual(proof["observed"]["outputs"], [["0", "0"], expected])
+                first, second = proof["observed"]["outputs"]
+                self.assertEqual(first[0], first[1])
+                self.assertIn(first[0], ("0", "1"))
+                constants = (29, 31) if d == "forward" else (31, 29)
+                self.assertEqual(second, [f"{int(first[0]) ^ k:02x}" for k in constants])
 
     @real_library_check
     def test_guard_and_poison(self):
@@ -188,15 +191,15 @@ ret %b
             "%s:_(i8) = nuw G_ADD", "%s:_(i8) = G_ADD", 1))
         gap, ok, one, no = self.cli("verify", large, EX/"add-zero.mir", partial, refuted,
                                  "--equiv", "--explain", "--output", out)["results"]
-        self.checked(no, "REFUTED", "UNKNOWN")
+        self.checked(no, "REFUTED", "REFUTED")
         self.assertEqual(no["status"], "REFUTED")
         self.assertEqual(gap["status"], "UNKNOWN")
         self.assertNotIn("certificate", gap)
         self.assertEqual(gap["forward"]["explain"][-1]["outcome"], "budget")
         self.checked(ok)
-        self.checked(one, "PROVED", "UNKNOWN")
-        self.assertEqual(one["status"], "UNKNOWN")
-        self.checked(self.cli("replay", out/one["certificate"], "--rewrite", partial), "PROVED", "UNKNOWN")
+        self.checked(one, "PROVED", "REFUTED")
+        self.assertEqual(one["status"], "REFUTED")
+        self.checked(self.cli("replay", out/one["certificate"], "--rewrite", partial), "PROVED", "REFUTED")
 
     @real_library_check
     def test_matrix(self):
@@ -287,20 +290,20 @@ ret %v, %v
             self.assertEqual(proof.bounded_cases(["a", "slow", "b"]),
                              [(["a"], None), ([], "time limit"), (["b"], None)])
 
-        # Worker timeouts during sample evaluation and symbolic lookup leave
+        # Worker timeouts during direct lookup and symbolic lookup leave
         # later tactics available. A neighboring direct proof remains selected.
         texts = [(EX/name).read_text() for name in ("unknown.mir", "add-zero.mir")]
         items = [(s, *proof.read_rewrite(s)) for s in texts]
         traces = [[], []]
         timeout = subprocess.TimeoutExpired("worker", 15)
-        with patch("proof.evaluate", side_effect=timeout), patch("proof.specialize"):
+        with patch("proof.direct", side_effect=[timeout, proof.direct(*items[1][1:])]), patch("proof.specialize"):
             hits = proof.search(items, traces)
         self.assertEqual(set(hits), {1})
-        with patch("proof.call", side_effect=timeout):
+        with patch("proof.call", side_effect=timeout), patch("proof.symbolic.refute_dag", side_effect=timeout):
             candidate = next(proof.candidates(*items[0][1:], resolved=hits, trace=traces[0]))
         self.assertEqual(candidate, {"bitwise": True})
         self.assertEqual([(e["candidate"], e["outcome"]) for e in traces[0]],
-                         [("direct", "budget"), ("wordSym", "budget")])
+                         [("direct", "budget"), ("symbolic", "miss"), ("wordSym", "budget")])
 
         # A failed transitive audit on a successful tactic must be fatal.
         item = (SWAP, *proof.read_rewrite(SWAP))

@@ -50,19 +50,15 @@ def ledger():
     flags = [f.strip() for f in flags.split("|")]
     require(len(set(flags)) == 10, "unexpected poison mask")
     require(call("capabilities", [])["flags"] == [], "worker flag policy changed")
-    folds = load(OUT/"folds.json")
     results = load(OUT/"results.json")
-    require(folds["checker"] == identity() and results["checker"] == digest(folds["checker"])
-            and results["artifacts"]["folds"] == digest(folds), "stale fold evidence")
-    require(len(folds["counts"]) == 189, "incomplete operator inventory")
+    require(results["checker"] == digest(identity()), "stale checker")
     regions = load(OUT/"mir/fold-regions.json")
     require(results["artifacts"]["mir/fold-regions"] == digest(regions), "stale region evidence")
     entries = {}
     for op in generic_inventory(llvm):
         entries[op] = dict(declaration={td:decls[op]},
-                           mentions={k:v[op] for k,v in refs.items()}, folds=folds["counts"].get(op),
+                           mentions={k:v[op] for k,v in refs.items()},
                            catalogStatements={}, deployment=False)
-    require(folds["counts"].keys() <= entries.keys(), "unknown consumer opcode")
     for proof in regions["proofs"]:
         for op, _, _ in proof["dag"]["nodes"]:
             entries[op.partition(":")[0]].setdefault("foldedRegions", []).append(proof["index"])

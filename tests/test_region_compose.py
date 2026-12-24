@@ -254,14 +254,16 @@ pair),
         return json.loads((out / "report.json").read_bytes())["functions"][name], evidence
 
     def test_the_kernel_confirms_a_function_counterexample(self):
-        """A sampled difference decides nothing. The kernel runs both functions on that entry state."""
+        """The kernel checks the model on the original functions. Strict replay uses the same entry."""
         import test_regions
         row, path = self.diff("count_mask_bad_backedge", test_regions.cases()["count_mask_bad_backedge"])
         self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"))
-        self.assertEqual((row["function"]["inputs"], row["function"]["axioms"]), ({"$sgpr0": 1}, AXIOMS))
+        given = row["function"]["inputs"]
+        self.assertNotEqual(given["$sgpr0"], 0)
+        self.assertEqual(row["function"]["axioms"], AXIOMS)
         self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "lean-checked")
         answer, = region_replay.strict(path)["manifests"]
-        self.assertEqual((answer["function"]["status"], answer["function"]["inputs"]), ("REFUTED", {"$sgpr0": 1}))
+        self.assertEqual((answer["function"]["status"], answer["function"]["inputs"]), ("REFUTED", given))
         self.assertIn("refutation", answer["rechecked"])
 
         # The loop runs zero times on input 0, so both sides agree there: no counterexample.

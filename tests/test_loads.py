@@ -7,7 +7,6 @@ with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md tha
 import itertools
 import json
 from pathlib import Path
-import random
 import re
 import tempfile
 import unittest
@@ -30,8 +29,6 @@ from test_region_report import environment, replay
 from test_regions import gmir
 
 CASES = load_cases.build()
-# The bytes that 28B05 names, and the bytes next to the ends of the ranges of 28B06.
-EDGES = (0x80, 0xff, 0x00, 0x7f, 0x81, 0x40)
 
 
 def select(*ids):
@@ -60,7 +57,8 @@ def run(lines, state, picks):
 
     `machine` has one cell for each 32-bit register, so two names of one register share it.
     """
-    regs, picks, at, block, came = {}, iter(picks), 1, "bb.0", None
+    trace = picks if isinstance(picks, test_memory.ChoiceTrace) else None
+    regs, picks, at, block, came = {}, trace.enter(0) if trace else iter(picks), 1, "bb.0", None
     machine = {u: x >> 32 * k & 0xffffffff for name, x in state.inputs.items() for k, u in enumerate(units(name))}
     while True:
         line = lines[at]
@@ -70,10 +68,12 @@ def run(lines, state, picks):
             continue
         if line.endswith(":"):
             came, block = block, line[:-1]
+            if trace:
+                picks = trace.enter(int(block[3:]))
             continue
         if line.startswith("S_ENDPGM"):
             kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
-            return machine[units(line.split()[-1])[0]], kept
+            return machine.get(units(line.split()[-1])[0]), kept
         if line.startswith("$"):
             place, value = units(line.split()[0]), regs[re.search(r"%\d+", line)[0]]
             machine.update({u: None if value is None else value >> 32 * k & 0xffffffff for k, u in enumerate(place)})
@@ -110,7 +110,7 @@ def run(lines, state, picks):
         w, op, args = width(ty), re.search(r"COPY|G_[A-Z_]+", text)[0], re.findall(r"%\d+", text)
         values = [regs[x] for x in args]
         if op == "COPY" and not args:
-            parts = [machine[u] for u in units(text.split()[1])]
+            parts = [machine.get(u) for u in units(text.split()[1])]
             regs[name] = None if None in parts else sum(x << 32 * k for k, x in enumerate(parts)) % (1 << w)
             continue
         if op == "G_CONSTANT":
@@ -137,16 +137,12 @@ def run(lines, state, picks):
         assert op != "G_ICMP" or "(ult)" in text or "(ne)" in text
 
 
-def outcomes(lines, inputs, cells, rights, guesses=None):
-    """The results for each choice of the high bits, or only for the choices in `guesses` and the simple ones."""
-    lines = [x for x in lines if not x.startswith("stack: ")]
-    sizes = [n for n in map(free, lines) if n]
-    if guesses is None:
-        assert sum(sizes) <= 16, sizes
-        picks = itertools.product(*(range(1 << n) for n in sizes))
-    else:
-        picks = itertools.product(*(sorted({0, 1, (1 << n) - 1, *(g % (1 << n) for g in guesses)}) for n in sizes))
-    return [run(lines, State(inputs, cells, rights), p) for p in picks]
+def outcome(lines, inputs, cells, rights, picks=None):
+    """One choice per extension in execution order. Default to zero extension."""
+    body = [x for x in lines if not x.startswith("stack: ")]
+    if picks is None:
+        picks = [0 for line in body if free(line)]
+    return run(body, State(inputs, cells, rights), picks)
 
 
 class LoadPairs(test_memory.MemoryPairs):
@@ -158,48 +154,72 @@ class LoadPairs(test_memory.MemoryPairs):
             super().setUpClass()
 
     def test_the_verdicts_agree_with_langref(self):
-        rng, places = random.Random(28), (0x1000, 0x1004, 0x1008, 0x100c, 0x1001, 0x2000)
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.PROVED:
                 with self.subTest(name):
-                    defined = 0
-                    for k in range(240):
-                        inputs = {place: rng.choice(places) if ty[0] == "p" else rng.choice((0, 1, 0xff, rng.getrandbits(32)))
-                                  for ty, place in memory_cases.INPUTS.values()}
-                        cells = {(s, a): EDGES[k % 6] if k < 60 else rng.randrange(256)
-                                 for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1030), *range(0x2000, 0x2020))}
-                        rights = dict.fromkeys(cells, 2)
-                        if k % 2:
-                            # Only the bytes that the source uses.
-                            probe = State(inputs, cells, rights)
-                            body = [x for x in source if not x.startswith("stack: ")]
-                            run(body, probe, [0] * len(body))
-                            rights = {}
-                            for key, need in probe.touched:
-                                rights[key] = max(rights.get(key, 0), need)
-                        for new in outcomes(target, inputs, cells, rights, ()):
-                            # The high bits of the new result are the interesting choices of the source.
-                            high = [] if new == "undefined" or new[0] is None else [new[0] >> 8, new[0] >> 16]
-                            olds = outcomes(source, inputs, cells, rights, high)
-                            self.assertTrue(any(allowed(old, new) for old in olds), (inputs, new))
-                            defined += "undefined" not in olds
-                    self.assertGreater(defined, 20)
+                    # A nonzero upper part makes the unsigned comparison with 256 false.
+                    old = outcome(source, *test_memory.disjoint_state(), picks=(1,) if name == "choice_zero" else None)
+                    new = outcome(target, *test_memory.disjoint_state())
+                    self.assertNotEqual(old, "undefined")
+                    self.assertTrue(allowed(old, new))
             elif expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     # The entry state of the kernel theorem is a counterexample here too.
                     doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
-                    given = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), **doc["inputs"]}
+                    given = doc["inputs"]
                     witness = doc["memory"]
-                    cells = {(s, a): 0 for s, first, size, _ in witness["rows"] for a in range(first, first + size)}
-                    cells |= {(s, a): v for s, a, v in witness["cells"]}
-                    rights = {}
-                    for s, first, size, level in witness["rows"]:
-                        for a in range(first, first + size):
-                            rights.setdefault((s, a), level)
-                    olds = outcomes(source, given, cells, rights)
-                    news = outcomes(target, given, cells, rights, range(1, 256))
-                    self.assertNotIn("undefined", olds)
-                    self.assertTrue(any(not any(allowed(old, new) for old in olds) for new in news), given)
+                    cells, rights = test_memory.memory_bytes(witness)
+                    picks = self.choices(name, witness, "anyext") if any(map(free, target)) else ()
+                    new = outcome(target, given, cells, rights, picks)
+                    old = outcome(source, given, cells, rights)
+                    self.assertNotEqual(old, "undefined")
+                    if name == "any_wrong_low":
+                        # All source choices preserve the loaded byte.
+                        self.assertNotEqual(old[0] & 255, new[0] & 255)
+                    if name == "repeat_any_split":
+                        # The source subtracts a single value from itself for every choice.
+                        self.assertEqual(old[0], 0)
+                        self.assertEqual(new[0], ((picks[0] - picks[1]) << 8) & 0xffff)
+                        self.assertNotEqual(new[0], 0)
+                    self.assertFalse(allowed(old, new), given)
+
+
+class HighBitRegression(unittest.TestCase):
+    def test_wider_access_requires_permission_for_each_byte(self):
+        source, target, _ = CASES["wide_read_aligned"]
+        inputs, cells, _ = test_memory.word_state()
+        rights = {(0, 4096): 1}
+        self.assertEqual(outcome(source, inputs, cells, rights), (1, cells))
+        self.assertEqual(outcome(target, inputs, cells, rights), "undefined")
+        self.assertEqual(outcome(target, inputs, cells, dict.fromkeys(cells, 1)), (1, cells))
+
+    def test_odd_address_breaks_the_stronger_alignment(self):
+        source, target, _ = CASES["align_raised"]
+        inputs, cells, rights = test_memory.word_state()
+        inputs["$vgpr0_vgpr1"] += 1
+        self.assertEqual(outcome(source, inputs, cells, rights), (0x0302, cells))
+        self.assertEqual(outcome(target, inputs, cells, rights), "undefined")
+
+    def test_independent_loads_can_subtract_to_minus_256(self):
+        name = "repeat_any_split"
+        source, target, expected = CASES[name]
+        self.assertEqual(expected, flag_cases.REFUTED)
+        inputs, cells, rights = test_memory.word_state()
+        self.assertEqual(outcome(source, inputs, cells, rights, (1,)), (0, cells))
+        self.assertEqual(outcome(target, inputs, cells, rights, (0, 1)), (0xff00, cells))
+        graphs, made = test_memory.documents(name, source, target)
+        given, ends, witness = memory_cases.word_witness({"$vgpr0_vgpr1": 4096})
+        # COPY, load, extend, load, extend. Only the second extension sets bit eight.
+        witness["coins"] = [[0, 0, 0, 0, 256]]
+        self.assertEqual(tuple(test_memory.target_choices(graphs, made, witness["coins"], "anyext")), (0, 1))
+        region_memory.check_refutation(graphs, given, ends, witness, made)
+
+    def test_only_bit_ten_is_set(self):
+        source, target, expected = CASES["any_one_bit"]
+        self.assertEqual(expected, flag_cases.REFUTED)
+        inputs, cells, rights = test_memory.word_state()
+        self.assertEqual(run(source, State(inputs, cells, rights), ()), (0, cells))
+        self.assertEqual(run(target, State(inputs, cells, rights), (4,)), (1, cells))
 
 
 class Bytes(LoadPairs, unittest.TestCase):
@@ -210,8 +230,11 @@ class Bytes(LoadPairs, unittest.TestCase):
         """The registers of `wide_read` have equal values. The new side reads bytes that the old side does not read."""
         for name in ("wide_read", "wide_read_aligned", "align_raised", "align_raised_word", "extending_new", "any_extending_new"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
-        rows = json.loads((self.evidence("wide_read") / "refutation.json").read_bytes())["memory"]["rows"]
-        self.assertEqual([size for _, _, size, _ in rows], [1])
+        doc = json.loads((self.evidence("wide_read") / "refutation.json").read_bytes())
+        state = State(doc["inputs"], *test_memory.memory_bytes(doc["memory"]))
+        base = doc["inputs"]["$vgpr0_vgpr1"]
+        self.assertIsNotNone(state.access(1, base, 1, 1, 1))
+        self.assertIsNone(state.access(1, base, 4, 1, 1))
 
     def test_the_effect_reads_the_memory_type(self):
         for name, sizes in (("wide_read", [1, 4]), ("narrow_read", [4, 1]), ("narrow_read_half", [4, 2])):
@@ -269,7 +292,7 @@ class Shared(LoadPairs, unittest.TestCase):
         source, target, _ = self.cases["shared_loop_late"]
         inputs = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), "$vgpr0_vgpr1": 0x1000}
         cells = {(0, a): 0 for a in range(256)} | {(0, 0x1000): 7}
-        old, new = (outcomes(x, inputs, cells, dict.fromkeys(cells, 2))[0] for x in (source, target))
+        old, new = (outcome(x, inputs, cells, dict.fromkeys(cells, 2)) for x in (source, target))
         self.assertEqual((old[0], new[0]), (7, 21))
 
 

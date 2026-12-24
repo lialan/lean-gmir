@@ -3,7 +3,6 @@ from collections import Counter
 import json
 from math import ceil
 import os
-import random
 import resource
 import statistics
 import subprocess
@@ -13,7 +12,7 @@ import time
 from candidates import proof_identity, prove
 from catalog import TOOL, pinned
 from coverage_report import OUT, inventory
-from paired import interval, lean
+from paired import observed_range, lean
 from worker import ROOT, canonical, checked_registry, digest, load, require
 
 COUNTS = {"ordinary":1150, "joint":42, "candidate":318}
@@ -86,7 +85,7 @@ def compare(pairs, policy):
         summary[arm] = dict(mean=statistics.mean(times[arm]),
                             p95=sorted(times[arm])[ceil(.95*len(pairs))-1])
     deltas = [a-b for a,b in zip(times["lean"], times["oracle"], strict=True)]
-    summary["pairedWallDeltaCI"] = interval(deltas, policy["confidence"], policy["seeds"][0])
+    summary["pairedWallDeltaRange"] = observed_range(deltas)
     return summary
 
 
@@ -96,14 +95,13 @@ def run():
     path = OUT/"catalog-timing.json"
     path.unlink(missing_ok=True)
     policy = load(ROOT/"integration/policy.json")["comparison"]
-    rng = random.Random(policy["seeds"][0])
     results = {}
     for name, count in COUNTS.items():
         rows = workload(name)
         expected = digest(rows)
         pairs = []
         for i in range(policy["minimumPairs"]):
-            pair = dict(order=rng.sample(["oracle","lean"],2))
+            pair = dict(order=["oracle","lean"])
             for arm in pair["order"]:
                 cmd = [sys.executable] + (["-S"] if arm == "lean" else []) + [__file__,arm,name]
                 env = dict(os.environ, GIRS_DIFFERENTIAL="1" if arm == "oracle" else "0")

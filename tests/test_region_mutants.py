@@ -13,11 +13,7 @@ from region_core.keys import Classes
 import region_core.keys as keys
 
 
-def setUpModule():
-    # The subject is strict replay, tampering or the library audit.
-    fx.real_library_checks()
-
-
+ANSWERS = {}
 SMALL = fx.pairs()
 
 
@@ -39,7 +35,7 @@ PAIRS = dict(
 def outcome(name):
     """The verdict of every region, or the error that stopped the tool."""
     try:
-        case, row = fx.extract(PAIRS[name])
+        case, row = fx.extract(PAIRS[name], answers=ANSWERS)
     except Exception as exc:  # a crash is a detected mutant
         return "error", type(exc).__name__
     return row["status"], row.get("reason"), row["coverage"], tuple(

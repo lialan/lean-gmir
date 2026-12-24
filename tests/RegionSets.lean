@@ -82,8 +82,16 @@ def entries : List (List (Option Bool)) :=
 
 def subset (n : Nat) : List Obs := (entries.zipIdx.filter fun e => n.testBit e.2).map fun e => obs e.1
 
-#eval (List.range 127).forM fun s => IO.println <| "joint " ++ String.ofList ((List.range 127).map fun t =>
-  if setsB (subset (s+1)) (subset (t+1)) then '1' else '0')
+/-- Each nonempty mask on the declared menu has an index. -/
+abbrev MaskIndex := Fin (2 ^ entries.length - 1)
+
+def indices := List.finRange (2 ^ entries.length - 1)
+
+theorem indices_complete (i : MaskIndex) : i ∈ indices := by
+  simp [indices]
+
+#eval indices.forM fun s => IO.println <| "joint " ++ String.ofList (indices.map fun t =>
+  if setsB (subset (s.val+1)) (subset (t.val+1)) then '1' else '0')
 
 end RegionSets
 

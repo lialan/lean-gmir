@@ -8,13 +8,14 @@ Regenerate the checked-in Lean file:
     python3 -B -S region-core/tests/test_relfind.py --regenerate
 """
 import copy
+import inspect
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
-import time
 import unittest
+from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -24,7 +25,7 @@ if str(CORE / "python") not in sys.path:
 from region_core.discovery import relfind as rf  # noqa: E402
 
 CHECKED_IN = ROOT / "tests" / "RegionDiscovery.lean"
-RD04_JSON = Path.home() / "gmir" / "p2-work" / "rd04.json"
+RD04_JSON = ROOT / ".build" / "p0" / "rd04.json"
 LEAN = bool(shutil.which("lake")) and not os.environ.get("GMIR_FAST")
 lean = unittest.skipUnless(LEAN, "needs `lake` on PATH; skipped with GMIR_FAST=1")
 
@@ -310,6 +311,111 @@ def atom_index(sol, cut, shown):
     return [rf.show(rf.dec(a)) for a in sol["relations"][cut]].index(shown)
 
 
+class Symbolic(unittest.TestCase):
+    def test_public_interfaces(self):
+        from region_core import discovery
+        from region_core.discovery import autoalign
+        for fun, names in (
+                (discovery.discover, "plan regions old new contract budget"),
+                (rf.discover, "old new alignment total budget hints name"),
+                (autoalign.solve, "old new total budget root rounds proposer name")):
+            self.assertEqual(list(inspect.signature(fun).parameters), names.split())
+
+    def test_no_verdict_from_exit_code(self):
+        sol = found("plain", PH_OLD, PH_NEW, STOP_AL, total=True)
+        fake = rf.subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(rf.subprocess, "run", return_value=fake):
+            self.assertFalse(rf.lean_check(sol, ROOT)[0])
+            bad = rf.discover(rd01(255, "r"), rd01(15, "r"), RD01_AL)
+            self.assertEqual(bad["status"], "UNRESOLVED")
+
+    def test_loop_duties_are_open(self):
+        from region_core import discovery, evidence
+        from region_core.closure import close
+        from test_phases import proposal
+        old, new, made, plan = proposal()
+        budget = evidence.budget()
+        closed = close(plan, old, new, made, budget["limits"])
+        relations, attempts = discovery.discover(plan, closed.regions, old, new, made, budget)
+        self.assertEqual(attempts, [])
+        self.assertEqual([o["kind"] for o in relations["obligations"]],
+                         ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
+        self.assertTrue(all(o["status"] == "unresolved" for o in relations["obligations"]))
+
+    def test_even_step_congruence(self):
+        old = PH_OLD.replace("a = add a, k", "a = add a, 2")
+        sol = found("stride", old, old, LOOP_AL, total=True)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertIn("(n.a & 1) = 0", rels(sol, "H"))
+
+    def test_mask_bounds(self):
+        sol = found("bounds", rd01(42, "r"), rd01(42, "r"), RD01_AL)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertIn("toNat n.r <= toNat 42", rels(sol, "M"))
+
+    @lean
+    def test_lean_congruence_and_bounds(self):
+        old = PH_OLD.replace("a = add a, k", "a = add a, 2")
+        for sol in (found("stride", old, old, LOOP_AL, total=True),
+                    found("bounds", rd01(42, "r"), rd01(42, "r"), RD01_AL)):
+            ok, output = check(sol)
+            self.assertTrue(ok, output)
+
+    def test_loop_mask_bound_requires_initialization_and_step(self):
+        loop = PH_OLD.replace("a = add a, k", "a = and k, 31")
+        sol = rf.discover(loop, loop, LOOP_AL, total=True)
+        self.assertIn("toNat n.a <= toNat 31", rels(sol, "H"))
+        ok, output = check(sol)
+        self.assertTrue(ok, output)
+        outside = loop.replace("a = const 0", "a = const 32")
+        sol = rf.discover(outside, outside, LOOP_AL, total=True)
+        self.assertNotIn("toNat n.a <= toNat 31", rels(sol, "H"))
+        self.assertEqual(sol["status"], "DISCOVERED")
+
+    def test_memory_difference_needs_an_observed_address(self):
+        old = "in p v\nmem\nA:\n  store p, v\n  jmp B\nB:\n  ret mem"
+        sol = rf.discover(old, old.replace("store p, v", "store p, 0"), RD01_AL)
+        self.assertEqual(sol["status"], "REFUTED")
+        witness = sol["counterexample"]
+        self.assertEqual(witness["address"], witness["input"]["params"][0])
+        with patch.object(rf, "discover", side_effect=AssertionError("search during replay")):
+            self.assertTrue(rf.replay(rf.save(sol), ROOT)[0])
+            witness["address"] ^= 1
+            self.assertFalse(rf.replay(rf.save(sol), ROOT)[0])
+
+    def test_no_descent_no_totality(self):
+        spin = PH_OLD.replace("k = sub k, 1", "k = copy k")
+        sol = rf.discover(spin, spin, LOOP_AL, total=True)
+        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertIn("rank", [issue["need"] for issue in sol["unresolved"]])
+        self.assertIsNone(sol["counterexample"])
+
+    def test_no_unchecked_refutation(self):
+        with patch.object(rf, "check_difference", return_value=(False, 0, "timeout")):
+            sol = rf.discover(rd01(255, "r"), rd01(15, "r"), RD01_AL)
+        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertIsNone(sol["counterexample"])
+
+    def test_rejected_projection_leaves_other_observations_open(self):
+        original = rf.check_difference
+
+        def reject_first(sol, witness, timeout):
+            if witness["index"] == 0:
+                return False, 0, "timeout"
+            return original(sol, witness, timeout)
+
+        with patch.object(rf, "check_difference", side_effect=reject_first):
+            sol = rf.discover(rd01(255, "r, o"), rd01(7, "r, o"), RD01_AL)
+        self.assertEqual(sol["status"], "REFUTED")
+        self.assertEqual(sol["counterexample"]["index"], 1)
+
+    def test_bounded_paths_cannot_prove(self):
+        wrong = CNT_NEW.replace("m = and d, 15", "m = and i, 15")
+        sol = rf.discover(CNT_OLD, wrong, LOOP_AL, budget=dict(pathSteps=2))
+        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertIsNone(sol["counterexample"])
+
+
 class RD01(unittest.TestCase):
     """Fixed alignment, no hints: the needs follow the external consumers."""
 
@@ -319,14 +425,15 @@ class RD01(unittest.TestCase):
         self.assertEqual(rels(sol, "M"), ["(o.r & 15) = (n.r & 15)"])
         weak = [a for a in sol["attempts"] if a["failure"] == "need-weaker-interface"]
         self.assertEqual(weak[0]["detail"]["atom"], "o.r = n.r")
-        self.assertIn(weak[0]["detail"]["witness"]["input"][0] & 0xF0, range(16, 256, 16))
+        self.assertEqual(weak[0]["detail"]["duty"], "initialization")
 
     def test_two_consumers_give_external_counterexample(self):
         sol = found("rd01b", rd01(255, "o, r"), rd01(15, "o, r"), RD01_AL)
         self.assertEqual(sol["status"], "REFUTED")
         cex = sol["counterexample"]
-        self.assertEqual(cex["input"]["params"], [16])
-        self.assertEqual((cex["old"], cex["new"]), ([0, 16], [0, 0]))
+        x, = cex["input"]["params"]
+        self.assertEqual((cex["index"], cex["old"], cex["new"]), (1, x & 255, x & 15))
+        self.assertNotEqual(x & 255, x & 15)
         self.assertIn("need-weaker-interface", failures(sol))
 
     @lean
@@ -403,10 +510,11 @@ class RD02(unittest.TestCase):
         wrong = CNT_NEW.replace("m = and d, 15", "m = and i, 15")
         sol = found("cntw", CNT_OLD, wrong, LOOP_AL)
         self.assertEqual(sol["status"], "REFUTED")
-        run = rf.Case(CNT_OLD, wrong, LOOP_AL)
-        o, n = run.entry_envs(((1,), {}, {}, 0))
-        self.assertEqual(rf.run_all(run.old, "P", o, 99), (1,))
-        self.assertEqual(rf.run_all(run.new, "P", n, 99), (0,))
+        witness = sol["counterexample"]
+        self.assertEqual((witness["input"]["params"], witness["old"], witness["new"]), ([1], 1, 0))
+        self.assertTrue(rf.replay(rf.save(sol), ROOT)[0])
+        witness["new"] = witness["old"]
+        self.assertFalse(rf.replay(rf.save(sol), ROOT)[0])
 
 
 class RD03(unittest.TestCase):
@@ -433,21 +541,31 @@ class RD03(unittest.TestCase):
         self.assertEqual(rels(sol, "M"), self.TABLE)
 
     def test_non_contiguous_masks_replay(self):
-        # 32 lanes, M = 0x00ff00ff, E with holes; each lane runs the scalar semantics.
-        case = rf.Case(LANES_OLD, LANES_NEW, LANES_AL)
-        E, M = 0xF0F0FF0F, 0x00FF00FF
-        for lane in range(32):
-            e, m = bool(E >> lane & 1), bool(M >> lane & 1)
-            o, n = case.entry_envs(((lane * 7, 1000 + lane, e, m), {"t": 5}, {"u": 9, "w": 11}, 0))
-            self.assertEqual(rf.run_all(case.old, "A", o, 20), rf.run_all(case.new, "A", n, 20))
+        sol = found("lanes", LANES_OLD, LANES_NEW, LANES_AL)
+        text, _ = rf.lean_file([("Masks", sol)])
+        text += """
+open RegionCore RegionDiscovery RegionDiscovery.Masks
+example (x out t u w : Fin 32 → W) :
+    let z : Inp 32 := ⟨x, out, fun i => (0xf0f0ff0f#32).getLsbD i,
+                       fun i => (0x00ff00ff#32).getLsbD i, t, u, w⟩
+    ∀ o, (oldM 32).Returns (entryO z) o → (newM 32).Returns (entryN z) o := by
+  intro z o ho
+  obtain ⟨v, hv, rfl⟩ := refines z trivial o ho
+  exact hv
+"""
+        ok, _, out = rf.run_lean(text, ROOT)
+        self.assertTrue(ok, out)
 
     def test_miswired_u(self):
         wrong = LANES_NEW.replace("w2 = add w, 2", "w2 = add u, 2")
         sol = found("lanes-w", LANES_OLD, wrong, LANES_AL)
         self.assertEqual(sol["status"], "REFUTED")
-        case = rf.Case(LANES_OLD, wrong, LANES_AL)
-        o, n = case.entry_envs(((4, 0, True, False), {"t": 0}, {"u": 100, "w": 0}, 0))
-        self.assertEqual((rf.run_all(case.old, "A", o, 20), rf.run_all(case.new, "A", n, 20)), ((7,), (102,)))
+        witness = sol["counterexample"]
+        self.assertEqual(witness["input"]["params"][2:], [1, 0])
+        self.assertNotEqual(witness["old"], witness["new"])
+        fixed = dict(witness, input=dict(params=[4, 0, True, False], oldFree={"t": 0},
+                                         newFree={"u": 100, "w": 0}, memory=[]), old=7, new=102)
+        self.assertTrue(rf.check_difference(sol, fixed)[0])
 
     @lean
     def test_lean_and_negatives(self):
@@ -539,12 +657,13 @@ class RD04(unittest.TestCase):
 class RD05(unittest.TestCase):
     """The slot fallback of 3.4: two paths; a manual template is reported apart."""
 
-    def test_automatic_is_unresolved(self):
+    def test_automatic_load_observation(self):
         sol = found("slot", SLOT_OLD, SLOT_NEW, SLOT_AL)
-        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertEqual(sol["status"], "DISCOVERED")
         self.assertFalse(sol["hinted"])
         self.assertIsNone(sol["counterexample"])
-        self.assertEqual(sol["unresolved"][0]["cut"], "U")
+        self.assertEqual(rels(sol, "U"), ["o.mem[q] = n.p", "o.mem == n.mem"])
+        self.assertEqual(sol["unresolved"], [])
 
     def test_hinted_is_reported_apart(self):
         sol = found("slot-h", SLOT_OLD, SLOT_NEW, SLOT_AL, hints=SLOT_HINT)
@@ -554,22 +673,25 @@ class RD05(unittest.TestCase):
         # The automatic rate counts unhinted runs only.
         auto = [found(ns, o, n, al, t, None) for ns, o, n, al, t, h in CASES if not h]
         auto.append(found("slot", SLOT_OLD, SLOT_NEW, SLOT_AL))
-        self.assertEqual(sum(s["status"] == "DISCOVERED" for s in auto), len(auto) - 1)
+        self.assertEqual(sum(s["status"] == "DISCOVERED" for s in auto), len(auto))
 
     def test_no_fallback_refuted(self):
         nofb = SLOT_NEW.replace("br c == p, U, F", "jmp U")
         sol = found("slot-n", SLOT_OLD, nofb, SLOT_AL, hints=SLOT_HINT)
         self.assertEqual(sol["status"], "REFUTED")
-        case = rf.Case(SLOT_OLD, nofb, SLOT_AL)
-        o, n = case.entry_envs(((7, 20, 7), {}, {}, 0))
-        o["mem"] = n["mem"] = (0, ((7, 10),))
-        self.assertEqual(rf.run_all(case.old, "A", o, 9)[0], 20)
-        self.assertEqual(rf.run_all(case.new, "A", n, 9)[0], 10)
+        witness = sol["counterexample"]
+        a, value, q = witness["input"]["params"]
+        self.assertEqual((a, value), (q, witness["old"]))
+        self.assertNotEqual(value, witness["new"])
+        fixed = dict(witness, input=dict(params=[7, 20, 7], oldFree={}, newFree={}, memory=[[7, 10]]),
+                     old=20, new=10)
+        self.assertTrue(rf.check_difference(sol, fixed)[0])
 
     @lean
     def test_hinted_lean(self):
-        ok, out = check(found("slot-h", SLOT_OLD, SLOT_NEW, SLOT_AL, hints=SLOT_HINT))
-        self.assertTrue(ok, out)
+        for hints in (None, SLOT_HINT):
+            ok, out = check(found("slot-h", SLOT_OLD, SLOT_NEW, SLOT_AL, hints=hints))
+            self.assertTrue(ok, out)
 
 
 class RD06(unittest.TestCase):
@@ -598,7 +720,7 @@ class RD06(unittest.TestCase):
     def test_limit_keeps_local_evidence(self):
         k = self.kinds()
         lim = k["limit"]
-        self.assertEqual(lim["status"], "UNRESOLVED")
+        self.assertEqual(lim["status"], "UNKNOWN")
         self.assertIn("(n.k - 1) != 0", rels(lim, "half"))
         self.assertEqual(rels(lim, "H"), ["o.k = n.k", "o.a = n.a"])
         self.assertTrue(any(a["kind"] == "strengthen" for a in lim["attempts"]))

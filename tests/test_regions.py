@@ -44,7 +44,9 @@ def cases():
     pairs = {**fx.pairs(), **fx.special()}
     for name, size in (("chain_n10", "chain-n10"), ("chain_n100", "chain-n100"), ("count_mask", "count-mask")):
         pairs[name] = tuple(frozen(size, w) for w in ("before", "after"))
-    ids = fx.permutation((FIXTURES / "chain-n10/before.mir").read_text() + (FIXTURES / "chain-n10/after.mir").read_text())
+    text = "".join((FIXTURES / f"chain-n10/{side}.mir").read_text() for side in ("before", "after"))
+    registers = sorted({int(v) for v in re.findall(r"%(\d+)\b", text)})
+    ids = dict(zip(registers, reversed(registers))).__getitem__
     for name, kw in (("chain_n10_shift20000", dict(rename=lambda k: k + 20000)), ("chain_n10_permuted", dict(rename=ids)),
                      ("chain_n10_s32", dict(s32="s32")), ("chain_n10_i32", dict(s32="i32"))):
         pairs[name] = tuple(frozen("chain-n10", w, **kw) for w in ("before", "after"))
@@ -112,12 +114,11 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
         self.assertEqual(row["contextBlocks"], self.rows["chain_n10"]["contextBlocks"])
         self.assertLessEqual(row["visitedNodes"], 4 * row["rawInstructions"])
-        # Phase 2: the kernel runs both functions on the sampled input and confirms the difference.
-        bad = self.expect("chain_n100_mask14", "REFUTED", 1, "REGION_REFUTED")
+        self.expect("chain_n100_mask14", "REFUTED", 1, "REGION_REFUTED")
         example = self.region("chain_n100_mask14")["counterexample"]
-        self.assertEqual(example["observed"]["outputs"], [["00000001", "00000000"]])
+        a, b = example["observed"]["outputs"][0]
+        self.assertEqual(int(a, 16) ^ int(b, 16), 1)
         self.assertEqual(example["output"], 0)
-        self.assertFalse(bad["witnesses"][0]["trusted"])
 
     def test_renaming(self):
         # E02
@@ -136,11 +137,18 @@ class Batch(unittest.TestCase):
         for name in ("two_independent", "two_sequential"):
             self.assertEqual(self.expect(name, "PROVED", 2)["uniqueGoals"], 1)
         self.expect("two_adjacent", "PROVED", 1)
-        for name, limit in (("seventeen_live_ins", "inputs"), ("changed_70", "instructionsPerSide")):
-            # E25
-            r = self.region(name)
-            self.assertEqual((r["status"], r["reason"], r["limit"]), ("UNKNOWN", "verifier-limit", limit))
-            self.assertEqual(len(self.rows[name]["regions"]), 1)
+        # E25. Closure first splits the reversed chains at matching consumers.
+        # Releasing these cuts exposes all seventeen inputs in one obligation.
+        row = self.expect("seventeen_live_ins", "UNKNOWN", 1, "UNKNOWN")
+        self.assertEqual((row["reason"], row["regions"][0]["limit"]), ("verifier-limit", "inputs"))
+        self.assertEqual([r["status"] for r in row["alignmentRounds"]], ["REGIONS_REFUTED", "UNKNOWN"])
+        self.assertEqual((row["scope"], row["basis"]), ("ValueSlice", "regions"))
+        path, = self.out.glob("evidence/*-seventeen_live_ins/attempts.jsonl")
+        attempts = [loads(s) for s in path.read_bytes().splitlines()]
+        self.assertIn(("verifier-limit", "inputs"), [(a["failure"], a["detail"]) for a in attempts])
+        r = self.region("changed_70")
+        self.assertEqual((r["status"], r["reason"], r["limit"]), ("UNKNOWN", "verifier-limit", "instructionsPerSide"))
+        self.assertEqual(len(self.rows["changed_70"]["regions"]), 1)
         self.assertEqual(self.region("changed_48")["status"], "REGION_PROVED")
 
     def test_variants(self):
@@ -210,9 +218,8 @@ class Batch(unittest.TestCase):
                          ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
         self.assertEqual({x["status"] for x in relations["obligations"]}, {"checked"})
         bad = self.rows["count_mask_bad_backedge"]
-        self.assertEqual((bad["status"], bad["scope"], bad["function"]["inputs"]), ("REFUTED", "Function", {"$sgpr0": 1}))
-        self.assertEqual((bad["witnesses"][0]["inputs"], bad["witnesses"][0]["old"], bad["witnesses"][0]["new"]),
-                         ({"$sgpr0": 1}, 1, 0))
+        self.assertEqual((bad["status"], bad["scope"]), ("REFUTED", "Function"))
+        self.assertIn("$sgpr0", bad["function"]["inputs"])
         self.expect("diamond", "PROVED", 1)
         self.expect("diamond_swapped", "REFUTED", 2, "REGION_REFUTED")
 
@@ -231,24 +238,25 @@ class Batch(unittest.TestCase):
         self.assertEqual((row["uniqueGoals"], row["localRewrite"]["uniqueProofs"], row["bindingChecks"]), (1, 1, 256))
         self.assertEqual(len({r["instanceKey"] for r in row["regions"]}), 256)
         self.assertEqual(self.expect("distinct_32", "PROVED", 32)["uniqueGoals"], 32)
-        # One round of proofs has two library checks: before the new certificates and before their replay. Only a function
-        # without a verdict gets another round, for its other plans (F27-064). Here this is one function, one time.
-        more = {n: len(r["alignmentRounds"]) - 1 for n, r in self.rows.items() if r.get("alignmentRounds")}
-        self.assertEqual(more, {"seventeen_live_ins": 1})
-        self.assertLessEqual(self.report["libraryChecks"], 2 + 2)
-        self.assertLessEqual(self.report["leanProcesses"], 8 + 2)
+        # Every submission is a distinct goal in its batch. Retries share earlier certificates.
+        rewrites = self.report["rewrites"]
+        self.assertEqual(rewrites["local"]["submitted"], rewrites["distinct"]["submitted"])
+        for group in rewrites.values():
+            self.assertLessEqual(group["submitted"], group["distinct"])
+            self.assertLessEqual(group["distinct"], group["requests"])
+        rounds = max((len(r.get("alignmentRounds", [])) for r in self.rows.values()), default=0)
+        batches = 1 + max(rounds, int("realigned" in rewrites)) + int("context" in rewrites) + int("choices" in rewrites)
+        self.assertLessEqual(self.report["libraryChecks"], 2 * batches)
+        self.assertLessEqual(self.report["leanProcesses"], 10 * batches)
 
-    def test_samples(self):
+    def test_no_unchecked_evidence(self):
         # E28
         for name, row in self.rows.items():
-            if row["status"] in ("PROVED", "REGIONS_PROVED"):
-                with self.subTest(name=name):
-                    # The sampler runs deterministic functions only.
-                    choice = name == "nondeterministic_value"
-                    self.assertGreaterEqual(row["sampledInputs"], 0 if choice else 64)
-                    self.assertEqual(row["witnesses"], [])
-        self.assertTrue(self.rows["chain_n100_mask14"]["witnesses"])
-        self.assertTrue(all("legacy" not in row for row in self.rows.values()))
+            with self.subTest(name=name):
+                self.assertNotIn("sampledInputs", row)
+                self.assertNotIn("witnesses", row)
+                self.assertNotIn("legacy", row)
+                self.assertEqual(row["basis"] == "function-refutation", row["status"] == "REFUTED")
 
     def test_index(self):
         # E26

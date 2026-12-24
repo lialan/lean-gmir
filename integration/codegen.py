@@ -1,5 +1,4 @@
 """Paired final-code controls for the two AMDGPU experiments."""
-import random
 import re
 from statistics import mean
 import subprocess
@@ -8,7 +7,7 @@ import time
 from applications import BASELINE, LLC, OUT, ROOT, digest
 from catalog import JOINT, XOR
 from instances import check_instances
-from paired import interval
+from paired import observed_range
 from pilot import MANIFEST
 from worker import canonical, load, require
 
@@ -130,7 +129,7 @@ def check(case, group):
         require(pilot["code"] == off["code"], "changed negative control")
 
 
-def compare(samples, confidence, seed):
+def compare(samples):
     """Summarize already validated triples, pairing by repetition within each fixture."""
     metrics = ("instructions", "codeLenInByte", "TotalNumSgprs", "NumVgprs", "ScratchSize")
     observed, times, report = {}, {}, {}
@@ -145,7 +144,7 @@ def compare(samples, confidence, seed):
             delta = {k:runs[arm][k] - runs["off"][k] for k in metrics}
             report.setdefault(case, {})[arm] = dict(delta=delta)
     for (case,arm), values in times.items():
-        report[case][arm]["seconds"] = dict(mean=mean(values), interval=interval(values,confidence,seed))
+        report[case][arm]["seconds"] = dict(mean=mean(values), observedRange=observed_range(values))
     return report
 
 
@@ -160,18 +159,17 @@ def run():
     require(load(OUT/"instances.json")["build"] == build and
             digest(LLC) == manifest["artifacts"][str(LLC)], "wrong pilot")
     samples = []
-    rng = random.Random(policy["seeds"][0])
     for case in CASES:
         source = ROOT / f"tests/codegen/{case}.ll"
         for pair in range(policy["minimumPairs"]):
-            group = {arm:measure(source,arm,pair) for arm in rng.sample(ARMS,3)}
+            group = {arm:measure(source,arm,pair) for arm in ARMS}
             check(case,group)
             samples.append(dict(case=case,order=list(group),runs=group))
         print(case, "bytes", group["off"]["codeLenInByte"], "->", group["pilot"]["codeLenInByte"])
     require(digest(OUT/"instances.json") == instances and digest(MANIFEST) == build and
             digest(LLC) == manifest["artifacts"][str(LLC)], "pilot changed during measurement")
     report.write_bytes(canonical(dict(build=build,instances=instances,baseline=digest(BASELINE),samples=samples,
-                                      scope="paired fixtures only",seed=policy["seeds"][0])))
+                                      scope="paired fixtures only")))
 
 
 if __name__ == "__main__":

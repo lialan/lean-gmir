@@ -247,7 +247,7 @@ def build():
     both("any_shifts", "%a = load i32 s8 %p\n%b = shl i32 %a, 24\n%r = ashr i32 %b, 24", "%r = sload i32 s8 %p")
     pair("any_mask_more", "%a = load i32 s8 %p\n%r = and i32 %a, 511", "%r = zload i32 s8 %p", PROVED)
     pair("any_mask_more_back", "%r = zload i32 s8 %p", "%a = load i32 s8 %p\n%r = and i32 %a, 511", REFUTED)
-    # Only a value with exactly one of the bits 10 and 11 shows the difference, so the search must try each high bit alone.
+    # Exactly one of bits 10 and 11 must be set to distinguish the XOR from zero.
     pair("any_one_bit", "%a = zload i32 s8 %p\n%r = 0", "%a = load i32 s8 %p\n%b = lshr i32 %a, 10\n%d = lshr i32 %a, 11\n"
          "%e = xor i32 %b, %d\n%r = and i32 %e, 1", REFUTED)
     pair("any_wrong_low", "%r = load i16 s8 %p", "%a = zload i16 s8 %p\n%r = add i16 %a, 1", REFUTED, ty="i16")

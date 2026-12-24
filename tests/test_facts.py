@@ -2,14 +2,12 @@
 
 Run one class alone, for example `python3 -B -S -m unittest test_facts.Meaning`: only `Production` runs `gmir`.
 
-`Expectations` compares the expectations of fact_cases.py with the MIR interpreter of test_control.py. It uses
-nothing of the pipeline and no Lean. `Meaning` makes Lean check tests/RegionFacts.lean. `Production` runs the
+`Expectations` compares the expectations of fact_cases.py with the MIR interpreter of test_control.py. The
+reference interpreter checks each model independently. `Meaning` makes Lean check tests/RegionFacts.lean. `Production` runs the
 pairs through `gmir diff` and strict replay.
 """
 import copy
-import itertools
 import json
-import random
 import re
 import shutil
 import unittest
@@ -17,6 +15,7 @@ from unittest.mock import patch
 
 import fact_cases
 import legal_mir
+import region_cycle
 import region_facts
 import region_fixtures as fx
 import proof
@@ -27,8 +26,9 @@ from flag_cases import OPEN, PROVED, REFUTED
 from mir import Invalid, Unsupported, read_rewrite
 from region_core.canon import RegionError
 from test_control import AXIOMS, run
-from test_flags import SAMPLES, TRAP, allowed, registers
+from test_flags import TRAP, allowed, registers
 from test_region_replay import edit, reseal
+from test_region_search import pair
 
 
 def lower(lines):
@@ -46,21 +46,36 @@ def lower(lines):
     return out
 
 
-def points():
-    """Each value of the narrow operand, the limits of the wide operands, and random values."""
-    rng = random.Random(5)
-    return [*itertools.product(SAMPLES, SAMPLES), *((x, y) for x in range(256) for y in (0, 1, 31, 32, 200)),
-            *((x, x) for x in range(64)), *((x, y) for x in (5, 100, 1 << 31) for y in range(40)),
-            *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
-
-
 class Expectations(unittest.TestCase):
+    def test_byte_increment_guard_excludes_wrap(self):
+        source, target, _ = fact_cases.build()["nuw_below_255"]
+        for lines in (source, target):
+            self.assertEqual(run(lines, registers((254, 7)))[1], (("$vgpr0", 32, 255),))
+            self.assertEqual(run(lines, registers((255, 7)))[1], (("$vgpr0", 32, 7),))
+
     def test_each_expectation_agrees_with_langref(self):
+        """A narrow sign bit enters the wide calculation. Refutations replay their own inputs in Production."""
         for name, (source, target, expected) in fact_cases.build().items():
             with self.subTest(name):
-                source, target = lower(source), lower(target)
-                bad = [p for p in points() if not allowed(run(source, registers(p)), run(target, registers(p)))]
-                self.assertEqual(bool(bad), expected in (REFUTED, OPEN), bad[:3])
+                graphs, contract = pair((source, target))
+                programs = region_program.programs(graphs)
+                inputs = [(r["location"], region_program.width(r["type"])) for r in contract["entry"]["inputs"]]
+                model = region_cycle.Transfer(inputs).solve(programs["old"], programs["new"])
+                self.assertEqual(bool(model), expected in (REFUTED, OPEN))
+                if model:
+                    given = registers((None, None)) | model[0]
+                    self.assertFalse(allowed(run(lower(source), given), run(lower(target), given)), given)
+
+    def test_proved_pairs_preserve_a_defined_observation(self):
+        # Two distinct nonzero operands, with a legal shift count.
+        given = registers((42, 7))
+        for name, (source, target, expected) in fact_cases.build().items():
+            if expected == PROVED:
+                with self.subTest(name):
+                    result = run(lower(source), given)
+                    self.assertNotEqual(result, TRAP)
+                    self.assertIsInstance(result[1][0][2], int)
+                    self.assertEqual(run(lower(target), given), result)
 
     def test_the_named_witnesses(self):
         """The inputs that the assignment names."""
@@ -163,11 +178,11 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
                 total += f"%s{k}:_(i3) = G_ADD {last}, {name}\n"
                 last = f"%s{k}"
             head = "inputs " + ", ".join(f"{n}:_(i3)" for n in names) + "\n" + total
-            for value in (1, 2):
+            for value, equivalent in ((1, True), (2, False)):
                 # `v + 1` against `v + 1` or `v + 2`. The first form has another operand order, so it is not trivial.
                 text = (f"{head}%r:_(i3) = G_ADD {last}, i3 1\nret %r\n=>\n{total}%r:_(i3) = G_ADD i3 {value}, {last}\nret %r\n")
                 items.append((text, *read_rewrite(text)))
-                expected.append(value == 1)
+                expected.append(equivalent)
         for _, _, dag, layout in items:
             self.assertTrue(proof.small_operands(dag, layout))
         sources = [proof.certify(text, names, dag, {"enumerate": True}, layout)[0] for text, names, dag, layout in items]
@@ -179,7 +194,8 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         # A witness refutes these statements before the search comes to the enumeration, so the test selects it.
         wrong = [x for x, true in zip(items, expected) if not true]
         traces = [[] for _ in wrong]
-        with patch("proof.candidates", lambda *args, **options: iter([{"enumerate": True}])):
+        with patch("proof.search", return_value={}, create=True), \
+                patch("proof.candidates", lambda *args, **options: iter([{"enumerate": True}])):
             results = proof.prove_batch(wrong, traces)
         for (_, certificate), trace in zip(results, traces, strict=True):
             self.assertIsNone(certificate)

@@ -5,30 +5,26 @@ Untrusted.
 `FloatComposer` finds the steps of a composition. It pairs the sites of the two sides by the value that they compute, and it
 gives each other site one of the rules of `region_float.RULES`. The windows between them come from region_plan.py.
 
-`find_refutation` runs both programs with symbolic bits, as `FPProgram.refutes` in GMIR/FPRefute.lean does. Its result is a
+`refute_constants` runs both programs with symbolic bits, as `FPProgram.refutes` in GMIR/FPRefute.lean does. Its result is a
 candidate: the Lean kernel decides.
 """
 import bisect
 from functools import partial
-import itertools
-import random
 
 import float_arith
 import float_choice
-import float_ops
 import float_wide
-from float_format import CHOICES, FORMATS, cast_value, fixed, values as readings
+from float_format import CHOICES, fixed
 from float_wide import is_wide
-from region_choice import Exhausted, entry_states, evaluate, is_site
+from region_choice import Exhausted, is_site
 from region_compose import Failure, fail, literal, reads
-from region_core.exec import POISON
+from region_core.exec import POISON, Unsupported as NotExecutable
 from region_float import MARKS, covers, described, formats, is_conversion, is_fp, parts, relaxes, shape, trip
-from region_plan import PlannedComposer
-from region_program import LOCATIONS, can_trap, location, programs, target
+from region_plan import Logic, PlannedComposer
+from region_program import LOCATIONS, can_trap, programs, target
 
 
 MODED = ("castIn", "canonIn")
-FOLDS = 64      # The largest number of conversions of constants for which `fold` selects a result.
 
 
 class Lonely(Exception):
@@ -43,7 +39,8 @@ class FloatComposer(PlannedComposer):
     belongs to a window, so that a statement can use the condition of the flag. With `apart`, two operations on constants with one
     result are no pair, so each one is a step with its own constants."""
 
-    def __init__(self, graphs, coverage, instances, selection=None, zeros=(), merge=True, apart=False):
+    def __init__(self, graphs, coverage, instances, selection=None, zeros=(), merge=True, apart=False, models=None):
+        self.models = models
         self.selection, self.zeros, self.merge, self.apart = selection, dict(zeros), merge, apart
         self.via = set()    # (block, register) of each extension that a later truncation gives back
         self.folded = {}    # (width, register): the result of an old conversion of a constant
@@ -77,9 +74,9 @@ class FloatComposer(PlannedComposer):
                     wo=[target(a)], wn=[target(b)])
 
     def values(self, side, table):
-        """A number for the value of each instruction, one list for each block. Equal numbers mean equal values in most programs.
+        """Index congruent operations and the results of applicable FP rules.
 
-        Nothing depends on this: a wrong number only gives a pair without a relation.
+        Each matched step still requires its input relation and site rule.
         """
         known, found = self.known[side], []
 
@@ -156,51 +153,14 @@ class FloatComposer(PlannedComposer):
             return value
         return self.folded.get((w, number)) if value is None and side == "old" and (w, number) in self.single else value
 
-    def run_constants(self, prog, chosen):
-        """The registers with a known constant, if each old operation on constants has the result that `chosen` gives."""
-        regs, options = {}, {}
-        for insts, _ in prog.blocks:
-            for inst in insts:
-                key, value = target(inst), None
-                if prog is self.old and key in self.zeros:
-                    value = self.zeros[key][1]
-                elif is_fp(inst):
-                    given = [regs.get(r) for r in reads(inst)]
-                    if None not in given and prog is self.old and inst[0] not in (*MARKS, "rewrite"):
-                        found = [permitted(inst, given, k) for k in choice_numbers(inst, given)]
-                        options[key] = list(dict.fromkeys(x for x in found if x is not None))
-                        value = chosen.get(key, next(iter(options[key]), None))
-                elif not is_site(inst) and all(k in regs for k in reads(inst)):
-                    value = evaluate(inst, regs)
-                regs.pop(key, None)
-                if type(value) is int:
-                    regs[key] = value
-        return regs, options
-
     def fold(self):
-        """Select a result for each old operation on constants, so that the old side returns the constants of the new side."""
-        goals = self.run_constants(self.new, {})[0]
-        some = {(w, v) for (w, _), v in goals.items()}
-        ends = [pair for (_, told), (_, tnew) in zip(self.old.blocks, self.new.blocks)
-                if told[0] == tnew[0] == "ret" for pair in zip(told[2], tnew[2])]
+        """Solve jointly for constant results, including their integer users."""
+        found = joint_fold(self.old.blocks, self.new.blocks, self.zeros, self.models)
+        results = found[0] if found else {k: v for k, (_, v) in self.exacts(self.old, singles=True).items()}
+        # Dead arms need no constant premise for a result discarded by the selection.
+        self.folded = {k: v for k, v in results.items() if k in self.live}
 
-        def score(chosen, key):
-            regs = self.run_constants(self.old, chosen)[0]
-            return sum(x in regs and regs[x] == goals.get(y) for x, y in ends), (key[0], chosen[key]) in some
-        chosen, options = {}, self.run_constants(self.old, {})[1]
-        for key in list(options)[:FOLDS]:
-            # An earlier selection can change the operand of this conversion.
-            options = self.run_constants(self.old, chosen)[1]
-            if options.get(key):
-                chosen[key] = max(options[key], key=lambda v: score({**chosen, key: v}, key))
-        # The step of an operation needs a fact about each operand. The value of a copy has none.
-        self.folded = {}
-        for inst in (i for insts, _ in self.old.blocks for i in insts):
-            key = target(inst)
-            if key in chosen and key[1] < LOCATIONS and all(super(FloatComposer, self).constant("old", *r) is not None or r in self.folded for r in reads(inst)):
-                self.folded[key] = chosen[key]
-
-    def exacts(self, prog):
+    def exacts(self, prog, singles=False):
         """The operations on constants with one number as their result: register -> (operands, result)."""
         known, found = {}, {}
         for insts, _ in prog.blocks:
@@ -208,8 +168,16 @@ class FloatComposer(PlannedComposer):
                 key, value = target(inst), literal(inst)
                 if prog is self.old and key in self.zeros:
                     value = self.zeros[key][1]
-                if is_fp(inst) and inst[0] in ("arith", "wide", "wideIn") and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
-                    value = number_of(inst, [known[x] for x in reads(inst)])
+                eligible = inst[0] in ("arith", "wide", "wideIn")
+                if singles:
+                    eligible = is_fp(inst) and inst[0] not in (*MARKS, "rewrite")
+                if eligible and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
+                    args = [known[x] for x in reads(inst)]
+                    if singles:
+                        results = fixed_results(inst, args)
+                        value = next(iter(results)) if len(results) == 1 else None
+                    else:
+                        value = number_of(inst, args)
                     if value is not None:
                         found[key] = reads(inst), value
                 known.pop(key, None)
@@ -219,13 +187,13 @@ class FloatComposer(PlannedComposer):
 
     def arrange(self):
         self.folded, self.single, self.lone, self.asked, self.joined = {}, set(), set(), set(), set()
+        self.live = float_choice.live(self.old.blocks, self.merge)[0]
         self.fresh = self.exacts(self.new)
-        if self.guesses:
+        if self.pair_inputs:
             self.fold()
         self.exact = self.exacts(self.old)
         self.folded |= {key: value for key, (_, value) in self.exact.items()}
         self.known, table = dict(old={}, new={}), {}
-        self.live = float_choice.live(self.old.blocks, self.merge)[0]
         self.arms = {}      # Each G_SELECT of the old side that gives one of its operands -> the position of the operand
         self.numbers = {side: self.values(side, table) for side in ("new", "old")}
         return super().arrange()
@@ -270,7 +238,7 @@ class FloatComposer(PlannedComposer):
                     # An operation that the result needs is better, and then the same operation and not one that `relax` can replace.
                     any(add(a, c) for a in sorted(some, key=lambda a: (
                         wanted and target(olds[a]) not in self.live, wanted and is_fp(olds[a]) and shape(olds[a]) != shape(inst))))
-        if self.guesses:
+        if self.pair_inputs:
             self.follow(b, add, anchors)
         rows, i, j = [], 0, 0
         for a, c in [*anchors, (len(olds), len(news))]:
@@ -302,8 +270,7 @@ class FloatComposer(PlannedComposer):
 
     def prepare(self, window, b, start):
         """An old register without a partner gets one that the old side wrote before the window and that the new program does not
-        mention. The inputs of a window can be numbers of a format, so the samples have a value of each class."""
-        window.terms.special = lambda w: float_ops.boundary(w, float_ops.FRACTION[w]) if w in float_ops.FRACTION else ()
+        mention."""
         mentioned = {k for insts, term in self.new.blocks for i in insts for k in (target(i), *reads(i))} | {
             k for n in range(len(self.new.blocks)) for w, y, _ in self.phis(self.new, n) for k in [(w, y)]}
         written = [r for r in (target(i)[1] for i in self.old.blocks[b][0][:start]) if r < LOCATIONS]
@@ -313,7 +280,7 @@ class FloatComposer(PlannedComposer):
         window.spare = spare
 
     def relate(self, window):
-        window.guess(lambda side, k: self.known[side].get(k, (None,))[0])
+        window.pair_outside(lambda side, k: self.known[side].get(k, (None,))[0])
 
     def recalled(self, side, b, inst):
         """The operand that an operation gives back, or the first result of two equal operations."""
@@ -412,7 +379,7 @@ class FloatComposer(PlannedComposer):
         goals = {self.constant("new", w, y) for y in mates} or {self.folded.get((w, dst))}
         if None not in values and len(goals) == 1 and None not in goals:
             goal, = goals
-            choice = next((k for k in choice_numbers(inst, values) if permitted(inst, values, k) == goal), None)
+            choice = fixed_results(inst, values).get(goal)
             if choice is not None:
                 rule, names = dict(arith=("fold", ("left", "right")), wide=("foldWide", ("left", "right", "third"))).get(
                     "wide" if is_wide(inst) else inst[0], ("constant", ("value",)))
@@ -501,7 +468,201 @@ def choice_numbers(inst, values):
     if is_wide(inst):
         op, f, modes = float_wide.parts(inst)
         return float_wide.choices(op, f, values, modes)
-    return range(6) if is_conversion(inst) else float_arith.choices(inst, formats(inst), values)
+    if is_conversion(inst):
+        _, a, _ = parts(inst)
+        # castAt_mod covers both flush bits. For a NaN, FPOp.fixed has
+        # default, quieted and carried payloads, each with either sign.
+        # The extra-payload case has no environment-independent result.
+        return range(3 * 2) if a.is_nan(values[0]) else CHOICES
+    return float_arith.choices(inst, formats(inst), values)
+
+
+def fixed_results(inst, values):
+    """The inverse relation of FPOp.fixed on constant operands."""
+    found = {}
+    for k in choice_numbers(inst, values):
+        if (v := permitted(inst, values, k)) is not None:
+            found.setdefault(v, k)
+    return found
+
+
+class Fold(Logic):
+    """Solve for source selectors shared by all uses. Only selectors have group -1."""
+
+    def __init__(self):
+        super().__init__()
+        self.opaque, self.folds, self.picks, self.flips = {}, {}, {}, {}
+        self.valid = 1
+
+    def term(self, w, key):
+        """A structural equality obligation, universally quantified over its value."""
+        if key not in self.opaque:
+            self.opaque[key] = self.fresh(w, False)
+        return self.opaque[key]
+
+    def closed(self, word):
+        return all(key.group == -1 for key in self.support([word[0], *word[1]]))
+
+    def transfer(self, w, op, words, trapping):
+        """Share an opaque result only for the same typed operation and operand words."""
+        form = ("op", w, op, words)
+        if not trapping and form not in self.opaque:
+            start = len(self.nodes)
+            try:
+                return self.operation(w, op, words)
+            except NotExecutable:
+                pass
+            except (Exhausted, RecursionError):
+                # Discard only this transfer's unfinished diagram. Cached edges
+                # can refer to those nodes, so recompute them on demand.
+                for row in self.nodes[start:]:
+                    del self.unique[row]
+                del self.nodes[start:]
+                self.cache.clear()
+        return self.term(w, form)
+
+    def site(self, inst, args):
+        """Lift fixed_results over the reduced diagrams of the operands.
+
+        Split only at selector nodes. Shared operands take the same cofactor.
+        Each leaf is the inverse relation of one operation on constants.
+        """
+        w, _ = key = target(inst)
+        cache = {}
+
+        def image(words):
+            if words in cache:
+                return cache[words]
+            if len(cache) >= self.limit:
+                raise Exhausted("floating-point operand diagram limit")
+            top = min((self.nodes[n][0] for xs in words for n in xs if n > 1), default=None)
+            if top is None:
+                values = [sum(bit << i for i, bit in enumerate(xs)) for xs in words]
+                result = dict.fromkeys(fixed_results(inst, values), 1)
+            else:
+                bit = self.node(top, 0, 1)
+                result = {}
+                for branch, guard in ((1, self.neg(bit)), (2, bit)):
+                    reduced = tuple(tuple(self.nodes[n][branch] if n > 1 and self.nodes[n][0] == top else n
+                                          for n in xs) for xs in words)
+                    for v, g in image(reduced).items():
+                        result[v] = self.either(result.get(v, 0), self.both(guard, g))
+            cache[words] = result
+            return result
+
+        images = image(tuple(bits for _, bits in args))
+        if not images:
+            return self.fresh(w, False)
+        ok = self.all(x[0] for x in args)
+        selector = self.fresh((len(images) - 1).bit_length(), group=-1)
+        word, legal = self.lit(w, None), 0
+        for index, (value, guard) in enumerate(images.items()):
+            chosen = self.equal(selector[1], self.lit(len(selector[1]), index)[1])
+            legal = self.either(legal, self.both(chosen, guard))
+            word = self.mux(chosen, self.lit(w, value), word)
+        self.valid = self.both(self.valid, self.either(self.neg(ok), legal))
+        self.folds[key] = ok, word[1]
+        return self.folds[key]
+
+    def block(self, body, old, zeros, b):
+        regs, counts = {}, {}
+
+        def paired(width, form):
+            # Pair occurrences in instruction order. Distinct sites keep independent choices.
+            counts[form] = counts.get(form, 0) + 1
+            return self.term(width, (b, form, counts[form]))
+
+        # No proof rule selects an unmatched rewrite. Its ordinary arm is available.
+        rewrites = {target(i) for i in body if i[0] == "rewrite"}
+        ordinary = {reads(i)[0] for i in body if not is_site(i) and i[2][:2] == ("op", "G_SELECT")
+                    and len(reads(i)) == 3 and reads(i)[1] in rewrites}
+
+        def get(key):
+            if key in regs:
+                return regs[key]
+            return self.term(key[0], ("input", b, key))
+
+        for k, inst in enumerate(body):
+            w, r = key = target(inst)
+            args = tuple(map(get, reads(inst)))
+            if old and key in zeros:
+                original, result = zeros[key]
+                ok, bits = args[0]
+                self.valid = self.all((self.valid, ok, self.equal(bits, self.lit(w, original)[1])))
+                value = self.lit(w, result)
+            elif old and float_choice.is_pick(inst):
+                value = self.lit(1, 0) if key in ordinary else self.fresh(1, group=-1)
+                self.picks[b, k] = value
+            elif old and inst[0] in MARKS:
+                value, = args
+                if inst[0] == "flip" and self.closed(value):
+                    ok, bits = value
+                    flip = self.both(self.fresh(1, group=-1)[1][0], self.neg(self.any(bits[:-1])))
+                    value = ok, (*bits[:-1], self.xor(bits[-1], flip))
+                    self.flips[key] = args[0], value
+            elif inst[0] == "anyext":
+                (ok, bits), = args
+                high = paired(w - len(bits), ("extension", w, len(bits)))[1]
+                value = ok, bits + high
+            elif is_fp(inst) and inst[0] not in (*MARKS, "rewrite"):
+                if old and r < LOCATIONS and all(map(self.closed, args)):
+                    value = self.site(inst, args)
+                elif inst[0] not in MODED and all(ok == 1 and max(bits) < 2 for ok, bits in args):
+                    exact = number_of(inst, [sum(bit << i for i, bit in enumerate(xs)) for _, xs in args])
+                    value = self.lit(w, exact) if exact is not None else self.fresh(w, False)
+                else:
+                    value = paired(w, (shape(inst), *args))
+            elif is_site(inst):
+                value = paired(w, (inst, *args))
+            elif inst[2][0] == "op":
+                _, op, _, atoms = inst[2]
+                words = tuple(self.lit(a[1], int(a[2], 16)) if a[0] == "lit" else get((a[2], a[1])) for a in atoms)
+                value = self.transfer(w, op, words, can_trap(inst))
+            else:
+                value = args[0] if args else self.lit(w, literal(inst))
+            regs[key] = value
+        return get
+
+
+def joint_fold(old, new, zeros, models):
+    """Reuse a diagram solution only for exactly the same selected programs and zero signs."""
+    if models is None:
+        return fold_model(old, new, zeros)
+    key = repr((old, new, sorted(zeros.items())))
+    if key not in models:
+        models[key] = fold_model(old, new, zeros)
+    return models[key]
+
+
+def fold_model(old, new, zeros=()):
+    """One model of all paired return obligations, or no proposal."""
+    if len(old) != len(new):
+        return None
+    logic = Fold()
+    try:
+        for b, ((olds, a), (news, c)) in enumerate(zip(old, new)):
+            left, right = logic.block(olds, True, zeros, b), logic.block(news, False, {}, b)
+            if a[0] != c[0]:
+                return None
+            if a[0] == "ret":
+                if len(a[2]) != len(c[2]):
+                    return None
+                for x, y in zip(a[2], c[2]):
+                    if x[0] != y[0]:
+                        return None
+                    mismatch = logic.differs(left(tuple(x)), right(tuple(y)))
+                    logic.valid = logic.both(logic.valid, logic.neg(mismatch))
+        inputs = {key for key in logic.support([logic.valid]) if key.group != -1}
+        model = logic.model(logic.forall(inputs, logic.valid))
+    except (NotExecutable, Exhausted, RecursionError):
+        return None
+    if model is None:
+        return None
+    selection = [[None] * len(body) for body, _ in old]
+    for (b, k), word in logic.picks.items():
+        selection[b][k] = model(word)
+    signs = {key: (model(x), model(y)) for key, (x, y) in logic.flips.items() if model(x) is not None}
+    return {key: model(word) for key, word in logic.folds.items() if model(word) is not None}, selection, signs
 
 
 def neutral(inst, at, c):
@@ -531,11 +692,25 @@ def selected(graphs, attempt):
     sides, first = programs(graphs), None
     guarded = any(type(i[0]) is int and i[2][:2] == ("op", "G_SELECT") and i[2][3][1] == i[2][3][2]
                   for insts, _ in sides["old"].blocks for i in insts)
+    models = {}
     candidates = float_choice.candidates(sides["old"], sides["new"])
-    for apart, (selection, zeros), merge in itertools.product((False, True), candidates, (True, False)[:1 + guarded]):
+
+    if any(i[0] in MARKS for body, _ in sides["old"].blocks for i in body):
+        found = joint_fold(sides["old"].blocks, sides["new"].blocks, {}, models)
+        if found and found[1:] not in candidates:
+            candidates.append(found[1:])
+
+    def plans():
+        for apart in (False, True):
+            for selection, zeros in candidates:
+                yield apart, selection, zeros, True
+                if guarded:
+                    yield apart, selection, zeros, False
+
+    for apart, selection, zeros, merge in plans():
         while True:
             try:
-                return attempt(partial(FloatComposer, selection=selection, zeros=zeros, merge=merge, apart=apart))
+                return attempt(partial(FloatComposer, selection=selection, zeros=zeros, merge=merge, apart=apart, models=models))
             except Lonely as exc:
                 # The new side has no such instruction. Its operand is one of its results.
                 selection = [list(row) for row in selection]
@@ -547,398 +722,43 @@ def selected(graphs, attempt):
     raise first
 
 
-# Symbolic runs. A value is POISON, an integer, a list of literals with the lowest bit first, or None if it is not known.
-# The variable k is the literal 2*k, and its complement is 2*k+1. The variable 0 is false.
-
-
-class Lost(Exception):
-    """The run needs a bit that is not known. This says nothing about the program."""
-
-
 def literals(value, w):
     return [value >> i & 1 for i in range(w)] if type(value) is int else value
 
 
-def xor(x, y):
-    if x > 1 and y > 1:
-        return 0 if x == y else None
-    a, b = min(x, y), max(x, y)
-    return b ^ a
-
-
-def both(x, y):
-    return 0 if 0 in (x, y) else y if x == 1 else x if y == 1 or x == y else None
-
-
-def either(x, y):
-    return 1 if 1 in (x, y) else y if x == 0 else x if y == 0 or x == y else None
-
-
-BITS = {"G_XOR": xor, "G_AND": both, "G_OR": either}
-
-
-def symbolic(inst, regs):
-    """The value of a deterministic instruction. `None` is a value that the test does not know."""
-    w, _, expr = inst
-    known = {k: v for k, v in regs.items() if v == POISON or type(v) is int}
-    if all(k in known or k not in regs for k in reads(inst)):
-        value = evaluate(inst, known)
-        if value is None:
-            raise Undefined
-        return value
-    if can_trap(inst):
-        raise Lost
-
-    def bits(atom):
-        if atom[0] == "lit":
-            return literals(int(atom[2], 16), atom[1])
-        value = regs.get((atom[2], atom[1]), POISON)
-        return None if value == POISON else literals(value, atom[2])
-    if expr[0] == "in":
-        return bits(expr)
-    _, key, _, args = expr
-    if key == "G_SELECT" and all(x[0] == "in" for x in args) and type(regs.get((args[0][2], args[0][1]))) is int:
-        # `symArm`: nothing about the other operand is necessary.
-        arm = args[1 if regs[args[0][2], args[0][1]] % 2 else 2]
-        return regs.get((arm[2], arm[1]), POISON)
-    first = bits(args[0])
-    if first is None:
-        return None
-    if key in ("G_ZEXT", "G_TRUNC"):
-        return (first + [0] * w)[:w]
-    if key in ("G_SHL", "G_LSHR"):
-        amount = int(args[1][2], 16) if args[1][0] == "lit" else regs.get((args[1][2], args[1][1]), POISON)
-        if type(amount) is not int or amount >= w:
-            return None
-        return ([0] * amount + first)[:w] if key == "G_SHL" else first[amount:] + [0] * amount
-    second = bits(args[1]) if key in BITS else None
-    found = [BITS[key](x, y) for x, y in zip(first, second)] if second else [None]
-    return None if None in found else found
-
-
-class Undefined(Exception):
-    """The instruction has immediate undefined behavior."""
-
-
-def pattern(fresh, w, rule):
-    """Literals with the bits of `rule`. The others are new variables."""
-    return [2 * (fresh + i) if (bit := rule(i)) is None else bit for i in range(w)]
-
-
-def mark_results(inst, value, coin):
-    """`markAlts`: a hole gives its operand, because its flags alone permit nothing."""
-    f, = formats(inst)
-    if value == POISON or value is None or inst[0] == "hole":
-        return [value]
-    if type(value) is not int:
-        return [value if all(x == 1 for x in value[f.frac - 1:f.width - 1]) else None]
-    if value % f.signbit:
-        return [value]
-    return [value, value ^ f.signbit] if coin is None else [value ^ f.signbit * (coin & 1)]
-
-
 def results(inst, values, fresh, coin):
-    """`FPInst.alts`: the results of a site for its operands. With a choice number there is one for each reading of the open
-    points."""
-    if inst[0] in MARKS:
-        return mark_results(inst, values[0], coin)
-    if inst[0] == "rewrite":
-        return [None]       # Nothing is known about a rewrite without a rule.
-    kinds = formats(inst)
-    a, f = kinds[0], kinds[-1]
+    """Expose the FloatSolve site relation in the literal notation of FPInst tests."""
+    from symbolic_bits import Circuit, bits, value
+    from symbolic_float_sites import alternatives
 
-    def quiet(i):
-        return 1 if f.frac - 1 <= i < f.width - 1 else None
-
-    def signaling(payload):
-        return lambda i: payload >> i & 1 if i < f.frac - 1 else 0 if i < f.frac else 1 if i < f.width - 1 else None
-    if POISON in values or None in values:
-        return [POISON if POISON in values else None]
-    if inst[0] in MODED:
-        modes, _, b = parts(inst)
-        if type(values[0]) is int and not a.is_nan(values[0]):
-            return list(dict.fromkeys(y for n in (CHOICES if coin is None else (coin,)) for y in readings(a, b, values[0], n, modes)))
-        # A NaN has the results of the default mode.
-        inst = (inst[0].removesuffix("In"), *inst[1 + len(modes):])
-    if inst[0] == "int" and type(values[0]) is not int:
-        return [pattern(fresh, f.width, lambda i: None)]
-    if is_wide(inst) and all(type(v) is int for v in values):
-        # `outcomeAlts`: the results of each outcome.
-        op, _, modes = float_wide.parts(inst)
-        found = []
-        for value in float_wide.selected(op, f, values, coin, modes):
-            if value is not None:
-                found.append(value)
-            elif coin is not None:
-                value = float_wide.nan_fixed(op, f, values, coin)
-                found.append(pattern(fresh, f.width, quiet) if value is None else value)
+    if POISON in values:
+        return [POISON]
+    a, f = formats(inst)[0], formats(inst)[-1]
+    operands = [bits(a.width, v) for v in values]
+    selector = None if coin is None else bits(f.coins + 2, coin)
+    out = []
+    for guard, word in alternatives(Circuit(), inst, operands, selector):
+        if guard == 1:
+            if word is None:
+                out.append(None)
+            elif any(isinstance(b, tuple) for b in word):
+                out.append([2 * (fresh + i) if isinstance(b, tuple) else int(b == 1) for i, b in enumerate(word)])
             else:
-                found += [pattern(fresh, f.width, quiet), *(pattern(fresh, f.width, signaling(p)) for q, p in float_arith.nans(
-                    f, float_wide.nan_operands(op, f, values)) if not q)]
-        return [v for k, v in enumerate(found) if v not in found[:k]]
-    if all(type(v) is int for v in values):
-        exact = float_arith.exact(inst, kinds, values)
-        if exact is not None:
-            return [exact]
-        if coin is not None:
-            found = float_arith.permitted(inst, kinds, values, coin)
-            return [found if found is not None else None if inst[0] == "cast" else pattern(fresh, f.width, quiet)]
-        if inst[0] == "canon":
-            return [pattern(fresh, f.width, quiet)]
-        return [pattern(fresh, f.width, quiet), *(
-            pattern(fresh, f.width, signaling(p)) for q, p in float_arith.inputs(inst, kinds, values) if not q)]
-
-    def silent(v):
-        """`quietOperand`: no signaling NaN. A symbolic operand is a quiet NaN."""
-        return (not a.is_nan(v) or a.quiet(v) == 1) if type(v) is int else all(x == 1 for x in v[a.frac - 1:a.width - 1])
-    if inst[0] == "wideIn":
-        return [pattern(fresh, f.width, lambda i: None)]
-    if inst[0] == "wide" and inst[1] != "fma" and all(map(silent, values)):
-        # `FPWide.silentAlts`: a symbolic operand is a quiet NaN, so at most one operand is a number.
-        numbers = [v for v in values[:2] if type(v) is int and not a.is_nan(v)]
-        if len(numbers) == 1 and float_wide.RULES[inst[1]] != "propagate":
-            return numbers
-        if len(numbers) == 2:
-            return [pattern(fresh, f.width, lambda i: None)]
-    if all(map(silent, values)):
-        if inst[0] != "canon" and coin is not None and coin >> 1 & 3 == 0:
-            return [f.nan(coin & 1, 1, 0)]
-        return [pattern(fresh, f.width, quiet)]
-    return [pattern(fresh, f.width, lambda i: None)]
+                out.append(value({1}, word))
+    return out
 
 
-def operands_of(inst, regs):
-    return [regs.get(r, POISON) for r in reads(inst)]
+def refute_constants(source, target, inputs):
+    """Return only a candidate. The caller checks both original programs."""
+    import symbolic
+    from symbolic_float import solve
 
+    def query():
+        found = solve(source, target, inputs, 50000)
+        if found and not source.CHOICES:
+            given, ends = found
+            found = given, {s: dict(kind=ends[s]["kind"], fuel=len(p.blocks)) for s, p in (("old", source), ("new", target))}
+        return dict(status="candidate" if found else "none", found=found)
 
-def choices(inst, regs, fresh, coin):
-    """`choiceAlts`: the results of a site of GMIR/Choice.lean."""
-    w = target(inst)[0]
-    # `anyAlts`: one bit has its two values as separate results.
-    anything = [coin % (1 << w)] if coin is not None else [0, 1] if w == 1 else [pattern(fresh, w, lambda i: None)]
-    if inst[0] == "pick":
-        return anything
-    if inst[0] == "freeze":
-        value = regs.get((w, inst[3]), POISON)
-        return anything if value == POISON else [pattern(fresh, w, lambda i: None) if value is None else value]
-    if inst[0] == "anyext":
-        v, value = inst[1], regs.get((inst[1], inst[4]), POISON)
-        if value == POISON or value is None:
-            return [value]
-        low = literals(value, v)
-        return [pattern(fresh, w, lambda i: low[i] if i < v else None if coin is None else coin >> i & 1)]
-    flag = regs.get((1, inst[4]), POISON)
-    if type(flag) is not int:
-        return [None]
-    return anything if flag else [regs.get((w, inst[3]), POISON)]
-
-
-def ending(term, regs):
-    """("next", block, registers), ("undefined",) or ("returns", tag, values)."""
-    if term[0] == "ret":
-        return "returns", term[1], [(w, r, regs.get((w, r), POISON)) for w, r in term[2]]
-    if term[0] == "br":
-        to, phis = term[1:]
-    else:
-        condition = regs.get((1, term[1]), POISON)
-        if condition == POISON:
-            return ("undefined",)
-        if type(condition) is not int:
-            raise Lost
-        to, phis = term[2:4] if condition else term[4:6]
-    return "next", to, {**regs, **{target(i): symbolic(i, regs) for i in phis}}
-
-
-def one_run(program, entry, choose, limit):
-    """The executions of the new side for one list of choice numbers: (choice numbers, [(end, next variable)]).
-
-    The readings of the open points can give two results of one site. The list of choice numbers must fit each of them, so all
-    executions go through the same blocks.
-    """
-    path, ends, todo, spent = [], [], [(0, 0, 0, dict(entry), 1)], 0
-    while todo:
-        step, at, k, regs, fresh = todo.pop()
-        spent += 1
-        if spent > limit * 16 or step >= limit:
-            raise Lost
-        if step == len(path):
-            path.append((at, []))
-        if path[step][0] != at:
-            raise Lost
-        (insts, term), coins = program.blocks[at], path[step][1]
-        if k == len(insts):
-            end = ending(term, regs)
-            if end[0] == "next":
-                todo.append((step + 1, end[1], 0, end[2], fresh))
-            else:
-                ends.append((end, fresh))
-            continue
-        inst = insts[k]
-        if k == len(coins):
-            coins.append(choose(inst) if is_site(inst) else 0)
-        if not is_site(inst):
-            try:
-                todo.append((step, at, k + 1, {**regs, target(inst): symbolic(inst, regs)}, fresh))
-            except Undefined:
-                ends.append((("undefined",), fresh))
-            continue
-        some = results(inst, operands_of(inst, regs), fresh, coins[k]) if is_fp(inst) else choices(inst, regs, fresh, coins[k])
-        todo += [(step, at, k + 1, {**regs, target(inst): v}, fresh + target(inst)[0]) for v in some]
-    return [coins for _, coins in path], ends
-
-
-def excludes(program, entry, end, fresh, limit):
-    """The number of blocks of the longest old execution if none of them permits `end`, else None."""
-    todo, longest, spent = [(0, 0, dict(entry), fresh, 1)], 0, 0
-    while todo:
-        at, k, regs, fresh, depth = todo.pop()
-        spent += 1
-        if spent > limit or depth > limit:
-            return None
-        insts, term = program.blocks[at]
-        if k == len(insts):
-            found = ending(term, regs)
-            if found[0] == "next":
-                todo.append((found[1], 0, found[2], fresh, depth + 1))
-            elif not clash(found, end):
-                return None
-            longest = max(longest, depth)
-            continue
-        inst = insts[k]
-        if not is_site(inst):
-            try:
-                todo.append((at, k + 1, {**regs, target(inst): symbolic(inst, regs)}, fresh, depth))
-            except Undefined:
-                return None
-            continue
-        some = results(inst, operands_of(inst, regs), fresh, None) if is_fp(inst) else choices(inst, regs, fresh, None)
-        todo += [(at, k + 1, {**regs, target(inst): v}, fresh + target(inst)[0], depth) for v in some]
-    return longest
-
-
-def clash(old, new):
-    """`SEnd.clash`: no values of the variables let the new end refine the old one."""
-    if old[0] == "undefined":
-        return False
-    if new[0] == "undefined" or old[1] != new[1] or len(old[2]) != len(new[2]):
-        return True
-    needs = {0: 0}
-    for (w, r, x), (v, s, y) in zip(old[2], new[2]):
-        # A virtual register is visible only by its position.
-        if w != v or max(r, LOCATIONS - 1) != max(s, LOCATIONS - 1):
-            return True
-        if x == POISON or x is None or y is None:
-            continue
-        if y == POISON:
-            return True
-        for a, b in zip(literals(x, w), literals(y, w)):
-            if min(a, b) > 1:
-                continue
-            constant, other = (b, a) if b < 2 else (a, b)
-            if needs.setdefault(other >> 1, constant ^ other & 1) != constant ^ other & 1:
-                return True
-    return False
-
-
-def special(w, conversions, rng):
-    """Patterns that separate NaN results: the boundary values of the formats, also in the low bits of a wider input.
-    For the conversion of an integer: the first integers that the format does not have, and the limits of the integer type."""
-    found, late = [], []
-    for v, frac in sorted({(inst[2], FORMATS[inst[3]].frac) for inst in conversions if inst[0] == "int"}):
-        if v <= w:
-            found += [x % (1 << v) for k in (frac + 1, frac + 2) for x in ((1 << k) + 1, (1 << k) + 3, -(1 << k) - 1)]
-            found += [(1 << v) - 1, 1 << v - 1, (1 << v - 1) - 1]
-            if v > 24 > frac:
-                # Above the point between two results, by less than binary32 has: a second rounding gives another result.
-                found.append(1 << 24 | 1 << 23 - frac | 1)
-    for f in sorted({f for inst in conversions for f in formats(inst)}):
-        if f.width > w:
-            continue
-        for sign in (0, 1):
-            found += [f.nan(sign, 0, 1), f.nan(sign, 1, 1), f.nan(sign, 1, 0), f.nan(sign, 0, rng.getrandbits(f.frac - 1) | 1),
-                      f.top << f.frac | sign << f.width - 1, 1 | sign << f.width - 1, sign << f.width - 1,
-                      f.bias << f.frac | sign << f.width - 1]
-            # The boundaries of a denormal mode: the largest subnormal and the least normal number.
-            late += [(1 << f.frac) - 1 | sign << f.width - 1, 1 << f.frac | sign << f.width - 1]
-        # The point between 1 and the next value of a narrower format, and its two neighbors: two roundings are not one.
-        for frac in sorted({g.frac for g in FORMATS.values() if g.frac < f.frac}):
-            middle = f.bias << f.frac | 1 << f.frac - frac - 1
-            found += [middle, middle + 1, middle - 1]
-        # The value below 1. A narrower format rounds it to 1, and an integer has 0.
-        found.append((f.bias << f.frac) - 1)
-    for a, *rest in map(formats, conversions):
-        b = rest[0] if rest else a
-        if a and b.width < a.width <= w:
-            # The operands with a subnormal result.
-            late += [cast_value(b, a, x | sign * b.signbit) for x in (1, (1 << b.frac) - 1) for sign in (0, 1)]
-    return list(dict.fromkeys(found + late))
-
-
-def fusion_entries(sites, inputs):
-    """Entry states that separate one rounding from two, if a function has G_FMA and three inputs of its width.
-
-    `(1 + u) * (1 - u) - 1` is `-u * u`, and the product rounds to 1. With `1 + u` two times the product is above its rounded value.
-    """
-    found = []
-    for f in sorted({FORMATS[i[2]] for i in sites if i[:2] == ("wide", "fma")}):
-        one = f.bias << f.frac
-        rows = [(one + 1, one - 2, one | f.signbit), (one + 1, one + 1, one + 2 | f.signbit), (one + 1, one - 1, one | f.signbit)]
-        names = [name for name, w in inputs if w >= f.width]
-        if len(names) == 3:
-            found += [dict(zip(names, order)) for row in rows for order in dict.fromkeys(itertools.permutations(row))]
-    return found
-
-
-def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
-    """Search `inputs` and `ends` for `region_program.render_refutation`, or return None. The result is a candidate."""
-    def numbers(inst):
-        """The sign and the case of a NaN result, for the NaN of each operand."""
-        if inst[0] in MARKS or inst[0] == "rewrite":
-            return range(2 if inst[0] == "flip" else 1)     # Nothing is known about the other results.
-        if inst[0] in ("int", "canon", "canonIn"):
-            return range(1 if inst[0] == "int" else 2)
-        # A minimum or maximum operation has its second operand two times.
-        count = {"arith": 2}.get(inst[0], (3 if float_wide.parts(inst)[0] == "fma" else 2) if is_wide(inst) else 1)
-        return [*range(6), *(8 * k + 2 * case + s for k in range(1, count) for case in (1, 2) for s in (0, 1))]
-    rng, inputs = random.Random(1), sorted(inputs)
-    widths = dict(inputs)
-    sites = [i for p in (source, target_program) for insts, _ in p.blocks for i in insts if is_fp(i)]
-    # The unchanged NaN of the second and of the third operand.
-    late = [n for n in (12, 20) if any(n in numbers(i) for i in sites)]
-    lists = [special(w, sites, rng) or [0] for _, w in inputs]
-    fusions = fusion_entries(sites, inputs)
-    same = [dict(zip(widths, row)) for row in itertools.islice(itertools.zip_longest(*lists, fillvalue=0), 128)] if inputs else [{}]
-    mixed = [{name: rng.choice(values) for (name, _), values in zip(inputs, lists)} for _ in range(count if len(inputs) > 1 else 0)]
-
-    def corner(inst):
-        if is_fp(inst):
-            # The bits above those of a NaN: a NaN or a number of the minimum or the maximum, and the flush of its result.
-            bits = 0 if not is_wide(inst) or float_wide.parts(inst)[0] == "fma" else 1 + (inst[0] == "wideIn")
-            high = rng.getrandbits(bits) << formats(inst)[0].coins if bits else 0
-            some = numbers(inst)
-            return high | some[rng.randrange(len(some))]
-        w = target(inst)[0]
-        if float_choice.is_pick(inst) and inst in unknown:
-            return 0
-        return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] not in ("int", "rewrite", *MARKS) else 0 for k in (0, 1, 2, 4, 3, *late)]
-    # One result that a rewrite flag of the new side permits, or the other sign of its zeros.
-    new = [i for insts, _ in target_program.blocks for i in insts]
-    # The choice of a rewrite without a rule stays 0: nothing is known about its result.
-    unknown = {i for insts, _ in target_program.blocks for i in float_choice.unknown_picks(insts)}
-    if any(float_choice.is_pick(i) and i not in unknown for i in new):
-        fixed_choices += [lambda inst: int(float_choice.is_pick(inst) and inst not in unknown)]
-    if any(i[0] == "flip" for i in new):
-        fixed_choices += [lambda inst: int(inst[0] == "flip")]
-    for given in itertools.chain(fusions, same, mixed, entry_states(inputs, count, rng)):
-        entry = {(widths[name], location(name)): value for name, value in given.items()}
-        for choose in [*fixed_choices, *[corner] * 12]:
-            try:
-                coins, ends = one_run(target_program, entry, choose, limit)
-                fuels = [excludes(source, entry, end, fresh, limit) for end, fresh in ends]
-            except (Lost, Exhausted):
-                continue
-            kinds = {end[0] for end, _ in ends}
-            if all(fuels) and len(kinds) == 1:
-                return given, dict(old=dict(kind="returns", fuel=max(fuels), every=True), new=dict(kind=kinds.pop(), coins=coins))
-    return None
+    answer = symbolic.attempt(query)
+    return answer.get("found")
