@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import flag_cases
+import float_reference
 import memory_cases
 import region_fixtures as fx
 import region_memory
@@ -135,6 +136,11 @@ def run(lines, state):
             regs[name] = next(choices) % size if values[0] is None else values[0]
         elif None in values:
             regs[name] = None
+        elif op == "G_FPEXT":
+            # The fixed memory regression widens a finite binary32 input exactly.
+            assert ty == "i64" and text.endswith("(i32)")
+            regs[name] = float_reference.convert("f32", "f64", values[0])
+            assert regs[name] != float_reference.NAN
         elif op in ("G_ADD", "G_PTR_ADD"):
             regs[name] = sum(values) % size
         elif op in ("G_SUB", "G_MUL", "G_AND", "G_OR", "G_XOR"):
@@ -382,10 +388,11 @@ class Effects(MemoryPairs, unittest.TestCase):
                 self.assertIn(reason, row["function"]["reason"], name)
 
     def test_a_choice_without_a_rule_is_named(self):
-        for name, reason in (("choice_conversion", "unmodeled-opcode"), ("choice_undef_phi", "implicit-def-copy")):
+        for name, reason in (("choice_undef_flag", "ambiguous-undefined-value"), ("choice_undef_phi", "implicit-def-copy")):
             row = self.rows[name]
             self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
             self.assertIn(reason, row["function"]["reason"], name)
+        self.assertIn("fp-flags: undefined operand of G_FADD", self.rows["choice_undef_flag"]["reason"])
 
     def test_a_certificate_is_used(self):
         for name in ("certified", "certified_constant"):

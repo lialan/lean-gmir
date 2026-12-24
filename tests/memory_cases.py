@@ -271,10 +271,13 @@ def build():
     # A vector load and an indexed load have a model since the batch B. form_cases.py has the pairs, for example
     # `vector_unused`, `vector_unused_new`, `index_unused` and `index_new`.
 
-    # A choice without a rule beside a correct change of the address: the results of a conversion of a NaN, and a register that
-    # IMPLICIT_DEF leaves without a value on one path. The same function without an access gets no verdict for the second one.
+    # Removing the zero offset preserves the store. Both sides can choose the same NaN result of G_FPEXT.
     convert = "%w:_(i64) = G_FPEXT %x(i32)\n"
-    pair("choice_conversion", convert + "%a = %p + 0\nstore i64 %w, %a", convert + "store i64 %w, %p", OPEN, "%y")
+    pair("choice_conversion", convert + "%a = %p + 0\nstore i64 %w, %a", convert + "store i64 %w, %p", PROVED, "%y")
+    # The flag check and the addition would have to share one choice for both reads of %u.
+    flagged = "%u:_(i32) = IMPLICIT_DEF\n%w:_(i32) = nnan G_FADD %u, %u\n"
+    pair("choice_undef_flag", flagged + "%a = %p + 0\nstore i32 %w, %a", flagged + "store i32 %w, %p", OPEN, "%y")
+    # The PHI reads a register that IMPLICIT_DEF leaves without a value on only one path.
     join = BRANCH.format(before="%u:_(i32) = IMPLICIT_DEF", inside="").replace(
         "bb.2:\n", "bb.2:\n%r:_(i32) = G_PHI %u(i32), %bb.0, %x(i32), %bb.1\n{}\n")
     pair("choice_undef_phi", join.format("%a = %p + 0\nstore i32 %y, %a"), join.format("store i32 %y, %p"), OPEN)
@@ -291,7 +294,7 @@ ID = {
     "28A13": ("certified*", "space_flat", "space_local", "space_private", "space_constant", "space_constant_store", "space_flat_global",
               "space_flat_local", "space_local_global"),
     "28A14": ("branch", "branch_used", "branch_speculated", "branch_deleted", "loop", "loop_value", "effect_*",
-              "choice_conversion", "choice_undef_phi"),
+              "choice_conversion", "choice_undef_flag", "choice_undef_phi"),
     "28A15.1": ("forward", "forward_wrong", "forward_alias", "forward_apart"),
     "28A15.2": ("load_twice", "load_twice_store", "load_unused"),
     "28A15.3": ("dead_store", "dead_store_read", "dead_store_partial"),

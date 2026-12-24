@@ -78,8 +78,8 @@ from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, unde
 from region_core import evidence, schema
 from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
+from region_core.storage import clashing
 from region_float import floating, is_fp
-from region_program import shared_storage
 from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
                             lean_list, lean_term, location, run_lean, target, triples, width)
 from target import byte_order
@@ -1376,7 +1376,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
     types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
     require(type(inputs) is dict and inputs.keys() <= types.keys(), "refutation inputs")
     # The lanes of one register in one shape are independent. Two views of one storage are not, so no state selects both.
-    shared = shared_storage([x for x in types if not region_pointer.described(x)])
+    shared = clashing([x for x in types if not region_pointer.described(x)])
     require(not shared, "a refutation cannot select registers that share storage: " + ", ".join(shared or ()))
     aligns = {f["object"]: region_pointer.described(f["object"])[3] for f in memory["frames"]}
     for name in types:
