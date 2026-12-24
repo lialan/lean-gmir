@@ -1,62 +1,130 @@
-# Phase 2.9 D acceptance index
+# Phase 2.9 release evidence
 
-Run from the root of the isolated lean-gmir checkout. The integration base is
-`78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7`. The candidate is the working tree selected by
-`.build/phase29/D.files` until the driver assigns a commit. The stage base in [forms.json](forms.json)
-identifies the earlier freeze. See [the inventory](README.md) for the model pin, source blobs,
-target features, capture compiler and compatibility checks. Lean and Lake use [lean-toolchain](../../lean-toolchain)
-and [lake-manifest.json](../../lake-manifest.json). [targets.json](targets.json) fixes the executable
-and input digests and the expected results for the pass captures and demonstrations.
+**BLOCKED. CI pending.** The release condition is **READY FOR 2.10** only after all mandatory
+subcases, forms, demonstrations, strict replays and Phase 2.9 findings are closed.
+The copy of the review register supplied to Release has six open entries.
+The arithmetic bridge correction below addresses one.
+The other five still need disposition. No later phase or publication is authorized by this record.
 
-## Reading the evidence
+## Revision and scope
 
-[ledger.json](ledger.json) retains the expectations and prior evidence. D is **NOT RUN** there.
-Only a successful final run produces `.build/phase29/D-ledger.json` for this candidate.
-The 58 IDs have 216 subcases. The final reader keeps G separate and joins A, B, C and D by
-case ID. A passing negative test can have a refused function. A required refutation needs
-a function theorem and an accepted strict replay with the same inputs.
-
-- The [coverage registry](../phase26/coverage.json) links the frozen 866 forms and 7,470 capture
-  records. The 822 mandatory forms keep their original denominator. Each typed program goes
-  through the MachineVerifier, projection and Lean type checking in
-  `test_float_inventory.Compiler.test_mandatory_programs`. The reader requires both proved
-  and refuted functions involving each mandatory opcode. Each entry of `opcodeCoverage`
-  separates the list of typed programs from indices into `observations`. An opcode occurring
-  in a function does not imply a theorem for every shape or every use of the opcode.
-- `observations` gives both input hashes, target, reason or function claim, strict result,
-  checker dependencies and output location. Batch time covers generation and strict replay
-  together. A shared batch contributes its time once. The test logs give the times for
-  non-production checks. The process costs of the dedicated performance runs are separate.
-- The [historical pair](vectors-memory.md) remains ambiguous in the original MIR in both
-  directions. The previous refutation assumed that `s16` was f16 and that `0x7c01` had
-  to become `0x7e01`. The conversion may retain that NaN. The typed f16 and bf16
-  round trips refine to a copy. The reverse transformations admit extra results.
-  The original F01 record remains available with the narrower disposition in 29D04.
-- [Sequential scope](../verification-scope.md) governs every memory claim. Memory and
-  registers are observed jointly under the explicit interference assumption. LLVM vector
-  elements have no EXEC semantics. Volatile, atomic, barrier, fence and unknown effects
-  prevent a verdict. [Memory](../phase28/memory.md) describes the extra witness checks.
-
-## Reproduction
-
-The review precedes the sole long run. The verifier invokes `bash .build/phase29/check-D.sh`
-once. Its log is `.build/phase29/D.gate.log`. The first evidence line identifies the fresh
-`D-gate.*` directory under `.build/phase29`. The script and `D-env` there in the phase
-directory specify paths, arguments, thread settings and time limits. The matrix uses 16 jobs,
-two Lean threads by default and separate main and heavy groups. The commands and outputs
-are grouped as follows.
-
-| Checks | Location relative to `.build/phase29` |
+| Identity | Revision or source |
 | --- | --- |
-| Formal discovery, inventory, registered production requests | `D-gate.*/discovery.log`, gate log |
-| Complete trunk build, trust, tests, forgeries, strict replay | `D-regression/build.txt`, `D-gate.*/trust.log`, `D-regression/jobs`, `D-regression/{main,heavy}/*.log`, `D-gate.*/claims` |
-| Standalone arithmetic equivalence and resource use | `D-gate.*/arithmetic.log` |
-| LLVM inputs, actual captures and commands | `inputs/*.{ll,mir}`, `inputs/compiler.json`, `inputs/commands.json` |
-| Raw diff and strict replay output, including rejection diagnostics | `D-captured/NAME`, `D-captured/NAME.replay` |
-| Workload denominators and per-function changes | `D-gate.*/comparison.txt` |
-| Integer, cold, warm and partial-change runs and their strict replays | `D-gate.*/perf/runs.json`, `D-gate.*/perf/usage` |
+| Published main at the P0 replacement | `fb9ab88c438166e2331d4cbee427531ddc395bcb` |
+| Accepted P0 import | `c7949c0dbbdaacf70419ba324362de8b2a9f11be` adds the CI workflow relative to that tree |
+| [Phase 2.8 delivery](../phase28/acceptance.md) | `d38b839772fdbca164bf436d075e31f25f0144ea` |
+| Phase 2.9 freeze base | `c7b6d980c8b2b49da5d8336c82a0f115148454dc` |
+| D integration base | `78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7` |
+| Release stage base | `e828a9de8886b94a0ae644cf48e0cb7bb0cc3df1` |
+| Candidate | That base plus the paths in `.build/phase29/Release.files`. The driver assigns the commit after review. |
+| Checker dependencies | `9118b6a85d29bc0a7d5fb40680f78431b7d186dfb3b26194763fa951710193e8` from `integration/proof.py` |
+| Tools | [Lean 4.37.0](../../lean-toolchain), commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`, [Lake manifest](../../lake-manifest.json), Python 3.13 |
+| LLVM and arithmetic | [Model and capture revisions](README.md#identity), [binary and input SHA-256](targets.json), [arithmetic audit](assets.md) |
 
-For example, after input preparation these commands reproduce one comparison in a new directory.
+The published P0 tree already contains floating-point work. The review therefore starts at the freeze as well as
+comparing the published tree and the preceding release with the stage base.
+The three comparisons include parallel work. The nine stage commits below identify the phase changes.
+For each stage S, the driver archive is `../../f29-S/src/.build/phase29/` relative to this checkout.
+Use `S.files`, `S.review.md`, `check-S.sh` and `S.gate.log` there for the file list, review, command lines and output.
+The merge gates for B and Ccore have their own logs. A draft present in the tree alone supplies no acceptance evidence.
+
+| Package | Accepted trunk changes | IDs | Subcases | Evidence and scope |
+| --- | --- | ---: | ---: | --- |
+| G | `f5381fa` | 5 | 23 | [Freeze](README.md), formats and refusals, arithmetic prerequisites, history and sequential interface |
+| A | `cc67864`, `3b64dd5` | 12 | 36 | [Bits and allowed NaNs](formats.md), [rounding and environment](environment.md) |
+| B | `e7cbf3d`, `09865d8` | 13 | 49 | [Comparisons and arithmetic](arithmetic.md), [fusion, extrema and second uses](fused.md) |
+| C | `aa691ff`, `007d8cf` | 15 | 58 | [Conversions](conversions.md), [flags and E](fastmath.md), branch facts |
+| D | `df4afe4`, `565c938` | 13 | 50 | [Lanes and memory](vectors-memory.md), reference checks, pass captures, replay and regression |
+
+The G, Acore, A, Bcore, B, Ccore, C and Dcore gate logs record successful groups on their respective revisions.
+D's last log records 398 main groups and two of 147 heavy groups with no failures, then 145 unrun groups.
+The CI-only decision supersedes that run. The later stage base includes versioned contracts and replay changes.
+No archived checker identity below matches it.
+
+## How to read the ledger
+
+The [Phase 2.7 registry](../phase26/coverage.json) points through `floatingPoint` to the
+[one ledger](ledger.json), [forms](forms.json), [capture inventory](captures.json) and production tables.
+The static audit matched the assignment and `freeze.REQUIRED` in order for all 58 IDs and by name for all 216 subcases.
+All named unittest references occur in the saved D job list. CI discovers the modules through
+[the matrix](../../tests/matrix.py). A skipped test supplies no evidence.
+
+- `items` retains the original package status, expectation, kind and evidence for each subcase.
+  G through C record 166 earlier passes. D retains 50 NOT RUN entries for the incomplete final run.
+  `release.groups` gives the current result separately. CI pending covers each group and demonstration.
+- `archiveCounts` reports observed function statuses for a subcase, including every linked control.
+  Multiple cases can refer to one observation. Never sum these counts across cases.
+  Each requested P or R has a matching historical function result and accepted replay, including the
+  separate pass captures for 29D11. There are 176 such subcase and direction requirements.
+  An expected refutation succeeds only with a reachable target behavior outside the full source set.
+- For the historical join, use `accept.expected()` with the module and function, then use
+  `release.archive.batches` for the directory, snapshot hashes in source and target order, elapsed seconds
+  including strict replay and actual counts. The suffix distinguishes shards.
+  Read `out/report.json` for triple, subtarget, reason, theorem, assumptions and witness,
+  `out/evidence/*/manifest.json` for dependencies and `strict.json` for the independent result.
+  The Release workspace also has the expanded join in `.build/phase29/Release-observations.json`.
+  Its `refs` index the `rows` array. The original archive remains the source of the claims.
+- `D-gate.jk2CMVDo/claims` is an earlier, unsuccessful regression. Its 57 indexed batches cover
+  1,924 required keys with 895 PROVED, 725 REFUTED and 304 UNSUPPORTED.
+  All 1,620 claims matched the saved strict verdict, theorem and witness. The refused
+  `trip_to_empty_branch` has no evidence. Including auxiliary rows there were 973 proofs and
+  776 refutations, all with accepted replay under the same earlier checker.
+  The interrupted `D-gate.8q9bTX6u/claims` has 183 required keys and 289 total claims under
+  `6733c4685ab50ce4ece053d16b18a9b993eb961c7ce2cda1a5bfd7017b03735a`.
+  Neither run supplies a current replay percentage.
+- The named production table requires 1,620 formal results and [targets.json](targets.json)
+  specifies another 12 in separate invocations. Include every additional formal result in the
+  strict denominator, including any without a replay. The required fraction is 100%.
+  No current numerator is available. The driver-only `D-ledger.json` target of
+  [accept.py](accept.py) was never produced by the interrupted run.
+- Of 866 frozen forms, 822 remain mandatory, 33 ambiguous, nine version-inapplicable with pin evidence
+  and two deferred. The 7,470 legalizer records cover 830 forms on nine subtargets.
+  D's `D-forms.log` records MachineVerifier, projection and Lean typing of the 822 programs.
+  The earlier reports have P and R occurrences of all 32 opcodes. Neither count establishes
+  a function theorem for every form or every flag and environment combination.
+  Keep the eleven `openForms` limitations visible. In particular, the widened bf16 paths with
+  intermediate flushes still need a contract before any claim relying on those flushes.
+
+## Section E and safety
+
+[The boundary classifier](../../integration/float_boundary.py) and
+[the flag contract](fastmath.md#approximate-operations-section-e) cover reciprocal, reciprocal square root,
+exp2, log2, sin and cos, including the AMDGPU spellings.
+Without a complete accuracy and input contract there is no numerical permission to prove a replacement.
+The 38 E entries of `test_fastmath.Production.test_section_e` were all UNSUPPORTED in the indexed archive.
+`test_region_fastmath.Boundary` checks the opcode partition, refusals and environment effects.
+`test_float_env.Environment.test_strict_and_dynamic` covers strict and dynamic modes.
+P0 removed the earlier generated inputs and search by trial. [Formal discovery](../zero-fuzzing.md)
+records their replacements. The current evidence uses named regressions, theorems and checked finite domains.
+
+The [historical pair](vectors-memory.md#the-historical-pair) has ambiguous `s16` lanes in both directions.
+The old report assumed f16 and required `0x7c01` to become `0x7e01`. Retaining the original NaN is permitted.
+With an explicit f16 or bf16 type the copy refines the round trip. Reversing the transformation admits
+extra encodings. F01 retains the original refusal and the historical explanation.
+
+[Sequential scope](../verification-scope.md) applies to every memory example here.
+No other agent changes the bytes read or observes intermediate states.
+The evidence identifies this condition as `memory-interference:no-other-agent`.
+A single source execution must explain the observed registers, vector elements and final bytes together.
+Address space alone gives no privacy. Volatile, atomic, barrier, fence and unknown effects prevent a verdict.
+
+## Commands and evidence locations
+
+Run commands from the relevant clone root. [CI](../../.github/workflows/ci.yml) builds the project, audits trust
+and discovery, and runs the matrix with 12 jobs and two Lean threads. The Release handoff script exits immediately.
+The local Release checks are `lake build`, the bridge command below and
+`bash ../../verifykit/preflight.sh phase29 Release`. The logs are under `.build/phase29/Release-*.log`.
+The preflight samples check the shared tools only. No second D run is requested.
+
+```sh
+arith=/home/nod/lean-migration-4.37.0/lean-rj-arith
+LEAN_PATH="$arith/.lake/build/lib/lean" lake env lean docs/phase29/ArithmeticBridge.lean
+```
+
+The following are the retained D commands and paths, for reproducing a specific comparison in the D archive.
+The two compiler digests and all 21 frozen input file digests are in [targets.json](targets.json).
+[Capture preparation](capture.py) records the exact LLVM invocations in `inputs/compiler.json` and the product
+commands in `inputs/commands.json`. `D-env` sets the tools and thread limits. That run used up to 16 jobs.
 
 ```sh
 source .build/phase29/D-env
@@ -65,23 +133,36 @@ d=$(mktemp -d .build/phase29/trip.XXXXXXXX)
 .lake/build/bin/gmir replay --evidence "$d/out" --strict
 ```
 
-[Capture preparation](capture.py) runs the AMDGPU prelegalizer combiner and legalizer
-on gfx1100 and the AArch64 prelegalizer combiner on IR. The expected refinements are
-extend/truncate elimination, separate multiply and add for `G_FMAD`, and extend/truncate
-elimination respectively. Their mutants negate the result or subtract the addend. The
-MachineVerifier checks the originals and mutants. The gfx1250 `reading` input records
-a separate denormal observation. [Results](results.py) reads both streams and checks each
-claim against the saved evidence and independent replay.
+The archived `demo-focus/{trip,mad,scalar,joined}` and `D-debug/{trip-wrong,mad-wrong}` outputs
+have separate `.replay` directories. [The reader](results.py) checks both streams, exit status,
+manifest, statement and input identity. Recorded times are in `.build/segments/{D-focus,D-debug}.capture`.
+The gfx1100 combiner eliminated an extend and truncate pair and the legalizer split `G_FMAD`.
+Both originals yielded PROVED. Negating the copy or subtracting the addend yielded REFUTED.
+The separate AArch64 `arm-new` and `arm-wrong` captures with `new.again` and `wrong.again`
+also have a proof and refutation respectively. Their bytes differ from the later frozen arm pair.
+They supply no replay credit for those hashes. The regression scope is AMDGPU.
 
-The 81 historical pairs come from `/home/nod/gmir/p2-work/corpus5`. Prior measurements are
-in `prior/{corpus,perf,d28,release}`, with their own run identities. They predate the
-integration base. Each function counts once per pair. The changed denominator excludes
-unchanged and incomparable rows. The narrower denominator requires a mandatory opcode in
-either body and includes unresolved types. Empty shares are N/A. Lost and contradictory
-claims require investigation. [Performance](performance.py) reports wall time and peak RSS.
-The arithmetic dependency is used only in the bridge check. Its [standalone clean build](arith-build.json)
-took 23.7 seconds with Lean 4.37.0. Production has no added Lake dependency. A cumulative
-checkout comparison cannot isolate the cost of that package. No percentile is inferred.
+## Workload and cost
+
+The 81 historical pairs under `/home/nod/gmir/p2-work/corpus5` match the input hashes of
+D's `prior/corpus` reports from the preceding release run on `c7949c0-dirty`.
+Each function counts once per pair. Among 771 functions there were 213 unchanged,
+zero incomparable, zero capture or tool errors, and 558 changed.
+The changed rows include 229 proofs, 13 refutations, 22 UNKNOWN, 292 UNSUPPORTED
+and one each of REGIONS_PROVED and REGIONS_REFUTED. The function share was 242/558.
+Of 198 changed rows with a mandatory FP opcode, six were proved, two refuted and 190 unsupported
+(8/198). The other 360 changes are outside that narrower count.
+These measurements describe the predecessor only. No candidate comparison or changed-verdict
+list was produced by D. An empty denominator would be N/A.
+
+The prior `perf/runs.json` gives 4.29 s wall time and 1,630,532 KiB peak RSS for `small-0`.
+The [standalone arithmetic build](arith-build.json) took 23.7 s.
+The dependency is used by the bridge only. Production adds no Lake package.
+[Performance measurement](performance.py) specifies the small integer, cold, warm, partial edit and
+strict replay cases. D stopped before the comparable candidate timings and peak RSS.
+The archived demonstration times below include neither a controlled cache state nor a process RSS measurement.
+No speedup or percentile follows from them. The CI matrix runs tests and does not invoke the standalone
+capture, comparison, ledger or performance scripts.
 
 ## Focused checks and demonstrations
 
@@ -103,13 +184,32 @@ integer square-root comparisons, with ties to even at the destination precision.
 It excludes nonfinite operands and NaN results. Choice sets, NaN payloads, flags and
 denormal modes have separate tests. No oracle result authorizes a production verdict.
 
-| Pair and function | Expected function result and distinguishing observation |
+All six function results in these five demonstrations matched the expected direction and strict replay
+in the archived D captures. The scalar batch took 4 s for comparison and 5 s for replay.
+The joined batch took 1 s and 2 s. Both used gfx1250 with `+wavefrontsize32`.
+The memory pair reads two bytes from address space 1 in both programs under the interference assumption above.
+
+| Pair and function | Archived function result and distinguishing observation |
 | --- | --- |
 | scalar, `fuse_witness` and `fuse_witness_without` | PROVED with contraction, REFUTED without. The product of `0x3f800001` and `0x3f7ffffe` plus −1 has fused residual `0xa8800000`. |
 | scalar, `add_plus_zero_f32` | REFUTED. Adding +0 changes −0. |
 | scalar, `trip_f16` | PROVED. A copy retains a permitted NaN encoding. |
-| joined, `add_zero_lane_two` | REFUTED. Lane 2 differs between +0 and −0. |
+| joined, `add_zero_lane_two` | REFUTED. Lane 2 alone changes from `0x00000000` to `0x80000000`. |
 | joined, `fuse_load_f32_f16` | PROVED. An extending load preserves the narrow access and the resulting register. |
+
+## Release review register
+
+The collector owns `.build/phase29/fixes.md`. The following dispositions refer to its Release snapshot.
+The original register remains unchanged.
+
+| ID | Source and effect | Required action or evidence |
+| --- | --- | --- |
+| F29-141 | `symbolic_memory.query` excludes nonempty frames before either `Entry` path. `region_memory_search.refutation` passes `frame_extents` to `World` for integer frames. | Reconcile the original diagnosis with this guard. The two indicated constructors cannot receive a framed request through that caller. FP frames still have no fallback there. |
+| F29-142 | `test_memory.AddressEnd.test_frame_read_extent` forces the `off_path` witness into a one-byte frame with alignment four. Current strict replay rejects it. | The same narrow target access alone cannot justify extra source bytes. Retain rejection unless the executed source extent is established or a separate sound cancellation rule is proved. |
+| F29-143 | `region_memory.render_refutation` refuses an incomplete frame block with FP, an intermediate proof or large choices. | Cover all source choices in the additional extent obligation before allowing these witnesses. The original target permissions must remain unchanged. |
+| F29-144 | The frame regression covers offset zero. | Add kernel checks for a dynamic offset and two alignments on one frame, including a path avoiding its tail. |
+| F29-145 | `test_flags.py` accepts PROVED for VALID. The four cases are `wide_read_aligned`, `vector_new_range`, `merge_load_beyond` and `merge_load_hole`. | Require UNKNOWN in the load, form and resize tables and in the strict comparison. Preserve the short-access refutations. |
+| F29-146 | The bridge proof used a deprecated Lean name. | Replaced it with `ite_eq_right`. The bridge checks against `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914` with only `propext`, `Classical.choice` and `Quot.sound`. |
 
 ## Findings and trust
 
@@ -121,7 +221,7 @@ are independent checks. The product continues to use the same Lean arithmetic an
 memory implementations. The trust audit and content-identified library check run in the matrix.
 
 The following numbers use the F29 prefix except where indicated. Earlier gate scripts
-belong to their original stages. The corresponding checks run through the final matrix.
+belong to their original stages. The table records the D dispositions. The CI workflow above defines the current checks.
 
 | Findings | Disposition and reproduction |
 | --- | --- |
@@ -157,8 +257,8 @@ environment and source choice. Independent registers and separate MIR reads can
 choose zero and −1 separately. The negative controls also cover the reachable
 shared result −0.25.
 
-### Shared runner
+### Historical D runner
 
 F29-132 and its duplicate F29-140 belong to the external verifykit runner, as do F29-056 and F29-084.
 Its main list uses `--slots`. Its heavy list runs separately with the same job
-limit but without that option. This checkout calls the prescribed runner unchanged.
+limit but without that option. The Release handoff does not call this runner.

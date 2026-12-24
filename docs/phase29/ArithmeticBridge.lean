@@ -28,7 +28,7 @@ theorem arithmeticRoot (n : Nat) : Exact.isqrt n = isqrt n := by
       have high : n < 2 ^ (n.log2 / 2 + 1) * 2 ^ (n.log2 / 2 + 1) := by
         rw [← Nat.pow_add]
         exact Nat.lt_of_lt_of_le Nat.lt_log2_self (Nat.pow_le_pow_right (by decide) (by omega))
-      rw [if_neg (Nat.not_le.mpr high)]
+      rw [ite_eq_right (Nat.not_le.mpr high)]
 
 #print axioms arithmeticRoot
 end GMIR

@@ -127,10 +127,10 @@ Each of the eight operations has a proof, a refutation and an open pair in a mod
 
 These forms get no verdict.
 
-- `WAITS FOR 29-D` covers `G_FMA` and `G_FMAD` of `bf16` in non-default modes (`fp-environment-open`).
+- `G_FMA` and `G_FMAD` of `bf16` in non-default modes (`fp-environment-open`).
   For other formats, `G_FMA` rounds once and `G_FMAD` allows a separate flush at each rounding.
   See [flags](fastmath.md) for restrictions on rewrites and [vectors and memory](vectors-memory.md) for lane semantics.
-- `WAITS FOR 29-D`: a minimum or maximum operation of `bf16`, if a mode of `bf16` or `f32` is not the default one
+- A minimum or maximum operation of `bf16`, if a mode of `bf16` or `f32` is not the default one
   (`fp-environment-open`). The path depends on the operation and on the target, as [forms.json](forms.json) shows:
   - `G_FMINNUM`, `G_FMAXNUM`, `G_FMINIMUMNUM` and `G_FMAXIMUMNUM` are a packed `bf16` operation on a target with
     `hasBF16PackedInsts`. On another target they are `G_FPEXT`, the operation in `f32` and `G_FPTRUNC`, and each step has its own
@@ -139,7 +139,7 @@ These forms get no verdict.
     `hasIEEEMinimumMaximumInsts`. The other targets have no complete path.
   - `G_FMINNUM_IEEE` and `G_FMAXNUM_IEEE` have no complete path.
 
-  29-D must examine each path. `G_FCANONICALIZE` of `bf16` has a limit of the same kind.
+  `G_FCANONICALIZE` of `bf16` has a limit of the same kind.
 - A split or a fusion of `G_FMAD`, if its product and its sum read one register of `IMPLICIT_DEF` (`nondeterministic-value`). The
   split is wrong and the fusion is correct. The product finds neither, because a selected value is not a known operand of the
   refutation test and no rule makes two choices equal. If only one of the two steps reads the register, there is a proof.

@@ -135,8 +135,8 @@ Signed zero: `nsz G_FADD %a, +0` to `%a` is `PROVED` (`nsz_plus_zero`). Without 
 about the result of a floating-point choice. The entry block has no fact, so the inputs stay free.
 
 - `guarded_trip`: an integer below 2^24 on an edge goes to `f32` and back. `PROVED`.
-- `guarded_trip_wide`: the bound is 2^25. The region has a counterexample. No sample of the function reaches it, so the answer is
-  `REGIONS_REFUTED`, and there is no function verdict.
+- `guarded_trip_wide` and `guarded_phi_wide` use the bound 2^25. Both have function refutations.
+  The archived D witnesses use 33,554,429. The narrow `guarded_phi` remains unsupported due to a route mismatch.
 - [RegionTripFact.lean](../../tests/RegionTripFact.lean): the same two pairs as function theorems with the edge fact of
   [Facts.lean](../../GMIR/Facts.lean) and `trip_bounded`. With the bound 2^25 the pair is false at 2^24 + 1.
 - `test_joins.Floats`: a fact of a join or of a loop, in a function that also has a conversion or a sum.
@@ -197,7 +197,7 @@ These wrong pairs have no verdict (`WRONG` in `fastmath_cases.py`). The new side
 operand gives. There must be no proof. There is no refutation, because the old side has an `FP_REWRITE`.
 
 `ALIAS` has 12 wrong pairs in which both sides have the flags and the ordinary results are equal, but the expressions are not: another
-constant, operand or order. Each one is refused. These correct pairs are refused for the same reason (`WAITS FOR 29-D`): an unchanged
+constant, operand or order. Each one is refused. The same restriction affects an unchanged
 expression of two flagged instructions whose result has a change behind it (`kept_chain`, `kept_fusion`, `original_drop`), another association with the flags on both sides
 (`kept_reassociate`), and the two operands of one flagged operation in the other order. An unchanged expression of one instruction
 keeps its verdict (`kept_afn` to `kept_same`), and so does a new side without the flags.
@@ -210,13 +210,13 @@ In a non-default denormal mode, `nnan` and `ninf` still test the original operan
 [test_float_joined.py](../../tests/test_float_joined.py) checks both directions at a quiet NaN and at a finite addition that
 overflows, and checks forwarding and a changed store with `nnan`. The conditions apply independently to each vector lane.
 
-`WAITS FOR 29-D` covers `nsz` and arithmetic rewrites in a non-default denormal mode. The importer refuses `nsz` with
+The following restrictions apply to arithmetic rewrites in a non-default denormal mode. The importer refuses `nsz` with
 `fp-flags`. It refuses `contract`, `reassoc`, `arcp` and `afn` on addition, subtraction, multiplication, division, square root,
 `G_FMA` and `G_FMAD` with `fp-environment`. An alternative expression can change the number and order of flushes.
 
-`WAITS FOR 29-D`: a function that needs a fact of
-a branch and also a rewrite of a flag. The theorem exists, and the search does not. `WAITS FOR 29-D`: a second calculation that reads
-another one with a choice. `WAITS FOR 29-D`: an operation with a range (`GMIR/InRange.lean`) in a function that needs a selected result of
+The search cannot yet combine a branch fact with a permitted rewrite, even though the theorem exists.
+The importer refuses a second calculation that depends on another calculation with a choice.
+A further restriction applies to an operation with a range (`GMIR/InRange.lean`) in a function that needs a selected result of
 a flag, or the facts of a branch and a floating-point site. The theorem for each reading of a poison operand has neither of them, and
 `region_program.render` refuses both. A refutation has such a theorem (`FPProgram.RefutedInRange`). The ledger has these entries in
 `openForms`.

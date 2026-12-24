@@ -126,7 +126,7 @@ These forms get no verdict.
 
 - `x + y` and `y + x`. The set of extra NaN payloads can depend on the order of the operands, and the pin does not say more.
 - An invalid operation with another quiet payload than zero. Only some targets have it.
-- A non-default denormal mode for `bf16` arithmetic or comparison through `f32` (`fp-environment-open`, `WAITS FOR 29-D`).
+- A non-default denormal mode for `bf16` arithmetic or comparison through `f32` (`fp-environment-open`).
   See [fused operations](fused.md) for the corresponding limits on `G_FMA`, `G_FMAD` and extrema.
 - A flag without a stated meaning (`fp-flags`, [fastmath.md](fastmath.md)), an undef operand (`fp-undef-operand`), a type without a format (`fp-format-unknown`).
 - The new side adds an operation that no old operation covers, and `gmir diff` finds no counterexample.

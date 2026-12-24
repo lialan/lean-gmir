@@ -809,13 +809,14 @@ are bit operations, and a function with them can get a verdict.
 [Comparison and arithmetic](phase29/arithmetic.md) does the same for `G_FCMP`,
 `G_IS_FPCLASS` and `G_FCOPYSIGN`. [Conversions](phase29/conversions.md) defines
 `G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI` and the two saturating operations. A
-function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict. `G_FPEXT`,
-`G_FPTRUNC`, `G_FCANONICALIZE` and arithmetic are gaps.
+function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict.
+The function checker also handles typed `G_FPEXT`, `G_FPTRUNC`, `G_FCANONICALIZE` and arithmetic
+under the [recorded conditions](phase29/acceptance.md).
 [Fused operations, minimum and maximum](phase29/fused.md) defines `G_FMA`,
-`G_FMAD` and the eight minimum and maximum operations. They are gaps too. [The environment](phase29/environment.md) defines the
+`G_FMAD` and the eight minimum and maximum operations. [The environment](phase29/environment.md) defines the
 rounding, the denormal modes and the reasons for strict operations.
 [Vectors and memory](phase29/vectors-memory.md) defines floating-point lanes, loads and stores.
-A function with them can get a verdict if it has no conversion and no arithmetic.
+A sequential function can combine a typed conversion with a memory access under its explicit interference assumption.
 [Fast-math flags](phase29/fastmath.md) defines the seven flags and `nneg`, and the class of
 each floating-point operation without a model (`floatBoundary` in a report).
 Entries in `witnesses` come from a Python interpreter, so

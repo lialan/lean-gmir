@@ -1,6 +1,7 @@
 # Phase 2.9: frozen scope of the floating-point work (29G01 to 29G05)
 
-This page is the entry to the freeze of Phase 2.9. The stage defines the scope, the expected results and the references.
+Start with the [release decision and evidence index](acceptance.md).
+This page describes the original freeze of Phase 2.9. The stage defines the scope, the expected results and the references.
 It adds no operation to the product and no verdict.
 
 | File | Content |
@@ -87,7 +88,7 @@ The `f32` pair of `denormal_fpenv` applies to `f32` only. `f16`, `f64` and `bf16
 | Extra NaN payloads of AMDGPU | Open. LangRef gives no set |
 | Input mode of a `bf16` operand that is extended to `f32` | Open. The documents give the base pair, and the lowering uses integer operations that flush nothing. With `preservesign` for the input, `0x0001` gives `0x00000000` or `0x00010000`. The same point covers a conversion from `f64` to `bf16`, because its lowering has an `f32` value ([floats.md](../families/floats.md)) |
 | Output flush of `G_FCANONICALIZE` with the input mode `ieee` | Open. Two texts of the pin differ |
-| `G_FCANONICALIZE` of `bf16` in a denormal mode of `bf16` or `f32` | Refused. The path through `f32` has three flushes of a result ([floats.md](../families/floats.md)). Stage 29-D owns it |
+| `G_FCANONICALIZE` of `bf16` in a denormal mode of `bf16` or `f32` | Refused. The path through `f32` has three flushes of a result ([floats.md](../families/floats.md)). See the retained limit in `ledger.json` under `openForms` |
 | Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not. `FPEnv.flushed` has the two readings. A `bf16` operation is refused, as `G_FCANONICALIZE` ([fused.md](fused.md)) |
 | One rounding for the basic `bf16` operations | Closed. The `f32` path gives the same result for operands in `bf16`. This is not valid for a conversion |
 | Conversion to `bf16` through `f32` | Closed: one rounding. Two ordinary roundings are wrong. The `f64` value `0x3ff0100008000000` gives `0x3f81`, and through `f32` it gives `0x3f80` |
@@ -188,9 +189,9 @@ file, the line and the text of each marker.
 | 29G, a source for `bf16` fused operations | Closed here with the first open point | 29-G (2) |
 | 27 C | A marker of Phase 2.8 about vector stores | Not a part of this phase (4) |
 
-[Final acceptance](acceptance.md) indexes the production comparisons and the regression run.
-The ledger lists conservative limits in `openForms`, including intermediate denormal operations and
-the repeated undefined operand of a multiply-add. Unresolved premises never authorize a verdict.
+The ledger records unresolved intermediate flushes in `openForms`.
+The [shared source choice proof](acceptance.md#shared-source-choice) covers the repeated
+undefined f32 operand of the four F29-102 cases. Unresolved premises never authorize a verdict.
 
 ## Ledger rules
 

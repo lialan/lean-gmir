@@ -82,10 +82,9 @@ condition again. A constant operand needs no rule: Lean evaluates it.
 
 **29C07.** The two side conditions are facts of the statement itself, and this
 stage adds no analysis of known bits. `trip_bounded` and `trip_bfloat_bounded` are
-the interface for another fact: a proof that the magnitude is at most the limit. A fact from a branch or
-from another block WAITS FOR 2.7 A. The pair `guarded_trip` needs it and has no
-verdict. [RegionTripFact.lean](../../tests/RegionTripFact.lean) proves the pair with the edge
-fact of the 2.7 A draft.
+the interface for another fact: a proof that the magnitude is at most the limit. [RegionTripFact.lean](../../tests/RegionTripFact.lean) proves the pair with the Phase 2.7 edge fact.
+`test_region_convert.Contexts` requires a function proof of `guarded_trip` at the narrow bound
+and function refutations of both wider variants, with strict replay.
 
 ## Expected results
 
@@ -120,7 +119,7 @@ is thus proved, and it is not evidence for the value 7.
 
 ## Limits
 
-- A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
+- The narrow `guarded_phi` pair has a route mismatch before the edge fact can apply.
 - FP flags and `nneg`: [fastmath.md](fastmath.md).
 - A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).
 - Vectors: [vectors-memory.md](vectors-memory.md).

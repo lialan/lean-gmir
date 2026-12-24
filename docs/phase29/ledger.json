@@ -55,6 +55,11 @@
    "case": "29D09.samples",
    "stage": "29-D",
    "reason": "P0 replaces seeds and boundary sampling with named regressions and formal proofs. The unary cases remain exhaustive."
+  },
+  {
+   "case": "29C07.guarded",
+   "stage": "29-Release",
+   "reason": "The earlier region-only observation predates formal discovery. Both wide paths now require a function refutation and strict replay in test_region_convert.Contexts. The narrow PHI still has a route mismatch."
   }
  ],
  "items": {
@@ -281,6 +286,7 @@
      "kind": "T I",
      "expected": "The 13 patterns +0, -0, 1, 0x007fffff, 0x00800000, 0x7f7fffff, both infinities, a quiet and a signaling NaN of each sign, and 1.0 have different classes or values, and no import changes a bit",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a01",
       "test_region_float.Import.test_a_constant_keeps_its_bits",
@@ -292,6 +298,7 @@
      "kind": "T I",
      "expected": "The same boundaries: 0x0001, 0x03ff, 0x0400, 0x7bff, 0x7c00, 0x7c01, 0x7e00 and their negative forms",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a01",
       "test_region_float.Import.test_a_constant_keeps_its_bits",
@@ -303,6 +310,7 @@
      "kind": "T I",
      "expected": "The same boundaries: 0x0001, 0x007f, 0x0080, 0x7f7f, 0x7f80, 0x7f81, 0x7fc0 and their negative forms",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a01",
       "test_region_float.Import.test_a_constant_keeps_its_bits",
@@ -314,6 +322,7 @@
      "kind": "T I",
      "expected": "The same boundaries with 52 fraction bits",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a01",
       "test_region_float.Import.test_a_constant_keeps_its_bits",
@@ -330,6 +339,7 @@
      "kind": "P",
      "expected": "0x3c00 extends to 1.0 from f16 and to 2^-7 from bf16",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a02",
       "test_region_float.Lean.test_theorems"
@@ -339,6 +349,7 @@
      "kind": "G",
      "expected": "The same bits with the type s16 or i16 get no verdict, with a reason that names the format",
      "status": "PASS",
+     "archiveCounts": {"UNSUPPORTED": 7},
      "evidence": [
       "test_region_float.Production.test_29a02",
       "test_region_float.Import.test_a_type_without_a_format_names_the_gap"
@@ -353,6 +364,7 @@
      "kind": "P",
      "expected": "Two bitcasts to the value",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1},
      "evidence": [
       "test_region_float.Production.test_29a03"
      ]
@@ -361,6 +373,7 @@
      "kind": "R",
      "expected": "+0 to -0 in the bits of the result, although G_FCMP oeq is true for them",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a03",
       "test_region_float.Lean.test_theorems"
@@ -399,6 +412,7 @@
      "kind": "P",
      "expected": "extend and truncate, to the value, in f16 and bf16",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3, "UNSUPPORTED": 2},
      "evidence": [
       "test_region_float.Production.test_29a05"
      ]
@@ -407,6 +421,7 @@
      "kind": "R",
      "expected": "The value, to extend and truncate, for a signaling NaN and for a quiet NaN with a payload",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 6},
      "evidence": [
       "test_region_float.Production.test_29a05"
      ]
@@ -429,6 +444,7 @@
      "kind": "R",
      "expected": "Two reads of one conversion, to two conversions. The refutation excludes each choice of the source",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "test_region_float.Production.test_29a06",
       "test_region_float.Lean.test_theorems"
@@ -438,6 +454,7 @@
      "kind": "P",
      "expected": "Two conversions, to two reads of one",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3},
      "evidence": [
       "test_region_float.Production.test_29a06"
      ]
@@ -451,6 +468,7 @@
      "kind": "P",
      "expected": "G_FNEG and G_FABS keep the quiet bit and the payload",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 3},
      "evidence": [
       "test_region_float.Production.test_29a07",
       "test_region_float.Lean.test_theorems"
@@ -460,6 +478,7 @@
      "kind": "R",
      "expected": "Removal and addition of G_FCANONICALIZE at a signaling NaN",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 6},
      "evidence": [
       "test_region_float.Production.test_29a07",
       "test_region_float.Lean.test_theorems"
@@ -483,6 +502,7 @@
      "kind": "G",
      "expected": "The historical pair has lanes of the type s16. This is no format, so there is no verdict",
      "status": "PASS",
+     "archiveCounts": {"UNSUPPORTED": 1},
      "evidence": [
       "test_region_float.Production.test_29a08",
       "test_region_float.Import.test_a_type_without_a_format_names_the_gap"
@@ -514,6 +534,7 @@
      "kind": "T P",
      "expected": "f32 to f16 for a halfway value above an even and above an odd fraction, with both signs",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3, "REFUTED": 1},
      "evidence": [
       "test_float_modes.Production.test_29a09",
       "test_float_modes.Semantics.test_29a09",
@@ -524,6 +545,7 @@
      "kind": "P",
      "expected": "The values directly below and above a halfway value",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4, "REFUTED": 1},
      "evidence": [
       "test_float_modes.Production.test_29a09",
       "test_float_modes.Semantics.test_29a09",
@@ -534,6 +556,7 @@
      "kind": "R",
      "expected": "Truncation as the result for 1 + 3 * 2^-11",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 4},
      "evidence": [
       "test_float_modes.Production.test_29a09"
      ]
@@ -547,6 +570,7 @@
      "kind": "P R",
      "expected": "Input flush of the least and the largest subnormal and of the least normal value, both signs",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 7, "REFUTED": 6},
      "evidence": [
       "test_float_modes.Production.test_29a10",
       "test_float_modes.Semantics.test_each_mode_of_each_conversion",
@@ -559,6 +583,7 @@
      "kind": "P R",
      "expected": "Output flush of the same results. An output may be flushed. It is not mandatory",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 4, "UNSUPPORTED": 2},
      "evidence": [
       "test_float_modes.Production.test_29a10",
       "test_float_modes.Semantics.test_each_mode_of_each_conversion",
@@ -571,6 +596,7 @@
      "kind": "R",
      "expected": "An input mode in the place of an output mode, and the opposite",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 2},
      "evidence": [
       "test_float_modes.Production.test_29a10",
       "test_float_modes.Environment.test_the_modes_of_an_operation"
@@ -580,6 +606,7 @@
      "kind": "P R",
      "expected": "The input mode of the source format and the output mode of the result format, for each pair of types, with and without a float pair. bf16 0x0001 extends to 0x00010000, which is subnormal in f32. No verdict if the answer depends on the open point flush-widened",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 51, "REFUTED": 55, "UNSUPPORTED": 48},
      "evidence": [
       "test_float_modes.Production.test_29a10",
       "test_float_modes.Semantics.test_each_mode_of_each_conversion",
@@ -601,6 +628,7 @@
      "kind": "R",
      "expected": "One pair is correct in one mode and wrong in another mode, and each mode has its own evidence",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 9, "REFUTED": 6, "UNSUPPORTED": 2},
      "evidence": [
       "test_float_modes.Production.test_29a11",
       "test_float_modes.Import.test_the_mode_is_a_part_of_the_program",
@@ -674,6 +702,7 @@
      "kind": "G",
      "expected": "denormal_fpenv with dynamic",
      "status": "PASS",
+     "archiveCounts": {"UNSUPPORTED": 3},
      "evidence": [
       "test_float_modes.Production.test_no_wrong_verdict",
       "test_float_modes.Environment.test_the_modes_of_an_operation"
@@ -688,6 +717,7 @@
      "kind": "P R",
      "expected": "Two G_FNEG to the value. One removed sign change is wrong for each class, also a NaN",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 12},
      "evidence": [
       "test_region_arith.Production.test_29b01",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -697,6 +727,7 @@
      "kind": "P R",
      "expected": "G_FABS of G_FNEG to G_FABS. A removed G_FABS is wrong",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b01",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -706,6 +737,7 @@
      "kind": "P R",
      "expected": "The lowering to masks, for equal and different formats. The sign of the other operand is wrong",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 4},
      "evidence": [
       "test_region_arith.Production.test_29b01",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -720,6 +752,7 @@
      "kind": "P",
      "expected": "Each of the 16 predicates: exchanged operands with the swapped predicate (olt and ogt, oeq and oeq), and the negated result with the inverse predicate (oeq and une) on the same operands",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 35},
      "evidence": [
       "test_region_arith.Production.test_29b02",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -729,6 +762,7 @@
      "kind": "R",
      "expected": "Each ordered predicate to its unordered form, at a NaN on the left, on the right and on both sides",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 27},
      "evidence": [
       "test_region_arith.Production.test_29b02",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -738,6 +772,7 @@
      "kind": "R",
      "expected": "One changed relation for less, equal, greater, the two zeros and infinities",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 9},
      "evidence": [
       "test_region_arith.Production.test_29b02",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -747,6 +782,7 @@
      "kind": "P",
      "expected": "The i32 result of a subtarget with scalar FP instructions, scalar and vector",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4, "REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b02",
       "test_region_arith.Semantics.test_the_expected_verdicts",
@@ -762,6 +798,7 @@
      "kind": "R",
      "expected": "oeq x, x to true, at a NaN",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_region_arith.Production.test_29b03",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -771,6 +808,7 @@
      "kind": "P",
      "expected": "oeq x, x to true on a path where x is not a NaN",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_region_arith.Production.test_29b03",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -780,6 +818,7 @@
      "kind": "P",
      "expected": "The same with a select instead of a branch",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1},
      "evidence": [
       "test_region_arith.Production.test_29b03",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -794,6 +833,7 @@
      "kind": "P R",
      "expected": "Each of the ten classes, and each mask without one class",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 10, "REFUTED": 24},
      "evidence": [
       "test_region_arith.Production.test_29b04",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -803,6 +843,7 @@
      "kind": "P",
      "expected": "A union of two masks, and an inverse mask",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 7},
      "evidence": [
       "test_region_arith.Production.test_29b04",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -812,6 +853,7 @@
      "kind": "P",
      "expected": "The class of a negated operand",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b04",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -826,6 +868,7 @@
      "kind": "P",
      "expected": "1.5 + 2.25 is 3.75, and 3.75 - 2.25 is 1.5",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b05",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -835,6 +878,7 @@
      "kind": "P",
      "expected": "x + -0 to x, and x - +0 to x",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 9},
      "evidence": [
       "test_region_arith.Production.test_29b05",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -844,6 +888,7 @@
      "kind": "R",
      "expected": "x + +0 to x, at -0",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 7},
      "evidence": [
       "test_region_arith.Production.test_29b05",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -853,6 +898,7 @@
      "kind": "R",
      "expected": "x - x to 0, at infinity",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b05",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -862,6 +908,7 @@
      "kind": "P R",
      "expected": "Finite operands that are not zero: 1.5 - 1.5 is +0 and not -0, and (1 + 2^-23) - 1 is exactly 2^-23",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b05",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -876,6 +923,7 @@
      "kind": "P",
      "expected": "x * 1 to x",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 5},
      "evidence": [
       "test_region_arith.Production.test_29b06",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -885,6 +933,7 @@
      "kind": "P",
      "expected": "1.5 * 1.5 is 2.25",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1},
      "evidence": [
       "test_region_arith.Production.test_29b06",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -894,6 +943,7 @@
      "kind": "P R",
      "expected": "(1 + 2^-23)^2 and (2 - 2^-23)^2 need more bits than the format has. The nearest value, and not a neighbor",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b06",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -903,6 +953,7 @@
      "kind": "R",
      "expected": "x * 0 to 0, at infinity and at a negative number",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "test_region_arith.Production.test_29b06",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -912,6 +963,7 @@
      "kind": "P R",
      "expected": "0 * infinity, and a NaN operand, to one permitted NaN. A NaN outside the set is wrong",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 7, "REFUTED": 3},
      "evidence": [
       "test_region_arith.Production.test_29b06",
       "test_region_arith.Semantics.test_the_expected_verdicts",
@@ -922,6 +974,7 @@
      "kind": "P",
      "expected": "The constants of an overflow and of an underflow",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 5},
      "evidence": [
       "test_region_arith.Production.test_29b06",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -936,6 +989,7 @@
      "kind": "P",
      "expected": "1 / +0, 1 / -0, 0 / 0, infinity / infinity and 1 / infinity",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 5},
      "evidence": [
       "test_region_arith.Production.test_29b07",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -945,6 +999,7 @@
      "kind": "P",
      "expected": "6 / 3 is 2, and 1 / 4 is 0.25",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b07",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -954,6 +1009,7 @@
      "kind": "R",
      "expected": "x / x to 1, at 0",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b07",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -963,6 +1019,7 @@
      "kind": "R",
      "expected": "1 / 0 is not undefined behavior: a new trap is wrong",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "test_region_arith.Production.test_29b07",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -972,6 +1029,7 @@
      "kind": "P R",
      "expected": "1 / 3 to its nearest value, and to the truncated value",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b07",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -986,6 +1044,7 @@
      "kind": "P",
      "expected": "The roots of +0, -0, 4, 2, infinity and the subnormal limits",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 1},
      "evidence": [
       "test_region_arith.Production.test_29b08",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -995,6 +1054,7 @@
      "kind": "P R",
      "expected": "The root of a quiet and of a signaling NaN is a permitted NaN. A number is wrong",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4, "REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b08",
       "test_region_arith.Semantics.test_the_expected_verdicts",
@@ -1005,6 +1065,7 @@
      "kind": "P",
      "expected": "The roots of the least normal number and of the largest subnormal number: 2^-63 and the value below it, in f32",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b08",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -1014,6 +1075,7 @@
      "kind": "R",
      "expected": "The root of an absolute value, at -4",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_region_arith.Production.test_29b08",
       "test_region_arith.Semantics.test_the_expected_verdicts"
@@ -1028,6 +1090,7 @@
      "kind": "T I",
      "expected": "One exact and one rounded result in each format, equal to tests/float_reference.py",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 9, "REFUTED": 3},
      "evidence": [
       "test_region_arith.Lean.test_theorems",
       "test_region_arith.Lean.test_the_python_results_are_the_lean_results",
@@ -1045,6 +1108,7 @@
      "kind": "R",
      "expected": "G_FMUL and G_FADD without a flag to G_FMA, in the bits: +0 and -2^-46",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 9},
      "evidence": [
       "test_region_fused.Production.test_29b10",
       "test_region_fused.Import.test_the_constants_of_the_ledger",
@@ -1056,6 +1120,7 @@
      "kind": "R",
      "expected": "G_FMA to G_FMUL and G_FADD",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 8},
      "evidence": [
       "test_region_fused.Production.test_29b10",
       "test_region_fused.Semantics.test_the_expected_verdicts",
@@ -1071,6 +1136,7 @@
      "kind": "P",
      "expected": "G_FMAD to G_FMUL and G_FADD, and the opposite",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 8},
      "evidence": [
       "test_region_fused.Production.test_29b11",
       "test_region_fused.Semantics.test_the_expected_verdicts",
@@ -1083,6 +1149,7 @@
      "kind": "P",
      "expected": "All three forms for 2, 3 and 4",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 9},
      "evidence": [
       "test_region_fused.Production.test_29b11",
       "test_region_fused.Production.test_the_rules",
@@ -1094,6 +1161,7 @@
      "kind": "R",
      "expected": "G_FMA to G_FMAD, and the opposite",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 9},
      "evidence": [
       "test_region_fused.Production.test_29b11",
       "test_region_fused.Semantics.test_the_expected_verdicts"
@@ -1103,6 +1171,7 @@
      "kind": "G",
      "expected": "A bf16 G_FMA pair whose answer depends on the open point bf16-fused gets no verdict. A pair with one answer for both readings gets it",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1, "UNSUPPORTED": 2},
      "evidence": [
       "test_region_fused.Production.test_29b11",
       "test_region_fused.Semantics.test_fused_values",
@@ -1119,6 +1188,7 @@
      "kind": "P R",
      "expected": "Two equal numbers that are not zero, for each of the eight operations: the result is this number. Another number is wrong",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 35, "REFUTED": 8},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Semantics.test_the_expected_verdicts",
@@ -1130,6 +1200,7 @@
      "kind": "P R",
      "expected": "One NaN on each side, for each of the eight operations",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 19, "REFUTED": 16},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Semantics.test_the_expected_verdicts",
@@ -1141,6 +1212,7 @@
      "kind": "T",
      "expected": "Two NaNs give a NaN",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 8, "REFUTED": 8},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Semantics.test_the_expected_verdicts",
@@ -1151,6 +1223,7 @@
      "kind": "P R",
      "expected": "A signaling NaN: a number for *NUM, a quiet NaN for *_IEEE, a NaN for G_FMINIMUM and G_FMAXIMUM, open for G_FMINNUM and G_FMAXNUM",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 20, "REFUTED": 36, "UNSUPPORTED": 8},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Forgery.test_forged_signaling_number",
@@ -1162,6 +1235,7 @@
      "kind": "P R",
      "expected": "-0 and +0 in both orders. -0 is less, except for the open point minnum-zero",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 19, "REFUTED": 12, "UNSUPPORTED": 4},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Forgery.test_forged_open_points",
@@ -1173,6 +1247,7 @@
      "kind": "R",
      "expected": "Each of the 56 ordered pairs of different operations that is not a refinement has a distinguishing input",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 53, "UNSUPPORTED": 4},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Import.test_all_ordered_pairs",
@@ -1184,6 +1259,7 @@
      "kind": "P",
      "expected": "G_FMINNUM to G_FMINIMUMNUM, and the same for the maximum",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 5},
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Forgery.test_forged_relaxation",
@@ -1202,6 +1278,7 @@
      "kind": "P",
      "expected": "G_FMAD next to the same G_FMUL, to G_FADD of the product, with both results observed",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "test_region_fused.Production.test_29b13",
       "test_region_fused.Semantics.test_the_expected_verdicts"
@@ -1211,6 +1288,7 @@
      "kind": "R",
      "expected": "A fused sum next to the product, with both results observed",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 4},
      "evidence": [
       "test_region_fused.Production.test_29b13",
       "test_region_fused.Semantics.test_the_expected_verdicts",
@@ -1226,6 +1304,7 @@
      "kind": "P",
      "expected": "extend, then truncate, for each pair of formats",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 5},
      "evidence": [
       "test_region_convert.Production.test_29c01",
       "test_region_convert.Lean.test_theorems"
@@ -1235,6 +1314,7 @@
      "kind": "R",
      "expected": "truncate to f16, then extend, at 1 + 2^-23",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 7},
      "evidence": [
       "test_region_convert.Production.test_29c01"
      ]
@@ -1248,6 +1328,7 @@
      "kind": "P",
      "expected": "1 + 2^-11 and its two neighbors",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4, "REFUTED": 1},
      "evidence": [
       "test_region_convert.Production.test_29c02"
      ]
@@ -1256,6 +1337,7 @@
      "kind": "P",
      "expected": "1 + 2^-8 and its two neighbors",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4, "REFUTED": 1},
      "evidence": [
       "test_region_convert.Production.test_29c02"
      ]
@@ -1264,6 +1346,7 @@
      "kind": "R",
      "expected": "The f16 limit in the place of the bf16 limit",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_region_convert.Production.test_29c02"
      ]
@@ -1277,6 +1360,7 @@
      "kind": "R",
      "expected": "f64 to f16 directly, to a path through f32, at 1 + 2^-11 + 2^-25, and the opposite",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 4},
      "evidence": [
       "test_region_convert.Production.test_29c03",
       "test_region_convert.Production.test_each_refutation_has_a_state",
@@ -1287,6 +1371,7 @@
      "kind": "R",
      "expected": "f64 to bf16 directly, to a path through f32 with two ordinary roundings, at 1 + 2^-8 + 2^-25",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 6},
      "evidence": [
       "test_region_convert.Production.test_29c03",
       "test_region_convert.Production.test_each_refutation_has_a_state",
@@ -1302,6 +1387,7 @@
      "kind": "P",
      "expected": "1.75 and -1.75, -0, and -0.5 to unsigned, which is 0",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 8, "REFUTED": 4},
      "evidence": [
       "test_region_convert.Production.test_29c04"
      ]
@@ -1310,6 +1396,7 @@
      "kind": "P",
      "expected": "127.5 and -128.5 to i8 are in range after the truncation: 127 and -128",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "test_region_convert.Production.test_29c04"
      ]
@@ -1318,6 +1405,7 @@
      "kind": "P",
      "expected": "The last value in range and the first one out of range, for i8, i16, i32 and i64",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 42},
      "evidence": [
       "test_region_convert.Production.test_29c04",
       "test_region_convert.Table.test_rows",
@@ -1328,6 +1416,7 @@
      "kind": "P",
      "expected": "NaN, both infinities and a value out of range are poison, so each target result is permitted",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 41},
      "evidence": [
       "test_region_convert.Production.test_29c04",
       "test_region_convert.Table.test_f16_overflow",
@@ -1338,6 +1427,7 @@
      "kind": "R",
      "expected": "A target with a new poison result",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 41},
      "evidence": [
       "test_region_convert.Production.test_29c04"
      ]
@@ -1351,6 +1441,7 @@
      "kind": "P",
      "expected": "300 and -200 to i8, signed and unsigned",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 12},
      "evidence": [
       "test_region_convert.Production.test_29c05"
      ]
@@ -1359,6 +1450,7 @@
      "kind": "P",
      "expected": "NaN gives 0, and an infinity gives the limit",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 34, "REFUTED": 1},
      "evidence": [
       "test_region_convert.Production.test_29c05"
      ]
@@ -1367,6 +1459,7 @@
      "kind": "R",
      "expected": "The low bits in the place of the limit",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 14},
      "evidence": [
       "test_region_convert.Production.test_29c05"
      ]
@@ -1375,6 +1468,7 @@
      "kind": "P",
      "expected": "The ordinary conversion to the saturating one",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 11},
      "evidence": [
       "test_region_convert.Production.test_29c05",
       "test_region_convert.Lean.test_theorems"
@@ -1384,6 +1478,7 @@
      "kind": "R",
      "expected": "The saturating conversion to the ordinary one. The poison is in the target",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 11},
      "evidence": [
       "test_region_convert.Production.test_29c05",
       "test_region_convert.Lean.test_theorems"
@@ -1393,6 +1488,7 @@
      "kind": "R",
      "expected": "The candidate of forms.json: G_FPTOSI_SAT f16 to i64 through i32 with a zero extension",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_region_convert.Production.test_29c05"
      ]
@@ -1406,6 +1502,7 @@
      "kind": "P",
      "expected": "2^24, 2^24 + 1 and 2^24 + 2 to f32, 2^53 + 1 to f64, and 2^24 + 2^16 + 1 to bf16",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 12, "REFUTED": 5},
      "evidence": [
       "test_region_convert.Production.test_29c06",
       "test_region_convert.Forgery.test_forged_integer_constant",
@@ -1416,6 +1513,7 @@
      "kind": "R",
      "expected": "The same bits as signed and as unsigned",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 14},
      "evidence": [
       "test_region_convert.Production.test_29c06"
      ]
@@ -1424,6 +1522,7 @@
      "kind": "P",
      "expected": "-8 to f32 is exact. -(2^24 + 1) to f32 and -(2^53 + 1) to f64 are rounded",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6},
      "evidence": [
       "test_region_convert.Production.test_29c06"
      ]
@@ -1437,6 +1536,7 @@
      "kind": "P",
      "expected": "int to fp to int for a range that the integer facts of Phase 2.7 give",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 19},
      "evidence": [
       "test_region_convert.Production.test_29c07",
       "test_region_convert.Lean.test_the_strategy_needs_a_bound"
@@ -1446,6 +1546,7 @@
      "kind": "P",
      "expected": "The same with a bound from a branch",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 2, "UNSUPPORTED": 1},
      "evidence": [
       "test_region_convert.Contexts.test_a_trip_with_a_bound_from_a_branch"
      ]
@@ -1454,6 +1555,7 @@
      "kind": "R",
      "expected": "2^24 + 1 through f32",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 11},
      "evidence": [
       "test_region_convert.Production.test_29c07",
       "test_region_convert.Lean.test_the_strategy_needs_a_bound"
@@ -1468,6 +1570,7 @@
      "kind": "P",
      "expected": "x == x to true with nnan",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4},
      "evidence": [
       "test_fastmath.Production.test_29c08",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1478,6 +1581,7 @@
      "kind": "P R",
      "expected": "nnan as a condition on the result: infinity + -infinity is poison, although no operand is a NaN. The same without the flag is a NaN",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 1},
      "evidence": [
       "test_fastmath.Production.test_29c08",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1488,6 +1592,7 @@
      "kind": "R",
      "expected": "The same without the flag, at a NaN",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c08",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1498,6 +1603,7 @@
      "kind": "R",
      "expected": "nnan for an infinity, and a new nnan in the target",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 3, "UNSUPPORTED": 4},
      "evidence": [
       "test_fastmath.Production.test_29c08",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1513,6 +1619,7 @@
      "kind": "P",
      "expected": "The infinity class of a sum with ninf, to false. The sum is defined for 1 and 2",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c09",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1523,6 +1630,7 @@
      "kind": "P R",
      "expected": "A broken condition: an infinite operand or an overflow of the sum with ninf is poison, so each target result is permitted. A comparison with ninf and the constant infinity is always poison. The opposite direction adds poison",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3, "REFUTED": 1},
      "evidence": [
       "test_fastmath.Production.test_29c09",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1533,6 +1641,7 @@
      "kind": "R",
      "expected": "The infinity class of a sum without the flag, to false, at an overflow",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c09",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1543,6 +1652,7 @@
      "kind": "R",
      "expected": "Finite operands as a proof of a finite sum: an overflow",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 3, "UNSUPPORTED": 4},
      "evidence": [
       "test_fastmath.Production.test_29c09",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1558,6 +1668,7 @@
      "kind": "P",
      "expected": "x + +0 to x with nsz",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c10",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1568,6 +1679,7 @@
      "kind": "R",
      "expected": "The same without the flag, at -0",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c10",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1578,6 +1690,7 @@
      "kind": "R",
      "expected": "x * 0 to 0 with nsz only, at a NaN and at infinity",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c10",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1588,6 +1701,7 @@
      "kind": "P R",
      "expected": "The bits of x + +0 with nsz, to the bits of x: each sign of the zero is permitted at the flagged operation. Two uses of the result see the same sign",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3, "REFUTED": 4},
      "evidence": [
       "test_fastmath.Production.test_29c10",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1598,6 +1712,7 @@
      "kind": "P R",
      "expected": "1 / (x + +0) with nsz on the sum, to 1 / x: both infinities are permitted. The flag on the sum gives no permission for the sign of another zero in a division without the flag",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c10",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1613,6 +1728,7 @@
      "kind": "P",
      "expected": "G_FMUL and G_FADD to G_FMA, both with contract",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 1, "UNSUPPORTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c11",
       "test_fastmath.Combiner.test_the_fusion_of_the_combiner",
@@ -1624,6 +1740,7 @@
      "kind": "P",
      "expected": "contract, and no fused operation",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "UNSUPPORTED": 1},
      "evidence": [
       "test_fastmath.Production.test_29c11",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1634,6 +1751,7 @@
      "kind": "R",
      "expected": "The flag on only one of the two",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 7},
      "evidence": [
       "test_fastmath.Production.test_29c11",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1644,6 +1762,7 @@
      "kind": "R",
      "expected": "A reassociation with contract only",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2, "UNSUPPORTED": 1},
      "evidence": [
       "test_fastmath.Production.test_29c11",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1659,6 +1778,7 @@
      "kind": "P",
      "expected": "(2^24 + 1) - 2^24 to 2^24 + (1 - 2^24), each addition with reassoc",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 4, "UNSUPPORTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c12",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1669,6 +1789,7 @@
      "kind": "P R",
      "expected": "Infinity, a NaN and an overflow of only one order, with and without the flag",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 3, "REFUTED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c12",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1679,6 +1800,7 @@
      "kind": "R",
      "expected": "reassoc on only one of the two additions",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c12",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1689,6 +1811,7 @@
      "kind": "R",
      "expected": "The same without the flag: 0 and 1",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c12",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1699,6 +1822,7 @@
      "kind": "R",
      "expected": "A second user of the intermediate sum",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 1, "UNSUPPORTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c12",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1714,6 +1838,7 @@
      "kind": "P",
      "expected": "a / b to a * (1 / b) with arcp",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 17},
      "evidence": [
       "test_fastmath.Production.test_29c13",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1724,6 +1849,7 @@
      "kind": "P R",
      "expected": "The divisors 0, infinity and a subnormal number whose reciprocal overflows, with and without the flag",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 10, "REFUTED": 3},
      "evidence": [
       "test_fastmath.Production.test_29c13",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1734,6 +1860,7 @@
      "kind": "R",
      "expected": "In f16, f32 and f64, without the flag: a quotient that differs from the product with the rounded reciprocal",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 6},
      "evidence": [
       "test_fastmath.Production.test_29c13",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1744,6 +1871,7 @@
      "kind": "R",
      "expected": "The same without the flag",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 7},
      "evidence": [
       "test_fastmath.Production.test_29c13",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1754,6 +1882,7 @@
      "kind": "G",
      "expected": "An approximate reciprocal",
      "status": "PASS",
+     "archiveCounts": {"UNSUPPORTED": 4},
      "evidence": [
       "test_fastmath.Production.test_29c13",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1769,6 +1898,7 @@
      "kind": "P",
      "expected": "afn has no effect on an unchanged calculation",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1},
      "evidence": [
       "test_fastmath.Production.test_29c14",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1779,6 +1909,7 @@
      "kind": "R",
      "expected": "A new value without the flag",
      "status": "PASS",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "test_fastmath.Production.test_29c14",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1789,6 +1920,7 @@
      "kind": "G",
      "expected": "An approximate result with the flag, because the pin has no limit for the error",
      "status": "PASS",
+     "archiveCounts": {"UNSUPPORTED": 2},
      "evidence": [
       "test_fastmath.Production.test_29c14",
       "test_fastmath.Semantics.test_the_expected_verdicts",
@@ -1804,6 +1936,7 @@
      "kind": "P",
      "expected": "The seven flags of fast",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 21, "UNSUPPORTED": 47},
      "evidence": [
       "test_fastmath.Production.test_29c15",
       "test_fastmath.Production.test_one_execution_has_one_choice",
@@ -1818,6 +1951,7 @@
      "kind": "R",
      "expected": "Two instructions with different flags have only the intersection",
      "status": "PASS",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 3, "UNSUPPORTED": 6},
      "evidence": [
       "test_fastmath.Production.test_29c15",
       "test_fastmath.Import.test_the_licence_is_the_intersection",
@@ -1829,6 +1963,7 @@
      "kind": "G",
      "expected": "A flag that the reader does not know, or a flag on an operation that does not accept it",
      "status": "PASS",
+     "archiveCounts": {"UNSUPPORTED": 5},
      "evidence": [
       "test_fastmath.Import.test_an_unknown_word_is_no_flag",
       "test_fastmath.Import.test_a_form_without_a_meaning_names_the_gap",
@@ -1854,6 +1989,7 @@
      "kind": "P R",
      "expected": "f16 and f32 with 2 and 4 lanes, and with 3 lanes",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 6},
      "evidence": [
       "tests/float_core_ledger.py 29D01.add",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1863,6 +1999,7 @@
      "kind": "P R",
      "expected": "The same",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 6},
      "evidence": [
       "tests/float_core_ledger.py 29D01.mul",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1872,6 +2009,7 @@
      "kind": "P R",
      "expected": "The same",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 6},
      "evidence": [
       "tests/float_core_ledger.py 29D01.compare_select",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1881,6 +2019,7 @@
      "kind": "P R",
      "expected": "The same",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 6, "REFUTED": 6},
      "evidence": [
       "tests/float_core_ledger.py 29D01.convert",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1890,6 +2029,7 @@
      "kind": "P R",
      "expected": "Each lane case has a normal number, -0, a NaN and a boundary number",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 24, "REFUTED": 24},
      "evidence": [
       "tests/float_core_ledger.py 29D01.values",
       "test_float_vectors.Ledger.test_the_frozen_cases",
@@ -1900,6 +2040,7 @@
      "kind": "R",
      "expected": "One wrong lane. The report has its index and its bits",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 5},
      "evidence": [
       "tests/float_core_ledger.py 29D01.lane",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1915,6 +2056,7 @@
      "kind": "P",
      "expected": "A NaN or a poison lane that the mask does not select",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "tests/float_core_ledger.py 29D02.unselected",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1924,6 +2066,7 @@
      "kind": "R",
      "expected": "A NaN as if it were poison",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "tests/float_core_ledger.py 29D02.nan_not_poison",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1933,6 +2076,7 @@
      "kind": "P R",
      "expected": "nnan on a vector is a condition for each lane",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 1, "REFUTED": 2},
      "evidence": [
       "tests/float_core_ledger.py 29D02.flags",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1948,6 +2092,7 @@
      "kind": "P",
      "expected": "One NaN result in two lanes, over two regions",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "tests/float_core_ledger.py 29D03.shared",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1957,6 +2102,7 @@
      "kind": "R",
      "expected": "Two independent choices for the two lanes",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "tests/float_core_ledger.py 29D03.independent",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -1972,6 +2118,7 @@
      "kind": "G",
      "expected": "The historical pair with s16 lanes, with the reason of the format",
      "status": "NOT RUN",
+     "archiveCounts": {"UNSUPPORTED": 1},
      "evidence": [
       "test_float_vectors.Capture.test_both_directions",
       "test_float_vectors.Historical.test_the_capture",
@@ -1982,6 +2129,7 @@
      "kind": "G",
      "expected": "The opposite direction of the historical pair with s16 lanes, with the reason of the format. Phase 2.5 and the old engine are in the history case",
      "status": "NOT RUN",
+     "archiveCounts": {"UNSUPPORTED": 1},
      "evidence": [
       "test_float_vectors.Capture.test_both_directions",
       "test_float_vectors.Historical.test_the_capture",
@@ -1992,6 +2140,7 @@
      "kind": "P R",
      "expected": "The same function with f16 lanes, in both directions",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 2},
      "evidence": [
       "tests/float_core_ledger.py 29D04.typed",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2017,6 +2166,7 @@
      "kind": "P",
      "expected": "A load and a store of -0 and of each NaN class keep each bit",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 4},
      "evidence": [
       "tests/float_core_ledger.py 29D05.copy",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2032,6 +2182,7 @@
      "kind": "P",
      "expected": "G_LOAD and G_FPEXT to G_FPEXTLOAD, and the opposite",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 11},
      "evidence": [
       "tests/float_core_ledger.py 29D06.equal",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2041,6 +2192,7 @@
      "kind": "R",
      "expected": "A load of more bytes",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "tests/float_core_ledger.py 29D06.wide",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2050,6 +2202,7 @@
      "kind": "R",
      "expected": "A zero extension of the bits",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "tests/float_core_ledger.py 29D06.zext",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2059,6 +2212,7 @@
      "kind": "R",
      "expected": "bf16 in the place of f16",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "tests/float_core_ledger.py 29D06.format",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2068,6 +2222,7 @@
      "kind": "R",
      "expected": "Another address or another offset. A smaller alignment is no permission for a larger one",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 4},
      "evidence": [
       "tests/float_core_ledger.py 29D06.address",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2077,6 +2232,7 @@
      "kind": "P R",
      "expected": "The input mode and the output mode of the two formats, as for G_FPEXT",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 20, "REFUTED": 1},
      "evidence": [
       "tests/float_core_ledger.py 29D06.environment",
       "test_float_vectors.Ledger.test_the_frozen_cases",
@@ -2094,6 +2250,7 @@
      "kind": "P",
      "expected": "G_FPTRUNC and G_STORE to G_FPTRUNCSTORE, and the opposite",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 10},
      "evidence": [
       "tests/float_core_ledger.py 29D07.equal",
       "test_float_vectors.Ledger.test_the_frozen_cases",
@@ -2105,6 +2262,7 @@
      "kind": "R",
      "expected": "Truncation in the place of rounding",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "tests/float_core_ledger.py 29D07.rounding",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2114,6 +2272,7 @@
      "kind": "R",
      "expected": "A store that changes the next bytes",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "tests/float_core_ledger.py 29D07.wide",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2123,6 +2282,7 @@
      "kind": "R",
      "expected": "Wrong bytes in memory with the same returned registers",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 3},
      "evidence": [
       "tests/float_core_ledger.py 29D07.masked",
       "test_float_vectors.Ledger.test_the_frozen_cases"
@@ -2138,6 +2298,7 @@
      "kind": "P",
      "expected": "One NaN result in memory and in a register",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 2},
      "evidence": [
       "tests/float_core_ledger.py 29D08.joint",
       "test_float_vectors.Ledger.test_the_frozen_cases",
@@ -2148,6 +2309,7 @@
      "kind": "R",
      "expected": "Two choices for the two places",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 1},
      "evidence": [
       "tests/float_core_ledger.py 29D08.independent",
       "test_float_vectors.Ledger.test_the_frozen_cases",
@@ -2158,6 +2320,7 @@
      "kind": "R",
      "expected": "Another sign of zero in memory only",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 4},
      "evidence": [
       "tests/float_core_ledger.py 29D08.zero",
       "test_float_vectors.Ledger.test_the_frozen_cases",
@@ -2221,6 +2384,7 @@
      "kind": "P I",
      "expected": "An unchanged output of an AMDGPU combiner",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 1},
      "evidence": [
       "docs/phase29/capture.py",
       "docs/phase29/results.py"
@@ -2230,6 +2394,7 @@
      "kind": "P I",
      "expected": "An unchanged output of the AMDGPU legalizer",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 1},
      "evidence": [
       "docs/phase29/capture.py",
       "docs/phase29/results.py"
@@ -2239,6 +2404,7 @@
      "kind": "R",
      "expected": "A changed copy of each one",
      "status": "NOT RUN",
+     "archiveCounts": {"REFUTED": 2},
      "evidence": [
       "docs/phase29/capture.py",
       "docs/phase29/results.py"
@@ -2257,6 +2423,7 @@
      "kind": "I",
      "expected": "A strict replay of each capture in a new process",
      "status": "NOT RUN",
+     "archiveCounts": {"PROVED": 2, "REFUTED": 2},
      "evidence": [
       "docs/phase29/capture.py",
       "docs/phase29/results.py"
@@ -2390,7 +2557,11 @@
    "functions": [
     "fuse_witness",
     "fuse_witness_without"
-   ]
+   ],
+   "archive": {
+    "fuse_witness": "PROVED",
+    "fuse_witness_without": "REFUTED"
+   }
   },
   {
    "id": "29-D.zero",
@@ -2403,7 +2574,10 @@
    "pair": "scalar",
    "functions": [
     "add_plus_zero_f32"
-   ]
+   ],
+   "archive": {
+    "add_plus_zero_f32": "REFUTED"
+   }
   },
   {
    "id": "29-D.payload",
@@ -2416,7 +2590,10 @@
    "pair": "scalar",
    "functions": [
     "trip_f16"
-   ]
+   ],
+   "archive": {
+    "trip_f16": "PROVED"
+   }
   },
   {
    "id": "29-D.lane",
@@ -2429,7 +2606,10 @@
    "pair": "joined",
    "functions": [
     "add_zero_lane_two"
-   ]
+   ],
+   "archive": {
+    "add_zero_lane_two": "REFUTED"
+   }
   },
   {
    "id": "29-D.memory",
@@ -2442,7 +2622,10 @@
    "pair": "joined",
    "functions": [
     "fuse_load_f32_f16"
-   ]
+   ],
+   "archive": {
+    "fuse_load_f32_f16": "PROVED"
+   }
   }
  ],
  "vectors": [
@@ -4094,7 +4277,7 @@
   {
    "form": "The eight minimum and maximum operations of bf16, if an input mode or an output mode of bf16 or f32 is not ieee",
    "answer": "No verdict, reason fp-environment-open",
-   "reason": "The path depends on the operation and on the target (forms.json). minnum, maxnum, minimumnum and maximumnum are a packed bf16 operation with hasBF16PackedInsts. Without it they are G_FPEXT to f32, the operation in f32 and G_FPTRUNC, and each step has its own flush. minimum and maximum have a lowering of their own with hasVOP3PInsts and without hasIEEEMinimumMaximumInsts, and no complete path on the other targets. The two IEEE operations have no complete path. extremeIn is one operation and does not have each result of the f32 path. 29-D must examine each path. The other formats have the two readings of flush-minmax",
+   "reason": "The path depends on the operation and on the target (forms.json). minnum, maxnum, minimumnum and maximumnum are a packed bf16 operation with hasBF16PackedInsts. Without it they are G_FPEXT to f32, the operation in f32 and G_FPTRUNC, and each step has its own flush. minimum and maximum have a lowering of their own with hasVOP3PInsts and without hasIEEEMinimumMaximumInsts, and no complete path on the other targets. The two IEEE operations have no complete path. extremeIn is one operation and does not have each result of the f32 path. The other formats have the two readings of flush-minmax",
    "interface": "site_modes (integration/float_env.py), FPWide.direct (GMIR/FPWide.lean), FPInst.direct (GMIR/FPProgram.lean)",
    "places": [
     "docs/phase29/fused.md",
@@ -4195,11 +4378,222 @@
     "test_float_joined.Joined.test_repeated_fmad_source",
     "test_float_joined.Joined.test_independent_fmad_choices"
    ]
+  },
+  "F29-146": {
+   "evidence": [
+    "docs/phase29/ArithmeticBridge.lean"
+   ],
+   "reason": "Lean 4.37.0 uses ite_eq_right. The root theorem still depends only on propext, Classical.choice and Quot.sound."
   }
  },
  "finalRun": {
   "base": "78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7",
   "output": ".build/phase29/D-ledger.json",
   "index": "docs/phase29/acceptance.md"
+ },
+ "release": {
+  "stageBase": "e828a9de8886b94a0ae644cf48e0cb7bb0cc3df1",
+  "publishedTrunk": "fb9ab88c438166e2331d4cbee427531ddc395bcb",
+  "previousRelease": "d38b839772fdbca164bf436d075e31f25f0144ea",
+  "checkerDeps": "9118b6a85d29bc0a7d5fb40680f78431b7d186dfb3b26194763fa951710193e8",
+  "decision": "BLOCKED",
+  "ci": "CI pending",
+  "statusRule": "Each item retains its package status. The Release result for every subcase and demonstration is NOT RUN on this checker. Archive counts describe older observations only.",
+  "openReviewItems": [
+   "F29-141",
+   "F29-142",
+   "F29-143",
+   "F29-144",
+   "F29-145"
+  ],
+  "groups": {
+   "G": {
+    "ids": 5,
+    "cases": 23,
+    "status": "NOT RUN"
+   },
+   "A": {
+    "ids": 12,
+    "cases": 36,
+    "status": "NOT RUN"
+   },
+   "B": {
+    "ids": 13,
+    "cases": 49,
+    "status": "NOT RUN"
+   },
+   "C": {
+    "ids": 15,
+    "cases": 58,
+    "status": "NOT RUN"
+   },
+   "D": {
+    "ids": 13,
+    "cases": 50,
+    "status": "NOT RUN"
+   }
+  },
+  "inventory": {
+   "registry": "docs/phase26/coverage.json#floatingPoint",
+   "forms": 866,
+   "mandatory": 822,
+   "opcodes": 32,
+   "captures": 7470,
+   "typedPrograms": "test_float_inventory.Compiler.test_mandatory_programs"
+  },
+  "strict": {
+   "status": "NOT RUN",
+   "expectedByCaseTable": 1620,
+   "expectedInTargets": 12,
+   "acceptedOnThisChecker": null,
+   "rule": "Count every new function P or R, including auxiliary outputs. The two expected counts are lower bounds in separate batches."
+  },
+  "sectionE": {
+   "status": "NOT RUN",
+   "evidence": [
+    "test_region_fastmath.Boundary",
+    "test_fastmath.Production.test_section_e",
+    "test_float_env.Environment.test_strict_and_dynamic"
+   ],
+   "archiveCounts": {"UNSUPPORTED": 38}
+  },
+  "archive": {
+   "root": "../../f29-D/src/.build/phase29",
+   "claims": "D-gate.jk2CMVDo/claims",
+   "checkerDeps": "1655ab3cfcb04dfc29049dc00454342f3e81736ec97eb504cc7ce0ece863261a",
+   "keys": "accept.expected() by module and function. Each batch directory starts with the module and ends in a unique suffix. Read out/report.json and strict.json.",
+   "status": "Incomplete regression. No credit on the Release checker.",
+   "expectedKeys": 1924,
+   "actual": {
+    "PROVED": 895,
+    "REFUTED": 725,
+    "UNSUPPORTED": 304
+   },
+   "strictClaims": 1620,
+   "batches": {
+    "contexts-yu9f1s_t": {"inputs": ["01e892ac9b32ace3cd09420b0084a2a78764ffee2a7242bc748dd65250410241", "c32f8b4c71f488e8cb648922c67ded815282812a8d77184f648cbae9bbd02c3c"], "seconds": 48.252016921993345, "actual": {"UNSUPPORTED": 1, "REFUTED": 2, "PROVED": 1}},
+    "core-2st3h0g8": {"inputs": ["d6a92f287b0a202af1ee941aee169fc711cb8bb6e74a794d87453a45496921e4", "cc7ad9f6daac1b7dbccdd20a94e661f1731733e1623803d5ec9faf637710f61d"], "seconds": 25.53064653999172, "actual": {"REFUTED": 6, "PROVED": 7}},
+    "core-57hoju9m": {"inputs": ["8c80ca0d625057bc457e14f53ae362f44c3727f409bb63af4737abbc956fec16", "a41031b1cf029ff3b37fa2e62337650bd38da51490c240659b5013a43890b113"], "seconds": 58.028147629927844, "actual": {"REFUTED": 9, "PROVED": 36}},
+    "core-64dun_gr": {"inputs": ["26ab29d6af83ce1bbe64fc53742bb9e4a5c6bec84c144fb6263b751542565f81", "a61e6f5d7587c00480d83d962d6784cb61c74c20d5bb510f50ee76240c3a6af2"], "seconds": 25.229058898054063, "actual": {"REFUTED": 10, "PROVED": 3}},
+    "core-bdpv1rqv": {"inputs": ["b21d1635f1fd92c5e425e4cf86b8d8a96a2c998b688558cf58dcbba6f270b02c", "7029cf12dac1d3b4591bfe12822f475ea116c73df94b0a332243da90b2e37242"], "seconds": 32.240735301049426, "actual": {"REFUTED": 24}},
+    "core-ezefgzmj": {"inputs": ["316532121f58442eb1b05bc9e777f29e8cbb7fdce430366041422f9395643106", "96e88a0187d1c6d40402d6f43b049b63c0ecf00c11e20f831190bfcf8e6a140d"], "seconds": 48.74230362684466, "actual": {"PROVED": 24}},
+    "core-ipi9u7j2": {"inputs": ["34066c1a2386215a236d3ce3b4f5a696308869e13cccf05a4a4e4a8e391ae307", "ab0c07ec6a71e2c3104d817fe1d016263a06632b263f18b8feaad6906ca7b777"], "seconds": 32.954534518998116, "actual": {"PROVED": 9, "REFUTED": 3}},
+    "core-whbitzk6": {"inputs": ["33522ce225cf6287cf65dba33ce887d4b564e4806bcf8745362cee07ffd51cfa", "1190188e730e30fdaea732dbfc133f021416b06ac556ec4abee73328a9dd8a72"], "seconds": 52.93754158099182, "actual": {"PROVED": 33, "REFUTED": 13}},
+    "history_forward-z46dbteb": {"inputs": ["b257af8b19973edab45619f79caa746c4bc927cd6b3cb1dca7be59d7f7a8f77b", "2668bb77d99e6338b9e6ebb739d4fcf4e94150df785f84950e1faf9094347565"], "seconds": 0.40861977403983474, "actual": {"UNSUPPORTED": 1}, "targets": ["amdgpu9.00-amd-amdhsa"]},
+    "history_reverse-e952woj2": {"inputs": ["2668bb77d99e6338b9e6ebb739d4fcf4e94150df785f84950e1faf9094347565", "b257af8b19973edab45619f79caa746c4bc927cd6b3cb1dca7be59d7f7a8f77b"], "seconds": 0.42925100796855986, "actual": {"UNSUPPORTED": 1}, "targets": ["amdgpu9.00-amd-amdhsa"]},
+    "shared_fmad-tq4gqkh1": {"inputs": ["0cc605f53982e767f8dbcdf4bac8cc5046b106813a2f9367382f3ebd18bb08aa", "d4cc07f14127632ae191c12e3379604cd3802f45d2ced2b84b35ec1e6c7d7bc1"], "seconds": 4.689586954889819, "actual": {"REFUTED": 4}},
+    "test_fastmath-1tjf3_bt": {"inputs": ["5a5c80cdcfb1497e88a928da18f0d992ee720b0f80b27589ae8470cccee57420", "624a4dc263bbddea05f7c793a04311a7f85bde1caa827f9efcf516b13e410fb5"], "seconds": 32.84965710993856, "actual": {"UNSUPPORTED": 10, "REFUTED": 4, "PROVED": 7}},
+    "test_fastmath-4jetntoq": {"inputs": ["e984350f953809afecfcbe8b3372239dbca553fa81ee8469217c9e155cc340f5", "3db91136b547eae55ff74d3aba0a0ae27d5d7307c6da7898f0b06df6c9c7199f"], "seconds": 30.262888045050204, "actual": {"UNSUPPORTED": 10, "REFUTED": 5, "PROVED": 6}},
+    "test_fastmath-733749sp": {"inputs": ["3e39f00e4795b8f1b355191d17e625d926e914d18f724c0f8810eb9b42ab51ae", "b3441f8224dac276571cd611793be8dc287f2deb25151dde5e1f822d17d1ee8d"], "seconds": 34.53247570199892, "actual": {"UNSUPPORTED": 10, "REFUTED": 4, "PROVED": 7}},
+    "test_fastmath-8bg_whvp": {"inputs": ["bd597c1ccfd7fd4e6d640795f2e78ab620f3f8ccc1d7c0efd2d88845ca455e45", "f8c3766827445b7d93f65f215d9b753323d0190c8505b4b0b626fd930e0140e1"], "seconds": 41.37350883590989, "actual": {"UNSUPPORTED": 10, "REFUTED": 5, "PROVED": 6}},
+    "test_fastmath-exh53hkl": {"inputs": ["5c90c262567b8ac7563b57f7ca9e55e101505e547155cd653e5ee620a1952d8c", "6855d888af9dfba979bfad430a117667af37db48ca734b578269a799fed12d1f"], "seconds": 47.39501226693392, "actual": {"UNSUPPORTED": 9, "REFUTED": 7, "PROVED": 5}},
+    "test_fastmath-f_vku4_b": {"inputs": ["e516e7fb2f3403bd76f78f6471ac6a0db0d9e8a76b475991474131404eb43654", "dcc45e862dd65986e45a4b51924aeea991e4597dc2fac5ee2a6b246c13f555a8"], "seconds": 30.036275662016124, "actual": {"UNSUPPORTED": 10, "PROVED": 9, "REFUTED": 2}},
+    "test_fastmath-hx_z00km": {"inputs": ["e090decc8d8b5c3c0bbf1b1ad3da7e1918e5d8b5686db85171f345c13fce7e0c", "1b21b2f815c162b4c59d9927ef8ef95695afcb1520eb680849deaaeb8b0881eb"], "seconds": 30.882662814110518, "actual": {"UNSUPPORTED": 10, "PROVED": 7, "REFUTED": 4}},
+    "test_fastmath-jlv_2iwp": {"inputs": ["454969ea5f37f564a2b80e637de6a7f4a48814d47442a607607e588aadfe1ace", "c4ff53220f43cfa38fc3c413012a7e18954a5db6048291d7f14babe85bd93a18"], "seconds": 21.2424421061296, "actual": {"UNSUPPORTED": 10, "REFUTED": 8, "PROVED": 3}},
+    "test_fastmath-m8mxx9c9": {"inputs": ["d73d50daed07b15d3b875021a5eb4ee61ccc2e44279498dd4296d86201d4cef6", "f13c295759ccf048493af8904b1d7e21faf088c9d0be2dd6fe282a8836ed0289"], "seconds": 27.379443879937753, "actual": {"UNSUPPORTED": 10, "PROVED": 8, "REFUTED": 4}},
+    "test_fastmath-olp_lwhm": {"inputs": ["3e1c221bb872bca13ca9dce3a84af4276a56c28a8de8070441af021c015f2716", "8ff6ef3afb49d0e0d260a524aba528de5509989cf6b0af3e879ca3de4cbe1ace"], "seconds": 27.51950161997229, "actual": {"UNSUPPORTED": 10, "PROVED": 7, "REFUTED": 4}},
+    "test_fastmath-om7npoz4": {"inputs": ["5654fe1e0a8d72774efc0ae3c75e1f341ad30397c05f987a41ac09ddc267b77c", "aac82a27b256a51aaa6c070c11cc7755a04964c437adf98ccbb3eb35221ca213"], "seconds": 34.120911804027855, "actual": {"PROVED": 8, "UNSUPPORTED": 9, "REFUTED": 4}},
+    "test_fastmath-q2b93r7n": {"inputs": ["e0223a882d988441b776046da2f767fdf816169d406622efdb53deccad3c86d7", "97304c21886f7838343f7fcf0ad114f4be6eb3fcf28ccfebd5aa28f420633826"], "seconds": 23.830717684002593, "actual": {"UNSUPPORTED": 10, "PROVED": 6, "REFUTED": 5}},
+    "test_float_minmax-95bo_vy8": {"inputs": ["82ef2b8888622869dad87f747cad3baa2b3947e8f1bad1751fb8d29222554c34", "c7347b7b3bb7256c29ca89c026bad411044f4e1327015f3248f2069c9c17228f"], "seconds": 27.27857323898934, "actual": {"PROVED": 11, "REFUTED": 9, "UNSUPPORTED": 10}},
+    "test_float_minmax-e6n0rs0y": {"inputs": ["80047cb1598a7f21899791dfa6168b96aebf8a52242af0c398c95ac811d04e63", "abf164583e0e68c374ad55091185be8583b179e852a8db7d0cbd76c97fd8bcda"], "seconds": 27.70648931991309, "actual": {"PROVED": 12, "REFUTED": 9, "UNSUPPORTED": 8}},
+    "test_float_minmax-g87yo23k": {"inputs": ["15198d15c847baedc5ca2ae871dcc7cb628e86dad61a6f2369e566ee0a7a0dfa", "340c36281bacff1d88413e672a77923f74d1cfceafbd9a09c5429bbbc93e1756"], "seconds": 28.83873835997656, "actual": {"PROVED": 4, "UNSUPPORTED": 10, "REFUTED": 16}},
+    "test_float_minmax-kxpuht8d": {"inputs": ["a581903b6ed75cf0399c675761cfdf9535dd2d0e2e32f8a0428a1d783dbec30d", "cf3dc1046386fe624f3ef7ffda71cdec30a3698d75f3fe9d4488b81375398a37"], "seconds": 38.60278903390281, "actual": {"PROVED": 21, "UNSUPPORTED": 9}},
+    "test_float_minmax-ld1vwuuo": {"inputs": ["2e504988b0ba9222a9a4fc95352ebd3b4447cda2c9c732b68820f3b48f654f07", "2a3da69db005cbe8cb2edef8e2474e99fb2fdacf0c02d9ee54b30ab6f06ac715"], "seconds": 19.96403839881532, "actual": {"PROVED": 10, "UNSUPPORTED": 12, "REFUTED": 8}},
+    "test_float_minmax-mcxuadru": {"inputs": ["fd510afe7dc63b88d4dde4c25ea3b2132da37aa5e50fa9aa7eb45fdf7e643b83", "863f8d2b61d1a8aa7470e7079470d125371903db9f44bbb18bb3843698ca940f"], "seconds": 17.756478088907897, "actual": {"PROVED": 4, "UNSUPPORTED": 17, "REFUTED": 8}},
+    "test_float_modes-2eo78v35": {"inputs": ["72fc4365cac5e2386088f38e8380238f9a0bbcdeb0b26ffea7f33a62b9cf6884", "09a66889b00df86274b726bf4e69290cc219a7143b2972d62d1c48d0f2165fd7"], "seconds": 77.86326000792906, "actual": {"UNSUPPORTED": 14, "REFUTED": 18, "PROVED": 21}},
+    "test_float_modes-bcvujno9": {"inputs": ["0bb0a87d162ded245e4bc803e6dd347920119f53c0abfc033a42637346c78562", "5b377d4196b55481ca36f8869e6d6edbedfa711a8476f8bfa9b4be21e3230f5c"], "seconds": 74.37306902604178, "actual": {"UNSUPPORTED": 18, "PROVED": 11, "REFUTED": 24}},
+    "test_float_modes-hl8bvbzf": {"inputs": ["2145141a9269057e0f6e88f3bf14b44c1a1e504ec16431a0533a1462887435c3", "94c4045d656796a0f9946e4d1b9de26bf21e1a4addeaad06c2b2eab8b79b87d1"], "seconds": 79.84748109895736, "actual": {"REFUTED": 13, "UNSUPPORTED": 14, "PROVED": 26}},
+    "test_float_modes-zgvpug3a": {"inputs": ["f9657889d1c85d5f9833424050aebff63b58bb31456916b389e15eac75787804", "6506ef0aaf643f2df14f90e5733af9505c221f072caa683adbca30e4dfbc8b03"], "seconds": 93.35016159294173, "actual": {"PROVED": 21, "UNSUPPORTED": 9, "REFUTED": 24}},
+    "test_region_arith-0h8wqdr8": {"inputs": ["b732571c1ab642ab9a78067f253de7aa6d79cce268897230946f37e71929bc81", "4c03e55d8ebe39c01e956f2f5b31db08ea770da346bb27e8d1038ad930b81a90"], "seconds": 157.20436853496358, "actual": {"PROVED": 29, "REFUTED": 15, "UNSUPPORTED": 1}},
+    "test_region_arith-kej3it3_": {"inputs": ["072f89141dd87e6e048e3435168ee6a0553b288582c160649be127f49b4b98e0", "c2548fcaee7162deabdeccab9572f5201eada1fab33b91648b590cd099dba704"], "seconds": 181.62217973102815, "actual": {"REFUTED": 23, "PROVED": 22, "UNSUPPORTED": 1}},
+    "test_region_arith-lxpuw2g4": {"inputs": ["d2a068514c06ca25868f0981d53ede0e4b1031ab305c99fa61e76b2988150fb6", "175f08e1d3d9f1858beb0752e5ee7f1f725d46069c4ec4fe1bd292a894693e37"], "seconds": 177.15675129718147, "actual": {"PROVED": 26, "REFUTED": 19, "UNSUPPORTED": 1}},
+    "test_region_arith-vf0fek8n": {"inputs": ["6441ff41ed5d069b63f84fe285148ee1ca0434f1793b974e0bc608a39d5811aa", "58bbe2ca21fcd7b1ec6c923aa233fe572f68ea3ddc468247b5bc8f529c0ba59d"], "seconds": 176.14994903304614, "actual": {"PROVED": 29, "REFUTED": 16, "UNSUPPORTED": 1}},
+    "test_region_arith-vv5yrwrq": {"inputs": ["63c3b640a2019e17b26dd4bcad6dcd1e2030a5f95c4ecd1bc3f888e9ae5a17ac", "3218fbbf8aa51dad8e95ce22e2d272913a6ce77209d9e1a33481f2b0736bf497"], "seconds": 146.03669960796833, "actual": {"PROVED": 17, "REFUTED": 27, "UNSUPPORTED": 2}},
+    "test_region_arith-vvoynoqt": {"inputs": ["3b7e8b557264e0288c2b1a4aaa17cfc8c83b997759b03e478dce2d8a5289a3ea", "f411cf452dbbda92d3e3b791f3657ef23f5f190abe775a619ced3b99a00fb724"], "seconds": 173.4412629250437, "actual": {"REFUTED": 20, "PROVED": 24, "UNSUPPORTED": 2}},
+    "test_region_convert-6_mgk1mf": {"inputs": ["22f5a1533b9c38c7bc3f7b9f1f33ee7def0de6f7c6b3644dbd74b07934a7367b", "261eef35336e168b4df2ccc098a25b5e16da4d48855a1a7e7a2139f4f868e85f"], "seconds": 150.7175698489882, "actual": {"PROVED": 24, "REFUTED": 16, "UNSUPPORTED": 1}},
+    "test_region_convert-fwvkpb2l": {"inputs": ["9e93b2be80e0d356fa408eaa0744d7cd2450f2aa55a755c029498dc700555e2d", "158949d3cba41a2b76e473b3c8405d79379b734da64b554adf3bb4da182f1e6a"], "seconds": 174.8435901692137, "actual": {"PROVED": 17, "REFUTED": 23, "UNSUPPORTED": 1}},
+    "test_region_convert-kaybzxs5": {"inputs": ["3e3f569067e9a0246dc9f49a55b6643d16e991784333e864f5d9524c0f2c19b8", "f052b2495ce1491e150c12b569aaaada79c99cab80c8d31c216c8ac2a926b3f0"], "seconds": 147.6525972369127, "actual": {"PROVED": 30, "REFUTED": 10}},
+    "test_region_convert-o7b8ptl_": {"inputs": ["b6c45a121c8f1f3bf61d1c1cbc56c445089fb3b43270ac330468aa65529dd66d", "7a6b61a4a3e79428c6541f08daf0bb21fd77e7d890d7d09e157a4c468f42a000"], "seconds": 159.4100718689151, "actual": {"REFUTED": 16, "PROVED": 23, "UNSUPPORTED": 1}},
+    "test_region_convert-p24vh620": {"inputs": ["08e653856a3e0e417994e1f01735ff1ab213be0e7dd7f24dcc8c3338398788fc", "63b140ec2ce1b2db1a818c5d1fd57955260f6589a9232fd2bdf6ad9687ae980c"], "seconds": 142.4877720659133, "actual": {"PROVED": 22, "REFUTED": 18}},
+    "test_region_convert-vxevrwgz": {"inputs": ["89a13b0152126e60d172201079950631a893a091e07df7e109af679939f0769c", "4423861985cd8ec03dc62b92bc25aa313f1eabe77f972a8916b2258f33cbaea2"], "seconds": 161.555094209034, "actual": {"PROVED": 29, "REFUTED": 11, "UNSUPPORTED": 1}},
+    "test_region_convert-wrjdyd57": {"inputs": ["e5899157bd902e1423ba9a0ea9727180c5b52b8fdb5bec434a296f2f287e8953", "5a9dd6e81783c862e684215b0ea369d1f403cb0f6246fe94219978d42de7ab41"], "seconds": 149.84690665011294, "actual": {"REFUTED": 16, "PROVED": 24, "UNSUPPORTED": 1}},
+    "test_region_convert-wyc1apib": {"inputs": ["86c4482b994973d62b43719666e8124fb08c91ced903001bab299127be746448", "a0c3b00a131c6ab5f58270973819b3422281edc61f82ed22deb6378b44c88886"], "seconds": 144.94093777006492, "actual": {"PROVED": 21, "REFUTED": 19}},
+    "test_region_float-ux5cvmf3": {"inputs": ["cdd4f98d1988b13ed51f52022c9600b3d307d6362b76e486d39624946212387c", "336be2428a82becc8162ff78e67c082c1edc1dfa964f8c064623fe7c5027f64f"], "seconds": 124.45698468200862, "actual": {"UNSUPPORTED": 8, "PROVED": 13, "REFUTED": 17}},
+    "test_region_float-wz_db0za": {"inputs": ["d2bcf3b450364b03ccf7cf5daa35431dae85e25fe02cadb5b393a4cb0cf3dd5a", "9abd32eb1beb5acc3a67f3066a387b9b98a5f0bf1f2b9ed4554f68ef49ed9b7a"], "seconds": 144.39213760080747, "actual": {"REFUTED": 13, "PROVED": 18, "UNSUPPORTED": 8}},
+    "test_region_fused-6id_kwgz": {"inputs": ["3aefb87c41a9c1e2641bb5f54c1589ad42ac3cbacc8859133fbac3581f5cfd42", "f2c08c771421ca23aedba1fad1e092166497051457cfe4f51c1355084e03b27b"], "seconds": 108.35783866094425, "actual": {"PROVED": 25, "REFUTED": 21, "UNSUPPORTED": 6}},
+    "test_region_fused-cvsghntt": {"inputs": ["a53c9e0db5e0f1e124240f0f05391b119f5e4b70432c0cdcd56c71edfe619910", "6f7479cedaeaab4c7836a974fbd3960e3241edc5927caa869c32f87e5e470b0d"], "seconds": 120.38653047196567, "actual": {"PROVED": 26, "UNSUPPORTED": 4, "REFUTED": 22}},
+    "test_region_fused-gzfsdau_": {"inputs": ["d595f0cd2f449dc9fa500c9eefae3f7cce276600c5ceaa520bd717506f5d6ac1", "77effcd10ed4339a8d145e0aba8c31af3d789b288c0b0676d0d4e7966bf3e83c"], "seconds": 117.8679757930804, "actual": {"PROVED": 24, "UNSUPPORTED": 3, "REFUTED": 25}},
+    "test_region_fused-h83bq0am": {"inputs": ["1a9e56baa51ebca9f2f58858c4fea470d9e726a01bb5bccb9385228423c1cfe9", "8421d1ac84514c97c46f5e653da5ac4161cf43b908e6c3a1956f904d19593174"], "seconds": 127.27312049595639, "actual": {"UNSUPPORTED": 2, "PROVED": 23, "REFUTED": 27}},
+    "test_region_fused-jrwd24e8": {"inputs": ["ff50da6ba558697c828172f62be4476fd680f350b67be57181085ccfe9b4d8d7", "a99796fff634010f0a7430ce39770df83619320f6bc0bb854e5729c0ba8e48ed"], "seconds": 129.5123950310517, "actual": {"REFUTED": 26, "UNSUPPORTED": 4, "PROVED": 22}},
+    "test_region_fused-jvv8458v": {"inputs": ["ccc7b10a5c3e896999e2163f33855e445519ce963055fc429713810a43652c16", "0978146a09907c21fa4046f1c3773cc522f36e207c04260a5928de39c49b6781"], "seconds": 125.80388272600248, "actual": {"PROVED": 25, "UNSUPPORTED": 4, "REFUTED": 24}},
+    "test_region_fused-kb8guuen": {"inputs": ["9a57b62c10c25e5223b336df6ea92e993e597437a79d12146214899143e59add", "feb4c2188edc44c3670cbb7f50f154773663207e355c146e458a19ae9da61f58"], "seconds": 113.42102952697314, "actual": {"UNSUPPORTED": 5, "REFUTED": 22, "PROVED": 25}},
+    "test_region_fused-mit9_v1l": {"inputs": ["713567fcf1ab4478f29654ac9d8dac29a4fbbe7f1762e8ad53bb8908c77063c3", "75175279f103ec1214b7df7bbad25aa7fceb3b6ca1b7b768576387a8447e6acd"], "seconds": 122.78523398609832, "actual": {"REFUTED": 23, "PROVED": 24, "UNSUPPORTED": 5}}
+   },
+   "captures": {
+    "trip": {
+     "output": "demo-focus/trip",
+     "actual": {
+      "trip": "PROVED"
+     },
+     "seconds": 2,
+     "checkerDeps": "3c16cb33833c285b5e574e608adb29fe610be677e83b435450e4dbe5d8dc62e4",
+     "strict": "ACCEPTED"
+    },
+    "trip-wrong": {
+     "output": "D-debug/trip-wrong",
+     "actual": {
+      "trip": "REFUTED"
+     },
+     "seconds": 2,
+     "checkerDeps": "3fcad5f31d29631c805e51c4739734538f1fac113db15593c0d9c7f6d50f0314",
+     "strict": "ACCEPTED"
+    },
+    "mad": {
+     "output": "demo-focus/mad",
+     "actual": {
+      "mad": "PROVED"
+     },
+     "seconds": 2,
+     "checkerDeps": "3c16cb33833c285b5e574e608adb29fe610be677e83b435450e4dbe5d8dc62e4",
+     "strict": "ACCEPTED"
+    },
+    "mad-wrong": {
+     "output": "D-debug/mad-wrong",
+     "actual": {
+      "mad": "REFUTED"
+     },
+     "seconds": 2,
+     "checkerDeps": "3fcad5f31d29631c805e51c4739734538f1fac113db15593c0d9c7f6d50f0314",
+     "strict": "ACCEPTED"
+    },
+    "scalar": {
+     "output": "demo-focus/scalar",
+     "actual": {
+      "fuse_witness": "PROVED",
+      "fuse_witness_without": "REFUTED",
+      "add_plus_zero_f32": "REFUTED",
+      "trip_f16": "PROVED"
+     },
+     "seconds": 9,
+     "checkerDeps": "3c16cb33833c285b5e574e608adb29fe610be677e83b435450e4dbe5d8dc62e4",
+     "strict": "ACCEPTED"
+    },
+    "joined": {
+     "output": "demo-focus/joined",
+     "actual": {
+      "add_zero_lane_two": "REFUTED",
+      "fuse_load_f32_f16": "PROVED"
+     },
+     "seconds": 3,
+     "checkerDeps": "3c16cb33833c285b5e574e608adb29fe610be677e83b435450e4dbe5d8dc62e4",
+     "strict": "ACCEPTED"
+    }
+   },
+   "details": ".build/phase29/Release-observations.json",
+   "targets": {
+    "default": "amdgcn-amd-amdhsa gfx1250 +wavefrontsize32",
+    "authority": "out/report.json base.subtargets and head.subtargets by function. Capture pairs use targets.json."
+   }
+  }
  }
 }
