@@ -181,8 +181,13 @@ class Memory:
         # A repeated load has the bits of the value that the memory still holds.
         again = next((h for h in self.held if span and h[0] == span and h[1] == e["w"]), None)
         fact = again and loads.row_fact(self.bits, e["w"], again[2])
+        held = list(kept.held)
+        if span and span[1] != x:
+            # heldAt takes the first match. Keep the vector's actual lanes ahead of the
+            # whole-range check so a scalar load gathers the same bits as their merge.
+            held.insert(e.get("vectorParts", 0), (span, e["w"], e["reg"], False))
         return kept.but(bits=[*([(*x, fact)] if fact and fact[0] != x else []), *kept.bits],
-                        held=[*([(span, e["w"], e["reg"], False)] if span and span[1] != x else []), *kept.held],
+                        held=held,
                         done=[*([at] if x not in address(("access", e)) else []), *kept.done])
 
     def stored(self, e, at, dirty, lost, old):

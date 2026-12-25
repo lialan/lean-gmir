@@ -93,7 +93,7 @@ def run(lines, state, picks):
         if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|ZEXTLOAD|SEXTLOAD|STORE) (?:(%\d+)\(i\d+\), )?(%\d+)\(p(\d)\) :: "
                              r"\((?:load|store) \(s(\d+)\)(?: from unknown-address \+ \d+)?(?:, align (\d+))?(?:, addrspace \d)?\)", line):
             size = int(m[7]) // 8
-            keys = state.access(int(m[6]), regs[m[5]], size, int(m[8] or size), 2 if m[3] == "STORE" else 1)
+            keys = state.access(int(m[6]), regs[m[5]], size, m[8], 2 if m[3] == "STORE" else 1)
             if keys is None:
                 return "undefined"
             if m[3] == "STORE":

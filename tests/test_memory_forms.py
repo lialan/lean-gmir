@@ -93,7 +93,7 @@ def run(lines, state, picks):
             continue
         if m := STORE.fullmatch(line):
             size, x = int(m[3]) // 8, regs[m[1]]
-            keys = state.access(int(m[5] or 0), regs[m[2]], size, int(m[4] or size), 2)
+            keys = state.access(int(m[5] or 0), regs[m[2]], size, m[4], 2)
             if keys is None:
                 return "undefined"
             state.cells.update({k: None if x is None else x >> 8 * n & 255 for n, k in enumerate(keys)})
@@ -106,7 +106,7 @@ def run(lines, state, picks):
                 regs[m[4]] = moved
                 address = moved if m[9] == "1" else address
             # One access: the permission and the alignment are those of the complete value.
-            keys = state.access(space, address, count * lane, int(m[12] or 1 << (count * lane - 1).bit_length()), 1)
+            keys = state.access(space, address, count * lane, m[12], 1)
             if keys is None:
                 return "undefined"
             extra, found = next(picks) if free(line) else 0, []
@@ -364,6 +364,15 @@ class Reader(unittest.TestCase):
     def test_the_accesses_of_a_vector_load(self):
         rows = [x[1] for x in self.accesses("%v = vload 4 i16 %p, align 4") if x[0] == "access"]
         self.assertEqual([(x["size"], x["align"], x["w"]) for x in rows], [(2, 4, 16), (2, 2, 16), (2, 4, 16), (2, 2, 16), (8, 4, 64)])
+
+    def test_three_byte_store_defaults_to_word_alignment(self):
+        store = "G_STORE %x(i32), %p(p1) :: (store (s24), addrspace 1)"
+        effect, = (x[1] for x in self.accesses(store) if x[0] == "access")
+        self.assertEqual((effect["size"], effect["align"]), (3, 4))
+        lines = form_cases.lines(store, "%x", "i32", False)
+        state = test_memory.State(*test_memory.word_state())
+        self.assertNotEqual(run(lines, state, ()), "undefined")
+        self.assertEqual([state.cells[0, 0x1000 + i] for i in range(4)], [7, 0, 0, 4])
 
 
 @fx.real_library_check

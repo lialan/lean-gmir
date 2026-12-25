@@ -348,6 +348,8 @@ def access(ins, frames, choices):
         value = dict({"def": ins["id"] + "!bytes"}, type=f"i{stored}")
     out = dict(kind="load" if load else "store", place=("frame", *place) if place else ("space", space),
                address=address, value=value, size=stored // 8, align=align, extend=extend)
+    if m[3] == "p":
+        out["payloadSpace"] = int(m[4])
     if full:
         out["truncate"] = full
     if indexed:
@@ -501,7 +503,9 @@ def memory_contract(graphs, profiles):
         target = described(profiles)
         if target["layout"] != LAYOUT:
             raise Unsupported("unmodeled-byte-order: " + target["layout"])
-        if not set(spaces) <= {x["space"] for x in target["addressSpaces"]}:
+        # A pointer payload also needs its declared width, even for an integer register.
+        payloads = {e["payloadSpace"] for part in rows for e in part if "payloadSpace" in e}
+        if not (set(spaces) | payloads) <= {x["space"] for x in target["addressSpaces"]}:
             raise Unsupported("unmodeled-address-space: the target does not state each space")
     # The rule `constants` of the model is a condition of a claim about a pair that can read space 4 and write space 0 or 1.
     constant = 4 in spaces and any(e["kind"] == "store" and e["place"] in (("space", 0), ("space", 1)) for part in rows for e in part)
@@ -597,7 +601,7 @@ class MemoryProgram(ChoiceProgram):
         if self.whole or place[0] == "frame" or e["align"] < e["size"] or 2 ** aw % e["align"]:
             w = 8 * e["size"]
             rows.append((dict(kind="load", place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
-                              reg=own(name + "!vector", w), origin=origin), None))
+                              reg=own(name + "!vector", w), origin=origin, vectorParts=count), None))
         return addr, rows
 
     def instructions(self, ins):

@@ -34,7 +34,7 @@ def access(m, regs, state):
     """One load or store. Return False for undefined behavior."""
     count, lane, load = int(m[7] or 1), int(m[8]) // 8, m[4] == "LOAD"
     size = count * lane
-    keys = state.access(int(m[10] or 0), regs[m[6]], size, int(m[9] or 1 << (size - 1).bit_length()), 1 if load else 2)
+    keys = state.access(int(m[10] or 0), regs[m[6]], size, m[9], 1 if load else 2)
     if keys is None:
         return False
     if load:

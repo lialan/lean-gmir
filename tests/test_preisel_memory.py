@@ -136,16 +136,27 @@ class Production(unittest.TestCase):
                         self.assertEqual(record["function"]["status"], want)
                         if name in memory:
                             self.assertIn("memory-interference:no-other-agent", record["function"]["assumptions"])
-            path, = (root / "out/evidence").glob("*-load_bitcast")
 
             def wrong_output(doc):
                 step = next(s for b in doc["blocks"] for s in b["steps"] if s["rule"] == "weave" and s["outs"])
                 step["outs"][0][1] += 1
 
-            edit(path, "memory.json", wrong_output)
-            test_memory.Forged.seal(path)
-            with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "Lean rejected"):
-                region_replay.strict(path)
+            def hide_lanes(doc):
+                # Keep every access and permission but change the first matching byte origin.
+                steps = doc["blocks"][0]["steps"]
+                before = next(a for a, b in zip(steps, steps[1:]) if b["rule"] == "weave" and b["outs"])
+                memory = doc["memories"][before["memory"]]
+                self.assertEqual(len(memory["done"]), 3)
+                held = memory["held"]
+                self.assertEqual([h["w"] for h in held], [32, 32, 64])
+                held.insert(0, held.pop())
+
+            for name, change in (("load_bitcast", wrong_output), ("load_bitcast_back", hide_lanes)):
+                path, = (root / "out/evidence").glob("*-" + name)
+                edit(path, "memory.json", change)
+                test_memory.Forged.seal(path)
+                with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "Lean rejected"):
+                    region_replay.strict(path)
 
     def test_access_shape(self):
         pairs = cases()

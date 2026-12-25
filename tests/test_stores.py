@@ -63,7 +63,7 @@ def lanes(line, regs, state):
         store = line.startswith("G_STORE")
         count, size = int(m[3]), int(m[4]) // 8
         # One access: the alignment and the permission are those of the complete vector.
-        keys = state.access(int(m[6] or 0), regs[m[2]], count * size, int(m[5] or count * size), 2 if store else 1)
+        keys = state.access(int(m[6] or 0), regs[m[2]], count * size, m[5], 2 if store else 1)
         if keys is None:
             return "undefined"
         rows = [keys[k * size:(k + 1) * size] for k in range(count)]
@@ -120,7 +120,7 @@ def run(lines, state):
                 # The new address is base + offset. The mode 1 uses it as the address of the access, and the mode 0 does not.
                 new = None if None in (base, regs[m[5]]) else (base + regs[m[5]]) % (1 << 64)
                 place = new if m[6] == "1" else base
-            keys = state.access(int(m[9] or 0), place, size, int(m[8] or size), 2)
+            keys = state.access(int(m[9] or 0), place, size, m[8], 2)
             if keys is None:
                 return "undefined"
             state.cells.update({k: None if value is None else value >> 8 * n & 255 for n, k in enumerate(keys)})
@@ -129,7 +129,7 @@ def run(lines, state):
         elif m := LOAD.fullmatch(line):
             size = int(m[4]) // 8
             assert number(m[2]) == 8 * size
-            keys = state.access(int(m[6] or 0), regs[m[3]], size, int(m[5] or size), 1)
+            keys = state.access(int(m[6] or 0), regs[m[3]], size, m[5], 1)
             if keys is None:
                 return "undefined"
             found = [state.cells.get(k) for k in keys]

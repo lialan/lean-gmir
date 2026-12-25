@@ -17,6 +17,7 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | --- | --- | --- |
 | `integration/region_pointer.meaning`, `lower` | a, f | Require the target layout and a full-width integral index. Lower a differently sized mask by unsigned resize and AND as in `Pointer.resize_mask`. |
 | `integration/region_memory.access` | f | Decode the exact byte range, base alignment and pointer-info offset of the single memory operand. |
+| `integration/region_memory_search.Memory.loaded` | a, f | Order the component registers before the whole-vector check using the lane count from `MemoryProgram.lanes`. Lean checks `MemRel.implies` and reconstructs each byte with `MemRel.gather`. |
 | `integration/region_weave_search.expression` | a, d | Propagate bit origins and all strict operands of merges, unmerges and extractions in the existing memory planner. |
 | `GMIR.Weave.slice`, `prepend`, `Expr.weave`, `Pieces.weave` | a, d | Reconstruct the bit map in Lean. `Of.slice`, `Of.prepend` and the mutual soundness proof cover source and target definedness. |
 ## Pre-ISel verification Dfp

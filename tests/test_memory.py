@@ -64,6 +64,8 @@ class State:
 
     def access(self, space, at, size, align, need):
         """The keys of the bytes, or None for undefined behavior."""
+        # MIParser rounds the default alignment up, leaving the byte count unchanged.
+        align = int(align) if align is not None else 1 << (size - 1).bit_length()
         if at is None or at % align or at + size >= 1 << width(f"p{space}"):
             return None
         keys = [(SEGMENT[space], at + k) for k in range(size)]
@@ -107,7 +109,7 @@ def run(lines, state):
         if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|STORE) (?:(%\d+)\(i(\d+)\), )?(%\d+)\(p(\d)\) :: "
                              r"\((?:load|store) \(s\d+\)(?:, align (\d+))?(?:, addrspace \d)?\)", line):
             size = int(m[2] or m[5]) // 8
-            keys = state.access(int(m[7]), regs[m[6]], size, int(m[8] or size), 1 if m[3] == "LOAD" else 2)
+            keys = state.access(int(m[7]), regs[m[6]], size, m[8], 1 if m[3] == "LOAD" else 2)
             if keys is None:
                 return "undefined"
             if m[3] == "LOAD":
@@ -861,6 +863,15 @@ class Reader(unittest.TestCase):
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*memory_cases.ID)), set(CASES))
+
+    def test_pointer_payload_needs_its_own_layout(self):
+        lines = memory_cases.lines("%r:_(i64) = G_LOAD %p(p1) :: (load (p0), addrspace 1)", "%r", "i64")
+        graphs, made = documents("payload", lines, lines)
+        self.assertEqual(made["memory"]["spaces"], [1])
+        for layout in ("e-p:32:32-p1:64:64", "e-p1:64:64"):
+            machine = dict(triple="amdgcn-amd-amdhsa", datalayout=layout, function="define void @payload()")
+            profiles = [dict(provenance=dict(machine=machine))] * 2
+            self.assertIn("unmodeled-address-space", region_memory.gap(graphs["old"], graphs["new"], profiles))
 
     def test_a_contradiction_is_a_gap(self):
         for line, reason in (

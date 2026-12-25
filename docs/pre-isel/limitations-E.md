@@ -30,7 +30,9 @@ elements are values in this context. This model makes no cross-wave claim.
   expansion one XOR with two reads of the same undefined register.
 * [Memory import](../../integration/region_memory.py) keeps exactly the
   specified bytes, including three-byte loads and truncating stores, and
-  admits the flat pointer memory type `p0`. In `MIRParser/MIParser.cpp`
+  admits the flat pointer memory type `p0`. The target layout must support
+  both the payload pointer and the address used to access it, even when
+  the payload goes to an integer register. In `MIRParser/MIParser.cpp`
   lines 3732–3759 the default base alignment is the next power of two
   at least as large as the byte count. The effective alignment is the
   gcd of base alignment and absolute pointer-info offset. The register
@@ -48,7 +50,10 @@ elements are values in this context. This model makes no cross-wave claim.
   obtain a defined result. The [planner](../../integration/region_weave_search.py)
   proposes these maps. Lean reconstructs them with the access permissions,
   alignment, intervening writes and dirty byte ranges of the memory
-  simulation. This also supports joining adjacent loads when all bytes
+  simulation. For vector loads the planner keeps the whole-range read
+  for permissions and alignment. It lists the component registers first
+  so each byte has the same origin in a scalar load and a merge of lanes.
+  This also supports joining adjacent loads when all bytes
   are justified. A missing byte, possible wrap or unproved alias can
   prevent a proof. The existing source read-extent restriction on
   counterexamples does not grant a proof access to padding.
@@ -102,8 +107,9 @@ space table. Unsupported buffer effects have no function verdict.
 The CI matrix includes `test_preisel_memory.Production`, which reads the
 frozen `test_load_global_s128_align16` legalizer snapshots and checks
 generated pre-legalization pairs with MachineVerifier, function verification
-and strict replay. It also changes a register correspondence and reseals
-the evidence for rejection. `test_store_packing.Production` checks the
+and strict replay. It also changes a register correspondence and, in the
+reverse direction, hides the lane origins behind the whole-range read.
+Replay must reject each resealed proof. `test_store_packing.Production` checks the
 three original claims and mutations. The matrix checks the older pointer,
 object, memory and region controls listed in the package record.
 
