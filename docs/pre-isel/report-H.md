@@ -223,6 +223,30 @@ budgets = [{k: r["firstBlocker"] for k, r in enumerate(rows)
 assert len(budgets[1]) == 85 and budgets[1].items() <= budgets[0].items()
 assert budgets[0].keys() - budgets[1].keys() == {637, 5698}
 
+# Reconcile elapsed times on the same primary inputs. Include nonclaim replays.
+primary_rows = [k for k, r in enumerate(after) if r["population"] in ledger["primary"] and r["group"] == "changed"]
+costs = record["comparison"]["primaryUncachedCosts"]
+parts = defaultdict(list)
+for k in primary_rows:
+    old, new = (rows[k]["verdict"] in b.DECISIONS for rows in tables)
+    assert not old or new
+    parts["common" if old else "new" if new else "undecidedInBoth"].append(k)
+for name in ("common", "new", "undecidedInBoth"):
+    indices = parts[name]
+    times = {run + cmd.title() + "Ms": sum(rows[k][cmd + "Ms"] for k in indices)
+             for run, rows in zip(("postG", "postClose"), tables) for cmd in ("verify", "replay")}
+    assert dict(rows=len(indices), **times) == costs[name]
+long = [k for k in parts["undecidedInBoth"] if before[k]["verifyMs"] >= 600000]
+assert costs["undecidedInBothPostGVerifyAtLeastTenMinutes"] == dict(
+    indices=long, postGVerifyMs=sum(before[k]["verifyMs"] for k in long),
+    postCloseVerifyMs=sum(after[k]["verifyMs"] for k in long))
+assert all(before[k][f] == after[k][f] for k in long for f in ("verdict", "firstBlocker"))
+assert sum(after[k]["verifyMs"] - before[k]["verifyMs"] for k in primary_rows if k not in long) == 30630
+assert [k for k in primary_rows if after[k]["verifyMs"] >= 600000] == [2716, 3050]
+for cmd in ("verify", "replay"):
+    assert max(primary_rows, key=lambda k: after[k][cmd + "Ms"]) == 3050
+    assert max(primary_rows, key=lambda k: after[k][cmd + "PeakKiB"]) == 2716
+
 # Link each reported load transition to its own function in capture order.
 reg = record["regression"]
 loads = {k: r for k, (old, r) in enumerate(zip(before, after))
@@ -286,8 +310,24 @@ observed = [r for r in undecided if all(r[s]["observations"] for s in p.SIDES)]
 assert Counter(r["verdict"] for r in observed) == {
     "UNSUPPORTED": 1517, "UNKNOWN": 281, "NO_GMIR_CHANGE": 221,
     "INVALID_INPUT": 15, "REGIONS_PROVED": 12, "REGIONS_REFUTED": 12}
-assert Counter(r["verdict"] for r in observed if r["firstBlocker"] == "no observable output") == {
-    "UNSUPPORTED": 124}
+missing = [r for r in observed if r["firstBlocker"] == "no observable output"]
+assert Counter(r["verdict"] for r in missing) == {"UNSUPPORTED": 124}
+pc = {"S_SETPC_B64_return", "S_SETPC_B64"}
+assert pc.isdisjoint(region_graph.RETURNS)
+transfers = Counter()
+other = set()
+for r in missing:
+    old, new = (r[s]["observations"] for s in p.SIDES)
+    op = old[0].split()[0]
+    if op in pc:
+        assert old == new and len(old) == 1
+        transfers[op, "implicit " in old[0]] += 1
+    else:
+        other.add(r["id"])
+assert transfers == {("S_SETPC_B64_return", True): 41, ("S_SETPC_B64_return", False): 1,
+                     ("S_SETPC_B64", True): 39, ("S_SETPC_B64", False): 25}
+assert [k for k, r in enumerate(after) if r["id"] in other] == [
+    1350, 3845, *range(3880, 3886), *range(3920, 3928), 3954, 3955]
 assert Counter(r["undecidedCause"] for r in observed if r["verdict"] == "UNKNOWN") == {
     "proof search exhausted": 103, "sequential block relation open": 93, "proof budget": 85}
 for scope in ("unfiltered", *ledger["targetPercent"]):

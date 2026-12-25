@@ -219,8 +219,22 @@ The benchmark ran `--no-cache` once per row per product.
 Cold and warm behavior, proof reuse rate, elapsed time of the parallel workflow
 and three independent same-machine, same-budget timings are **CI pending**.
 The common primary verification median rose from 4,755 to 4,985 ms and p95 from 12,350 to 12,920 ms.
-A lower overall sum supplies no general speedup claim.
-No benchmark row reported a timeout or OOM. Internal proof limits remain visible.
+The primary verification sum fell by 7,132,930 ms. **Twelve comparisons
+that remained undecided account for the entire decrease** and offset an
+increase of 30,630 ms on the other 4,086. These twelve took at least ten
+minutes each after G. This is a descriptive cut on elapsed time only.
+All rows remain in the reported costs and coverage.
+
+| Primary changes | Rows | G verify ms | Close verify ms | G replay ms | Close replay ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Decided in both | 1,238 | 9,756,250 | 9,679,590 | 4,748,600 | 4,807,730 |
+| Newly decided | 63 | 490,940 | 517,160 | 23,090 | 193,920 |
+| Undecided in both | 2,797 | 15,167,000 | 8,084,510 | 838,040 | 899,760 |
+
+These sums include replay attempts on nonclaims. See the [individual costs](limitations.md#long-verification-and-replay-commands)
+and the [reconciliation](report-H.md#regenerate-the-two-tables).
+No benchmark row reported a process timeout or OOM. Internal proof limits remain visible.
+Neither a general speedup nor the cause of the separate Phase 2.11 failure follows.
 
 ## Package checks
 

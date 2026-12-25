@@ -1193,6 +1193,16 @@
     }
   },
   "comparison": {
+    "primaryUncachedCosts": {
+      "common": {"rows": 1238, "postGVerifyMs": 9756250, "postCloseVerifyMs": 9679590, "postGReplayMs": 4748600, "postCloseReplayMs": 4807730},
+      "new": {"rows": 63, "postGVerifyMs": 490940, "postCloseVerifyMs": 517160, "postGReplayMs": 23090, "postCloseReplayMs": 193920},
+      "undecidedInBoth": {"rows": 2797, "postGVerifyMs": 15167000, "postCloseVerifyMs": 8084510, "postGReplayMs": 838040, "postCloseReplayMs": 899760},
+      "undecidedInBothPostGVerifyAtLeastTenMinutes": {
+        "indices": [735, 1169, 2722, 2734, 3015, 3018, 3019, 3024, 3056, 3068, 5083, 5094],
+        "postGVerifyMs": 7262840,
+        "postCloseVerifyMs": 99280
+      }
+    },
     "postGToPostClose": {
       "UNSUPPORTED -> UNSUPPORTED": 2876,
       "NO_GMIR_CHANGE -> NO_GMIR_CHANGE": 1401,

@@ -221,6 +221,29 @@ The filter counts overlap and leave the frozen denominators unchanged. To inspec
 each example, use the [row recipe](#reproduce-a-row) with the given K and
 compare `.before.observations`, `.after.observations` and the two instruction lists.
 
+### Printed observations without a function output
+
+For the 124 UNSUPPORTED rows with two lists and `no observable output`,
+[Stage A](preisel.py#L227) records the printed exit or effect. The
+[graph importer](../../integration/region_graph.py#L596) separately derives
+the values observed by a supported return or a terminal sequence of copies.
+Of these rows, 106 have an indirect transfer on both sides.
+
+| Printed transfer | With implicit operands | Without | Examples |
+| --- | ---: | ---: | --- |
+| `S_SETPC_B64_return` | 41 | 1 | K=91 uses an undefined PC. K=273 reads `$sgpr30_sgpr31`. |
+| `S_SETPC_B64` | 39 | 25 | K=2650 has only the PC operand. |
+
+Neither transfer belongs to the importer's return set. Even the 80 rows
+with implicit operands require a justified exit and register mapping.
+The other 18 rows comprise two functions without returned values (K=1350
+and K=3845), six exports (K=3880–3885), eight ordered GDS effects (K=3920–3927)
+and two direct LDS loads (K=3954–3955). K=3845 has two exits and counts
+once. The effect cases must retain their effects even without a return.
+None of these 124 rows enters the empty-list bound.
+
+### Examples by area
+
 | Area | Reproducible limitation on the measured product |
 | --- | --- |
 | [Integers](limitations-Bint.md) and [vectors](limitations-Bvec.md) | K=1935 now proves aligned insertion and K=1866 proves the address field. K=1901 splits an element, K=1932 mixes a pointer with vector lanes and K=1939 has unequal field and lane widths. Keep choice, freeze, flag, poison and layout obligations. |
@@ -431,6 +454,24 @@ The inputs supply no explicit zero extensions. Its second MAD result is
 i32, outside the frozen s1 signature. Keep that shape distinct from J2.
 The historical multiplies K=5898–5899 report an architecture mismatch.
 Neither the historical controls nor the addendum cases enter primary coverage.
+
+## Long verification and replay commands
+
+Use the [row recipe](#reproduce-a-row) with `verifyMs`, `verifyPeakKiB`,
+`replayMs` and `replayPeakKiB` in both merged tables. Among primary changes
+undecided in both runs, the twelve taking at least 600,000 ms to verify after
+G took 7,262,840 ms in total then and 99,280 ms after Close. All retained
+the same verdict and first blocker. For example K=3015 still exhausted its
+Lean budget at 5,560 ms after taking 608,970 ms. K=5094 still had a local
+refutation without a function witness. Elapsed time alone cannot identify
+a timeout, resource contention or a change to proof search.
+
+Only two post-Close primary verifications took at least that long. Both
+proved and replayed in both runs. K=2716 (`test_sadde_s64`) had the highest
+post-Close peak RSS for both verification and replay, 11,353,644 and
+11,352,840 KiB. K=3050 (`test_ssube_s64`) had the longest post-Close
+verification and replay, 677,730 and 437,830 ms. The two load regressions
+below are separate from both maxima.
 
 ## Failed regression and missing evidence
 
