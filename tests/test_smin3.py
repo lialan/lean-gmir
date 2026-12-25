@@ -1,0 +1,105 @@
+"""Phase 2.11 A. Real, bank-selected GMIR at the function verifier boundary."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+from test_regions import gmir
+
+FIXTURE = fx.ROOT / "tests/gmir/fixtures/phase211-smin3"
+TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
+PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
+
+
+class Baseline(unittest.TestCase):
+    def test_regbank_combiner(self):
+        header = Path(fx.LLC).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
+        self.assertIn(PIN, header.read_text())
+        for side in ("before", "after"):
+            path = FIXTURE / f"{side}.mir"
+            run = subprocess.check_output(
+                [fx.LLC, *TARGET, "-global-isel=1", f"-stop-{side}=amdgpu-regbank-combiner",
+                 "input.ll", "-o", "-"], cwd=FIXTURE)
+            self.assertEqual(run, path.read_bytes())
+            subprocess.run([fx.LLC, *TARGET, "-run-pass=none", "-verify-machineinstrs",
+                            path, "-o", os.devnull], check=True)
+            for width in (16, 32):
+                self.assertEqual(run.count(f":vgpr(i{width}) = G_SMIN ".encode()), 2 if side == "before" else 0)
+                self.assertEqual(run.count(f":vgpr(i{width}) = G_AMDGPU_SMIN3 ".encode()), int(side == "after"))
+            self.assertEqual(run.count(b"SI_RETURN implicit $vgpr0"), 2)
+
+    def test_function_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "result"
+            run = gmir("diff", FIXTURE / "before.mir", FIXTURE / "after.mir", "--forward", "--output", out)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads((out / "report.json").read_bytes())
+            self.assertEqual(report["counts"], {"UNSUPPORTED": 2})
+            self.assertEqual(report["summary"]["attempted"], 0)
+            types = {"min16": "i16", "min32": "i32"}
+            self.assertEqual(set(report["functions"]), set(types))
+            for name, row in report["functions"].items():
+                self.assertEqual(row["semanticProfile"], "gmir-v1")
+                for side in ("source", "target"):
+                    rep = row[side]["representation"]
+                    self.assertEqual(rep["kind"], "gmir")
+                    self.assertEqual(rep["stage"], dict(isSSA=True, legalized=True, regBankSelected=True,
+                                                        selected=False, failedISel=False))
+                self.assertEqual(row["targetCompatibility"]["status"], "same")
+                self.assertEqual(row["targetCompatibility"]["statements"], "target-independent")
+                self.assertEqual(row["profiles"]["old"], row["profiles"]["new"])
+                self.assertEqual((row["captureSource"], row["pairCheck"]), ("supplied", "not-run"))
+                observation, = row["observations"]
+                for side in ("old", "new"):
+                    machine = row["machines"][side]
+                    self.assertEqual((machine["targetId"], machine["waveSize"], machine["modelPin"]),
+                                     ("amdgcn-amd-amdhsa/gfx1250", 32, PIN))
+                    self.assertEqual(observation[side], dict(loc="$vgpr0", type="i32"))
+                self.assertIsNone(row["function"])
+                gap, = row["gaps"]
+                self.assertEqual((gap["name"], gap["blocks"]), ("unmodeled-target-opcode", "function"))
+                self.assertIsNone(gap["old"])
+                path, = out.glob(f"evidence/*-{name}/graph.new.json")
+                manifest = json.loads(path.with_name("manifest.json").read_bytes())
+                self.assertIsNone(manifest["functionHash"])
+                self.assertIsNone(manifest["refutationHash"])
+                graph = json.loads(path.read_bytes())
+                op, = (inst for inst in graph["instrs"] if inst["id"] == gap["new"])
+                self.assertEqual(op["opKey"], "G_AMDGPU_SMIN3")
+                self.assertEqual(op["defs"], [types[name]])
+                self.assertEqual([read["type"] for read in op["reads"]], [types[name]] * 3)
+                self.assertEqual(op["effects"]["unknowns"], [gap["name"]])
+                old = json.loads(path.with_name("graph.old.json").read_bytes())
+                inner, outer = (inst for inst in old["instrs"] if inst["opKey"] == "G_SMIN")
+                self.assertEqual(outer["reads"][0], {"def": inner["id"] + "#0", "type": types[name]})
+                # The two captures have identical input copies and truncations before the fold.
+                self.assertEqual(op["reads"], [*inner["reads"], outer["reads"][1]])
+                self.assertEqual((row["status"], row["reason"], row["scope"], row["basis"]),
+                                 ("UNSUPPORTED", "unmodeled-target-opcode", "ValueSlice", "regions"))
+
+    def test_frozen_inventory(self):
+        frozen = (fx.ROOT / "docs/phase211/cases.json").read_bytes()
+        self.assertEqual(hashlib.sha256(frozen).hexdigest(),
+                         "83234b37301c63d31a1f357c5b92a2f2cf336dddb64c443058ea59598f37c88b",
+                         "Record the LLVM or contract reason for any change to the Phase 2.11 freeze")
+        plan = json.loads(frozen)
+        self.assertEqual(plan["llvm"], PIN)
+        rows = plan["cases"]
+        self.assertEqual(len(rows), len({row["id"] for row in rows}))
+        self.assertEqual({row["section"] for row in rows}, set(range(4, 10)))
+        self.assertEqual(len({row["mutation"] for row in rows if row["id"].startswith("E-T")}), 12)
+        for width in (16, 32):
+            functions = [row for row in rows if row["section"] == 8 and row.get("width") == width]
+            self.assertEqual({row["id"] for row in functions}, {f"F{i:02}-s{width}" for i in range(1, 16)})
+            for row in functions:
+                self.assertIn(row["expected"], ("PROVED", "REFUTED"))
+                self.assertEqual((row["scope"], row["strictReplay"]), ("Function", "ACCEPTED"))
+        inventory = plan["genericInventory"]
+        raw = (fx.ROOT / "integration/opcodes.txt").read_bytes()
+        self.assertEqual(len(set(raw.splitlines())), 283)
+        self.assertEqual(inventory, dict(path="integration/opcodes.txt", count=283,
+                                         sha256=hashlib.sha256(raw).hexdigest()))

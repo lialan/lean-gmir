@@ -103,6 +103,7 @@ COMPARED = """
     test_scalar_pairs
     test_shifts
     test_slices
+    test_smin3
     test_stores
     test_summary
     test_vector_stores
