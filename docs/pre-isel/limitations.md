@@ -232,6 +232,35 @@ The filter counts overlap and leave the frozen denominators unchanged. To inspec
 each example, use the [row recipe](#reproduce-a-row) with the given K and
 compare `.before.observations`, `.after.observations` and the two instruction lists.
 
+### Changed MIR with no GMIR change
+
+In both runs, 221 of the 4,098 primary changes report `NO_GMIR_CHANGE`.
+All 221 have observations on both sides, a contract hash and an accepted
+replay with null scope. None belongs to the 590 restricted rows above.
+Of these 221, 196 belong to at least one filter. The overlapping counts
+are 115 integer, 52 fixed vector, 24 exact FP and 60 memory and pointer.
+Select `group=changed`, primary IDs and `postClose=NO_GMIR_CHANGE` in the
+[function table](functions-H.tsv) and count each membership in `filters`.
+
+The 115 integer cases alone exceed the 43 permitted misses by **72**.
+They are split between `reg-bank-select` (16) and the combined AMDGPU
+register-bank boundary (99). This bound applies even if the observation
+issue is resolved. The 1,524 bound already includes this subset.
+On the H trunk the [comparison](../../integration/regions.py#L190)
+checks graph digests with the side label cleared. [Strict replay](../../integration/region_replay.py#L405-L409)
+requires the unchanged verdict for equal pre-ISel graphs without a hidden
+change. A function decision would require a checked function proposition
+and corresponding replay support. Reclassifying the verdict would be unsound.
+
+Compare the frozen bodies using the [row recipe](#reproduce-a-row).
+In 211 rows the indexed instruction lists agree. For example, K=4344
+changes `%0:_(s32)` to `%0:agpr(s32)` on a COPY from `$agpr0` and still
+copies the value to `$vgpr0`. In four Legalizer rows (K=805, 807, 811, 813)
+the lists differ by an address-space cast becoming a bitcast. The remaining
+six rows (odd K from 3721 to 3731) retain a volatile load and the
+`volatile-effect` diagnostic. Keep those effects refused even when the
+printed changes only affect register banks and numbering.
+
 ### Printed observations without a function output
 
 For the 124 UNSUPPORTED rows with two lists and `no observable output`,

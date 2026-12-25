@@ -58,7 +58,9 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   come from rows with no usable observation or a prohibited effect. At least
   [1,524](limitations.md#remaining-work-on-rows-with-observations) must come
   from rows with two printed observation lists. These separate bounds each
-  allow the entire miss budget. The observation rule requires a user decision.
+  allow the entire miss budget. Even with all other integer cases decided,
+  [72 of 115 integer changes reported as NO_GMIR_CHANGE](limitations.md#changed-mir-with-no-gmir-change)
+  would still need replayed function decisions. The observation rule requires a user decision.
   H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty

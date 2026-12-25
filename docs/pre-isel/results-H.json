@@ -1200,6 +1200,18 @@
     }
   },
   "comparison": {
+    "primaryChangedNoGMIRChangeBothRuns": {
+      "unfiltered": 221,
+      "inAnyFilter": 196,
+      "byFilter": {"integer": 115, "fixed-vector": 52, "exact-fp": 24, "ordinary-memory-pointer": 60},
+      "integerByPass": {"reg-bank-select": 16, "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize": 99},
+      "minimumIntegerDecisionsRequired": 72,
+      "equalInstructionLists": 211,
+      "differentInstructionLists": {
+        "addressSpaceCast": [805, 807, 811, 813],
+        "volatile": [3721, 3723, 3725, 3727, 3729, 3731]
+      }
+    },
     "primaryUncachedCosts": {
       "common": {"rows": 1238, "postGVerifyMs": 9756250, "postCloseVerifyMs": 9679590, "postGReplayMs": 4748600, "postCloseReplayMs": 4807730},
       "new": {"rows": 63, "postGVerifyMs": 490940, "postCloseVerifyMs": 517160, "postGReplayMs": 23090, "postCloseReplayMs": 193920},

@@ -395,6 +395,33 @@ targets = record["targets"]
 assert len(vectors & sets["integer"]) - targets["integer"]["allowedMisses"] >= targets["fixed-vector"]["minimumExcessMisses"]
 assert sum(targets[s]["minimumExcessMisses"] for s in sets) == bound["minimumDistinctDecisionsRequiredWithinLimits"]
 
+# A changed printed body can still yield NO_GMIR_CHANGE. Keep these in the denominator.
+same = record["comparison"]["primaryChangedNoGMIRChangeBothRuns"]
+indices = [k for k in primary_rows if after[k]["verdict"] == "NO_GMIR_CHANGE"]
+assert len(indices) == same["unfiltered"] and union.isdisjoint(indices)
+for rows in tables:
+    assert indices == [k for k in primary_rows if rows[k]["verdict"] == "NO_GMIR_CHANGE"]
+    for k in indices:
+        r = rows[k]
+        assert r["contractHash"] and r["scope"] is None and r["replay"] == "ACCEPTED"
+        assert all(r[s]["observations"] for s in p.SIDES)
+assert sum(bool(after[k]["scopes"]) for k in indices) == same["inAnyFilter"]
+assert Counter(s for k in indices for s in after[k]["scopes"]) == same["byFilter"]
+passes = Counter(after[k]["stage"] for k in indices if "integer" in after[k]["scopes"])
+assert passes == same["integerByPass"]
+assert passes.total() - targets["integer"]["allowedMisses"] == same["minimumIntegerDecisionsRequired"]
+different = [k for k in indices if after[k]["before"]["instructions"] != after[k]["after"]["instructions"]]
+assert len(indices) - len(different) == same["equalInstructionLists"]
+diffs = same["differentInstructionLists"]
+assert different == sorted(diffs["addressSpaceCast"] + diffs["volatile"])
+for k in diffs["addressSpaceCast"]:
+    old, new = (after[k][s]["instructions"] for s in p.SIDES)
+    assert [dict(i, opcode="G_BITCAST") if i["opcode"] == "G_ADDRSPACE_CAST" else i for i in old] == new
+for k in diffs["volatile"]:
+    assert after[k]["firstBlocker"] == "volatile-effect"
+    for s in p.SIDES:
+        assert any(i["opcode"] == "G_LOAD" and "volatile" in i["memory"] for i in after[k][s]["instructions"])
+
 # Even if every other row succeeds, the three filters together allow at
 # most the sum of their miss allowances in the union. Count shared IDs once.
 observed_bound = bound["undecidedWithBothObservationLists"]
