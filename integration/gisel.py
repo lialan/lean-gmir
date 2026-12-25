@@ -378,7 +378,10 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
                 info["byteOrderSource"] = "DataLayout" if layout else "little-endian AMDGPU triple " + triple
     except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
-    if forward and info.get("unchanged") and not (before or after):
+    # Only single-block traces may ignore constant spelling after exact
+    # normalization. Keep the original expansion guard for CFGs.
+    expanded = any(op != "G_FCONSTANT" or any(cfg) for op in before + after)
+    if forward and info.get("unchanged") and not expanded:
         # Equal projected roots alone cannot establish an unchanged CFG.
         if not any(cfg) or (fixture and all(cfg) and printed_body(left) == printed_body(right)):
             return dict(status="NO_GMIR_CHANGE", boundary=info)

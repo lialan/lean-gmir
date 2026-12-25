@@ -8,6 +8,7 @@ if str(ROOT / "region-core/python") not in sys.path:
     sys.path.insert(0, str(ROOT / "region-core/python"))
 
 from region_core.storage import shared_inputs  # noqa: E402
+import float_format  # noqa: E402
 from mir import (ASSERTIONS, CONVERSIONS, DIVFIX, COPIES, MINMAX3, OPS, POINTER_OPS, REGISTER,
                  TYPE, Unsupported, bindings, check_vector_index)  # noqa: E402
 
@@ -368,8 +369,16 @@ def lower_instructions(lines, triple):
             code.append(f"{tmp}:_(i32) = G_UBFX {value}, i32 {8*int(byte)}, i32 8")
             line = f"{reg}:_({ty}) = G_UITOFP {tmp}"
             expanded.append("G_AMDGPU_CVT_F32_UBYTE"+byte)
-        elif m := re.fullmatch(rf"({REGISTER}):_\(([fs]32)\) = G_FCONSTANT float f0x([a-fA-F0-9]{{8}})", line):
-            line = f"{m[1]}:_({m[2]}) = G_CONSTANT i32 0x{m[3]}"
+        elif m := re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = G_FCONSTANT (\w+) (.+)", line):
+            reg, ty, keyword, text = m.groups()
+            try:
+                fmt = float_format.format_of(ty)
+                check(keyword in ("half", "float", "double") and fmt.keyword == keyword,
+                      "format mismatch")
+                bits = float_format.constant(fmt, text)
+            except ValueError as exc:
+                raise Unsupported(f"G_FCONSTANT {exc}") from exc
+            line = f"{reg}:_({ty}) = G_CONSTANT i{fmt.width} 0x{bits:0{fmt.width // 4}x}"
             expanded.append("G_FCONSTANT")
         code.append(line)
     return code, expanded

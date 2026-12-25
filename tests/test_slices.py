@@ -64,6 +64,55 @@ def dump(body):
 
 
 class Slices(unittest.TestCase):
+    def test_fp_bits(self):
+        for ty, fmt, text, bits in (
+                ("f16", "half", "0xH0000", "0000"),
+                ("f16", "half", "0.000000e+00", "0000"),
+                ("f32", "float", "+0.0", "00000000"),
+                ("f32", "float", "-0.0", "80000000"),
+                ("s32", "float", "1.0", "3f800000"),
+                ("f32", "float", "0x3FF0000000000000", "3f800000"),
+                ("f32", "float", "+nan(0x124)", "7fc00124"),
+                ("f64", "double", "-0.0", "8000000000000000"),
+                ("f64", "double", "0x7FF8000000000001", "7ff8000000000001")):
+            with self.subTest(text=text):
+                code, _ = gisel.lower_instructions([f"%r:_({ty}) = G_FCONSTANT {fmt} {text}"], "")
+                self.assertEqual(code, [f"%r:_({ty}) = G_CONSTANT i{ty[1:]} 0x{bits}"])
+        for ty, literal in (("f16", "half f0x00000000"), ("f32", "double 0.0"),
+                            ("f32", "float 0xH0000"), ("f24", "float 1.0"),
+                            ("bf16", "half 0.0"), ("s16", "half 0.0")):
+            with self.subTest(ty=ty, literal=literal), self.assertRaisesRegex(gisel.Unsupported, "G_FCONSTANT"):
+                gisel.lower_instructions([f"%r:_({ty}) = G_FCONSTANT {literal}"], "")
+
+    def test_fp_unchanged(self):
+        src = """bb.0:
+%x:_(f32) = COPY $s0
+%c:_(f32) = G_FCONSTANT float 0.0
+%p:_(i1) = G_FCMP floatpred(olt), %x(f32), %c
+%r:_(f32) = G_SELECT %p, %c, %x
+$s0 = COPY %r(f32)
+RET_ReallyLR implicit $s0"""
+        dst = src.replace("%c", "%constant").replace("0.0", "f0x00000000")
+
+        def status(text):
+            return gisel.compare(src.splitlines(), text.splitlines(), None, {}, False, "",
+                                 fixture=True, forward=True)["status"]
+
+        self.assertEqual(status(dst), "NO_GMIR_CHANGE")
+        for pattern, replacement in (("f0x00000000", "-0.0"), ("f0x00000000", "+nan(0x123)"),
+                                     ("olt", "ole"), ("G_FCMP", "nsz G_FCMP"),
+                                     ("%constant, %x", "%x, %constant")):
+            self.assertEqual(status(dst.replace(pattern, replacement)), "PENDING")
+        self.assertEqual(status(dst.replace("f0x00000000", "bad")), "UNSUPPORTED")
+        self.assertEqual(status(dst.replace("$s0 = COPY", "$s1 = COPY")), "UNSUPPORTED")
+
+    def test_fp_with_target_expansion(self):
+        src = ["bb.0:", "%x:_(i32) = COPY $w0", "%c:_(f32) = G_FCONSTANT float 0.0",
+               "%r:_(f32) = G_AMDGPU_CVT_F32_UBYTE1 %x", "$s0 = COPY %r(f32)", "$s1 = COPY %c(f32)"]
+        dst = [line.replace("0.0", "f0x00000000") for line in src]
+        row = gisel.compare(src, dst, None, {}, False, "", triple="amdgcn", fixture=True, forward=True)
+        self.assertEqual(row["status"], "PENDING")
+
     def test_diff(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
