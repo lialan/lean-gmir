@@ -17,9 +17,9 @@ FAMILY = Family(
     name="loads",
     operations=(),
     tests=("test_memory_forms", "test_historical_loads", "test_memory_context", "test_memory_lanes", "test_vector_stores", "tests/RegionForms.lean",
-           "test_store_packing", "tests/RegionPacking.lean"),
+           "test_store_packing", "tests/RegionPacking.lean", "test_preisel_memory"),
     document="docs/families/loads.md",
     lemmas=("GMIR/MemoryForms.lean", "GMIR/MemoryVector.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean",
-            "GMIR/MemoryContext.lean", "GMIR/Packing.lean", "GMIR/PackedStore.lean"),
+            "GMIR/MemoryContext.lean", "GMIR/MemoryWeave.lean", "GMIR/Packing.lean", "GMIR/PackedStore.lean"),
     lower=lower,
 )

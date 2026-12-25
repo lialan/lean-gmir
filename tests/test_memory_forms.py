@@ -106,7 +106,7 @@ def run(lines, state, picks):
                 regs[m[4]] = moved
                 address = moved if m[9] == "1" else address
             # One access: the permission and the alignment are those of the complete value.
-            keys = state.access(space, address, count * lane, int(m[12] or count * lane), 1)
+            keys = state.access(space, address, count * lane, int(m[12] or 1 << (count * lane - 1).bit_length()), 1)
             if keys is None:
                 return "undefined"
             extra, found = next(picks) if free(line) else 0, []
@@ -249,7 +249,7 @@ class Indexed(FormPairs, unittest.TestCase):
 
 
 class Vectors(FormPairs, unittest.TestCase):
-    """The vector loads of 28A13 to 28A15, and the sizes that no row supports."""
+    """The vector loads of 28A13 to 28A15 and narrowing of non-power-of-two byte counts."""
     IDS = ("28A13.vector", "28A14.vector", "28B04.odd")
     # MachineVerifier rejects a load with two memory operands.
     ILLEGAL = ("vector_gap_two", "vector_gap_two_new")
@@ -258,10 +258,8 @@ class Vectors(FormPairs, unittest.TestCase):
 
     def test_each_gap_has_a_name(self):
         self.reasons({f"vector_gap_{n}{s}": r for n, r in self.REASON.items() for s in ("", "_new")})
-        rest = [n for n in self.all[0] if n.startswith("vector_gap_")]
+        rest = [n for n in self.all[0] if n.startswith("vector_gap_") and not n.startswith("vector_gap_odd_")]
         self.assertEqual({self.all[1][n]["status"] for n in rest}, {"UNSUPPORTED"})
-        odd = [n for n in self.all[0] if n.startswith("odd_")] + ["vector_gap_odd_size", "vector_gap_odd_size_new"]
-        self.reasons(dict.fromkeys(odd, "unmodeled-memory-width"))
 
     def test_the_complete_range_is_the_reason(self):
         for name in ("vector_new_range_short", "vector_unused_new", "vector_lane_alignment"):

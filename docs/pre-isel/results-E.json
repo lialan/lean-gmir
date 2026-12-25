@@ -1,0 +1,63 @@
+{
+  "stage": "E",
+  "name": "Pre-ISel verification",
+  "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "readOnlyReferences": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "inventory": "coverage.json",
+  "inventorySHA256": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+  "limitations": "limitations-E.md",
+  "state": "NOT RUN",
+  "measurement": "CI pending",
+  "contract": "ComparisonContract/v3",
+  "direction": "new_refines_old",
+  "interference": "memory-interference:no-other-agent",
+  "acceptance": [
+    {
+      "duty": "At least 90 percent function decisions after strict replay",
+      "state": "NOT RUN",
+      "population": "gfx1250 primary",
+      "scope": "ordinary-memory-pointer",
+      "changed": {"unfiltered": 4098, "ordinary-memory-pointer": 954},
+      "llvm": {"unfiltered": 4086, "ordinary-memory-pointer": 942},
+      "kernels": {"unfiltered": 12, "ordinary-memory-pointer": 12},
+      "coverage": {"unfiltered": "CI pending", "ordinary-memory-pointer": "CI pending"}
+    },
+    {
+      "duty": "Prove load and store legalization",
+      "state": "NOT RUN",
+      "matrix": ["test_preisel_memory", "test_loads", "test_memory_forms", "test_vector_stores", "test_resize", "test_stores"]
+    },
+    {
+      "duty": "Refute wrong byte order, address, alignment, extension, mask and packing",
+      "state": "NOT RUN",
+      "matrix": ["test_preisel_memory", "test_pointers", "test_store_packing"],
+      "expectedRefutations": ["swapped", "displaced", "raised_alignment", "wrong_extension", "mask_signed", "swap01", "shift9", "mask254"]
+    },
+    {
+      "duty": "Preserve and strictly replay all three Phase 2.10 packed-store proofs",
+      "state": "NOT RUN",
+      "matrix": ["test_store_packing.Production.test_gfx1250"],
+      "expectedProofs": ["test_store_global_v4s8_align1", "test_store_global_v4s8_align2", "test_store_global_v4s8_align4"]
+    },
+    {
+      "duty": "Check memory transformations across regions",
+      "state": "NOT RUN",
+      "matrix": ["test_preisel_memory", "test_memory_context", "test_resize", "test_memory_forms"]
+    },
+    {
+      "duty": "Preserve alias, alignment and object-bound obligations",
+      "state": "NOT RUN",
+      "matrix": ["test_memory", "test_memory_model", "test_objects", "test_pointers", "test_resize", "test_preisel_memory"]
+    },
+    {
+      "duty": "Refuse unsupported effects and buffer resource pointers",
+      "state": "NOT RUN",
+      "matrix": ["test_memory_contract", "test_memory_model", "test_pointers", "test_preisel_memory"]
+    }
+  ]
+}

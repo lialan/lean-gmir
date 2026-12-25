@@ -107,8 +107,9 @@ def build():
             odd_alignment="%v = vec 3 i32 %x, %y, %x\nvstore 3 i32 %v, %p",
             pointers="%v:_(<2 x p1>) = G_BUILD_VECTOR %p(p1), %q(p1)\nG_STORE %v(<2 x p1>), %p(p1) :: (store (<2 x p1>), addrspace 1)",
             ).items():
-        pair("gap_" + name, text + "\n" + more, more, OPEN)
-        pair("gap_" + name + "_new", more, text + "\n" + more, OPEN)
+        verdict = REFUTED if name == "odd_alignment" else OPEN
+        pair("gap_" + name, text + "\n" + more, more, verdict)
+        pair("gap_" + name + "_new", more, text + "\n" + more, verdict)
     return found
 
 

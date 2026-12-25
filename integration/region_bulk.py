@@ -67,8 +67,6 @@ SOURCE = dict(G_MEMCPY="!copied", G_MEMCPY_INLINE="!inlined", G_MEMMOVE="!moved"
 FILLED = dict(G_MEMSET="!written", G_MEMSET_INLINE="!filled")
 # The name of the store of a copy.
 WRITTEN = "!written"
-# The ends of the names of all accesses of this file.
-NAMES = (*SOURCE.values(), *FILLED.values(), WRITTEN)
 # With defined operands, these operations give a defined value. A shift needs a constant amount (`creates`). A `phi` is the
 # move of the edge that the program takes, and `partly_undefined` reads the operands of each edge.
 DEFINED = re.compile(r"const|not|COPY|phi|G_(?:ADD|SUB|MUL|AND|OR|XOR|ZEXT|SEXT|TRUNC|SELECT|FREEZE|[SU](?:MIN|MAX)|MERGE_VALUES)|"

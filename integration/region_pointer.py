@@ -607,6 +607,8 @@ def meaning(op, flags, defs, reads, known):
     if bits(reads[1]) != index:
         if op == "G_PTR_ADD":
             raise Invalid(f"G_PTR_ADD offset {reads[1]} is not the {index}-bit index of {defs[0]}")
+        if index == width:
+            return "resize-mask" if not flags else "unmodeled-pointer-flag"
         return "unmodeled-pointer-width"
     if index != width:
         return "unmodeled-pointer-width"
@@ -742,6 +744,16 @@ def lower(doc, machine):
                 done = meaning(op, ins["flags"], defs, reads, known)
             except Invalid as exc:
                 raise Invalid(f"{exc} at {ins['id']}") from exc
+            if done == "resize-mask":
+                # LegalizerHelper.cpp, narrowScalar and widenScalar for G_PTRMASK.
+                # Each original operand is read once. The pointer and mask have distinct types.
+                ty = plain(defs[0])
+                pointer, mask = ins["reads"]
+                resize = "G_ZEXT" if bits(reads[1]) < bits(ty) else "G_TRUNC"
+                rows = [(resize, [], [mask]), ("G_AND", [], [dict(pointer, type=ty), 0])]
+                before[ins["id"]] = expand(ins, ty, rows)
+                settled.add(ins["id"])
+                continue
             if done == "signed-offset":
                 pointer, offset = (dict(r, type=plain(t)) for r, t in zip(ins["reads"], reads, strict=True))
                 value = int(offset["imm"], 16) if "imm" in offset else numbers.get(offset.get("def"))

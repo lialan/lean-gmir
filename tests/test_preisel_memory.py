@@ -1,0 +1,159 @@
+"""Pre-ISel verification E. Original MIR, function claims and strict replay."""
+from pathlib import Path
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import legal_mir
+import region_graph
+import region_memory
+import region_pointer
+import region_replay
+import test_choice_production
+import test_memory
+from flag_cases import PROVED, REFUTED
+from region_core.canon import RegionError
+from test_preisel import preisel
+from test_region_replay import edit
+
+
+def cases():
+    pairs = {}
+    base = "%p:_(p1) = COPY $vgpr0_vgpr1"
+    value = "%x:_(i32) = COPY $vgpr2"
+
+    def body(code, result):
+        lines = code.splitlines()
+        if result:
+            reg = "$vgpr4_vgpr5" if result == "i64" else "$vgpr4"
+            lines.extend([f"{reg} = COPY %r({result})", f"S_ENDPGM 0, implicit {reg}"])
+        return fx.number(lines)
+
+    def pair(name, old, new, want, result="i32"):
+        pairs[name] = body(old, result), body(new, result), want
+
+    # The low half goes first, including when the source of the bits is a vector.
+    scalar = base + "\n%r:_(i64) = G_LOAD %p(p1) :: (load (s64), addrspace 1)"
+    vector = base + "\n%v:_(<2 x i32>) = G_LOAD %p(p1) :: (load (<2 x s32>), addrspace 1)\n%r:_(i64) = G_BITCAST %v(<2 x i32>)"
+    pair("load_bitcast", scalar, vector, PROVED, "i64")
+    pair("load_bitcast_back", vector, scalar, PROVED, "i64")
+    word = base + "\n%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1)"
+    next_half = "%k:_(i64) = G_CONSTANT i64 2\n%q:_(p1) = G_PTR_ADD %p, %k(i64)"
+    halves = (base + "\n" + next_half + "\n%lo:_(i16) = G_LOAD %p(p1) :: (load (s16), align 4, addrspace 1)\n"
+              "%hi:_(i16) = G_LOAD %q(p1) :: (load (s16), addrspace 1)\n%r:_(i32) = G_MERGE_VALUES %lo(i16), %hi(i16)")
+    pair("split", word, halves, PROVED)
+    pair("merge", halves, word, PROVED)
+    pair("swapped", word, halves.replace("%lo(i16), %hi(i16)", "%hi(i16), %lo(i16)"), REFUTED)
+    pair("displaced", word, halves.replace("i64 2", "i64 4"), REFUTED)
+    # Pointer info affects alignment only. Adding the offset again would change the loaded word.
+    offset = word.replace("(s32)", "(s32) from unknown-address + 2, align 2, basealign 16")
+    pair("base_alignment", offset, word.replace("(s32)", "(s32), align 2"), PROVED)
+    pair("raised_alignment", offset, word, REFUTED)
+
+    # The fourth byte is outside both the read and the write.
+    load = base + "\n%r:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s24), align 1, addrspace 1)"
+    direct = base + "\n%a:_(i24) = G_LOAD %p(p1) :: (load (s24), align 1, addrspace 1)\n%r:_(i32) = G_ZEXT %a(i24)"
+    pair("zero_extend", load, direct, PROVED)
+    pair("sign_extend", load.replace("ZEXT", "SEXT"), direct.replace("ZEXT", "SEXT"), PROVED)
+    pair("wrong_extension", load, direct.replace("ZEXT", "SEXT"), REFUTED)
+    pair("overread", load, load.replace("G_ZEXTLOAD", "G_LOAD").replace("s24", "s32"), REFUTED)
+    inputs = base + "\n" + value + "\n"
+    store = inputs + "G_STORE %x(i32), %p(p1) :: (store (s24), align 1, addrspace 1)"
+    parts = (inputs + next_half + "\n%lo:_(i16), %hi:_(i16) = G_UNMERGE_VALUES %x(i32)\n"
+             "G_STORE %lo(i16), %p(p1) :: (store (s16), align 1, addrspace 1)\n"
+             "G_STORE %hi(i16), %q(p1) :: (store (s8), addrspace 1)")
+    pair("split_store", store, parts, PROVED, None)
+    pair("extract_store", store, parts.replace("%lo:_(i16), %hi:_(i16) = G_UNMERGE_VALUES %x(i32)",
+                                              "%lo:_(i16) = G_TRUNC %x(i32)\n%hi:_(i16) = G_EXTRACT %x(i32), 16"), PROVED, None)
+    pair("lost_byte", store, store.replace("s24", "s16"), REFUTED, None)
+    path = ("bb.0:\nsuccessors: %bb.1\n" + inputs + "%a:_(i24) = G_TRUNC %x(i32)\n"
+            "G_STORE %a(i24), %p(p1) :: (store (s24), align 1, addrspace 1)\nG_BR %bb.1\nbb.1:\n")
+    pair("forward_edge", path + load.splitlines()[-1], path + "%r:_(i32) = G_ZEXT %a(i24)", PROVED)
+    return pairs
+
+
+def masks():
+    def mask(space, width, source, conversion=None):
+        reg, ty = ("$vgpr0_vgpr1", "i64") if space == 1 else ("$vgpr0", "i32")
+        lines = [f"%p:_(p{space}) = COPY {reg}", *source.splitlines()]
+        if conversion:
+            lines += [f"%a:_({ty}) = G_PTRTOINT %p(p{space})", f"%b:_({ty}) = {conversion} %m(i{width})", f"%r:_({ty}) = G_AND %a, %b"]
+        else:
+            lines += [f"%r:_(p{space}) = G_PTRMASK %p, %m(i{width})"]
+        return fx.number([*lines, f"{reg} = COPY %r({ty if conversion else 'p' + str(space)})", f"S_ENDPGM 0, implicit {reg}"])
+
+    small = "%m:_(i32) = COPY $vgpr2"
+    large = "%m:_(i64) = COPY $vgpr2_vgpr3"
+    # One use in XOR chooses once for both operands. The resized mask must be zero.
+    shared = mask(3, 2, "%u:vgpr_32(i2) = IMPLICIT_DEF\n%m:_(i2) = G_XOR %u, %u")
+    return {
+        "mask_extend": (mask(1, 32, small), mask(1, 32, small, "G_ZEXT"), PROVED),
+        "mask_signed": (mask(1, 32, small), mask(1, 32, small, "G_SEXT"), REFUTED),
+        "mask_truncate": (mask(5, 64, large), mask(5, 64, large, "G_TRUNC"), PROVED),
+        "shared_mask": (mask(3, 32, "%m:_(i32) = G_CONSTANT i32 0"), shared, PROVED),
+        "shared_mask_wrong": (mask(3, 32, "%m:_(i32) = G_CONSTANT i32 1"), shared, REFUTED),
+    }
+
+
+@fx.real_library_check
+class Production(unittest.TestCase):
+    def test_frozen_legalizer_load(self):
+        """The pinned pass changes an i128 load to four i32 lanes and a bitcast."""
+        name = "test_load_global_s128_align16"
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        record, = (r for r in captures["records"] if r["stage"] == "legalizer" and r["path"].endswith("legalize-load-global.mir"))
+        texts = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        for text in texts:
+            self.assertIsNone(legal_mir.errors(fx.LLC, text))
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "pass", texts)
+        self.assertEqual(set(rows), {name})
+        self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
+        self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", PROVED))
+        self.assertIn("memory-interference:no-other-agent", answer["function"]["assumptions"])
+
+    def test_functions(self):
+        memory = cases()
+        pairs = memory | masks()
+        texts = [fx.module({name: pair[side] for name, pair in pairs.items()}) for side in (0, 1)]
+        self.assertTrue(fx.LLC)
+        for text in texts:
+            self.assertIsNone(legal_mir.errors(fx.LLC, text))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "functions"
+            rows, replay = test_choice_production.run_texts(root, texts)
+            answers = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in replay}
+            self.assertCountEqual(answers, pairs)
+            self.assertEqual(len(replay), len(pairs))
+            self.assertCountEqual(rows, pairs)
+            for name, (_, _, want) in pairs.items():
+                with self.subTest(name):
+                    row, answer = rows[name], answers[name]
+                    self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
+                    self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", want))
+                    for record in (row, answer):
+                        self.assertEqual(record["direction"], "new_refines_old")
+                        self.assertEqual(record["function"]["status"], want)
+                        if name in memory:
+                            self.assertIn("memory-interference:no-other-agent", record["function"]["assumptions"])
+            path, = (root / "out/evidence").glob("*-load_bitcast")
+
+            def wrong_output(doc):
+                step = next(s for b in doc["blocks"] for s in b["steps"] if s["rule"] == "weave" and s["outs"])
+                step["outs"][0][1] += 1
+
+            edit(path, "memory.json", wrong_output)
+            test_memory.Forged.seal(path)
+            with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "Lean rejected"):
+                region_replay.strict(path)
+
+    def test_access_shape(self):
+        pairs = cases()
+        for name, size, align in (("base_alignment", 4, 2), ("split_store", 3, 1), ("zero_extend", 3, 1)):
+            text = fx.module({name: pairs[name][0]})
+            effect, = region_memory.effects(region_graph.graph_of(text, name, "old").doc).values()
+            self.assertEqual((effect["size"], effect["align"]), (size, align))
+
+    def test_descriptor_mask_has_no_integer_lowering(self):
+        self.assertEqual(region_pointer.meaning("G_PTRMASK", [], ["p8"], ["p8", "i48"], region_pointer.SPACES),
+                         "unmodeled-address-space")

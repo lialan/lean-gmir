@@ -844,8 +844,12 @@ class Reader(unittest.TestCase):
     def test_each_field_comes_from_the_operand(self):
         e = self.effect("%r = load i32 %p, align 2")
         self.assertEqual((e["kind"], e["place"], e["size"], e["align"]), ("load", ("space", 1), 4, 2))
-        e = self.effect("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" + 8, align 16)")
+        e = self.effect("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" + 16, align 16)")
         self.assertEqual((e["kind"], e["place"], e["size"], e["align"]), ("store", ("space", 0), 4, 16))
+        e = self.effect("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" - 8, basealign 16)")
+        self.assertEqual((e["size"], e["align"]), (4, 8))
+        e = self.effect("%r:_(i64) = G_LOAD %f(p0) :: (load (p0) from unknown-address + 4)")
+        self.assertEqual((e["size"], e["align"]), (8, 4))
         # LLVM 24 prints an integer memory type.
         e = self.effect("%r:_(i32) = G_LOAD %p(p1) :: (load (i32), align 8, addrspace 1)")
         self.assertEqual((e["size"], e["align"]), (4, 8))
@@ -863,6 +867,7 @@ class Reader(unittest.TestCase):
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 3)", "contradictory-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (store (s32), addrspace 1)", "contradictory-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), align 3, addrspace 1)", "contradictory-memory-operand"),
+                ("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" + 8, align 16)", "contradictory-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32) from %stack.0.s0, addrspace 1)", "contradictory-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load unknown-size, addrspace 1)", "unmodeled-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), !tbaa !1, addrspace 1)", "unmodeled-memory-attribute"),

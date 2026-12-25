@@ -47,6 +47,17 @@ theorem ptrAdd_eq_add {w : Nat} (p o : BitVec w) : ptrAdd p o = p + o := by
   rw [ptrAdd_toNat (Nat.le_refl w), BitVec.toNat_add, Nat.div_eq_of_lt p.isLt]
   simp
 
+/-- In an integral space with full-width index the displacement of ptrmask
+is the masked address minus the original address. The mask is unsigned. -/
+theorem resize_mask {w v : Nat} (p : Expr w) (m : Expr v) (e : Env) :
+    (Expr.bin .and p (.resize false m)).eval e =
+      match p.eval e, m.eval e with
+      | .val x, .val y => .val (ptrAdd x ((x &&& y.setWidth w) - x))
+      | _, _ => .poison := by
+  cases hp : p.eval e <;> cases hm : m.eval e <;>
+    simp [Expr.eval, hp, hm, resizeVal, Op.eval, band, strict, ptrAdd_eq_add]
+  rw [BitVec.add_comm, BitVec.sub_add_cancel]
+
 /-- The bits above the index stay. -/
 theorem ptrAdd_high {w iw : Nat} (le : iw ≤ w) (p : BitVec w) (o : BitVec iw) :
     (ptrAdd p o).toNat / 2 ^ iw = p.toNat / 2 ^ iw := by

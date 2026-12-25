@@ -35,8 +35,8 @@ docs/phase26/coverage.json has the quotes for `stores` and `constants`, and test
   The spaces 3 and 5 share no byte with 1 and 4. They share bytes with 0, and `memory_contract` refuses that mixture.
 * AMDGPUUsage.md:1841-1850: the spaces 1 and 4 use the same addresses, and the data of space 4 does not change while the
   kernel runs. AMDGPUAliasAnalysis.cpp:97-112, getModRefInfoMask, uses this: no instruction modifies such a location.
-* MachineOperand.cpp:1241-1403, MachineMemOperand::print: the printed form. Without `align` the alignment is the
-  size of the access. `addrspace` is printed if it is not 0.
+* MachineOperand.cpp:1241-1403, MachineMemOperand::print, and MIRParser/MIParser.cpp:3732-3759:
+  the default base alignment rounds the byte count up. The pointer-info offset can lower the alignment.
 * MachineVerifier.cpp:1258-1321: one memory operand, and a pointer as the address.
 * GenericOpcode.md:843, G_LOAD, G_SEXTLOAD, G_ZEXTLOAD: if the result is larger than the memory type, the high bits
   are undefined, sign-extended or zero-extended. LegalizerHelper.cpp:1738 replaces such a G_LOAD with a load of the
@@ -86,9 +86,10 @@ from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, b
 from target import byte_order
 
 ACCESS = re.compile(
-    r"(G_LOAD|G_ZEXTLOAD|G_SEXTLOAD|G_STORE|G_INDEXED_STORE [01]) :: \((load|store) \(([spi])([1-9][0-9]*)\)"
+    r"(G_LOAD|G_ZEXTLOAD|G_SEXTLOAD|G_STORE|G_INDEXED_STORE [01]) :: \((load|store) \(([spi])(0|[1-9][0-9]*)\)"
     r"(?: (from|into) (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.(?P<stack>[0-9]+)(?:\.[-\w$.]+)?|unknown-address|`[^`]*`)"
-    r"(?: [+-] [0-9]+)?)?(?:, align (?P<align>[1-9][0-9]*))?(?:, addrspace (?P<space>[1-9][0-9]*))?\)"
+    r"(?: [+-] (?P<offset>[0-9]+))?)?(?:, align (?P<align>[1-9][0-9]*))?"
+    r"(?:, basealign (?P<basealign>[1-9][0-9]*))?(?:, addrspace (?P<space>[1-9][0-9]*))?\)"
     r" \[(?P<defs>[^\[\]]*) <- (?P<reads>[^\[\]]*)\]")
 # A load or a store of a vector. region_vector.py leaves it as one instruction with an operand or a result for each lane.
 VECTOR = re.compile(r"(?P<head>G_LOAD|G_STORE) :: \((?P<kind>load|store) \(<(?P<n>[1-9][0-9]*) x [si](?P<w>[1-9][0-9]*)>\)(?P<rest>.*) "
@@ -245,11 +246,11 @@ def undefined(graph):
     return found
 
 
-def access(ins, frames, choices, lanes=1):
+def access(ins, frames, choices):
     """The effect of one memory instruction. Raises Unsupported with the name of its gap.
 
     The registers are still the operands of the graph: `address` and `value`. `place` is ("space", n), or
-    ("frame", object input, definition of the base). `lanes` is the number of equal parts of the range of a store.
+    ("frame", object input, definition of the base).
     """
     key = ins["opKey"]
 
@@ -279,7 +280,7 @@ def access(ins, frames, choices, lanes=1):
                (f"i{bits} <- {pointer}]" if load else f" <- i{bits}, {pointer}]"))
         complete = dict({"def": ins["id"] + "!vector"}, type=f"i{bits}")
         out = access(dict(ins, opKey=key, defs=[f"i{bits}"] if load else [],
-                          reads=[ins["reads"][0]] if load else [complete, ins["reads"][-1]]), frames, (), 1 if load else n)
+                          reads=[ins["reads"][0]] if load else [complete, ins["reads"][-1]]), frames, ())
         if any("def" not in v for v in values):
             gap("unmodeled-memory-operand")
         if any(source(x) in choices for x in ins["reads"]):
@@ -316,12 +317,7 @@ def access(ins, frames, choices, lanes=1):
     stored = region_pointer.SPACES.get(int(m[4]), (0,))[0] if m[3] == "p" else int(m[4])
     if load and (stored > w or stored == w and m[1] != "G_LOAD"):
         gap("contradictory-memory-operand")
-    # A copy or a fill of a fixed length is no access of MIR. region_bulk.py writes it as accesses to the complete range.
-    bulk = ins["id"].endswith(region_bulk.NAMES)
-    if stored % 8 or stored > w or stored != w and m[3] == "p" or (stored // lanes) & (stored // lanes - 1) and not bulk:
-        # No memory type here has a part of a byte. A size that is no power of two has no rule (row access-odd-size of
-        # coverage.json): the legalizer widens such a load up to its alignment. A vector store can have three lanes: nothing
-        # widens a store.
+    if not stored or stored % 8 or stored > w or stored != w and m[3] == "p":
         gap("unmodeled-memory-width")
     extend = LOADS[m[1]] if load and stored != w else "none"
     # The effect stores a register with the bytes that change. `MemoryProgram` adds the truncation.
@@ -329,10 +325,11 @@ def access(ins, frames, choices, lanes=1):
     if extend != "none":
         # The effect reads the memory type into a register of its own. `MemoryProgram` adds the extension.
         value = dict({"def": ins["id"] + "!bytes"}, type=f"i{stored}")
-    # Without `align` the alignment is the size, rounded up to a power of two (MIParser.cpp, parseMachineMemoryOperand). The
-    # test below refuses a size that is no power of two, so both readings agree on each access that goes on.
-    align = int(m["align"] or stored // 8)
-    if align & (align - 1):
+    # Only the alignment rounds up. The range still has exactly stored / 8 bytes.
+    # The offset describes the MMO, so it does not change the address register.
+    base = int(m["basealign"] or m["align"] or 1 << (stored // 8 - 1).bit_length())
+    align = math.gcd(base, int(m["offset"] or 0))
+    if base & (base - 1) or m["align"] and int(m["align"]) != align:
         gap("contradictory-memory-operand")
     place = frames.get(address.get("def"))
     if place and region_pointer.described(place[0])[2] > 1 << region_pointer.SPACES[5][0]:

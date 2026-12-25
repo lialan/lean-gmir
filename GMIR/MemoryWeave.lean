@@ -1,4 +1,5 @@
 import GMIR.MemoryAlias
+import GMIR.Fields
 
 /-!
 Accesses with other sizes on the new side (Phase 2.8, C3): merged and divided loads and stores, and forwarding of a
@@ -350,8 +351,59 @@ theorem splats_mul {f g : Weave} {s : Regs} {w : Nat} (e : f.splats g w = true) 
   rw [eq]
   exact low
 
+/-- Both immediate extraction and unmerge preserve the dependencies of the whole value. -/
+def slice (v w k : Nat) (f : Weave) : Weave :=
+  make f.roots w fun i => if k + i < v then f.bit (k + i) else .zero
+
+theorem Of.slice {up : Bool} {f : Weave} {s : Regs} {v : Nat} {x : Value v}
+    (h : f.Of up s x) (w k : Nat) : (f.slice v w k).Of up s (extractBits (v := w) k x) := by
+  have r := h.map (w := w) (op := fun a => (a >>> k).setWidth w)
+    (g := fun i => if k + i < v then f.bit (k + i) else .zero) (by
+      intro a ha i hi
+      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hi, decide_true, Bool.true_and]
+      split
+      · exact ha _ (by assumption)
+      · exact BitVec.getLsbD_of_ge _ _ (by omega))
+  cases x <;> exact r
+
+/-- The low operand and the remaining operands of a strict merge.
+Even a bit taken solely from the low operand depends on the definedness of the rest. -/
+def prepend (v w : Nat) (f g : Weave) : Weave :=
+  make (f.roots ++ g.roots) w fun i => if i < v then f.bit i else g.bit (i - v)
+
+theorem Of.prepend {up : Bool} {f g : Weave} {s : Regs} {v w : Nat} {x : Value v} {y : Value w}
+    (h : f.Of up s x) (k : g.Of up s y) : (f.prepend v w g).Of up s (mergeStep v x y) := by
+  have bits (a : BitVec v) (b : BitVec w) (ha : f.Bits s a) (hb : g.Bits s b) :
+      (f.prepend v w g).Bits s (a.setWidth w ||| (b <<< v)) := by
+    intro i hi
+    unfold Weave.prepend
+    rw [bit_make hi, BitVec.getLsbD_or, BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft]
+    by_cases low : i < v
+    · simpa [hi, low] using ha i low
+    · rw [BitVec.getLsbD_of_ge a i (by omega)]
+      simpa [hi, low] using hb (i - v) (by omega)
+  cases up with
+  | true =>
+    intro c e
+    cases x with
+    | poison => cases e
+    | val a =>
+      cases y with
+      | poison => cases e
+      | val b =>
+        cases e
+        obtain ⟨l, ha⟩ := h a rfl
+        obtain ⟨r, hb⟩ := k b rfl
+        exact ⟨fun z m => (List.mem_append.1 m).elim (l z) (r z), bits a b ha hb⟩
+  | false =>
+    intro live
+    obtain ⟨a, rfl, ha⟩ := h fun z m => live z (List.mem_append_left _ m)
+    obtain ⟨b, rfl, hb⟩ := k fun z m => live z (List.mem_append_right _ m)
+    exact ⟨_, rfl, bits a b ha hb⟩
+
 end Weave
 
+mutual
 /-- The weave of an operation. `none` has no rule. -/
 def Expr.weave (look : Nat → Nat → Option Weave) : {w : Nat} → Expr w → Option Weave
   | w, .input r => look w r
@@ -370,10 +422,17 @@ def Expr.weave (look : Nat → Nat → Option Weave) : {w : Nat} → Expr w → 
     if k < w then some (.make f.roots w fun i => if i + k < w then f.bit (i + k) else .zero) else none
   | w, .ashr (m := v) a b => (a.weave look).bind fun f => (b.weave look).bind fun g => (g.number v).bind fun k =>
     if k < w then some (.make f.roots w fun i => if i + k < w then f.bit (i + k) else f.bit (w - 1)) else none
-  | w, .part (m := v) a k => (a.weave look).map fun f =>
-    .make f.roots w fun i => if k * w + i < v then f.bit (k * w + i) else .zero
+  | w, .merge xs => xs.weave look w
+  | w, .extract (m := v) k a => (a.weave look).map (Weave.slice v w k)
+  | w, .part (m := v) a k => (a.weave look).map (Weave.slice v w (k * w))
   | _, _ => none
 
+def Pieces.weave (look : Nat → Nat → Option Weave) (w : Nat) : {v : Nat} → Pieces v → Option Weave
+  | v, .last a => (a.weave look).map fun f => f.prepend v w (.make [] w fun _ => .zero)
+  | v, .more a rest => (a.weave look).bind fun f => (rest.weave look w).map (f.prepend v w)
+end
+
+mutual
 /-- **Soundness of `Expr.weave`**, for both meanings. -/
 theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t : Regs}
     (ok : ∀ w r f, look w r = some f → f.Of up s (t w r)) :
@@ -497,27 +556,51 @@ theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t 
       · rename_i c; exact hx _ c
       · rw [BitVec.msb_eq_getLsbD_last]; exact hx (w - 1) (by omega)
     · cases h
-  | w, .part (m := v) a k, f, h => by
+  | w, .merge xs, f, h => by
+    simp only [Expr.weave] at h
+    simp only [Expr.eval]
+    exact Pieces.weave_sound ok xs f h
+  | w, .extract k a, f, h => by
     simp only [Expr.weave, Option.map_eq_some_iff] at h
     obtain ⟨g, eg, rfl⟩ := h
-    have r := (Expr.weave_sound ok a g eg).map (w := w) (op := fun x => (x >>> (k * w)).setWidth w)
-      (g := fun i => if k * w + i < v then g.bit (k * w + i) else .zero) (by
-        intro x hx i hi
-        simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, hi, decide_true, Bool.true_and]
-        split
-        · exact hx _ (by assumption)
-        · exact BitVec.getLsbD_of_ge _ _ (by omega))
-    simp only [Expr.eval]
-    cases x : a.eval t.env with
-    | poison => rw [x] at r; exact r
-    | val b => rw [x] at r; exact r
+    rw [Expr.eval]
+    exact (Expr.weave_sound ok a g eg).slice w k
+  | w, .part a k, f, h => by
+    simp only [Expr.weave, Option.map_eq_some_iff] at h
+    obtain ⟨g, eg, rfl⟩ := h
+    rw [Expr.eval]
+    exact (Expr.weave_sound ok a g eg).slice w (k * w)
   | _, .requireBit .., _, h | _, .within .., _, h | _, .mulLow .., _, h | _, .maskedField .., _, h
   | _, .classMask .., _, h | _, .fraction .., _, h | _, .exponent .., _, h | _, .scaledNibble .., _, h
   | _, .orc .., _, h | _, .division .., _, h | _, .rotateBy .., _, h | _, .shlSat .., _, h | _, .cmp3 .., _, h
   | _, .fpSign .., _, h | _, .copySign .., _, h | _, .fpClass .., _, h | _, .truth .., _, h | _, .fcmp .., _, h | _, .fpResize .., _, h
   | _, .fromFPSat .., _, h | _, .fromFP .., _, h | _, .toFP .., _, h | _, .abs .., _, h | _, .select .., _, h
-  | _, .truncSat .., _, h | _, .extract .., _, h | _, .insert .., _, h | _, .bfx .., _, h | _, .merge .., _, h
+  | _, .truncSat .., _, h | _, .insert .., _, h | _, .bfx .., _, h
   | _, .count .., _, h | _, .reverse .., _, h | _, .funnelShift .., _, h | _, .carryLow .., _, h
   | _, .carryOut .., _, h | _, .wrapped .., _, h | _, .overflow .., _, h | _, .cmp .., _, h => by simp [Expr.weave] at h
+
+theorem Pieces.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t : Regs}
+    (ok : ∀ w r f, look w r = some f → f.Of up s (t w r)) :
+    {v w : Nat} → (xs : Pieces v) → (f : Weave) → xs.weave look w = some f → f.Of up s (xs.eval (w := w) t.env)
+  | v, w, .last a, f, h => by
+    simp only [Pieces.weave, Option.map_eq_some_iff] at h
+    obtain ⟨g, eg, rfl⟩ := h
+    have zero : (Weave.make [] w fun _ => .zero).Of up s (.val (0 : BitVec w)) := by
+      have bits : (Weave.make [] w fun _ => .zero).Bits s (0 : BitVec w) := by
+        intro i hi
+        rw [Weave.bit_make hi]
+        simp [Strand.Is]
+      cases up with
+      | false => exact fun _ => ⟨_, rfl, bits⟩
+      | true => intro b e; cases e; exact ⟨(fun _ m => nomatch m), bits⟩
+    rw [Pieces.eval_last, show resizeVal (w := w) false (a.eval t.env) =
+        mergeStep v (a.eval t.env) (.val (0 : BitVec w)) by cases a.eval t.env <;> simp [resizeVal, mergeStep]]
+    exact (Expr.weave_sound ok a g eg).prepend zero
+  | v, w, .more a rest, f, h => by
+    simp only [Pieces.weave, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨g, eg, k, ek, rfl⟩ := h
+    rw [Pieces.eval_more]
+    exact (Expr.weave_sound ok a g eg).prepend (Pieces.weave_sound ok rest k ek)
+end
 
 end GMIR

@@ -41,6 +41,12 @@ def expression(inst, look):
     if e[0] != "op":
         return args[0]
     key, (roots, bits) = e[1], args[0]
+    if key == "G_MERGE_VALUES":
+        # Even an extracted subfield of a strict merge depends on every operand.
+        return tuple(r for rs, _ in args for r in rs), tuple(b for _, bs in args for b in bs)
+    if key.startswith(("G_UNMERGE_VALUES#", "G_EXTRACT:")):
+        start = w * int(key.split("#")[1]) if "#" in key else int(key.split(":")[1])
+        return roots, bits[start:start + w]
     if key in ("G_ZEXT", "G_TRUNC", "G_SEXT"):
         fill = bits[-1] if key == "G_SEXT" else "0"
         return roots, tuple(bits[i] if i < len(bits) else fill for i in range(w))

@@ -211,15 +211,16 @@ def build():
             odd_alignment="%v:_(<3 x i32>) = G_LOAD %p(p1) :: (load (<3 x s32>), addrspace 1)",
             odd_size="%v:_(<3 x i32>) = G_LOAD %p(p1) :: (load (<3 x s32>), align 16, addrspace 1)",
             ).items():
-        pair("vector_gap_" + name, text + "\n" + more, more, OPEN)
-        pair("vector_gap_" + name + "_new", more, text + "\n" + more, OPEN)
+        ordinary = name in ("odd_alignment", "odd_size")
+        pair("vector_gap_" + name, text + "\n" + more, more, PROVED if ordinary else OPEN)
+        pair("vector_gap_" + name + "_new", more, text + "\n" + more, REFUTED if ordinary else OPEN)
 
-    # The legalizer widens a load of 3 or 6 bytes up to its alignment (row access-odd-size): no verdict in either direction.
+    # Narrowing preserves the low halfword. The converse needs permissions and defined bytes beyond the old range.
     for name, ty, wide, align in (("odd_word", "i24", "i32", 4), ("odd_long", "i48", "i64", 8)):
         old, new = (f"%a:_({t}) = G_LOAD %p(p1) :: (load (s{t[1:]}), align {align}, addrspace 1)\n" for t in (ty, wide))
         old, new = (x + f"%h:_(i16) = G_TRUNC %a({t})\n%r = zext i32 %h" for x, t in ((old, ty), (new, wide)))
-        pair(name, old, new, OPEN)
-        pair(name + "_back", new, old, OPEN)
+        pair(name, old, new, "UNKNOWN")
+        pair(name + "_back", new, old, PROVED)
 
     # The value of two loads. 28B11 and 28B12 have the real forms.
     two = "%a = zload i32 s8 %p\n%b = zload i32 s8 %q\n"
