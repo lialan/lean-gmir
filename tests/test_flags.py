@@ -421,7 +421,11 @@ class Pairs:
                 replayed = "NO_EVIDENCE" if name in self.NO_CONTRACT else "ACCEPTED"
                 self.assertEqual((again["status"], again["claim"]["status"]), (replayed, row["status"]))
                 function = row.get("function") or {}
-                if expected == flag_cases.OPEN:
+                if expected == "UNKNOWN":
+                    self.assertEqual(row["status"], "UNKNOWN")
+                    self.assertNotIn(function.get("status"), ("PROVED", "REFUTED"))
+                    self.assertFalse(again.get("function"))
+                elif expected == flag_cases.OPEN:
                     self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
                     self.assertNotIn(function.get("status"), ("PROVED", "REFUTED"))
                     self.assertFalse(again.get("function"))

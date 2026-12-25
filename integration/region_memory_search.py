@@ -1201,14 +1201,30 @@ def refutation(graphs, request, *, budget=50000):
     # for example frame placement, vector accesses and source choices.
     sides, memory = region_memory.programs(graphs, request, refute=True)
     if sides['old'].FLOATS:
-        raise Failure(answer['reason'])
+        if not memory["frames"] or request["events"] or memory["premises"] or request["conclusion"] != REFINES:
+            raise Failure(answer['reason'])
+        from symbolic_float_memory import joint
+        answer = symbolic.attempt(joint, sides, request, budget, graphs)
+        if answer["status"] == "candidate":
+            return answer["inputs"], answer["ends"], answer["memory"]
+        raise Failure(answer["reason"])
     source, more = through(graphs, request, sides["old"])
     source = SimpleNamespace(blocks=region_unread.without(source.blocks))
     inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
     try:
-        world = World(inputs, memory["frames"], sides.values(), region_memory.read_blocks(sides["old"]),
-                      region_memory.frame_extents(sides["old"], memory["frames"]), admissible(request))
+        frames = memory["frames"]
+        restricted = region_memory.frame_extents(sides["old"], frames)
+        blocks = region_memory.read_blocks(sides["old"])
+        required = admissible(request)
+        world = World(inputs, frames, sides.values(), blocks, restricted, required)
         found = world.solve(source, sides["new"])
+        if not found and frames != restricted and region_memory.shared_frame_padding(sides, frames):
+            # A second symbolic obligation. A target trap on a missing byte
+            # cannot justify reading the tail.
+            world = World(inputs, frames, sides.values(), blocks, required=required)
+            found = world.solve(source, sides["new"])
+            if found and found[3] != "returns":
+                return None
     except (Exhausted, region_memory.Unsupported) as exc:
         raise Failure(str(exc)) from exc
     if found:

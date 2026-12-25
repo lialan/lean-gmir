@@ -24,8 +24,9 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def targets(out):
-    amd, arm = os.environ["GMIR_TEST_FLOAT_LLC"], os.environ["LLC"]
+def targets(out, *, amd_only=False):
+    amd = os.environ["GMIR_TEST_FLOAT_LLC"]
+    arm = None if amd_only else os.environ["LLC"]
     calls = []
 
     def llc(tool, text, *args):
@@ -40,6 +41,8 @@ def targets(out):
     trip = ["%0:_(f32) = COPY $vgpr0", "%1:_(f64) = G_FPEXT %0(f32)", "%2:_(f32) = G_FPTRUNC %1(f64)", "$vgpr0 = COPY %2(f32)"]
     mad = [*(f"%{i}:_(f32) = COPY $vgpr{i}" for i in range(3)), "%3:_(f32) = G_FMAD %0, %1, %2", "$vgpr0 = COPY %3(f32)"]
     for name, step, lines in (("trip", "amdgpu-prelegalizer-combiner", trip), ("mad", "legalizer", mad), ("arm", "", None)):
+        if amd_only and name == "arm":
+            return
         if lines:
             source = region_fixtures.module({name: [*lines, "S_ENDPGM 0, implicit $vgpr0"]}, cpu="gfx1100")
             (out / (name + ".mir")).write_text(source)

@@ -115,7 +115,8 @@ class SiteMemory(memory.Memory):
         from symbolic_ops import choose
 
         c = self.entry.c
-        result = Value(self.entry.cell(store, addr)[0])
+        # Frame stores are separate and initially poison (entryMemory).
+        result = missing(8) if store >= 16 else Value(self.entry.cell(store, addr)[0])
         for st, at, offsets, byte in self.writes:
             if store != st:
                 continue
@@ -140,7 +141,7 @@ class SiteMemory(memory.Memory):
             yield guard, (label, seen + probes)
 
 
-def joint(sides, contract, budget):
+def joint(sides, contract, budget, graphs=None):
     """Apply SEnd.clash once to the return and all observed memory bytes."""
     from symbolic_bits import Circuit, value
     from symbolic_float import execute, separation
@@ -148,12 +149,22 @@ def joint(sides, contract, budget):
 
     c, selectors = Circuit(), []
     entry, ram = initial(c, contract), memory.Entry(c, memory.region_memory.read_blocks(sides["old"]))
-    old, new = SiteMemory(ram, False), SiteMemory(ram, True)
+    frames = contract["memory"]["frames"]
+    restricted = memory.region_memory.frame_extents(sides["old"], frames)
+    if frames:
+        import region_pointer
+        if (graphs is None or contract["direction"] != memory.rules.DIRECTION or memory.rules.target_gaps(contract)
+                or any(f["observed"] for f in frames)):
+            raise Unsupported("unmodeled frame placement or observation")
+        ram.valid = region_pointer.layout_constraints(c, entry, graphs)
+    shared = frames != restricted and memory.region_memory.shared_frame_padding(sides, frames)
+    old, new = SiteMemory(ram, False, frames if shared else restricted), SiteMemory(ram, True, frames)
     regs = dict(entry.values())
     left = list(execute(c, sides["old"], regs, memory=old))
     right = list(execute(c, sides["new"], regs, selectors, new))
     goal, returns = separation(c, list(old.observe(left)), list(new.observe(right)))
-    model = c.solve(c.all((ram.valid, new.defined, goal)), budget, prefer=[returns, c.all(-v.poison for v in regs.values())])
+    model = c.solve(c.all((ram.valid, new.defined, goal, returns if shared else 1)), budget,
+                    prefer=[returns, c.all(-v.poison for v in regs.values())])
     if model is None:
         return dict(status="none", reason="no joint memory witness")
     coins = [[value(model, word) for word in row] for row in selectors]

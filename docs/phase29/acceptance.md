@@ -2,9 +2,9 @@
 
 **BLOCKED. CI pending.** The release condition is **READY FOR 2.10** only after all mandatory
 subcases, forms, demonstrations, strict replays and Phase 2.9 findings are closed.
-The copy of the review register supplied to Release has six open entries.
-The arithmetic bridge correction below addresses one.
-The other five still need disposition. No later phase or publication is authorized by this record.
+The [review register](#resolved-deferred-findings) maps each finding to its change in this patch.
+The current CI results and strict replay fraction are pending. Workload and cost measurements
+are incomplete. No later phase or publication is authorized by this record.
 
 ## Revision and scope
 
@@ -17,7 +17,7 @@ The other five still need disposition. No later phase or publication is authoriz
 | D integration base | `78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7` |
 | Release stage base | `e828a9de8886b94a0ae644cf48e0cb7bb0cc3df1` |
 | Candidate | That base plus the paths in `.build/phase29/Release.files`. The driver assigns the commit after review. |
-| Checker dependencies | `9118b6a85d29bc0a7d5fb40680f78431b7d186dfb3b26194763fa951710193e8` from `integration/proof.py` |
+| Checker dependencies | `a0eae022550edaefa4aa68286194121e43292c756761e4590f073c737fb9167d` from `integration/proof.py` |
 | Tools | [Lean 4.37.0](../../lean-toolchain), commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`, [Lake manifest](../../lake-manifest.json), Python 3.13 |
 | LLVM and arithmetic | [Model and capture revisions](README.md#identity), [binary and input SHA-256](targets.json), [arithmetic audit](assets.md) |
 
@@ -46,8 +46,9 @@ No archived checker identity below matches it.
 The [Phase 2.7 registry](../phase26/coverage.json) points through `floatingPoint` to the
 [one ledger](ledger.json), [forms](forms.json), [capture inventory](captures.json) and production tables.
 The static audit matched the assignment and `freeze.REQUIRED` in order for all 58 IDs and by name for all 216 subcases.
-All named unittest references occur in the saved D job list. CI discovers the modules through
-[the matrix](../../tests/matrix.py). A skipped test supplies no evidence.
+The original unittest references occur in the saved D job list. Release adds
+[the pass and demonstration test](../../tests/test_float_release.py) to the floating-point family.
+CI discovers the modules through [the matrix](../../tests/matrix.py). A skipped test supplies no evidence.
 
 - `items` retains the original package status, expectation, kind and evidence for each subcase.
   G through C record 166 earlier passes. D retains 50 NOT RUN entries for the incomplete final run.
@@ -73,7 +74,9 @@ All named unittest references occur in the saved D job list. CI discovers the mo
   `6733c4685ab50ce4ece053d16b18a9b993eb961c7ce2cda1a5bfd7017b03735a`.
   Neither run supplies a current replay percentage.
 - The named production table requires 1,620 formal results and [targets.json](targets.json)
-  specifies another 12 in separate invocations. Include every additional formal result in the
+  specifies another 12 in separate invocations. Ten of those are AMDGPU results in the CI matrix.
+  Two are retained AArch64 expectations outside the AMDGPU regression decision.
+  Include every additional formal result, including the frame regressions, in the
   strict denominator, including any without a replay. The required fraction is 100%.
   No current numerator is available. The driver-only `D-ledger.json` target of
   [accept.py](accept.py) was never produced by the interrupted run.
@@ -82,7 +85,7 @@ All named unittest references occur in the saved D job list. CI discovers the mo
   D's `D-forms.log` records MachineVerifier, projection and Lean typing of the 822 programs.
   The earlier reports have P and R occurrences of all 32 opcodes. Neither count establishes
   a function theorem for every form or every flag and environment combination.
-  Keep the eleven `openForms` limitations visible. In particular, the widened bf16 paths with
+  Keep all `openForms` limitations visible. In particular, the widened bf16 paths with
   intermediate flushes still need a contract before any claim relying on those flushes.
 
 ## Section E and safety
@@ -114,7 +117,19 @@ Run commands from the relevant clone root. [CI](../../.github/workflows/ci.yml) 
 and discovery, and runs the matrix with 12 jobs and two Lean threads. The Release handoff script exits immediately.
 The local Release checks are `lake build`, the bridge command below and
 `bash ../../verifykit/preflight.sh phase29 Release`. The logs are under `.build/phase29/Release-*.log`.
-The preflight samples check the shared tools only. No second D run is requested.
+The preflight samples check the shared tools only. No second local D run is requested.
+
+The CI artifact is named `phase29-<run_id>-<run_attempt>`. Extract it under
+`.build/phase29-ci/` to follow the evidence paths. Its `ledger.json` joins the logs
+and retained reports with [accept.py](accept.py). The join checks the checker identity,
+the 1,924 named keys, the AMDGPU targets and demonstrations, coverage by opcode,
+the outcome of each referenced test and the independent replay of every indexed claim.
+It writes current group and subcase results, the commit and run identity, and the numerator
+and denominator of strict replay. A missing mandatory record fails the join.
+Use `observations` for individual theorems and inputs, `claims` for snapshots, manifests
+and strict outputs, `measurements` for comparison and cost, and `logs/jobs` for the actual
+test list. Preserve the artifact with the release. The checked-in ledger remains the
+pre-CI record. A successful matrix still needs the release decision.
 
 ```sh
 arith=/home/nod/lean-migration-4.37.0/lean-rj-arith
@@ -142,6 +157,13 @@ The separate AArch64 `arm-new` and `arm-wrong` captures with `new.again` and `wr
 also have a proof and refutation respectively. Their bytes differ from the later frozen arm pair.
 They supply no replay credit for those hashes. The regression scope is AMDGPU.
 
+For 29D11, `test_float_release.Production.test_passes_and_demonstrations` checks the seeds
+with `GMIR_LLC`. The compiler pinned by `GMIR_TEST_FLOAT_LLC` reproduces the actual pass
+outputs and verifies both sides, including the mutants. The test compares the bytes to the frozen
+hashes and the verdicts to the recorded expectations. It runs a separate strict replay for
+each pair under library isolation and checks each function, theorem, input and assumption.
+The AArch64 checks cover only the inventory. The same method covers all five demonstrations.
+
 ## Workload and cost
 
 The 81 historical pairs under `/home/nod/gmir/p2-work/corpus5` match the input hashes of
@@ -161,8 +183,19 @@ The dependency is used by the bridge only. Production adds no Lake package.
 [Performance measurement](performance.py) specifies the small integer, cold, warm, partial edit and
 strict replay cases. D stopped before the comparable candidate timings and peak RSS.
 The archived demonstration times below include neither a controlled cache state nor a process RSS measurement.
-No speedup or percentile follows from them. The CI matrix runs tests and does not invoke the standalone
-capture, comparison, ledger or performance scripts.
+No speedup or percentile follows from them.
+
+`test_float_release.Production.test_workload_and_cost` runs in the serial part of the matrix.
+The [compressed fixture](workload.json.xz) is XZ-compressed JSON. It contains the 162
+unchanged LLVM AMDGPU snapshots from `corpus5`, their predecessor hashes and comparison
+fields, the run counters and the small integer inputs. The paths in the LLVM module
+headers are literal capture bytes. No checkout at those paths is required.
+The test checks the fixture digest, uses the existing measurement and comparison programs
+and requires a strict replay for each output with evidence. See `measurements/changes.csv`
+for the changes by function, `denominators.json` for both scopes and `perf/runs.json`
+for seconds and peak KiB per command. CI also retains the build time and peak KiB in
+`build.txt`. This measurement uses the ordinary CI build. The arithmetic bridge remains
+outside the product build.
 
 ## Focused checks and demonstrations
 
@@ -197,19 +230,36 @@ The memory pair reads two bytes from address space 1 in both programs under the 
 | joined, `add_zero_lane_two` | REFUTED. Lane 2 alone changes from `0x00000000` to `0x80000000`. |
 | joined, `fuse_load_f32_f16` | PROVED. An extending load preserves the narrow access and the resulting register. |
 
-## Release review register
+## Resolved deferred findings
 
 The collector owns `.build/phase29/fixes.md`. The following dispositions refer to its Release snapshot.
 The original register remains unchanged.
 
-| ID | Source and effect | Required action or evidence |
+| ID | Change | Evidence |
 | --- | --- | --- |
-| F29-141 | `symbolic_memory.query` excludes nonempty frames before either `Entry` path. `region_memory_search.refutation` passes `frame_extents` to `World` for integer frames. | Reconcile the original diagnosis with this guard. The two indicated constructors cannot receive a framed request through that caller. FP frames still have no fallback there. |
-| F29-142 | `test_memory.AddressEnd.test_frame_read_extent` forces the `off_path` witness into a one-byte frame with alignment four. Current strict replay rejects it. | The same narrow target access alone cannot justify extra source bytes. Retain rejection unless the executed source extent is established or a separate sound cancellation rule is proved. |
-| F29-143 | `region_memory.render_refutation` refuses an incomplete frame block with FP, an intermediate proof or large choices. | Cover all source choices in the additional extent obligation before allowing these witnesses. The original target permissions must remain unchanged. |
-| F29-144 | The frame regression covers offset zero. | Add kernel checks for a dynamic offset and two alignments on one frame, including a path avoiding its tail. |
-| F29-145 | `test_flags.py` accepts PROVED for VALID. The four cases are `wide_read_aligned`, `vector_new_range`, `merge_load_beyond` and `merge_load_hole`. | Require UNKNOWN in the load, form and resize tables and in the strict comparison. Preserve the short-access refutations. |
+| F29-141 | The ordinary array query rejects frames before constructing an entry. The integer fallback constrains the source in `World`. The FP fallback now models unobserved frame bytes and permissions in `joint`. | `AddressEnd.test_frame_read_extent` requires the direct rejection and checks `off_path` and `float_tail` with `$vgpr6 = 0`. |
+| F29-142 | A shared narrow access admits a returning witness only with the second obligation below. | `same_tail` is refuted and `same_tail_copy` proved. The `only_tail` pair separates the results only on the branch with the shared read. |
+| F29-143 | The extent check uses the original source before lowering choices. [The symbolic check](../../GMIR/FPMemoryRefute.lean) covers every choice in each idle environment. | `float_tail` and `through_tail` have returning witnesses. The latter requires an intermediate proof for a 24-bit choice. |
+| F29-144 | A dynamic byte offset and two alignments on the same frame each require a path avoiding the incomplete block. | `dynamic_tail` and `two_alignments` take the bypass. Forcing the latter into the source-only tail fails strict replay. |
+| F29-145 | The load, form and resize tables require UNKNOWN for `wide_read_aligned`, `vector_new_range`, `merge_load_beyond` and `merge_load_hole`. | `test_flags.Pairs.test_verdicts_and_strict_replay` checks the row and strict claim and excludes function verdicts. The short-access controls retain their refutations. CI pending. |
 | F29-146 | The bridge proof used a deprecated Lean name. | Replaced it with `ite_eq_right`. The bridge checks against `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914` with only `propext`, `Classical.choice` and `Quot.sound`. |
+| F29-147 | Removed the stale D dependency in the float family. | The family and ledger now name the intermediate bf16 flush limitation. |
+| F29-148 | Separated the general split and fusion limit from the four shared-choice refutations. | [Fused operations](fused.md) and `test_float_joined.Joined.test_repeated_fmad_source`. |
+| F29-149 | The workflow generates a run-specific ledger with current counts. | `accept.py --ci .build/phase29-ci` after the matrix. CI pending. |
+| F29-150 | The matrix now includes the workload and cost comparison with frozen inputs. | `test_float_release.Production.test_workload_and_cost` and the build measurement. CI pending. |
+| F29-151 | The workflow archives the index and underlying evidence in one artifact. | [CI](../../.github/workflows/ci.yml) retains the data by run and attempt. CI pending. |
+| F29-152 | Recorded the narrow `guarded_phi` gap in `openForms`. | `test_region_convert.Contexts.test_a_guarded_trip_has_no_wrong_verdict` checks `route-mismatch`. |
+
+The focused [frame method](../../tests/test_memory.py) passed on this patch. Each memory claim
+assumes no interference by another agent. The v2 schema now accepts the same specific
+`readExtent` value as v1, so a conditional refutation can name its alignment assumption.
+The contract and proof of the original pair retain the declared object sizes.
+Normally the additional kernel check requires all source executions to return with the
+incomplete tail removed. For identical stated accesses with a returning target, the
+checker can instead require a second refutation with the same witness and complete
+aligned blocks. The layout check reserves disjoint padding within the private address
+limit. Lean checks the stated accesses, divisibility of the frame sizes and both refutations.
+The original check prevents either execution from relying on the extra bytes.
 
 ## Findings and trust
 

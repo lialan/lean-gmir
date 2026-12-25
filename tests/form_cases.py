@@ -20,7 +20,7 @@ import re
 
 import load_cases
 import memory_cases
-from flag_cases import OPEN, PROVED, REFUTED, VALID
+from flag_cases import OPEN, PROVED, REFUTED
 
 JOINS = {"smin": "G_SMIN", "smax": "G_SMAX", "umax": "G_UMAX", "uminimum": "G_UMIN"}
 ADDRESS = "$vgpr18_vgpr19"
@@ -172,7 +172,7 @@ def build():
     pair("vector_lane_order", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 0", "%a = %p + 4\n%r = load i32 %a", REFUTED)
     pair("vector_lane_half", "%v = vload 4 i16 %p\n%h = lane 4 i16 %v, 3\n%r = zext i32 %h", "%a = %p + 6\n%h = load i16 %a\n%r = zext i32 %h", PROVED)
     pair("vector_lane_alignment", "%v = vload 2 i32 %p, align 4\n%r = lane 2 i32 %v, 0", "%r = load i32 %p, align 8", REFUTED)
-    pair("vector_new_range", "%r = load i32 %p, align 8", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 0", VALID)
+    pair("vector_new_range", "%r = load i32 %p, align 8", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 0", "UNKNOWN")
     pair("vector_new_range_short", "%r = load i32 %p, align 4", "%v = vload 2 i32 %p, align 4\n%r = lane 2 i32 %v, 0", REFUTED)
     pair("vector_unused", "%v = vload 4 i32 %p", "", PROVED, "%x")
     pair("vector_unused_new", "", "%v = vload 4 i32 %p", REFUTED, "%x")

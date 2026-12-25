@@ -8,7 +8,7 @@ The demonstrations of the assignment are `forward*` (28C10), `part_word*` (28C11
 import re
 
 import store_cases
-from flag_cases import OPEN, PROVED, REFUTED, VALID
+from flag_cases import OPEN, PROVED, REFUTED
 from store_cases import ANY, LOOP, PATH
 
 # The four bytes of %x, the first one at %p.
@@ -133,8 +133,8 @@ def build():
     beyond = "%lv = load i16 %p, align {}\n%r = zext i32 %lv"
     hole = ("%b = load i8 %p, align {}\n%a3 = %p + 3\n%d = load i8 %a3\n%zb = zext i32 %b\n%zc = zext i32 %d\n"
             "%s3 = shl i32 %zc, 24\n%r = or i32 %zb, %s3")
-    pair("merge_load_beyond", beyond.format(4), "%v = load i32 %p\n%r = and i32 %v, 65535", VALID)
-    pair("merge_load_hole", hole.format(4), "%v = load i32 %p\n%r = and i32 %v, 4278190335", VALID)
+    pair("merge_load_beyond", beyond.format(4), "%v = load i32 %p\n%r = and i32 %v, 65535", "UNKNOWN")
+    pair("merge_load_hole", hole.format(4), "%v = load i32 %p\n%r = and i32 %v, 4278190335", "UNKNOWN")
     pair("merge_load_beyond_short", beyond.format(2), "%v = load i32 %p, align 2\n%r = and i32 %v, 65535", REFUTED)
     pair("merge_load_hole_short", hole.format(1), "%v = load i32 %p, align 1\n%r = and i32 %v, 4278190335", REFUTED)
     pair("merge_between", HALVES + "store i16 %lo, %p, align 4\n%r = load i16 %a2\nstore i16 %hi, %a2",

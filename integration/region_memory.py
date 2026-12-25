@@ -1358,7 +1358,7 @@ def read_blocks(source):
 
 
 def frame_extents(source, frames):
-    """Sufficient source permissions for an additional allDoneB check.
+    """Sufficient source permissions for an additional check of all source returns.
 
     The frame base is aligned to each access. Every aligned load therefore
     fits a whole block, except possibly in the final partial block. Exclude
@@ -1371,6 +1371,73 @@ def frame_extents(source, frames):
             if offset is None or offset + e["align"] > sizes[name]:
                 sizes[name] -= sizes[name] % e["align"]
     return [dict(f, size=sizes[f["object"]]) for f in frames]
+
+
+def shared_frame_padding(sides, frames):
+    """A second contract for a returning witness with unchanged stated accesses.
+
+    Reserve the padding implied by each frame alignment. The real claim still uses
+    the exact object sizes, so neither execution may rely on a padding byte.
+    """
+    if sides["old"].stated() != sides["new"].stated():
+        return None
+    padded = []
+    for frame in frames:
+        align = region_pointer.described(frame["object"])[3]
+        padded.append(dict(frame, size=-(-frame["size"] // align) * align))
+    return padded
+
+
+def extent_lines(sides, memory, inputs, witness, traps):
+    """Extra kernel obligations, never a substitute for refuting the original pair."""
+    frames = frame_extents(sides["old"], memory["frames"])
+    if frames == memory["frames"]:
+        return []
+    padded = shared_frame_padding(sides, memory["frames"]) if traps == "false" else None
+    out = []
+    if padded:
+        # A padding byte must be available, not another object or a private allocation.
+        spans = []
+        for f in padded:
+            base = inputs[f["object"]] & -region_pointer.described(f["object"])[3]
+            end = base + f["size"]
+            if (end > region_pointer.LIMIT or any(base < b and a < end for a, b in spans)
+                    or any(s == 5 and base < a + n and a < end for s, a, n, _ in witness["rows"])):
+                padded = None
+                break
+            spans.append((base, end))
+    blocks = sides["old"].blocks
+    if (not padded and not sides["old"].FLOATS and "through" not in witness
+            and not region_unread.unread(blocks) and not region_unread.large(blocks, CHOICE_BITS)):
+        restricted = lean_contract(dict(memory, frames=frames))
+        return [f"theorem extent : old.allDoneB (fun _ => true) witness.fuel "
+                f"(MemoryProgram.init (witness.entry {restricted})) = true := {DECIDE}"]
+
+    # The symbolic memory checker covers large choices without enumeration.
+    # Compile the integer embedding back to the very same Lean program.
+    def program(name):
+        if sides[name].FLOATS:
+            return name
+        from region_float_memory import FPMemoryProgram
+        text = FPMemoryProgram.lean(sides[name])
+        out.extend([f"def {name}FP : FPMemoryProgram := {text}",
+                    f"theorem {name}_same : {name}FP.at .none = {name} := rfl"])
+        return name + "FP"
+
+    old = program("old")
+    if padded:
+        new = program("new")
+        out.extend(["theorem sameAccesses : oldStated = newStated := rfl",
+                    f"def padded : MemoryContract := {lean_contract(dict(memory, frames=padded))}",
+                    "theorem fullBlocks : (oldStated.flatten.all fun row => match row.1.place with"
+                    " | .space _ => true | .frame k _ => match padded.frames[k]? with"
+                    " | none => false | some f => f.size % row.1.align == 0) = true := " + DECIDE,
+                    f"theorem extent : {old}.RefutedIdle padded {new} := "
+                    f"FPMemoryProgram.refuted_of_refutes (w := witness) (trap := false) {DECIDE}"])
+    else:
+        out.extend([f"def restricted : MemoryContract := {lean_contract(dict(memory, frames=frames))}",
+                    f"theorem extent : {old}.returnsWithin restricted witness = true := {DECIDE}"])
+    return out
 
 
 def readable_blocks(rows, blocks):
@@ -1531,17 +1598,8 @@ def render_refutation(graphs, inputs, ends, witness, request):
             "refutation permissions")
     require(readable_blocks(witness["rows"], read_blocks(sides["old"])), "source load alignment permissions")
     require_frames(graphs, inputs, witness["rows"])
-    frames = frame_extents(sides["old"], memory["frames"])
-    extent = []
-    if frames != memory["frames"]:
-        # Only remove permissions. A defined execution here takes exactly
-        # the same steps on the original frame. Never restrict the target.
-        if sides["old"].FLOATS or "through" in witness or region_unread.large(sides["old"].blocks, CHOICE_BITS):
-            raise Unsupported("over-aligned frame load needs an object extent")
-        restricted = lean_contract(dict(memory, frames=frames))
-        extent = [f"theorem extent : old.allDoneB (fun _ => true) witness.fuel "
-                  f"(MemoryProgram.init (witness.entry {restricted})) = true := {DECIDE}"]
     ranges, traps = range_lines(sides), str(ends["new"]["kind"] == "undefined").lower()
+    extent = extent_lines(sides, memory, inputs, witness, traps)
     claim = statement(memory, "RefutedInRange") if ranges else "¬ " + statement(memory)
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
     binding = lean_entry(request, "witness.regs")
@@ -1551,7 +1609,7 @@ def render_refutation(graphs, inputs, ends, witness, request):
         require("through" not in witness, "memory witness")
         claim = statement(memory, "RefutedIdle", "FPMemoryProgram")
         return "\n".join([*HEAD, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
-                          *binding, region_float_memory.refutation(traps), "end Memory", TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
+                          *binding, *extent, region_float_memory.refutation(traps), "end Memory", TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     source, more = between(witness["through"], graphs, sides, memory, request, bool(ranges)) if "through" in witness \
         else (sides["old"], [])

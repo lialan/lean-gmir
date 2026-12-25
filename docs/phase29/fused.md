@@ -140,9 +140,10 @@ These forms get no verdict.
   - `G_FMINNUM_IEEE` and `G_FMAXNUM_IEEE` have no complete path.
 
   `G_FCANONICALIZE` of `bf16` has a limit of the same kind.
-- A split or a fusion of `G_FMAD`, if its product and its sum read one register of `IMPLICIT_DEF` (`nondeterministic-value`). The
-  split is wrong and the fusion is correct. The product finds neither, because a selected value is not a known operand of the
-  refutation test and no rule makes two choices equal. If only one of the two steps reads the register, there is a proof.
+- General split and fusion of `G_FMAD` when the product and sum read the same `IMPLICIT_DEF` remain limited.
+  Two instructions can select different values. One instruction shares the choice.
+  For the [four F29-102 cases](acceptance.md#shared-source-choice), a bound on the rounded square
+  and sum refutes replacement by −1. This covers scalar and two-lane f32 in both tested environments.
 - `fma x, 1, z` and `x + z`, and operands in another order. The set of extra NaN payloads can depend on the opcode and on the order.
 - An undef operand (`fp-undef-operand`), and a type without a format (`fp-format-unknown`).
 - A memory proof requiring selection of a flagged result across sites.

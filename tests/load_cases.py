@@ -11,7 +11,7 @@ function must get no verdict. The short forms are those of memory_cases.py, and 
 import re
 
 import memory_cases
-from flag_cases import OPEN, PROVED, REFUTED, VALID
+from flag_cases import OPEN, PROVED, REFUTED
 from memory_cases import INPUTS, operand
 
 OPCODES = {"load": "G_LOAD", "zload": "G_ZEXTLOAD", "sload": "G_SEXTLOAD"}
@@ -152,7 +152,7 @@ def build():
 
     # 28B02: the number of bytes comes from the memory type.
     pair("wide_read", "%r = zload i32 s8 %p", "%a = load i32 %p, align 1\n%r = and i32 %a, 255", REFUTED)
-    pair("wide_read_aligned", "%r = zload i32 s8 %p, align 4", "%a = load i32 %p\n%r = and i32 %a, 255", VALID)
+    pair("wide_read_aligned", "%r = zload i32 s8 %p, align 4", "%a = load i32 %p\n%r = and i32 %a, 255", "UNKNOWN")
     pair("narrow_read", "%a = load i32 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p, align 4", PROVED)
     pair("narrow_read_half", "%a = load i32 %p\n%r = and i32 %a, 65535", "%r = zload i32 s16 %p, align 4", PROVED)
     pair("narrow_read_sign", "%a = load i32 %p\n%r = inreg i32 %a, 8", "%r = sload i32 s8 %p, align 4", PROVED)

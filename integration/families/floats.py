@@ -15,7 +15,8 @@ integration/float_ops.py has the three operations with an expression of their ow
 * G_FMA and the eight minimum and maximum operations also have a site (float_wide.py). The key of a minimum or maximum operation
   names its modes, as in `G_FMINNUM:f32:preservesign:preservesign`. The pin does not say if the operation obeys them (the open point
   `flush-minmax` of docs/phase29/forms.json), so a claim holds for both readings. In `bf16` the legalizer makes three steps with
-  three flushes, so another mode is refused there (WAITS FOR 29-D). The other formats use FPModed for arithmetic and G_FMA.
+  three flushes, so another mode is refused there (see openForms in docs/phase29/ledger.json).
+  The other formats use FPModed for arithmetic and G_FMA.
 * G_FMAD is G_FMUL and then G_FADD, with one rounding each (GenericOpcodes.td, `LegalizerHelper::lowerFMad`). So it becomes these
   two instructions (`fmad_steps` in GMIR/FPWideRules.lean). They read a register without a value one time: `ChoiceProgram.uses` in
   region_choice.py gives the sum the value that the product selected.
@@ -275,7 +276,7 @@ FAMILY = Family(
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
            "test_float_minmax", "test_fastmath", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory",
-           "test_float_joined", "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
+           "test_float_joined", "test_float_release", "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
            "tests/RegionFloatUnary.lean", "tests/RegionFloatMemory.lean", "tests/RegionFused.lean", "tests/RegionFastMath.lean"),
     document="docs/families/floats.md",

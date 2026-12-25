@@ -628,18 +628,60 @@ class AddressEnd(unittest.TestCase):
         def branch(result):
             return short(memory_cases.lines(memory_cases.BRANCH.format(before=f"%r = {result}", inside=inside), framed=True))
 
-        texts = [memory_cases.module({"padded": body, "short_frame": short(body), "off_path": branch(value)})
-                 for body, value in ((old, 1), (new, 0))]
+        import symbolic_memory
+        graphs, request = documents("off_path", branch(1), branch(0))
+        self.assertTrue(request["memory"]["frames"])
+        self.assertEqual(symbolic_memory.refute(graphs, request, budget=50000)["status"], "unsupported")
+
+        def framed(code):
+            return short(memory_cases.lines(code, framed=True))
+
+        def guarded(before, access):
+            return framed(memory_cases.BRANCH.format(before=before, inside=access))
+
+        # The unchanged load has a separating return even with the entire
+        # aligned block present. The other pairs must avoid the tail.
+        dynamic = "%a = %s + %y\n" + inside.replace("%s(p5)", "%a(p5)")
+        both = inside + "\n" + inside.splitlines()[1].replace("%v:", "%w:").replace("align 4", "align 8")
+        fp = "%fval:_(f32) = G_FCONSTANT float 1.000000e+00\n%canon:_(f32) = G_FCANONICALIZE %fval\n"
+        masked = ("%u:_(i32) = G_LOAD %p(p1) :: (load (s8), addrspace 1)\n%mask = 255\n"
+                  "%r:_(i32) = G_AND %u, %mask")
+        signed = "%r:_(i32) = G_SEXTLOAD %p(p1) :: (load (s8), addrspace 1)"
+        pairs = dict(padded=(old, new), short_frame=(short(old), short(new)), off_path=(branch(1), branch(0)),
+                     only_tail=(guarded("%r:_(i32) = G_ZEXT %i(i1)", inside), branch(0)),
+                     same_tail=(framed(inside + "\n%r = 1"), framed(inside + "\n%r = 0")),
+                     same_tail_copy=(framed(inside + "\n%r:_(i32) = COPY %v"), framed(inside.replace("%v:", "%r:"))),
+                     dynamic_tail=(guarded("%r = 1", dynamic), guarded("%r = 0", init)),
+                     two_alignments=(guarded("%r = 1", both), guarded("%r = 0", init)),
+                     float_tail=(guarded(fp + "%r = 1", inside), guarded(fp + "%r = 0", init)),
+                     through_tail=tuple(framed(memory_cases.BRANCH.format(before="", inside=access).replace(
+                         "ret", result + "\nret")) for access, result in ((inside, masked), (init, signed))))
+        texts = [memory_cases.module({name: pair[k] for name, pair in pairs.items()}) for k in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp:
             rows, replayed = run_legal(Path(tmp) / "frame", texts)
-            # Force the witness through the load. The return values still
-            # differ, but the read extent is no longer justified.
-            evidence, = Path(tmp).glob("frame/out/evidence/*-off_path")
-            edit(evidence, "refutation.json", lambda d: d["inputs"].update({"$vgpr6": 1}))
+            through, = Path(tmp).glob("frame/out/evidence/*-through_tail/refutation.json")
+            self.assertTrue(json.loads(through.read_bytes())["memory"]["through"]["sites"])
+            # Provide fuel and choices for all three blocks and a defined byte.
+            def take_branch(d):
+                d["inputs"].update({"$vgpr6": 1, "$vgpr4": 0})
+                d["memory"]["fuel"] = 3
+                d["memory"]["coins"].insert(1, [0] * 8)
+
+            # The source alone reads the tail. Resealing the inputs cannot
+            # justify the missing bytes, even though the returns differ.
+            evidence, = Path(tmp).glob("frame/out/evidence/*-two_alignments")
+            edit(evidence, "refutation.json", take_branch)
             reseal(evidence)
             with self.assertRaisesRegex(region_replay.proof.Rejected, "Lean did not confirm"):
                 region_replay.strict(evidence)
         manifests = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in replayed}
+        self.assertEqual(rows.keys(), pairs.keys())
+        for name in ("only_tail", "same_tail", "same_tail_copy", "dynamic_tail", "two_alignments", "float_tail", "through_tail"):
+            expected = "PROVED" if name == "same_tail_copy" else "REFUTED"
+            self.assertEqual((rows[name]["status"], manifests[name]["function"]["status"]), (expected, expected), rows[name])
+            if name in ("dynamic_tail", "two_alignments", "float_tail", "through_tail"):
+                self.assertEqual(manifests[name]["function"]["inputs"]["$vgpr6"], 0)
+        self.assertNotEqual(manifests["only_tail"]["function"]["inputs"]["$vgpr6"], 0)
         unanswered(self, rows["short_frame"], manifests["short_frame"])
         self.assertEqual(rows["off_path"]["status"], "REFUTED", rows["off_path"].get("reason"))
         self.assertEqual(manifests["off_path"]["function"]["inputs"]["$vgpr6"], 0)

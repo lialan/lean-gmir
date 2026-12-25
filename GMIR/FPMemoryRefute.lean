@@ -640,6 +640,20 @@ theorem symOldMemory_ok {env : FPEnv} (idle : env.Idle) {p : FPMemoryProgram} {a
 /-- The bytes of a memory without a symbolic bit. -/
 def symBytes (m : MemoryState) : SMem := fun st a => SVal.ofValue (m.bytes st a)
 
+/-- Check the original source under reduced frame permissions, including all choices
+    before any removal of unused results or replacement of large choices. -/
+def FPMemoryProgram.returnsWithin (p : FPMemoryProgram) (C : MemoryContract) (w : MemoryWitness) : Bool :=
+  let m := entryMemory C w.rows w.cells
+  symOldMemory p m.access [] (fun _ => true) w.fuel 0 (symEntry w.regs) (symBytes m) 1
+
+theorem FPMemoryProgram.returnsWithin_sound {p : FPMemoryProgram} {C : MemoryContract} {w : MemoryWitness}
+    {env : FPEnv} (idle : env.Idle) (h : p.returnsWithin C w = true) :
+    (p.at env).AllDone (fun _ => True) w.fuel (MemoryProgram.init (w.entry C)) := by
+  have mem : MemOK [false] (entryMemory C w.rows w.cells).access (symBytes (entryMemory C w.rows w.cells))
+      (entryMemory C w.rows w.cells) := ⟨rfl, fun _ _ => SVal.ofValue_holds _ _⟩
+  exact symOldMemory_ok idle (ρ0 := [false]) (P := fun _ => True) (fun _ _ _ _ _ _ _ _ => trivial)
+    (x := ⟨entryRegs w.regs, _⟩) (.refl _) (symEntry_ok w.regs) mem h
+
 /-- The end of the run of the new side is undefined behavior (`true`) or a return (`false`). For the report. -/
 def SEnd.endsUndefined : SEnd → Bool
   | .undef => true

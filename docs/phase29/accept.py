@@ -4,6 +4,7 @@ from importlib import import_module
 from pathlib import Path
 import json
 import math
+import os
 import re
 import sys
 
@@ -42,16 +43,16 @@ def expected():
         yield ("core", name), (mapping[name], "PROVED" if pair[2] else "REFUTED")
 
 
-def index(doc, cases, directory, manifests, module, expected, seen, segment=None):
+def index(doc, cases, directory, manifests, module, expected, seen, segment=None, *, times=None):
     report = load(directory / "report.json")
     rows = report["functions"]
     hashes = [report[s]["sha256"] for s in ("base", "head")]
     sides = [bodies(directory / "snapshots" / sha, sha) for sha in hashes]
     again = {Path(m["evidence"]).name.split("-", 1)[1]: m for m in manifests}
     check(len(again) == len(manifests) and again.keys() <= rows.keys(), directory)
-    if segment is None:
+    if times is None and segment is None:
         times = [float((directory.parent / "seconds").read_text())]
-    else:
+    elif segment is not None:
         metadata = [segment / (module + suffix) for suffix in (".json", ".replay.json")]
         check(all(p.is_file() for p in metadata), ("missing capture timing", module))
         times = [load(p)["seconds"] for p in metadata]
@@ -63,6 +64,7 @@ def index(doc, cases, directory, manifests, module, expected, seen, segment=None
         verdict = row["status"]
         m = again.get(name, {})
         item = dict(module=module, function=name, batchSeconds=seconds, actual=verdict, reason=row.get("reason"),
+                    assumptions=row.get("assumptions"), direction=row.get("direction"),
                     target=report["base"]["subtargets"].get(name), triple=report["base"]["triple"],
                     inputs=hashes, output=str(directory),
                     opcodes=sorted({op for side in sides for line in side.get(name, [])
@@ -76,7 +78,8 @@ def index(doc, cases, directory, manifests, module, expected, seen, segment=None
             seen.add(key)
         if verdict in ("PROVED", "REFUTED"):
             f, g = row["function"], m.get("function") or {}
-            check(m.get("status") == "ACCEPTED" and row["scope"] == "Function"
+            check(m.get("status") == "ACCEPTED" and row["scope"] == "Function" and f["theorem"]
+                  and row["direction"] == "new_refines_old" and row.get("assumptions") == g.get("assumptions")
                   and f["status"] == m["claim"]["status"] == g["status"] == verdict
                   and f["theorem"] == g["theorem"] and f.get("inputs") == g.get("inputs"), key)
             evidence = directory / "evidence" / Path(m["evidence"]).name
@@ -106,6 +109,78 @@ def verify_tests(cases, logs):
     print(len(required), "FP methods, all passed", flush=True)
 
 
+def target_cases(doc, want, name, verdicts):
+    for n, status in verdicts.items():
+        refs = [r for demo in doc["demonstrations"] if demo["pair"] == name and n in demo["functions"] for r in demo["cases"]]
+        if name not in ("scalar", "joined"):
+            refs += ["29D11.replay", "29D11." + {"trip": "combiner", "mad": "legalizer", "arm": "other_target"}[name.split("-")[0]]]
+            if name.endswith("-wrong"):
+                refs.append("29D11.mutant")
+        want[name, n] = refs, status
+
+
+def record_ci(work):
+    """Read this CI run only. Build the artifact beside the reports, never in the source tree."""
+    import proof
+    import report
+
+    doc = load(HERE / "ledger.json")
+    cases = {k + "." + c: v for k, i in doc["items"].items() for c, v in i["cases"].items()}
+    check(len(doc["items"]) == 58 and len(cases) == 216, "scope")
+    verify_tests(cases, work / "logs")
+    doc["observations"] = []
+    want, seen = dict(expected()), set()
+    targets = load(HERE / "targets.json")
+    for name, verdicts in targets["expected"].items():
+        if name not in ("arm", "arm-wrong"):
+            target_cases(doc, want, name, verdicts)
+    for directory in sorted((work / "claims").iterdir()):
+        module = directory.name.rsplit("-", 1)[0]
+        if module.startswith("release_"):
+            module = module.removeprefix("release_")
+            row = load(directory / "out/report.json")
+            for side, key in (("before", "base"), ("after", "head")):
+                check(row[key]["sha256"] == targets["files"][f"{module}.{side}.mir"], module)
+        index(doc, cases, directory / "out", load(directory / "strict.json"), module, want, seen)
+    check(not want.keys() - seen, sorted(want.keys() - seen))
+    measured = work / "measurements"
+    for kind in ("corpus", "perf"):
+        folder = measured / kind
+        runs = load(folder / "runs.json")["runs"]
+        suffix = ".replay" if kind == "corpus" else "-replay"
+        names = [n for n in runs if not n.endswith(suffix)]
+        check(len(names) == (81 if kind == "corpus" else 4), kind)
+        for name in names:
+            again = name + suffix
+            check(not runs[name]["code"], name)
+            if runs[again]["code"]:
+                check(kind == "corpus" and runs[again]["code"] == 1 and report.nothing_to_replay(folder, name), name)
+                manifests = []
+            else:
+                lines = (folder / (again + ".log")).read_text().splitlines()
+                replay, = [json.loads(x) for x in lines if x.startswith("{")]
+                check(replay["status"] == "ACCEPTED", again)
+                manifests = replay["manifests"]
+            index(doc, cases, folder / name, manifests, kind + "/" + name, want, seen,
+                  times=[runs[n]["seconds"] for n in (name, again)])
+    deps = proof.checker_digest()
+    claims = [r for r in doc["observations"] if r["actual"] in report.BASES]
+    check(claims and all(r["checkerDeps"] == deps for r in claims), "mixed checker dependencies")
+    release = doc["release"]
+    elapsed, peak = (work / "build.txt").read_text().split()
+    release.update(checkerDeps=deps, ci="Matrix passed", decision="Pending release review",
+                   statusRule="Current matrix results. Only archiveCounts and archive refer to prior runs.")
+    release["strict"].update(status="PASS", acceptedOnThisChecker=len(claims), total=len(claims))
+    release["sectionE"]["status"] = "PASS"
+    for group in release["groups"].values():
+        group["status"] = "PASS"
+    doc["finalRun"] = dict(commit=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"],
+                           build=dict(seconds=float(elapsed), peakKB=int(peak)),
+                           attempt=os.environ["GITHUB_RUN_ATTEMPT"], performance=load(measured / "perf/runs.json"),
+                           workload=load(measured / "denominators.json"), changes="measurements/changes.csv")
+    finish(doc, cases, seen, work / "ledger.json")
+
+
 def record(logs, work, inputs, raw, prior, output):
     doc = load(HERE / "ledger.json")
     cases = {k + "." + c: v for k, i in doc["items"].items() for c, v in i["cases"].items()}
@@ -125,16 +200,14 @@ def record(logs, work, inputs, raw, prior, output):
     for name, verdicts in captures.items():
         code, replay = answer(raw / (name + ".replay"))
         check(not code and replay["status"] == "ACCEPTED", name)
-        for n, status in verdicts.items():
-            refs = [r for demo in doc["demonstrations"] if demo["pair"] == name and n in demo["functions"] for r in demo["cases"]]
-            if name not in ("scalar", "joined"):
-                refs += ["29D11.replay", "29D11." + {"trip": "combiner", "mad": "legalizer", "arm": "other_target"}[name.split("-")[0]]]
-                if name.endswith("-wrong"):
-                    refs.append("29D11.mutant")
-            want[name, n] = refs, status
+        target_cases(doc, want, name, verdicts)
         index(doc, cases, raw / name / "out", replay["manifests"], name, want, seen,
               Path(".build/segments/D-comparisons.capture"))
     check(not want.keys() - seen, sorted(want.keys() - seen))
+    finish(doc, cases, seen, output)
+
+
+def finish(doc, cases, seen, output):
     for demo in doc["demonstrations"]:
         check(all((demo["pair"], n) in seen for n in demo["functions"]), demo)
         demo["status"] = "PASS"
@@ -162,4 +235,7 @@ def record(logs, work, inputs, raw, prior, output):
 
 
 if __name__ == "__main__":
-    record(*map(Path, sys.argv[1:]))
+    if sys.argv[1:2] == ["--ci"]:
+        record_ci(Path(sys.argv[2]))
+    else:
+        record(*map(Path, sys.argv[1:]))

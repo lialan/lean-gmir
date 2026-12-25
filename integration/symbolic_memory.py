@@ -62,8 +62,9 @@ class Entry:
 
 
 class Memory:
-    def __init__(self, entry, target):
+    def __init__(self, entry, target, frames=()):
         self.entry, self.target, self.writes = entry, target, []
+        self.frames = frames
         self.defined = 1
 
     def read(self, store, addr):
@@ -77,21 +78,31 @@ class Memory:
     def access(self, regs, effect, reach):
         c = self.entry.c
         aw, size, align = (effect[k] for k in ("aw", "size", "align"))
-        kind, space = effect["place"]
-        if (kind != "space" or space not in region_memory.SPACES or
+        kind, index, *origin = effect["place"]
+        frame = kind == "frame"
+        space = 5 if frame else index
+        if (kind not in ("space", "frame") or space not in region_memory.SPACES or
                 aw != region_memory.SPACES[space][0] or not 0 < size <= 16 or
                 effect["w"] != 8 * size or align <= 0 or align & (align - 1) or
                 effect.get("extend", "none") != "none" or effect["kind"] not in ("load", "store") or
                 space == 4 and effect["kind"] == "store"):
             raise Unsupported("memory effect shape")
-        store = region_bulk.store_of(space)
+        store = 16 + index if frame else region_bulk.store_of(space)
         base, poison = regs.get((aw, effect["addr"]), missing(aw))
         allowed = [-poison, -c.any(base[:align.bit_length()-1])]
+        if frame:
+            start, bad = regs.get((aw, origin[0]), missing(aw))
+            limit = self.frames[index]["size"] - size + 1
+            allowed.extend((-bad, -c.add(base, bits(aw, size - 1))[1]))
+            base = c.add(base, start, sub=True)[0]
+            allowed.append(c.less(base, bits(aw, limit)) if limit > 0 else -1)
         load = effect["kind"] == "load"
         addresses = []
         for i in range(size):
             addr, wrap = c.add(base, bits(aw, i))
             addresses.append(addr)
+            if frame:
+                continue
             _, read, write = self.entry.cell(store, addr)
             permission = c.both(read, -write) if space == 4 else read if load else write
             allowed.extend((-wrap, permission))

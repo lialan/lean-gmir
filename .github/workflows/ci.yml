@@ -53,17 +53,19 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: {persist-credentials: false}
+        with: {fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/prepare
         with: {tests: 'false'}
       - name: Build
         run: |
-          lake build
-          mkdir -p .build
+          mkdir -p .build/phase29-ci
+          /usr/bin/time -f '%e %M' -o .build/phase29-ci/build.txt lake build
           lake env lean tests/Trust.lean > .build/trust.log
           tar -cf - .lake | zstd -q -T0 -o lake.tar.zst
       - uses: actions/upload-artifact@v4
         with: {name: lake, path: lake.tar.zst, retention-days: 2, compression-level: 0}
+      - uses: actions/upload-artifact@v4
+        with: {name: phase29-input-build, path: .build/phase29-ci/build.txt, if-no-files-found: error, retention-days: 2}
 
   gate:
     needs: [llvm, lean]
@@ -92,16 +94,51 @@ jobs:
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: ./.github/actions/prepare
       - name: Run one part of the matrix
+        env:
+          PYTHONPATH: tests:region-core/tests
+          GMIR_PHASE29_EVIDENCE: ${{ github.workspace }}/.build/phase29-ci/claims
         run: |
-          mkdir -p .build
-          PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
+          test -x "$GMIR_LLC"
+          test -x "$GMIR_TEST_FLOAT_LLC"
+          mkdir -p "$GMIR_PHASE29_EVIDENCE"
+          python3 -B -S tests/matrix.py jobs > .build/ci.jobs
           # Heavy groups first, so that each part has the same number of them.
           { grep -- '-heavy ' .build/ci.jobs; grep -v -- '-heavy ' .build/ci.jobs; } | awk 'NR % 16 == ${{ matrix.shard }}' > .build/part.jobs
           test -s .build/part.jobs
-          python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/ci-logs --jobs 4 --timeout 10800
+          python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/phase29-ci/logs --jobs 4 --timeout 10800
+          if [ ${{ matrix.shard }} = 0 ]; then cp .build/ci.jobs .build/phase29-ci/logs/jobs; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase29-input-${{ matrix.shard }}
+          path: .build/phase29-ci/
+          if-no-files-found: error
+          retention-days: 2
       - name: Skipped tests
         if: always()
-        run: grep -hE '\.\.\. skipped' .build/ci-logs/*.log | sort -u || true
+        run: grep -hE '\.\.\. skipped' .build/phase29-ci/logs/*.log | sort -u || true
       - if: failure()
         uses: actions/upload-artifact@v4
-        with: {name: 'logs-${{ matrix.shard }}', path: .build/ci-logs, retention-days: 7}
+        with: {name: 'logs-${{ matrix.shard }}', path: .build/phase29-ci/logs, retention-days: 7}
+
+  evidence:
+    needs: [gate, test]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/prepare
+        with: {tests: 'false'}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: phase29-input-*
+          path: .build/phase29-ci/
+          merge-multiple: true
+      - name: Index Phase 2.9 evidence
+        env:
+          PYTHONPATH: tests:integration:region-core/tests
+        run: python3.13 -B -S docs/phase29/accept.py --ci .build/phase29-ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase29-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/phase29-ci/
+          if-no-files-found: error
