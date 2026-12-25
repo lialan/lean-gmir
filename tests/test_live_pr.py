@@ -1,3 +1,4 @@
+import difflib
 import json
 from pathlib import Path
 import sys
@@ -338,10 +339,50 @@ body: |
         item = dict(FILE, status="modified", additions=1,
                     patch=f"@@ -{line} +{line} @@\n-name: old\n+name: other")
         self.assertEqual(list(live_pr.changed_functions(item, text)), ["other"])
+        last = text.rstrip().splitlines()
+        renamed = dict(item, status="renamed", patch=item["patch"] +
+                       f"\n@@ -{len(last)} +{len(last)} @@\n-... \n+...\n\\ No newline at end of file",
+                       additions=2)
+        self.assertEqual(list(live_pr.changed_functions(renamed, text.rstrip())), ["other"])
         with self.assertRaisesRegex(ValueError, "diff disagrees"):
             live_pr.changed_functions(item, text.replace("other", "new"))
         with self.assertRaisesRegex(ValueError, "incomplete file diff"):
             live_pr.changed_functions(dict(item, additions=2), text)
+
+    def test_document_changes(self):
+        def select(old, new):
+            delta = list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm=""))[2:]
+            item = dict(FILE, status="modified", patch="\n".join(delta),
+                        additions=sum(s.startswith("+") for s in delta),
+                        deletions=sum(s.startswith("-") for s in delta))
+            return list(live_pr.changed_functions(item, new))
+
+        first = MIR[MIR.index("---"):].replace("identity", "peach")
+        second = first.replace("peach", "plum").rstrip()
+        pair = first + second
+        self.assertEqual(select(first, pair), ["plum"])
+        self.assertEqual(select(second, pair), ["peach"])
+        self.assertEqual(select(pair, pair.replace("...\n", "\n# ordinary note\n...\n\n")), [])
+        self.assertEqual(select(pair, pair.replace("CHECK: liveins", "CHECK: changed", 1)), ["peach"])
+        custom = MIR.replace("FileCheck %s", "FileCheck %s --check-prefix=ALT").replace("CHECK", "ALT")
+        self.assertEqual(select(custom, custom.replace("ALT: liveins", "ALT: changed")), ["identity"])
+        self.assertEqual(select(pair, pair.replace("plum", "pear")), ["pear"])
+        self.assertEqual(select(pair, pair.replace("    RET_ReallyLR implicit $w0\n", "", 1)), ["peach"])
+        self.assertEqual(select(pair, pair.replace("    ; CHECK: liveins: $w0\n", "", 1)), ["peach"])
+        with self.assertRaisesRegex(ValueError, "deleted.*peach"):
+            select(pair, second)
+        with self.assertRaisesRegex(ValueError, "duplicate MachineFunction"):
+            select(pair, pair.replace("plum", "peach"))
+        ir = '--- |\n  define void @fruit() { ret void }\n...\n'
+        self.assertEqual(select(ir + pair, ir.replace("fruit", "tree") + pair), [])
+        self.assertEqual(select(pair, pair.replace("COPY $w0", "COPY $w1").replace("\n", "\r\n")),
+                         ["peach", "plum"])
+
+    def test_truncated_hunk(self):
+        item = dict(FILE, status="modified", additions=1, deletions=0,
+                    patch="@@ -1,1 +1,2 @@\n+" + MIR.splitlines()[0])
+        with self.assertRaisesRegex(ValueError, "incomplete file diff"):
+            live_pr.changed_functions(item, MIR)
 
     def test_incomplete_checks(self):
         lines = gisel.functions(MIR.replace("CHECK-NEXT", "CHECK", 1), "dump")

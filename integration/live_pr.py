@@ -20,42 +20,89 @@ from mir import REGISTER, TYPE
 from worker import digest, require
 
 
-def changed_lines(item, text):
-    if item["status"] == "added":
-        return None
+def file_changes(item, text):
+    """Validate both hunk ranges and recover the old lines with surviving head coordinates."""
     require(item.get("patch"), "missing file diff")
-    lines = text.splitlines()
-    changed = set()
-    deleted = 0
-    pos = 0
+    lines = gisel.yaml_breaks(text).split("\n")
+    if not lines[-1]:
+        lines.pop()
+    added, old = set(), []
+    pos = 1
+    old_left = new_left = 0
     for line in item["patch"].splitlines():
-        if m := re.match(r"@@ -[\d,]+ \+(\d+)(?:,\d+)? @@", line):
-            pos = int(m[1])
-        elif line.startswith("-"):
-            deleted += 1
-        elif line.startswith((" ", "+")):
-            require(0 < pos <= len(lines) and lines[pos-1] == line[1:], "diff disagrees with head")
-            if line.startswith("+"):
-                changed.add(pos)
-            pos += 1
-    require(len(changed) == item["additions"] and deleted == item.get("deletions", deleted), "incomplete file diff")
-    return changed
+        if m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+            require(old_left == new_left == 0, "incomplete file diff")
+            old_left, new_left = int(m[2] or 1), int(m[4] or 1)
+            start = int(m[3]) + (new_left == 0)
+            require(pos <= start <= len(lines)+1, "invalid diff range")
+            old.extend((i, lines[i-1]) for i in range(pos, start))
+            require(len(old)+1 == int(m[1]) + (old_left == 0), "inconsistent diff ranges")
+            pos = start
+        elif line == r"\ No newline at end of file":
+            continue
+        else:
+            require(line.startswith((" ", "+", "-")), "invalid diff line")
+            if line[0] != "+":
+                old.append((pos if line[0] == " " else None, line[1:]))
+                old_left -= 1
+            if line[0] != "-":
+                require(pos <= len(lines) and lines[pos-1] == line[1:], "diff disagrees with head")
+                if line[0] == "+":
+                    added.add(pos)
+                pos += 1
+                new_left -= 1
+            require(min(old_left, new_left) >= 0, "incomplete file diff")
+    old.extend((i, lines[i-1]) for i in range(pos, len(lines)+1))
+    deleted = sum(i is None for i, _ in old)
+    require(old_left == new_left == 0 and len(added) == item["additions"]
+            and deleted == item.get("deletions", deleted), "incomplete file diff")
+    return added, lines, old
+
+
+def changed_lines(item, text):
+    return None if item["status"] == "added" else file_changes(item, text)[0]
+
+
+def changed_documents(lines, changed, directive):
+    """Track document starts in head coordinates, including across a name change."""
+    active = touched = False
+    for pos, line in lines:
+        if re.match(r"^(?:---|\.\.\.)(?:\s|$)", line):
+            if active and name and touched:
+                yield start, name
+            active = bool(re.fullmatch(r"--- *", line))
+            start, name, touched = pos, None, False
+        elif active:
+            if m := re.fullmatch(r"name: +(.+?) *", line):
+                name = m[1]
+            content = line.strip()
+            if pos in changed and content and (
+                    not content.startswith(("#", ";")) or directive.match(content)):
+                touched = True
+    if active and name and touched:
+        yield start, name
 
 
 def changed_functions(item, text, *, banked=False):
-    changed = changed_lines(item, text)
     functions = gisel.functions(text, "dump", banked=banked)
-    if changed is None:
+    if item["status"] == "added":
         return functions
-    selected = {}
-    start = 1
-    for doc in re.split(r"^--- *\n", text, flags=re.M):
-        end = start + doc.count("\n")
-        name = re.search(r"^name: +(.+?) *$", doc, re.M)
-        if name and name[1] in functions and not changed.isdisjoint(range(start, end+1)):
-            selected[name[1]] = functions[name[1]]
-        start = end + 1
-    return selected
+    added, lines, old = file_changes(item, text)
+    prefixes = {"CHECK"}
+    for run in gisel.runs(text, mir=True, filecheck=True):
+        for names in re.findall(r"--?check-prefix(?:es)?=([\w,-]+)", run):
+            prefixes.update(names.split(","))
+    directive = re.compile(r"[;#]\s*(?:" + "|".join(map(re.escape, sorted(prefixes))) +
+                           r")(?:-[\w-]+)?:")
+    current = dict(changed_documents(enumerate(lines, 1), added, directive))
+    selected = set(current.values())
+    for start, name in changed_documents(old, {None}, directive):
+        # A deleted line belongs to its original document, never to the next line.
+        if name in functions:
+            selected.add(name)
+        else:
+            require(start in current, "deleted MachineFunction " + name)
+    return {name: body for name, body in functions.items() if name in selected}
 
 
 def expected(lines, prefix, name):
