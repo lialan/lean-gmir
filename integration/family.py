@@ -117,6 +117,8 @@ class Operation:
     statement: object = None
     # mir.py and GMIR/Decode.lean read the opcode in local statements only because this family says so.
     syntax: bool = False
+    # Optional symbolic bit transfer for untrusted choice planning.
+    diagram: Optional[Callable] = None
 
     def __post_init__(self):
         make = self.run
@@ -215,7 +217,8 @@ class TargetOperation:
     `supplied` permits interpreting unversioned supplied MIR at the model pin.
     `lean` names a value on already chosen operands. It cannot authorize an application
     to an instruction. Each expansion step names a generic operation and its operand
-    indices in the original reads followed by earlier results. The last step writes
+    indices in the original reads followed by earlier results. A typed unary recipe
+    can also read input-width zero or result-width all ones. The last step writes
     the original result. The theorem checks this sequence against the declared value.
     """
     name: str
@@ -331,15 +334,19 @@ def check(family, name):
             want((op.lean is None and not op.steps) or (type(op.lean) is str and op.lean), "Lean value is missing")
             want(type(op.supplied) is bool and (not op.supplied or op.lean), "invalid supplied MIR policy")
             want(type(op.gap) is str and op.gap, "missing model gap")
-            want(not op.steps or op.widths, "expanded operations need equal scalar types")
+            want(not op.steps or op.widths or op.operands == 1 and all(
+                len(results) == 1 and all(re.fullmatch(r"i[1-9][0-9]*", t) for t in results + inputs)
+                for results, inputs in op.signatures), "expected a scalar expansion")
             want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
             want(op.counterexample is bool(op.steps), "counterexample support requires a checked expansion")
             want(type(op.steps) is tuple and bool(op.steps) == bool(op.theorem), "missing expansion or theorem")
             want(len(op.steps) != 1, "expansion needs a temporary to bind the model identity")
             for k, (key, indices) in enumerate(op.steps):
                 want(type(key) is str and type(indices) is tuple and
-                     all(type(i) is int and 0 <= i < op.operands + k for i in indices), "invalid expansion step")
+                     all((type(i) is int and 0 <= i < op.operands + k) or
+                         (op.signatures and i in ("zero", "ones")) for i in indices), "invalid expansion step")
             continue
+        want(op.diagram is None or callable(op.diagram), "invalid diagram transfer")
         want(callable(op.types), "types is missing")
         want(op.copy or callable(op.run), "run is missing")
         want(type(op.stable) is bool, "stable is missing")

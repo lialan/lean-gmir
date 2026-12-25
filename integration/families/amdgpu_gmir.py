@@ -1,5 +1,5 @@
 """AMDGPU pre-ISel value models. See docs/phase211/semantic-extensions.md."""
-from family import Extension, Family
+from family import Extension, Family, Strategy
 from . import _amdgpu_integer, _amdgpu_ubyte
 
 
@@ -40,9 +40,10 @@ FAMILY = Family(
     ),
     operations=_amdgpu_integer.OPERATIONS + _amdgpu_ubyte.OPERATIONS,
     project=project,
+    strategies=(Strategy("bitScan", 30, _amdgpu_integer.scan_candidate, _amdgpu_integer.scan_theorem),),
     tests=("test_amdgpu_gmir", "test_contract_v3", "test_smin3_expansion", "test_extension_reuse",
-           "test_amdgpu_integer", "test_amdgpu_ubyte"),
+           "test_amdgpu_integer", "test_amdgpu_scan", "test_amdgpu_ubyte"),
     document="docs/families/amdgpu_integer.md",
-    lemmas=("GMIR/AMDGPUGMIR.lean", "GMIR/PureExpansion.lean", "GMIR/Program.lean",
+    lemmas=("GMIR/AMDGPUGMIR.lean", "GMIR/AMDGPUScan.lean", "GMIR/BitOps.lean", "GMIR/PureExpansion.lean", "GMIR/Program.lean",
             "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean"),
 )

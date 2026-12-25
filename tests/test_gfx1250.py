@@ -188,6 +188,21 @@ class Freeze(unittest.TestCase):
                     if pair["refusal"] or any(op is None or not op.lean for op in ops):
                         self.assertEqual(status, "UNSUPPORTED", key)
                         self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"), key)
+                    if key.startswith("C"):
+                        self.assertEqual(status, pair["expected"], key)
+                        if not pair["refusal"]:
+                            self.assertEqual(row["function"]["status"], status, key)
+                            self.assertEqual(verdicts.finished(outputs / (key + ".replay")).returncode, 0, key)
+                        if status == "REFUTED":
+                            inputs = row["function"]["inputs"]
+                            if key in ("C1-R", "C3-R"):
+                                self.assertEqual(inputs["$vgpr0"], 0, key)
+                            elif key == "C2-R":
+                                self.assertGreater(64 - inputs["$vgpr0_vgpr1"].bit_length(), 32, key)
+                            elif key == "C4-R":
+                                x = inputs["$vgpr0_vgpr1"]
+                                self.assertEqual(x & 0xffffffff, 0, key)
+                                self.assertNotEqual(x >> 32, 0, key)
                     refusal = pair["refusal"]
                     if refusal == "target":
                         enabled = any(op is not None and op.lean for op in ops)

@@ -22,7 +22,7 @@ implicit reads or writes, memory annotations and extra operands have no rule.
 
 | Names | Input LLTs → result LLTs | Producer and limit |
 | --- | --- | --- |
-| G_AMDGPU_FFBH_U32, G_AMDGPU_FFBL_B32 | s32 or s64 → s32 | AMDGPULegalizerInfo.cpp:4844. Opaque, including zero. No count or cap rewrite. |
+| G_AMDGPU_FFBH_U32, G_AMDGPU_FFBL_B32 | s32 or s64 → s32 | AMDGPULegalizerInfo.cpp:4844. Checked scan. Zero gives 0xffffffff before the unsigned cap. |
 | G_AMDGPU_SMIN3 | three equal s16 or s32 → same | AMDGPURegBankCombiner.cpp:530. Existing checked signed minimum. gfx1250 has hasMin3Max3_16. |
 | G_AMDGPU_SMAX3, G_AMDGPU_UMIN3, G_AMDGPU_UMAX3 | three equal s16 or s32 → same | Same producer. Opaque. A match on bank and use count supplies no semantics. |
 | G_AMDGPU_SMED3, G_AMDGPU_UMED3 | three equal s16 or s32 → same | AMDGPURegBankCombiner.cpp:210. Opaque. No assumption about the order of bounds. |
@@ -62,10 +62,10 @@ captures block expansion. The original profile and the expansion binding
 include the identity. The generic revision policy still uses only the commit
 advertised by llc.
 
-Bare diff supplies text and leaves compiler identity null. Only the existing
-Phase 2.11 SMIN3 interpretation permits this, as a statement at the model
-pin with no assertion about which compiler produced the text. New declarations
-default to requiring compiler provenance for any future interpretation.
+Bare diff supplies text and leaves compiler identity null. SMIN3 and the
+two scans permit supplied statements interpreted at the model pin. This
+makes no assertion about which compiler produced the text. Other declarations
+default to requiring compiler provenance.
 The [v3 contract](../phase211/checked-expansion.md) records the installed
 and required models separately. Its model digest covers all declarations.
 
@@ -88,3 +88,48 @@ A freeze result stays shared. Explicit undef operands on these target
 instructions are refused. The [existing production checks](../../tests/test_smin3_expansion.py)
 exercise proofs, refutations and strict replay. The [integer tests](../../tests/test_amdgpu_integer.py)
 also inspect two independent registers, a dead result and capture tampering.
+
+## Bit scans
+
+[AMDGPUScan.lean](../../GMIR/AMDGPUScan.lean) gives FFBH the number of
+leading zero bits and FFBL the number of trailing zero bits for nonzero
+operands. Both return the 32-bit all-ones sentinel at zero. Poison propagates
+in both directions of the definedness test. SIInstructions.td:4745–4759
+specifies the operations. AMDGPULegalizerInfo.cpp:4844–4864 emits the scan
+and caps it with G_UMIN at the input width for ordinary CTLZ and CTTZ.
+The s64 forms inspect both words. The 32 in the opcode names the result.
+
+The supplied-text rule relies only on those pinned definitions. The original
+opcode, scalar signature, target and stage are checked before expansion.
+No flags, additional reads, implicit effects or memory are supported.
+The expansion uses existing revision-stable G_CTLZ or G_CTTZ, G_ICMP eq
+against an input-width zero and G_SELECT of 0xffffffff or the count. These
+integer operations have no mode-dependent inputs. The pin and model digest
+bind that interpretation even for bare diff. The four positive snapshots in
+[cases.json](../gfx1250/cases.json) additionally bind the producing pass,
+compiler and byte digests. Compiler-backed comparisons still require a
+matching revision.
+
+The count and comparison read the same chosen register. For every occurrence,
+`scan_steps` proves the actual instruction list computes the scan and leaves
+all locations except the result and two private temporaries unchanged.
+The count uses s32 and the equality uses s1. The local proof rule first
+rewrites the select to the raw scan, then applies `scan_cap` for the matching
+width. The choice planner transfers the count symbolically by priority over
+the input bits. The kernel checks the resulting plan. The same generic
+expansion reaches function refutation and strict replay.
+
+G_CTLZ_ZERO_POISON and G_CTTZ_ZERO_POISON allow a defined result for zero
+in the new program. The converse fails on zero for both the raw and capped
+scan. The three `zero_poison_*` theorems check these directions independently
+of the importer's revision restrictions on the generic operations.
+
+[ScanBridge.lean](../../tests/machine/ScanBridge.lean) compares all defined
+inputs with the pinned lean-rj-arith primitive and the four lean-rj-isa
+scalar mirrors. It checks the bit result only. Register mapping, LLVM import
+and instruction attribution remain trusted. This adds no runtime dependency,
+selected instruction, memory assumption or wave operation.
+[CI checks](../../tests/test_amdgpu_scan.py) include a successor block that
+uses the capped result, swapped scans, shared picks, a shared freeze, dead
+and independent uses, overflow poison and resealed evidence. The
+[stage record](../gfx1250/results-C.json) identifies the frozen pairs.

@@ -40,7 +40,7 @@ class Contracts(unittest.TestCase):
                 self.assertIsNone(explicit.reason)
                 doc = schema.check(case.contract, "ComparisonContract/v3")
                 self.assertEqual(doc, explicit.contract)
-                self.assertEqual(doc["availableExtensions"], models)
+                self.assertEqual(doc["availableExtensions"], families.available_extensions())
                 self.assertEqual(doc["semanticExtensions"], left or right)
                 label = "target-specific" if left or right else "target-independent"
                 self.assertEqual(doc["targetCompatibility"], dict(status="same", differs=[], gaps=[], statements=label))

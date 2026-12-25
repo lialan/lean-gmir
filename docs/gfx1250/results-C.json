@@ -1,0 +1,140 @@
+{
+  "stage": "C",
+  "stageBase": "22d1bdec9317dfdf6ee75814859037233a0c23d8",
+  "state": "NOT RUN",
+  "reason": "CI pending",
+  "casesSHA256": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
+  "inventory": {
+    "generic": 283,
+    "target": 16,
+    "combinations": 26,
+    "coreCases": 78,
+    "upstreamFunctions": 89
+  },
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "references": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "extension": "amdgpu-gmir-v1",
+  "contract": "ComparisonContract/v3",
+  "entry": "gmir-entry-v2",
+  "profile": "gmir-v1",
+  "direction": "new_refines_old",
+  "newCheckedOperations": [
+    "G_AMDGPU_FFBH_U32",
+    "G_AMDGPU_FFBL_B32"
+  ],
+  "cases": [
+    {
+      "id": "C1-P",
+      "before": "C1",
+      "after": "C1.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C1-R",
+      "before": "C1",
+      "after": "C1-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C1-B",
+      "before": "C1",
+      "after": "C1-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "target",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C2-P",
+      "before": "C2",
+      "after": "C2.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C2-R",
+      "before": "C2",
+      "after": "C2-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C2-B",
+      "before": "C2",
+      "after": "C2-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "output LLT",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C3-P",
+      "before": "C3",
+      "after": "C3.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C3-R",
+      "before": "C3",
+      "after": "C3-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C3-B",
+      "before": "C3",
+      "after": "C3-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "implicit operand",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C4-P",
+      "before": "C4",
+      "after": "C4.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C4-R",
+      "before": "C4",
+      "after": "C4-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "C4-B",
+      "before": "C4",
+      "after": "C4-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "input LLT",
+      "state": "NOT RUN"
+    }
+  ],
+  "source": "docs/gfx1250/cases.json and snapshots.tar.xz. All four P pairs are actual legalizer outputs on the corresponding input, s32 and s64 to s32 for both scans. B checks the first refusal. P and R require Function scope and accepted strict replay.",
+  "evidence": "CI pending. gfx1250-A-<shard> contains raw/<id>/out, raw/<id>.replay, read/verdicts.json and results-A.json with the CI revision, run and dependency digests.",
+  "additional": [
+    "tests/test_amdgpu_scan.py",
+    "GMIR/AMDGPUScan.lean",
+    "tests/machine/ScanBridge.lean"
+  ],
+  "reproduction": [
+    "lake build",
+    "python3.13 -B tests/no_fuzzing.py",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S tests/matrix.py jobs",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_gfx1250 test_amdgpu_scan test_machine_add.Snapshots.test_isa"
+  ]
+}

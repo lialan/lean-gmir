@@ -34,7 +34,7 @@ from region_choice import Exhausted, high_bits, is_site, plannable
 from region_compose import Failure, fail, literal, reads
 from region_float import floating
 from region_graph import Syntax
-from region_program import LOCATIONS, UP, can_trap, opcode, signature, target
+from region_program import LOCATIONS, UP, can_trap, declared, opcode, signature, target
 
 WORK_LIMIT = "symbolic diagram work limit"
 NODES = 40          # The largest plan of one site, as a tree.
@@ -354,6 +354,9 @@ class Logic:
             return ok, bits
         if op == "G_MUL":
             return ok, self.multiply(b, a) if max(a) < 2 else self.multiply(a, b)
+        decl, _ = declared(op)
+        if decl and decl.diagram:
+            return decl.diagram(self, w, args)
         raise NotExecutable(name)
 
 

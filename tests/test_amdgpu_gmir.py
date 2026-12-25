@@ -130,7 +130,8 @@ class Registry(unittest.TestCase):
         with self.assertRaisesRegex(family.Invalid, "target opcode in a generic family"):
             families.collect([model, replace(generic, operations=(replace(generic.operations[0], name=OP + "_OTHER"),))])
         with self.assertRaisesRegex(family.Invalid, "duplicate extension"):
-            families.collect([model, replace(model, operations=(replace(model.operations[0], name=OP + "_OTHER"),))])
+            other = replace(model.operations[0], name=OP + "_OTHER")
+            families.collect([model, replace(model, strategies=(), operations=(other,))])
 
     def test_closed(self):
         """B05, B12. No external model, environment setting or profile request adds a declaration."""
@@ -163,7 +164,8 @@ class Registry(unittest.TestCase):
         self.assertEqual(op.theorem, "GMIR.AMDGPUGMIR.smin3_steps")
         self.assertEqual(op.steps, (("G_SMIN", (0, 1)), ("G_SMIN", (3, 2))))
         files = {path: sha256((fx.ROOT / path).read_bytes())
-                 for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/PureExpansion.lean", "GMIR/Program.lean",
+                 for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/AMDGPUScan.lean", "GMIR/BitOps.lean",
+                              "GMIR/PureExpansion.lean", "GMIR/Program.lean",
                               "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean")}
         self.assertEqual(families.model_digest(NAME),
                          digest(dict(extension=asdict(ext), llvm=PIN, files=files,

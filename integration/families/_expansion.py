@@ -9,7 +9,7 @@ recipe. The code side uses the instructions actually returned to the planner.
 def instructions(ins, op, binding):
     import families
     from mir import Unsupported
-    from region_graph import check_operands, effects
+    from region_graph import check_operands, effects, hexbits
     from traps import DIVISIONS
 
     if not op.steps or not op.theorem:
@@ -18,20 +18,25 @@ def instructions(ins, op, binding):
             or ins["valueIdentity"] != "unique" or op.implicit or op.effects != ("read-operands", "write-result")):
         raise Unsupported(f"{op.name}: unmodeled flag or effect")
     reads = list(ins["reads"])
-    if (len(reads) != op.operands or len(ins["defs"]) != 1 or ins["defs"][0] not in {f"i{w}" for w in op.widths}
-            or any("def" not in r or r["type"] != ins["defs"][0] for r in reads)):
+    if (len(ins["defs"]) != 1 or any("def" not in r for r in reads)
+            or not op.accepts(ins["defs"], [r["type"] for r in reads])):
         raise Unsupported(f"{op.name}: unsupported operand shape")
+    literals = {key: dict(type=ty, imm=hexbits(value, ty)) for key, value, ty in (
+        ("zero", 0, reads[0]["type"]), ("ones", -1, ins["defs"][0]))}
     rows = []
     for k, (key, slots) in enumerate(op.steps):
         decl, _ = families.split(key)
         if not (families.modeled(key) and families.exact(key) and decl.lean and decl.stable
                 and not (decl.copy or decl.name in DIVISIONS or decl.outs or decl.rounding or decl.literals)):
             raise Unsupported(f"{op.name}: no pure generic step for {key}")
-        operands = [reads[i] for i in slots]
-        check_operands(key, ins["defs"], [r["type"] for r in operands])
+        operands = [reads[i] if type(i) is int else literals[i] for i in slots]
+        defs = ["i1"] if decl.name == "G_ICMP" else ins["defs"]
+        check_operands(key, defs, [r["type"] for r in operands])
         name = ins["id"] if k == len(op.steps) - 1 else f"{ins['id']}.{op.name}.{binding}.{k}"
-        rows.append(dict(ins, id=name, opKey=key, reads=operands, valueIdentity="structural", effects=None))
-        reads.append({"def": name + "#0", "type": ins["defs"][0]})
+        rows.append(dict(ins, id=name, opKey=key, defs=defs, reads=operands, valueIdentity="structural", effects=None))
+        reads.append({"def": name + "#0", "type": defs[0]})
+    if rows[-1]["defs"] != ins["defs"]:
+        raise Unsupported(f"{op.name}: wrong expansion result type")
     return rows
 
 
@@ -44,13 +49,20 @@ def obligation(ins, op, rows, names):
     outputs = [names[row["id"] + "#0"] for row in rows]
     code = []
     for row, dst in zip(rows, outputs, strict=True):
-        args = [("in", names[r["def"]], width(r["type"])) for r in row["reads"]]
-        code.append(lean_inst((w, dst, ("op", row["opKey"], w, args))))
-    reads = " ".join(f"(s {w} {i})" for i in inputs)
-    actuals = " ".join(map(str, [w, *inputs, *outputs]))
+        v = width(row["defs"][0])
+        args = [("in", names[r["def"]], width(r["type"])) if "def" in r else
+                ("lit", width(r["type"]), r["imm"]) for r in row["reads"]]
+        code.append(lean_inst((v, dst, ("op", row["opKey"], v, args))))
+    iw = width(ins["reads"][0]["type"])
+    reads = " ".join(f"(s {iw} {i})" for i in inputs)
+    actuals = " ".join(map(str, [iw, *inputs, *outputs]))
+    kind, temps = "PureExpansion", outputs[:-1]
+    if op.signatures:
+        kind = "AMDGPUGMIR.TypedExpansion"
+        temps = [(width(r["defs"][0]), i) for r, i in zip(rows[:-1], outputs[:-1], strict=True)]
     return f"""import GMIR
 open GMIR
-theorem verified : PureExpansion "{ins['opKey']}" {w} {outputs[-1]} {outputs[:-1]}
+theorem verified : {kind} "{ins['opKey']}" {w} {outputs[-1]} {temps}
     (fun s => {op.lean} {reads}) [{', '.join(code)}] :=
   {op.theorem} {actuals} (by decide) (by decide)
 """ + proof.AUDIT

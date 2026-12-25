@@ -789,3 +789,15 @@ The independent checks are general signed integer, poison and repeated-choice th
 | `preisel.intrinsic_id`, `Inventory.test_intrinsic_scopes` | f | Read complete MIR intrinsic IDs. Check the frozen scopes and exclusions against the signatures and effects in pinned IntrinsicsAMDGPU.td. |
 | `preisel.output_copies`, `facts`, `group`, `scope`, `inventory`, `denominators`, `load` | f | Index printed operands, effects, control flow, representations and identities independently of proof success. |
 | `benchmark.partition`, `produce`, `result_of`, `validate_claim`, `read`, `summarize`, `merge` | f | Submit every frozen pair once to the unified pipeline, bind the recorded evidence to strict replay and count the decisions. Expectations never guide discovery. |
+
+## gfx1250 opcode batch C
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families._amdgpu_integer.scan`, `families._expansion.instructions`, `obligation` | f, a | Instantiate the declared count, equality and select on the original read. Check the typed list, literals, private locations and opcode by `scan_steps`. |
+| `families._amdgpu_integer.scan_candidate`, `scan_theorem` | f, a | Recognize count, equality and select nodes. Rewrite under the kernel with the scan, cap and directional poison theorems. |
+| `region_plan.Logic.operation`, `families.counts.scan_bits.transfer` | b | Compute the first set bit with symbolic multiplexers in scan order. An all-zero word returns its width. The choice plan still needs a Lean certificate. |
+
+Counterexamples use the existing exact symbolic separation constraint and
+kernel confirmation. Universal scan and mirror theorems and named MIR
+regressions replace sampling.

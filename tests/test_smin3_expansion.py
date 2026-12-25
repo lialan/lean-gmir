@@ -408,12 +408,15 @@ class Boundaries(unittest.TestCase):
 
     def test_missing_models(self):
         """Reader negatives. Operand syntax alone cannot enable any other target operation."""
+        for op in ("G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"):
+            with self.assertRaisesRegex(Unsupported, "unsupported operand shape"):
+                project(AFTER.replace(OP, op), "min32", "new")
         for reason, names in (
                 ("missing target floating-point mode model", ("FMED3", "CLAMP", "FMIN3", "FMAX3")),
                 ("missing wave execution state model", ("READANYLANE", "BALLOT")),
                 ("missing execution and buffer memory model", ("BUFFER_LOAD",)),
                 ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3", "SMED3", "UMED3")),
-                ("unsupported operand shape", ("FFBH_U32", "FFBL_B32", "S_MUL_U64_U32", "S_MUL_I64_I32"))):
+                ("unsupported operand shape", ("S_MUL_U64_U32", "S_MUL_I64_I32"))):
             for name in names:
                 op = "G_INTRINSIC intrinsic(@llvm.amdgcn.ballot)," if name == "BALLOT" else "G_AMDGPU_" + name
                 with self.subTest(name=name):

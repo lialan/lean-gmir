@@ -28,6 +28,7 @@ from test_smin3 import FIXTURE, PIN, TARGET
 from docs.gfx1250.capture import verify
 
 CASES = json.loads((fx.ROOT / "docs/gfx1250/cases.json").read_bytes())["cases"]
+CHECKED = {OP, "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"}
 
 
 class Declarations(unittest.TestCase):
@@ -38,7 +39,7 @@ class Declarations(unittest.TestCase):
         self.assertCountEqual([op.name for op in owner.operations], names)
         self.assertTrue(names.isdisjoint(families.OPERATIONS))
         self.assertTrue(names.isdisjoint(families.listed()))
-        self.assertEqual(families.available_extensions(), [families.dependency(NAME, [OP])])
+        self.assertEqual(families.available_extensions(), [families.dependency(NAME, CHECKED)])
         for row in CASES:
             for index, ins in enumerate(row["operations"]):
                 with self.subTest(case=row["id"], index=index, opcode=ins["opcode"]):
@@ -50,7 +51,7 @@ class Declarations(unittest.TestCase):
                     outputs = list(map(region_graph.scalar, ins["outputs"]))
                     inputs = list(map(region_graph.scalar, ins["inputs"]))
                     self.assertEqual(op.accepts(outputs, inputs), "LLT" not in (row["refusal"] or ""))
-                    if op.name != OP:
+                    if op.name not in CHECKED:
                         self.assertEqual((op.lean, op.steps, op.theorem, op.counterexample, op.supplied),
                                          (None, (), "", False, False))
 
@@ -75,11 +76,22 @@ class Declarations(unittest.TestCase):
                 _selected.decode(["bb.0:", "liveins: $vgpr0", f"%0{ty} = COPY $vgpr0",
                                   f"%1{ty} = {op} %0", "$vgpr0 = COPY %1", "SI_RETURN implicit $vgpr0"], selected)
 
-    def test_unchanged_opaque_instruction(self):
+    def test_unchanged_scan_on_incompatible_target(self):
         row = next(r for r in CASES if r["id"] == "C1-B")
         with tarfile.open(fx.ROOT / "docs/gfx1250/snapshots.tar.xz") as files:
             text = files.extractfile(row["after"] + ".mir").read().decode()
         case = case_of([text, text], row["function"])
+        case.settle({})
+        report = case.report()
+        self.assertEqual(report["status"], "UNSUPPORTED")
+        self.assertIsNone(report["function"])
+        self.assertIn("capability unavailable", report["reason"])
+
+        # With the interpretation disabled the same text retains the original opaque diagnostic.
+        op = row["opcode"]
+        opaque = replace(families.target_operation(op), lean=None, steps=(), theorem="", supplied=False, counterexample=False)
+        with patch.dict(families.TABLES["operations"], {op: opaque}):
+            case = case_of([text, text], row["function"])
         self.assertEqual(case.outcome(), ("NO_GMIR_CHANGE", None))
         self.assertIsNone(case.function)
         self.assertFalse(case.new.extensions)
