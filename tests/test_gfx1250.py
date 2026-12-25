@@ -1,0 +1,168 @@
+"""Frozen gfx1250 opcode batch. Record the running product without feeding it expected answers."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import dependencies
+import verdicts
+from worker import digest
+from docs.gfx1250 import capture
+
+FROZEN = "f85ba40c644fc85371a92b34b6179f207a8964b621bd7e10c91e14bfeace46ac"
+TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
+PASSES = {"legalizer", "amdgpu-prelegalizer-combiner", "amdgpu-postlegalizer-combiner", "amdgpu-regbank-combiner"}
+
+
+@fx.real_library_check
+class Freeze(unittest.TestCase):
+    def snapshots(self, ledger, source, llc):
+        archive = capture.DOCS / "snapshots.tar.xz"
+        self.assertEqual(capture.sha(archive.read_bytes()), ledger["archiveSHA256"])
+        recipes = ledger["snapshots"]
+        with tarfile.open(archive) as files:
+            self.assertCountEqual(files.getnames(), [name + ".mir" for name in recipes])
+            files.extractall(source, filter="data")
+        bodies = {}
+        for name, recipe in recipes.items():
+            data = (source / (name + ".mir")).read_bytes()
+            self.assertEqual(capture.sha(data), recipe["sha256"], name)
+            self.assertEqual(recipe["repeatSHA256"], recipe["sha256"], name)
+            self.assertEqual(recipe["machineVerifier"], [0, 0], name)
+            self.assertEqual(capture.sha(Path(recipe["input"]).read_bytes()), recipe["inputSHA256"])
+            self.assertEqual(capture.representation(data), recipe["representation"])
+            triple, cpu, features = [arg.split("=", 1)[1] for arg in recipe["target"]]
+            self.assertIn(f'target triple = "{triple}"', data.decode())
+            self.assertIn(f'"target-cpu"="{cpu}" "target-features"="{features}"', data.decode())
+            capture.verify(llc, recipe["target"], data)
+            bodies[name] = capture.bodies(data)
+        return bodies
+
+    def inventory(self, ledger, bodies):
+        numbers = dict(C=range(1, 5), D=range(4), E=range(1, 5), G=range(1, 9),
+                       H=range(1, 3), I=range(1, 3), J=range(1, 3))
+        self.assertCountEqual([row["id"] for row in ledger["cases"]],
+                              [f"{group}{n}-{k}" for group, ns in numbers.items() for n in ns for k in "PRB"])
+        self.assertEqual(sum(len(row["functions"]) for row in ledger["upstream"]), 89)
+        actual, stages = set(), set()
+        recipes = ledger["snapshots"]
+        pairs = ledger["cases"] + ledger["companions"] + ledger["misses"] + ledger["upstream"]
+        self.assertEqual(len(pairs), len({row["id"] for row in pairs}))
+        self.assertEqual(set(recipes), {row[k] for row in pairs for k in ("before", "after")})
+        for row in pairs:
+            a, b = row["before"], row["after"]
+            left, right = recipes[a], recipes[b]
+            self.assertEqual(left["target"], TARGET)
+            self.assertEqual(left["runPass"], "none")
+            if row.get("refusal") != "target":
+                self.assertEqual(right["target"], TARGET)
+            if right["runPass"] != "none":
+                self.assertEqual(left["input"], right["input"])
+                self.assertIn(right["runPass"], PASSES)
+            if "functions" in row:
+                self.assertEqual(list(bodies[a]), row["functions"])
+                self.assertEqual(list(bodies[b]), row["functions"])
+                for name in row["functions"]:
+                    if bodies[a][name] == bodies[b][name]:
+                        self.assertEqual(row["misses"][name]["state"], "BLOCKED")
+                        self.assertTrue(row["misses"][name]["reason"])
+                continue
+            name = row["function"]
+            self.assertEqual(list(bodies[a]), [name])
+            self.assertEqual(list(bodies[b]), [name])
+            self.assertNotEqual(bodies[a], bodies[b])
+            if "state" in row:
+                self.assertEqual(row["state"], "BLOCKED")
+                self.assertNotIn(row["opcode"], bodies[b][name])
+                self.assertTrue(row["reason"])
+                continue
+            kind = row["id"][-1]
+            self.assertEqual(row["expected"], dict(P="PROVED", R="REFUTED", B="UNSUPPORTED")[kind])
+            self.assertEqual(bool(row["refusal"]), kind == "B")
+            self.assertEqual(row["scope"], None if kind == "B" else "Function")
+            self.assertTrue(row["rationale"])
+            facts = capture.observed(bodies[b][name])
+            self.assertEqual(facts, {key: row[key] for key in facts})
+            self.assertEqual(capture.observed(bodies[a][name])["observations"], row["observations"])
+            self.assertTrue(row["operations"])
+            for op in row["operations"]:
+                self.assertTrue(op["observedResults"])
+            if kind == "P":
+                self.assertEqual(row["opcode"], row["operations"][0]["opcode"])
+                if right["runPass"] != "none":
+                    self.assertEqual(right["runPass"], row["stage"])
+                    self.assertNotIn(row["opcode"], bodies[a][name])
+                    actual.add(row["opcode"])
+                    stages.add(row["stage"])
+        self.assertEqual(stages, PASSES)
+        self.assertEqual(len(actual), 16)
+        self.assertEqual(actual, {row["opcode"] for row in ledger["cases"]})
+        return pairs
+
+    def test_baseline(self):
+        raw = (capture.DOCS / "cases.json").read_bytes()
+        self.assertEqual(capture.sha(raw), FROZEN)
+        ledger = json.loads(raw)
+        self.assertEqual(ledger["llvm"], capture.PIN)
+        llc = os.environ["GMIR_LLC"]
+        compiler = capture.toolchain(llc, os.environ["GMIR_IR_TOOLS"])
+        ci = fx.ROOT / ".build/phase21/ci"
+        ci.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(dir=ci))
+        source, outputs = work / "inputs", work / "raw"
+        bodies = self.snapshots(ledger, source, llc)
+        pairs = self.inventory(ledger, bodies)
+        jobs = {row["id"]: dict(command=[word.format(**row) for word in ledger["compare"]]) for row in pairs}
+        (source / "jobs.json").write_text(json.dumps(jobs, indent=2) + "\n")
+        commands = verdicts.plan(jobs, source, True)
+        outputs.mkdir()
+        verdicts.capture_commands(fx.ROOT, commands, outputs, 1, dict(os.environ, GMIR_COMPOSERS="1"))
+        args = argparse.Namespace(inputs=source, outputs=outputs, out=work / "read",
+                                  only="", replay=True, checkout=fx.ROOT)
+        self.assertFalse(verdicts.read(args))
+        rows = json.loads((args.out / "verdicts.json").read_bytes())
+        self.assertEqual(rows.keys(), jobs.keys())
+        product = dict(checkerFilesSHA256=digest(dependencies.checker_files()), searchSHA256=dependencies.search_digest())
+        results = dict(**product, compiler=compiler, casesSHA256=FROZEN, revision=os.getenv("GITHUB_SHA"),
+                       run=os.getenv("GITHUB_RUN_ID"), stageBase=ledger["stageBase"],
+                       baseline=all(ledger[k] == v for k, v in product.items()), comparisons={})
+        for pair in pairs:
+            key = pair["id"]
+            result = rows[key]
+            self.assertEqual(result["code"], 0, key)
+            functions = result["answer"]["functions"]
+            self.assertCountEqual(list(functions), pair["functions"] if "functions" in pair else [pair["function"]])
+            clock, = map(json.loads, (outputs / key / "out/timing.jsonl").read_text().splitlines())
+            summary = {}
+            for name, row in functions.items():
+                status = row["status"]
+                self.assertNotEqual(status, "TOOL_ERROR", key)
+                reason = row.get("reason") or (row.get("function") or {}).get("reason")
+                if status in ("UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"):
+                    self.assertTrue(reason, key)
+                if status in ("PROVED", "REFUTED"):
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual(row["direction"], "new_refines_old")
+                    self.assertEqual(row["semanticProfile"], "gmir-v1")
+                    self.assertEqual(row["entryPolicy"], "gmir-entry-v2")
+                    if "expected" in pair:
+                        self.assertEqual(status, pair["expected"], key)
+                summary[name] = dict(status=status, reason=reason, scope=row.get("scope"), gaps=row.get("gaps"))
+            results["comparisons"][key] = dict(functions=summary, timing=clock,
+                                               replayCode=verdicts.finished(outputs / (key + ".replay")).returncode)
+        (work / "results-A.json").write_text(json.dumps(results, indent=2) + "\n")
+
+    def test_unknown_byte_is_not_legal_mir(self):
+        # Outside the 78 legal comparisons. LLVM rejects the name before MachineVerifier.
+        with tarfile.open(capture.DOCS / "snapshots.tar.xz") as files:
+            data = files.extractfile("D0.pass.mir").read()
+        invalid = data.replace(b"G_AMDGPU_CVT_F32_UBYTE0", b"G_AMDGPU_CVT_F32_UBYTE4")
+        run = subprocess.run([os.environ["GMIR_LLC"], *TARGET, "-run-pass=none", "-verify-machineinstrs",
+                              "-x", "mir", "-", "-o", os.devnull], input=invalid, capture_output=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(b"unknown machine instruction name 'G_AMDGPU_CVT_F32_UBYTE4'", run.stderr)

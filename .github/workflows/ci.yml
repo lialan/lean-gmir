@@ -184,6 +184,14 @@ jobs:
           path: .build/phase20/ci/
           include-hidden-files: true
           retention-days: 14
+      - name: Archive gfx1250 comparisons and strict replays
+        if: always() && hashFiles('.build/phase21/ci/**/*.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gfx1250-A-${{ matrix.shard }}
+          path: .build/phase21/ci/
+          include-hidden-files: true
+          retention-days: 14
       - name: Skipped tests
         if: always()
         run: grep -hE '\.\.\. skipped' .build/ci-logs/*.log | sort -u || true

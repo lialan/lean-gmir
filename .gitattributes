@@ -14,3 +14,4 @@ tests/gmir/fixtures/memory/**/*.mir -whitespace
 tests/gmir/fixtures/zextload-from-and/* -whitespace
 tests/gmir/fixtures/bulk-legalizer/* -whitespace
 tests/gmir/fixtures/pr-253730/* -whitespace
+docs/gfx1250/upstream/*.mir -whitespace

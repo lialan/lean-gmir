@@ -1,0 +1,16 @@
+---
+name: observe_clamp_i64_i16
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0_vgpr1
+    %2:_(s64) = COPY $vgpr0_vgpr1
+    %3:_(s64) = G_CONSTANT i64 -100
+    %4:_(s64) = G_SMAX %2, %3
+    %5:_(s64) = G_CONSTANT i64 100
+    %6:_(s64) = G_SMIN %4, %5
+    %7:_(s16) = G_TRUNC %6(s64)
+    %8:_(s32) = G_ZEXT %7(s16)
+    $vgpr0 = COPY %8(s32)
+    S_ENDPGM 0, implicit $vgpr0
+...
