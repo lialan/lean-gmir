@@ -59,12 +59,16 @@ class Freeze(unittest.TestCase):
             left, right = recipes[a], recipes[b]
             self.assertEqual(left["target"], TARGET)
             self.assertEqual(left["runPass"], "none")
-            if row.get("refusal") != "target":
+            if row.get("refusal") == "target":
+                self.assertNotEqual(right["target"], TARGET)
+            else:
                 self.assertEqual(right["target"], TARGET)
             if right["runPass"] != "none":
                 self.assertEqual(left["input"], right["input"])
                 self.assertIn(right["runPass"], PASSES)
             if "functions" in row:
+                self.assertIn(right["runPass"], PASSES)
+                self.assertEqual(Path(left["input"]), capture.DOCS / "upstream" / Path(row["source"]).name)
                 self.assertEqual(list(bodies[a]), row["functions"])
                 self.assertEqual(list(bodies[b]), row["functions"])
                 for name in row["functions"]:
@@ -78,6 +82,7 @@ class Freeze(unittest.TestCase):
             self.assertNotEqual(bodies[a], bodies[b])
             if "state" in row:
                 self.assertEqual(row["state"], "BLOCKED")
+                self.assertIn(right["runPass"], PASSES)
                 self.assertNotIn(row["opcode"], bodies[b][name])
                 self.assertTrue(row["reason"])
                 continue
@@ -111,6 +116,8 @@ class Freeze(unittest.TestCase):
         self.assertEqual(ledger["llvm"], capture.PIN)
         llc = os.environ["GMIR_LLC"]
         compiler = capture.toolchain(llc, os.environ["GMIR_IR_TOOLS"])
+        for tool, frozen in ledger["compiler"].items():
+            self.assertEqual(compiler[tool]["version"], frozen["version"], tool)
         ci = fx.ROOT / ".build/phase21/ci"
         ci.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(dir=ci))
@@ -138,11 +145,16 @@ class Freeze(unittest.TestCase):
             functions = result["answer"]["functions"]
             self.assertCountEqual(list(functions), pair["functions"] if "functions" in pair else [pair["function"]])
             clock, = map(json.loads, (outputs / key / "out/timing.jsonl").read_text().splitlines())
+            self.assertGreaterEqual(clock["verify_wall_ms"], 0)
+            self.assertGreater(clock["peak_rss_bytes"], 0)
             summary = {}
             for name, row in functions.items():
                 status = row["status"]
                 self.assertNotEqual(status, "TOOL_ERROR", key)
                 reason = row.get("reason") or (row.get("function") or {}).get("reason")
+                # A local result can leave the first function blocker only in coverage.
+                if status in ("REGIONS_PROVED", "REGIONS_REFUTED") and not reason and row["gaps"]:
+                    reason = row["gaps"][0]["name"]
                 if status in ("UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"):
                     self.assertTrue(reason, key)
                 if status in ("PROVED", "REFUTED"):
@@ -152,7 +164,8 @@ class Freeze(unittest.TestCase):
                     self.assertEqual(row["entryPolicy"], "gmir-entry-v2")
                     if "expected" in pair:
                         self.assertEqual(status, pair["expected"], key)
-                summary[name] = dict(status=status, reason=reason, scope=row.get("scope"), gaps=row.get("gaps"))
+                summary[name] = dict(status=status, reason=reason, scope=row.get("scope"),
+                                     gaps=row.get("gaps"), diagnostics=row.get("diagnostics"))
             results["comparisons"][key] = dict(functions=summary, timing=clock,
                                                replayCode=verdicts.finished(outputs / (key + ".replay")).returncode)
         (work / "results-A.json").write_text(json.dumps(results, indent=2) + "\n")

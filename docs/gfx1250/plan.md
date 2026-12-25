@@ -110,12 +110,21 @@ baseline records what the product can decide today. A wrong function claim
 fails the test. Expected support and the exact B diagnostics are obligations
 of the owning families.
 
+To reproduce the baseline job in CI after `lake build`, use the same pinned
+tools as above. CI checks the LLVM revision and tool versions and records
+the actual binary hashes since separate builds can differ.
+
+```bash
+PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_gfx1250
+```
+
 The CI artifact `gfx1250-A-<shard>` contains the input jobs, raw commands'
 stdout, stderr, exit codes and evidence under `raw/<id>` and
 `raw/<id>.replay`, the complete `read/verdicts.json` and `results-A.json`.
-The latter records each function status, reason and gaps, per-comparison
+The latter records each function status, reason, gaps and diagnostics, per-comparison
 Timing/v2 including wall time and peak RSS, replay exit, compiler identities,
-CI revision and run. Only a match of both product digests identifies the
+CI revision and run. For a region-only result without a reported reason,
+the summary uses the first coverage gap if present. Only a match of both product digests identifies the
 stage baseline. Subsequent products are separate measurements. Preserve
 earlier correct decisions as regressions. Keep raw upstream, core, companion
 and blocked counts separate.
