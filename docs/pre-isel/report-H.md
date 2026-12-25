@@ -89,6 +89,8 @@ Set `ARTIFACTS` to the parent of the unpacked `pre-isel-51797979425-1` and
 `functions.jsonl`. The following reads those CI results without starting the product.
 It verifies both pairs of hashes, rebuilds the expected ordered-access metadata,
 checks frozen fields, replay outcomes and the full opcode list, then reproduces the aggregates.
+It also checks the two load transitions against the Phase 2.11 job names and the
+configured peak memory limit. The job log supplies the failure, without the ratios.
 For independent proof replay use the [raw CI inputs](limitations.md#reproduce-a-row).
 
 ```bash
@@ -166,6 +168,24 @@ assert not any(x["contractHash"] == y["contractHash"] for x, y in common)
 transitions = Counter(x["verdict"] + " -> " + y["verdict"] for x, y in zip(before, after))
 assert transitions == record["comparison"]["postGToPostClose"]
 
+# Link each reported load transition to its own function in capture order.
+reg = record["regression"]
+loads = {k: r for k, (old, r) in enumerate(zip(before, after))
+         if (old["verdict"], r["verdict"]) == (reg["from"], reg["to"])}
+assert len(loads) == len(reg["unexplained"]) == 2
+captures = p.unpack(p.HERE / "captures.json.xz")["records"]
+for item in reg["unexplained"]:
+    r = loads.pop(item["K"])
+    assert r["function"] == item["function"] and r["direction"] == reg["direction"]
+    assert r["stage"] == "legalizer" and r["scope"] == "ValueSlice"
+    capture, = [c for c in captures if (c["path"], c["stage"]) == (r["source"], r["stage"])]
+    for side in p.SIDES:
+        names = list(memory.functions(capture[side]["text"])[1])
+        assert item["phase211Job"] == f'{r["origin"]}-{names.index(r["function"]) // memory.PART}'
+limit = reg["increase"]
+notes = json.loads(Path("docs/phase211/changes.json").read_bytes())["performance"][limit["key"]]
+assert notes["reason"] and notes["disposition"] and notes["maxGrowth"] == limit["maxGrowth"]
+
 # Compare observations separately from the product's first diagnostic.
 for label, rows in zip(("postG", "postClose"), tables):
     empty, restricted, diagnostics, overlap = Counter(), Counter(), 0, 0
@@ -189,6 +209,13 @@ for label, rows in zip(("postG", "postClose"), tables):
     observations = dict(noObservableOutput=diagnostics, emptySingleBlock=empty,
                         both=overlap, withoutIntrinsicsMemoryOrPhysicalWrites=restricted)
     assert observations == record["measurement"][label]["observations"]
+
+observed = [r for r in after if r["population"] in ledger["primary"] and r["group"] == "changed"
+            and r["verdict"] not in b.DECISIONS and all(r[s]["observations"] for s in p.SIDES)]
+for scope in ("unfiltered", *ledger["targetPercent"]):
+    part = [r for r in observed if scope == "unfiltered" or scope in r["scopes"]]
+    counts = dict(undecided=len(part), unknown=sum(r["verdict"] == "UNKNOWN" for r in part))
+    assert counts == record["postClosePrimaryUndecidedWithBothObservationLists"][scope]
 
 for scope, percent in ledger["targetPercent"].items():
     row = record["targets"][scope]
@@ -214,6 +241,9 @@ for r in after:
     name = r["origin"]
     pair = pairs[name]
     assert name not in duties and (r["function"], r["stage"]) == (pair["function"], pair["stage"])
+    snapshots = [b.OPCODES["snapshots"][pair[side]] for side in p.SIDES]
+    assert r["inputSHA256"] == [s["sha256"] for s in snapshots]
+    assert r["command"] == [s["runPass"] for s in snapshots]
     assert r["expected"] == pair["expected"] and r["exit"] == 0 and r["direction"] == "new_refines_old"
     refusal = pair["refusal"]
     if refusal:
@@ -230,6 +260,12 @@ for r in after:
         real[pair["opcode"]].append(name)
 assert duties.keys() == pairs.keys()
 batch = record["expandedOpcodeBatch"]
+core_rows = [r for r in after if r["population"] == "opcode-cases"]
+boundaries = [r for r in core_rows if r["refusal"]]
+assert Counter(r["verdict"] for r in core_rows) == batch["observed"]["coreVerdicts"]
+assert len(boundaries) == batch["observed"]["boundaryUnsupported"] == batch["required"]["boundaries"]
+assert Counter(r["scope"] for r in boundaries) == {
+    None: batch["observed"]["boundaryNullScope"], "ValueSlice": batch["observed"]["boundaryValueSlice"]}
 assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["cases"]) == batch["observed"]["coreMatched"]
 assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["companions"]) == batch["observed"]["companionsMatched"]
 assert [k for k in duties if duties[k] == "FAIL" and not pairs[k]["refusal"]] == batch["missingDecisions"]

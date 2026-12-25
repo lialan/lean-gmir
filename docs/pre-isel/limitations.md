@@ -110,6 +110,23 @@ these deficits. Turning temporary values into outputs, ignoring effects or
 moving rows between filters would invalidate the comparison.
 K=91 illustrates a different obstruction, an indirect PC transfer outside modeled exits.
 
+There are also **2,058 undecided primary changes with observations on both sides**.
+The following counts use the two nonempty observation lists in the post-Close
+table. A printed observation alone cannot establish a valid contract or make a
+transformation provable. All examples below report UNKNOWN.
+
+| Filter | Undecided with both lists | Of those, UNKNOWN | Example with a remaining proof obligation |
+| --- | ---: | ---: | --- |
+| Unfiltered | 2,058 | 281 | K=83 exceeds the DAG or poison budget. |
+| Integer | 790 | 145 | K=496 replaces exact signed division by exact unsigned division after masking both operands. |
+| Fixed vector | 754 | 140 | K=498 changes the division on two elements and returns both results. |
+| Exact FP | 410 | 44 | K=162 folds a shift and byte conversion into UBYTE1. |
+| Ordinary memory and pointer | 573 | 96 | K=136 loads two bytes and rebuilds the extended elements. The sequential block relation remains open. |
+
+These counts overlap and leave the frozen denominators unchanged. To inspect
+each example, use the [row recipe](#reproduce-a-row) with the given K and
+compare `.before.observations`, `.after.observations` and the two instruction lists.
+
 | Area | Reproducible limitation on the measured product |
 | --- | --- |
 | [Integers](limitations-Bint.md) and [vectors](limitations-Bvec.md) | K=1935 now proves aligned insertion and K=1866 proves the address field. K=1901 splits an element, K=1932 mixes a pointer with vector lanes and K=1939 has unequal field and lane widths. Keep choice, freeze, flag, poison and layout obligations. |
@@ -215,11 +232,20 @@ PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_phase211
 
 The [Phase 2.11 comparison](../phase211/acceptance.md#historical-comparisons)
 uses its own two [pinned products](../phase211/baseline.json) and cold and warm caches.
-It flagged `legalize-load-constant-6/test_load_constant_v3s64_align32` and
-`legalize-load-global-8/test_load_global_v3s64_align32` in the forward direction
-and an unreviewed sustained `legalizer/before/verifyPeakKiB` increase.
+Both forward comparisons flagged the same two functions in both modes.
 The Pre-ISel tables independently show UNSUPPORTED (`unmodeled-multi-result`)
-becoming UNKNOWN (`memory: block 0 has no proof with these rules`) at K=2082 and K=2298.
+becoming UNKNOWN (`memory: block 0 has no proof with these rules`).
+
+| Pre-ISel K | Phase 2.11 job | Function | Address space |
+| ---: | --- | --- | --- |
+| 2082 | legalize-load-constant-6 | test_load_constant_v3s64_align32 | AS4 |
+| 2298 | legalize-load-global-8 | test_load_global_v3s64_align32 | AS1 |
+
+Phase 2.11 groups functions in [capture order](../phase28/workloads.py#L127).
+Match by source and function. A matching name does not imply identical MIR.
+In both Pre-ISel pairs a 24-byte load aligned to 32 bytes and an insert into
+an undefined vector become a 32-byte load. Alignment alone does not justify
+reading the extra eight bytes. The replayed scope is ValueSlice in both cases.
 Neither transition resolves the regression or supplies a proof.
 The separate repair `51713299854` remains unpublished. Its open MIR identity
 and evidence findings preclude a correctness sign-off. Do not substitute a repair
@@ -227,10 +253,15 @@ candidate, a different baseline or a cached profile run for release evidence.
 
 For the failing group inspect `ci/legalizer/before-{cold,warm}.json` and
 `ci/legalizer/phaseStart-{cold,warm}.json` in `phase211-2/phase211.tar.zst`.
-Both products and both modes account for the eight change messages on two
-functions. The sustained increase check compares both modes against the
-`before` product at a 5% threshold. The supplied failure log has no exact
-growth factor. This comparison cannot provide Pre-ISel cache or timing data.
+For `legalizer/before/verifyPeakKiB`, inspect `.cost.verifyPeakKiB` in each
+`before` comparison. The [review check](../../tests/test_phase211.py#L185)
+triggers only when the peak increases by **more than 5% in both modes**.
+It then requires a reason, a disposition and defined growth within the
+[reviewed limit](../phase211/changes.json#L991) in each mode.
+Growth is `(after - before) / before`, so `maxGrowth = 1.8` allows up to
+180% growth (2.8 times the original peak). The job reports a failed review.
+The log alone gives neither exact ratio. Phase 2.11 measurements cannot
+supply Pre-ISel cache or timing data.
 
 The [Close finding map](limitations-Close.md#resolved-deferred-findings)
 covers F25-001 through F25-030. Close review also confirmed F25-031

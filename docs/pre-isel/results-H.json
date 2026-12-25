@@ -1191,6 +1191,13 @@
       "UNSUPPORTED -> NO_GMIR_CHANGE": 13
     }
   },
+  "postClosePrimaryUndecidedWithBothObservationLists": {
+    "unfiltered": {"undecided": 2058, "unknown": 281},
+    "integer": {"undecided": 790, "unknown": 145},
+    "fixed-vector": {"undecided": 754, "unknown": 140},
+    "exact-fp": {"undecided": 410, "unknown": 44},
+    "ordinary-memory-pointer": {"undecided": 573, "unknown": 96}
+  },
   "expandedOpcodeBatch": {
     "state": "FAIL",
     "required": {
@@ -1308,15 +1315,28 @@
     "job": "160218305828",
     "test": "test_phase211.Legalizer.test_workloads",
     "unexplained": [
-      "test_load_global_v3s64_align32",
-      "test_load_constant_v3s64_align32"
+      {
+        "K": 2082,
+        "phase211Job": "legalize-load-constant-6",
+        "function": "test_load_constant_v3s64_align32"
+      },
+      {
+        "K": 2298,
+        "phase211Job": "legalize-load-global-8",
+        "function": "test_load_global_v3s64_align32"
+      }
     ],
-    "increase": "legalizer/before/verifyPeakKiB",
-    "unpublishedRepair": "51713299854",
-    "rows": [
-      2082,
-      2298
-    ]
+    "direction": "new_refines_old",
+    "from": "UNSUPPORTED",
+    "to": "UNKNOWN",
+    "increase": {
+      "key": "legalizer/before/verifyPeakKiB",
+      "reviewTriggerBothModes": 0.05,
+      "maxGrowth": 1.8,
+      "coldGrowth": "CI pending",
+      "warmGrowth": "CI pending"
+    },
+    "unpublishedRepair": "51713299854"
   },
   "derivedSHA256": {
     "functions-H.tsv": "294b0ff24fc07a4eaf6f23568d38d525df41005bc80209d2d3e07b5c2bb34ac8",
