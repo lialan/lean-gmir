@@ -75,6 +75,21 @@ def canonical_store(*code, value="%2"):
             *code, float_memory_cases.store(value, "f32", "f32", at="%0"), "S_ENDPGM 0"]
 
 
+def round_trip_across_edge(old):
+    """Keep the first extension for LDS. Only the second extension feeds the round trip."""
+    if old:
+        code = ["%3:_(p3) = COPY $vgpr1", "%4:_(f64) = G_FPEXT %2(f32)",
+                "%5:_(f64) = G_FPEXT %2(f32)", "%6:_(f32) = G_FPTRUNC %5(f64)"]
+        narrow, wide, addr = "%6", "%4", "%3"
+    else:
+        code = ["%3:_(f64) = G_FPEXT %2(f32)", "%4:_(p3) = COPY $vgpr1"]
+        narrow, wide, addr = "%2", "%3", "%4"
+    return ["bb.0:", "successors: %bb.1", "%0:_(p1) = COPY $vgpr2_vgpr3", "%1:_(f32) = COPY $vgpr0",
+            "%2:_(f32) = G_FCANONICALIZE %1", *code, "G_BR %bb.1", "bb.1:",
+            float_memory_cases.store(narrow, "f32", "f32", at="%0"),
+            f"G_STORE {wide}(f64), {addr}(p3) :: (store (f64), addrspace 3)", "S_ENDPGM 0"]
+
+
 SAME = ["%0:_(i32) = COPY $vgpr0", "$vgpr0 = COPY %0(i32)", "S_ENDPGM 0, implicit $vgpr0"]
 CASES = {
     "canonical_lane": ((), lane("f16", True), lane("f16", False), PROVED),
@@ -84,6 +99,7 @@ CASES = {
     "canonical_across_edge": ((), memory(True, split=True), memory(False, split=True), PROVED),
     "round_trip_store": ((), canonical_store("%3:_(f64) = G_FPEXT %2(f32)", "%4:_(f32) = G_FPTRUNC %3(f64)", value="%4"),
                          canonical_store(), PROVED),
+    "round_trip_across_edge": ((), round_trip_across_edge(True), round_trip_across_edge(False), PROVED),
     "twin_store": ((), canonical_store("%3:_(f32) = G_FCANONICALIZE %1", value="%3"), canonical_store(), PROVED),
     "scalarize_neg": ((), signs(False), signs(True), PROVED),
     "miss_second_sign": ((), signs(False), signs(True, False), REFUTED),
@@ -127,6 +143,7 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
         for name, outgoing, rules in (("canonical_access", [0], ("recanon",)),
                                       ("canonical_across_edge", [1, 0], ("recanon",)),
                                       ("round_trip_store", [0], ("site", "extend", "truncate")),
+                                      ("round_trip_across_edge", [1, 0], ("site", "extend", "truncate")),
                                       ("twin_store", [0], ("site", "twin"))):
             self.assertIn("memory-interference:no-other-agent", self.rows[name]["assumptions"])
             doc = json.loads((self.evidence(name) / "memory.json").read_bytes())

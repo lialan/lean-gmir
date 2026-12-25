@@ -25,6 +25,23 @@ def extends(inst):
         return False
 
 
+def missed_trips(insts, plan):
+    """Extensions taken as twins whose truncations lost their result relation."""
+    twins = {}
+    for step, state in plan.every():
+        rule = step.get("fp", {}).get("rule")
+        if rule not in ("twin", "old"):
+            continue
+        i = state[0] - 1  # Both rules consume one old instruction.
+        inst = insts[i]
+        if rule == "twin" and extends(inst):
+            twins[target(inst)] = i
+        elif rule == "old" and is_conversion(inst):
+            first = twins.get(reads(inst)[0])
+            if first is not None and floats.folds(insts[first], inst):
+                yield first
+
+
 def recanon(planner, emit, found, mem, a, old):
     """Reuse a canonical result while its new-side mate is still live."""
     if a is None or a[0] not in ("canon", "canonIn") or not mem.free(target(a)):
@@ -59,6 +76,9 @@ def steps(planner, emit, found, mem, a, c, at, old):
         if fc:
             # Prefer pairing two sites to consuming only the old one.
             yield from recanon(planner, emit, found, mem, a, old)
+        extension = emit("fp", 1, 0, planner.write(found, [x]), noted("via"), fp=dict(rule="extend")) if extends(a) else None
+        if extension and at in planner.prefer_extend:
+            yield extension
         for b, k, kind in mem.sites:
             first = old((b, k))
             if kind == "via" and target(first) == operands[0] and is_conversion(a) and floats.folds(first, a):
@@ -69,9 +89,9 @@ def steps(planner, emit, found, mem, a, c, at, old):
                 continue
             for y in planner.new_partners(found, w, e):
                 yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), kept, fp={"rule": rule, name: e, "mate": y})
-        if extends(a):
-            yield emit("fp", 1, 0, planner.write(found, [x]), noted("via"), fp=dict(rule="extend"))
-        elif a[0] not in MARKS:
+        if extension and at not in planner.prefer_extend:
+            yield extension
+        elif not extension and a[0] not in MARKS:
             yield emit("fp", 1, 0, planner.write(found, [x]), kept, fp=dict(rule="old"))
     if fc:
         yield emit("fp", 0, 1, planner.write(found, (), [target(c)]), mem, fp=dict(rule="new"))

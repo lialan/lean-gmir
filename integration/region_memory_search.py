@@ -273,6 +273,7 @@ class Planner:
             raise Failure("the block counts differ")
         self.kill = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
         self.spent = 0
+        self.prefer_extend = set()
         # What each block reads, and the blocks that can run after it.
         self.reads = [[terminal(t).union(*map(used, insts)) for insts, t in p.blocks] for p in (self.old, self.new)]
         self.after = []
@@ -851,11 +852,28 @@ class Planner:
 
         A range needs its root. With `rooted`, a range whose root a later instruction can write becomes a complete store.
         """
+        self.spent, self.unrooted = 0, False
+        self.prefer_extend.clear()
+        try:
+            return self._solve(carry, rooted)
+        except Failure:
+            if not self.old.FLOATS or self.spent >= STEPS:
+                raise
+            # A twin can close a predecessor but leave a successor without the truncated value.
+            # Retry once with fresh edge relations and the remaining search budget.
+            for b, plan in enumerate(self.reached[1]):
+                if plan and self.at[0] in self.after[b]:
+                    self.prefer_extend.update((b, i) for i in float_sites.missed_trips(self.old.blocks[b][0], plan))
+            if not self.prefer_extend:
+                raise
+        return self._solve(carry, rooted)
+
+    def _solve(self, carry, rooted):
         size = len(self.old.blocks)
         gamma, entry, plans, rounds = [None] * size, [None] * size, [None] * size, [0] * size
-        again, self.unrooted = [self.written_after(b) for b in range(size)], False
+        again = [self.written_after(b) for b in range(size)]
         gamma[0], entry[0], work = frozenset(), Memory(), [0]
-        self.spent, self.reached = 0, (gamma, plans)
+        self.reached = gamma, plans
 
         def old(at):
             return self.old.blocks[at[0]][0][at[1]]

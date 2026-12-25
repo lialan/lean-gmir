@@ -152,6 +152,7 @@ snapshots. A solver model alone gives no verdict.
 | `region_float_memory_search.pairing` | a, f | Match the two operation shapes or a proved flag weakening. |
 | `region_float_memory_search.extends` | a | Check the format and mode prerequisites of a round trip. |
 | `region_float_memory_search.steps` | a, f | Derive candidate steps from related inputs, prior conversions and equal results. Lean checks `FPMemoryStep`. |
+| `region_float_memory_search.missed_trips`, `region_memory_search.Planner.solve` | a, f | After a successor fails, use the completed chains and matching conversion operands to retry a round trip before a twin. Rebuild the edge relations under the same step limit. |
 | `float_wide.number`, `outcomes`, `selected`, `choices` | b, g | Evaluate the mode readings and flush alternatives of the operands. Lean covers the union in `FPWide`. |
 | `symbolic_float_sites.wide`, `symbolic_float.execute` | b | Encode each rounding and execute guarded instructions with a shared register and write state. |
 | `symbolic_float.projected`, `separation`, `solve` | b, c | A disjoint projection suffices to propose a large vector clash. Lean checks the entire return. |
