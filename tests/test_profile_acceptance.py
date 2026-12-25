@@ -130,6 +130,9 @@ def rejection(job, row):
     if row["answer"].get("functions"):
         return None
     message = row.get("stderr", "").strip()
+    # Both checkers print INVALID_INPUT as JSON on stdout.
+    if not message and row["code"] == 2 and row["answer"].get("status") == "INVALID_INPUT":
+        message = row["answer"].get("reason", "").strip()
     if (not job.startswith("history-") or row["code"] not in (1, 2) or not message or
             "Traceback (most recent call last)" in message or verdicts.stated(row["answer"])):
         raise ValueError(f"{job}: unexplained empty function table")
@@ -267,6 +270,10 @@ class Comparisons(unittest.TestCase):
             row, = transitions(left, right)
             self.assertIn("incompatible targets", row["reason"])
             self.assertIn("REJECTED", (row["old"], row["new"]))
+        invalid = dict(code=2, answer=dict(status="INVALID_INPUT", reason="malformed input"), stderr="")
+        self.assertEqual(rejection("history-pair", invalid)["reason"], "malformed input")
+        with self.assertRaisesRegex(ValueError, "empty function table"):
+            rejection("history-pair", dict(invalid, answer=dict(status="INVALID_INPUT")))
         with self.assertRaisesRegex(ValueError, "missing function evidence"):
             transitions(rejected, record(status="PROVED"))
         with self.assertRaisesRegex(ValueError, "empty function table"):

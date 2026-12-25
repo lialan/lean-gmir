@@ -16,13 +16,16 @@ def baseline(root):
     identity = json.loads(INDEX.read_bytes())
     for name, oid in identity["product"].items():
         dest = root / name
-        if "." in name:
+        kind = subprocess.check_output(["git", "cat-file", "-t", oid], cwd=ROOT, text=True).strip()
+        if kind == "blob":
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
-        else:
-            archive = subprocess.check_output(["git", "archive", "--format=tar", oid])
+            dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid], cwd=ROOT))
+        elif kind == "tree":
+            archive = subprocess.check_output(["git", "archive", "--format=tar", oid], cwd=ROOT)
             with tarfile.open(fileobj=io.BytesIO(archive)) as files:
                 files.extractall(dest, filter="data")
+        else:
+            raise ValueError(f"{name}: unexpected Git object type {kind} for {oid}")
     subprocess.run(["lake", "build"], cwd=root, check=True)
     shutil.copy2(ROOT / ".github/leanchecker", root / ".lake/build/bin/leanchecker")
     shutil.copyfile(INDEX, root / "identity.json")
