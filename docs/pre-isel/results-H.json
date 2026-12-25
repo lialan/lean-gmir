@@ -1,0 +1,1213 @@
+{
+  "stage": "H",
+  "base": "797097b7a93b1dbb93abddc0884b7fa47f0edfa3",
+  "baseTree": "611625a874ff7b9ff41d1191f7992d80840e493a",
+  "baseProduct": {
+    "checkerFilesSHA256": "806cc5613f249fd5e86c4d876631f1499802c077bd2c44f16a12b1e7de504ee2",
+    "searchSHA256": "8e5ec0105c8700a84f15d0131e2e38807eb823196eb95c75494dbd1d7d7fa8cd"
+  },
+  "state": "FAIL",
+  "release": "BLOCKED",
+  "inventorySHA256": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+  "measurement": {
+    "postG": {
+      "artifact": "pre-isel-51797979425-1",
+      "identity": {
+        "baseline": false,
+        "product": {
+          "checkerFilesSHA256": "ba5a5d2fb9d3c5ea44a8c4154a7c1a584775cd0dbedb5e51087ef59fd4866781",
+          "searchSHA256": "13357b894f61329aeea1553366d6ca0c26bd6ba1e28201a6c3b823b3b2bcd8d3"
+        },
+        "revision": "d51f03aa62f0bcc9ec8349a75866403fa717583d",
+        "run": "51797979425",
+        "tools": {
+          "llc": {
+            "sha256": "fece651dbcce224071c25700b7eebf63a0afbea6795f4354d8f894bfd253d201",
+            "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+            "version": "24.0.0git"
+          },
+          "llvm-as": {
+            "sha256": "57f004b3ac5b029288fc550f862d12d3c0dac4b2f8780e2cda180a3ac7287a78",
+            "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+            "version": "24.0.0git"
+          },
+          "llvm-dis": {
+            "sha256": "0e21fd4052e44bd44a56639274c9d08a1fc5396645cdc3f07647a60ea88a4b9d",
+            "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+            "version": "24.0.0git"
+          }
+        }
+      },
+      "sha256": {
+        "summary.json": "86f47f04119698fe3ed6ae66079ea0a5a61ee8a5d968b2e5edb99204989a7f85",
+        "functions.jsonl": "53c61ea04524958eeac7204fb3911d352781eae2814a4de1771c05ecf6561e28"
+      },
+      "workflow": "FAIL",
+      "benchmark": "PASS",
+      "populations": {
+        "gfx1250": {
+          "exact-fp": {
+            "decisions": 116,
+            "denominator": 643,
+            "rate": 0.18040435458786935
+          },
+          "fixed-vector": {
+            "decisions": 504,
+            "denominator": 1419,
+            "rate": 0.35517970401691334
+          },
+          "groups": {
+            "changed": {
+              "INVALID_INPUT": 17,
+              "NO_GMIR_CHANGE": 221,
+              "PROVED": 1218,
+              "REFUTED": 20,
+              "REGIONS_PROVED": 12,
+              "REGIONS_REFUTED": 12,
+              "UNKNOWN": 282,
+              "UNSUPPORTED": 2316
+            },
+            "invalid": {
+              "UNSUPPORTED": 6
+            },
+            "noncomparable": {
+              "UNSUPPORTED": 58
+            },
+            "unchanged": {
+              "NO_GMIR_CHANGE": 964,
+              "UNSUPPORTED": 173
+            }
+          },
+          "integer": {
+            "decisions": 859,
+            "denominator": 2171,
+            "rate": 0.39567019806540765
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 274,
+            "denominator": 954,
+            "rate": 0.28721174004192873
+          },
+          "unfiltered": {
+            "decisions": 1238,
+            "denominator": 4098,
+            "rate": 0.3020985846754514
+          }
+        },
+        "history": {
+          "exact-fp": {
+            "decisions": 12,
+            "denominator": 165,
+            "rate": 0.07272727272727272
+          },
+          "fixed-vector": {
+            "decisions": 53,
+            "denominator": 124,
+            "rate": 0.4274193548387097
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 241,
+              "REFUTED": 14,
+              "REGIONS_REFUTED": 1,
+              "UNKNOWN": 20,
+              "UNSUPPORTED": 240
+            },
+            "invalid": {},
+            "noncomparable": {
+              "UNSUPPORTED": 1
+            },
+            "unchanged": {
+              "NO_GMIR_CHANGE": 190,
+              "UNSUPPORTED": 64
+            }
+          },
+          "integer": {
+            "decisions": 200,
+            "denominator": 234,
+            "rate": 0.8547008547008547
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 45,
+            "denominator": 109,
+            "rate": 0.41284403669724773
+          },
+          "unfiltered": {
+            "decisions": 255,
+            "denominator": 516,
+            "rate": 0.4941860465116279
+          }
+        },
+        "kernels": {
+          "exact-fp": {
+            "decisions": 0,
+            "denominator": 4,
+            "rate": 0.0
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 12,
+            "rate": 0.0
+          },
+          "groups": {
+            "changed": {
+              "UNSUPPORTED": 12
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {
+              "UNSUPPORTED": 3
+            }
+          },
+          "integer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 12,
+            "rate": 0.0
+          },
+          "unfiltered": {
+            "decisions": 0,
+            "denominator": 12,
+            "rate": 0.0
+          }
+        },
+        "llvm": {
+          "exact-fp": {
+            "decisions": 116,
+            "denominator": 639,
+            "rate": 0.18153364632237873
+          },
+          "fixed-vector": {
+            "decisions": 504,
+            "denominator": 1407,
+            "rate": 0.3582089552238806
+          },
+          "groups": {
+            "changed": {
+              "INVALID_INPUT": 17,
+              "NO_GMIR_CHANGE": 221,
+              "PROVED": 1218,
+              "REFUTED": 20,
+              "REGIONS_PROVED": 12,
+              "REGIONS_REFUTED": 12,
+              "UNKNOWN": 282,
+              "UNSUPPORTED": 2304
+            },
+            "invalid": {
+              "UNSUPPORTED": 6
+            },
+            "noncomparable": {
+              "UNSUPPORTED": 58
+            },
+            "unchanged": {
+              "NO_GMIR_CHANGE": 964,
+              "UNSUPPORTED": 170
+            }
+          },
+          "integer": {
+            "decisions": 859,
+            "denominator": 2171,
+            "rate": 0.39567019806540765
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 274,
+            "denominator": 942,
+            "rate": 0.2908704883227176
+          },
+          "unfiltered": {
+            "decisions": 1238,
+            "denominator": 4086,
+            "rate": 0.30298580518844836
+          }
+        },
+        "opcode-cases": {
+          "exact-fp": {
+            "decisions": 8,
+            "denominator": 12,
+            "rate": 0.6666666666666666
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 9,
+            "rate": 0.0
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 14,
+              "REFUTED": 16,
+              "UNSUPPORTED": 42
+            },
+            "invalid": {},
+            "noncomparable": {
+              "UNSUPPORTED": 6
+            },
+            "unchanged": {}
+          },
+          "integer": {
+            "decisions": 22,
+            "denominator": 60,
+            "rate": 0.36666666666666664
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 30,
+            "denominator": 72,
+            "rate": 0.4166666666666667
+          }
+        },
+        "opcode-companions": {
+          "exact-fp": {
+            "decisions": 3,
+            "denominator": 3,
+            "rate": 1.0
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 3,
+              "UNSUPPORTED": 1
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {}
+          },
+          "integer": {
+            "decisions": 0,
+            "denominator": 1,
+            "rate": 0.0
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 3,
+            "denominator": 4,
+            "rate": 0.75
+          }
+        },
+        "opcode-misses": {
+          "exact-fp": {
+            "decisions": 0,
+            "denominator": 2,
+            "rate": 0.0
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "groups": {
+            "changed": {
+              "UNKNOWN": 2
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {}
+          },
+          "integer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 0,
+            "denominator": 2,
+            "rate": 0.0
+          }
+        },
+        "opcode-upstream": {
+          "exact-fp": {
+            "decisions": 10,
+            "denominator": 14,
+            "rate": 0.7142857142857143
+          },
+          "fixed-vector": {
+            "decisions": 7,
+            "denominator": 10,
+            "rate": 0.7
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 20,
+              "REFUTED": 1,
+              "UNKNOWN": 11,
+              "UNSUPPORTED": 29
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {
+              "NO_GMIR_CHANGE": 26,
+              "UNSUPPORTED": 2
+            }
+          },
+          "integer": {
+            "decisions": 11,
+            "denominator": 47,
+            "rate": 0.23404255319148937
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 21,
+            "denominator": 61,
+            "rate": 0.3442622950819672
+          }
+        }
+      },
+      "strictReplay": {
+        "PROVED": 1496,
+        "REFUTED": 51
+      },
+      "allRows": {
+        "UNSUPPORTED": 2938,
+        "NO_GMIR_CHANGE": 1401,
+        "PROVED": 1496,
+        "UNKNOWN": 315,
+        "REFUTED": 51,
+        "INVALID_INPUT": 17,
+        "REGIONS_REFUTED": 13,
+        "REGIONS_PROVED": 12
+      },
+      "replay": {
+        "REPLAY_REJECTED": 1719,
+        "ACCEPTED": 4524
+      },
+      "retained": 18,
+      "retainedRegressions": {},
+      "toolErrors": 0,
+      "expectationConflicts": 0,
+      "allCommands": {
+        "verify": {
+          "n": 6243,
+          "sumMs": 28889980,
+          "medianMs": 360,
+          "p95Ms": 9040,
+          "peakKiB": 11348768
+        },
+        "replay": {
+          "n": 6243,
+          "sumMs": 7083840,
+          "medianMs": 290,
+          "p95Ms": 3830,
+          "peakKiB": 11350208
+        },
+        "claimReplay": {
+          "n": 1547,
+          "sumMs": 5681790,
+          "medianMs": 2940,
+          "p95Ms": 5050,
+          "peakKiB": 11350208
+        }
+      },
+      "originalPackageC": {
+        "combinations": [
+          "C1",
+          "C2",
+          "C3",
+          "C4",
+          "D0",
+          "D1",
+          "D2",
+          "D3",
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "core": {
+          "PROVED": 12,
+          "REFUTED": 12,
+          "UNSUPPORTED": 12
+        },
+        "failures": {},
+        "missing": [],
+        "realPasses": {
+          "G_AMDGPU_CVT_F32_UBYTE0": [
+            "opcode-cases/D0-P/amdgpu-postlegalizer-combiner/observe_cvt_f32_ubyte0_lshr_0"
+          ],
+          "G_AMDGPU_CVT_F32_UBYTE1": [
+            "opcode-companions/shift1-P/amdgpu-postlegalizer-combiner/fold_byte_1"
+          ],
+          "G_AMDGPU_CVT_F32_UBYTE2": [
+            "opcode-companions/shift2-P/amdgpu-postlegalizer-combiner/fold_byte_2"
+          ],
+          "G_AMDGPU_CVT_F32_UBYTE3": [
+            "opcode-cases/D3-P/amdgpu-postlegalizer-combiner/observe_cvt_f32_ubyte0_lshr_24",
+            "opcode-companions/shift3-P/amdgpu-postlegalizer-combiner/fold_byte_3"
+          ],
+          "G_AMDGPU_FFBH_U32": [
+            "opcode-cases/C1-P/legalizer/observe_ctlz_s32_s32",
+            "opcode-cases/C2-P/legalizer/observe_ctlz_s32_s64"
+          ],
+          "G_AMDGPU_FFBL_B32": [
+            "opcode-cases/C3-P/legalizer/observe_cttz_s32_s32",
+            "opcode-cases/C4-P/legalizer/observe_cttz_s32_s64"
+          ],
+          "G_AMDGPU_SMED3": [
+            "opcode-cases/E1-P/amdgpu-regbank-combiner/observe_smed3_i16",
+            "opcode-cases/E2-P/amdgpu-regbank-combiner/observe_smed3_i32"
+          ],
+          "G_AMDGPU_UMED3": [
+            "opcode-cases/E3-P/amdgpu-regbank-combiner/observe_umed3_i16",
+            "opcode-cases/E4-P/amdgpu-regbank-combiner/observe_umed3_i32"
+          ]
+        },
+        "state": "PASS"
+      },
+      "unmeasured": {
+        "coldCache": "CI pending",
+        "warmCache": "CI pending",
+        "proofReuseRate": "CI pending",
+        "parallelWallTime": "CI pending",
+        "threeIndependentTimings": "CI pending"
+      }
+    },
+    "postClose": {
+      "artifact": "pre-isel-51815135920-1",
+      "identity": {
+        "baseline": false,
+        "product": {
+          "checkerFilesSHA256": "f7cfb277cb7aad9cc6aaf3b7374c502dd4c86395d24a80d4ca5d168402da5c21",
+          "searchSHA256": "a41e62788c7cebf75d8d4a927fb99af1dc26873573350e96edc828ef2cc11457"
+        },
+        "revision": "ae9f5c8f204cb16f5a9b40b9e4372ed2c43af6db",
+        "run": "51815135920",
+        "tools": {
+          "llc": {
+            "sha256": "fece651dbcce224071c25700b7eebf63a0afbea6795f4354d8f894bfd253d201",
+            "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+            "version": "24.0.0git"
+          },
+          "llvm-as": {
+            "sha256": "57f004b3ac5b029288fc550f862d12d3c0dac4b2f8780e2cda180a3ac7287a78",
+            "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+            "version": "24.0.0git"
+          },
+          "llvm-dis": {
+            "sha256": "0e21fd4052e44bd44a56639274c9d08a1fc5396645cdc3f07647a60ea88a4b9d",
+            "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+            "version": "24.0.0git"
+          }
+        }
+      },
+      "sha256": {
+        "summary.json": "c9dabd487cfd30487a2d598ae768e9e98c40ac204106b3e3732ccf2f0c17a349",
+        "functions.jsonl": "fb2274fdd501d5347e30c1cdfdee510c67453f60f5df5262aa544c256f12aaf3"
+      },
+      "workflow": "FAIL",
+      "benchmark": "PASS",
+      "populations": {
+        "gfx1250": {
+          "exact-fp": {
+            "decisions": 116,
+            "denominator": 643,
+            "rate": 0.18040435458786935
+          },
+          "fixed-vector": {
+            "decisions": 554,
+            "denominator": 1419,
+            "rate": 0.390415785764623
+          },
+          "groups": {
+            "changed": {
+              "INVALID_INPUT": 17,
+              "NO_GMIR_CHANGE": 221,
+              "PROVED": 1281,
+              "REFUTED": 20,
+              "REGIONS_PROVED": 12,
+              "REGIONS_REFUTED": 12,
+              "UNKNOWN": 281,
+              "UNSUPPORTED": 2254
+            },
+            "invalid": {
+              "UNSUPPORTED": 6
+            },
+            "noncomparable": {
+              "UNSUPPORTED": 58
+            },
+            "unchanged": {
+              "NO_GMIR_CHANGE": 964,
+              "UNSUPPORTED": 173
+            }
+          },
+          "integer": {
+            "decisions": 911,
+            "denominator": 2171,
+            "rate": 0.41962229387379085
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 285,
+            "denominator": 954,
+            "rate": 0.29874213836477986
+          },
+          "unfiltered": {
+            "decisions": 1301,
+            "denominator": 4098,
+            "rate": 0.3174719375305027
+          }
+        },
+        "history": {
+          "exact-fp": {
+            "decisions": 12,
+            "denominator": 165,
+            "rate": 0.07272727272727272
+          },
+          "fixed-vector": {
+            "decisions": 53,
+            "denominator": 124,
+            "rate": 0.4274193548387097
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 244,
+              "REFUTED": 14,
+              "REGIONS_REFUTED": 1,
+              "UNKNOWN": 17,
+              "UNSUPPORTED": 240
+            },
+            "invalid": {},
+            "noncomparable": {
+              "UNSUPPORTED": 1
+            },
+            "unchanged": {
+              "NO_GMIR_CHANGE": 190,
+              "UNSUPPORTED": 64
+            }
+          },
+          "integer": {
+            "decisions": 203,
+            "denominator": 234,
+            "rate": 0.8675213675213675
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 45,
+            "denominator": 109,
+            "rate": 0.41284403669724773
+          },
+          "unfiltered": {
+            "decisions": 258,
+            "denominator": 516,
+            "rate": 0.5
+          }
+        },
+        "kernels": {
+          "exact-fp": {
+            "decisions": 0,
+            "denominator": 4,
+            "rate": 0.0
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 12,
+            "rate": 0.0
+          },
+          "groups": {
+            "changed": {
+              "UNSUPPORTED": 12
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {
+              "UNSUPPORTED": 3
+            }
+          },
+          "integer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 12,
+            "rate": 0.0
+          },
+          "unfiltered": {
+            "decisions": 0,
+            "denominator": 12,
+            "rate": 0.0
+          }
+        },
+        "llvm": {
+          "exact-fp": {
+            "decisions": 116,
+            "denominator": 639,
+            "rate": 0.18153364632237873
+          },
+          "fixed-vector": {
+            "decisions": 554,
+            "denominator": 1407,
+            "rate": 0.3937455579246624
+          },
+          "groups": {
+            "changed": {
+              "INVALID_INPUT": 17,
+              "NO_GMIR_CHANGE": 221,
+              "PROVED": 1281,
+              "REFUTED": 20,
+              "REGIONS_PROVED": 12,
+              "REGIONS_REFUTED": 12,
+              "UNKNOWN": 281,
+              "UNSUPPORTED": 2242
+            },
+            "invalid": {
+              "UNSUPPORTED": 6
+            },
+            "noncomparable": {
+              "UNSUPPORTED": 58
+            },
+            "unchanged": {
+              "NO_GMIR_CHANGE": 964,
+              "UNSUPPORTED": 170
+            }
+          },
+          "integer": {
+            "decisions": 911,
+            "denominator": 2171,
+            "rate": 0.41962229387379085
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 285,
+            "denominator": 942,
+            "rate": 0.30254777070063693
+          },
+          "unfiltered": {
+            "decisions": 1301,
+            "denominator": 4086,
+            "rate": 0.31840430739109155
+          }
+        },
+        "opcode-cases": {
+          "exact-fp": {
+            "decisions": 8,
+            "denominator": 12,
+            "rate": 0.6666666666666666
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 9,
+            "rate": 0.0
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 14,
+              "REFUTED": 16,
+              "UNSUPPORTED": 42
+            },
+            "invalid": {},
+            "noncomparable": {
+              "UNSUPPORTED": 6
+            },
+            "unchanged": {}
+          },
+          "integer": {
+            "decisions": 22,
+            "denominator": 60,
+            "rate": 0.36666666666666664
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 30,
+            "denominator": 72,
+            "rate": 0.4166666666666667
+          }
+        },
+        "opcode-companions": {
+          "exact-fp": {
+            "decisions": 3,
+            "denominator": 3,
+            "rate": 1.0
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 3,
+              "UNSUPPORTED": 1
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {}
+          },
+          "integer": {
+            "decisions": 0,
+            "denominator": 1,
+            "rate": 0.0
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 3,
+            "denominator": 4,
+            "rate": 0.75
+          }
+        },
+        "opcode-misses": {
+          "exact-fp": {
+            "decisions": 0,
+            "denominator": 2,
+            "rate": 0.0
+          },
+          "fixed-vector": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "groups": {
+            "changed": {
+              "UNKNOWN": 2
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {}
+          },
+          "integer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 0,
+            "denominator": 2,
+            "rate": 0.0
+          }
+        },
+        "opcode-upstream": {
+          "exact-fp": {
+            "decisions": 10,
+            "denominator": 14,
+            "rate": 0.7142857142857143
+          },
+          "fixed-vector": {
+            "decisions": 7,
+            "denominator": 10,
+            "rate": 0.7
+          },
+          "groups": {
+            "changed": {
+              "PROVED": 20,
+              "REFUTED": 1,
+              "UNKNOWN": 11,
+              "UNSUPPORTED": 29
+            },
+            "invalid": {},
+            "noncomparable": {},
+            "unchanged": {
+              "NO_GMIR_CHANGE": 26,
+              "UNSUPPORTED": 2
+            }
+          },
+          "integer": {
+            "decisions": 11,
+            "denominator": 47,
+            "rate": 0.23404255319148937
+          },
+          "ordinary-memory-pointer": {
+            "decisions": 0,
+            "denominator": 0,
+            "rate": null
+          },
+          "unfiltered": {
+            "decisions": 21,
+            "denominator": 61,
+            "rate": 0.3442622950819672
+          }
+        }
+      },
+      "strictReplay": {
+        "PROVED": 1562,
+        "REFUTED": 51
+      },
+      "allRows": {
+        "UNSUPPORTED": 2876,
+        "NO_GMIR_CHANGE": 1401,
+        "PROVED": 1562,
+        "UNKNOWN": 311,
+        "REFUTED": 51,
+        "INVALID_INPUT": 17,
+        "REGIONS_REFUTED": 13,
+        "REGIONS_PROVED": 12
+      },
+      "replay": {
+        "REPLAY_REJECTED": 1718,
+        "ACCEPTED": 4525
+      },
+      "retained": 18,
+      "retainedRegressions": {},
+      "toolErrors": 0,
+      "expectationConflicts": 0,
+      "allCommands": {
+        "verify": {
+          "n": 6243,
+          "sumMs": 20993760,
+          "medianMs": 350,
+          "p95Ms": 8990,
+          "peakKiB": 11353644
+        },
+        "replay": {
+          "n": 6243,
+          "sumMs": 7408870,
+          "medianMs": 290,
+          "p95Ms": 3790,
+          "peakKiB": 11352840
+        },
+        "claimReplay": {
+          "n": 1613,
+          "sumMs": 5958940,
+          "medianMs": 3020,
+          "p95Ms": 5060,
+          "peakKiB": 11352840
+        }
+      },
+      "originalPackageC": {
+        "combinations": [
+          "C1",
+          "C2",
+          "C3",
+          "C4",
+          "D0",
+          "D1",
+          "D2",
+          "D3",
+          "E1",
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "core": {
+          "PROVED": 12,
+          "REFUTED": 12,
+          "UNSUPPORTED": 12
+        },
+        "failures": {},
+        "missing": [],
+        "realPasses": {
+          "G_AMDGPU_CVT_F32_UBYTE0": [
+            "opcode-cases/D0-P/amdgpu-postlegalizer-combiner/observe_cvt_f32_ubyte0_lshr_0"
+          ],
+          "G_AMDGPU_CVT_F32_UBYTE1": [
+            "opcode-companions/shift1-P/amdgpu-postlegalizer-combiner/fold_byte_1"
+          ],
+          "G_AMDGPU_CVT_F32_UBYTE2": [
+            "opcode-companions/shift2-P/amdgpu-postlegalizer-combiner/fold_byte_2"
+          ],
+          "G_AMDGPU_CVT_F32_UBYTE3": [
+            "opcode-cases/D3-P/amdgpu-postlegalizer-combiner/observe_cvt_f32_ubyte0_lshr_24",
+            "opcode-companions/shift3-P/amdgpu-postlegalizer-combiner/fold_byte_3"
+          ],
+          "G_AMDGPU_FFBH_U32": [
+            "opcode-cases/C1-P/legalizer/observe_ctlz_s32_s32",
+            "opcode-cases/C2-P/legalizer/observe_ctlz_s32_s64"
+          ],
+          "G_AMDGPU_FFBL_B32": [
+            "opcode-cases/C3-P/legalizer/observe_cttz_s32_s32",
+            "opcode-cases/C4-P/legalizer/observe_cttz_s32_s64"
+          ],
+          "G_AMDGPU_SMED3": [
+            "opcode-cases/E1-P/amdgpu-regbank-combiner/observe_smed3_i16",
+            "opcode-cases/E2-P/amdgpu-regbank-combiner/observe_smed3_i32"
+          ],
+          "G_AMDGPU_UMED3": [
+            "opcode-cases/E3-P/amdgpu-regbank-combiner/observe_umed3_i16",
+            "opcode-cases/E4-P/amdgpu-regbank-combiner/observe_umed3_i32"
+          ]
+        },
+        "state": "PASS"
+      },
+      "unmeasured": {
+        "coldCache": "CI pending",
+        "warmCache": "CI pending",
+        "proofReuseRate": "CI pending",
+        "parallelWallTime": "CI pending",
+        "threeIndependentTimings": "CI pending"
+      }
+    }
+  },
+  "assignmentSHA256": "aa5eed90235e6573fa23310bbc0fdfa6f81d76af5980ab31b4f35123e1709222",
+  "contract": {
+    "schema": "ComparisonContract/v3",
+    "profile": "gmir-v1",
+    "direction": "new_refines_old",
+    "entry": "gmir-entry-v2",
+    "memory": "no-other-agent"
+  },
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "references": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "inventory": "coverage.json",
+  "acceptance": "acceptance.md",
+  "limitations": "limitations.md",
+  "stages": {
+    "A": "BLOCKED",
+    "Bint": "FAIL",
+    "Bvec": "FAIL",
+    "21-B": "BLOCKED",
+    "21-C": "BLOCKED",
+    "21-Ubyte": "BLOCKED",
+    "21-Med3": "BLOCKED",
+    "C": "FAIL",
+    "Dfp": "FAIL",
+    "Dround": "FAIL",
+    "E": "FAIL",
+    "F": "BLOCKED",
+    "G": "BLOCKED",
+    "Close": "BLOCKED",
+    "H": "FAIL"
+  },
+  "baselines": {
+    "trunk": {
+      "revision": "797097b7a93b1dbb93abddc0884b7fa47f0edfa3",
+      "product": {
+        "checkerFilesSHA256": "806cc5613f249fd5e86c4d876631f1499802c077bd2c44f16a12b1e7de504ee2",
+        "searchSHA256": "8e5ec0105c8700a84f15d0131e2e38807eb823196eb95c75494dbd1d7d7fa8cd"
+      },
+      "measurement": "CI pending"
+    },
+    "frozen": {
+      "revision": "faded12fe4f2ccd8439f9463619d4c1fb6f3ca89",
+      "product": {
+        "checkerFilesSHA256": "4200ec81da08fdc1a6a6a3b5f569f0da4be65a24547bd87a5ec1745b047ad77c",
+        "searchSHA256": "25cbbd0311ff84d39228ac9e82da90417055eaa6ec11ea13973f4fe1a1d4bb43"
+      },
+      "measurement": "CI pending"
+    },
+    "comparison": "postG",
+    "absoluteDeltasAgainstTrunk": "CI pending",
+    "absoluteDeltasAgainstFreeze": "CI pending"
+  },
+  "publication": {
+    "commit": "9207b3c6cc4a4bc4195f27bea1d2c64583a1c03e",
+    "parent": "ae9f5c8f204cb16f5a9b40b9e4372ed2c43af6db",
+    "sharedTree": "81fa567d67259ff4677af0b5e0b0843b3d035177",
+    "skippedCI": true
+  },
+  "integratedCommits": {
+    "21-A": "be74424b424b95b3168948693d55f568444c7953",
+    "A": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+    "Dfp": "a2f275b1bc3b86a804d88b0be0fe6aabfb75abed",
+    "21-B": "22d1bdec9317dfdf6ee75814859037233a0c23d8",
+    "E": "4727fee6028ae27a3c908fe873120491050abf64",
+    "Bint": "aab9a3a7fbe83222c4af11b7f5a030a176a5a42f",
+    "21-C": "ea974d63d1ede9b26899160d10e1c577104fc327",
+    "Bvec": "ecf19bc5d3f0664b825a7c3444af36f10e62c75a",
+    "21-Med3": "e4f8cd382a6113d7e6a56b71f1af26f9ed783127",
+    "Dround": "23442bf5e62384fcc967669d8deea79b820ae424",
+    "21-Ubyte": "d94d38b64e4772d14f96950e543afc2d7e8399ce",
+    "C": "330094569fac9f75dd711cad7766af228db028f7",
+    "F": "2cfd5f77b0db9204cad91df81a10f5a162608f3f",
+    "G": "df3d36a8e1330972ef3eb4755e745488514bfa61",
+    "Close": "797097b7a93b1dbb93abddc0884b7fa47f0edfa3"
+  },
+  "targets": {
+    "integer": {
+      "decisions": 911,
+      "denominator": 2171,
+      "rate": 0.41962229387379085,
+      "unfiltered": {
+        "decisions": 1301,
+        "denominator": 4098,
+        "rate": 0.3174719375305027
+      },
+      "percentRequired": 98,
+      "minimumDecisions": 2128,
+      "shortfall": 1217,
+      "state": "FAIL"
+    },
+    "fixed-vector": {
+      "decisions": 554,
+      "denominator": 1419,
+      "rate": 0.390415785764623,
+      "unfiltered": {
+        "decisions": 1301,
+        "denominator": 4098,
+        "rate": 0.3174719375305027
+      },
+      "percentRequired": 95,
+      "minimumDecisions": 1349,
+      "shortfall": 795,
+      "state": "FAIL"
+    },
+    "exact-fp": {
+      "decisions": 116,
+      "denominator": 643,
+      "rate": 0.18040435458786935,
+      "unfiltered": {
+        "decisions": 1301,
+        "denominator": 4098,
+        "rate": 0.3174719375305027
+      },
+      "percentRequired": 90,
+      "minimumDecisions": 579,
+      "shortfall": 463,
+      "state": "FAIL"
+    },
+    "ordinary-memory-pointer": {
+      "decisions": 285,
+      "denominator": 954,
+      "rate": 0.29874213836477986,
+      "unfiltered": {
+        "decisions": 1301,
+        "denominator": 4098,
+        "rate": 0.3174719375305027
+      },
+      "percentRequired": 90,
+      "minimumDecisions": 859,
+      "shortfall": 574,
+      "state": "FAIL"
+    }
+  },
+  "comparison": {
+    "postGToPostClose": {
+      "UNSUPPORTED -> UNSUPPORTED": 2876,
+      "NO_GMIR_CHANGE -> NO_GMIR_CHANGE": 1401,
+      "PROVED -> PROVED": 1496,
+      "UNSUPPORTED -> PROVED": 60,
+      "UNKNOWN -> UNKNOWN": 309,
+      "REFUTED -> REFUTED": 51,
+      "UNKNOWN -> PROVED": 6,
+      "INVALID_INPUT -> INVALID_INPUT": 17,
+      "UNSUPPORTED -> UNKNOWN": 2,
+      "REGIONS_REFUTED -> REGIONS_REFUTED": 13,
+      "REGIONS_PROVED -> REGIONS_PROVED": 12
+    },
+    "commonClaims": 1547,
+    "commonClaimsWithSameContractHash": 0,
+    "commonClaimsWithSameAssumptions": 1547,
+    "sameContractNonRegression": "BLOCKED",
+    "archiveToPostClose": {
+      "NO_GMIR_CHANGE -> NO_GMIR_CHANGE": 177,
+      "UNSUPPORTED -> PROVED": 87,
+      "UNSUPPORTED -> UNSUPPORTED": 237,
+      "NO_GMIR_CHANGE -> UNSUPPORTED": 64,
+      "REFUTED -> UNSUPPORTED": 2,
+      "PROVED -> PROVED": 128,
+      "NO_GMIR_CHANGE -> PROVED": 3,
+      "PROVED -> UNSUPPORTED": 1,
+      "UNSUPPORTED -> UNKNOWN": 17,
+      "UNSUPPORTED -> REFUTED": 3,
+      "SLICE_PROVED -> PROVED": 14,
+      "UNKNOWN -> PROVED": 12,
+      "REFUTED -> REFUTED": 10,
+      "UNKNOWN -> REFUTED": 1,
+      "SLICE_PROVED -> UNSUPPORTED": 1,
+      "UNSUPPORTED -> REGIONS_REFUTED": 1,
+      "UNSUPPORTED -> NO_GMIR_CHANGE": 13
+    }
+  },
+  "expandedOpcodeBatch": {
+    "state": "FAIL",
+    "required": {
+      "operations": 16,
+      "combinations": 26,
+      "core": 78,
+      "proofs": 26,
+      "refutations": 26,
+      "boundaries": 26
+    },
+    "observed": {
+      "coreVerdicts": {
+        "PROVED": 14,
+        "REFUTED": 16,
+        "UNSUPPORTED": 48
+      },
+      "boundaryUnsupported": 26,
+      "boundaryNullScope": 18,
+      "boundaryValueSlice": 8,
+      "completeTriplets": 12,
+      "realPassOpcodesProved": 9,
+      "realCoreProofs": 12,
+      "realCompanionProofs": 3
+    },
+    "missingDecisions": [
+      "G1-R",
+      "G2-R",
+      "G3-P",
+      "G4-P",
+      "G5-P",
+      "G6-P",
+      "G7-P",
+      "G7-R",
+      "G8-P",
+      "G8-R",
+      "H1-P",
+      "H1-R",
+      "H2-P",
+      "H2-R",
+      "I1-P",
+      "I1-R",
+      "I2-P",
+      "I2-R",
+      "J1-P",
+      "J1-R",
+      "J2-P",
+      "J2-R",
+      "wide-P"
+    ]
+  },
+  "releaseCriteria": {
+    "mandatoryPackages": "FAIL",
+    "strictReplayBenchmark": "PASS",
+    "strictReplayAllNewAndRetained": "BLOCKED",
+    "noLossIdenticalContracts": "BLOCKED",
+    "zeroIncorrectDecisions": "BLOCKED",
+    "zeroFuzzing": "BLOCKED",
+    "noUnexplainedRegression": "FAIL",
+    "noNewTimeoutsOrOOMs": "BLOCKED",
+    "fullCI": "FAIL",
+    "sourceAudit": "BLOCKED",
+    "limitationsRecorded": "PASS"
+  },
+  "regression": {
+    "job": "160218305828",
+    "test": "test_phase211.Legalizer.test_workloads",
+    "unexplained": [
+      "test_load_global_v3s64_align32",
+      "test_load_constant_v3s64_align32"
+    ],
+    "increase": "legalizer/before/verifyPeakKiB",
+    "unpublishedRepair": "51713299854"
+  },
+  "derivedSHA256": {
+    "functions-H.tsv": "9c5bdbf6685e56734158c3a1888d93489945d694c851ae085031ead25ec4c75c",
+    "metrics-H.tsv": "9106aae9f10e34e018b00d111766a6475dcef3d525ba4cab99810e16e3721e40"
+  }
+}

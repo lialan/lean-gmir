@@ -1,9 +1,12 @@
 # Pre-ISel verification limitations
 
-Stage A freezes inputs and expectations. The first product table, including
-the status of earlier proofs and the first semantic blocker for each changed
-function, is **CI pending**. Reproduce any row using the [CI recipe](baseline.md)
-and its zero-based position in functions.json.xz.
+**Release BLOCKED.** The post-Close measurement is for
+`ae9f5c8f204cb16f5a9b40b9e4372ed2c43af6db` only.
+See [acceptance](acceptance.md) for the distinct local baseline and [ledger](results-H.json)
+for both measured revisions, tools, artifact hashes and integrated commits.
+The [function table](functions-H.tsv) identifies each unresolved comparison,
+its first diagnostic and the recorded cause. K is the zero-based Stage A index.
+Keep both the original bytes and the [frozen scope](scope.md).
 
 ## Capture findings
 
@@ -45,3 +48,161 @@ needs descriptor layout, bounds and addressing semantics. Approximate math
 needs an accuracy contract. Neither gap permits silently dropping an operation.
 No search over concrete inputs is used. The named regressions and exact
 archive checks replace any sampled comparisons.
+
+## Reproduce a row
+
+For example, in the unpacked `pre-isel-51815135920-1` artifact inspect K=2082.
+Use the corresponding `pre-isel-51797979425-1` table for its earlier diagnostic.
+
+```bash
+K=2082
+sed -n "$((K+1))p" "$ARTIFACT/functions.jsonl" |
+  jq '{id,sourceSHA256,inputSHA256,group,scopes,verdict,firstBlocker,undecidedCause,
+       exactFPCause,scope,direction,assumptions,contractHash,replay,exit,replayExit,evidence}'
+```
+
+Use `pre-isel-raw-2` for that example (K modulo 16). Extract `raw.tar.zst`
+into a fresh directory. Compare `inputs/2082.before.mir` and `inputs/2082.after.mir`
+with the two hashes in order, then inspect `raw/2082` and `raw/2082.replay`.
+Each has stdout, stderr and code. Look under `out` for available reports.
+Use the [CI recipe](baseline.md#ci-reproduction) on the corresponding revision
+to repeat the forward diff with a fresh output directory and independent strict replay.
+For claims check the full contract, manifest, theorem or refutation, input identity
+and replay, including `memory-interference:no-other-agent` for each access.
+A successful replay of a slice cannot decide the function.
+[Offline reproduction](report-H.md) needs only the two merged artifacts and this repository.
+
+## What still prevents release
+
+The primary 2,797 undecided changes include 2,254 UNSUPPORTED, 281 UNKNOWN,
+17 INVALID_INPUT, 221 NO_GMIR_CHANGE, 12 REGIONS_PROVED and 12 REGIONS_REFUTED.
+History has 258 undecided changes. Opcode cases, companions, misses and upstream
+have 42, 1, 2 and 40 respectively. All remain in the [table](functions-H.tsv),
+including expected refusals. Outside the changed sets the 1,419 unchanged,
+six invalid and 65 noncomparable comparisons earn no decision credit.
+
+The [Close observation audit](limitations-Close.md#why-more-instruction-rules-alone-cannot-meet-the-targets)
+still applies. There are 850 primary reports of `no observable output`.
+On 728 changed primary pairs neither single-block endpoint has a recorded observation.
+None earned a decision. Even assuming every other row could be decided,
+the following subsets alone exceed the miss budgets.
+
+| Filter | Unobservable or prohibited rows | Allowed misses | Examples |
+| --- | ---: | ---: | --- |
+| Integer | 416 | 43 | K=791 ends with S_NOP |
+| Fixed vector | 106 | 70 | K=791 has three 16-bit elements |
+| Exact FP | 78 | 64 | K=1359 also ends with S_NOP |
+| Ordinary memory and pointer | 96 | 95 | K=4865 computes an unused pointer, K=3909 has ordered LDS effects |
+
+The first three bounds exclude intrinsics, memory operands and physical writes.
+The last counts 88 such pairs, four update.dpp pairs without memory observations
+and four ordered ds.append/consume pairs. Turning temporary values into outputs,
+ignoring effects or moving rows between filters would invalidate the comparison.
+K=91 illustrates a different obstruction, an indirect PC transfer outside modeled exits.
+
+| Area | Reproducible limitation on the measured product |
+| --- | --- |
+| [Integers](limitations-Bint.md) and [vectors](limitations-Bvec.md) | K=1935 now proves aligned insertion and K=1866 proves the address field. K=1901 splits an element, K=1932 mixes a pointer with vector lanes and K=1939 has unequal field and lane widths. Keep choice, freeze, flag, poison and layout obligations. |
+| [Exact FP](limitations-Dfp.md) and [rounding](limitations-Dround.md) | Of 527 undecided exact FP changes, CI attributes 181 to proof search, 173 to composition, 109 to semantics, 40 to environment and 24 to format. K=217 lacks a format for s16. K=1685 has unresolved choices and no precision contract for afn. K=224 is approximate exp2. Untyped halves and unresolved modes supply no format or rounding premise. |
+| [Memory](limitations-E.md) | K=1979 needs buffer descriptor and address semantics. K=2181 has an inbounds obligation. K=934 refuses an atomic effect. The 208 changed ordered-effect rows across populations produce 200 UNSUPPORTED, six NO_GMIR_CHANGE and two local refutations. No function claim follows. |
+| [Composition](limitations-F.md) | K=4960 has a local proof and an unresolved operand condition. K=4134 has no reachable function witness. K=3710 has a volatile effect even though a region refutes. Missing PHI, predecessor, loop or event evidence cannot be discharged by a local result. |
+| [Intrinsics](limitations-G.md) | All 12 changed kernels are UNSUPPORTED. K=0 has an unmodeled memory attribute and K=3 lacks a preload relation. K=635 needs convergence, EXEC and hardware lane values. A vector index cannot supply them. A readlane also needs a uniform selector and participating source. |
+| Limits and import | K=83 exceeds the DAG or poison budget, K=735 exhausts Lean's budget, K=1016 hits a verifier limit. Across all rows these reasons occur 15, 8 and 62 times. K=921 reports a definition after use. K=805 imports unchanged despite a changed printed body. |
+
+Memory claims are sequential in one execution context, at most one wave.
+No other agent changes bytes read or observes intermediate states.
+This is the explicit interference condition, including for global and LDS memory.
+No inference of privacy, disjointness, alignment, bounds or permission follows.
+Volatile, atomic, fence, barrier and unknown effects must remain visible and refused.
+K=3920–3927 illustrate the difference between a diagnostic and an effect inventory.
+Close adds the ordered AS2 read/write and M0 to both endpoints of those eight rows.
+The original first blocker and cause precede this annotation. The absence of an
+observed return in that text cannot make the GDS operation pure.
+
+## History and retained outcomes
+
+These six origins have the same counts separately in history and in the primary LLVM inputs.
+The table includes unchanged controls. Different targets can still have different blockers.
+
+| Origin | Post-G P | Post-Close P | Remaining UNSUPPORTED | Unchanged |
+| --- | ---: | ---: | ---: | ---: |
+| combine-shift-imm-chain-shlsat | 4 | 7 | 1 | 0 |
+| combine-binop-s64-with-s32-mask | 16 | 16 | 0 | 1 |
+| postlegalizer-combiner-buildvector-identities | 5 | 5 | 0 | 2 |
+| postlegalizercombiner-select | 1 | 1 | 2 | 1 |
+| combine-shl-from-extend-narrow.prelegal | 7 | 7 | 0 | 1 |
+| postlegalizer-combiner-trunc-bitcast-buildvector | 6 | 6 | 0 | 0 |
+
+K=5696 reports architecture mismatch for the historical `sshlsat_2`.
+K=635 reports the missing wave context in the primary case.
+K=3665–3666 and 5907–5908 cannot model the return operand `$vgpr0`.
+The 15 retained historical shifts K=5703–5717 include the `ushlsat_and_2`
+refutation at K=5712, also REFUTED at K=650. K=3210–3212 are the three
+[packed stores](../phase210/packing.md) with alignments 1, 2 and 4.
+All 18 matched expectations under strict replay.
+
+The `archive` column joins the 771 older corpus5 records by file stem and function.
+Of 129 old function proofs, 128 still report PROVED. Of 12 old function refutations,
+10 still report REFUTED. Three now report UNSUPPORTED in **both** CI tables.
+K=5331 has an architecture mismatch, K=5376 and K=5944 lack an FP format.
+K=5950 was a slice proof and now reports a volatile effect.
+These old records lack matching v3 contracts. Keep the separate
+[withdrawn witness record](../phase210/withdrawn.md). No older evidence is reinstated.
+
+## Expanded opcode obligations
+
+[Core inputs, witnesses sought and observations](../gfx1250/cases.json)
+and the [original C controls](limitations-C.md) retain every expected sign.
+K=6070–6105 meet all 36 original duties. K=6148–6150 prove the three shift companions.
+The `packageC` CI gate checks precisely these 39 rows.
+The addendum still requires all 78 core duties over 26 combinations.
+
+| Addendum IDs | K for P, R and B in order | Post-Close observations |
+| --- | --- | --- |
+| G1, G2 | 6106–6111 | Both SMIN3 positives prove. UMIN3 mutants lack an enabled model. |
+| G3, G4, G5, G6 | 6112–6123 | SMAX3 and UMIN3 positives remain unsupported. The four SMIN3 replacements refute. |
+| G7, G8 | 6124–6129 | Both signs need UMAX3. |
+| H1, H2 | 6130–6135 | Both signs lack CVT_PK_I16_I32, including the full clamp combine. |
+| I1, I2 | 6136–6141 | Both signs need proved extension facts for both operands. Opcode spelling supplies no upper-bit proof. |
+| J1, J2 | 6142–6147 | Both signs lack MAD_U64_U32. Preserve both sum and carry. The separate s96 legalization `wide-P` at K=6151 also fails to prove. |
+
+All 26 B rows report UNSUPPORTED with a diagnostic. Eighteen have null scope.
+G4-B, G6-B, G8-B, H1-B, I1-B, I2-B, J1-B and J2-B report ValueSlice.
+The [matrix reader](../../tests/test_gfx1250.py) checks target, operand, shape,
+flag, extension and opcode diagnostics. Keep these scope differences visible
+and the expanded boundary sign-off pending. No B earns decision credit.
+The 14 core proofs and 16 core refutations leave 12 positives and 10 negatives
+undecided. The [release ledger](results-H.json) lists each missing ID.
+Only 12 triplets are complete. Of 21 real core positives, 12 prove.
+With the three proved real companions, nine of 16 opcodes have a measured
+real pass proof. None of the added prelegalizer positives proves.
+K=6152–6153 remain UNKNOWN for the two missed byte folds.
+Complete tamper, cache, cross-region and multi-output controls remain necessary.
+
+## Failed regression and missing evidence
+
+[Job 160218305828](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305828)
+ran all 37 groups. `g02-test_phase211-legalizer-heavy` failed.
+In the workflow environment on the measured commit, reproduce the comparison in CI with
+
+```bash
+PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_phase211.Legalizer.test_workloads
+```
+
+The [Phase 2.11 comparison](../phase211/acceptance.md#historical-comparisons)
+uses its own two [pinned products](../phase211/baseline.json) and cold and warm caches.
+It flagged `legalize-load-constant-6/test_load_constant_v3s64_align32` and
+`legalize-load-global-8/test_load_global_v3s64_align32` in the forward direction
+and an unreviewed sustained `legalizer/before/verifyPeakKiB` increase.
+The Pre-ISel tables independently show UNSUPPORTED (`unmodeled-multi-result`)
+becoming UNKNOWN (`memory: block 0 has no proof with these rules`) at K=2082 and K=2298.
+Neither transition resolves the regression or supplies a proof.
+The separate repair `51713299854` remains unpublished. Its open MIR identity
+and evidence findings preclude a correctness sign-off. Do not substitute a repair
+candidate, a different baseline or a cached profile run for release evidence.
+
+The [Close finding map](limitations-Close.md#resolved-deferred-findings)
+covers F25-001 through F25-030. Close review also confirmed F25-031
+(field width, type and offset diagnostics) and F25-032 (intrinsic family ownership)
+in [diagnosis.py](diagnosis.py) and [inventory controls](../../tests/test_preisel.py).
+These are implementation dispositions. The full CI and source audit conditions remain open.
