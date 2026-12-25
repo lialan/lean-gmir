@@ -116,6 +116,14 @@ class Profiles(unittest.TestCase):
         text = text or fx.module(dict(f=self.BODY), **kw)
         return build_profile(read_functions(text)["f"], text, "f", None)
 
+    def test_yaml_comment_ends_at_carriage_return(self):
+        text = fx.module(dict(f=self.BODY))
+        marker = "    %1:_(i32) = COPY $vgpr1"
+        self.assertIn(marker, text)
+        changed = text.replace(marker, "    ; comment\r    $vgpr1 = COPY %0(i32)\n" + marker)
+        self.assertEqual(read_functions(changed), read_functions(changed.replace("\r", "\n")))
+        self.assertIn("$vgpr1 = COPY %0(i32)", rc.instruction_lines(read_functions(changed)["f"]))
+
     def test_target_fields(self):
         base = self.profile()
         self.assertEqual((base["targetId"], base["waveSize"]), ("amdgcn-amd-amdhsa/gfx1250", 32))

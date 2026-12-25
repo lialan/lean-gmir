@@ -6,6 +6,7 @@ from pathlib import Path
 from mir import (ASSERTIONS, REGISTER, TYPE, Invalid, Unsupported, assertion_size, literal,
                  compatible, element, expect, parse_text, printer_fields, printer_guards,
                  read_rewrite, shape)
+from target import YAML_START, yaml_breaks
 
 
 # The dump may describe types outside the standalone proof profile.
@@ -595,6 +596,9 @@ def read_pass_dumps(text, functions, pass_name):
 
 
 def read_dump(text, functions, *, pass_name=None):
+    if "\r" in text:
+        expect(YAML_START.match(text), "unexpected carriage return in machine dump")
+        text = yaml_breaks(text)
     if PASS_DUMP.search(text):
         return read_pass_dumps(text, functions, pass_name)
     # -print-after-all interleaves IR and MachineFunction dumps. A metadata

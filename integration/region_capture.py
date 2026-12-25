@@ -10,6 +10,7 @@ from mir import Invalid, Unsupported
 from region_graph import build_graph, flags_of, read_functions, verification_flags
 from region_core import contract, schema
 from region_core.graph.model import content_digest
+from target import yaml_breaks
 from worker import HEADER
 
 SNAPSHOTS = ("base.before", "base.after", "patched.before", "patched.after")
@@ -25,6 +26,7 @@ class CaptureLimit(ValueError):
 
 def check_names(text):
     """Refuse names that could forge a dump frame of another function."""
+    text = yaml_breaks(text)
     names = re.findall(r"^name\s*:[ \t]*(.*?)[ \t]*$", text, re.M)
     names = [n[1:-1] if len(n) > 1 and n[0] == n[-1] and n[0] in "\"'" else n for n in names]
     names += re.findall(r'[@%]"([^"]*)"', text)
@@ -46,8 +48,8 @@ def frames(text):
     result = []
     for k, m in enumerate(marks):
         body = text[m.end():marks[k+1].start() if k + 1 < len(marks) else len(text)]
-        start = re.findall(r"^# Machine code for function (.+?):(?: .*)?$", body, re.M)
-        end = re.findall(r"^# End machine code for function (.+)\.$", body, re.M)
+        start = re.findall(r"^[^\S\n]*# Machine code for function (.+?):(?: .*)?$", body, re.M)
+        end = re.findall(r"^[^\S\n]*# End machine code for function (.+)\.[^\S\n]*$", body, re.M)
         if not start and not end:
             continue
         complete = len(start) == len(end) == 1 and start == end and m[6] in (None, *start)
@@ -101,7 +103,8 @@ def program(function):
 
 def same_function(yaml_text, frame_text, name):
     left, right = read_functions(yaml_text).get(name), read_functions(frame_text).get(name)
-    return (left is not None and right is not None and flags_of(left) == flags_of(right)
+    return (left is not None and right is not None and "later" not in left and "later" not in right
+            and flags_of(left) == flags_of(right)
             and verification_flags(left) == verification_flags(right) and program(left) == program(right))
 
 
@@ -319,7 +322,7 @@ def document(*, pairing, source, snapshots, pair, argv=(), compiler=None, manage
 
 def outside_body(text, name):
     """Sections of a YAML function that its instructions can refer to."""
-    for doc in re.split(r"^--- *\n", text, flags=re.M)[1:]:
+    for doc in re.split(r"^--- *\n", yaml_breaks(text), flags=re.M)[1:]:
         if re.search(rf"^name: +{re.escape(name)} *$", doc, re.M):
             head = doc.partition("\nbody:")[0]
             found = {}

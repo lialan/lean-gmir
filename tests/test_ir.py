@@ -53,6 +53,17 @@ class Translation(unittest.TestCase):
         declarations = 'target datalayout = "e-i064:64-\\6964:32"\ntarget datalayout="e-i64:64"'
         self.check_struct_declarations(declarations, [(12, "REFUTED"), (16, "PROVED")])
 
+    def test_paired_stars_in_layout_comment(self):
+        source = 'target datalayout="e-i64:64"\n/***/ target datalayout="e-i64:32" /* */'
+        self.check_struct_declarations(source, [(12, "REFUTED"), (16, "PROVED")])
+
+    def test_equivalent_target_spellings(self):
+        source = 'target datalayout="e-\\6964:64"\n' + IR
+        self.check_stride(source, DUMP.replace("--- |", "---  |"), [(12, "PROVED"), (16, "REFUTED")])
+        self.assertEqual(gisel.target_fields(r'target datalayout="e-\\6964:32"')["layout"], r"e-\6964:32")
+        with self.assertRaisesRegex(ValueError, "YAML block form"):
+            gisel.target_fields(DUMP.replace("--- |", "--- >"))
+
     def test_layout_tokens(self):
         source = ('target datalayout="e-i64:64" source_filename = "input.ll" target\t/* ABI */ datalayout\n'
                   '= "e-i64:32" ; target datalayout = "e-i64:64"\n')

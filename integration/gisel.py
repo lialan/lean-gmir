@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
 from slices import check_p0_layout, check_vector_indices, lower_instructions, memory_change, project
-from target import byte_order, same_target, subtargets, target_fields
+from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
 from worker import BIN, require
 from verdict import summary
 
@@ -204,7 +204,7 @@ def staged(lines, function, cut):
 
 def functions(text, cut, *, forward=False, banked=False):
     result = {}
-    for doc in re.split(r"^--- *\n", text, flags=re.M)[1:]:
+    for doc in re.split(r"^--- *\n", yaml_breaks(text), flags=re.M)[1:]:
         name = re.search(r"^name: +(.+?) *$", doc, re.M)
         if not name:
             continue

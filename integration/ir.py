@@ -3,7 +3,6 @@ import re
 
 from mir import REGISTER, Unsupported, bit_pattern
 from slices import check, check_p0_layout
-from target import unescape
 
 SCALAR = r"(?:i(?:8|16|32|64)|ptr)"
 TY = rf"(?:{SCALAR}|<(?:vscale x )?[1-9][0-9]? x {SCALAR}>)"
@@ -99,9 +98,8 @@ def fold_insert_extract(lines):
 
 
 def abi_alignments(target):
-    # Decode LLVM hex escapes before splitting specs. A literal backslash
-    # (including a doubled one in the source) is outside this layout subset.
-    data = unescape(target["layout"])
+    # Target strings are already decoded. A literal backslash is outside this subset.
+    data = target["layout"]
     check("\\" not in data, "unsupported DataLayout escape")
     check(check_p0_layout(data) == (64, 64), "unsupported p0 alignment")
     alignments = dict(i8=1, i16=2, i32=4, i64=4, ptr=8)

@@ -114,6 +114,12 @@ class Production(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("incompatible targets", run.stderr + run.stdout)
 
+        for path in (before, after):
+            path.write_text(path.read_text().replace("--- |", "---  |"))
+        run = gmir("diff", before, after, "--diff-only", "--output", self.root / "spaced")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("incompatible targets", run.stderr + run.stdout)
+
     def check_pass_properties(self, out):
         import region_capture
 
@@ -153,12 +159,18 @@ class Production(unittest.TestCase):
                 self.assertTrue(region_capture.same_function(alternate, after, "sum"))
                 invalid = re.sub(rf"^{key}: +false$", f"{key}: true", yaml, flags=re.M)
                 self.assertFalse(region_capture.same_function(invalid, after, "sum"))
+                hidden = invalid.replace(f"{key}: true", f"# comment\r{key}: true")
+                self.assertFalse(region_capture.same_function(hidden, after, "sum"))
                 with self.assertRaisesRegex(ValueError, "unsupported stage"):
                     _selected.project(invalid, "sum", "new", None)
                 changed, count = re.subn(r"^# Machine code for function sum: .+$", lambda m: m[0] + ", " + prop,
                                          after, flags=re.M)
                 self.assertEqual(count, 1)
                 self.assertFalse(region_capture.same_function(yaml, changed, "sum"))
+                indented = re.sub(r"^# (?:Machine|End machine) code for function ", r" \g<0>", after, flags=re.M)
+                self.assertNotEqual(indented, after)
+                self.assertFalse(region_capture.same_function(yaml, indented + changed, "sum"))
+                reject(indented + changed, "pass")
                 reject(changed, "pass")
                 reject(changed, "not-run")
                 reject(changed.replace(", " + prop, ",  " + prop), "pass")
