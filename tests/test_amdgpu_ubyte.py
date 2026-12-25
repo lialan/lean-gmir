@@ -106,10 +106,21 @@ class ByteBoundary(unittest.TestCase):
         for key in ("D1-B", "D2-B"):
             with self.subTest(case=key), self.assertRaisesRegex(mir.Unsupported, "unsupported operand shape"):
                 self.graph(key)
-        for k in range(4):
-            text = fx.module({"typed": fx.number(["%x = COPY $vgpr0", f"%f:_(f32) = {BYTE}{k} %x"])})
-            with self.subTest(selector=k), self.assertRaisesRegex(mir.Unsupported, "unsupported operand shape"):
+        for src, dst in (("f32", "f32"), ("i32", "f16")):
+            text = fx.module({"typed": fx.number([f"%x:_({src}) = COPY $vgpr0", f"%f:_({dst}) = {BYTE}0 %x"])})
+            with self.subTest(src=src, dst=dst), self.assertRaisesRegex(mir.Unsupported, "unsupported operand shape"):
                 project(text, "typed", "new")
+
+    def test_extended_destination(self):
+        text = fx.module({"typed": fx.number([
+            "%x = COPY $vgpr0", *(f"%f{k}:_(f32) = {BYTE}{k} %x" for k in range(4)),
+            *(f"$vgpr{k} = COPY %f{k}(f32)" for k in range(4)),
+            "S_ENDPGM 0, implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3"])})
+        verify(fx.LLC, TARGET, text.encode())
+        _, _, graph = project(text, "typed", "new")
+        conversions = [i for i in graph.instrs if i["opKey"] == "G_UITOFP"]
+        self.assertEqual([(i["semanticOrigin"]["opcode"], i["defs"]) for i in conversions],
+                         [(BYTE + str(k), ["i32"]) for k in range(4)])
 
     def test_undeclared_selector(self):
         old, unknown = "G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE4"
@@ -174,6 +185,9 @@ def pairs():
     yield ("blocks", [*live, "%a = G_LSHR %x, #24", "%s = G_UITOFP %a(i32)", *use],
            [*live, f"%s = {BYTE}3 %x", *use], "PROVED")
     yield "poison", byte, [*live, "%p = G_LSHR %x, #32", f"%r = {BYTE}0 %p"], "REFUTED"
+    # Every defined conversion would agree with the source after this mask.
+    yield ("masked_poison", [*live, "%r = G_AND %x, #0"],
+           [*live, "%p = G_LSHR %x, #32", f"%b = {BYTE}0 %p", "%r = G_AND %b, #0"], "REFUTED")
 
     narrow = [*live, "%n:_(i16) = G_TRUNC %x(i32)"]
     zext, anyext = ([*narrow, f"%z = {op} %n(i16)"] for op in ("G_ZEXT", "G_ANYEXT"))
@@ -237,6 +251,34 @@ class Production(unittest.TestCase):
             reads = [i[2][3][0][1] for i in insts if not region_program.is_site(i)
                      and i[2][0] == "op" and i[2][1] == "G_LSHR"]
             self.assertEqual(reads, picks)
+
+    def test_typed_conversion_and_scan(self):
+        # Keep both physical observations across a block edge. Only the selector changes in the refutation.
+        def body(k, after):
+            convert = [f"%r:_(f32) = {BYTE}{k} %x"] if after else ["%s = G_LSHR %x, #24", "%r:_(f32) = G_UITOFP %s(i32)"]
+            count = ["%n = G_AMDGPU_FFBH_U32 %y", "%c = G_UMIN %n, #32"] if after else ["%c = G_CTLZ %y"]
+            return fx.number(["%x = COPY $vgpr0", "%y = COPY $vgpr1", *convert, "G_BR %bb.1", "bb.1:", *count,
+                              "$vgpr0 = COPY %r(f32)", "$vgpr1 = COPY %c(i32)", "S_ENDPGM 0, implicit $vgpr0, implicit $vgpr1"])
+
+        cases = {"high_byte": (3, "PROVED", region_program.RESTRICTED),
+                 "wrong_byte": (2, "REFUTED", region_program.REFUTATION)}
+        texts = [fx.module({name: body(k, after) for name, (k, _, _) in cases.items()}) for after in (False, True)]
+        for text in texts:
+            verify(fx.LLC, TARGET, text.encode())
+        rows, checked = run_texts(self.root.parent / "typed", texts)
+        replay = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
+        for name, (k, expected, theorem) in cases.items():
+            row, again = rows[name], replay[name]
+            self.assertEqual((row["status"], row["scope"], row["direction"]), (expected, "Function", "new_refines_old"))
+            self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", expected))
+            for result in (row, again):
+                self.assertEqual((result["function"]["status"], result["function"]["theorem"]), (expected, theorem))
+                self.assertEqual(result["semanticExtensions"], [
+                    families.dependency("amdgpu-gmir-v1", {BYTE + str(k), "G_AMDGPU_FFBH_U32"})])
+            for side in ("old", "new"):
+                self.assertEqual([obs[side]["loc"] for obs in row["observations"]], ["$vgpr0", "$vgpr1"])
+        x = rows["wrong_byte"]["function"]["inputs"]["$vgpr0"]
+        self.assertNotEqual(x >> 24, (x >> 16) & 255)
 
     def test_replay_rebuilds_selector(self):
         for name in ("blocks", "mask"):

@@ -148,6 +148,13 @@ class Freeze(unittest.TestCase):
         source, outputs = work / "inputs", work / "raw"
         bodies = self.snapshots(ledger, source, llc)
         pairs = self.inventory(ledger, bodies)
+        # Regenerate both ends of each real Package C change from the same LLVM input.
+        for pair in pairs:
+            if (pair["id"].startswith(("C", "D", "E", "shift")) and pair.get("expected") == "PROVED"
+                    and ledger["snapshots"][pair["after"]]["runPass"] != "none"):
+                for name in (pair["before"], pair["after"]):
+                    live = capture.capture(llc, ledger["snapshots"][name])
+                    self.assertEqual(capture.bodies(live), bodies[name], name)
         jobs = {row["id"]: dict(command=[word.format(**row) for word in ledger["compare"]]) for row in pairs}
         (source / "jobs.json").write_text(json.dumps(jobs, indent=2) + "\n")
         commands = verdicts.plan(jobs, source, True)

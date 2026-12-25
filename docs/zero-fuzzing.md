@@ -20,6 +20,13 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `integration/region_memory_search.Memory.loaded` | a, f | Order the component registers before the whole-vector check using the lane count from `MemoryProgram.lanes`. Lean checks `MemRel.implies` and reconstructs each byte with `MemRel.gather`. |
 | `integration/region_weave_search.expression` | a, d | Propagate bit origins and all strict operands of merges, unmerges and extractions in the existing memory planner. |
 | `GMIR.Weave.slice`, `prepend`, `Expr.weave`, `Pieces.weave` | a, d | Reconstruct the bit map in Lean. `Of.slice`, `Of.prepend` and the mutual soundness proof cover source and target definedness. |
+## Pre-ISel verification C
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `region_graph.Builder.operation`, `region_float.imported` | f, a | Check declared target LLTs before format erasure. The existing `ubyte_steps` theorem checks the expansion on bits. |
+| `docs/pre-isel/benchmark.package_c` | f | Reconcile frozen case IDs, function results, rejection reasons and replay with real pass provenance after collection. No input to search. |
+
 ## Pre-ISel verification Dround
 
 | Function | Source | Constraint or check |

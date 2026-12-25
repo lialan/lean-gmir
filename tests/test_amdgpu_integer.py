@@ -68,6 +68,30 @@ class Declarations(unittest.TestCase):
         with patch.dict(families.TABLES["operations"], {OP: replace(minimum, supplied=False)}):
             with self.assertRaisesRegex(mir.Unsupported, "compiler identity"):
                 region_replay.project(AFTER, "min32", "new")
+        byte = families.target_operation("G_AMDGPU_CVT_F32_UBYTE0")
+        without_bits = replace(byte, signatures=((("f32",), ("i32",)),))
+        with self.assertRaisesRegex(family.Invalid, "missing binary32 bit signature"):
+            family.check(replace(model, operations=(without_bits,)), model.name)
+
+    def test_gfx1250_target_requirements(self):
+        positives = [r for r in CASES if r["id"].startswith(("C", "D", "E")) and r["expected"] == "PROVED"]
+        self.assertEqual(len(positives), 12)
+        self.assertEqual({r["opcode"] for r in positives}, CHECKED - {OP})
+        with tarfile.open(fx.ROOT / "docs/gfx1250/snapshots.tar.xz") as files:
+            for row in positives:
+                text = files.extractfile(row["after"] + ".mir").read().decode()
+                function = region_graph.read_functions(text)[row["function"]]
+                profile = region_graph.build_profile(function, text, row["function"], None)
+                model, = region_graph.resolve_extensions(function, profile)
+                self.assertEqual(model["operations"], [row["opcode"]])
+                for change, reason in (
+                        (dict(targetId="x86_64-unknown-linux/gfx1250"), "architecture mismatch"),
+                        (dict(targetId="amdgcn-amd-amdhsa/gfx900"), "capability unavailable"),
+                        (dict(features=["+wavefrontsize64"], waveSize=64), "capability unavailable"),
+                        (dict(features=[]), "capability unavailable"),
+                        (dict(modelPin=None), "no applicable target")):
+                    with self.subTest(case=row["id"], change=change), self.assertRaisesRegex(mir.Unsupported, reason):
+                        region_graph.resolve_extensions(function, dict(profile, **change), blocked={})
 
     def test_other_profiles(self):
         op = "G_AMDGPU_FFBH_U32"

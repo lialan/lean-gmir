@@ -7,6 +7,7 @@ import sys
 
 import preisel as bench
 from preisel import HERE, ROOT, SIDES, sha
+import families
 from region_core import schema
 
 sys.path.insert(0, str(ROOT / "tests"))
@@ -15,6 +16,13 @@ import verdicts
 DECISIONS = ("PROVED", "REFUTED")
 OPTIONS = ["--forward", "--semantic-profile", "gmir-v1", "--kernel-only", "--no-cache"]
 SHARDS = 16
+
+# Read the same frozen ledger as the input inventory. These obligations are
+# applied only to the output of the normal benchmark and strict replay.
+OPCODES = json.loads((bench.capture.DOCS / "cases.json").read_bytes())
+PACKAGE_C = {("opcode-" + group, pair["id"]): pair
+             for group, prefixes in (("cases", ("C", "D", "E")), ("companions", ("shift",)))
+             for pair in OPCODES[group] if pair["id"].startswith(prefixes)}
 
 
 def save(path, data):
@@ -79,6 +87,12 @@ def validate_claim(row, result, where):
             or contract["semanticProfile"] not in ("gmir-v1", "gmir-v1+sequential-memory-v3")
             or contract["entryPolicy"] != "gmir-entry-v2" or contract["executionScope"] != "single-wave"):
         raise ValueError("unexpected comparison contract")
+    pair = PACKAGE_C.get((row["population"], row["origin"]))
+    if pair:
+        from region_program import REFUTATION, RESTRICTED
+        if (contract["semanticProfile"] != "gmir-v1" or result["assumptions"] != ["entry:gmir-entry-v2"]
+                or claim["theorem"] != (RESTRICTED if status == "PROVED" else REFUTATION)):
+            raise ValueError("unexpected target function proposition")
     for key, side, endpoint in (("old", "before", "source"), ("new", "after", "target")):
         machine = contract["machines"][key]
         if contract[endpoint]["representation"]["stage"] != row[side]["representation"]:
@@ -86,6 +100,16 @@ def validate_claim(row, result, where):
         if row["population"] != "history" and (machine["targetId"] != "amdgcn-amd-amdhsa/gfx1250"
                 or machine["waveSize"] != 32 or machine["modelPin"] != bench.capture.PIN):
             raise ValueError("unexpected target")
+        if pair:
+            instructions = row[side]["instructions"]
+            ops = {i["opcode"] for i in instructions if i["opcode"].startswith("G_AMDGPU_")}
+            models = [families.dependency("amdgpu-gmir-v1", ops)] if ops else []
+            live = [(i["inputs"][0], i["outputs"][0].replace("s", "i")) for i in instructions
+                    if i["opcode"] == "COPY" and i["inputs"][0].startswith("$")]
+            if (contract[endpoint]["semanticExtensions"] != models
+                    or [(x["location"], x["type"]) for x in contract["entry"]["inputs"]] != live
+                    or [obs[key]["loc"] for obs in contract["observations"]] != pair["observations"]):
+                raise ValueError("unexpected target semantics, live-ins or observations")
     if contract.get("memory", {}).get("accesses", "none") != "none" and (
             contract["memory"]["interference"] != "no-other-agent"
             or "memory-interference:no-other-agent" not in result["assumptions"]):
@@ -202,6 +226,44 @@ def exact_fp_cause(row):
     return "semantics"
 
 
+def package_c(rows):
+    """Count complete triplets separately from observable pass-generated proofs."""
+    core, passes, failures = Counter(), {}, {}
+    matched = set()
+    for row in rows:
+        key = row["population"], row["origin"]
+        if key not in PACKAGE_C:
+            continue
+        pair = PACKAGE_C[key]
+        name, expected = pair["id"], pair["expected"]
+        error = None
+        if row.get("exit") != 0 or row["direction"] != "new_refines_old" or row["verdict"] != expected:
+            error = f'expected function result {expected}, got {row["verdict"]}'
+        elif pair["refusal"]:
+            refusal = pair["refusal"]
+            reason = "unsupported operand shape" if "LLT" in refusal else {
+                "target": "capability unavailable", "implicit operand": "operand or effect", "flags": "flag"}[refusal]
+            if row["scope"] is not None or reason not in str(row["firstBlocker"]):
+                error = f'expected rejection for {refusal}, got {row["firstBlocker"]}'
+        elif row["scope"] != "Function" or row["replayExit"] or row["replay"] != "ACCEPTED":
+            error = "missing strict replay of function claim"
+        if error:
+            failures[name] = row["expectationError"] = error
+            continue
+        matched.add(name)
+        if row["population"] == "opcode-cases":
+            core[expected] += 1
+        if expected == "PROVED" and row["command"] == ["none", row["stage"]]:
+            passes.setdefault(pair["opcode"], []).append(row["id"])
+    complete = sorted(name[:-2] for group, name in PACKAGE_C if group == "opcode-cases" and name.endswith("-P")
+                      and all(name[:-1] + kind in matched for kind in "PRB"))
+    missing = sorted({name for _, name in PACKAGE_C} - matched - failures.keys())
+    ok = (not missing and not failures and len(complete) == 12 and len(passes) == 8
+          and core == dict(PROVED=12, REFUTED=12, UNSUPPORTED=12))
+    return dict(state="PASS" if ok else "FAIL", core=core, combinations=complete, realPasses=passes,
+                failures=failures, missing=missing)
+
+
 def merge(folder):
     ledger, rows = bench.load()
     identity = None
@@ -222,6 +284,7 @@ def merge(folder):
                 row["exactFPCause"] = cause
             if row["verdict"] in DECISIONS and row.get("expected") not in (None, row["verdict"]):
                 row["expectationError"] = f'expected {row["expected"]}, got {row["verdict"]}'
+    package = package_c(rows)
     with (folder / "functions.jsonl").open("w") as stream:
         for row in rows:
             print(json.dumps(row, separators=(",", ":")), file=stream)
@@ -232,13 +295,14 @@ def merge(folder):
                    or r.get("scope") != "Function" or r.get("replay") != "ACCEPTED")}
     save(folder / "summary.json", dict(identity=identity, stageBase=ledger["stageBase"],
                                        populations=summarize(rows, ledger["denominators"]),
-                                       retainedRegressions=regressions))
+                                       retainedRegressions=regressions, packageC=package))
     errors = [r["id"] for r in rows if r["verdict"] == "TOOL_ERROR"]
     conflicts = [r["id"] for r in rows if r.get("expectationError")]
-    if errors or conflicts or regressions:
+    if errors or conflicts or regressions or package["state"] != "PASS":
         raise SystemExit(f"{len(errors)} tool or evidence failures: {errors[:10]}, "
                          f"{len(conflicts)} conflicting decisions: {conflicts[:10]}, "
-                         f"{len(regressions)} retained regressions: {list(regressions)}")
+                         f"{len(regressions)} retained regressions: {list(regressions)}, "
+                         f"package C {package['state']}")
 
 
 if __name__ == "__main__":

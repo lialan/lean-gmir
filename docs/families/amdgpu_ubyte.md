@@ -6,8 +6,11 @@ At LLVM `37a1706d0eac1774701a0a44d9fb4fa542f56fde`,
 `llvm/lib/Target/AMDGPU/SIInstructions.td` line 4854 gives a single
 same-type register operand and result. The [frozen cases](../gfx1250/cases.json)
 use s32 for both. The family accepts s32 or its i32 bit representation
-on amdgcn gfx1250 Wave32 before selection. It refuses explicit FP types,
-vectors, wider scalars, flags, implicit operands and effects. Supplied text
+on amdgcn gfx1250 Wave32 before selection. With extended LLTs the
+postlegalizer combiner also keeps an f32 destination for an i32 source,
+as in the [Pre-ISel capture](../pre-isel/limitations-C.md). The same
+theorem checks its binary32 bits. FP inputs, other FP results, vectors,
+wider scalars, flags, implicit operands and effects stay refused. Supplied text
 is interpreted at that pin under the shared target and provenance checks.
 
 | Opcode | Source bits |

@@ -122,8 +122,61 @@ class Inventory(unittest.TestCase):
                               [(r["id"], r["expected"]) for r in cases["cases"]])
         self.assertEqual(len({x["opcode"] for x in cases["cases"]}), 16)
 
+    def test_gfx1250_package_c(self):
+        groups = [f"{letter}{n}" for letter, start in (("C", 1), ("D", 0), ("E", 1)) for n in range(start, start + 4)]
+        expected = {("opcode-cases", f"{group}-{kind}") for group in groups for kind in "PRB"}
+        expected.update(("opcode-companions", f"shift{k}-P") for k in range(1, 4))
+        self.assertEqual(benchmark.PACKAGE_C.keys(), expected)
+        rows = [r.copy() for r in self.rows if (r["population"], r["origin"]) in expected]
+        self.assertEqual(len(rows), 39)
+        signatures = set()
+        for row in rows:
+            pair = benchmark.PACKAGE_C[row["population"], row["origin"]]
+            snapshots = [benchmark.OPCODES["snapshots"][pair[s]] for s in preisel.SIDES]
+            self.assertEqual(row["inputSHA256"], [s["sha256"] for s in snapshots])
+            self.assertEqual(row["command"], [s["runPass"] for s in snapshots])
+            for field in ("function", "expected", "refusal", "stage"):
+                self.assertEqual(row[field], pair[field])
+            if row["expected"] == "PROVED":
+                ins, = [i for i in row["after"]["instructions"] if i["opcode"].startswith("G_AMDGPU_")]
+                self.assertEqual(ins["opcode"], pair["opcode"])
+                signatures.add((ins["opcode"], tuple(ins["inputs"]), tuple(ins["outputs"])))
+            # Synthetic reader controls only. Exercise each frozen boundary reason.
+            reason = {"target": "required target capability unavailable", "implicit operand": "unmodeled operand or effect",
+                      "flags": "unmodeled flag", None: None}.get(row["refusal"], "unsupported operand shape")
+            row.update(verdict=row["expected"], scope=pair["scope"], exit=0, direction="new_refines_old",
+                       replay="ACCEPTED", replayExit=0, firstBlocker=reason)
+        self.assertEqual(signatures, {
+            *((op, (ty,), ("s32",)) for op in ("G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32") for ty in ("s32", "s64")),
+            *((f"G_AMDGPU_CVT_F32_UBYTE{k}", ("s32",), ("s32",)) for k in range(4)),
+            *((op, (ty,) * 3, (ty,)) for op in ("G_AMDGPU_SMED3", "G_AMDGPU_UMED3") for ty in ("s16", "s32"))})
+        report = benchmark.package_c(rows)
+        required = json.loads((preisel.HERE / "results-C.json").read_bytes())["required"]
+        self.assertEqual(report["state"], "PASS")
+        self.assertEqual(report["combinations"], groups)
+        self.assertEqual(report["combinations"], required["combinations"])
+        self.assertEqual(report["core"], dict(PROVED=12, REFUTED=12, UNSUPPORTED=12))
+        self.assertEqual(report["core"], required["core"])
+        self.assertEqual(report["realPasses"].keys(), {op for op, _, _ in signatures})
+        self.assertCountEqual([uid.split("/")[1] for ids in report["realPasses"].values() for uid in ids],
+                              required["realPassProofs"])
+        self.assertEqual(benchmark.package_c(rows[:-1])["state"], "FAIL")
+        for name, change in (("D1-P", dict(verdict="UNKNOWN")), ("E1-P", dict(scope="ValueSlice")),
+                             ("C2-R", dict(verdict="PROVED")), ("C3-B", dict(exit=3)),
+                             ("E4-B", dict(firstBlocker="unsupported operand shape")),
+                             ("shift1-P", dict(replay="REPLAY_REJECTED")), ("D3-R", dict(replayExit=1)),
+                             ("C4-P", dict(verdict="TOOL_ERROR", exit=None))):
+            with self.subTest(name=name):
+                bad = [r | change if r["origin"] == name else r for r in rows]
+                report = benchmark.package_c(bad)
+                self.assertEqual(report["state"], "FAIL")
+                self.assertEqual(set(report["failures"]), {name})
+
     def test_named_classifications(self):
         rows = {r["id"]: r for r in self.rows}
+        kernel = rows["kernels/kernels/amdgpu-postlegalizer-combiner/affine_u8"]
+        byte, = [i for i in kernel["after"]["instructions"] if i["opcode"] == "G_AMDGPU_CVT_F32_UBYTE3"]
+        self.assertEqual((byte["inputs"], byte["outputs"]), (["i32"], ["f32"]))
         scan = rows["llvm/legalize-ctlz/legalizer/ctlz_s32_s64"]
         self.assertEqual(scan["scopes"], ["integer"])
         for side in preisel.SIDES:

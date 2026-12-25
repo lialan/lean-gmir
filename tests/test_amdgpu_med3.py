@@ -36,6 +36,8 @@ def pairs():
         overflow = [x, "%a = nsw G_ADD %x, #1"]
         yield ("overflow" + order, [*overflow, f"%b = G_{order}MAX %a, #{lo}", f"%r = G_{order}MIN %b, #17"],
                [*overflow, f"%r = {op} %a, #{lo}, #17"], "PROVED")
+        yield ("added_nsw" + order, [x, "%a = G_ADD %x, #1", f"%r = {op} %a, #{lo}, #17"],
+               [*overflow, f"%r = {op} %a, #{lo}, #17"], "REFUTED")
         repeated = [undef, f"%r = {op} %u, #1, %u"]
         yield "pick" + order, [undef, "%r = G_OR %u, #0"], repeated, "PROVED"
         yield "escape" + order, ["%r = G_CONSTANT i32 0"], repeated, "REFUTED"
@@ -74,6 +76,8 @@ class Production(unittest.TestCase):
                 model, = row["semanticExtensions"]
                 self.assertEqual(model["operations"], [f"G_AMDGPU_{name[-1]}MED3"])
         self.assertGreater(self.rows["invertedU"]["function"]["inputs"]["$vgpr0"], 17)
+        for order in "SU":
+            self.assertEqual(self.rows["added_nsw" + order]["function"]["inputs"]["$vgpr0"], 0x7fffffff)
 
     def test_shared_pick(self):
         for order in "SU":

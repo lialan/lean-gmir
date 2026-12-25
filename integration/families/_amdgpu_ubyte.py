@@ -1,10 +1,10 @@
 """Unsigned byte conversions of amdgpu-gmir-v1. See docs/families/amdgpu_ubyte.md."""
 from family import TargetOperation
 
-# SIInstructions.td defines exactly four selectors with a common type0.
+# applyCvtF32UByteN preserves the conversion's f32 destination on extended LLTs.
 OPERATIONS = tuple(
     TargetOperation(f"G_AMDGPU_CVT_F32_UBYTE{k}", 1, (), f"GMIR.AMDGPUGMIR.ubyte {k}",
-                    signatures=((("i32",), ("i32",)),),
+                    signatures=((("i32",), ("i32",)), (("f32",), ("i32",))),
                     steps=(("G_LSHR", (0, str(8 * k))), ("G_AND", (1, "255")), ("G_UITOFP", (2,))),
                     theorem=f"GMIR.AMDGPUGMIR.ubyte_steps {k}", counterexample=True, supplied=True)
     for k in range(4))

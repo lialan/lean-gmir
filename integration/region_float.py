@@ -244,9 +244,9 @@ def imported(graph, amdgpu=False):
             new.update(valueIdentity="unique", effects=dict(old, unknowns=[reason, *(
                 u for u in old.get("unknowns", ()) if u not in ("unmodeled-type", "unmodeled-opcode"))]))
             found[name] = "limit", (), reason
-        elif key in float_wide.TARGET:
+        elif (target := families.target_operation(key)) and (target.fp_site or any(t in FORMATS for t in types)):
             # Keep the unresolved effect until the target application has been checked.
-            if not families.target_operation(key).accepts(ins["defs"], [r["type"] for r in reads]):
+            if not target.accepts(ins["defs"], [r["type"] for r in reads]):
                 raise Unsupported("fp-format-mismatch: " + key)
         elif key in OPERATIONS:
             # The order of the reasons is part of the report: an undef operand, the form, the flags, the types.
