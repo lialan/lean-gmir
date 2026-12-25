@@ -98,6 +98,7 @@ def plan(sides, request):
 
 
 def document(graphs, sides, request):
+    import region_edges
     from region_core.canon import digest
     from region_core.schema import stamp
 
@@ -106,6 +107,7 @@ def document(graphs, sides, request):
     empty = dict(aparts=[], bits=[], conds=[], defs=[], dirty=[], done=[], facts=[], held=[], lost=[], parts=[])
     return stamp("MemoryComposition/v1", conclusion=request["conclusion"], model=digest(request["memory"]),
                  graphs={s: digest(graphs[s]) for s in ("old", "new")}, relations=[[]], constants=[[]],
+                 edgeProofs=region_edges.obligations(sides["old"], sides["new"]),
                  memories=[empty], gamma=[0], entry=[0], blocks=[dict(steps=[step])])
 
 

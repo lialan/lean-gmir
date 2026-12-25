@@ -653,11 +653,20 @@ finite indices. A separate last index represents poison when requested.
 | `region_cycle.refute_choices`, `refute_integer`, `refute`, `regions.Case` and `region_memory_search.World.__init__`, `refutation` | Symbolic transfer constrains physical inputs before executing the two programs, including the vector-access fallback. |
 | `regions.Batch.prove_local`, `prove_group` | Partition existing proof requests by entry policy and statement. The same verifier checks each certificate. |
 
+## Phase 2.10 F
+
+| Function | Formal source |
+| --- | --- |
+| `gisel.has_selected`, `profiles.representation`, `profiles.resolve` | (f) Read the mandatory stage flags on both sides. The requested direction must match. |
+| `families._selected.physical`, `suffix`, `decode`, `project`, `prepare`, `registers` | (f) Derive the physical mapping and frame from unique definitions, COPYs, live-ins, return operands, target and entire instruction forms. |
+| `families._selected.decide`, `check`, `witness`, `prepare_evidence` | (a, f) Apply `Selected.lower` or `preserve` to identical resolved operations. A separating model must instantiate `wrongLowering` or `wrong` for these exact operations. Replay reconstructs the claim and runs only the checker. |
+| `symbolic_selected.query`, its local `execute` | (b, c) Solve for the observed work-item, EXEC bit, SCC and shared register words on the two symbolic executions. No operation reads another work-item. Extend the model to a concrete wave, then check the separation and admissibility in Lean. No verdict follows from UNSAT or a rejected model. |
+
 ## Phase 2.10 E
 
 | Function | Source | Constraint or check |
 | --- | --- | --- |
-| `region_compose.Composer.document`, `region_memory_search.search`, `region_edges.obligations`, `check` | f | Enumerate aligned jump outcomes, predecessor PHI bundles and natural loop roles using the projected CFG. Reconstruct all rows on replay. |
+| `region_compose.Composer.document`, `region_memory_search.search`, `_packing.document`, `region_edges.obligations`, `check` | f | Enumerate aligned jump outcomes, predecessor PHI bundles and natural loop roles using the projected CFG. Reconstruct all rows on replay. |
 | `region_edges.jump` | a, f | Instantiate the Lean terminator rules on those outcomes and the actual final relation of the step chain. Kernel reduction checks every edge and guard. |
 | `core/graph/loopdoc.discharge` | f | Index the checked edge records by header and role for the evidence digest. |
 | `regions.local_premises`, `Batch.prove_local`, `Batch.prove_group`, `core/store.ProofCache.get`, `region_chunks.build` | f | Match the exact rewrite, premise record and cache key, or module text and imports. Every stored region certificate undergoes replay. |

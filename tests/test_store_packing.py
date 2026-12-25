@@ -212,6 +212,8 @@ class Production(unittest.TestCase):
                         self.assertTrue(workloads.packed_proof(folder, row, answer, workloads.PACKED_STORES.get(name, 1)))
                         doc = json.loads((folder / "memory.json").read_bytes())
                         self.assertEqual(doc["blocks"][0]["steps"][0]["rule"], "packBytes")
+                        self.assertEqual(doc["edgeProofs"], [[]])
+                        self.reject(folder, "memory.json", lambda d: d["edgeProofs"].pop())
                         self.reject(folder, "memory.json", lambda d: d["blocks"][0]["steps"][0].update(new=0))
                         if group == "real":
                             self.withdrawn(name, folder, request)

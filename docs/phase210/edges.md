@@ -1,6 +1,6 @@
 # Phase 2.10.4 · Contracts across control flow
 
-Stage E starts at `46559b6a3a8346329d2f376d517ccc43d2e6aedf`.
+Stage E starts at `25b332bb5176a5ec5e8e42c4382b2294b26664bf`.
 The [function contract](entry-contract.md) is derived from both raw snapshots.
 Under `gmir-entry-v2` an ordinary physical live-in supplies arbitrary defined
 bits shared until redefinition. The predicate is inhabited by the zero file.
@@ -21,6 +21,8 @@ two rows even when its targets coincide. Each incoming bundle is selected
 by its actual predecessor. Relabeling and register renaming require their
 own proofs back to the raw programs. Returns check the tag and observed
 locations and, for memory, closure of the memory relation.
+The [packed store](packing.md) has one return block. Its `edgeProofs` is
+`[[]]`, reconstructed from the same programs during strict replay.
 
 For a predecessor with final relation D and an edge to block t, Lean needs
 
@@ -89,8 +91,8 @@ PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest test_edge_contra
 [Wave32 add](machine.md) by equality of live register mappings and the
 predecessor's register, control and memory relation. It requires no new
 definedness at the cut. Hardware lanes are independent of LLVM vector
-elements. This is the existing Lean-only machine scope. The GMIR production
-checker gains no selected-code mode. The bridge now builds through GMIR.
+elements. The two-add composition is a Lean theorem. The [selected SSA
+adapter](machine.md) retains its single-block scope and its own strict replay.
 
 The LLVM source pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 The compatible Lean 4.37.0 references are lean-rj-arith
