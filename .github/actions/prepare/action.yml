@@ -9,7 +9,9 @@ runs:
       with: {python-version: '3.13'}
     - shell: bash
       run: |
-        curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+        curl -sSfL --retry 5 --max-time 60 -o "$RUNNER_TEMP/elan-init.sh" \
+          https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+        sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
         "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
         # The programs of the toolchain itself. The elan wrapper reads its settings file at each start, and with many parallel
         # starts it can read a file that another start writes ("missing key: 'version'").
