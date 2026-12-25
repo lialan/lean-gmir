@@ -407,13 +407,17 @@ class Case:
         return found
 
     def compose_context(self, batch, proposal, answers):
-        """Try the theorem with facts. Without it the row stays as it was."""
+        """Try the theorem with facts. Return whether more memory goals need proofs."""
         kept = self.function
         if contract.observes_memory(self.contract):
             missing = self.prove_memory(batch, lambda: proposal.close(answers), "facts")
             if missing:
                 self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=missing["reason"])
                 self.function = kept
+                more, failure = self.searched(lambda: proposal.recollect(answers), "facts")
+                if failure:
+                    self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=failure["reason"])
+                return more
             return
         try:
             doc = proposal.close(answers)
@@ -1137,15 +1141,17 @@ class Batch:
                 case.restore(kept)
 
     def add_facts(self, cases=None):
-        """Give each function without a verdict one more try, with the facts of its old side."""
+        """Try the facts of the old side, including demands exposed by rejected memory steps."""
         cases = [case for case, *_ in self.cases] if cases is None else cases
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             found = [(c, p) for c, p in zip(cases, pool.map(lambda case: case.propose_context(), cases)) if p]
-        for case, proposal in found:
-            case.contextual += proposal.texts()
-        self.prove_texts([(c, t) for c, p in found for t in p.texts()], "context")
-        with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-            list(pool.map(lambda x: x[0].compose_context(self.proof_dir(x[0]), x[1], x[0].answers), found))
+        while found:
+            for case, proposal in found:
+                case.contextual += proposal.texts()
+            self.prove_texts([(c, t) for c, p in found for t in p.texts()], "context")
+            with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
+                more = pool.map(lambda x: x[0].compose_context(self.proof_dir(x[0]), x[1], x[0].answers), found)
+                found = [pair for pair, retry in zip(found, more) if retry]
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""

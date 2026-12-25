@@ -75,8 +75,8 @@ def canonical_store(*code, value="%2"):
             *code, float_memory_cases.store(value, "f32", "f32", at="%0"), "S_ENDPGM 0"]
 
 
-def round_trip_across_edge(old):
-    """Keep the first extension for LDS. Only the second extension feeds the round trip."""
+def round_trip_prefix(old):
+    """Only the second extension feeds the round trip."""
     if old:
         code = ["%3:_(p3) = COPY $vgpr1", "%4:_(f64) = G_FPEXT %2(f32)",
                 "%5:_(f64) = G_FPEXT %2(f32)", "%6:_(f32) = G_FPTRUNC %5(f64)"]
@@ -84,10 +84,71 @@ def round_trip_across_edge(old):
     else:
         code = ["%3:_(f64) = G_FPEXT %2(f32)", "%4:_(p3) = COPY $vgpr1"]
         narrow, wide, addr = "%2", "%3", "%4"
-    return ["bb.0:", "successors: %bb.1", "%0:_(p1) = COPY $vgpr2_vgpr3", "%1:_(f32) = COPY $vgpr0",
-            "%2:_(f32) = G_FCANONICALIZE %1", *code, "G_BR %bb.1", "bb.1:",
-            float_memory_cases.store(narrow, "f32", "f32", at="%0"),
+    prefix = ["%0:_(p1) = COPY $vgpr2_vgpr3", "%1:_(f32) = COPY $vgpr0", "%2:_(f32) = G_FCANONICALIZE %1", *code]
+    return prefix, narrow, wide, addr
+
+
+def round_trip_across_edge(old, *, select=False):
+    """Keep the first extension for LDS."""
+    prefix, narrow, wide, addr = round_trip_prefix(old)
+    extra = []
+    if select:
+        # The retry relates only the false arm to the new extension.
+        extra = ["%7:_(i1) = G_CONSTANT i1 false", f"%8:_(f64) = G_SELECT %7(i1), {'%5' if old else '%3'}, {wide}"]
+        wide = "%8"
+    return ["bb.0:", "successors: %bb.1", *prefix, "G_BR %bb.1", "bb.1:",
+            float_memory_cases.store(narrow, "f32", "f32", at="%0"), *extra,
             f"G_STORE {wide}(f64), {addr}(p3) :: (store (f64), addrspace 3)", "S_ENDPGM 0"]
+
+
+def branch_prefix(prefix):
+    return ["bb.0:", "successors: %bb.1, %bb.2", *prefix,
+            "%7:_(i32) = COPY $vgpr4", "%8:_(i1) = G_TRUNC %7(i32)", "G_BRCOND %8(i1), %bb.1", "G_BR %bb.2",
+            "bb.1:", "%9:_(i1) = G_CONSTANT i1 false"]
+
+
+def round_trip_branches(old):
+    """The twin needs both select proofs. The retry loses the first LDS store's relation."""
+    prefix, narrow, wide, addr = round_trip_prefix(old)
+    first = ["%10:_(f32) = G_SELECT %9(i1), %6, %2"] if old else []
+    return [*branch_prefix(prefix), *first,
+            float_memory_cases.store("%10" if old else "%2", "f32", "f32", at="%0"),
+            f"G_STORE {'%5' if old else '%3'}(f64), {addr}(p3) :: (store (f64), addrspace 3)", "S_ENDPGM 0",
+            "bb.2:", "%11:_(i1) = G_CONSTANT i1 false", f"%12:_(f32) = G_SELECT %11(i1), {narrow}, %2",
+            float_memory_cases.store("%12", "f32", "f32", at="%0"),
+            f"G_STORE {wide}(f64), {addr}(p3) :: (store (f64), addrspace 3)", "S_ENDPGM 0"]
+
+
+def round_trip_copy(old, *, branches=1):
+    """Each returning select needs a separate proof before the twin can pair the final copies."""
+    prefix, narrow, _, addr = round_trip_prefix(old)
+    body = []
+    for i in range(branches):
+        b, r = 2 * i, 7 + 4 * i
+        body += [f"bb.{b}:", f"successors: %bb.{b + 1}, %bb.{b + 2}", *(prefix if not i else []),
+                 f"%{r}:_(i32) = COPY $vgpr{i + 4}", f"%{r + 1}:_(i1) = G_TRUNC %{r}(i32)",
+                 f"G_BRCOND %{r + 1}(i1), %bb.{b + 1}", f"G_BR %bb.{b + 2}",
+                 f"bb.{b + 1}:", f"%{r + 2}:_(i1) = G_CONSTANT i1 false",
+                 f"%{r + 3}:_(f32) = G_SELECT %{r + 2}(i1), {narrow}, %2",
+                 float_memory_cases.store(f"%{r + 3}", "f32", "f32", at="%0"), "S_ENDPGM 0"]
+    # The retry can relate the new copy only to the unselected arm.
+    copy = 7 + 4 * branches
+    select = [f"%{copy + 2}:_(f64) = G_SELECT %{copy + 1}(i1), %4, %{copy}"] if old else []
+    return [*body, f"bb.{2 * branches}:", f"%{copy}:_(f64) = COPY {'%5' if old else '%3'}(f64)",
+            f"%{copy + 1}:_(i1) = G_CONSTANT i1 false", *select,
+            f"G_STORE %{copy + 2 if old else copy}(f64), {addr}(p3) :: (store (f64), addrspace 3)", "S_ENDPGM 0"]
+
+
+def round_trip_copy_use(old):
+    """A proof of the LDS value alone can lose the copy relation needed by the next block."""
+    prefix, narrow, wide, addr = round_trip_prefix(old)
+    return [*branch_prefix(prefix), f"%10:_(f32) = G_SELECT %9(i1), {narrow}, %2",
+            float_memory_cases.store("%10", "f32", "f32", at="%0"), "S_ENDPGM 0",
+            "bb.2:", "successors: %bb.3", "%11:_(i1) = G_CONSTANT i1 false",
+            f"%12:_(f64) = COPY {'%5' if old else '%3'}(f64)", f"%13:_(f64) = G_SELECT %11(i1), %12, {wide}",
+            f"G_STORE %13(f64), {addr}(p3) :: (store (f64), addrspace 3)", "G_BR %bb.3",
+            "bb.3:", "%14:_(f32) = G_FPTRUNC %12(f64)", float_memory_cases.store("%14", "f32", "f32", at="%0"),
+            "S_ENDPGM 0"]
 
 
 def twin_with_guarded_store(old):
@@ -112,6 +173,11 @@ CASES = {
     "round_trip_store": ((), canonical_store("%3:_(f64) = G_FPEXT %2(f32)", "%4:_(f32) = G_FPTRUNC %3(f64)", value="%4"),
                          canonical_store(), PROVED),
     "round_trip_across_edge": ((), round_trip_across_edge(True), round_trip_across_edge(False), PROVED),
+    "round_trip_select": ((), round_trip_across_edge(True, select=True), round_trip_across_edge(False, select=True), PROVED),
+    "round_trip_branches": ((), round_trip_branches(True), round_trip_branches(False), PROVED),
+    "round_trip_copy": ((), round_trip_copy(True), round_trip_copy(False), PROVED),
+    "round_trip_copy_use": ((), round_trip_copy_use(True), round_trip_copy_use(False), PROVED),
+    "round_trip_copy_budget": ((), round_trip_copy(True, branches=11), round_trip_copy(False, branches=11), PROVED),
     "twin_with_guarded_store": ((), twin_with_guarded_store(True), twin_with_guarded_store(False), PROVED),
     "twin_store": ((), canonical_store("%3:_(f32) = G_FCANONICALIZE %1", value="%3"), canonical_store(), PROVED),
     "scalarize_neg": ((), signs(False), signs(True), PROVED),
@@ -157,6 +223,12 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                                       ("canonical_across_edge", [1, 0], ("recanon",)),
                                       ("round_trip_store", [0], ("site", "extend", "truncate")),
                                       ("round_trip_across_edge", [1, 0], ("site", "extend", "truncate")),
+                                      ("round_trip_select", [1, 0], ("site", "extend", "truncate")),
+                                      ("round_trip_branches", [2, 0, 0], ("site", "twin")),
+                                      ("round_trip_copy", [2, 0, 0], ("site", "twin")),
+                                      ("round_trip_copy_use", [2, 0, 1, 0], ("site", "twin")),
+                                      ("round_trip_copy_budget", [2, 0] * 11 + [0], ("site", "twin")),
+                                      ("twin_with_guarded_store", [2, 0, 0], ("twin",)),
                                       ("twin_store", [0], ("site", "twin"))):
             self.assertIn("memory-interference:no-other-agent", self.rows[name]["assumptions"])
             doc = json.loads((self.evidence(name) / "memory.json").read_bytes())

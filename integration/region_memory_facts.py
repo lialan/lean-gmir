@@ -100,20 +100,16 @@ def demands(planner, b, pairs):
             yield dict(block=b, new=sorted(new), ins=ins, outs=[(w, o, n)])
 
 
-def places(planner):
+def places(at, reached):
     """The blocks that can need a statement after a `Failure`, each with the relation of the registers at its start.
 
     The first one is the block without a proof. A store of another value can leave a range that differs (`weave`, `oldStore`).
     Then its block has steps, and only a later block has no proof. So the blocks with such a range come next.
     """
-    failures = [(planner.at, planner.reached)]
-    if planner.first_failure:
-        failures.insert(0, planner.first_failure)
-    for at, reached in failures:
-        yield at
-        for b, (pairs, plan) in enumerate(zip(*reached)):
-            if plan and b != at[0] and any(mem.dirty or mem.lost for _, mem in plan.ends()):
-                yield b, pairs
+    yield at
+    for b, (pairs, plan) in enumerate(zip(*reached)):
+        if plan and b != at[0] and any(mem.dirty or mem.lost for _, mem in plan.ends()):
+            yield b, pairs
 
 
 def goal(planner, available, found):
@@ -162,7 +158,7 @@ def goal(planner, available, found):
     return step, text
 
 
-# How often the planner starts again. Each round resolves the needs of one block.
+# How often the planner starts again. Each round can add goals for one block per failed search.
 ROUNDS = 12
 
 
@@ -170,42 +166,97 @@ class Proposal:
     def __init__(self, graphs, request, records, refused):
         """`refused` says if strict replay can not accept a statement."""
         self.graphs, self.request, self.records = graphs, request, records
-        planner = search.Planner(graphs, request)
+        self.refused = refused
+        self.steps, self.seen = [], set()
+        self.remaining = ROUNDS
+        self.retried_trips = False
+        self.alternative = None
+        self.collect()
+
+    def collect(self, *, separate=False):
+        """Plan with the retained certificates or resume the first search at the point of divergence."""
+        planner = search.Planner(self.graphs, self.request, self.records, contexts=self.steps)
         available = Available(masked(planner))
-        self.goals, seen = [], set()
+        self.goals, rooted = [], False
+        if separate:
+            self.goals, self.remaining, rooted = self.alternative
+            self.alternative = None
+            self.seen = {repr(step) for step, _ in self.goals}
+            planner.certified.extend(dict(step, certificate=None) for step, _ in self.goals)
 
         def add(places):
             """Keep each new statement. Say if there is one."""
             before = len(self.goals)
             for found in places:
                 made = goal(planner, available, found)
-                if made and repr(made[0]) not in seen and not refused(made[1]):
-                    seen.add(repr(made[0]))
+                if made and repr(made[0]) not in self.seen and not self.refused(made[1]):
+                    self.seen.add(repr(made[0]))
                     self.goals.append(made)
                     planner.certified.append(dict(made[0], certificate=None))
             return len(self.goals) > before
-        rows = [x for x in records if not x["failure"] and planner.region(x) is None]
-        planner.certified += filter(None, map(planner.region, records))
-        add(filter(None, (planner.place(x, whole=False) for x in rows)))
-        rooted = False
-        for _ in range(ROUNDS):
+        initial = not self.seen and not separate
+        if initial:
+            rows = [x for x in self.records if not x["failure"] and planner.region(x) is None]
+            add(filter(None, (planner.place(x, whole=False) for x in rows)))
+        while self.remaining:
+            self.remaining -= 1
+            last_failure = None
             try:
                 planner.solve(True, rooted)
-                break
             except search.Failure:
-                if not any(add(list(demands(planner, *at))) for at in places(planner)):
-                    if rooted or not planner.unrooted:
+                last_failure = planner.at, planner.reached
+            self.retried_trips |= not separate and planner.first_failure is not None
+            # A successful retry can depend on an unproved goal. Keep collecting
+            # the first search's demands even when only that search failed.
+            added = False
+            for failure in (planner.first_failure, last_failure):
+                if failure is None:
+                    continue
+                extra = added or last_failure is None
+                if separate and extra:
+                    break
+                before = len(self.goals)
+                for at in places(*failure):
+                    if add(demands(planner, *at)):
+                        # Even a valid extra step can consume a COPY needed on a later edge.
+                        # Preserve the first plan's prefix and its own remaining rounds once.
+                        if initial and extra and self.alternative is None:
+                            self.alternative = self.goals[:before], self.remaining if last_failure else 0, rooted
+                        added = True
                         break
-                    rooted = True
+            if added:
+                continue
+            if last_failure is None or rooted or not planner.unrooted:
+                break
+            rooted = True
 
     def texts(self):
         return [text for _, text in self.goals]
 
+    def certified(self, answers):
+        return [dict(step, certificate=answers[text]["certificate"]) for step, text in self.goals
+                if answers[text]["status"] == "PROVED" and answers[text]["certificate"]
+                and answers[text]["rewrite"] == evidence.statement_name(answers[text]["certificate"])]
+
+    def recollect(self, answers):
+        """Recover demands hidden by rejected steps, then try the independent plan if needed."""
+        if not self.retried_trips:
+            return False
+        kept = self.certified(answers)
+        if self.remaining and len(kept) < len(self.goals):
+            self.steps.extend(kept)
+            self.collect()
+            if self.goals:
+                return True
+        if self.alternative is None:
+            return False
+        self.steps, self.retried_trips = [], False
+        self.collect(separate=True)
+        return bool(self.goals)
+
     def close(self, answers):
         """The document with each step whose statement has a certificate."""
-        steps = [dict(step, certificate=answers[text]["certificate"]) for step, text in self.goals
-                 if answers[text]["status"] == "PROVED" and answers[text]["certificate"]
-                 and answers[text]["rewrite"] == evidence.statement_name(answers[text]["certificate"])]
+        steps = self.steps + self.certified(answers)
         if not steps:
             raise search.Failure("no changed calculation has a proof with the facts of the old side")
         return search.compose(self.graphs, self.request, self.records, steps)
