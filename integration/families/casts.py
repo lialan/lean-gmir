@@ -1,5 +1,5 @@
 """Changes of the integer width, and the operations that keep each bit."""
-from family import Family, Immediate, Operation, clamp, node, same, signed
+from family import Family, Immediate, Operation, Strategy, clamp, node, same, signed
 
 
 def narrower(outs, ins, extra):
@@ -47,6 +47,47 @@ def changes_type(spelled):
     return None if len(spelled) == 2 and len(set(spelled)) == 2 else "bitcast must change the type"
 
 
+def low_masks(dag):
+    """Proper low masks in the statement, including masks on widened shift amounts."""
+    for op, (w, *_), args in dag["nodes"]:
+        if op == "G_AND" and args[1][0] == "lit":
+            m = int(args[1][2], 16)
+            if 0 < m < (1 << w) - 1 and not m & (m + 1):
+                yield w, m
+
+
+def masked_candidate(dag, layout):
+    return (not (layout and "scalable" in layout) and dag["guard"][0] == "defined"
+            and 1 <= len(dag["inputs"]) <= 3 and any(low_masks(dag)))
+
+
+def masked_theorem(dag):
+    """Project onto the retained bits only after splitting on poison and the shift bounds."""
+    masks = ", ".join(f"MaskedCasts.low {m.bit_length()} {m}#{w} rfl" for w, m in sorted(set(low_masks(dag))))
+    cases = " <;> ".join(f"cases h{i} : e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.unusedSimpArgs false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
+    {cases} <;>
+      simp (disch := decide +kernel) only [*, shift, Refines, resizeVal, requireBit, choose, Overflow.eval, uaddo, band, bor, add, sub,
+        strict, compareVal, Bool.false_eq_true, ite_false, ite_true, {masks}, BitVec.setWidth_setWidth,
+        BitVec.toNat_setWidth_of_le] at hg ⊢
+  all_goals try simp at hg
+  all_goals repeat' scalarSplit
+  all_goals try simp (disch := decide +kernel) only [Refines, resizeVal, strict, ite_false, Bool.false_eq_true,
+    {masks}, BitVec.setWidth_or, BitVec.setWidth_and, BitVec.setWidth_setWidth, BitVec.setWidth_shiftLeft_of_le,
+    MaskedCasts.logical, MaskedCasts.signed, BitVec.sub_eq_add_neg, BitVec.setWidth_neg_of_le,
+    BitVec.setWidth_add, BitVec.setWidth_mul, BitVec.setWidth_eq, BitVec.reduceSetWidth,
+    BitVec.and_zero, BitVec.or_zero]
+  all_goals omega
+"""
+
+
 UNSIGNED_MAX = (lambda out: (1 << out) - 1)
 
 FAMILY = Family(
@@ -74,7 +115,8 @@ FAMILY = Family(
         Operation("G_BITCAST", 1, same, None, None, True, copy=True, planned=False, formats=True,
                   declared=changes_type, statement="COPY"),
     ),
+    strategies=(Strategy("maskedCasts", 30, masked_candidate, masked_theorem),),
     tests=("test_flags", "test_bits", "test_region_alignment"),
     document="docs/families/casts.md",
-    lemmas=("GMIR/Narrow.lean", "GMIR/Flags.lean"),
+    lemmas=("GMIR/Narrow.lean", "GMIR/Flags.lean", "GMIR/MaskedCasts.lean"),
 )

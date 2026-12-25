@@ -383,7 +383,8 @@ class Terms:
             self.ids[w, key] = len(self.rows)
             self.rows.append(key)
             self.widths.append(w)
-            self.words.append(self.transfer(w, key))
+            if self.logic is not None:
+                self.words.append(self.transfer(w, key))
         return self.ids[w, key]
 
     def slot(self, w, old, new, coin=False):
@@ -634,6 +635,9 @@ class Window:
         kind, first = inst[0], []
         if kind == "freeze":
             first = [read(w, inst[3])]
+            # A wider freeze can supply the same choice projected onto the
+            # old register. Both the definedness and the operand are owed.
+            first.extend(t.op(w, "G_TRUNC", coin) for coin, _ in self.tracks if t.widths[coin] > w)
         elif kind == "anyext":
             low = read(inst[1], inst[4])
             first = [t.op(w, "G_ZEXT", low), t.op(w, "G_SEXT", low)]
@@ -679,7 +683,24 @@ class Window:
         try:
             return self.search()
         except (NotExecutable, Exhausted, RecursionError) as exc:
+            if (isinstance(exc, Exhausted) and not any(map(is_site, self.olds))
+                    and {i[0] for i in self.news if is_site(i)} == {"anyext"}):
+                return self.extension_statement()
             fail("need-stronger-fact", f"an operation has no model: {exc}")
+
+    def extension_statement(self):
+        """A deterministic source has no witnesses to find. If bit diagrams
+        overflow, send the exact expressions to Lean with every new coin free."""
+        window = Window(self.olds, self.news, self.outs, self.constant, self.paired, self.base)
+        window.alias, window.spare = self.alias, self.spare
+        window.terms.logic = None
+        after, coins, _ = window.new_side()
+        state = {}
+        old, new = window.reader("old", state), window.reader("new", after)
+        for inst in self.olds:
+            state[target(inst)] = window.terms.apply(old, inst)
+        claims = [(0, old(w, a), new(w, b)) for w, a, b in self.outs]
+        return window.statement([None] * len(self.olds), coins, claims, [0] * len(claims))
 
     def search(self):
         after, coins, self.tracks = self.new_side()

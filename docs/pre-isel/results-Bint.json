@@ -1,0 +1,31 @@
+{
+  "stage": "Bint",
+  "stageBase": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+  "package": "B",
+  "scope": "Pre-ISel verification, scalar integer",
+  "contract": "ComparisonContract/v3",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+  "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5",
+  "ledgerSHA256": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+  "functionsSHA256": "a0b36b942940d3b1c81670147c7ce476669b0b59dd7320ff33d0743d5013f710",
+  "corpus5SHA256": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486",
+  "build": "PASS",
+  "measurements": "CI pending",
+  "acceptance": {
+    "primary": {"state": "NOT RUN", "unfiltered": 4098, "integer": 2171, "integerTargetPercent": 98},
+    "firstBlockerPerUnresolvedFunction": {"state": "NOT RUN", "artifact": "functions.jsonl"},
+    "correctShifts": {"state": "NOT RUN", "tests": ["test_preisel_scalar", "test_shifts", "test_scalar_pairs", "test_legalizer"]},
+    "incorrectSaturationMaskShiftPoison": {"state": "NOT RUN", "tests": ["test_preisel_scalar", "test_flags", "test_shifts"]},
+    "existingBugs": {"state": "NOT RUN", "tests": ["test_symbolic", "test_cut", "test_profile_acceptance"]},
+    "historicalWrongChange": {
+      "state": "NOT RUN",
+      "id": "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_2",
+      "expected": "REFUTED",
+      "scope": "Function",
+      "replay": "ACCEPTED"
+    },
+    "retainedClaims": {"state": "NOT RUN", "artifact": "summary.json", "field": "retainedRegressions"}
+  }
+}

@@ -560,6 +560,14 @@ The saved verification times were 10.424 s and 5.922 s. Replay added
 | integration/proof.py | model_witness | Replaces the trial witness path | Symbolic **b,c** | observe checks the guard and outputs once. Lean checks Assignment.refute and the observation equality |
 | integration/proof.py | tactics | Generated proof scripts | Rules **a,c,g** | WordSym soundness, family theorems, bit-vector decisions or exhaustive poison and value splits under rewrite.Valid |
 | integration/proof.py | family_tactics | Generated proof scripts | Rules **a,c,g** | WordSym soundness, family theorems, bit-vector decisions or exhaustive poison and value splits under rewrite.Valid |
+| integration/families/shifts.py | fold_candidate | Saturating chains and repeated funnel operands | Structural **f** | Inspect operand identities and literal counts in the typed graph |
+| integration/families/shifts.py | fold_theorem | Scale and rotate identities | Rules **a** | Lean reduces each count check before combining scales and proves every output under rewrite.Valid |
+| integration/bitwise.py | theorem | Include masks returned directly | Rules **a,f** | Rewrite each literal by reflexivity and prove the per-bit goals |
+| integration/families/casts.py | low_masks | Contiguous low bits | Structural **f** | Identify literal masks of the form 2^k minus one |
+| integration/families/casts.py | masked_candidate | Masked choice statements | Structural **f** | Check input count, guard and masks |
+| integration/families/casts.py | masked_theorem | Width changes under a mask | Rules **a,g** | Lean checks poison cases, shift bounds, literal masks and truncation identities |
+| integration/region_plan.py | Window.candidates | Narrow freeze of a wider choice | Structural **f**, symbolic **b** | Project one existing coin. Check all planned obligations including definedness |
+| integration/region_plan.py | Window.extension_statement | Deterministic source with target extensions after diagram exhaustion | Symbolic **b** | Emit every source and target expression with the target choices universally quantified. A plan still needs a Lean proof |
 | integration/proof.py | enumerate_theorem | Generated proof scripts | Rules **a,c,g** | WordSym soundness, family theorems, bit-vector decisions or exhaustive poison and value splits under rewrite.Valid |
 | integration/proof.py | prove_batch | Accepted or rejected proof attempts | Kernel check | Rejected witnesses leave other tactics available. Audit theorem axioms before issuing evidence |
 | integration/proof.py | certify | Accepted or rejected proof attempts | Kernel check | Rejected witnesses leave other tactics available. Audit theorem axioms before issuing evidence |

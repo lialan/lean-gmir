@@ -74,6 +74,8 @@ def theorem(dag):
     sizes = {w for _, ws, _ in dag["nodes"] for w in ws if w > 1}
     literals = {int(a[2], 16) for _, _, args in dag["nodes"] for a in args if a[0] == "lit"}
     masks = {(w, n % (1 << w)) for w in sizes for n in literals}
+    # A split word can be replaced by a literal with no consuming node.
+    masks.update((a[1], int(a[2], 16)) for pair in dag["outputs"] for a in pair if a[0] == "lit")
     facts = ", ".join(f"show {n}#{w} = {mask(w, n)} by rfl" for w, n in sorted(masks) if n)
     # For a power-of-two split, expose the bounds on the masked shift and
     # project the source flag checks onto both halves of the wide input.

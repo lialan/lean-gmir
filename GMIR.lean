@@ -22,6 +22,7 @@ import GMIR.FixedWide
 import GMIR.FixedRange
 import GMIR.FixedBoth
 import GMIR.WidenRotate
+import GMIR.ShiftFolds
 import GMIR.Transfer
 import GMIR.Orc
 import GMIR.BFloat
@@ -57,6 +58,7 @@ import GMIR.Parts
 import GMIR.Fields
 import GMIR.Folds
 import GMIR.Narrow
+import GMIR.MaskedCasts
 import GMIR.Cover
 import GMIR.Combine
 import GMIR.Trailing

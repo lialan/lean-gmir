@@ -48,8 +48,7 @@ MUTANTS = {
 }
 # The Combiner does not change this function.
 UNCHANGED = {"test_and_mask_hi_16bit_mask_rhs"}
-# A correct change without a function proof: the search leaves an open goal for the local statement.
-UNPROVED = {"test_or_mask_hi_with_merge_unmerge"}
+UNPROVED = set()
 
 # The same for the frozen Legalizer capture.
 LEGALIZED = fx.FROZEN / "legalizer-integer"
@@ -66,16 +65,14 @@ LEGALIZED_MUTANTS = {
 }
 # The Legalizer does not change these functions.
 LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sext_i64"}
-# Correct changes without a function proof: free bits of a G_ANYEXT after arithmetic.
-LEGALIZED_UNPROVED = {"add_i8", "sub_i8", "mul_i8", "add_nuw_i8", "shl_i8", "lshr_i8", "ashr_i8", "freeze_i8"}
+LEGALIZED_UNPROVED = set()
 
 # The same for the frozen Legalizer capture of legalize-add.mir: 96-bit addition as a chain of carries.
 CARRY = fx.FROZEN / "legalizer-carry"
 CARRY_MUTANTS = {"test_add_s96": ("G_UADDE %5, %8, %12", "G_UADDE %5, %8, %10")}  # The carry of the wrong word.
 CARRY_LEGAL = {"test_add_s32", "test_add_s16", "test_add_v2s16", "test_add_s64"}
-# Correct changes without a function proof. The first one has a vector of an odd number of lanes. The second one has free
-# bits of a G_ANYEXT after arithmetic.
-CARRY_UNPROVED = {"test_add_v3s16", "test_add_s7"}
+# A vector with an odd number of lanes.
+CARRY_UNPROVED = {"test_add_v3s16"}
 
 
 def width(ty):

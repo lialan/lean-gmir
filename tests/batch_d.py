@@ -139,6 +139,9 @@ def restricted(theorem):
 
 def compare_batch(previous, current, *, migration=False, logs=True):
     """A solver can give a different certified model of the same failed refinement."""
+    if migration and previous.get("batch") == "B":
+        import batch_b
+        previous = batch_b.preisel_reference(previous)
     previous, current = (dict(d, cases={n: dict(x) for n, x in d["cases"].items()}) for d in (previous, current))
     for name, old in previous["cases"].items():
         new = current["cases"].get(name, {})

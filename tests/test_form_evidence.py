@@ -55,7 +55,8 @@ class Record(unittest.TestCase):
         for module in (batch_a, batch_b, batch_c):
             doc = json.loads(module.RECORD.read_text())
             with self.subTest(batch=doc["batch"]):
-                self.assertEqual({n: x["expected"] for n, x in doc["cases"].items()}, module.expectations())
+                reference = batch_b.preisel_reference(doc) if module is batch_b else doc
+                self.assertEqual({n: x["expected"] for n, x in reference["cases"].items()}, module.expectations())
                 self.assertEqual(module.table(doc), module.RECORD.with_suffix(".md").read_text())
                 counts.update(x["status"] for x in doc["cases"].values())
         self.assertEqual(counts, F1["totals"])

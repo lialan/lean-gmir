@@ -64,11 +64,7 @@ def source():
 
 # The types of these functions are legal already.
 LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sext_i64"}
-# Correct changes without a function verdict. The legalizer extends i8 with G_ANYEXT, so the high bits are free. The
-# mask removes them, but the search has no proof when arithmetic is between the free bits and the mask.
-CHOICE = "UNSUPPORTED", "nondeterministic-value"
-OPEN = {f"{op}_i8": CHOICE for op in ("add", "sub", "mul", "add_nuw", "shl", "lshr", "ashr", "freeze")}
-PROVED = FUNCTIONS.keys() - LEGAL - OPEN.keys()
+PROVED = FUNCTIONS.keys() - LEGAL
 
 
 def setUpModule():
@@ -99,10 +95,8 @@ class Legalizer(unittest.TestCase):
                     if name in PROVED:
                         self.assertEqual((row["status"], row["basis"], row["scope"]), ("PROVED", "function-theorem", "Function"),
                                          row.get("reason") or row.get("function"))
-                    elif name in LEGAL:
-                        self.assertEqual(row["status"], "NO_GMIR_CHANGE")
                     else:
-                        self.assertEqual((row["status"], row["reason"]), OPEN[name])
+                        self.assertEqual(row["status"], "NO_GMIR_CHANGE")
 
     def test_strict_replay(self):
         answers = dict(zip(CPUS, each(lambda cpu: region_replay.strict(self.root / cpu), CPUS)))

@@ -1,5 +1,5 @@
 """Shifts, rotations and funnel shifts. The last operand is an amount of any width."""
-from family import Family, Operation, amount, clamp, node, signed
+from family import Family, Operation, Strategy, amount, clamp, node, signed
 
 
 def restored(back):
@@ -39,6 +39,37 @@ def modular(name, operands, lean, f):
     return Operation(name, operands, amount(1), lean, run, True)
 
 
+def fold_candidate(dag, layout):
+    """Match adjacent scaling in the value graph, even under projections or other consumers."""
+    if "nodes" not in dag or layout and "scalable" in layout:
+        return False
+    nodes = dag["nodes"]
+    for op, _, args in nodes:
+        if op in ("G_FSHL", "G_FSHR") and args[0] == args[1]:
+            return True
+        if op in ("G_SSHLSAT", "G_USHLSAT") and args[1][0] == "lit" and args[0][0] == "n":
+            inner, _, operands = nodes[args[0][1]]
+            if inner == op and operands[1][0] == "lit":
+                return True
+    return False
+
+
+def fold_theorem(dag):
+    return f"""
+set_option linter.unusedSimpArgs false in
+open GMIR.ShiftFolds in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Pieces.eval]
+    try simp (disch := decide +kernel) only [ShiftFolds.step, chain, signedCap, selfFunnel,
+      BitVec.reduceToNat, Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
+    exact Refines.refl _
+"""
+
+
 FAMILY = Family(
     name="shifts",
     operations=(
@@ -53,7 +84,8 @@ FAMILY = Family(
         modular("G_FSHL", 3, ".funnelShift true {0} {1} {2}", lambda a, b, n, w: ((a << w | b) << n) >> w),
         modular("G_FSHR", 3, ".funnelShift false {0} {1} {2}", lambda a, b, n, w: (a << w | b) >> n),
     ),
-    tests=("test_shifts", "tests/RegionShifts.lean"),
+    strategies=(Strategy("shiftFolds", 25, fold_candidate, fold_theorem),),
+    tests=("test_shifts", "tests/RegionShifts.lean", "test_preisel_scalar"),
     document="docs/families/shifts.md",
-    lemmas=("GMIR/Shifts.lean", "GMIR/BitShift.lean", "GMIR/Flags.lean"),
+    lemmas=("GMIR/Shifts.lean", "GMIR/BitShift.lean", "GMIR/Flags.lean", "GMIR/ShiftFolds.lean"),
 )
