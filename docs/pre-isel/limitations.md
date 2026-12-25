@@ -138,6 +138,22 @@ these deficits. Turning temporary values into outputs, ignoring effects or
 moving rows between filters would invalidate the comparison.
 K=91 illustrates a different obstruction, an indirect PC transfer outside modeled exits.
 
+Only three pass boundaries contribute to these lower bounds. The combined
+register-bank boundary alone accounts for 341 of the 416 integer cases.
+The columns overlap. Each column sums to the corresponding subset above.
+
+| Pass boundary | Integer | Fixed vector | Exact FP | Ordinary memory and pointer |
+| --- | ---: | ---: | ---: | ---: |
+| `legalizer` | 26 | 34 | 15 | 2 |
+| `reg-bank-select` | 49 | 0 | 0 | 20 |
+| `amdgpu-reg-bank-select,amdgpu-reg-bank-legalize` | 341 | 72 | 63 | 74 |
+
+To reproduce the counts, select the filter in `filters` and count rows
+marked `restricted` in `observationLimit` in [functions-H.tsv](functions-H.tsv).
+For memory include `ordered LDS` and `update.dpp` as well. The pass is the
+third component of the primary ID. The markers describe existing inputs only.
+Each row remains in the denominator.
+
 There are also **2,058 undecided primary changes with observations on both sides**.
 The following counts use the two nonempty observation lists in the post-Close
 table. A printed observation alone cannot establish a valid contract or make a
@@ -184,6 +200,30 @@ K=3920–3927 illustrate the difference between a diagnostic and an effect inven
 Close adds the ordered AS2 read/write and M0 to both endpoints of those eight rows.
 The original first blocker and cause precede this annotation. The absence of an
 observed return in that text cannot make the GDS operation pure.
+
+## Changes in the first blocker
+
+Compare `postGFirstBlocker` and `firstBlocker` in the [function table](functions-H.tsv).
+Of 126 differences, 66 accompany new proofs and two accompany the
+[load regressions](#failed-regression-and-missing-evidence). The other 58
+are all LLVM Legalizer inputs with the same verdict in both runs.
+
+| Group and verdict | Post-G first blocker | Post-Close first blocker | Rows | Example K |
+| --- | --- | --- | ---: | ---: |
+| Changed, UNSUPPORTED | unmodeled-type | nondeterministic-value | 10 | 864 |
+| Changed, UNSUPPORTED | unmodeled-type | unowned-node | 24 | 865 |
+| Changed, UNSUPPORTED | unmodeled-multi-result | instruction-flags | 9 | 2081 |
+| Changed, UNSUPPORTED | unmodeled-effect | instruction-flags | 12 | 2217 |
+| Unchanged, NO_GMIR_CHANGE | unmodeled-type | nondeterministic-value | 2 | 3363 |
+| Unchanged, NO_GMIR_CHANGE | unmodeled-type | no GMIR change | 1 | 3376 |
+
+A different first diagnostic cannot establish that the earlier obligation
+was discharged. Of the 60 new proofs previously marked UNSUPPORTED,
+59 had type blockers and one had an ambiguous undefined value at K=138.
+The six previously marked UNKNOWN had four open Lean goals and two
+exhausted Lean budgets (K=637 and 5698).
+The 85 post-Close budget diagnostics already occurred on the same inputs
+after G. These internal limits are distinct from process timeouts and OOMs.
 
 ## History and retained outcomes
 
@@ -314,6 +354,17 @@ still quantifies over the full permission model and needs evidence that
 bytes 24 through 31 are readable. Both runs replayed only ValueSlice evidence.
 The post-Close UNKNOWN leaves the function proof open and gives no evidence
 of an illegal LLVM transformation.
+
+The single-function benchmark also shows higher costs on these two inputs.
+These are uncached verification commands, each measured once. The
+Phase 2.11 failure compares different runs and cannot be attributed to
+these two commands from the available data.
+
+| K | Post-G ms | Post-Close ms | Post-G peak KiB | Post-Close peak KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 2082 | 280 | 14,180 | 96,080 | 1,631,336 |
+| 2298 | 320 | 14,730 | 96,468 | 1,633,552 |
+
 The separate repair `51713299854` remains unpublished. Its open MIR identity
 and evidence findings preclude a correctness sign-off. Do not substitute a repair
 candidate, a different baseline or a cached profile run for release evidence.

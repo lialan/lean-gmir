@@ -193,6 +193,10 @@ All 1,718 rejected replays concern nonclaims.
 Across populations 60 UNSUPPORTED and 6 UNKNOWN became PROVED.
 The six former UNKNOWNs are shift-chain changes in LLVM and history.
 Two UNSUPPORTED became UNKNOWN. No other verdict changed.
+The [diagnostic comparison](limitations.md#changes-in-the-first-blocker)
+also finds 58 changes to the first blocker without a verdict change.
+Of the 66 new proofs, 65 previously replayed a ValueSlice. Only K=138
+changed from rejected replay to accepted replay.
 All 1,547 common decisions keep the same direction and printed assumptions,
 including the 18 retained outcomes (7 P, 11 R). Their contract hashes all differ.
 For example K=5712 goes from `8c926f31…` to `43f0f332…`.

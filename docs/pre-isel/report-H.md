@@ -48,9 +48,14 @@ PY
   obligation when specified. `postG` and `postClose` are the measured verdicts.
   `contract` compares the two nonempty hashes or says `unpaired` when either is missing.
   `postGScope` and `postGReplay` give the earlier evidence level and replay outcome.
+  Compare `postGFirstBlocker` with `firstBlocker` to find diagnostic changes
+  even when the verdict held. No change is hidden by shortening FP diagnostics.
   `filters` lists the frozen scope memberships. `observationSides` counts endpoints
   with a nonempty printed observation list after Close, including ordered effects.
-  It cannot establish a valid contract. All unqualified result fields describe
+  It cannot establish a valid contract. `observationLimit` marks the primary
+  rows used in the [minimum deficit calculation](limitations.md#what-still-prevents-release).
+  Select `restricted` for the first three filters and all three markers
+  for ordinary memory and pointers. All unqualified result fields describe
   post-Close. A dash denotes no field.
   `opcodeDuty` compares each core and companion result with the frozen sign
   and scope. P and R require an accepted strict replay of the function.
@@ -183,6 +188,20 @@ assert len(common) == record["comparison"]["commonClaims"]
 assert not any(x["contractHash"] == y["contractHash"] for x, y in common)
 transitions = Counter(x["verdict"] + " -> " + y["verdict"] for x, y in zip(before, after))
 assert transitions == record["comparison"]["postGToPostClose"]
+stable = [(x, y) for x, y in zip(before, after)
+          if x["verdict"] == y["verdict"] and x["firstBlocker"] != y["firstBlocker"]]
+assert all(y["population"] == "llvm" and y["stage"] == "legalizer" for x, y in stable)
+assert Counter(y["verdict"] for x, y in stable) == record["comparison"]["sameVerdictChangedBlocker"]
+assert [k for k, (x, y) in enumerate(zip(before, after)) if x["replay"] != y["replay"]] == [138]
+assert before[138]["verdict"] == "UNSUPPORTED" and after[138]["verdict"] == "PROVED"
+assert Counter(x["scope"] for x, y in zip(before, after)
+               if x["verdict"] not in b.DECISIONS and y["verdict"] in b.DECISIONS) == {
+    "ValueSlice": 65, None: 1}
+budgets = [{k: r["firstBlocker"] for k, r in enumerate(rows)
+            if (r["firstBlocker"] or "").startswith(("verifier-limit", "Lean budget", "DAG exceeds"))}
+           for rows in tables]
+assert len(budgets[1]) == 85 and budgets[1].items() <= budgets[0].items()
+assert budgets[0].keys() - budgets[1].keys() == {637, 5698}
 
 # Link each reported load transition to its own function in capture order.
 reg = record["regression"]
@@ -198,6 +217,8 @@ for item in reg["unexplained"]:
     assert all(x["scope"] == "ValueSlice" and x["replay"] == "ACCEPTED" for x in (old, r))
     assert old["firstBlocker"] == "unmodeled-multi-result"
     assert r["firstBlocker"] == "memory: block 0 has no proof with these rules"
+    for label, row in zip(("postG", "postClose"), (old, r)):
+        assert item["benchmark"][label] == {key: row[key] for key in ("verifyMs", "verifyPeakKiB")}
     capture, = [c for c in captures if (c["path"], c["stage"]) == (r["source"], r["stage"])]
     for side in p.SIDES:
         names = list(memory.functions(capture[side]["text"])[1])
@@ -210,6 +231,7 @@ assert notes["reason"] and notes["disposition"] and notes["maxGrowth"] == limit[
 for label, rows in zip(("postG", "postClose"), tables):
     empty, restricted, diagnostics, overlap = Counter(), Counter(), 0, 0
     other_memory = []
+    limits = {}
     for k, r in enumerate(rows):
         if r["population"] not in ledger["primary"] or r["group"] != "changed":
             continue
@@ -223,8 +245,15 @@ for label, rows in zip(("postG", "postClose"), tables):
             if all(not i["opcode"].startswith("G_INTRINSIC") and not i["memory"]
                    and not any(t.startswith("$") for t in i["outputs"]) for s in sides for i in s["instructions"]):
                 restricted.update(["unfiltered", *r["scopes"]])
+                limits[k] = "restricted"
             elif "ordinary-memory-pointer" in r["scopes"]:
                 other_memory.append(k)
+                ids = {p.intrinsic_id(i["arguments"]) for s in sides for i in s["instructions"]}
+                if "update.dpp" in ids:
+                    limits[k] = "update.dpp"
+                else:
+                    assert ids & {"ds.append", "ds.consume"}
+                    limits[k] = "ordered LDS"
     assert other_memory == [3909, 3910, 3912, 3913, 4038, 4039, 4040, 4041]
     observations = dict(noObservableOutput=diagnostics, emptySingleBlock=empty,
                         both=overlap, withoutIntrinsicsMemoryOrPhysicalWrites=restricted)
@@ -256,6 +285,9 @@ for scope, percent in ledger["targetPercent"].items():
     minimum = (n * percent + 99) // 100
     assert minimum == row["minimumDecisions"] and minimum - result["decisions"] == row["shortfall"]
     blocked = restricted[scope] + (len(other_memory) if scope == "ordinary-memory-pointer" else 0)
+    by_pass = Counter(after[k]["stage"] for k, kind in limits.items() if scope in after[k]["scopes"]
+                      and (kind == "restricted" or scope == "ordinary-memory-pointer"))
+    assert by_pass == row["unobservableOrProhibitedByPass"] and sum(by_pass.values()) == blocked
     assert blocked == row["unobservableOrProhibited"] and n - minimum == row["allowedMisses"]
     assert blocked - (n - minimum) == row["minimumExcessMisses"] > 0
 
@@ -324,19 +356,22 @@ with (out / "functions-H.tsv").open("w") as stream:
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
     writer.writerow(["K", "id", "group", "archive", "expected", "postG", "postClose", "scope",
                      "contract", "replay", "cause", "firstBlocker", "opcodeDuty",
-                     "filters", "observationSides", "postGScope", "postGReplay"])
+                     "filters", "observationSides", "postGScope", "postGReplay",
+                     "postGFirstBlocker", "observationLimit"])
     for k, (x, y) in enumerate(zip(before, after, strict=True)):
         pop = y["population"]
         archived = history[y["origin"], y["function"]] if pop == "history" else "-"
         contract = ("same" if x["contractHash"] == y["contractHash"] else "different") if (
             x["contractHash"] and y["contractHash"]) else "unpaired"
         reason = (y["firstBlocker"] or "-").partition(", unresolved FP")[0]
+        prior = (x["firstBlocker"] or "-").partition(", unresolved FP")[0]
+        assert (prior == reason) == (x["firstBlocker"] == y["firstBlocker"])
         writer.writerow([k, y["id"], y["group"], archived, y.get("expected") or "-", x["verdict"],
                          y["verdict"], y["scope"] or "-", contract, y["replay"],
                          y.get("undecidedCause", "-"), reason,
                          duties[y["origin"]] if pop in ("opcode-cases", "opcode-companions") else "-",
                          ",".join(y["scopes"]) or "-", sum(bool(y[s]["observations"]) for s in p.SIDES),
-                         x["scope"] or "-", x["replay"]])
+                         x["scope"] or "-", x["replay"], prior, limits.get(k, "-")])
         populations = [pop]
         if pop in ledger["primary"]:
             populations.append("gfx1250")

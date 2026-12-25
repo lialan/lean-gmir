@@ -1099,7 +1099,12 @@
       "state": "FAIL",
       "allowedMisses": 43,
       "unobservableOrProhibited": 416,
-      "minimumExcessMisses": 373
+      "minimumExcessMisses": 373,
+      "unobservableOrProhibitedByPass": {
+        "legalizer": 26,
+        "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize": 341,
+        "reg-bank-select": 49
+      }
     },
     "fixed-vector": {
       "decisions": 554,
@@ -1116,7 +1121,11 @@
       "state": "FAIL",
       "allowedMisses": 70,
       "unobservableOrProhibited": 106,
-      "minimumExcessMisses": 36
+      "minimumExcessMisses": 36,
+      "unobservableOrProhibitedByPass": {
+        "legalizer": 34,
+        "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize": 72
+      }
     },
     "exact-fp": {
       "decisions": 116,
@@ -1133,7 +1142,11 @@
       "state": "FAIL",
       "allowedMisses": 64,
       "unobservableOrProhibited": 78,
-      "minimumExcessMisses": 14
+      "minimumExcessMisses": 14,
+      "unobservableOrProhibitedByPass": {
+        "legalizer": 15,
+        "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize": 63
+      }
     },
     "ordinary-memory-pointer": {
       "decisions": 285,
@@ -1150,7 +1163,12 @@
       "state": "FAIL",
       "allowedMisses": 95,
       "unobservableOrProhibited": 96,
-      "minimumExcessMisses": 1
+      "minimumExcessMisses": 1,
+      "unobservableOrProhibitedByPass": {
+        "legalizer": 2,
+        "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize": 74,
+        "reg-bank-select": 20
+      }
     }
   },
   "comparison": {
@@ -1189,33 +1207,55 @@
       "SLICE_PROVED -> UNSUPPORTED": 1,
       "UNSUPPORTED -> REGIONS_REFUTED": 1,
       "UNSUPPORTED -> NO_GMIR_CHANGE": 13
+    },
+    "sameVerdictChangedBlocker": {
+      "UNSUPPORTED": 55,
+      "NO_GMIR_CHANGE": 3
     }
   },
   "postClosePrimaryUndecidedWithBothObservationLists": {
     "unfiltered": {
       "undecided": 2058,
       "unknown": 281,
-      "unknownCauses": {"proof search exhausted": 103, "sequential block relation open": 93, "proof budget": 85}
+      "unknownCauses": {
+        "proof search exhausted": 103,
+        "sequential block relation open": 93,
+        "proof budget": 85
+      }
     },
     "integer": {
       "undecided": 790,
       "unknown": 145,
-      "unknownCauses": {"proof search exhausted": 82, "proof budget": 63}
+      "unknownCauses": {
+        "proof search exhausted": 82,
+        "proof budget": 63
+      }
     },
     "fixed-vector": {
       "undecided": 754,
       "unknown": 140,
-      "unknownCauses": {"proof search exhausted": 27, "sequential block relation open": 49, "proof budget": 64}
+      "unknownCauses": {
+        "proof search exhausted": 27,
+        "sequential block relation open": 49,
+        "proof budget": 64
+      }
     },
     "exact-fp": {
       "undecided": 410,
       "unknown": 44,
-      "unknownCauses": {"proof search exhausted": 21, "sequential block relation open": 5, "proof budget": 18}
+      "unknownCauses": {
+        "proof search exhausted": 21,
+        "sequential block relation open": 5,
+        "proof budget": 18
+      }
     },
     "ordinary-memory-pointer": {
       "undecided": 573,
       "unknown": 96,
-      "unknownCauses": {"sequential block relation open": 93, "proof budget": 3}
+      "unknownCauses": {
+        "sequential block relation open": 93,
+        "proof budget": 3
+      }
     }
   },
   "expandedOpcodeBatch": {
@@ -1243,8 +1283,18 @@
       "realCompanionProofs": 3,
       "coreMatched": 48,
       "companionsMatched": 3,
-      "missesByExpectedVerdict": {"PROVED": 13, "REFUTED": 10, "UNSUPPORTED": 8},
-      "missesByRefusal": {"target": 3, "input LLT": 1, "extension proof": 2, "opcode": 1, "output LLT": 1}
+      "missesByExpectedVerdict": {
+        "PROVED": 13,
+        "REFUTED": 10,
+        "UNSUPPORTED": 8
+      },
+      "missesByRefusal": {
+        "target": 3,
+        "input LLT": 1,
+        "extension proof": 2,
+        "opcode": 1,
+        "output LLT": 1
+      }
     },
     "missingDecisions": [
       "G1-R",
@@ -1340,12 +1390,32 @@
       {
         "K": 2082,
         "phase211Job": "legalize-load-constant-6",
-        "function": "test_load_constant_v3s64_align32"
+        "function": "test_load_constant_v3s64_align32",
+        "benchmark": {
+          "postG": {
+            "verifyMs": 280,
+            "verifyPeakKiB": 96080
+          },
+          "postClose": {
+            "verifyMs": 14180,
+            "verifyPeakKiB": 1631336
+          }
+        }
       },
       {
         "K": 2298,
         "phase211Job": "legalize-load-global-8",
-        "function": "test_load_global_v3s64_align32"
+        "function": "test_load_global_v3s64_align32",
+        "benchmark": {
+          "postG": {
+            "verifyMs": 320,
+            "verifyPeakKiB": 96468
+          },
+          "postClose": {
+            "verifyMs": 14730,
+            "verifyPeakKiB": 1633552
+          }
+        }
       }
     ],
     "direction": "new_refines_old",
@@ -1361,7 +1431,7 @@
     "unpublishedRepair": "51713299854"
   },
   "derivedSHA256": {
-    "functions-H.tsv": "b932f9583b0dca70788aa2536ddca9c63a5f4773d28d03d3c8b8a63e1106c99e",
+    "functions-H.tsv": "2a98b8a4cb4fddc8efa3cb46dbc33b4eb93f7c1744eaa499e9a25d2975e81607",
     "metrics-H.tsv": "b2520e20cf467b166dbf90b89b5ca687018ab5c75c29ec053212c01ee508e4d3"
   },
   "schema": "PreISelBenchmark/v1",
