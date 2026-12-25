@@ -283,6 +283,31 @@ class Replay(unittest.TestCase):
         reseal(path, identity=dict(occurrence=1))
         self.rejected(path, "capture.pairCheck")
 
+    def test_offline_log_binding(self):
+        import region_capture
+
+        for side, supplied in (("base", True), ("base", False), ("patched", True)):
+            with self.subTest(side=side, supplied=supplied):
+                path = self.copy("chain-n10")
+                root = path.parents[1]
+                other = region_capture.store(root, fx.saved("chain-n100")["log"].encode())
+
+                def change(doc):
+                    doc["pairing"]["logFiles"] = {side: dict(file=side + ".log", sha256=other)}
+                    if supplied:
+                        doc["source"] = "supplied"
+                        doc["pairing"]["log"] = None
+                        doc["pairCheck"] = dict(status="not-run", checks={})
+
+                edit(path, "capture.json", change)
+                reseal(path)
+                manifest = digest(loads((path / "manifest.json").read_bytes()))
+                edit(root, "run.json", lambda d: d["manifests"][0].update(sha256=manifest))
+                if side == "base":
+                    self.rejected(root, "capture.pairCheck")
+                else:
+                    self.assertEqual(region_replay.strict(root)["status"], "ACCEPTED")
+
     def test_snapshots(self):
         path = self.copy("chain-n10")
         capture = loads((path / "capture.json").read_bytes())

@@ -171,7 +171,7 @@ class Case:
                 raise Unsupported("selected MIR requires kernel-checked behavioral refinement")
             with clock("parse_ms"):
                 try:
-                    self.files.update(_selected.prepare(self.texts, self.name, self.capture, requested))
+                    self.files.update(_selected.prepare(self.texts, self.name, self.capture, requested, self.comparison))
                 except ValueError as exc:
                     raise Unsupported(str(exc)) from exc
             self.contract = self.files["contract.json"]

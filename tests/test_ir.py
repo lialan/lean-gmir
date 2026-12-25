@@ -49,9 +49,27 @@ class Translation(unittest.TestCase):
     def test_escaped_width_stride(self):
         self.check_struct_stride(r"e-i064:64-\6964:32", [(12, "PROVED"), (16, "REFUTED")])
 
+    def test_last_layout_stride(self):
+        declarations = 'target datalayout = "e-i064:64-\\6964:32"\ntarget datalayout="e-i64:64"'
+        self.check_struct_declarations(declarations, [(12, "REFUTED"), (16, "PROVED")])
+
+    def test_layout_tokens(self):
+        source = ('target datalayout="e-i64:64" source_filename = "input.ll" target\t/* ABI */ datalayout\n'
+                  '= "e-i64:32" ; target datalayout = "e-i64:64"\n')
+        self.assertEqual(gisel.target_fields(source)["layout"], "e-i64:32")
+
+    def test_overridden_pointer_stride(self):
+        layout = r"e-i64:64-\70:32:32-p:64:64"
+        self.check_stride(f'target datalayout = "{layout}"\n' + IR, DUMP.replace("e-i64:64", layout),
+                          [(12, "PROVED"), (16, "REFUTED")])
+
     def check_struct_stride(self, layout, cases):
-        source = f'target datalayout = "{layout}"\n' + IR.replace("i32,", "{i8, i64},").replace("i64 3", "i64 1")
-        self.check_stride(source, DUMP.replace("e-i64:64", layout), cases)
+        self.check_struct_declarations(f'target datalayout = "{layout}"', cases)
+
+    def check_struct_declarations(self, declarations, cases):
+        source = declarations + "\n" + IR.replace("i32,", "{i8, i64},").replace("i64 3", "i64 1")
+        dump = DUMP.replace('target datalayout = "e-i64:64"', declarations.replace("\n", "\n  "))
+        self.check_stride(source, dump, cases)
 
     def check_stride(self, ir_text, mir_text, cases):
         with tempfile.TemporaryDirectory() as tmp:
@@ -91,6 +109,7 @@ RET_ReallyLR implicit $w0"""
         override = dict(target, layout="e-i64:32-i0064:064:128")
         self.assertIn("i64 32", ir.reference(definition, signature, override))
         for layout in ("e-i064:64:32", "e-i064:256", "e-a0:128", "e-i064:64:32-i64:64",
+                       "e-p:32:32:16-p:64:64", "e-p0:32:32:32:64-p:64:64", "e-p:64:64-p0:64:32",
                        "e-a0:0:0", "e-a1:0:64", r"e-i64:64-\70:32:32", r"e-i64:64-\45", r"e-i64:64-\\6964:32"):
             with self.subTest(layout=layout), self.assertRaises(gisel.Unsupported):
                 ir.reference(definition, signature, dict(target, layout=layout))

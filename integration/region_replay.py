@@ -199,7 +199,7 @@ class Adapter:
         for k in IDENTITY:
             demand(capture["pairing"].get(k) == ident.get(k), "capture.pairing." + k)
         demand(capture["modelPin"] == HEADER["llvm"], "capture.modelPin")
-        demand(valid_pair_status(capture), "capture.pairCheck")
+        demand(valid_pair_status(capture, ident["comparison"]), "capture.pairCheck")
         if capture["source"] == "paired-replay":
             log = capture["pairing"]["log"]
             passes = capture["pairing"]["pass"].split(",")

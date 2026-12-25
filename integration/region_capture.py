@@ -83,8 +83,7 @@ def instruction_lines(function):
 
 def program(function):
     """Content of one function, equal for both printed forms."""
-    flags = flags_of(function)
-    if flags["selected"] and function["blocks"]:
+    if flags_of(function)["selected"] and function["blocks"]:
         # MachineFunction::print repeats the register class on uses. MIRPrinter
         # prints it on definitions only. Expand YAML so a wrong class still fails.
         start = function["blocks"][0]["start"]
@@ -92,7 +91,7 @@ def program(function):
         if isinstance(function["properties"], dict):
             classes = {m[1]: m[0] for line in lines if (m := re.match(r"(%\d+):\w+(?= = )", line))}
             lines = [re.sub(r"%\d+\b(?!:)", lambda m: classes.get(m[0], m[0]), line) for line in lines]
-        return flags, lines
+        return lines
     try:
         return content_digest(build_graph(function, "old"))
     except ValueError:
@@ -102,16 +101,29 @@ def program(function):
 
 def same_function(yaml_text, frame_text, name):
     left, right = read_functions(yaml_text).get(name), read_functions(frame_text).get(name)
-    return (left is not None and right is not None and verification_flags(left) == verification_flags(right)
-            and program(left) == program(right))
+    return (left is not None and right is not None and flags_of(left) == flags_of(right)
+            and verification_flags(left) == verification_flags(right) and program(left) == program(right))
 
 
-def valid_pair_status(capture):
-    """A paired capture needs a checked log. Supplied snapshots have no log."""
+def valid_pair_status(capture, comparison):
+    """Bind the checked log to this comparison, including its offline log entry."""
     status = capture["pairCheck"]["status"]
-    log = capture["pairing"].get("log")
+    pairing = capture["pairing"]
+    log = pairing.get("log")
+    if "logFiles" in pairing:
+        logs = pairing["logFiles"]
+        match = re.fullmatch(r"(base|patched)\.after_refines_\1\.before", comparison)
+        if not isinstance(logs, dict) or not match:
+            return False
+        side = match[1]
+        if side in logs:
+            entry = logs[side]
+            if not isinstance(entry, dict) or log is None or entry.get("sha256") != log:
+                return False
+        elif log is not None:
+            return False
     if capture["source"] == "paired-replay":
-        return status == "pass" and log is not None
+        return status == "pass" and isinstance(log, str) and re.fullmatch("[0-9a-f]{64}", log) is not None
     return status == "not-run" and log is None
 
 

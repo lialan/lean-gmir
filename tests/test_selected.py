@@ -122,8 +122,9 @@ class Production(unittest.TestCase):
         self.assertTrue(region_capture.same_function(yaml, after, "sum"))
         self.assertEqual(capture["source"], "paired-replay")
 
-        def reject(changed, status):
-            sha = region_capture.store(out, log.replace(after, changed).encode())
+        def reject(changed, status, original=after):
+            self.assertNotEqual(changed, original)
+            sha = region_capture.store(out, log.replace(original, changed).encode())
 
             def update(doc):
                 doc["pairing"]["log"] = sha
@@ -135,6 +136,11 @@ class Production(unittest.TestCase):
             edit(out, "run.json", lambda d: d["manifests"][0].update(sha256=manifest))
             with self.assertRaisesRegex(proof.Rejected, r"capture\.pairCheck"):
                 region_replay.strict(out)
+
+        before = pair["before"]
+        unbanked, count = re.subn(r", (?:Legalized|RegBankSelected)\b", "", before)
+        self.assertEqual(count, 2)
+        reject(unbanked, "pass", before)
 
         for prop, key in (("FailsVerification", "failsVerification"), ("NoVRegs", "noVRegs")):
             with self.subTest(prop=prop):
@@ -152,6 +158,7 @@ class Production(unittest.TestCase):
                 reject(changed, "pass")
                 reject(changed, "not-run")
                 reject(changed.replace(", " + prop, ",  " + prop), "pass")
+                reject(changed.replace(", " + prop, "\x0b, " + prop), "pass")
 
     def test_false_verification_flags(self):
         for key in ("failsVerification", "noVRegs"):

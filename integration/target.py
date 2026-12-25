@@ -260,6 +260,8 @@ def same_target(texts, reports):
     decides, because the same module can have another spelling. Then the reports get its fields.
     """
     if len({(r["triple"], r["layout"]) for r in reports}) == 1:
+        for report in reports:
+            report["littleEndian"] = byte_order(report["layout"])
         return True
     try:
         fields = [dict(triple=d["triple"], layout=d["layout"]) for d in map(describe, texts)]
@@ -273,8 +275,23 @@ def same_target(texts, reports):
 
 
 def target_fields(text):
-    """The triple and the data layout as written, for reports. A function claim uses `describe`."""
-    def field(name):
-        found = set(re.findall(r'^ *target ' + name + r' = "([^"]+)"', text, re.M))
-        return found.pop() if len(found) == 1 else ""
-    return dict(triple=field("triple"), layout=field("datalayout"))
+    """Read the last spelling of each target field in the IR module header."""
+    # A document marker inside an IR string or comment does not start MIR.
+    if re.match(r"(?:[ \t\r\n]|#[^\r\n]*)*+---", text):
+        try:
+            embedded = set(modules(text))
+        except Unknown:
+            return dict(triple="", layout="")
+        if len(embedded) != 1:
+            return dict(triple="", layout="")
+        text = embedded.pop()
+    # LLParser reads consecutive target and source_filename assignments.
+    # Comments and whitespace separate tokens, not declarations.
+    gap = r'(?:[ \t\r\n\0]|;[^\r\n]*|/\*.*?\*/)*+'
+    declaration = re.compile(rf'{gap}(?:target\b{gap}(triple|datalayout)|source_filename){gap}={gap}"([^"]*)"', re.S)
+    fields, pos = {}, 0
+    while m := declaration.match(text, pos):
+        if m[1]:
+            fields[m[1]] = m[2]
+        pos = m.end()
+    return dict(triple=fields.get("triple", ""), layout=fields.get("datalayout", ""))

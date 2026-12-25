@@ -103,15 +103,13 @@ def abi_alignments(target):
     # (including a doubled one in the source) is outside this layout subset.
     data = unescape(target["layout"])
     check("\\" not in data, "unsupported DataLayout escape")
-    check_p0_layout(data)
+    check(check_p0_layout(data) == (64, 64), "unsupported p0 alignment")
     alignments = dict(i8=1, i16=2, i32=4, i64=4, ptr=8)
     aggregate = 1
     little = None
     for part in data.split("-"):
         if part in ("e", "E"):
             little = part == "e"
-        if part.startswith(("p:", "p0:")):
-            check(re.fullmatch(r"p0?:64:64(?::64(?::64)?)?", part), "unsupported p0 layout")
         if not part.startswith(("a", "i")):
             continue
         # Aggregate size may be omitted or zero. Only its ABI alignment

@@ -136,7 +136,7 @@ def project(text, name, side, compiler):
     return profile, schema.check(block, BLOCK)
 
 
-def prepare(texts, name, capture, requested):
+def prepare(texts, name, capture, requested, comparison):
     """Rebuild both sides from scratch, including the common input and observation domain."""
     from families import available_extensions
     from region_capture import valid_pair_status
@@ -149,7 +149,7 @@ def prepare(texts, name, capture, requested):
             "unsupported compiler revision")
     gaps = contract.capture_gaps(capture)
     require(not gaps, "unsupported capture: " + ", ".join(gaps))
-    require(valid_pair_status(capture), "unverified snapshot pair")
+    require(valid_pair_status(capture, comparison), "unverified snapshot pair")
     files, machines, graphs = {}, {}, {}
     for side, text in zip(("old", "new"), texts, strict=True):
         try:
@@ -312,7 +312,7 @@ def prepare_evidence(path, adapter):
     ident = manifest["identity"]
     adapter.check_capture(path, capture, ident)
     texts = [adapter.text(path, capture, ident, s) for s in ("old", "new")]
-    files = {"capture.json": capture, **prepare(texts, ident["function"], capture, "auto")}
+    files = {"capture.json": capture, **prepare(texts, ident["function"], capture, "auto", ident["comparison"])}
     for name, doc in files.items():
         saved = recorded if name == "contract.json" else evidence.read(path, name, doc["schema"])
         demand(canonical(saved) == canonical(doc), name, "differs from snapshot")

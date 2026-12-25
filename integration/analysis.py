@@ -611,7 +611,11 @@ def read_dump(text, functions, *, pass_name=None):
     mode = function = key = None
     pending = {}
     indent = 0
-    for raw in text.splitlines():
+    # Use the same line boundary as region_capture.frames. Check the full
+    # header before stripping whitespace can hide a control character.
+    for raw in text.split("\n"):
+        if raw.lstrip().startswith("# Machine code for function "):
+            expect(raw.isprintable(), "invalid machine function header")
         raw = raw.rstrip()
         line = raw.lstrip()
         if m := re.match(r"# \*\*\* IR Dump (Before|After) (.+) \(([^()]+)\) \*\*\*", line):
