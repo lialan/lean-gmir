@@ -85,7 +85,7 @@ def runs(text, mir=False, *, filecheck=False):
 def options(line, mir=False):
     tokens = shlex.split(line.split("|", 1)[0].replace("<", " < "))
     require(tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
-    out = []
+    out, rules = [], []
     it = iter(tokens[1:])
     for arg in it:
         # Some lit commands merge stderr into the FileCheck stream. Keep
@@ -116,7 +116,10 @@ def options(line, mir=False):
             continue
         if mir and key in ("aarch64postlegalizercombiner-only-enable-rule",
                            "amdgpupostlegalizercombiner-only-enable-rule"):
-            require(value == "simplify_demanded_bits", "unsupported combiner rule")
+            require(value == "simplify_demanded_bits" or
+                    (key == "aarch64postlegalizercombiner-only-enable-rule"
+                     and value == "bitfield_extract_from_and"), "unsupported combiner rule")
+            rules.append(value)
             out.append(arg)
             continue
         if key == "pass-remarks-missed" and value == "gisel*":
@@ -135,6 +138,11 @@ def options(line, mir=False):
         out.append("-" + key + ("=" + value if value else ""))
     if mir:
         require(sum(a.startswith("-run-pass=") for a in out) == 1, "expected one pass list")
+        if "bitfield_extract_from_and" in rules:
+            arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
+            require(len(rules) == 1 and arches in (["aarch64"], ["arm64"])
+                    and "-run-pass=aarch64-postlegalizer-combiner" in out,
+                    "expected one AArch64 postlegalizer combiner rule")
     else:
         require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
     return out

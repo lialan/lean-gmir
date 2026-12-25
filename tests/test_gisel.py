@@ -105,6 +105,20 @@ RET_ReallyLR implicit $x0""".splitlines()
             gisel.options("llc -run-pass=legalizer -load=library %s", True)
         self.assertIsNone(gisel.functions(BODY, "-run-pass=legalizer")["f"])
 
+    def test_bitfield_rule(self):
+        rule = '--aarch64postlegalizercombiner-only-enable-rule="bitfield_extract_from_and"'
+        run = f"llc {rule} -mtriple aarch64 -run-pass=aarch64-postlegalizer-combiner %s"
+        self.assertIn(rule.replace('"', ''), gisel.options(run, mir=True))
+        for invalid in (run.replace(" aarch64 ", " amdgcn "), run.replace("postlegalizer-", "prelegalizer-"),
+                        run.replace("aarch64post", "amdgpupost"), run.replace("and", "and,other"),
+                        run.replace("and", "unknown"), run.replace(" %s", ",legalizer %s"),
+                        run + " " + rule.replace("bitfield_extract_from_and", "simplify_demanded_bits"),
+                        run + " -mtriple=riscv64", run + " -load=module"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                gisel.options(invalid, mir=True)
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel %s " + rule)
+
     def test_demanded_bits_rule(self):
         for arch in ("aarch64", "amdgpu"):
             flag = f"-{arch}postlegalizercombiner-only-enable-rule="

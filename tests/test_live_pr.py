@@ -191,6 +191,20 @@ class LivePR(unittest.TestCase):
             with self.assertRaises(mir.Unsupported):
                 mir.read_rewrite(extract(bad))
 
+    def test_two_postlegalizer_runs(self):
+        command = ('llc -mtriple=aarch64 -run-pass=aarch64-postlegalizer-combiner '
+                   '--aarch64postlegalizercombiner-only-enable-rule="bitfield_extract_from_and" '
+                   '%s -o - | FileCheck %s')
+        commands = [command, command.replace("-run-pass", "-passes")]
+        body = MIR[MIR.index("---"):].replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
+        text = "".join("# RUN: " + cmd + "\n" for cmd in commands) + body
+        rows = list(live_pr.analyze(FILE, text, None, {}))
+        self.assertEqual([row["command"] for row in rows], commands)
+        for row in rows:
+            fn = row["functions"]["identity"]
+            self.assertEqual(fn["status"], "NO_GMIR_CHANGE")
+            self.assertNotIn("obligation", fn)
+
     def test_overlapping_prefixes(self):
         text = (MIR.replace("-run-pass", "-passes")
                 .replace("FileCheck %s", "FileCheck %s --check-prefixes=CHECK,CHECK-B")
