@@ -81,23 +81,33 @@ have 42, 1, 2 and 40 respectively. All remain in the [table](functions-H.tsv),
 including expected refusals. Outside the changed sets the 1,419 unchanged,
 six invalid and 65 noncomparable comparisons earn no decision credit.
 
-The [Close observation audit](limitations-Close.md#why-more-instruction-rules-alone-cannot-meet-the-targets)
-still applies. There are 850 primary reports of `no observable output`.
-On 728 changed primary pairs neither single-block endpoint has a recorded observation.
-None earned a decision. Even assuming every other row could be decided,
-the following subsets alone exceed the miss budgets.
+The [Close audit](limitations-Close.md#why-more-instruction-rules-alone-cannot-meet-the-targets)
+counts pairs with one block and an empty observation list on **both** sides.
+Stage A and post-G have 728 such primary changes. Post-Close has **720**.
+The eight ordered GDS annotations at K=3920–3927 account for the difference.
+They fall outside all four filters. Both CI tables retain 850 first diagnostics
+of `no observable output`. Of these, 715 overlap the post-G structural count
+and 707 overlap the post-Close count. The other 13 of the 720 stop earlier.
+None of the 720 has a function decision.
 
-| Filter | Unobservable or prohibited rows | Allowed misses | Examples |
-| --- | ---: | ---: | --- |
-| Integer | 416 | 43 | K=791 ends with S_NOP |
-| Fixed vector | 106 | 70 | K=791 has three 16-bit elements |
-| Exact FP | 78 | 64 | K=1359 also ends with S_NOP |
-| Ordinary memory and pointer | 96 | 95 | K=4865 computes an unused pointer, K=3909 has ordered LDS effects |
+The [contract](../../region-core/python/region_core/contract.py#L184) requires an
+observed register or observed memory. Even deciding every other row would
+leave the following minimum deficits. These are bounds under the current
+observation and effect rules, separate from measured coverage.
 
-The first three bounds exclude intrinsics, memory operands and physical writes.
-The last counts 88 such pairs, four update.dpp pairs without memory observations
-and four ordered ds.append/consume pairs. Turning temporary values into outputs,
-ignoring effects or moving rows between filters would invalidate the comparison.
+| Filter | Empty pairs | Unobservable or prohibited subset | Allowed misses | Minimum deficit | Examples |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Integer | 451 | 416 | 43 | 373 | K=791 ends with S_NOP |
+| Fixed vector | 111 | 106 | 70 | 36 | K=791 has three 16-bit elements |
+| Exact FP | 117 | 78 | 64 | 14 | K=1359 also ends with S_NOP |
+| Ordinary memory and pointer | 96 | 96 | 95 | 1 | K=4865 computes an unused pointer, K=3909 has ordered LDS effects |
+
+The first three bounds exclude intrinsics, memory operands and physical writes
+on either side. The last counts 88 such pairs, four update.dpp pairs without
+memory observations (K=4038–4041) and four ordered ds.append/consume pairs
+(K=3909–3910 and 3912–3913). More proofs on observable rows alone cannot close
+these deficits. Turning temporary values into outputs, ignoring effects or
+moving rows between filters would invalidate the comparison.
 K=91 illustrates a different obstruction, an indirect PC transfer outside modeled exits.
 
 | Area | Reproducible limitation on the measured product |
@@ -154,8 +164,11 @@ These old records lack matching v3 contracts. Keep the separate
 [Core inputs, witnesses sought and observations](../gfx1250/cases.json)
 and the [original C controls](limitations-C.md) retain every expected sign.
 K=6070–6105 meet all 36 original duties. K=6148–6150 prove the three shift companions.
-The `packageC` CI gate checks precisely these 39 rows.
-The addendum still requires all 78 core duties over 26 combinations.
+The `packageC` CI gate checks precisely these 39 rows. H separately compares
+all 78 core duties and four companions against the frozen cases. The
+[row check](functions-H.tsv) records `opcodeDuty` for each. Only 48/78 core
+rows match verdict, scope and diagnostic or accepted function replay.
+The three successful companions cannot replace missing core results.
 
 | Addendum IDs | K for P, R and B in order | Post-Close observations |
 | --- | --- | --- |
@@ -166,11 +179,12 @@ The addendum still requires all 78 core duties over 26 combinations.
 | I1, I2 | 6136–6141 | Both signs need proved extension facts for both operands. Opcode spelling supplies no upper-bit proof. |
 | J1, J2 | 6142–6147 | Both signs lack MAD_U64_U32. Preserve both sum and carry. The separate s96 legalization `wide-P` at K=6151 also fails to prove. |
 
-All 26 B rows report UNSUPPORTED with a diagnostic. Eighteen have null scope.
+All 26 B rows report UNSUPPORTED with the corresponding diagnostic. Eighteen
+match the frozen null scope and have no evidence to replay.
 G4-B, G6-B, G8-B, H1-B, I1-B, I2-B, J1-B and J2-B report ValueSlice.
+These eight fail the scope comparison despite accepted replay of local evidence.
 The [matrix reader](../../tests/test_gfx1250.py) checks target, operand, shape,
-flag, extension and opcode diagnostics. Keep these scope differences visible
-and the expanded boundary sign-off pending. No B earns decision credit.
+flag, extension and opcode diagnostics. No B earns decision credit.
 The 14 core proofs and 16 core refutations leave 12 positives and 10 negatives
 undecided. The [release ledger](results-H.json) lists each missing ID.
 Only 12 triplets are complete. Of 21 real core positives, 12 prove.
@@ -178,6 +192,16 @@ With the three proved real companions, nine of 16 opcodes have a measured
 real pass proof. None of the added prelegalizer positives proves.
 K=6152–6153 remain UNKNOWN for the two missed byte folds.
 Complete tamper, cache, cross-region and multi-output controls remain necessary.
+
+For G1–G8 inspect both returned nestings. The [integer family](../../integration/families/_amdgpu_integer.py)
+has an expansion for SMIN3. SMAX3, UMIN3, UMAX3 and the packed conversion have
+signatures only. H1 requires signed saturation with operand one in lane zero.
+H2 also requires the ordered signed median. For I1-R and I2-R inspect the two
+extensions on each side. The new side changes both extensions and uses the
+matching multiply. An opcode change alone would leave its premise unjustified.
+For J1 inspect the low 64 bits of the sum, for J2 the zero-extended carry,
+and for K=6151 the complete s96 product with three MAD instructions.
+An accepted local replay at any of these sites cannot satisfy the whole function.
 
 ## Failed regression and missing evidence
 
@@ -200,6 +224,13 @@ Neither transition resolves the regression or supplies a proof.
 The separate repair `51713299854` remains unpublished. Its open MIR identity
 and evidence findings preclude a correctness sign-off. Do not substitute a repair
 candidate, a different baseline or a cached profile run for release evidence.
+
+For the failing group inspect `ci/legalizer/before-{cold,warm}.json` and
+`ci/legalizer/phaseStart-{cold,warm}.json` in `phase211-2/phase211.tar.zst`.
+Both products and both modes account for the eight change messages on two
+functions. The sustained increase check compares both modes against the
+`before` product at a 5% threshold. The supplied failure log has no exact
+growth factor. This comparison cannot provide Pre-ISel cache or timing data.
 
 The [Close finding map](limitations-Close.md#resolved-deferred-findings)
 covers F25-001 through F25-030. Close review also confirmed F25-031

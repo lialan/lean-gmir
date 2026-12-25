@@ -482,6 +482,24 @@
         "proofReuseRate": "CI pending",
         "parallelWallTime": "CI pending",
         "threeIndependentTimings": "CI pending"
+      },
+      "observations": {
+        "noObservableOutput": 850,
+        "emptySingleBlock": {
+          "unfiltered": 728,
+          "integer": 451,
+          "fixed-vector": 111,
+          "ordinary-memory-pointer": 96,
+          "exact-fp": 117
+        },
+        "both": 715,
+        "withoutIntrinsicsMemoryOrPhysicalWrites": {
+          "unfiltered": 612,
+          "integer": 416,
+          "fixed-vector": 106,
+          "ordinary-memory-pointer": 88,
+          "exact-fp": 78
+        }
       }
     },
     "postClose": {
@@ -956,6 +974,24 @@
         "proofReuseRate": "CI pending",
         "parallelWallTime": "CI pending",
         "threeIndependentTimings": "CI pending"
+      },
+      "observations": {
+        "noObservableOutput": 850,
+        "emptySingleBlock": {
+          "unfiltered": 720,
+          "integer": 451,
+          "fixed-vector": 111,
+          "ordinary-memory-pointer": 96,
+          "exact-fp": 117
+        },
+        "both": 707,
+        "withoutIntrinsicsMemoryOrPhysicalWrites": {
+          "unfiltered": 612,
+          "integer": 416,
+          "fixed-vector": 106,
+          "ordinary-memory-pointer": 88,
+          "exact-fp": 78
+        }
       }
     }
   },
@@ -1012,7 +1048,17 @@
     },
     "comparison": "postG",
     "absoluteDeltasAgainstTrunk": "CI pending",
-    "absoluteDeltasAgainstFreeze": "CI pending"
+    "absoluteDeltasAgainstFreeze": "CI pending",
+    "productMatches": {
+      "postG": {
+        "trunk": false,
+        "frozen": false
+      },
+      "postClose": {
+        "trunk": false,
+        "frozen": false
+      }
+    }
   },
   "publication": {
     "commit": "9207b3c6cc4a4bc4195f27bea1d2c64583a1c03e",
@@ -1050,7 +1096,10 @@
       "percentRequired": 98,
       "minimumDecisions": 2128,
       "shortfall": 1217,
-      "state": "FAIL"
+      "state": "FAIL",
+      "allowedMisses": 43,
+      "unobservableOrProhibited": 416,
+      "minimumExcessMisses": 373
     },
     "fixed-vector": {
       "decisions": 554,
@@ -1064,7 +1113,10 @@
       "percentRequired": 95,
       "minimumDecisions": 1349,
       "shortfall": 795,
-      "state": "FAIL"
+      "state": "FAIL",
+      "allowedMisses": 70,
+      "unobservableOrProhibited": 106,
+      "minimumExcessMisses": 36
     },
     "exact-fp": {
       "decisions": 116,
@@ -1078,7 +1130,10 @@
       "percentRequired": 90,
       "minimumDecisions": 579,
       "shortfall": 463,
-      "state": "FAIL"
+      "state": "FAIL",
+      "allowedMisses": 64,
+      "unobservableOrProhibited": 78,
+      "minimumExcessMisses": 14
     },
     "ordinary-memory-pointer": {
       "decisions": 285,
@@ -1092,7 +1147,10 @@
       "percentRequired": 90,
       "minimumDecisions": 859,
       "shortfall": 574,
-      "state": "FAIL"
+      "state": "FAIL",
+      "allowedMisses": 95,
+      "unobservableOrProhibited": 96,
+      "minimumExcessMisses": 1
     }
   },
   "comparison": {
@@ -1155,7 +1213,9 @@
       "completeTriplets": 12,
       "realPassOpcodesProved": 9,
       "realCoreProofs": 12,
-      "realCompanionProofs": 3
+      "realCompanionProofs": 3,
+      "coreMatched": 48,
+      "companionsMatched": 3
     },
     "missingDecisions": [
       "G1-R",
@@ -1181,6 +1241,51 @@
       "J2-P",
       "J2-R",
       "wide-P"
+    ],
+    "realPassProofs": {
+      "G_AMDGPU_FFBH_U32": [
+        "C1-P",
+        "C2-P"
+      ],
+      "G_AMDGPU_FFBL_B32": [
+        "C3-P",
+        "C4-P"
+      ],
+      "G_AMDGPU_CVT_F32_UBYTE0": [
+        "D0-P"
+      ],
+      "G_AMDGPU_CVT_F32_UBYTE3": [
+        "D3-P",
+        "shift3-P"
+      ],
+      "G_AMDGPU_SMED3": [
+        "E1-P",
+        "E2-P"
+      ],
+      "G_AMDGPU_UMED3": [
+        "E3-P",
+        "E4-P"
+      ],
+      "G_AMDGPU_SMIN3": [
+        "G1-P",
+        "G2-P"
+      ],
+      "G_AMDGPU_CVT_F32_UBYTE1": [
+        "shift1-P"
+      ],
+      "G_AMDGPU_CVT_F32_UBYTE2": [
+        "shift2-P"
+      ]
+    },
+    "boundaryScopeMismatches": [
+      "G4-B",
+      "G6-B",
+      "G8-B",
+      "H1-B",
+      "I1-B",
+      "I2-B",
+      "J1-B",
+      "J2-B"
     ]
   },
   "releaseCriteria": {
@@ -1194,7 +1299,10 @@
     "noNewTimeoutsOrOOMs": "BLOCKED",
     "fullCI": "FAIL",
     "sourceAudit": "BLOCKED",
-    "limitationsRecorded": "PASS"
+    "limitationsRecorded": "BLOCKED",
+    "expandedOpcodeBatch": "FAIL",
+    "cacheAndReuse": "BLOCKED",
+    "threeIndependentTimings": "BLOCKED"
   },
   "regression": {
     "job": "160218305828",
@@ -1204,10 +1312,199 @@
       "test_load_constant_v3s64_align32"
     ],
     "increase": "legalizer/before/verifyPeakKiB",
-    "unpublishedRepair": "51713299854"
+    "unpublishedRepair": "51713299854",
+    "rows": [
+      2082,
+      2298
+    ]
   },
   "derivedSHA256": {
-    "functions-H.tsv": "9c5bdbf6685e56734158c3a1888d93489945d694c851ae085031ead25ec4c75c",
+    "functions-H.tsv": "294b0ff24fc07a4eaf6f23568d38d525df41005bc80209d2d3e07b5c2bb34ac8",
     "metrics-H.tsv": "9106aae9f10e34e018b00d111766a6475dcef3d525ba4cab99810e16e3721e40"
-  }
+  },
+  "schema": "PreISelBenchmark/v1",
+  "stageBase": "faded12fe4f2ccd8439f9463619d4c1fb6f3ca89",
+  "product": {
+    "checkerFilesSHA256": "4200ec81da08fdc1a6a6a3b5f569f0da4be65a24547bd87a5ec1745b047ad77c",
+    "searchSHA256": "25cbbd0311ff84d39228ac9e82da90417055eaa6ec11ea13973f4fe1a1d4bb43"
+  },
+  "compiler": {
+    "llc": {
+      "sha256": "988688efbab861d2fed090698b3e62400f46588fd431d6565ec256272959839a",
+      "vcsHeaderSHA256": "fcc56e20097fbef06e4cf7d1f588b318b37a69c9fe0021385dd70d1825e4051d",
+      "version": "24.0.0git"
+    },
+    "llvm-as": {
+      "sha256": "f84eeadb5330b0675a955fec084267471a5cb946c4f1c5b956a9015ccd36a1ff",
+      "vcsHeaderSHA256": "af00575d044f1da9fe0a23f11d3c456d4e589bf57996d1333b558bfdee69e212",
+      "version": "24.0.0git"
+    },
+    "llvm-dis": {
+      "sha256": "0de465190b9eb3e7ef964ebdd05a87a864e1d9bb154f8d1ace752be72765a64d",
+      "vcsHeaderSHA256": "af00575d044f1da9fe0a23f11d3c456d4e589bf57996d1333b558bfdee69e212",
+      "version": "24.0.0git"
+    }
+  },
+  "target": [
+    "-mtriple=amdgcn-amd-amdhsa",
+    "-mcpu=gfx1250",
+    "-mattr=+wavefrontsize32"
+  ],
+  "files": {
+    "docs/pre-isel/captures.json.xz": "892d848fa40bee0bd4765329dcd0c31635bd2680b4c60dba5dc5092573acf8c9",
+    "docs/pre-isel/history.json.xz": "acc1e1772a25e72bd78ed8f99801849cdbb4074744d06751b942c65177187bdf",
+    "docs/pre-isel/functions.json.xz": "a0b36b942940d3b1c81670147c7ce476669b0b59dd7320ff33d0743d5013f710",
+    "docs/pre-isel/kernels.ll": "00586851f6d417b8c0c23a5fdcc47bd077732c9859eb8f878a451f5b9ffa758c",
+    "tests/gmir/fixtures/corpus5.tar.xz": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486",
+    "docs/gfx1250/cases.json": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
+    "docs/gfx1250/snapshots.tar.xz": "262722ebfeaca88986f70fd68117c4d7317d0af5edefb090444eb387e5d5c950",
+    "docs/gfx1250/adaptations.patch": "a46dfea33dd0835f48757b589fb8d702e2b8c00891a65a37ed433cad5adc00ca"
+  },
+  "functions": 6243,
+  "denominators": {
+    "gfx1250": {
+      "total": 5299,
+      "groups": {
+        "changed": 4098,
+        "unchanged": 1137,
+        "invalid": 6,
+        "noncomparable": 58
+      },
+      "unfiltered": 4098,
+      "integer": 2171,
+      "fixed-vector": 1419,
+      "exact-fp": 643,
+      "ordinary-memory-pointer": 954
+    },
+    "history": {
+      "total": 771,
+      "groups": {
+        "changed": 516,
+        "unchanged": 254,
+        "invalid": 0,
+        "noncomparable": 1
+      },
+      "unfiltered": 516,
+      "integer": 234,
+      "fixed-vector": 124,
+      "exact-fp": 165,
+      "ordinary-memory-pointer": 109
+    },
+    "kernels": {
+      "total": 15,
+      "groups": {
+        "changed": 12,
+        "unchanged": 3,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 12,
+      "integer": 0,
+      "fixed-vector": 12,
+      "exact-fp": 4,
+      "ordinary-memory-pointer": 12
+    },
+    "llvm": {
+      "total": 5284,
+      "groups": {
+        "changed": 4086,
+        "unchanged": 1134,
+        "invalid": 6,
+        "noncomparable": 58
+      },
+      "unfiltered": 4086,
+      "integer": 2171,
+      "fixed-vector": 1407,
+      "exact-fp": 639,
+      "ordinary-memory-pointer": 942
+    },
+    "opcode-cases": {
+      "total": 78,
+      "groups": {
+        "changed": 72,
+        "unchanged": 0,
+        "invalid": 0,
+        "noncomparable": 6
+      },
+      "unfiltered": 72,
+      "integer": 60,
+      "fixed-vector": 9,
+      "exact-fp": 12,
+      "ordinary-memory-pointer": 0
+    },
+    "opcode-companions": {
+      "total": 4,
+      "groups": {
+        "changed": 4,
+        "unchanged": 0,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 4,
+      "integer": 1,
+      "fixed-vector": 0,
+      "exact-fp": 3,
+      "ordinary-memory-pointer": 0
+    },
+    "opcode-misses": {
+      "total": 2,
+      "groups": {
+        "changed": 2,
+        "unchanged": 0,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 2,
+      "integer": 0,
+      "fixed-vector": 0,
+      "exact-fp": 2,
+      "ordinary-memory-pointer": 0
+    },
+    "opcode-upstream": {
+      "total": 89,
+      "groups": {
+        "changed": 61,
+        "unchanged": 28,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 61,
+      "integer": 47,
+      "fixed-vector": 10,
+      "exact-fp": 14,
+      "ordinary-memory-pointer": 0
+    }
+  },
+  "primary": [
+    "llvm",
+    "kernels"
+  ],
+  "targetPercent": {
+    "integer": 98,
+    "fixed-vector": 95,
+    "exact-fp": 90,
+    "ordinary-memory-pointer": 90
+  },
+  "retained": {
+    "llvm/legalize-store/legalizer/test_store_global_v4s8_align1": "PROVED",
+    "llvm/legalize-store/legalizer/test_store_global_v4s8_align2": "PROVED",
+    "llvm/legalize-store/legalizer/test_store_global_v4s8_align4": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/shl_and_positive_control": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_1": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_2": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_3": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_or_1": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_or_2": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_or_3": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_xor": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_1": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_2": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_3": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_or_1": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_or_2": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_or_3": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_xor": "REFUTED"
+  },
+  "expectedClassifications": "docs/pre-isel/functions.json.xz",
+  "opcodeExpectations": "docs/gfx1250/cases.json"
 }

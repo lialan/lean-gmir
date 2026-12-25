@@ -26,9 +26,12 @@ tool hashes, artifact digests and the original CI populations.
 LLVM is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`, Lean is 4.37.0.
 Both measurements use the same CI compiler binaries. The capture build has separate hashes.
 
-The [freeze test](../../tests/test_preisel.py) pins every byte of `coverage.json`.
-Its pending fields describe Stage A. [Build the completed coverage.json](report-H.md#assemble-the-release-ledger)
-from that file and `results-H.json` without changing the input digest or creating a second inventory.
+The [freeze test](../../tests/test_preisel.py) pins every byte of the Stage A
+`coverage.json`. The [H ledger](results-H.json) contains the complete release
+version, including every frozen field except the two pending placeholders
+for stages and measurements. [Verify and export it](report-H.md#assemble-the-release-ledger)
+as `coverage.json` for run 51815135920, attempt 1. CI supplied the two source
+tables. H derived this report offline. No H artifact has been published.
 
 ## Release criteria
 
@@ -45,7 +48,30 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 | No unexplained regression | FAIL | Two load verdict changes and a sustained `legalizer/before/verifyPeakKiB` increase failed the Phase 2.11 comparison. |
 | No new timeout or OOM on previously decided mandatory cases | BLOCKED | None observed on common or retained benchmark decisions. The complete mandatory baseline comparison and repeated resource checks are missing. |
 | Full CI and source audit pass | FAIL | 1 of 37 groups failed in shard 2. The benchmark required the Lean build, but the separate audit and a complete successful matrix are still required. |
-| All known limitations with reproducers | PASS | [Limitations](limitations.md) links the stage records, all 3,140 undecided changed rows, historical differences, the failed job and evidence gaps. |
+| All known limitations with reproducers | BLOCKED | [Limitations](limitations.md) links the stage records, all 3,140 undecided changed rows, historical differences, the failed job and evidence gaps. The supplied runs do not establish completeness across the full matrix. |
+
+### Evidence still required
+
+* **Coverage fails under the current contract.** Even the [restricted subsets](limitations.md#what-still-prevents-release)
+  exceed the respective miss budgets by 373, 36, 14 and 1. An observation
+  policy decision is necessary before all four targets can be attainable.
+  Keep all inputs, thresholds, refusals and full-function obligations.
+* **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
+  cover 16 opcodes, 26 triplets and four companions. The first missed duty
+  is G1-R at K=6107. The original CI check omits G1–J2 and wide-P. Require
+  the full list, the specified refusal levels, both operand extension facts,
+  the MAD sum and carry, and a real pass proof for every opcode.
+* **Regression fails.** [The two load changes and peak RSS increase](limitations.md#failed-regression-and-missing-evidence)
+  require a reviewed resolution and a successful matrix on the candidate.
+  The separate MIR identity and evidence repair has no accepted result here.
+* **Comparable measurements are blocked.** CI must identify the trunk baseline
+  and candidate by revision, checker and search digests. On identical inputs
+  compare full v3 contracts, entry conditions, observations, extension and
+  proof dependencies. Bind each retained or new claim to its strict replay.
+  Record at least three independent same-machine runs under the same budgets,
+  with uncached, cold and warm results, hits and misses by key, elapsed time,
+  timeouts and OOMs. No aggregate or printed assumption establishes identity.
+  The complete source audit and mandatory matrix evidence are still required.
 
 ## Frozen populations
 
@@ -70,7 +96,9 @@ that contradicts a frozen expectation fails CI and earns no coverage credit.
 
 All claims use [forward refinement](scope.md#claim-boundary) under ComparisonContract/v3,
 `gmir-v1`, `gmir-entry-v2` and one sequential context of at most one wave.
-Every access requires `memory-interference:no-other-agent`. No other agent changes
+Every access requires `memory-interference:no-other-agent`. The post-Close table
+reports it on 282 claims, including every claim with printed memory operands.
+No other agent changes
 bytes read or observes intermediate states. Global and LDS memory retain their visibility.
 See [execution scope](../verification-scope.md). Neither concurrency nor LLVM pass correctness follows.
 
@@ -171,7 +199,7 @@ No benchmark row reported a timeout or OOM. Internal proof limits remain visible
 | --- | --- | --- |
 | [A](baseline.md) | BLOCKED | 6,243 IDs, sources, both input hashes, classes, expectations and measured verdicts reconcile. All nondecisions have a first blocker. CI for the frozen product and full capture reproduction remains unconfirmed. |
 | [Bint](limitations-Bint.md), [Bvec](limitations-Bvec.md) | FAIL | Both thresholds missed. The historical `ushlsat_and_2` and its primary counterpart replayed REFUTED. All 15 retained shift outcomes match. See the [six origins](limitations.md#history-and-retained-outcomes). Full positive, negative flag, mask, saturation, poison, shared-choice and nonregression evidence remains required. |
-| [C](limitations-C.md) | FAIL | Original CI check PASS for all 8 opcodes, 12 triplets and three shift companions. [Expanded cases](limitations.md#expanded-opcode-obligations) miss 22 core decisions and `wide-P`. Isolation, bridges, composition, cache and tampering need complete matrix evidence. |
+| [C](limitations-C.md) | FAIL | Original CI check PASS for all 8 opcodes, 12 triplets and three shift companions. [Expanded cases](limitations.md#expanded-opcode-obligations) miss 22 core decisions, eight boundary scopes and `wide-P`. Isolation, bridges, composition, cache and tampering need complete matrix evidence. |
 | [Dfp](limitations-Dfp.md), [Dround](limitations-Dround.md) | FAIL | Exact FP threshold missed. CI pending for complete operation pairs, forbidden FMA and signed-zero counterexamples, NaN, mode, denormal, rounding and flag controls and independent exact arithmetic checks. Approximate math remains separate. |
 | [E](limitations-E.md) | FAIL | Memory threshold missed. K=3210–3212 preserve all three packed-store proofs with strict replay and explicit interference. CI pending for complete cross-region proofs, address, extension, byte, alignment, packing and mask mutants, object and alias obligations and effect refusal controls. |
 | [F](results-F.json) | BLOCKED | The benchmark cannot confirm the named multi-region, branch, simultaneous PHI and loop pairs, predecessor, initialization, preservation, exit, cache, rejection and complete replay controls. |

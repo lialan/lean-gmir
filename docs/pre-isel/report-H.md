@@ -3,10 +3,13 @@
 ## Assemble the release ledger
 
 Run from the repository root. [Stage A](coverage.json) is a byte-pinned input
-to every benchmark. [H](results-H.json) binds its SHA-256 to the separately
-measured results and to both derived tables. This command produces the completed
-`coverage.json` in the build directory. Only the stage states and measurement
-replace placeholders. The full H evidence index is under `releaseReview`.
+to every benchmark. The [H release record](results-H.json) is the completed
+ledger for run 51815135920, attempt 1. Its `stageBase`, `product` and `compiler`
+preserve Stage A provenance. Use `base` and `baseProduct` for the H trunk
+and `measurement.postClose.identity` for the measured commit and CI tools.
+The [inventory check](../../tests/test_coverage.py) permits one benchmark
+inventory in the repository. Export the verified release record under the
+artifact name `coverage.json` without overwriting that inventory.
 
 ```bash
 python3.13 -B -S - <<'PY'
@@ -15,13 +18,13 @@ import json
 from pathlib import Path
 
 docs = Path("docs/pre-isel")
-h = json.loads((docs / "results-H.json").read_bytes())
+raw = (docs / "results-H.json").read_bytes()
+h = json.loads(raw)
 for name, digest in {h["inventory"]: h["inventorySHA256"], **h["derivedSHA256"]}.items():
     assert sha256((docs / name).read_bytes()).hexdigest() == digest
 a = json.loads((docs / h["inventory"]).read_bytes())
 assert a["stages"].keys() == h["stages"].keys()
-assert a["assignmentSHA256"] == h["assignmentSHA256"]
-assert a["contract"] == h["contract"]
+assert all(h[k] == v for k, v in a.items() if k not in ("stages", "measurement"))
 assert a["stageBase"] == h["baselines"]["frozen"]["revision"]
 assert a["product"] == h["baselines"]["frozen"]["product"]
 for run in h["measurement"].values():
@@ -31,10 +34,10 @@ for run in h["measurement"].values():
             assert sum(measured["groups"][name].values()) == n
         for name in ["unfiltered", *a["targetPercent"]]:
             assert measured[name]["denominator"] == counts[name]
-out = Path(".build/phase25/H/coverage.json")
+out = Path(".build/phase25/H") / h["measurement"]["postClose"]["artifact"] / "coverage.json"
 out.parent.mkdir(parents=True, exist_ok=True)
-a.update(stages=h["stages"], measurement=h["measurement"]["postClose"]["artifact"], releaseReview=h)
-out.write_text(json.dumps(a, indent=2) + "\n")
+out.write_bytes(raw)
+print(out, sha256(raw).hexdigest())
 PY
 ```
 
@@ -45,6 +48,12 @@ PY
   obligation when specified. `postG` and `postClose` are the measured verdicts.
   `contract` compares the two nonempty hashes or says `unpaired` when either is missing.
   All other result fields describe post-Close. A dash denotes no field.
+  `opcodeDuty` compares each core and companion result with the frozen sign
+  and scope. P and R require an accepted strict replay of the function.
+  B requires the stated refusal reason and null scope. A replayed ValueSlice
+  with the expected refusal reason still misses that scope. These are H checks
+  of the reported rows. CI's original `packageC` covers only 39 obligations.
+  H cannot recheck the complete proof or import from the merged table alone.
   Only the first FP diagnostic is shown before repeated unresolved sites.
   The artifact keeps the entire `firstBlocker`, `exactFPCause`, assumptions and evidence path.
 * [metrics-H.tsv](metrics-H.tsv) labels the two measured revisions G and Close.
@@ -54,6 +63,8 @@ PY
   An absent filter has zero members and no rate. A dash denotes an undefined statistic.
   Columns for all three cache measures are CI pending for every key. No hit counter,
   cold run or warm run is present. A disabled proof cache gives no reuse estimate.
+  For every key, deltas against the H trunk and Stage A are CI pending.
+  `baselines.productMatches` records why only G and Close can be shown.
 * A whole comparison contributes once to each distinct family, target opcode or LLT
   on either side. Pass lists stay intact. [Family resolution](diagnosis.py)
   uses the H trunk registry for both runs and preserves the printed IDs of unknown
@@ -72,12 +83,12 @@ PY
 
 ## Regenerate the two tables
 
-Use Python 3.13 from the checkout containing this report.
+Use Python 3.13 with the H trunk product and this documentation patch.
 Set `ARTIFACTS` to the parent of the unpacked `pre-isel-51797979425-1` and
 `pre-isel-51815135920-1` directories. Each contains `summary.json` and
 `functions.jsonl`. The following reads those CI results without starting the product.
 It verifies both pairs of hashes, rebuilds the expected ordered-access metadata,
-checks frozen fields and replay outcomes, and reproduces the aggregates.
+checks frozen fields, replay outcomes and the full opcode list, then reproduces the aggregates.
 For independent proof replay use the [raw CI inputs](limitations.md#reproduce-a-row).
 
 ```bash
@@ -126,14 +137,105 @@ for label in ("postG", "postClose"):
             assert (r["scope"], r["direction"], r["exit"]) == ("Function", "new_refines_old", 0)
             assert (r["replay"], r["replayExit"]) == ("ACCEPTED", 0) and r["contractHash"]
             assert r.get("expected") in (None, r["verdict"])
+            if any(i["memory"] for side in p.SIDES for i in r[side]["instructions"]):
+                assert "memory-interference:no-other-agent" in r["assumptions"]
         else:
             assert r["firstBlocker"]
         assert ledger["retained"].get(r["id"], r["verdict"]) == r["verdict"]
-    assert b.summarize(rows, ledger["denominators"]) == summary["populations"]
+    assert b.summarize(rows, ledger["denominators"]) == summary["populations"] == run["populations"]
+    assert summary["stageBase"] == ledger["stageBase"] and not summary["identity"]["baseline"]
+    assert Counter(r["verdict"] for r in rows if r["verdict"] in b.DECISIONS) == run["strictReplay"]
     assert b.package_c(rows) == summary["packageC"] and summary["packageC"]["state"] == "PASS"
     tables.append(rows)
 assert changes == [(k, side) for k in range(3920, 3928) for side in p.SIDES]
 before, after = tables
+
+# Compare actual products separately from the Stage A baseline flag.
+assert p.product() == record["baselines"]["trunk"]["product"] == record["baseProduct"]
+assert record["base"] == record["baselines"]["trunk"]["revision"]
+for label, run in record["measurement"].items():
+    for role in ("trunk", "frozen"):
+        base = record["baselines"][role]
+        assert not record["baselines"]["productMatches"][label][role]
+        assert all(run["identity"]["product"][key] != digest for key, digest in base["product"].items())
+common = [(x, y) for x, y in zip(before, after, strict=True) if x["verdict"] in b.DECISIONS]
+assert all(x["verdict"] == y["verdict"] and x["direction"] == y["direction"]
+           and x["assumptions"] == y["assumptions"] for x, y in common)
+assert len(common) == record["comparison"]["commonClaims"]
+assert not any(x["contractHash"] == y["contractHash"] for x, y in common)
+transitions = Counter(x["verdict"] + " -> " + y["verdict"] for x, y in zip(before, after))
+assert transitions == record["comparison"]["postGToPostClose"]
+
+# Compare observations separately from the product's first diagnostic.
+for label, rows in zip(("postG", "postClose"), tables):
+    empty, restricted, diagnostics, overlap = Counter(), Counter(), 0, 0
+    other_memory = []
+    for k, r in enumerate(rows):
+        if r["population"] not in ledger["primary"] or r["group"] != "changed":
+            continue
+        reason = r["firstBlocker"] == "no observable output"
+        diagnostics += reason
+        sides = [r[s] for s in p.SIDES]
+        if all(len(s["blocks"]) == 1 and not s["observations"] for s in sides):
+            assert r["verdict"] not in b.DECISIONS
+            overlap += reason
+            empty.update(["unfiltered", *r["scopes"]])
+            if all(not i["opcode"].startswith("G_INTRINSIC") and not i["memory"]
+                   and not any(t.startswith("$") for t in i["outputs"]) for s in sides for i in s["instructions"]):
+                restricted.update(["unfiltered", *r["scopes"]])
+            elif "ordinary-memory-pointer" in r["scopes"]:
+                other_memory.append(k)
+    assert other_memory == [3909, 3910, 3912, 3913, 4038, 4039, 4040, 4041]
+    observations = dict(noObservableOutput=diagnostics, emptySingleBlock=empty,
+                        both=overlap, withoutIntrinsicsMemoryOrPhysicalWrites=restricted)
+    assert observations == record["measurement"][label]["observations"]
+
+for scope, percent in ledger["targetPercent"].items():
+    row = record["targets"][scope]
+    result = record["measurement"]["postClose"]["populations"]["gfx1250"][scope]
+    assert all(row[k] == v for k, v in result.items())
+    n = result["denominator"]
+    minimum = (n * percent + 99) // 100
+    assert minimum == row["minimumDecisions"] and minimum - result["decisions"] == row["shortfall"]
+    blocked = restricted[scope] + (len(other_memory) if scope == "ordinary-memory-pointer" else 0)
+    assert blocked == row["unobservableOrProhibited"] and n - minimum == row["allowedMisses"]
+    assert blocked - (n - minimum) == row["minimumExcessMisses"] > 0
+
+# Score all frozen core and companion obligations, independently of summary.packageC.
+cases = b.OPCODES["cases"] + b.OPCODES["companions"]
+pairs = {x["id"]: x for x in cases}
+assert len(pairs) == len(cases) == 82 and len(b.OPCODES["cases"]) == 78
+core = {x["id"][:-2] for x in b.OPCODES["cases"]}
+assert len(core) == 26 and {f"{k}-{s}" for k in core for s in "PRB"} == {x["id"] for x in b.OPCODES["cases"]}
+duties, real = {}, defaultdict(list)
+for r in after:
+    if r["population"] not in ("opcode-cases", "opcode-companions"):
+        continue
+    name = r["origin"]
+    pair = pairs[name]
+    assert name not in duties and (r["function"], r["stage"]) == (pair["function"], pair["stage"])
+    assert r["expected"] == pair["expected"] and r["exit"] == 0 and r["direction"] == "new_refines_old"
+    refusal = pair["refusal"]
+    if refusal:
+        reasons = ("unsupported operand shape",) if "LLT" in refusal else {
+            "target": ("capability unavailable", "target-mismatch"), "implicit operand": ("operand or effect",),
+            "flags": ("flag",), "extension proof": ("extension proof",), "opcode": ("unmodeled-target-opcode",)}[refusal]
+        assert r["verdict"] == "UNSUPPORTED" and r["refusal"] == refusal
+        assert any(s in r["firstBlocker"] for s in reasons)
+    elif r["verdict"] in b.DECISIONS:
+        assert r["assumptions"] == ["entry:gmir-entry-v2"] and r["contractHash"]
+    match = r["verdict"] == pair["expected"] and r["scope"] == pair["scope"]
+    duties[name] = "PASS" if match else "FAIL"
+    if match and r["verdict"] == "PROVED" and r["command"] == ["none", r["stage"]]:
+        real[pair["opcode"]].append(name)
+assert duties.keys() == pairs.keys()
+batch = record["expandedOpcodeBatch"]
+assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["cases"]) == batch["observed"]["coreMatched"]
+assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["companions"]) == batch["observed"]["companionsMatched"]
+assert [k for k in duties if duties[k] == "FAIL" and not pairs[k]["refusal"]] == batch["missingDecisions"]
+assert [k for k in duties if duties[k] == "FAIL" and pairs[k]["refusal"]] == batch["boundaryScopeMismatches"]
+assert sum(all(duties[f"{k}-{s}"] == "PASS" for s in "PRB") for k in core) == batch["observed"]["completeTriplets"]
+assert real == batch["realPassProofs"] and len({x["opcode"] for x in cases}) == 16
 
 workloads = {"phase27": integer.SETS["amdgpu-legalizer"][2]["legalizer"],
              "phase28": {x["name"] for x in memory.registry()}}
@@ -141,7 +243,7 @@ groups = defaultdict(list)
 with (out / "functions-H.tsv").open("w") as stream:
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
     writer.writerow(["K", "id", "group", "archive", "expected", "postG", "postClose", "scope",
-                     "contract", "replay", "cause", "firstBlocker"])
+                     "contract", "replay", "cause", "firstBlocker", "opcodeDuty"])
     for k, (x, y) in enumerate(zip(before, after, strict=True)):
         pop = y["population"]
         archived = history[y["origin"], y["function"]] if pop == "history" else "-"
@@ -150,7 +252,8 @@ with (out / "functions-H.tsv").open("w") as stream:
         reason = (y["firstBlocker"] or "-").partition(", unresolved FP")[0]
         writer.writerow([k, y["id"], y["group"], archived, y.get("expected") or "-", x["verdict"],
                          y["verdict"], y["scope"] or "-", contract, y["replay"],
-                         y.get("undecidedCause", "-"), reason])
+                         y.get("undecidedCause", "-"), reason,
+                         duties[y["origin"]] if pop in ("opcode-cases", "opcode-companions") else "-"])
         populations = [pop]
         if pop in ledger["primary"]:
             populations.append("gfx1250")
