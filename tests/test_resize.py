@@ -84,7 +84,7 @@ class Merged(ModelPairs, unittest.TestCase):
         # compare, so the entry state has no permission for it.
         ends = dict(merge_weak_aligned="undefined", merge_load_beyond_short="undefined", merge_load_hole_short="undefined",
                     merge_hole="returns", merge_two_objects="returns", merge_halves_swapped="returns",
-                    merge_constants_order="returns", merge_paths_skipped="returns")
+                    merge_constants_order="returns", merge_paths_skipped="returns", merge_values="returns")
         for name, end in ends.items():
             self.assertEqual(self.rows[name]["function"]["ends"]["new"], end, name)
             self.assertEqual(bool(self.changed_bytes(name, run)), end == "returns", name)

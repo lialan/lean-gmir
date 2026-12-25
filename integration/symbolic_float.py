@@ -396,6 +396,33 @@ def separation(c, left, right):
     return goal, returns
 
 
+def overflow_cancellation(c, program, other, entry):
+    """Prefer an overflowing product that a fused addition brings back into range.
+
+    Use a power of two for one factor. In units of 2^emax, the product
+    magnitude lies in [2, 3) and the opposite addend in [3/2, 2).
+    The separate multiply overflows but the exact sum is below 3/2 in magnitude.
+    """
+    if not any(inst[:2] == ("arith", "mul") for inst in other.blocks[0][0]):
+        return []
+    regs = dict(entry)
+    for inst in program.blocks[0][0]:
+        operands = reads(inst)
+        if inst[:2] == ("wide", "fma") and all(key in regs for key in operands):
+            f = region_float.formats(inst)[-1]
+            x, y, z = (regs[key].word for key in operands)
+            a, b, d = (word[f.frac:-1] for word in (x, y, z))
+            total, carry = c.add(a, b)
+            return [-c.all(a), -c.all(b), c.equal(total + (carry,), bits(len(a)+1, f.top + f.bias)),
+                    c.equal(d, bits(len(d), f.top-1)), c.xor(c.xor(x[-1], y[-1]), z[-1]),
+                    -c.any(x[:f.frac]), -y[f.frac-1], z[f.frac-1]]
+        if not rp.is_site(inst) and inst[2][0] == "in" and operands[0] in regs:
+            regs[rp.target(inst)] = regs[operands[0]]
+        else:
+            regs.pop(rp.target(inst), None)
+    return []
+
+
 def solve(source, target, inputs, budget, required=()):
     if rp.shared_storage(name for name, _ in inputs):
         raise Unsupported("overlapping entry registers")
@@ -408,7 +435,9 @@ def solve(source, target, inputs, budget, required=()):
     goal, returns = separation(c, left, right)
     if goal == -1:
         return None
-    model = c.solve(goal, budget, prefer=modeled_arms(target, selectors))
+    prefer = (modeled_arms(target, selectors) or overflow_cancellation(c, source, target, regs)
+              or overflow_cancellation(c, target, source, regs))
+    model = c.solve(goal, budget, prefer=prefer)
     if model is None:
         return None
     coins = [[value(model, word) for word in row] for row in selectors]

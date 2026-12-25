@@ -48,6 +48,7 @@ PLACES = f"example : firstLocation = {LOCATIONS} := rfl"
 CLASSES = {k: n for n, k in enumerate(("vgpr", "sgpr", "agpr", "ttmp", "w", "x", "b", "h", "s", "d", "q", "r"))}
 SPECIAL = {k: n for n, k in enumerate(("scc", "vcc", "vcc_lo", "vcc_hi", "exec", "exec_lo", "exec_hi", "m0", "mode"))}
 CHUNK = 1000
+SOURCE_BITS = 8
 
 # The families have the Lean text of each operation. Three forms of a key occur in a program:
 #
@@ -460,6 +461,11 @@ def programs(graphs):
 
 def is_site(inst):
     return type(inst[0]) is str
+
+
+def wide_anyext(program):
+    """A defined operand would exceed the source choice enumeration budget."""
+    return any(i[0] == "anyext" and i[2] - i[1] > SOURCE_BITS for body, _ in program.blocks for i in body)
 
 
 def site_fields(inst):
@@ -1204,8 +1210,11 @@ def render_refutation(graphs, inputs, ends, contract):
                        "by decide +kernel, by decide +kernel⟩")
         else:
             statement = f"¬ GMIR.ChoiceProgram.RefinesOn Refutation.old Refutation.new {domain}"
-            out.append("theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := ChoiceProgram.not_refinesOn_of_refutes "
-                       f"(z := entryRegs {lean_list(entry)}) (fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)")
+            rule, state_arg = "refutes", f"entryRegs {lean_list(entry)}"
+            if wide_anyext(sides["old"]):
+                rule, state_arg = "symbolic (p := old) (q := new)", lean_list(entry)
+            out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := ChoiceProgram.not_refinesOn_of_{rule} "
+                       f"(z := {state_arg}) (fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
         run = "(new.at .none)" if floats else "new"

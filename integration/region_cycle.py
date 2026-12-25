@@ -14,9 +14,8 @@ from region_core import contract as rules
 from region_core.exec import Unsupported as NotExecutable
 from region_partial import FIELDS, limited, partial
 from region_plan import Logic
-from region_program import (LOCATIONS, admissible, can_trap, check_refutation, is_site, location, programs, stop,
+from region_program import (LOCATIONS, SOURCE_BITS, admissible, can_trap, check_refutation, is_site, location, programs, stop,
                             target, width)
-from symbolic_program import SOURCE_BITS
 
 
 def may_trap(inst):

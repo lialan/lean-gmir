@@ -64,8 +64,9 @@ wrong, and Lean rejects the proposals.
 ## Limits
 
 - One `weave` step has at most 40 new instructions and goes at most 8 definitions back.
-- The P0 checker refutes `merge_values`. A missing input denotes poison.
-  A merged store can therefore poison a half that a separate store leaves defined.
+- The P0 refutation of `merge_values` omitted a physical input. Under
+  `gmir-entry-v2`, shifting by at least the word width produces poison inside
+  the function. Packing then poisons the low half that a separate store leaves defined.
 - A load of one part before a wide load that was poison has no verdict (`part_load`).
 - Two aligned accesses that exclude each other make an execution undefined
   (`part_aligned`). No rule uses this.

@@ -19,6 +19,7 @@ from region_core.canon import RegionError, canonical, digest, loads, local_id, s
 from region_core.check import FUNCTION, KINDS
 from region_core.discovery import discover
 from region_core.graph.model import Graph
+from region_core.relations import duties_of
 from test_regions import gmir
 
 
@@ -35,6 +36,18 @@ def edit(directory, name, change):
     path.write_bytes(canonical(doc) + b"\n")
 
 
+def rebuilt_plan(directory, files):
+    def read(name):
+        path = directory / name
+        return loads(path.read_bytes()) if path.is_file() else None
+
+    function = read("function.json")
+    return proofplan.build(files["alignment.json"], files["contract.json"], files["coverage.json"],
+                           files["regions.json"]["regions"], files["relations.json"],
+                           files["instances.json"]["instances"], theorem=function and function["theorem"],
+                           composition=read("composition.json") or read("memory.json"))
+
+
 def reseal(directory, **changes):
     """Compute every digest again, in the manifest and between the files.
 
@@ -47,18 +60,14 @@ def reseal(directory, **changes):
         if theorem["composition"] != digest(composition):
             edit(directory, "function.json", lambda d: d.update(composition=digest(composition)))
             files = {n: loads((directory / n).read_bytes()) for n in KINDS}
-            plan = proofplan.build(files["alignment.json"], files["contract.json"], files["coverage.json"],
-                                   files["regions.json"]["regions"], files["relations.json"],
-                                   files["instances.json"]["instances"], theorem=theorem["theorem"], composition=composition)
+            plan = rebuilt_plan(directory, files)
             (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
     if all((directory / n).is_file() for n in KINDS):
         coverage = loads((directory / "coverage.json").read_bytes())
         edit(directory, "regions.json", lambda d: [r.update(coverageRef=digest(coverage)) for r in d["regions"]])
         files = {n: loads((directory / n).read_bytes()) for n in KINDS}
         if old["coverageHash"] != digest(coverage):
-            plan = proofplan.build(files["alignment.json"], files["contract.json"], coverage,
-                                   files["regions.json"]["regions"], files["relations.json"],
-                                   files["instances.json"]["instances"])
+            plan = rebuilt_plan(directory, files)
             (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
     files = {n: loads((directory / n).read_bytes()) for n in (*KINDS, *FUNCTION) if (directory / n).is_file()}
     certificates = {x["certificateSha256"] for x in [*files["instances.json"]["instances"], *files.get(
@@ -134,6 +143,9 @@ def rebuild(directory, profile=None, conclusion=None, plan_change=None):
     graphs = [Graph(files[f"graph.{s}.json"]) for s in ("old", "new")]
     nodes = type("Plan", (), dict(doc=plan, context=coverage["contextBlocks"]))
     files["relations.json"], _ = discover(nodes, regions, *graphs, made, old["budget"])
+    duties = duties_of(files["relations.json"])
+    for r in regions:
+        r["obligationIds"] = duties.get(r["id"], [])
     rows = files["instances.json"]["instances"]
     table = {r["id"]: r for r in regions}
     rows[:] = [instances.record(table[names[x["regionId"]]], x["dag"], made, checker_deps=old["checkerDeps"],
@@ -147,8 +159,7 @@ def rebuild(directory, profile=None, conclusion=None, plan_change=None):
             duty["status"] = "checked"
         function.update(contractHash=digest(made))
         proved.write_bytes(canonical(function) + b"\n")
-    files["proof-plan.json"] = proofplan.build(plan, made, coverage, regions, files["relations.json"], rows,
-                                               theorem=function and function["theorem"])
+    files["proof-plan.json"] = rebuilt_plan(directory, files)
     for n, doc in files.items():
         (directory / n).write_bytes(canonical(doc) + b"\n")
     reseal(directory)

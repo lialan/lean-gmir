@@ -11,6 +11,18 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## Phase 2.10 entry counterexamples
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `integration/symbolic_program.propose` | b, c | Prefer the target UB branch of the full separation formula. |
+| `integration/symbolic_float.overflow_cancellation` | b, c | Constrain the exponent sum, signs and significands so only the intermediate multiply overflows. |
+| `integration/region_program.wide_anyext`, `symbolic_float.clash` | b, f | Represent arbitrary high bits by shared symbolic literals when a source extension exceeds the enumeration budget. |
+| `GMIR.ChoiceProgram.not_refinesOn_of_symbolic` | a | Check the original integer programs via base instructions and prove that compilation recovers each program. |
+
+Both solver preferences retain the unrestricted query on a miss or conflict
+limit. Lean checks the legal entry and the full function counterexample.
+
 ## Phase 2.10 C
 
 | Function | Source | Constraint or check |

@@ -244,12 +244,9 @@ def path_condition(c, old, new, region, local):
     return c.both(c.all(checks), c.any(differences))
 
 
-SOURCE_BITS = 8
-
-
 def universal(c, goal, variables):
     """Eliminate each source choice bit by conjoining both cofactors."""
-    if len(variables) > SOURCE_BITS:
+    if len(variables) > rp.SOURCE_BITS:
         raise Unsupported("more than eight source choice bits")
     for var in variables:
         lo, hi = {var: -1}, {var: 1}
@@ -304,7 +301,8 @@ def propose(graphs, contract, budget, path, use_bound=True):
         raise Unsupported("memory effects require a MemoryProgram witness")
     sides = rp.programs(graphs)
     choices = sides["old"].CHOICES
-    if sides["old"].FLOATS:
+    if sides["old"].FLOATS or (path is None and rp.wide_anyext(sides["old"])
+                               and not region_partial.needs_check(*sides.values())):
         if path is not None:
             raise Unsupported("floating-point path binding")
         from symbolic_float import propose as float_proposal
@@ -329,8 +327,11 @@ def propose(graphs, contract, budget, path, use_bound=True):
     # executions must still fail to match the same target observation.
     if path is not None:
         goal = c.both(goal, path_condition(c, old, new, *path))
-    # A difference on defined inputs also explains the changed value or index.
-    model = c.solve(goal, budget, prefer=[-x.poison for _, x in entry.values() if x.poison != -1])
+    # A target trap can separate the programs without comparing their quotients.
+    prefer = [-x.poison for _, x in entry.values() if x.poison != -1]
+    if path is None and not above and new.ub != -1 and new.ub != old.ub:
+        prefer.append(new.ub)
+    model = c.solve(goal, budget, prefer=prefer)
     if model is None:
         if old.bounded or new.bounded:
             raise Limit("no separation within symbolic block bound")

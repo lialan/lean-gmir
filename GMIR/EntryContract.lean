@@ -41,6 +41,21 @@ theorem ChoiceProgram.not_refinesOn_of_refutes {p q : ChoiceProgram} {z : Regs} 
   obtain ⟨t, shown, bad⟩ := ChoiceProgram.shows_of_refutes h
   exact not_behaviorRefines legal shown.behavior bad
 
+/-- Use the symbolic bit patterns of FPRefute for wide integer choices. -/
+def ChoiceProgram.asBase (p : ChoiceProgram) : FPProgram where
+  blocks := p.blocks.map fun b => ⟨b.insts.map FPInst.base, b.term⟩
+  closed := by simpa only [List.map_map, Function.comp_def] using p.closed
+  direct := by simp [FPBlock.direct, FPInst.direct]
+
+theorem ChoiceProgram.asBase_at (p : ChoiceProgram) (env : FPEnv) : p.asBase.at env = p := by
+  apply ChoiceProgram.ext
+  simp [asBase, FPProgram.at, FPBlock.at, compileAll, Function.comp_def, FPInst.compile]
+
+theorem ChoiceProgram.not_refinesOn_of_symbolic {p q : ChoiceProgram} {z : List (Nat × Nat × Nat)}
+    {fuel : Nat} {coins : List (List Nat)} (legal : A (entryRegs z))
+    (h : p.asBase.refutes q.asBase z fuel coins = true) : ¬ p.RefinesOn q A := by
+  simpa only [asBase_at] using FPProgram.refutedOn_of_refutes legal h .none FPEnv.none_idle
+
 /-! Keep the existing unconditional range certificates. Only the refinement
     premise changes, inside every interpretation and FP environment. -/
 

@@ -309,7 +309,9 @@ bb.2:
 %r:_(i32) = G_ZEXT %a(i2)""")
         odd = scalar("%r:_(i32) = G_CONSTANT i32 3")
         even = scalar("%r:_(i32) = G_CONSTANT i32 2")
-        for sides, status in (((ext, odd), "none"), ((ext, even), "candidate"), ((odd, ext), "candidate")):
+        wide = scalar("%x:_(i1) = G_CONSTANT i1 true\n%r:_(i32) = G_ANYEXT %x(i1)")
+        for sides, status in (((ext, odd), "none"), ((ext, even), "candidate"), ((odd, ext), "candidate"),
+                              ((wide, odd), "none"), ((wide, even), "candidate")):
             result = symbolic.refute(*programs(*sides), budget=BUDGET)
             self.assertEqual(result["status"], status, result)
 
