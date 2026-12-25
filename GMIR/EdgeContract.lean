@@ -42,4 +42,34 @@ theorem memoryBranch (guard : D.related 1 c d = true)
   simp only [memoryEdge, Bool.and_eq_true] at yes no
   simp [memoryTermOK, guard, yes.1, yes.2, no.1, no.2]
 
+/-- The target inverts a related i1 with a fresh constant before its branch.
+    Only the complement enters the postcondition. Poison stays poison. -/
+theorem invert {D' : Rel} (c r k d : Nat)
+    (ok : (D.related 1 c r && r != k &&
+      frameOK D [] [(1, k), (1, d)] [] [] [] D' [(c, d)]) = true) :
+    InstsSim D [] [⟨1, k, .lit 1⟩, ⟨1, d, .bin .xor (.input r) (.input k)⟩] D' := by
+  simp only [Bool.and_eq_true, bne_iff_ne] at ok
+  intro so sn h to run
+  cases run
+  let s := sn.set 1 k (.val 1)
+  refine ⟨s.set 1 d (Op.xor.eval (s 1 r) (s 1 k)), rfl,
+    h.frame ok.2 (fun _ _ _ => rfl) ?_ (by simp) (by simp) (by simp) ?_⟩
+  · intro w i m
+    simp only [List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq, not_or] at m
+    rw [Regs.set_other _ _ _ _ _ _ m.2]
+    exact Regs.set_other _ _ _ _ _ _ m.1
+  · intro a b m
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (List.mem_singleton.1 m)
+    rw [Regs.set_same]
+    unfold s
+    rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ (fun e => ok.1.2 e.2)]
+    exact flip_mono (h.related ok.1.1)
+
+theorem memoryExchanged (guard : (c, d) ∈ D.flips)
+    (yes : memoryEdge D (J.taken c true) a x (Γ t) (Λ t) = true)
+    (no : memoryEdge D (J.taken c false) b y (Γ f) (Λ f) = true) :
+    memoryTermOK C Γ Λ D J (.brcond c t a f b) (.brcond d f y t x) = true := by
+  simp only [memoryEdge, Bool.and_eq_true] at yes no
+  simp [memoryTermOK, guard, yes.1, yes.2, no.1, no.2]
+
 end GMIR.EdgeContract

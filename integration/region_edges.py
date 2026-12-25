@@ -12,6 +12,12 @@ from region_core.graph import cfg
 from region_joins import edges
 
 
+def exchanged(before, after):
+    """A unique pairing of opposite slots by their successor blocks."""
+    return (before[0] == after[0] == "brcond" and before[2] != before[4]
+            and (before[2], before[4]) == (after[4], after[2]))
+
+
 def obligations(old, new, proof=None):
     """Enumerate all aligned transfers, including distinct outcomes to one block."""
     from region_program import echo_inst
@@ -32,7 +38,7 @@ def obligations(old, new, proof=None):
     for b, ((_, before), (_, after)) in enumerate(zip(old.blocks, new.blocks, strict=True)):
         left, right = edges(before), edges(after)
         require(before[0] == after[0], "composition.edgeProofs terminator")
-        swap = len(left) == 2 and left[0][0] != left[1][0] and left[0][0] == right[1][0]
+        swap = exchanged(before, after)
         if proof and len(left) == 2 and before[2] == before[4] == after[2] == after[4]:
             steps = proof["blocks"][b]["steps"]
             post = steps[-1]["to"] if steps else proof["gamma"][b]
@@ -83,8 +89,10 @@ def jump(out, doc, sides, b, tag, post, memory=None):
             lemma = "memoryDirect" if memory else "direct"
         else:
             swapped = doc["edgeProofs"][b][0]["targetSlot"] == 1
-            require(not (memory and swapped), "memory composition exchanged successors")
-            lemma = "memoryBranch" if memory else "exchanged" if swapped else "branch"
+            if memory:
+                lemma = "memoryExchanged" if swapped else "memoryBranch"
+            else:
+                lemma = "exchanged" if swapped else "branch"
             proofs.insert(0, "(by decide +kernel)")
         rule = f"EdgeContract.{lemma} " + " ".join(proofs)
     name = f"jump_{tag}"

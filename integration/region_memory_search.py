@@ -37,6 +37,7 @@ import region_unread
 import region_weave_search as weaves
 import symbolic
 import symbolic_memory
+from families.logic import inverted_guard
 from region_alias_search import covers, resolve, store_of
 from region_choice import Exhausted, is_site
 from region_cycle import Transfer, read
@@ -395,6 +396,7 @@ class Planner:
         """The steps of one block and the relations at its end: a `Chain`."""
         olds, news = self.old.blocks[b][0], self.new.blocks[b][0]
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
+        exchanged = region_edges.exchanged(told, tnew)
         live = [terminal(tnew).union(*(self.reads[1][c] for c in self.after[b]))]
         for inst in reversed(news):
             live.append(live[-1] | used(inst))
@@ -428,6 +430,11 @@ class Planner:
                 # The rules of the stores keep the relation of the registers.
                 after = after if after is found else prune(after, j + dj)
                 return dict(rule=rule, old=di, new=dj, **fields), (i + di, j + dj, after, memory)
+            if exchanged and i == len(olds) and j + 2 == len(news):
+                r = inverted_guard(news[j:], tnew[1])
+                if r is not None and self.related(found, 1, told[1], r):
+                    yield step("invert", 0, 2, self.write(found, new=list(map(defined, news[j:]))), mem)
+                    return
             # A value from two sources is its own root. The rule needs the operands, so it comes before anything else.
             fact = flow.merged(olds[i - 1], lambda w, q: loads.row_fact(mem.bits, w, q)) if (b, i - 1) in mem.defs else None
             if fact and not any((w, q) == fact[0] for w, q, _ in mem.bits):
@@ -688,10 +695,12 @@ class Planner:
                         yield step("newStore", 0, 1, found, mem.but(dirty=dirty), of=list(at), value=v)
                         return
 
-        def closed(found, mem):
+        def closed(found, mem, last):
             """The part of `memoryTermOK` that does not depend on the next blocks."""
             if told[0] != tnew[0]:
                 return False
+            if exchanged:
+                return last and last["rule"] == "invert"
             if told[0] == "ret":
                 hidden = {16 + k for k, f in enumerate(self.memory["frames"]) if not f["observed"]}
                 return told[1] == tnew[1] and len(told[2]) == len(tnew[2]) and all(
@@ -712,10 +721,10 @@ class Planner:
                 x = free.overlaps(state[3], old, olds[state[0]]) if state[0] < len(olds) else None
                 if x:
                     return Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3], overlap=x)
-                if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
+                if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:], last):
                     # The next blocks can need an equality or a fact that no instruction of this block needs. `options` gives it
                     # as a step, and such a step takes no instruction.
-                    more = None if told[0] == "ret" else next(rest, None)
+                    more = None if told[0] == "ret" or exchanged else next(rest, None)
                     if more is None or (*more[1][:3], more[1][3].key()) in tried:
                         found = Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3])
                         if told[0] == "ret" or {*state[3].lost, *state[3].dirty} <= before:
@@ -732,11 +741,11 @@ class Planner:
                     return spare
                 if self.spent > STEPS:
                     raise Failure("the search has a limit")
-                for step, after in rest:
+                for proposal, after in rest:
                     key = *after[:3], after[3].key()
                     if key not in tried:
                         tried.add(key)
-                        path.append((step, after, options(*after)))
+                        path.append((proposal, after, options(*after)))
                         break
                 else:
                     path.pop()
@@ -805,6 +814,9 @@ class Planner:
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
         if told[0] == "br":
             return [(told[1], told[2], tnew[2], None)]
+        if region_edges.exchanged(told, tnew):
+            return [(told[2], told[3], tnew[5], (told[1], True)),
+                    (told[4], told[5], tnew[3], (told[1], False))]
         return [(told[2], told[3], tnew[3], (told[1], True)),
                 (told[4], told[5], tnew[5], (told[1], False))] if told[0] == "brcond" else []
 

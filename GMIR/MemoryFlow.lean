@@ -275,8 +275,9 @@ def MemRel.closed (J : MemRel) (C : MemoryContract) : Bool :=
 def memoryTermOK (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → MemRel) (D : Rel) (J : MemRel) : Jump → Jump → Bool
   | .br t po, .br t' pn => t == t' && crossEdgeOK D po pn (Γ t) && J.crosses po (Λ t)
   | .brcond c t tp f fp, .brcond c' t' tp' f' fp' =>
-    D.related 1 c c' && t == t' && f == f' && crossEdgeOK D tp tp' (Γ t) && crossEdgeOK D fp fp' (Γ f) &&
-      (J.taken c true).crosses tp (Λ t) && (J.taken c false).crosses fp (Λ f)
+    ((D.related 1 c c' && t == t' && f == f' && crossEdgeOK D tp tp' (Γ t) && crossEdgeOK D fp fp' (Γ f)) ||
+     (decide ((c, c') ∈ D.flips) && t == f' && f == t' && crossEdgeOK D tp fp' (Γ t) && crossEdgeOK D fp tp' (Γ f))) &&
+    (J.taken c true).crosses tp (Λ t) && (J.taken c false).crosses fp (Λ f)
   | .ret tag obs, .ret tag' obs' => tag == tag' && seenOK D obs obs' && J.closed C
   | _, _ => false
 
@@ -298,21 +299,26 @@ theorem memoryTerm_sound {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → M
     obtain ⟨⟨rfl, e⟩, l⟩ := ok
     exact ⟨_, rfl, rfl, crossEdge_sound h e, j.crosses (crossEdgeOK_once e) l⟩
   · rename_i c t tp f fp c' t' tp' f' fp'
-    simp only [Bool.and_eq_true, beq_iff_eq] at ok
-    obtain ⟨⟨⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩, lt⟩, lf⟩ := ok
-    have r := h.related rc
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok
+    obtain ⟨⟨guards, lt⟩, lf⟩ := ok
     simp only [Jump.close, Jump.exec]
     cases v : x.regs 1 c with
     | poison => trivial
     | val b =>
-      rw [v] at r
-      rw [r.eq_of_val]
-      dsimp only
-      by_cases one : b = 1
-      · simp only [one, ite_true]
-        exact ⟨_, rfl, rfl, crossEdge_sound h et, (j.taken v ⟨fun _ => rfl, fun _ => one⟩).crosses (crossEdgeOK_once et) lt⟩
-      · simp only [one, ite_false]
-        exact ⟨_, rfl, rfl, crossEdge_sound h ef, (j.taken v ⟨fun g => absurd g one, fun g => by cases g⟩).crosses (crossEdgeOK_once ef) lf⟩
+      rcases guards with ⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩ | ⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩
+      all_goals
+        first
+        | have r := h.related rc
+          rw [v] at r
+          rw [r.eq_of_val]
+        | have r := h.flips c c' rc
+          rw [v] at r
+          have r : Refines (.val (b ^^^ 1)) (y.regs 1 c') := r
+          rw [r.eq_of_val]
+      all_goals
+        rcases bit_cases b with rfl | rfl
+        · exact ⟨_, rfl, rfl, crossEdge_sound h et, (j.taken (b := true) v (by decide)).crosses (crossEdgeOK_once et) lt⟩
+        · exact ⟨_, rfl, rfl, crossEdge_sound h ef, (j.taken (b := false) v (by decide)).crosses (crossEdgeOK_once ef) lf⟩
   · simp only [Bool.and_eq_true, beq_iff_eq] at ok
     obtain ⟨⟨rfl, s⟩, cl⟩ := ok
     simp only [MemRel.closed, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at cl

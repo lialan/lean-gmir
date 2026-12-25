@@ -284,7 +284,6 @@ EXCEPTIONS = {
     ("integration/region_load_search.py", "chunk", "0e156dc0dc16999459c8af93"): "inspect trap metadata on the user-supplied instruction",
     ("integration/region_memory_search.py", "World.witness", "352aedf534a67941ffb90955"): "memory solver model with register rows and address cells checked on the original graphs",
     ("integration/region_memory_search.py", "refute_memory", "22128e85e8101f2fa130c5a2"): "memory solver model with register rows and address cells checked on the original graphs",
-    ("integration/region_memory_search.py", "Planner.block.rest_of", "ea1f3ba8114054b818a1a431"): "carry a memory certificate step and its relation indices",
     ("integration/region_memory_search.py", "Planner.document.chain_of", "6ca9e96c84de269cd21d907e"): "carry a memory certificate step and its relation indices",
     ("integration/region_memory_search.py", "Planner.document", "58e25f4f81020a907c050823"): "carry a memory certificate step and its relation indices",
     ("integration/region_partial.py", "follow", "5f6f97bb1f323bf270ec4429"): "follow the supplied solver model or certificate row to check lane poison and definedness",

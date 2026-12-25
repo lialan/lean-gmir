@@ -74,6 +74,7 @@ import region_edges
 import region_partial
 import region_reads
 import region_unread
+from families.logic import inverted_guard
 from region_context import guarded
 from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
 from region_core import evidence, schema
@@ -748,6 +749,7 @@ def in_each_reading(rule, body, lists, template):
 RULES = {
     # rule: (number of old instructions, number of new instructions). None stands for each number.
     "certified": (0, None),
+    "invert": (0, 2),
     "oldOnly": (1, 0), "newOnly": (0, 1), "again": (0, 1), "sums": (0, None), "pair": (1, 1), "site": (1, 1),
     "load": (1, 1), "oldLoad": (1, 0), "newLoad": (0, 1), "store": (1, 1), "oldStore": (1, 0), "newStore": (0, 1),
     # GMIR/MemoryAlias.lean
@@ -877,6 +879,9 @@ def lean_step(rule, step, old, new, at):
     def same(a, b, to):
         left, right = (lean_list(str(names(x, "operand")) for x in step[k]) for k in ("left", "right"))
         return f"InstsSim.congr (D := {before}) (D' := {to}) (a := {a}) (b := {b}) {step['template']} {left} {right} {DECIDE}"
+    if rule == "invert":
+        c, r, k, d = step["guard"]
+        return det(f"EdgeContract.invert (D := {before}) (D' := {target}) {c} {r} {k} {d} {DECIDE}", old, new)
     if rule == "learn":
         require(before == target, "memory step relation")
         return f"MemorySim.learn (D := {before}) {known} {DECIDE}"
@@ -1224,6 +1229,18 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                         and all(a[0] == "in" for a in found[2][3]), "memory step division")
                 row["division"] = found[1], *(a[1] for a in found[2][3])
             to = named("R", doc["relations"], step["to"]), named("J", doc["memories"], step["memory"])
+            if rule == "invert":
+                # Rebuild this local fact from the two programs. It expires at the jump.
+                before, after = (sides[s].blocks[b][1] for s in ("old", "new"))
+                require(region_edges.exchanged(before, after) and k + 1 == len(block["steps"])
+                        and all(at[s] == len(kinds[s][b]) for s in lists), "memory inversion position")
+                suffix = sides["new"].blocks[b][0][-2:]
+                r = inverted_guard(suffix, after[1])
+                require(r is not None, "memory inversion operands")
+                row["guard"] = before[1], r, suffix[0][1], after[1]
+                flipped = f"I_{name}_{k}"
+                out.append(f"def {flipped} : Rel := {{ {to[0]} with flips := [({before[1]}, {after[1]})] }}")
+                to = flipped, to[1]
             written = {s: lean_list(lean_kinds(lists[s])) for s in lists}
             if rule == "certified":
                 require(all(kind == "pure" for _, kind in lists["new"]), "memory composition certified step")

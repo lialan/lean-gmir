@@ -856,3 +856,15 @@ sampling. The test checks the reported witness without searching for one.
 
 Universal bit and poison proofs, the finite encoding proof and named MIR
 regressions replace sampling. No host floating point is involved.
+
+## Pre-ISel verification F
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families.logic.inverted_guard` | f, a | Match the target i1 constant, XOR operands and branch register. `EdgeContract.invert` checks the input relation and frame for both writes. |
+| `region_edges.exchanged`, `obligations`, `region_memory_search.Planner.edges` | f | Match distinct successors by block identity and carry their complete PHI lists. Keep the condition of the source edge. |
+| `region_memory_search.Planner.block` (proposals and closure) | a, f | At the end of both blocks, require the checked complement for an exchange. `memoryTerm_sound` discharges both outcomes using the source facts and the successor relations. |
+
+The existing exact symbolic execution and Lean witness check cover negative
+cases. Universal register transfer, exhaustive i1 reasoning in Lean and
+named whole-function regressions replace sampling.

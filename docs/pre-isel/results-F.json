@@ -1,0 +1,37 @@
+{
+  "stage": "F",
+  "name": "Pre-ISel verification",
+  "base": "330094569fac9f75dd711cad7766af228db028f7",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "readOnlyReferences": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "inventory": "coverage.json",
+  "inventorySHA256": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+  "limitations": "limitations-F.md",
+  "state": "NOT RUN",
+  "measurement": "CI pending",
+  "contract": "ComparisonContract/v3",
+  "direction": "new_refines_old",
+  "interference": "memory-interference:no-other-agent",
+  "matrix": ["test_preisel_composition.Production", "tests/PreISelComposition.lean"],
+  "controls": [
+    {"structure": "dependent cross-block regions and multiple users", "prove": ["chain"], "refute": ["live_bit"]},
+    {"structure": "conditional with direct PHI edge", "prove": ["conditional"], "refute": ["wrong_guard", "wrong_mask", "wrong_phi"]},
+    {"structure": "diamond", "prove": ["join_edge_and_mask"], "refute": ["join_edge_only"]},
+    {"structure": "nested branches", "prove": ["arm_unreachable"], "refute": ["arm_reachable"]},
+    {"structure": "loop with parallel PHIs", "prove": ["rotate", "once"], "refute": ["wrong_init", "wrong_latch", "wrong_exit"]},
+    {"structure": "integer branch and floating-point memory forwarding", "prove": ["mixed"], "refute": ["wrong_store"]}
+  ],
+  "acceptance": [
+    {"duty": "Function-level proofs for representative multi-region cases", "state": "NOT RUN", "checks": ["test_strict_claims", "test_predecessors_and_reachability"]},
+    {"duty": "Positive and negative cases for each major control-flow structure", "state": "NOT RUN", "checks": ["test_strict_claims", "test_edge_proofs"]},
+    {"duty": "Cross-region assumptions justified by checked predecessor evidence", "state": "NOT RUN", "checks": ["test_predecessors_and_reachability", "test_edge_proofs"]},
+    {"duty": "Loop initialization, preservation and exit", "state": "NOT RUN", "checks": ["test_loop_duties", "test_strict_claims"]},
+    {"duty": "Reject invalid PHI mappings and missing loop obligations", "state": "NOT RUN", "checks": ["test_edge_proofs", "test_loop_duties"]},
+    {"duty": "Preserve semantic premises and contract bindings on cache reuse", "state": "NOT RUN", "checks": ["test_cache"]},
+    {"duty": "Strict replay reconstructs the complete function claim", "state": "NOT RUN", "checks": ["test_strict_claims", "test_cache"]}
+  ]
+}
