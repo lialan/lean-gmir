@@ -659,6 +659,19 @@ class AddressEnd(unittest.TestCase):
         texts = [memory_cases.module({name: pair[k] for name, pair in pairs.items()}) for k in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp:
             rows, replayed = run_legal(Path(tmp) / "frame", texts)
+            for record in replayed:
+                name = Path(record["evidence"]).name.split("-", 1)[1]
+                if name == "short_frame":
+                    continue
+                claim = record["function"]
+                self.assertEqual(claim["theorem"], rows[name]["function"]["theorem"])
+                self.assertIn("GMIR.EntryContract.Holds Memory.inputs", claim["theorem"])
+                if claim["status"] == "REFUTED":
+                    path, = Path(tmp).glob(f"frame/out/evidence/*-{name}/contract.json")
+                    inputs = json.loads(path.read_bytes())["entry"]["inputs"]
+                    required = {x["location"] for x in inputs if x["origin"] == "physicalLiveIn"}
+                    self.assertTrue(required and required <= claim["inputs"].keys(), name)
+                    self.assertEqual(claim["inputs"], rows[name]["function"]["inputs"])
             through, = Path(tmp).glob("frame/out/evidence/*-through_tail/refutation.json")
             self.assertTrue(json.loads(through.read_bytes())["memory"]["through"]["sites"])
             # Provide fuel and choices for all three blocks and a defined byte.

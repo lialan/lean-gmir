@@ -93,12 +93,35 @@ def index(doc, cases, directory, manifests, module, expected, seen, segment=None
         doc["observations"].append(item)
 
 
-def verify_tests(cases, logs):
+def join_shards(logs):
+    """Require the actual groups and logs of every runner before counting any claims."""
+    jobs = []
+    compilers = set()
+    for shard in range(16):
+        status = (logs / f"status-{shard}").read_text().strip()
+        check(status == "success", ("matrix shard", shard, status))
+        lines = (logs.parent / f"compilers-{shard}").read_text().splitlines()
+        pin, capture = (line.split()[0] for line in lines)
+        compilers.add((pin, capture))
+        part = (logs / f"jobs-{shard}").read_text().splitlines()
+        check(part, ("empty matrix shard", shard))
+        jobs.extend(part)
+    check(sorted(jobs) == sorted((logs / "expected").read_text().splitlines()), "incomplete or duplicated matrix")
+    for job in jobs:
+        path = logs / (job.split()[0] + ".log")
+        check(path.is_file(), path)
+    check(len(compilers) == 1, "different compiler builds across shards")
+    (logs / "jobs").write_text("\n".join(jobs) + "\n")
+    return dict(model=pin, capture=capture)
+
+
+def verify_tests(cases, logs, *, extra=()):
     found, lean = results(logs)
     jobs = (logs / "jobs").read_text().split()
     passed = {".".join(k) for k, v in found.items() if v == "ok"}
     required = {test for test in jobs if test.startswith(("test_float_", "test_region_float.", "test_fastmath.",
-                "test_region_arith.", "test_region_convert.", "test_region_fused."))}
+                "test_region_arith.", "test_region_convert.", "test_region_fused.", "test_region_fastmath."))}
+    required.update(extra)
     check(required and not required - passed, sorted(required - passed))
     check("RegionFloatUnary" in lean, lean)
     for key, case in cases.items():
@@ -127,9 +150,13 @@ def record_ci(work):
     doc = load(HERE / "ledger.json")
     cases = {k + "." + c: v for k, i in doc["items"].items() for c, v in i["cases"].items()}
     check(len(doc["items"]) == 58 and len(cases) == 216, "scope")
-    verify_tests(cases, work / "logs")
+    compilers = join_shards(work / "logs")
+    verify_tests(cases, work / "logs", extra=["test_memory.AddressEnd.test_frame_read_extent"])
     doc["observations"] = []
     want, seen = dict(expected()), set()
+    check(len(want) == 1924 and sum(v in report.BASES for _, v in want.values()) == 1620, "production registry")
+    boundary = {key for key, (refs, _) in want.items() if "E" in refs}
+    check(len(boundary) == 38, "section E registry")
     targets = load(HERE / "targets.json")
     for name, verdicts in targets["expected"].items():
         if name not in ("arm", "arm-wrong"):
@@ -143,6 +170,9 @@ def record_ci(work):
                 check(row[key]["sha256"] == targets["files"][f"{module}.{side}.mir"], module)
         index(doc, cases, directory / "out", load(directory / "strict.json"), module, want, seen)
     check(not want.keys() - seen, sorted(want.keys() - seen))
+    for row in doc["observations"]:
+        if (row["module"], row["function"]) in boundary:
+            check(row["actual"] == "UNSUPPORTED" and row["reason"], row["function"])
     measured = work / "measurements"
     for kind in ("corpus", "perf"):
         folder = measured / kind
@@ -174,7 +204,7 @@ def record_ci(work):
     release["sectionE"]["status"] = "PASS"
     for group in release["groups"].values():
         group["status"] = "PASS"
-    doc["finalRun"] = dict(commit=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"],
+    doc["finalRun"] = dict(commit=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"], compilerSHA256=compilers,
                            build=dict(seconds=float(elapsed), peakKB=int(peak)),
                            attempt=os.environ["GITHUB_RUN_ATTEMPT"], performance=load(measured / "perf/runs.json"),
                            workload=load(measured / "denominators.json"), changes="measurements/changes.csv")

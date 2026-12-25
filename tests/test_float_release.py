@@ -25,7 +25,7 @@ class Production(unittest.TestCase):
             self.assertEqual(set(frozen["expected"][tag]), {"arm"})
             for side in ("before", "after"):
                 self.assertRegex(frozen["files"][f"{tag}.{side}.mir"], r"^[0-9a-f]{64}$")
-        # The CI compiler for the frozen captures has its own content pin.
+        # The inventory checks a rebuilt compiler against the complete frozen captures.
         self.assertEqual(compiler(), os.environ["GMIR_TEST_FLOAT_LLC"])
         llc = os.environ["GMIR_LLC"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -39,6 +39,7 @@ class Production(unittest.TestCase):
                 with self.subTest(tag):
                     self.assertEqual(expected, frozen["expected"][tag])
                     for side, text in (("before", before), ("after", after)):
+                        self.assertIsNone(legal_mir.errors(llc, text))
                         self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), frozen["files"][f"{tag}.{side}.mir"])
                     rows, manifests = float_verdicts.run_legal(root / tag, (before, after), "release_" + tag)
                     self.assertEqual(rows.keys(), expected.keys())
@@ -61,7 +62,7 @@ class Production(unittest.TestCase):
         from docs.phase26 import measure, report
 
         fixture = DOCS / "workload.json.xz"
-        self.assertEqual(capture.sha(fixture), "802ae6d96cdb94ac1869f7c6df9904f33ff972a3885fc1de0146ef49d71eb275")
+        self.assertEqual(capture.sha(fixture), "f0961c20b02f53db031b1186d0c63e2820f9a8264eb56dc77e21ec040f3c57d2")
         frozen = json.loads(lzma.decompress(fixture.read_bytes()))
         self.assertEqual(len(frozen["pairs"]), 81)
         self.assertEqual(sum(len(x["functions"]) for x in frozen["pairs"].values()), 771)

@@ -7,6 +7,7 @@ operation, format and number of lanes are in tests/test_float_matrix.py.
 """
 import hashlib
 import json
+import lzma
 from pathlib import Path
 import re
 import sys
@@ -36,8 +37,14 @@ if __package__:
 else:
     from library_isolation import real_library_check
 
-CORPUS = Path.home() / "gmir/p2-work/corpus5/prelegalizer-combiner-fptrunc_fpext"
+FIXTURE = ROOT / "docs/phase29/workload.json.xz"
 HISTORY = "fptrunc_fpext_v2s16_to_v2s32_to_v2s16"
+
+
+def historical():
+    """The complete 29D04 pair and the earlier counterexample, distinct from the comparison baseline."""
+    data = json.loads(lzma.decompress(FIXTURE.read_bytes()))
+    return data["pairs"]["prelegalizer-combiner-fptrunc_fpext"], data["history"]
 
 
 def program(lines, **kw):
@@ -253,13 +260,14 @@ class Historical(unittest.TestCase):
         # In bf16 the same bits are a number, and each conversion has one result.
         self.assertEqual(returned(cases.trip(cases.V2B, "<2 x f32>"), inputs), set([target]))
 
-    @unittest.skipUnless(CORPUS.is_dir(), "the corpus is not on this machine")
     def test_the_capture(self):
+        pair, report = historical()
+        self.assertEqual(hashlib.sha256(report.encode()).hexdigest(), "b539a91f95e8a3582c4350be8ad9d5b6916f5c835de6adb2fa6d2a5e70414b1e")
+        row = json.loads(report)["functions"][HISTORY]
         for side, body in zip(("before", "after"), float_cases.HISTORY):
-            rows = region_graph.read_functions((CORPUS / f"{side}.mir").read_text())[HISTORY]["body"]
+            rows = region_graph.read_functions(pair[side])[HISTORY]["body"]
             rows = [x["text"].strip() for x in rows]
             self.assertEqual([x for x in rows if x and not x.startswith(("bb.", "liveins:"))], body)
-        row = json.loads((CORPUS / "out/report.json").read_text())["functions"][HISTORY]
         self.assertEqual(row["status"], "REFUTED")
         found, (x, source, target) = row["forward"]["counterexample"], cases.OLD_VERDICT
         self.assertEqual(found["observed"]["outputs"][0], [format(v, "04x") for v in (source, target)])
@@ -270,16 +278,12 @@ class Historical(unittest.TestCase):
 class Capture(unittest.TestCase):
     def test_both_directions(self):
         """Use the complete original snapshots. In particular do not add a format or a terminator."""
-        if not CORPUS.is_dir():
-            import os
-            if os.environ.get("GMIR_TEST_FLOAT_REQUIRED"):
-                self.fail("mandatory corpus is missing")
-            self.skipTest("historical corpus unavailable")
+        pair, _ = historical()
         # Frozen identities of 29G04, including all other functions in each snapshot.
         texts = []
         for side, digest in (("before", "b257af8b19973edab45619f79caa746c4bc927cd6b3cb1dca7be59d7f7a8f77b"),
                              ("after", "2668bb77d99e6338b9e6ebb739d4fcf4e94150df785f84950e1faf9094347565")):
-            raw = (CORPUS / f"{side}.mir").read_bytes()
+            raw = pair[side].encode()
             self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
             texts.append(raw.decode())
         for text in texts:

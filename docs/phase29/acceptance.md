@@ -15,9 +15,9 @@ are incomplete. No later phase or publication is authorized by this record.
 | [Phase 2.8 delivery](../phase28/acceptance.md) | `d38b839772fdbca164bf436d075e31f25f0144ea` |
 | Phase 2.9 freeze base | `c7b6d980c8b2b49da5d8336c82a0f115148454dc` |
 | D integration base | `78fa1a8f9cbdf6036d05abd098d2de3dc2ff97d7` |
-| Release stage base | `e828a9de8886b94a0ae644cf48e0cb7bb0cc3df1` |
+| Release stage base | `46559b6a3a8346329d2f376d517ccc43d2e6aedf` |
 | Candidate | That base plus the paths in `.build/phase29/Release.files`. The driver assigns the commit after review. |
-| Checker dependencies | `a0eae022550edaefa4aa68286194121e43292c756761e4590f073c737fb9167d` from `integration/proof.py` |
+| Checker dependencies | `3626e106866a892f33641fae49f10e962333fe0eaaa1e4d17bacf4cec4f281c1` from `integration/proof.py` |
 | Tools | [Lean 4.37.0](../../lean-toolchain), commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`, [Lake manifest](../../lake-manifest.json), Python 3.13 |
 | LLVM and arithmetic | [Model and capture revisions](README.md#identity), [binary and input SHA-256](targets.json), [arithmetic audit](assets.md) |
 
@@ -114,11 +114,17 @@ Address space alone gives no privacy. Volatile, atomic, barrier, fence and unkno
 ## Commands and evidence locations
 
 Run commands from the relevant clone root. [CI](../../.github/workflows/ci.yml) builds the project, audits trust
-and discovery, and runs the matrix with 12 jobs and two Lean threads. The Release handoff script exits immediately.
+and discovery, and runs the matrix in 16 shards with four workers per shard and two Lean threads.
+Each shard runs its heavy groups serially. The inventory shard fetches the two pinned LLVM source revisions
+and the arithmetic revision into temporary repositories. The Release handoff script exits immediately.
 The local Release checks are `lake build`, the bridge command below and
 `bash ../../verifykit/preflight.sh phase29 Release`. The logs are under `.build/phase29/Release-*.log`.
 The preflight samples check the shared tools only. No second local D run is requested.
 
+Each shard uploads `phase29-part-<shard>` even on failure. The final job requires all 16 successful
+parts, compares their combined jobs with the full matrix list from shard zero, checks for each log
+and requires the independent source audit. Each `compilers-<shard>` lists the SHA-256 digests of
+the model and capture compilers in that order. The builds must agree across shards.
 The CI artifact is named `phase29-<run_id>-<run_attempt>`. Extract it under
 `.build/phase29-ci/` to follow the evidence paths. Its `ledger.json` joins the logs
 and retained reports with [accept.py](accept.py). The join checks the checker identity,
@@ -157,7 +163,7 @@ The separate AArch64 `arm-new` and `arm-wrong` captures with `new.again` and `wr
 also have a proof and refutation respectively. Their bytes differ from the later frozen arm pair.
 They supply no replay credit for those hashes. The regression scope is AMDGPU.
 
-For 29D11, `test_float_release.Production.test_passes_and_demonstrations` checks the seeds
+For 29D11, `test_float_release.Production.test_passes_and_demonstrations` checks the seeds and both sides of each pair
 with `GMIR_LLC`. The compiler pinned by `GMIR_TEST_FLOAT_LLC` reproduces the actual pass
 outputs and verifies both sides, including the mutants. The test compares the bytes to the frozen
 hashes and the verdicts to the recorded expectations. It runs a separate strict replay for
@@ -188,7 +194,9 @@ No speedup or percentile follows from them.
 `test_float_release.Production.test_workload_and_cost` runs in the serial part of the matrix.
 The [compressed fixture](workload.json.xz) is XZ-compressed JSON. It contains the 162
 unchanged LLVM AMDGPU snapshots from `corpus5`, their predecessor hashes and comparison
-fields, the run counters and the small integer inputs. The paths in the LLVM module
+fields, the run counters and the small integer inputs. The separate `history` field preserves
+the original 29D04 report. The vector tests check its hash, counterexample and both snapshot hashes.
+The paths in the LLVM module
 headers are literal capture bytes. No checkout at those paths is required.
 The test checks the fixture digest, uses the existing measurement and comparison programs
 and requires a strict replay for each output with evidence. See `measurements/changes.csv`
@@ -250,9 +258,13 @@ The original register remains unchanged.
 | F29-151 | The workflow archives the index and underlying evidence in one artifact. | [CI](../../.github/workflows/ci.yml) retains the data by run and attempt. CI pending. |
 | F29-152 | Recorded the narrow `guarded_phi` gap in `openForms`. | `test_region_convert.Contexts.test_a_guarded_trip_has_no_wrong_verdict` checks `route-mismatch`. |
 
-The focused [frame method](../../tests/test_memory.py) passed on this patch. Each memory claim
-assumes no interference by another agent. The v2 schema now accepts the same specific
-`readExtent` value as v1, so a conditional refutation can name its alignment assumption.
+On this stage base the focused [frame method](../../tests/test_memory.py) produced eight refutations,
+one proof and one UNKNOWN. Strict replay accepted the ten records and rejected the altered
+source-only tail. The log is `.build/phase29/Release-merge2-frame.log`.
+The integer search, its shared-tail retry and the FP search require defined physical live-ins.
+Both the original and padded refutations use the same witness under `EntryContract.Holds`.
+Each memory claim assumes no interference by another agent. The v2 schema on the stage base
+already accepts `readExtent` for the alignment assumption.
 The contract and proof of the original pair retain the declared object sizes.
 Normally the additional kernel check requires all source executions to return with the
 incomplete tail removed. For identical stated accesses with a returning target, the

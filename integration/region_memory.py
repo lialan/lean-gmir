@@ -1432,8 +1432,8 @@ def extent_lines(sides, memory, inputs, witness, traps):
                     "theorem fullBlocks : (oldStated.flatten.all fun row => match row.1.place with"
                     " | .space _ => true | .frame k _ => match padded.frames[k]? with"
                     " | none => false | some f => f.size % row.1.align == 0) = true := " + DECIDE,
-                    f"theorem extent : {old}.RefutedIdle padded {new} := "
-                    f"FPMemoryProgram.refuted_of_refutes (w := witness) (trap := false) {DECIDE}"])
+                    f"theorem extent : {old}.RefutedIdleOn padded {new} (EntryContract.Holds inputs) := "
+                    f"FPMemoryProgram.refutedOn_of_refutes (w := witness) (trap := false) legal {DECIDE}"])
     else:
         out.extend([f"def restricted : MemoryContract := {lean_contract(dict(memory, frames=frames))}",
                     f"theorem extent : {old}.returnsWithin restricted witness = true := {DECIDE}"])
@@ -1609,7 +1609,8 @@ def render_refutation(graphs, inputs, ends, witness, request):
         require("through" not in witness, "memory witness")
         claim = statement(memory, "RefutedIdle", "FPMemoryProgram")
         return "\n".join([*HEAD, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
-                          *binding, *extent, region_float_memory.refutation(traps), "end Memory", TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
+                          *binding, *extent, region_float_memory.refutation(traps), "end Memory",
+                          TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     source, more = between(witness["through"], graphs, sides, memory, request, bool(ranges)) if "through" in witness \
         else (sides["old"], [])

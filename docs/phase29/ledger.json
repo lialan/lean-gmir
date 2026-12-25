@@ -4497,10 +4497,10 @@
   "index": "docs/phase29/acceptance.md"
  },
  "release": {
-  "stageBase": "e828a9de8886b94a0ae644cf48e0cb7bb0cc3df1",
+  "stageBase": "46559b6a3a8346329d2f376d517ccc43d2e6aedf",
   "publishedTrunk": "fb9ab88c438166e2331d4cbee427531ddc395bcb",
   "previousRelease": "d38b839772fdbca164bf436d075e31f25f0144ea",
-  "checkerDeps": "a0eae022550edaefa4aa68286194121e43292c756761e4590f073c737fb9167d",
+  "checkerDeps": "3626e106866a892f33641fae49f10e962333fe0eaaa1e4d17bacf4cec4f281c1",
   "decision": "BLOCKED",
   "ciArtifact": "phase29-<run_id>-<run_attempt>/ledger.json",
   "ci": "CI pending",
