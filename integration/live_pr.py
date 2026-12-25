@@ -165,7 +165,7 @@ def extract(name, lines, prefix):
     return list(normalize(before)), list(normalize(expected(lines, prefix, name)))
 
 
-def pipeline(run):
+def pipeline(run, text=""):
     # We only read the expectation here. Do not translate pipelines for llc.
     args = gisel.options(re.sub(r"(?<!\S)--?passes(?==|\s)", "-run-pass", run), mir=True)
     tail = shlex.split(run.partition("|")[2])
@@ -176,19 +176,30 @@ def pipeline(run):
         m = re.fullmatch(r"--?check-prefix(es)?=([\w-]+(?:,[\w-]+)*)", flags[0])
         require(len(flags) == 1 and m and (m[1] or "," not in m[2]), "invalid check prefixes")
         prefix = m[2]
-    triple = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
+    triples = [x.split("=")[1] for x in args if x.startswith("-mtriple=")]
+    require(len(triples) <= 1, "conflicting target triples")
+    triple = triples[0] if triples else ""
     arch = triple.partition("-")[0]
     layout = {"aarch64_be": "E", "aarch64": "e", "arm64": "e",
               "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch, "")
     banked = "-run-pass=instruction-select" in args
     if banked:
-        require(sum(x.startswith("-mtriple=") for x in args) == 1, "expected one target triple")
+        require(triple, "expected one target triple")
         if arch in ("mips", "mipsel"):
             require([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r2"]
                     and not any(x.startswith("-mattr=") for x in args), "expected MIPS32r2")
         else:
             require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
             require(not any("-neon" in x for x in args), "NEON disabled")
+    else:
+        fields = gisel.target_fields(text)
+        embedded = fields["triple"].partition("-")[0]
+        require(not embedded or not arch or embedded == arch, "conflicting target architectures")
+        triple = triple or fields["triple"]
+        if fields["layout"]:
+            require(not layout or gisel.byte_order(layout) == gisel.byte_order(fields["layout"]),
+                    "conflicting target byte order")
+            layout = fields["layout"]
     return prefix, triple, layout, banked
 
 
@@ -234,7 +245,7 @@ def analyze(item, text, directory, cache):
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
         try:
-            prefix, triple, layout, banked = pipeline(command)
+            prefix, triple, layout, banked = pipeline(command, text)
             functions = changed_functions(item, text, banked=banked)
             require(functions, "no changed MIR functions")
         except ValueError as e:

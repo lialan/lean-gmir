@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
-from slices import check_p0_layout, check_vector_indices, lower_instructions, memory_change, project
+from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
 from worker import BIN, require
 from verdict import summary
@@ -360,8 +360,14 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
             info["expanded"] = dict(triple=triple, base=before, head=after)
         if any(cfg):
             info["controlFlow"] = "acyclic guarded returns"
-        if not little and any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
-            raise Unsupported("unknown or big-endian bitcast")
+        if any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
+            # Without a layout the AMDGPU architecture establishes only lane order.
+            # Do not use this inference for pointer sizes or memory splitting.
+            amdgpu = fixture and is_amdgpu(triple.partition("-")[0])
+            if not little and not (amdgpu and not layout):
+                raise Unsupported("unknown or big-endian bitcast")
+            if amdgpu:
+                info["byteOrderSource"] = "DataLayout" if layout else "little-endian AMDGPU triple " + triple
     except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
     if forward and info.get("unchanged") and not (before or after):

@@ -206,6 +206,39 @@ class LivePR(unittest.TestCase):
                              [{"PROVED": 1}, {"PROVED": 1}, {"REFUTED": 1}])
             self.assertEqual(data["uniqueDirections"], 2)
 
+    def test_bitcast_byte_order(self):
+        def compare(triple, header=""):
+            text = MIR.replace("aarch64", triple).replace("    %y:_(i32) = G_ADD %x, i32 0",
+                "    %v:_(<2 x i16>) = G_BITCAST %x\n    %y:_(i32) = G_BITCAST %v")
+            if header:
+                text = text.replace("---\n", "--- |\n  " + header + "\n...\n---\n")
+            run, = live_pr.analyze(FILE, text, None, {})
+            return run["functions"].get("identity", run)
+
+        for triple in ("amdgcn-amd-amdhsa", "amdgpu8.03-mesa-mesa3d"):
+            with self.subTest(triple=triple):
+                row = compare(triple)
+                self.assertEqual(row["status"], "PENDING")
+                self.assertIn(triple, row["boundary"]["byteOrderSource"])
+                self.assertIn("G_BITCAST", row["obligation"])
+                row = compare(triple, 'target datalayout = "e-p:64:64"')
+                self.assertEqual(row["boundary"]["byteOrderSource"], "DataLayout")
+        for triple, header in [("unknown", ""), ("amdgpuBad", ""), ("amdgcn", 'target datalayout = "E"'),
+                               ("amdgcn", 'target datalayout = "e-E"'),
+                               ("amdgcn", 'target triple = "aarch64"'),
+                               ("amdgcn -mtriple=aarch64", "")]:
+            with self.subTest(triple=triple, header=header):
+                row = compare(triple, header)
+                self.assertEqual(row["status"], "UNSUPPORTED")
+                self.assertRegex(row["reason"], "bitcast|conflict|triple")
+
+    def test_amdgpu_byte_order_does_not_supply_pointer_layout(self):
+        src = ["bb.0:", "%a:_(i64) = COPY $x0", "%p:_(p0) = G_INTTOPTR %a",
+               "%b:_(i64) = G_PTRTOINT %p", "$x0 = COPY %b(i64)"]
+        dst = src[:2] + ["$x0 = COPY %a(i64)"]
+        row = gisel.compare(src, dst, None, {}, False, "", triple="amdgcn", fixture=True)
+        self.assertIn("missing DataLayout", row["reason"])
+
     def test_memory_options(self):
         for option in ("amdgpu-memcpy-loop-unroll", "mem-intrinsic-expand-size"):
             line = f"llc -global-isel %s -{option}="

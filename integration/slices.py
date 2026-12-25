@@ -336,6 +336,10 @@ def check_vector_indices(lines, triple):
             check_vector_index(triple, ty)
 
 
+def is_amdgpu(arch):
+    return re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", arch) is not None
+
+
 def lower_instructions(lines, triple):
     """Expand target instructions only when the dump identifies the target."""
     check_vector_indices(lines, triple)
@@ -348,7 +352,7 @@ def lower_instructions(lines, triple):
             if target[1] == "G_ORC_B":
                 check(arch in ("riscv32", "riscv64"), "expected RISC-V triple")
             else:
-                check(re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", arch), "expected AMDGPU triple")
+                check(is_amdgpu(arch), "expected AMDGPU triple")
             expanded.append(target[1])
         elif m := re.fullmatch(rf"({REGISTER}):_\((<\d+ x [is](8|16|32|64)>)\) = "
                              rf"G_V([AL])SHR ({REGISTER})(?:\(\2\))?, (\d+)", line):
@@ -360,7 +364,7 @@ def lower_instructions(lines, triple):
         elif m := re.fullmatch(rf"({REGISTER}):_\(([fs]32)\) = G_AMDGPU_CVT_F32_UBYTE([0-3]) "
                                rf"({REGISTER})(?:\([is]32\))?", line):
             reg, ty, byte, value = m.groups()
-            check(re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", arch), "expected AMDGPU triple")
+            check(is_amdgpu(arch), "expected AMDGPU triple")
             code.append(f"{tmp}:_(i32) = G_UBFX {value}, i32 {8*int(byte)}, i32 8")
             line = f"{reg}:_({ty}) = G_UITOFP {tmp}"
             expanded.append("G_AMDGPU_CVT_F32_UBYTE"+byte)
