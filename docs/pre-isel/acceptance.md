@@ -52,10 +52,10 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 
 ### Evidence still required
 
-* **Coverage fails under the current contract.** Even the [restricted subsets](limitations.md#what-still-prevents-release)
-  exceed the respective miss budgets by 373, 36, 14 and 1. An observation
-  policy decision is necessary before all four targets can be attainable.
-  Keep all inputs, thresholds, refusals and full-function obligations.
+* **Coverage fails under the current contract.** At least **388 distinct primary
+  rows** would need decisions within the [unobservable or prohibited subsets](limitations.md#what-still-prevents-release),
+  even if every other row were decided. The observation rule requires a user
+  decision. H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
   is G1-R at K=6107. The original CI check omits G1–J2 and wide-P. Require
@@ -63,6 +63,8 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   the MAD sum and carry, and a real pass proof for every opcode. The
   [local fixture check](report-H.md#reproduce-the-addendum-pass-inputs)
   reproduced all 12 real addendum pairs byte for byte. CI proved two of them.
+  Only [three primary changes](limitations.md#addendum-operations-in-the-primary-benchmark)
+  contain an addendum opcode and have recorded observations on both sides.
 * **Regression fails.** [The two load changes and peak RSS increase](limitations.md#failed-regression-and-missing-evidence)
   require a reviewed resolution and a successful matrix on the candidate.
   The separate MIR identity and evidence repair has no accepted result here.

@@ -160,6 +160,17 @@ For memory include `ordered LDS` and `update.dpp` as well. The pass is the
 third component of the primary ID. The markers describe existing inputs only.
 Each row remains in the denominator.
 
+The four limits cover **590 distinct primary changes**. The integer, exact FP
+and memory subsets here are pairwise disjoint. They need at least
+373 + 14 + 1 = **388 distinct decisions** inside those subsets even if every
+other comparison succeeds. All 106 vector rows already occur in those three
+subsets (89, 15 and 2 respectively). With only 43 integer misses allowed,
+at least 46 of the 89 integer vectors would have to be decided. This already
+exceeds the vector deficit of 36. Adding 36 again would double count.
+These are necessary conditions, with no credit for an empty observation
+or a prohibited effect. The open question is what full function behavior
+can legitimately be compared for a fixture with no output such as K=791.
+
 There are also **2,058 undecided primary changes with observations on both sides**.
 The following counts use the two nonempty observation lists in the post-Close
 table. A printed observation alone cannot establish a valid contract or make a
@@ -345,6 +356,28 @@ matching multiply. An opcode change alone would leave its premise unjustified.
 For J1 inspect the low 64 bits of the sum, for J2 the zero-extended carry,
 and for K=6151 the complete s96 product with three MAD instructions.
 An accepted local replay at any of these sites cannot satisfy the whole function.
+
+### Addendum operations in the primary benchmark
+
+Across both endpoints, 17 primary changes contain an operation from G1–J2.
+All 17 are integer cases and report UNSUPPORTED in both runs. The
+[target opcode rows](metrics-H.tsv) count 12 changes containing unsigned MAD
+and three containing each scalar multiply, with K=4761 in two counts.
+No primary change uses
+the four ternary min/max opcodes or the packed conversion.
+
+| Primary K | What the frozen comparison requires |
+| --- | --- |
+| 2614 | The s96 product ends at a physical COPY. The separate `wide-P` companion adds an explicit `S_ENDPGM` observation. Both have three MADs. |
+| 3656, 3657 | One multiplicand is sign-extended or zero-extended from s32. The other is `i64 12345`. The proof must establish the extension property of the constant too. I2-P and I1-P instead have two explicit extensions. |
+| 4664–4673, 4756–4757, 4760–4761 | Neither side has an observation. Twelve stop at `no observable output`. K=4670 and 4672 report a live-in problem first. |
+
+Only the first three comparisons replayed a ValueSlice. K=4761 lowers
+`G_AMDGPU_S_MUL_U64_U32` to a MAD after truncating two s64 register inputs.
+The inputs supply no explicit zero extensions. Its second MAD result is
+i32, outside the frozen s1 signature. Keep that shape distinct from J2.
+The historical multiplies K=5898–5899 report an architecture mismatch.
+Neither the historical controls nor the addendum cases enter primary coverage.
 
 ## Failed regression and missing evidence
 

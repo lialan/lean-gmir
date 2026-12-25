@@ -1171,6 +1171,15 @@
       }
     }
   },
+  "primaryObservationLimits": {
+    "distinctFilteredRows": 590,
+    "minimumDistinctDecisionsRequiredWithinLimits": 388,
+    "fixedVectorOverlap": {
+      "integer": 89,
+      "exact-fp": 15,
+      "ordinary-memory-pointer": 2
+    }
+  },
   "comparison": {
     "postGToPostClose": {
       "UNSUPPORTED -> UNSUPPORTED": 2876,
@@ -1267,6 +1276,11 @@
   },
   "expandedOpcodeBatch": {
     "state": "FAIL",
+    "primaryChangesWithAddendumOpcodes": {
+      "distinctRows": 17,
+      "bothObservationLists": [2614, 3656, 3657],
+      "emptyObservationLists": [4664, 4665, 4666, 4667, 4668, 4669, 4670, 4671, 4672, 4673, 4756, 4757, 4760, 4761]
+    },
     "localAddendumFixtures": {
       "source": "docs/gfx1250/cases.json",
       "compiler": "compiler.llc",

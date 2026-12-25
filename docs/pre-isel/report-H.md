@@ -296,6 +296,18 @@ for scope, percent in ledger["targetPercent"].items():
     assert blocked == row["unobservableOrProhibited"] and n - minimum == row["allowedMisses"]
     assert blocked - (n - minimum) == row["minimumExcessMisses"] > 0
 
+# Count overlapping rows only once in the lower bound.
+bound = record["primaryObservationLimits"]
+sets = {s: {k for k in limits if s in after[k]["scopes"]} for s in ledger["targetPercent"]}
+vectors = sets.pop("fixed-vector")
+union = set.union(*sets.values())
+assert len(union) == sum(map(len, sets.values())) == bound["distinctFilteredRows"]
+assert vectors <= union
+assert {s: len(rows & vectors) for s, rows in sets.items()} == bound["fixedVectorOverlap"]
+targets = record["targets"]
+assert len(vectors & sets["integer"]) - targets["integer"]["allowedMisses"] >= targets["fixed-vector"]["minimumExcessMisses"]
+assert sum(targets[s]["minimumExcessMisses"] for s in sets) == bound["minimumDistinctDecisionsRequiredWithinLimits"]
+
 # Score all frozen core and companion obligations, independently of summary.packageC.
 cases = b.OPCODES["cases"] + b.OPCODES["companions"]
 pairs = {x["id"]: x for x in cases}
@@ -328,6 +340,17 @@ for r in after:
         real[pair["opcode"]].append(name)
 assert duties.keys() == pairs.keys()
 batch = record["expandedOpcodeBatch"]
+addendum = {x["opcode"] for x in b.OPCODES["cases"] if x["id"][0] in "GHIJ"}
+primary = batch["primaryChangesWithAddendumOpcodes"]
+assert len(addendum) == 8
+for rows in tables:
+    hits = {k: r for k, r in enumerate(rows) if r["population"] in ledger["primary"] and r["group"] == "changed"
+            and any(i["opcode"] in addendum for s in p.SIDES for i in r[s]["instructions"])}
+    assert len(hits) == primary["distinctRows"]
+    assert all(r["scopes"] == ["integer"] and r["verdict"] == "UNSUPPORTED" for r in hits.values())
+    assert [k for k, r in hits.items() if all(r[s]["observations"] for s in p.SIDES)] == primary["bothObservationLists"]
+    assert [k for k, r in hits.items() if not any(r[s]["observations"] for s in p.SIDES)] == primary["emptyObservationLists"]
+    assert [k for k, r in hits.items() if r["scope"] == "ValueSlice" and r["replay"] == "ACCEPTED"] == primary["bothObservationLists"]
 core_rows = [r for r in after if r["population"] == "opcode-cases"]
 boundaries = [r for r in core_rows if r["refusal"]]
 assert Counter(r["verdict"] for r in core_rows) == batch["observed"]["coreVerdicts"]
