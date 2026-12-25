@@ -436,6 +436,11 @@ The 1,541 distinct function contract hashes after G and 1,607 after Close
 have an empty intersection, even allowing matches at different indices.
 Repeated inputs within a run establish no cache hit or proof reuse.
 
+At K=5712 both strict replays took 2,900 ms and reported REFUTED for
+`ushlsat_and_2`. The two `ClaimContractHash` columns in the [function table](functions-H.tsv)
+start with `8c926f31` and `43f0f332`. This retained result illustrates why
+even a matching verdict, input pair and replay cost cannot establish contract identity.
+
 The [reproduction script](report-H.md#regenerate-the-two-tables) resolves each
 original opcode and intrinsic ID against the H trunk registry on both endpoints.
 All 1,547 common decisions changed contract hash, including all three groups below.

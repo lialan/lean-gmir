@@ -376,6 +376,7 @@
           }
         }
       },
+      "claimReplaySumMs": 5681790,
       "strictReplay": {
         "PROVED": 1496,
         "REFUTED": 51
@@ -868,6 +869,7 @@
           }
         }
       },
+      "claimReplaySumMs": 5958940,
       "strictReplay": {
         "PROVED": 1562,
         "REFUTED": 51
@@ -1563,7 +1565,7 @@
     "unpublishedRepair": "51713299854"
   },
   "derivedSHA256": {
-    "functions-H.tsv": "2a98b8a4cb4fddc8efa3cb46dbc33b4eb93f7c1744eaa499e9a25d2975e81607",
+    "functions-H.tsv": "60138768e54321f38b9a987b42a39c73fb9572bb6e4ba2e3281aae3c66853176",
     "metrics-H.tsv": "b2520e20cf467b166dbf90b89b5ca687018ab5c75c29ec053212c01ee508e4d3"
   },
   "schema": "PreISelBenchmark/v1",

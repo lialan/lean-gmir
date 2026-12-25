@@ -50,6 +50,11 @@ PY
   `postGScope` and `postGReplay` give the earlier evidence level and replay outcome.
   Compare `postGFirstBlocker` with `firstBlocker` to find diagnostic changes
   even when the verdict held. No change is hidden by shortening FP diagnostics.
+  The final two groups of columns give the post-G and post-Close command
+  costs for each K, including rejected replay attempts. Each group includes
+  the full contract digest for a function decision. A dash in a
+  `ClaimContractHash` column means there is no function decision in that run.
+  A slice or unchanged result can still have a contract.
   `filters` lists the frozen scope memberships. `observationSides` counts endpoints
   with a nonempty printed observation list after Close, including ordered effects.
   It cannot establish a valid contract. `observationLimit` marks the primary
@@ -93,6 +98,45 @@ PY
   and `claimReplay` takes only strict replays of function claims. Rejections on
   nonclaims are counted in `replayRejected`. No row is skipped and neither table
   contains a tool error. Times include startup and cannot be added across overlapping keys.
+
+## Check replay costs and contract hashes
+
+With only the repository, check the [function table](functions-H.tsv) against
+the [release ledger](results-H.json). Count repeated pass boundaries separately
+for cost and once per distinct digest for the intersection. This checks the
+reported measurements. Reconstructing the propositions still requires the
+[raw evidence](limitations.md#contract-identity).
+
+```bash
+python3.13 -B -S - <<'PY'
+from collections import Counter
+from pathlib import Path
+import csv, json
+
+docs = Path("docs/pre-isel")
+h = json.loads((docs / "results-H.json").read_bytes())
+identity = h["comparison"]["inputAndContractIdentity"]
+with (docs / "functions-H.tsv").open() as stream:
+    rows = list(csv.DictReader(stream, delimiter="\t"))
+assert [int(r["K"]) for r in rows] == list(range(h["functions"]))
+hashes = {}
+for run, replay in (("postG", "postGReplay"), ("postClose", "replay")):
+    key = run + "ClaimContractHash"
+    claims = [r for r in rows if r[run] in ("PROVED", "REFUTED")]
+    assert all((r[key] != "-") == (r[run] in ("PROVED", "REFUTED")) for r in rows)
+    assert all(r[replay] == "ACCEPTED" and len(r[key]) == 64 for r in claims)
+    assert Counter(r[run] for r in claims) == h["measurement"][run]["strictReplay"]
+    hashes[run] = {r[key] for r in claims}
+    assert len(hashes[run]) == identity["distinctFunctionContractHashes"][run]
+    elapsed = sum(int(r[run + "ReplayMs"]) for r in claims)
+    assert elapsed == h["measurement"][run]["claimReplaySumMs"]
+    print(run, len(claims), elapsed, "ms")
+assert len(hashes["postG"] & hashes["postClose"]) == identity["sharedFunctionContractHashes"] == 0
+PY
+```
+
+Post-G gives 1,547 claims and 5,681,790 ms of strict replay.
+Post-Close gives 1,613 claims and 5,958,940 ms.
 
 ## Regenerate the two tables
 
@@ -180,6 +224,7 @@ for label in ("postG", "postClose"):
     assert Counter(r["replay"] for r in rows) == run["replay"]
     assert len(ledger["retained"]) == run["retained"]
     assert Counter(r["verdict"] for r in rows if r["verdict"] in b.DECISIONS) == run["strictReplay"]
+    assert sum(r["replayMs"] for r in rows if r["verdict"] in b.DECISIONS) == run["claimReplaySumMs"]
     assert by_expectation == record["comparison"]["functionClaimsByFrozenExpectation"][label]
     named = record["comparison"]["functionClaimsByReportedAssumptions"]
     assert Counter(tuple(r["assumptions"]) for r in rows if r["verdict"] in b.DECISIONS) == {
@@ -587,12 +632,14 @@ assert [r["origin"] for r in after if r["population"] in ("opcode-cases", "opcod
 workloads = {"phase27": integer.SETS["amdgpu-legalizer"][2]["legalizer"],
              "phase28": {x["name"] for x in memory.registry()}}
 groups = defaultdict(list)
+fields = ("VerifyMs", "VerifyPeakKiB", "ReplayMs", "ReplayPeakKiB", "ClaimContractHash")
 with (out / "functions-H.tsv").open("w") as stream:
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
     writer.writerow(["K", "id", "group", "archive", "expected", "postG", "postClose", "scope",
                      "contract", "replay", "cause", "firstBlocker", "opcodeDuty",
                      "filters", "observationSides", "postGScope", "postGReplay",
-                     "postGFirstBlocker", "observationLimit"])
+                     "postGFirstBlocker", "observationLimit",
+                     *(run + field for run in ("postG", "postClose") for field in fields)])
     for k, (x, y) in enumerate(zip(before, after, strict=True)):
         pop = y["population"]
         archived = history[y["origin"], y["function"]] if pop == "history" else "-"
@@ -606,7 +653,10 @@ with (out / "functions-H.tsv").open("w") as stream:
                          y.get("undecidedCause", "-"), reason,
                          duties[y["origin"]] if pop in ("opcode-cases", "opcode-companions") else "-",
                          ",".join(y["scopes"]) or "-", sum(bool(y[s]["observations"]) for s in p.SIDES),
-                         x["scope"] or "-", x["replay"], prior, limits.get(k, "-")])
+                         x["scope"] or "-", x["replay"], prior, limits.get(k, "-"),
+                         *(value for row in (x, y) for value in (
+                             row["verifyMs"], row["verifyPeakKiB"], row["replayMs"], row["replayPeakKiB"],
+                             row["contractHash"] if row["verdict"] in b.DECISIONS else "-"))])
         populations = [pop]
         if pop in ledger["primary"]:
             populations.append("gfx1250")

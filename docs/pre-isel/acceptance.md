@@ -178,6 +178,9 @@ and give each nonempty filter beside the unfiltered denominator and numerator.
 For each key the table also separates unchanged, invalid and noncomparable
 inputs from changes, and reports costs for common and newly decided changes.
 The [method](report-H.md) defines key membership, missing values and timing.
+The [function table](functions-H.tsv) retains both command costs and the
+contract hash of each function decision in each run. The [offline check](report-H.md#check-replay-costs-and-contract-hashes)
+reconciles claim counts and replay times without the CI archives.
 The 11,602 rows form 5,801 post-G and post-Close pairs with matching
 denominators. These include 229 pass pairs, 2,269 family pairs, 328 target
 opcode pairs, 2,797 type pairs, 111 shape pairs and 67 population totals
@@ -193,11 +196,13 @@ Sums span parallel workers. The median averages the middle pair and p95 uses nea
 | Post-Close verify, primary changed | 4,098 | 18,281,260 | 390 | 10,840 | 11,353,644 |
 | Post-G replay, primary changed | 4,098 | 5,609,730 | 300 | 3,940 | 11,350,208 |
 | Post-Close replay, primary changed | 4,098 | 5,901,410 | 300 | 3,900 | 11,352,840 |
+| Post-G replay, primary claims only | 1,238 | 4,748,600 | 2,930 | 5,280 | 11,350,208 |
 | Post-Close replay, primary claims only | 1,301 | 5,001,650 | 3,020 | 5,220 | 11,352,840 |
 | Post-G verify, all rows | 6,243 | 28,889,980 | 360 | 9,040 | 11,348,768 |
 | Post-Close verify, all rows | 6,243 | 20,993,760 | 350 | 8,990 | 11,353,644 |
 | Post-G replay, all rows | 6,243 | 7,083,840 | 290 | 3,830 | 11,350,208 |
 | Post-Close replay, all rows | 6,243 | 7,408,870 | 290 | 3,790 | 11,352,840 |
+| Post-G replay, all claims only | 1,547 | 5,681,790 | 2,940 | 5,050 | 11,350,208 |
 | Post-Close replay, all claims only | 1,613 | 5,958,940 | 3,020 | 5,060 | 11,352,840 |
 | Post-Close verify, newly decided rows | 66 | 535,610 | 4,960 | 9,490 | 1,678,264 |
 
