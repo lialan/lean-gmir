@@ -15,6 +15,7 @@
       "evidence": [
         "tests/test_semantic_profiles.py"
       ],
+      "audit": "Profiles.test_all_entries_and_resealed_profiles compares pass, diff, offline and replay on the same bytes.",
       "expected": "Versioned comparison, reconstruction and rejection of forged profiles"
     },
     {
@@ -25,8 +26,11 @@
       "evidence": [
         "docs/phase210/entry-contract.md",
         "docs/phase210/withdrawn.md",
-        "tests/test_entry_contract.py"
+        "tests/test_entry_contract.py",
+        "integration/region_replay.py#entry_origins",
+        "GMIR/EntryContract.lean#EntryContract.nonempty"
       ],
+      "audit": "Generation and replay share project and interface. The physical origin exception in F20-070 affects both.",
       "expected": "One entry domain for proof, refutation, composition and replay"
     },
     {
@@ -39,6 +43,7 @@
         "tests/test_store_packing.py#Production.test_gfx1250",
         "tests/test_store_packing.py#Production.test_control_verdicts"
       ],
+      "audit": "Production.check_group requires the exact restricted memory theorem or its negation for all nine functions.",
       "expected": "Prove three real stores and refute wrong packs"
     },
     {
@@ -51,6 +56,7 @@
         "tests/test_edge_contract.py",
         "tests/RegionEdgeContract.lean"
       ],
+      "audit": "The edge tests include distinct loop duties, predecessor-sensitive transfers and deletion of a required Lean proof.",
       "expected": "Transfer justified premises across regions, PHIs and loops"
     },
     {
@@ -66,6 +72,7 @@
         "integration/region_replay.py#replay_directory",
         "tests/test_selected.py"
       ],
+      "audit": "Production.test_lowering uses instruction-select output. The separate ISA check uses the final e32 word.",
       "expected": "One real instruction with mapping, EXEC and side effects"
     },
     {
@@ -77,8 +84,11 @@
         "tests/matrix.py",
         ".github/workflows/ci.yml",
         "tests/test_profile_acceptance.py",
-        "tests/no_fuzzing.py"
+        "tests/no_fuzzing.py",
+        "docs/phase210/acceptance.md",
+        "docs/zero-fuzzing.md"
       ],
+      "audit": "The matrix includes History and Batches. Open Phase 2.10 findings block Release independently of CI.",
       "expected": "Regression, certificate isolation, timings and formal discovery"
     },
     {
@@ -90,6 +100,7 @@
         "region-core/python/region_core/profiles.py#representation",
         "region-core/schema/ComparisonContract.v2.json#Representation"
       ],
+      "audit": "representation checks five Boolean stage properties on each endpoint. Register spelling alone is insufficient.",
       "expected": "Representation and stage"
     },
     {
@@ -101,6 +112,7 @@
         "integration/region_graph.py#build_profile",
         "region-core/schema/TargetProfile.v1.json"
       ],
+      "audit": "build_profile retains layout and machine provenance. The selected adapter pins gfx1250 Wave32 and the physical COPY ABI.",
       "expected": "Machine, layout, ABI and provenance"
     },
     {
@@ -112,6 +124,7 @@
         "region-core/python/region_core/profiles.py#resolve",
         "region-core/schema/ComparisonContract.v2.json#SemanticProfile"
       ],
+      "audit": "resolve fixes gmir-v1 or selected-v1 separately for each side before the search.",
       "expected": "Execution semantics on each side"
     },
     {
@@ -123,6 +136,7 @@
         "region-core/python/region_core/contract.py#interface",
         "region-core/python/region_core/contract.py#build"
       ],
+      "audit": "interface takes the union of reads and checks ordered exits. The selected contract also preserves the incoming frame.",
       "expected": "Input relation, states, direction and observations"
     },
     {
@@ -134,6 +148,7 @@
         "region-core/schema/ComparisonContract.v2.json#ProofFragment",
         "tests/test_semantic_profiles.py#Profiles.test_refutation_and_budget"
       ],
+      "audit": "Changing the chunk budget preserves the contract. An expression and a loop can share semantics with distinct fragments.",
       "expected": "Independent proof fragment"
     },
     {
@@ -145,6 +160,7 @@
         "tests/test_semantic_profiles.py",
         "tests/test_refinement.py"
       ],
+      "audit": "The forward statement is new_refines_old. An equivalence claim needs both directions on the same domain.",
       "expected": "GMIR to GMIR with shared inputs and directed refinement"
     },
     {
@@ -159,6 +175,7 @@
         "integration/gisel.py#queue_pair",
         "tests/test_selected.py#test_lowering"
       ],
+      "audit": "Entry relates every admissible source to a concrete frame. Lowering uses the logical return of an unflagged i32 add.",
       "expected": "GMIR to Machine via ABI and register mapping"
     },
     {
@@ -172,6 +189,7 @@
         "GMIR/Machine/Selected.lean#Preserved",
         "tests/test_selected.py#test_rename_and_wrong_output"
       ],
+      "audit": "Preserved compares the complete returned states of two selected SSA blocks. It permits distinct temporary IDs.",
       "expected": "Machine to Machine with observable state and effects"
     },
     {
@@ -181,8 +199,11 @@
       "state": "checked",
       "evidence": [
         "region-core/python/region_core/profiles.py#representation",
-        "tests/test_semantic_profiles.py#Profiles.test_invalid_stages"
+        "tests/test_semantic_profiles.py#Profiles.test_invalid_stages",
+        "region-core/python/region_core/storage.py#shared_inputs",
+        "integration/families/_selected.py#decode"
       ],
+      "audit": "Storage checks reject overlapping views with no mapping. Selected COPYs require whole VGPRs.",
       "expected": "Representation-specific registers and aliases",
       "scope": "GMIR column. Selected SSA add and unchanged frame only in F. Post-RA is outside the importer."
     },
@@ -193,8 +214,11 @@
       "state": "integrated",
       "evidence": [
         "region-core/python/region_core/profiles.py",
-        "tests/test_semantic_profiles.py"
+        "tests/test_semantic_profiles.py",
+        "region-core/python/region_core/contract.py#origin",
+        "tests/test_entry_contract.py#Entry.test_repeated_physical_use"
       ],
+      "audit": "A physical entry supplies shared defined bits until redefinition. The current prefix test misses real aperture names.",
       "expected": "Ordinary physical live-ins fixed until definition"
     },
     {
@@ -204,8 +228,10 @@
       "state": "integrated",
       "evidence": [
         "tests/test_symbolic.py",
-        "tests/test_choice_production.py"
+        "tests/test_choice_production.py",
+        "integration/families/_selected.py#decode"
       ],
+      "audit": "GMIR retains choices and poison. Selected inputs are bits and the decoder refuses undef uses.",
       "expected": "Distinguish poison and undef from ISA bits"
     },
     {
@@ -220,6 +246,7 @@
         "integration/families/_selected.py#decode",
         "tests/test_selected.py#test_unsupported"
       ],
+      "audit": "The selected arithmetic rule covers a modulo-2^32 add. GMIR shift rules give no selected shift coverage.",
       "expected": "Instruction-specific integers and shifts"
     },
     {
@@ -230,8 +257,10 @@
       "evidence": [
         "GMIR/PackedStore.lean#Bytes.permits",
         "GMIR/PackedStore.lean#refines",
-        "tests/RegionPacking.lean"
+        "tests/RegionPacking.lean",
+        "GMIR/Bridge/MemoryMapping.lean"
       ],
+      "audit": "Bytes.permits checks the GMIR byte relation. Machine add preserves memory and performs no access.",
       "expected": "Prove mapping of memory bytes, spaces and permissions",
       "scope": "GMIR column. Selected SSA add and unchanged frame only in F. Post-RA is outside the importer."
     },
@@ -242,8 +271,10 @@
       "state": "checked",
       "evidence": [
         "region-core/python/region_core/profiles.py#resolve",
-        "GMIR/FPProgram.lean"
+        "GMIR/FPProgram.lean",
+        "tests/machine/IsaBridge.lean#project"
       ],
+      "audit": "FP environments remain quantified in GMIR. Integer add preserves MODE and gives no selected FP instruction proof.",
       "expected": "Flags, FP mode, rounding and denormals",
       "scope": "GMIR column. Selected SSA add and unchanged frame only in F. Post-RA is outside the importer."
     },
@@ -259,6 +290,7 @@
         "tests/test_selected.py#test_clobber",
         "tests/test_selected.py#test_decoder_gaps"
       ],
+      "audit": "The selected add requires implicit EXEC. The frame preserves VCC and SCC unless the explicit compare writes SCC.",
       "expected": "Model supported implicit uses and definitions of EXEC, VCC and SCC"
     },
     {
@@ -271,8 +303,11 @@
         "GMIR/Bridge/GMIRToMachine.lean#Refines",
         "region-core/lean/RegionCore/Behavior.lean#BehaviorRefines",
         "GMIR/Machine/Selected.lean#Lowering",
-        "GMIR/Machine/Selected.lean#Preserved"
+        "GMIR/Machine/Selected.lean#Preserved",
+        "GMIR/Bridge/GMIRToMachine.lean#inhabitedEntry",
+        "tests/machine/IsaBridge.lean#everyMask"
       ],
+      "audit": "BehaviorRefines quantifies over every target behavior. Entry coverage and everyMask prevent a vacuous add claim.",
       "expected": "Keep the behavior relation"
     },
     {
@@ -284,6 +319,7 @@
         "GMIR/EntryContract.lean",
         "GMIR/Total.lean"
       ],
+      "audit": "Restriction uses the physical predicate. Total also requires the other defined inputs and source termination.",
       "expected": "Keep Program.RefinesOn and source termination for total"
     },
     {
@@ -295,6 +331,7 @@
         "GMIR/Choice.lean",
         "GMIR/EntryContract.lean"
       ],
+      "audit": "The restriction lemma leaves choice quantification and repeated uses within one instruction intact.",
       "expected": "Keep quantified shared choices"
     },
     {
@@ -306,6 +343,7 @@
         "GMIR/MemoryProgram.lean",
         "GMIR/MemoryRefute.lean"
       ],
+      "audit": "MemoryProgram.RefinesOn conjoins the register predicate with C.Entry on one initial world.",
       "expected": "Register predicate inside the memory claim"
     },
     {
@@ -318,6 +356,7 @@
         "GMIR/FPRefute.lean",
         "GMIR/FPMemory.lean"
       ],
+      "audit": "FPProgram and FPMemoryProgram restrict the initial state inside the environment quantifier. Idle refutations keep their own quantifier.",
       "expected": "Entry predicate inside the FP environment and refutation"
     },
     {
@@ -330,6 +369,7 @@
         "region-core/schema/BoundaryBlock.v1.json",
         "tests/test_selected.py#test_lowering"
       ],
+      "audit": "The selected adapter decodes the complete single block. The generic representation check still refuses selection.",
       "expected": "Retain GMIR checks and add a separate target importer"
     },
     {
@@ -341,6 +381,7 @@
         "integration/region_graph.py#build_profile",
         "region-core/python/region_core/check.py#prepare"
       ],
+      "audit": "Both profile digests and the raw graph identities enter the contract. The compiler and model pin are separate.",
       "expected": "Preserve target and snapshot provenance"
     },
     {
@@ -350,8 +391,10 @@
       "state": "checked",
       "evidence": [
         "region-core/python/region_core/contract.py#interface",
-        "region-core/schema/ComparisonContract.v2.json"
+        "region-core/schema/ComparisonContract.v2.json",
+        "integration/region_replay.py#entry_origins"
       ],
+      "audit": "entry_origins uses the entry declarations and storage views. interface rejects missing or conflicting used origins.",
       "expected": "Origin-based inputs and admissibility"
     },
     {
@@ -365,6 +408,7 @@
         "tests/test_selected.py#test_resealed_gmir",
         "tests/test_selected.py#test_resealed_domain"
       ],
+      "audit": "prepare requires compatible machine headers, the registered direction and identical ordered SI_RETURN locations.",
       "expected": "Same-level compatibility and registered cross-level mapping"
     },
     {
@@ -375,8 +419,10 @@
       "evidence": [
         "integration/region_replay.py#project",
         "region-core/python/region_core/check.py#prepare",
-        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles"
+        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles",
+        "integration/families/_selected.py#prepare_evidence"
       ],
+      "audit": "Strict replay reconstructs both profiles and the contract before checking the submitted function evidence.",
       "expected": "Reconstruct from raw snapshots"
     },
     {
@@ -390,6 +436,7 @@
         "region-core/python/region_core/schema.py#check",
         "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles"
       ],
+      "audit": "ComparisonContract/v2 separates target semantics from targetCompatibility. Resolver and schema enforce the combination.",
       "expected": "One resolver and separate targetCompatibility"
     },
     {
@@ -400,6 +447,7 @@
       "evidence": [
         "tests/test_semantic_profiles.py#Profiles.test_invalid_stages"
       ],
+      "audit": "Invalid or missing stages get a reason. A missing comparable pair can be NO_COMPARABLE_GMIR. Neither case gives a theorem.",
       "expected": "Refuse unsupported, conflicting or missing stages including explicit requests"
     },
     {
@@ -411,6 +459,7 @@
         "tests/test_semantic_profiles.py#Profiles.test_cache_dependencies",
         "tests/test_semantic_profiles.py#Profiles.test_cache_across_stages"
       ],
+      "audit": "cache_domain omits graph positions and the proof fragment. The tests change semantic dependencies and verify cache separation.",
       "expected": "Bind profile, premises, ABI, register mapping, observations and models to contract and caches"
     },
     {
@@ -419,8 +468,10 @@
       "subject": "Preserve or refuse v1",
       "state": "checked",
       "evidence": [
-        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles"
+        "tests/test_semantic_profiles.py#Profiles.test_all_entries_and_resealed_profiles",
+        "tests/test_entry_contract.py#Entry.test_function_boundary"
       ],
+      "audit": "The legacy schema and the intermediate gmir-entry-v1 policy must both be refused by current strict replay.",
       "expected": "Refuse v1 evidence without upgrading"
     },
     {
@@ -432,6 +483,7 @@
         "region-core/python/region_core/contract.py",
         "tests/test_entry_contract.py"
       ],
+      "audit": "The two reads in Entry.test_repeated_physical_use share one admissible slot. See F20-070 for the aperture exception.",
       "expected": "Shared arbitrary fixed physical bits"
     },
     {
@@ -443,6 +495,7 @@
         "tests/RegionEntryContract.lean",
         "tests/test_entry_contract.py"
       ],
+      "audit": "A physical COPY reads a defined value. The memory entry and permission checks remain independent.",
       "expected": "Defined physical COPY without assuming dereferenceability"
     },
     {
@@ -454,6 +507,7 @@
         "GMIR/Scalar.lean",
         "tests/test_symbolic.py"
       ],
+      "audit": "A virtual COPY propagates its input, including poison. The physical predicate adds no virtual premise.",
       "expected": "Virtual COPY propagates the origin"
     },
     {
@@ -465,6 +519,7 @@
         "tests/choice_cases.py",
         "tests/test_choice_production.py"
       ],
+      "audit": "Implicit definitions and undef uses retain instruction choices. A single instruction shares repeated reads.",
       "expected": "Choice for implicit definitions and undef uses"
     },
     {
@@ -476,6 +531,7 @@
         "tests/test_symbolic.py",
         "tests/context_choice_cases.py"
       ],
+      "audit": "Each executed freeze fixes one result for all its uses. Independent freezes can differ.",
       "expected": "Freeze per execution with shared result"
     },
     {
@@ -486,8 +542,10 @@
       "evidence": [
         "tests/test_symbolic.py",
         "tests/test_joins.py",
-        "tests/test_vector_flow.py"
+        "tests/test_vector_flow.py",
+        "tests/test_edge_contract.py#Edge.test_functions"
       ],
+      "audit": "Edge.test_functions checks the signed overflow at the successor, a swapped PHI and the loop transfers.",
       "expected": "Prove region, PHI and loop facts or retain possible poison"
     },
     {
@@ -499,6 +557,7 @@
         "region-core/python/region_core/storage.py",
         "tests/test_entry_contract.py"
       ],
+      "audit": "shared_inputs rejects overlapping tuple and half-register views. Separate elements of the same vector view remain distinct.",
       "expected": "Consistent storage for aliases or refusal"
     },
     {
@@ -511,6 +570,7 @@
         "region-core/schema/ComparisonContract.v2.json",
         "tests/test_entry_contract.py"
       ],
+      "audit": "Entry.test_domains includes a target-only physical read. Total adds the other input slots.",
       "expected": "Derive two-sided entry conditions independently of total"
     },
     {
@@ -524,6 +584,7 @@
         "integration/region_program.py",
         "integration/regions.py"
       ],
+      "audit": "EntryContract.nonempty supplies a register file. The restrict lemmas transfer full-domain proofs to the derived predicate.",
       "expected": "Apply the domain in all program interpreters"
     },
     {
@@ -537,6 +598,7 @@
         "GMIR/FPMemory.lean",
         "tests/test_range_facts.py"
       ],
+      "audit": "The memory and range bridges keep the register predicate inside each relevant reading and FP environment.",
       "expected": "Conjoin register and memory premises"
     },
     {
@@ -549,8 +611,10 @@
         "integration/region_memory.py",
         "GMIR/FPRefute.lean",
         "GMIR/FPMemoryRefute.lean",
-        "tests/RegionEntryContract.lean"
+        "tests/RegionEntryContract.lean",
+        "tests/test_entry_contract.py#Entry.test_function_boundary"
       ],
+      "audit": "lean_entry emits the legality theorem for the actual assignment. check_entry compares the echoed width and location list.",
       "expected": "Check witnesses under the same domain"
     },
     {
@@ -567,6 +631,7 @@
         "integration/region_cycle.py",
         "tests/test_entry_contract.py"
       ],
+      "audit": "initial and the memory fallback use admissible. The candidate must still satisfy the rendered predicate in Lean.",
       "expected": "Use the domain in symbolic search and candidate validation"
     },
     {
@@ -578,8 +643,10 @@
         "tests/test_fields.py",
         "tests/test_symbolic.py",
         "tests/vector_cases.py",
-        "docs/phase210/withdrawn.md"
+        "docs/phase210/withdrawn.md",
+        "tests/RegionEdgeContract.lean"
       ],
+      "audit": "With a defined 0x7fffffff input, adding 1 with nsw can poison the subsequent AND with 255.",
       "expected": "Retain internal poison from flags"
     },
     {
@@ -590,6 +657,7 @@
       "evidence": [
         "tests/RegionPacking.lean"
       ],
+      "audit": "The four one-byte loads use base 4 and offsets 0 through 3 in the same memory.",
       "expected": "42, poison, 17, 99"
     },
     {
@@ -600,6 +668,7 @@
       "evidence": [
         "tests/RegionPacking.lean"
       ],
+      "audit": "The low half includes the poison byte at offset 1.",
       "expected": "poison"
     },
     {
@@ -610,6 +679,7 @@
       "evidence": [
         "tests/RegionPacking.lean"
       ],
+      "audit": "The high half combines 17 and 99 in little-endian order.",
       "expected": "0x6311"
     },
     {
@@ -620,6 +690,7 @@
       "evidence": [
         "tests/RegionPacking.lean"
       ],
+      "audit": "The word load includes the poison byte. A scalar poison store also poisons all four bytes.",
       "expected": "poison"
     },
     {
@@ -630,6 +701,7 @@
       "evidence": [
         "tests/RegionPacking.lean"
       ],
+      "audit": "Four loadLane observations retain the three defined elements and the poison element separately.",
       "expected": "<42, poison, 17, 99>"
     },
     {
@@ -641,6 +713,7 @@
         "GMIR/Packing.lean#extract_pack",
         "tests/packing/Store.lean"
       ],
+      "audit": "extract_pack quantifies over four arbitrary words and a Fin 4 index. byte_strictPack requires defined operands.",
       "expected": "General packing theorem for all inputs"
     },
     {
@@ -659,6 +732,7 @@
         "integration/region_memory_search.py#compose",
         "tests/test_store_packing.py#Production.test_two_bytes"
       ],
+      "audit": "Packing.refines binds both complete blocks and quantifies over target choices. The two-byte check also covers LDS.",
       "expected": "Memory composition with address, size, endian, permission, alignment, bounds and frame proofs"
     },
     {
@@ -669,8 +743,10 @@
       "evidence": [
         "tests/test_store_packing.py",
         "tests/gmir/fixtures/memory/packing/real.before.mir",
-        "tests/gmir/fixtures/memory/packing/real.after.mir"
+        "tests/gmir/fixtures/memory/packing/real.after.mir",
+        "tests/test_store_packing.py#Stores.test_imported_stores"
       ],
+      "audit": "Stores.test_real_captures checks bytes against pinned llc output. test_imported_stores checks the original alignments.",
       "expected": "Real gfx1250 captures with original alignment"
     },
     {
@@ -687,6 +763,7 @@
         "tests/test_store_packing.py#Production.withdrawn",
         "tests/test_store_packing.py#Production.check_reader"
       ],
+      "audit": "Production.withdrawn resubmits each archived execution missing elements 1 through 3. Rejection alone leaves UNKNOWN.",
       "expected": "Explain old witnesses and update expectations together with three certificates"
     },
     {
@@ -699,6 +776,7 @@
         "tests/gmir/fixtures/memory/packing/real.after.mir",
         "tests/test_store_packing.py#Production.test_gfx1250"
       ],
+      "audit": "The align-1 pair requires a four-byte write without a stronger alignment premise.",
       "expected": "PROVED",
       "packingCases": [
         "test_store_global_v4s8_align1"
@@ -716,6 +794,7 @@
         "tests/gmir/fixtures/memory/packing/real.after.mir",
         "tests/test_store_packing.py#Production.test_gfx1250"
       ],
+      "audit": "The align-2 pair keeps the two-byte guarantee for the same four-byte footprint.",
       "expected": "PROVED",
       "packingCases": [
         "test_store_global_v4s8_align2"
@@ -733,6 +812,7 @@
         "tests/gmir/fixtures/memory/packing/real.after.mir",
         "tests/test_store_packing.py#Production.test_gfx1250"
       ],
+      "audit": "The align-4 capture encodes natural alignment by omitting the explicit MMO alignment.",
       "expected": "PROVED",
       "packingCases": [
         "test_store_global_v4s8_align4"
@@ -751,6 +831,7 @@
         "tests/test_store_packing.py#Production.test_control_verdicts",
         "tests/test_store_packing.py#Production.witness"
       ],
+      "audit": "The three controls modify shift 8 to 9, exchange elements 0 and 1, or change mask 255 to 254. Each needs a separate legal witness.",
       "expected": "REFUTED",
       "packingCases": [
         "shift9",
@@ -772,6 +853,7 @@
         "tests/test_store_packing.py#Production.test_control_verdicts",
         "tests/test_store_packing.py#Production.witness"
       ],
+      "audit": "Signed overflow in element 1 poisons the scalar pack while the vector preserves other bytes.",
       "expected": "REFUTED",
       "packingCases": [
         "strict_nsw"
@@ -790,6 +872,7 @@
         "tests/gmir/fixtures/memory/packing/controls.after.mir",
         "tests/test_store_packing.py#Production.test_control_verdicts"
       ],
+      "audit": "Early element freezes must preserve every defined byte for every target choice.",
       "expected": "PROVED",
       "packingCases": [
         "freeze_lanes"
@@ -809,6 +892,7 @@
         "tests/test_store_packing.py#Production.test_control_verdicts",
         "tests/test_store_packing.py#Production.witness"
       ],
+      "audit": "Freezing the poisoned word can lose a defined byte. A legal function witness is required.",
       "expected": "REFUTED",
       "packingCases": [
         "freeze_word"
@@ -828,6 +912,7 @@
         "integration/region_memory.py",
         "GMIR/Bridge/Edge.lean"
       ],
+      "audit": "obligations reconstructs transfers. The two-add mask relation uses the separate addPair theorem.",
       "expected": "Propose register, exit, memory and mask correspondences"
     },
     {
@@ -839,8 +924,10 @@
         "GMIR/EdgeContract.lean",
         "integration/region_edges.py",
         "region-core/python/region_core/graph/loopdoc.py",
-        "tests/test_region_lean_binding.py"
+        "tests/test_region_lean_binding.py",
+        "tests/test_edge_contract.py#Edge.test_functions"
       ],
+      "audit": "Each edge binds branch outcome, predecessor and simultaneous PHI inputs. Loop duties distinguish init, backedge and exit.",
       "expected": "Prove guarded edges, PHIs and loop obligations"
     },
     {
@@ -855,6 +942,7 @@
         "tests/test_region_chunks.py",
         "tests/test_edge_contract.py"
       ],
+      "audit": "Region and chunk records bind premises. Strict replay reconstructs evidence independently of local proof reuse.",
       "expected": "Reuse only with equal premises or a transfer proof"
     },
     {
@@ -868,6 +956,7 @@
         "tests/test_region_compose.py",
         "tests/test_stores.py"
       ],
+      "audit": "The single, diamond and loop checks include deleted transfers. Partial EXEC across a cut has Lean-only coverage.",
       "expected": "Single block, diamond, loop, PHI, partial EXEC and missing edge proof"
     },
     {
@@ -884,6 +973,7 @@
         "GMIR/Machine/Selected.lean#mapping",
         "tests/test_selected.py#test_rename_and_wrong_output"
       ],
+      "audit": "Input COPYs and the consuming output COPY determine the mapping. The old destination supplies inactive cells.",
       "expected": "Map inputs and logical outputs independently of temporary names"
     },
     {
@@ -897,8 +987,10 @@
         "tests/machine/IsaBridge.lean#everyMask",
         "tests/machine/IsaBridge.lean#issueAgrees",
         "GMIR/Machine/Selected.lean#source_eq",
-        "tests/test_selected.py#test_inactive"
+        "tests/test_selected.py#test_inactive",
+        "tests/machine/IsaBridge.lean#decoded"
       ],
+      "audit": "Active lanes add and inactive lanes preserve the destination. issueAgrees assumes InstOk, discharged for one emitted word.",
       "expected": "Prove active and inactive add behavior and other observable effects"
     },
     {
@@ -918,6 +1010,7 @@
         "tests/test_selected.py#test_clobber",
         "tests/test_selected.py#test_decoder_gaps"
       ],
+      "audit": "Production.compare requires a replayed negation for wrong operands, lane 7 writes and SCC clobbers. Decoder gaps have no claim.",
       "expected": "Refute wrong operands, inactive writes and clobbers or refuse missing semantics"
     },
     {
@@ -931,6 +1024,7 @@
         "GMIR/Machine/Selected.lean#wrong",
         "tests/test_selected.py#test_rename_and_wrong_output"
       ],
+      "audit": "Renaming the SSA sum and its use must preserve output. Duplicating the second operand must change the observed sum.",
       "expected": "Prove temporary renaming and refute observable output error on machine code"
     },
     {
@@ -945,6 +1039,7 @@
         "tests/test_region_convert.py",
         "tests/test_placement.py"
       ],
+      "audit": "The tests reseal stage, semantics version, origin and admissibility changes and require rejection.",
       "expected": "Reject altered profile, version, origin or domain"
     },
     {
@@ -956,6 +1051,7 @@
         "tests/test_selected.py",
         "tests/test_semantic_profiles.py"
       ],
+      "audit": "The tests alter wave size, ISA revision, ABI, exit and observation fields while refreshing digests.",
       "expected": "Reject altered ISA, wave size, ABI, exit or observation"
     },
     {
@@ -966,6 +1062,7 @@
       "evidence": [
         "tests/test_selected.py#Production.test_resealed_gmir"
       ],
+      "audit": "A rebound GMIR function certificate must fail comparison with the reconstructed selected theorem.",
       "expected": "Reject resealed substitution across representations"
     },
     {
@@ -977,6 +1074,7 @@
         "tests/test_cut.py",
         "tests/test_selected.py"
       ],
+      "audit": "A flagged source with no applicable theorem has no refutation rule. Missing models confer no proof.",
       "expected": "UNKNOWN without a Lean proof or valid witness"
     },
     {
@@ -986,8 +1084,10 @@
       "state": "integrated",
       "evidence": [
         "tests/test_cut.py#Cut.test_rejected_candidate_leaves_the_proof_open",
-        "tests/test_cut.py#Cut.test_diagram_exhaustion_does_not_close_the_search"
+        "tests/test_cut.py#Cut.test_diagram_exhaustion_does_not_close_the_search",
+        "tests/test_cut.py#Cut.test_model_does_not_displace_a_proof"
       ],
+      "audit": "The Cut tests inject a rejected witness, exhausted search and solver timeout and require the remaining strategies to stay available.",
       "expected": "Continue after timeout or rejected candidate"
     },
     {
@@ -1000,6 +1100,7 @@
         "tests/test_selected.py",
         "tests/test_memory_contract.py"
       ],
+      "audit": "Invalid selected instructions and unmodeled effects leave a diagnostic and no function claim.",
       "expected": "UNSUPPORTED with the missing semantics or effect"
     },
     {
@@ -1012,6 +1113,7 @@
         "tests/test_store_packing.py",
         "tests/test_selected.py"
       ],
+      "audit": "Refutations require a legal entry and kernel-checked violation. Removing a required physical input must invalidate replay.",
       "expected": "REFUTED with a replayed admissible function witness"
     },
     {
@@ -1024,6 +1126,7 @@
         "docs/phase28/workloads.py",
         "tests/test_store_packing.py"
       ],
+      "audit": "The three function records need original snapshots, exact packBytes binding and matching accepted replay in the history artifact.",
       "expected": "Three real gfx1250 stores proved at function scope with strict replay"
     },
     {
@@ -1034,8 +1137,10 @@
       "evidence": [
         "tests/test_profile_acceptance.py",
         "docs/phase210/withdrawn.md",
-        "docs/phase210/baseline.json"
+        "docs/phase210/baseline.json",
+        "tests/batch_d.py#compare_batch"
       ],
+      "audit": "History compares jobs by function name. Batches compares saved cases. Lost claims and empty tables can interrupt the record.",
       "expected": "Account for every prior verdict and proposition change"
     },
     {
@@ -1047,8 +1152,11 @@
         "tests/test_profile_acceptance.py",
         "tests/test_cut.py",
         "tests/test_region_loop_mutants.py",
-        "tests/test_region_convert.py"
+        "tests/test_region_convert.py",
+        "tests/test_semantic_profiles.py",
+        "tests/no_fuzzing.py"
       ],
+      "audit": "The shift parent, fix and ordinary control have distinct expectations. FP, loop, memory, profile separation and tampering remain mandatory.",
       "expected": "Positive, negative, tamper, cache and formal discovery checks"
     },
     {
@@ -1062,6 +1170,7 @@
         "tests/test_region_replay.py",
         "tests/test_semantic_profiles.py"
       ],
+      "audit": "Contract, Replay, Entries and Cache tests cover entry premises and isolation. A local region result cannot replace function replay.",
       "expected": "Memory and strict replay entry coverage"
     },
     {
@@ -1073,6 +1182,7 @@
         "tests/test_profile_acceptance.py#compare_time",
         "docs/phase210/acceptance.md"
       ],
+      "audit": "The five paired jobs separate cold and warm runs. The comparison checks budgets and records growth above five percent.",
       "expected": "Compare timings under identical conditions"
     },
     {
@@ -1083,10 +1193,39 @@
       "evidence": [
         "docs/phase210/profiles.md",
         "docs/reference.md",
-        "docs/phase210/acceptance.md"
+        "docs/phase210/acceptance.md",
+        "docs/phase210/machine.md",
+        "docs/phase210/summary.zh-CN.md"
       ],
+      "audit": "The English acceptance record and Chinese summary distinguish production support, independent proofs, exclusions and future targets.",
       "expected": "Document supported profiles, CLI, acceptance and limits"
     }
   ],
-  "validation": "CI pending"
+  "validation": "CI pending",
+  "release": {
+    "base": "b75e91491d372d02c764a08359be61226512d390",
+    "decision": "BLOCK",
+    "audit": "Static review of the plan and evidence at the Release base. Owner states describe implementation. Runtime results are CI pending.",
+    "tableRows": 57,
+    "checkboxes": 28,
+    "findingsSHA256": "ebe3b797f0536400ff951211dfcc7f817118ea8a54a7f1d8cd32d1ef0df4311e",
+    "resolvedInDReview": [
+      "F20-067"
+    ],
+    "resolvedInRelease": [
+      "F20-071"
+    ],
+    "outstanding": [
+      "F20-061",
+      "F20-062",
+      "F20-063",
+      "F20-064",
+      "F20-065",
+      "F20-066",
+      "F20-068",
+      "F20-069",
+      "F20-070",
+      "F20-072"
+    ]
+  }
 }

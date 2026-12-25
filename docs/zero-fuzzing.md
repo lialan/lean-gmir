@@ -647,6 +647,7 @@ finite indices. A separate last index represents poison when requested.
 
 | Function | Formal source |
 | --- | --- |
+| `integration/region_replay.entry_origins` | (f) Use the projected locations, entry block live-ins, liveness property and target storage units. Untracked dumps without a list use entry reads. Both generation and replay call `project`. For each used input, `region_core.contract.interface` rejects missing or conflicting origins and derives the defined slots. `region_program.check_entry` compares them with the Lean echo. |
 | `region_core.contract.origin`, `interface`, `region_program.admissible`, `lean_entry` | Structural facts from both projected snapshots, location kinds, register types, uses and the resolved conclusion. Lean checks the required slots of a submitted entry. |
 | `symbolic_program.initial`, `propose`, `symbolic_memory.query`, `symbolic_float_memory.joint` | Shared input variables and exact definedness constraints in symbolic execution. A solver model still requires kernel confirmation. |
 | `symbolic_float.solve`, `propose`, `region_float_search.refute_constants` | The FP separation constraint uses the same required register keys. The square bound uses a theorem for closed programs. |
