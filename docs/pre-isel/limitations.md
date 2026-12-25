@@ -7,6 +7,11 @@ and its zero-based position in functions.json.xz.
 
 ## Capture findings
 
+* RegBankSelect uses the pinned compiler's default mode for each complete
+  pass list. The 19 files requesting both `-regbankselect-fast` and
+  `-regbankselect-greedy` contribute one comparison per function and pass
+  list. The benchmark does not measure both modes separately. For example,
+  `regbankselect-implicit-def.mir` has different checks for those modes.
 * **Invalid**. The pinned printer emits floating literals the same MIR reader
   rejects with `expected a floating point literal`. The canonicalize case
   `test_splat_SNaN_and_QNaN_padded_with_undef` fails on both sides. The five

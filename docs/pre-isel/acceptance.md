@@ -1,14 +1,14 @@
 # Pre-ISel verification acceptance
 
-The [ledger](coverage.json) freezes 5,216 function comparisons. Counts below
+The [ledger](coverage.json) freezes 6,243 function comparisons. Counts below
 describe inputs only. All product measurements and replay results are **CI pending**.
 Use NOT RUN before execution, PASS for satisfied duties, FAIL for observed
 failures and BLOCKED for a recorded prerequisite.
 
 | Population | Total | Changed, unfiltered | Unchanged | Invalid | Noncomparable | Integer | Fixed vector | Exact FP | Ordinary memory and pointer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| gfx1250 primary | 4272 | 3071 | 1137 | 6 | 58 | 1640 | 1192 | 499 | 755 |
-| ↳ LLVM | 4257 | 3059 | 1134 | 6 | 58 | 1640 | 1180 | 495 | 743 |
+| gfx1250 primary | 5299 | 4098 | 1137 | 6 | 58 | 2279 | 1419 | 570 | 952 |
+| ↳ LLVM | 5284 | 4086 | 1134 | 6 | 58 | 2279 | 1407 | 566 | 940 |
 | ↳ Kernels | 15 | 12 | 3 | 0 | 0 | 0 | 12 | 4 | 12 |
 | History | 771 | 516 | 254 | 0 | 1 | 234 | 124 | 165 | 109 |
 | Opcode cases | 78 | 72 | 0 | 0 | 6 | 60 | 9 | 12 | 0 |

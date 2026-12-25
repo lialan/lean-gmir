@@ -3,9 +3,11 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import region_fixtures as fx
 
@@ -15,7 +17,7 @@ import preisel
 from docs.phase27 import workloads as integer
 from docs.phase28 import workloads as memory
 
-FROZEN = "4665fa24e2e4a34bb38da32ecc5ac0e5d58d6d09407e0a5803bd51403276a365"
+FROZEN = "696bb67d0392d9543b56b670b66163e935fbff140496cb623cefb99bc139611c"
 
 
 @fx.real_library_check
@@ -39,6 +41,38 @@ class Inventory(unittest.TestCase):
             self.assertEqual(actual, frozen, frozen["id"])
         keys = [key for part in range(benchmark.SHARDS) for key in benchmark.partition(self.rows, part)]
         self.assertCountEqual(keys, map(str, range(len(self.rows))))
+
+    def test_pinned_run_inventory(self):
+        # Count the pinned lit spellings independently of the capture parser and its allowlist.
+        boundary = "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize"
+        counts = {
+            "amdgpu-global-isel-divergence-lowering": (5, 29),
+            "amdgpu-postlegalizer-combiner": (35, 327),
+            "amdgpu-prelegalizer-combiner": (35, 408),
+            "amdgpu-reg-bank-legalize": (3, 38),
+            "amdgpu-reg-bank-select": (1, 17),
+            boundary: (160, 1189),
+            "amdgpu-regbank-combiner": (14, 136),
+            "legalizer": (195, 2911),
+            "legalizer,amdgpu-prelegalizer-combiner": (1, 2),
+            "localizer": (1, 1),
+            "reg-bank-select": (20, 226),
+        }
+        files, functions, quotes = [], [], Counter()
+        sources = {p: t for p, t in self.doc["sources"].items() if p.endswith(".mir")}
+        self.assertEqual(len(sources), 686)
+        for path, text in sources.items():
+            args = set(re.findall(r"^# RUN: .*?-run-pass(?:=|\s+)(\S+)", text, re.M))
+            quotes.update(arg[0] if arg != boundary else "" for arg in args if arg.strip("'\"") == boundary)
+            for stage in {arg.strip("'\"") for arg in args} & counts.keys():
+                files.append((stage, path))
+                functions.extend((stage, path, name) for name in re.findall(r"^name:\s+(\S+)", text, re.M))
+        self.assertEqual(quotes, {"": 17, "'": 83, '"': 60})
+        nf, nn = Counter(s for s, _ in files), Counter(s for s, _, _ in functions)
+        self.assertEqual({s: (nf[s], nn[s]) for s in counts}, counts)
+        self.assertCountEqual(files, [(r["stage"], r["path"]) for r in self.doc["records"] if r["path"].endswith(".mir")])
+        self.assertCountEqual(functions, [(r["stage"], r["source"], r["function"]) for r in self.rows
+                                          if r["population"] == "llvm"])
 
     def test_compiler_boundaries(self):
         llc = os.environ["GMIR_LLC"]
@@ -92,6 +126,8 @@ class Inventory(unittest.TestCase):
         rows = {r["id"]: r for r in self.rows}
         scan = rows["llvm/legalize-ctlz/legalizer/ctlz_s32_s64"]
         self.assertEqual(scan["scopes"], ["integer"])
+        for side in preisel.SIDES:
+            self.assertEqual(scan[side]["observations"], ["$vgpr0 = COPY %1(s32)"])
         self.assertEqual([i["opcode"] for i in scan["after"]["instructions"] if i["opcode"] != "COPY"],
                          ["G_AMDGPU_FFBH_U32", "G_CONSTANT", "G_UMIN"])
         self.assertEqual(rows["llvm/legalize-fadd/legalizer/test_fadd_v3f16"]["scopes"], ["fixed-vector", "exact-fp"])
@@ -113,6 +149,23 @@ class Inventory(unittest.TestCase):
         table = benchmark.summarize(rows, preisel.denominators(rows))["gfx1250"]
         self.assertEqual(table["integer"], dict(decisions=2, denominator=5, rate=2 / 5))
         self.assertEqual(table["unfiltered"], dict(decisions=2, denominator=6, rate=2 / 6))
+
+    def test_retained_claim_lost(self):
+        lost = {"llvm/legalize-store/legalizer/test_store_global_v4s8_align1": "UNKNOWN",
+                "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_2": "UNSUPPORTED"}
+        rows = [r.copy() for r in self.rows if r["id"] in lost]
+        ledger = dict(self.ledger, denominators=preisel.denominators(rows),
+                      retained={key: self.ledger["retained"][key] for key in lost})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(preisel, "load", return_value=(ledger, rows)):
+            folder = Path(tmp)
+            for part in range(benchmark.SHARDS):
+                results = {k: dict(id=r["id"], verdict=lost[r["id"]], firstBlocker="missing proof")
+                           for k, r in benchmark.partition(rows, part).items()}
+                benchmark.save(folder / f"part-{part}.json", dict(identity=ledger["product"], results=results))
+            with self.assertRaisesRegex(SystemExit, "2 retained regressions"):
+                benchmark.merge(folder)
+            summary = json.loads((folder / "summary.json").read_bytes())
+            self.assertEqual({k: r["actual"] for k, r in summary["retainedRegressions"].items()}, lost)
 
     def test_evidence_required(self):
         with tempfile.TemporaryDirectory() as tmp:

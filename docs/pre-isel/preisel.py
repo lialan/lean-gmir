@@ -6,6 +6,7 @@ import lzma
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -40,12 +41,26 @@ def unpack(path):
     return json.loads(lzma.decompress(path.read_bytes()))
 
 
+def pass_list(command):
+    """Read only the pass names. Never forward lit arguments to llc."""
+    args = iter(shlex.split(command))
+    stages = []
+    for arg in args:
+        if arg == "-run-pass":
+            stages.append(next(args))
+        elif arg.startswith("-run-pass="):
+            stages.append(arg.split("=", 1)[1])
+    return ",".join(stages)
+
+
 def requests(sources):
     for path, text in sorted(sources.items()):
         if path.endswith(".ll"):
             stages = PIPELINE
         else:
-            stages = sorted(PASSES.intersection(re.findall(r"-run-pass[= ]([\w,-]+)", text)))
+            runs = re.findall(r"^# RUN: *(.*)$", text, re.M)
+            commands = "\n".join(runs).replace("\\\n", " ")
+            stages = sorted(PASSES.intersection(pass_list(line) for line in commands.splitlines()))
         for stage in stages:
             yield path, stage
 
@@ -131,7 +146,7 @@ def archives():
     history = unpack(HERE / "history.json.xz")
     with tarfile.open(HISTORY) as files:
         for key, run in history["runs"].items():
-            stage = re.search(r"-run-pass[= ]([\w,-]+)", run)[1]
+            stage = pass_list(run)
             texts = [files.extractfile(f"{key}/{side}.mir").read().decode() for side in SIDES]
             yield dict(population="history", source=f"{LLVM}/{key}.mir", sourceSHA256=sha(texts[0].encode()),
                        stage=stage, command=run, origin=key), texts
@@ -169,6 +184,26 @@ def pairs(doc):
             yield meta, name, [p.get(name, "") for p in parts]
 
 
+def output_copies(function):
+    """Mirror the fixture-end exit in region_graph for blocks without successors."""
+    end = len(function["body"])
+    for block in reversed(function["blocks"]):
+        body = function["body"][block["start"]:end]
+        end = block["start"]
+        if block["successors"] or block["successorSource"] == "partial":
+            continue
+        outputs = {}
+        for item in reversed(body):
+            if "opcode" not in item:
+                continue
+            dest = item["text"].partition(" = ")[0]
+            if item["opcode"] != "COPY" or not re.fullmatch(r"\$\w+", dest):
+                break
+            outputs.setdefault(dest, item["text"])
+        for reg in sorted(outputs):
+            yield outputs[reg]
+
+
 def facts(text, name):
     """Index printed register types, including uses for which MIRPrinter elides the type."""
     import analysis
@@ -201,6 +236,7 @@ def facts(text, name):
             (outputs if operand["definition"] else inputs).append(entry.get("type") or reg)
         instructions.append(dict(opcode=op, inputs=inputs, outputs=outputs, flags=item["flags"],
                                  arguments=item["arguments"], memory=mem))
+    exits.extend(output_copies(function))
     blocks = {b["name"]: [s.partition("(")[0] for s in b["successors"]] for b in function["blocks"]}
     try:
         TopologicalSorter({b: [v.removeprefix("%") for v in edges] for b, edges in blocks.items()}).prepare()

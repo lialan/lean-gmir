@@ -26,7 +26,12 @@ cmp docs/pre-isel/functions.json.xz "$out/functions.json.xz"
 
 The capture archive retains all 686 original .mir files below
 `llvm/test/CodeGen/AMDGPU/GlobalISel`. The pinned pre-selection RUN pass lists
-in `PASSES` give 327 distinct file and pass combinations from 324 files.
+in `PASSES` give 470 distinct file and pass combinations from 463 files.
+The combined `amdgpu-reg-bank-select,amdgpu-reg-bank-legalize` boundary
+accounts for 160 files and 1,189 functions, all structurally changed.
+Its 17 unquoted, 83 single-quoted and 60 double-quoted files count once
+each, even when several RUN lines request that boundary. The matrix checks
+the file and function lists directly against the original RUN and name lines.
 Use the same source bytes on stdin, amdgcn-amd-amdhsa, gfx1250,
 +wavefrontsize32 and -global-isel-abort=0 with -run-pass=none then the named
 pass list. Preserve a list as a single boundary. Never execute a lit command
@@ -49,7 +54,9 @@ frozen inputs with -run-pass=none -verify-machineinstrs.
   group, scope and reasons. Each endpoint indexes actual target attributes,
   representation flags, CFG successors and cycles, scalar and vector types,
   address spaces, observations and ordered instructions with opcode, input and
-  output shapes, arguments, flags and memory text. The snapshots remain authoritative.
+  output shapes, arguments, flags and memory text. Observations include trailing
+  physical output copies at fixture exits, explicit returns and memory sites.
+  The snapshots remain authoritative.
 * The [historical archive](../../tests/gmir/fixtures/corpus5.tar.xz) provides
   81 unchanged pairs of files. Here the source hash covers the supplied whole
   before file. The origin path identifies its upstream test. The original
@@ -95,4 +102,6 @@ product command. It checks input digests, report copies, manifests, contracts,
 certificates and replay with [verdicts.py](../../tests/verdicts.py).
 A rejected input can have no report. A claimed result always needs evidence.
 The collector requires disjoint complete parts with the same product and tools.
-It writes the table before failing on a tool or evidence error.
+It writes the table before failing on a tool or evidence error or loss of
+a retained decision. The `retainedRegressions` section in summary.json lists
+each affected ID, expected and actual outcome and first blocker.

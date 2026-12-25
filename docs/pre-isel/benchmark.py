@@ -193,11 +193,17 @@ def merge(folder):
     with (folder / "functions.jsonl").open("w") as stream:
         for row in rows:
             print(json.dumps(row, separators=(",", ":")), file=stream)
+    retained = ledger["retained"]
+    regressions = {r["id"]: dict(expected=retained[r["id"]], actual=r["verdict"], reason=r["firstBlocker"])
+                   for r in rows if r["id"] in retained and (r["verdict"] != retained[r["id"]]
+                   or r.get("scope") != "Function" or r.get("replay") != "ACCEPTED")}
     save(folder / "summary.json", dict(identity=identity, stageBase=ledger["stageBase"],
-                                       populations=summarize(rows, ledger["denominators"])))
+                                       populations=summarize(rows, ledger["denominators"]),
+                                       retainedRegressions=regressions))
     errors = [r["id"] for r in rows if r["verdict"] == "TOOL_ERROR"]
-    if errors:
-        raise SystemExit(f"{len(errors)} tool or evidence failures: {errors[:10]}")
+    if errors or regressions:
+        raise SystemExit(f"{len(errors)} tool or evidence failures: {errors[:10]}, "
+                         f"{len(regressions)} retained regressions: {list(regressions)}")
 
 
 if __name__ == "__main__":
