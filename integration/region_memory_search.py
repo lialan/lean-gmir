@@ -853,6 +853,7 @@ class Planner:
         A range needs its root. With `rooted`, a range whose root a later instruction can write becomes a complete store.
         """
         self.spent, self.unrooted = 0, False
+        self.first_failure = None
         self.prefer_extend.clear()
         try:
             return self._solve(carry, rooted)
@@ -866,6 +867,8 @@ class Planner:
                     self.prefer_extend.update((b, i) for i in float_sites.missed_trips(self.old.blocks[b][0], plan))
             if not self.prefer_extend:
                 raise
+            # Contextual goals may be needed at either failure, with different entry relations.
+            self.first_failure = self.at, self.reached
         return self._solve(carry, rooted)
 
     def _solve(self, carry, rooted):

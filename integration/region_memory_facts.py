@@ -106,10 +106,14 @@ def places(planner):
     The first one is the block without a proof. A store of another value can leave a range that differs (`weave`, `oldStore`).
     Then its block has steps, and only a later block has no proof. So the blocks with such a range come next.
     """
-    yield planner.at
-    for b, (pairs, plan) in enumerate(zip(*planner.reached)):
-        if plan and b != planner.at[0] and any(mem.dirty or mem.lost for _, mem in plan.ends()):
-            yield b, pairs
+    failures = [(planner.at, planner.reached)]
+    if planner.first_failure:
+        failures.insert(0, planner.first_failure)
+    for at, reached in failures:
+        yield at
+        for b, (pairs, plan) in enumerate(zip(*reached)):
+            if plan and b != at[0] and any(mem.dirty or mem.lost for _, mem in plan.ends()):
+                yield b, pairs
 
 
 def goal(planner, available, found):
@@ -189,7 +193,7 @@ class Proposal:
                 planner.solve(True, rooted)
                 break
             except search.Failure:
-                if not any(add(list(demands(planner, *at))) for at in list(places(planner))):
+                if not any(add(list(demands(planner, *at))) for at in places(planner)):
                     if rooted or not planner.unrooted:
                         break
                     rooted = True

@@ -90,6 +90,18 @@ def round_trip_across_edge(old):
             f"G_STORE {wide}(f64), {addr}(p3) :: (store (f64), addrspace 3)", "S_ENDPGM 0"]
 
 
+def twin_with_guarded_store(old):
+    """The true edge needs the twin. The false edge needs a proof that the loaded byte is zero."""
+    extra = ["%7:_(f64) = G_FPEXT %2(f32)", "%8:_(f32) = G_FPTRUNC %7(f64)"] if old else []
+    return ["bb.0:", "successors: %bb.1, %bb.2", "%0:_(p1) = COPY $vgpr2_vgpr3",
+            "%1:_(p3) = COPY $vgpr1", "%2:_(f32) = COPY $vgpr0", float_memory_cases.load("%3", "i8", "s8", at="%0"),
+            "%4:_(i8) = G_CONSTANT i8 0", "%5:_(i1) = G_ICMP intpred(ne), %3(i8), %4",
+            "%6:_(f64) = G_FPEXT %2(f32)", *extra, "G_BRCOND %5(i1), %bb.1", "G_BR %bb.2",
+            "bb.1:", f"%9:_(f32) = G_FPTRUNC %{7 if old else 6}(f64)",
+            float_memory_cases.store("%9", "f32", "f32", at="%0"), "S_ENDPGM 0",
+            "bb.2:", f"G_STORE %{3 if old else 4}(i8), %1(p3) :: (store (s8), addrspace 3)", "S_ENDPGM 0"]
+
+
 SAME = ["%0:_(i32) = COPY $vgpr0", "$vgpr0 = COPY %0(i32)", "S_ENDPGM 0, implicit $vgpr0"]
 CASES = {
     "canonical_lane": ((), lane("f16", True), lane("f16", False), PROVED),
@@ -100,6 +112,7 @@ CASES = {
     "round_trip_store": ((), canonical_store("%3:_(f64) = G_FPEXT %2(f32)", "%4:_(f32) = G_FPTRUNC %3(f64)", value="%4"),
                          canonical_store(), PROVED),
     "round_trip_across_edge": ((), round_trip_across_edge(True), round_trip_across_edge(False), PROVED),
+    "twin_with_guarded_store": ((), twin_with_guarded_store(True), twin_with_guarded_store(False), PROVED),
     "twin_store": ((), canonical_store("%3:_(f32) = G_FCANONICALIZE %1", value="%3"), canonical_store(), PROVED),
     "scalarize_neg": ((), signs(False), signs(True), PROVED),
     "miss_second_sign": ((), signs(False), signs(True, False), REFUTED),
