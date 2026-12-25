@@ -133,6 +133,7 @@
       "gate": "test_phase211.Legalizer.test_workloads",
       "tests": [
         "test_phase211.Comparisons.test_public_sources",
+        "test_phase211.Comparisons.test_mixed_report",
         "test_phase211.Comparisons.test_claim_changes"
       ]
     },

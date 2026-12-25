@@ -28,6 +28,11 @@ The CI step summary links measurements to a run. Download its `phase211-<shard>`
 * Each product has cold and warm `results.json` files and raw `out/` captures with stdout, stderr, exit codes, time files and evidence. Each input starts with separate proof and chunk caches and repeats once. Replay receives neither cache. The audited library follows the ordinary content check policy. Wall time sums per-command elapsed milliseconds across jobs, including parallel commands. Peak is the maximum GNU time RSS in KiB. Hit rate is hits divided by hits plus misses, or null with no requests.
 * `before-{cold,warm}.json` and `phaseStart-{cold,warm}.json` retain both sides of every transition and timing deltas. For growth above 5% inspect the largest job increases and timing stages against raw `timing.jsonl`. The total durations of nested stages can overlap.
 
+The 701 Legalizer functions include cases where one side is unavailable for comparison.
+For example, the pinned Legalizer sets `failedISel` on `test_zextload_global_v2i16_from_2`.
+The reader retains the status and reason with a null direction for an unattempted `UNSUPPORTED` or `NO_COMPARABLE_GMIR` row.
+Such a row cannot contain any claim. Each queued comparison still requires `new_refines_old` and its own evidence index entry.
+
 ### Reviewing differences
 
 **CI pending.** No paired run is available yet. [changes.json](changes.json) has a separate review table per baseline. For every verdict change, including changes between inconclusive results, supply a `reason` under the exact `job/function/new_refines_old/oldStatus/newStatus` key printed by CI. The summary includes the available diagnostics from both products. For each lost or new function claim explain the semantics and supply a `regression` with the full matrix test name. A withdrawn unsound claim needs a dedicated reproducer. The comparison fails on missing explanations, opposite claims, missing functions, new file rejections, cold/warm differences, unbound claims or replay failures. The matrix check verifies the named regression exists. The review table cannot influence proof search.
@@ -53,6 +58,8 @@ These are implementation dispositions. The listed regression checks await CI.
 | F24-011 | Both alignment rounds count fresh goals by profile and text. `test_dependency_keys` mixes an existing application with new domains. |
 | F24-012 | `verify_batch` derives certificate paths from each rewrite path. `test_directed_directories` covers both direction options. |
 | F24-013 | The [formal discovery inventory](../zero-fuzzing.md) names `Batch.prove_requests`, its structural keys and replay. |
+| F24-014 | `Comparisons.test_claim_changes` requires an explanation in the summary even for changes between inconclusive statuses. |
+| F24-015 | `Comparisons.test_sustained_increase` checks the required reason, disposition and growth limit for regressions in both cache states. |
 
 ## Results by stage
 

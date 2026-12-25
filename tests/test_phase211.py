@@ -37,6 +37,26 @@ def capture(checkout, source, jobs, dest, cache):
     verdicts.capture_commands(checkout, commands, dest, limit(), env)
 
 
+def row_errors(rows):
+    """Check forward diff rows before adding placeholders for rejected files."""
+    errors = []
+    for key, row in rows.items():
+        status = row["status"]
+        claim = row.get("function") or {}
+        # gisel.forward_row returns before queuing a comparison if either body
+        # is unavailable, including when the Legalizer marks it failedISel.
+        if ("direction" not in row and "comparison" not in row
+                and status in ("UNSUPPORTED", "NO_COMPARABLE_GMIR")
+                and (row.get("base") is False or row.get("head") is False)
+                and not verdicts.stated(row)):
+            continue
+        bad_claim = status in workloads.CLAIMS and (
+            row.get("scope") != "Function" or claim.get("status") != status or not claim.get("theorem"))
+        if row.get("direction") != DIRECTION or status == "TOOL_ERROR" or bad_claim:
+            errors.append("invalid direction or verdict for " + key)
+    return errors
+
+
 def read(source, jobs, dest):
     """Read immutable captures. Retain failures even if a strict replay rejected a claim."""
     counts = Counter(dict.fromkeys(RESULTS, 0))
@@ -52,8 +72,8 @@ def read(source, jobs, dest):
         rows = answer.get("functions", {})
         report = verdicts.load(here / "out/report.json")
         faults = verdicts.faults("diff", here, answer, replay, texts)
-        if faults:
-            errors[name] = faults
+        if problems := faults + row_errors(rows):
+            errors[name] = problems
         if not rows:
             error = history.rejection(name, dict(answer=answer, code=run.returncode, stderr=run.stderr))
             rejected[name] = dict(error, status=answer.get("status"))
@@ -78,10 +98,6 @@ def read(source, jobs, dest):
         for key, row in rows.items():
             status = row["status"]
             claim = row.get("function") or {}
-            if (status != "REJECTED" and row.get("direction") != DIRECTION or
-                    status in workloads.CLAIMS and (row.get("scope") != "Function" or
-                    claim.get("status") != status or not claim.get("theorem")) or status == "TOOL_ERROR"):
-                errors.setdefault(name, []).append("invalid direction or verdict for " + key)
             counts[status] += 1
             functions[name][key] = dict(status=status, direction=row.get("direction"), scope=row.get("scope"),
                                         theorem=claim.get("theorem"), contract=row.get("contractHash"),
@@ -241,6 +257,21 @@ def run_history(suite, prepare):
 
 @fx.real_library_check
 class Comparisons(unittest.TestCase):
+    def test_mixed_report(self):
+        failed = dict(status="UNSUPPORTED", base=True, head=False, reason="target: unsupported stage: failedISel")
+        missing = dict(status="NO_COMPARABLE_GMIR", base=False, head=True, reason="missing function or body in snapshot")
+        compared = dict(status="UNKNOWN", direction=DIRECTION, comparison="base.after_refines_base.before")
+        rows = dict(failed=failed, missing=missing, compared=compared)
+        self.assertEqual(row_errors(rows), [])
+        for status in ("PROVED", "REFUTED"):
+            claim = dict(status=status, theorem="claim")
+            undirected = dict(status=status, scope="Function", function=claim)
+            self.assertTrue(row_errors(dict(rows, compared=undirected)))
+            self.assertTrue(row_errors(dict(rows, failed=dict(failed, function=claim))))
+        self.assertTrue(row_errors(dict(rows, failed=dict(failed, direction="old_refines_new"))))
+        self.assertTrue(row_errors(dict(rows, compared=dict(status="UNSUPPORTED", comparison=compared["comparison"]))))
+        self.assertTrue(row_errors(dict(rows, compared=dict(status="UNKNOWN"))))
+
     def test_public_sources(self):
         pins = load(DOCS / "baseline.json")
         for name in BASES:
@@ -337,3 +368,12 @@ class Legalizer(unittest.TestCase):
         self.assertEqual(sum(x["functions"] for x in files.values()), 701)
         for row in load(root / "summary.json").values():
             self.assertEqual(sum(row["counts"].values()), 701)
+        # Exercise the mixed report through the full reader, including strict replay.
+        results = load(root / "after/cold/results.json")["functions"]
+        failed = "test_zextload_global_v2i16_from_2"
+        part, = (p for p in files["legalize-zextload-global"]["parts"] if failed in p["functions"])
+        rows = results[part["name"]]
+        self.assertEqual(set(rows), set(part["functions"]))
+        self.assertEqual((rows[failed]["status"], rows[failed]["direction"]), ("UNSUPPORTED", None))
+        self.assertIn("failedISel", rows[failed]["reason"])
+        self.assertTrue(any(row["direction"] == DIRECTION for row in rows.values()))
