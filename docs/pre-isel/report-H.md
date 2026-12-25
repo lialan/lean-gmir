@@ -7,6 +7,10 @@ to every benchmark. The [H release record](results-H.json) is the completed
 ledger for run 51815135920, attempt 1. Its `stageBase`, `product` and `compiler`
 preserve Stage A provenance. Use `base` and `baseProduct` for the H trunk
 and `measurement.postClose.identity` for the measured commit and CI tools.
+The [audit and shard results](limitations.md#measured-workflow) come from
+the jobs and gate log of that workflow. The two benchmark tables alone
+cannot establish them. The export checks the recorded shard failure against
+the regression entry. Candidate requirements stay under `releaseCriteria`.
 The [inventory check](../../tests/test_coverage.py) permits one benchmark
 inventory in the repository. Export the verified release record under the
 artifact name `coverage.json` without overwriting that inventory.
@@ -38,6 +42,16 @@ assert a["stages"].keys() == h["stages"].keys()
 assert all(h[k] == v for k, v in a.items() if k not in ("stages", "measurement"))
 assert a["stageBase"] == h["baselines"]["frozen"]["revision"]
 assert a["product"] == h["baselines"]["frozen"]["product"]
+close = h["measurement"]["postClose"]
+assert close["identity"]["revision"] == h["publication"]["parent"] != h["base"]
+assert close["sourceAudit"]["state"] == "PASS" and h["releaseCriteria"]["sourceAudit"] == "BLOCKED"
+shards = close["testShards"]
+assert set(shards) == {str(i) for i in range(16)}
+assert len({s["job"] for s in shards.values()}) == 16
+failed_shard = str(h["regression"]["shard"]["index"])
+assert shards[failed_shard] == {"job": h["regression"]["job"], "state": "FAIL"}
+assert all(s["state"] == "PASS" for i, s in shards.items() if i != failed_shard)
+assert close["workflow"] == h["releaseCriteria"]["fullCI"] == "FAIL"
 for run in h["measurement"].values():
     for pop, counts in a["denominators"].items():
         measured = run["populations"][pop]

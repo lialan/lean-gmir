@@ -728,6 +728,22 @@ post-Close peak RSS for both verification and replay, 11,353,644 and
 verification and replay, 677,730 and 437,830 ms. The two load regressions
 below are separate from both maxima.
 
+## Measured workflow
+
+For [run 51815135920](https://github.com/lialan/lean-gmir/actions/runs/51815135920)
+the [gate log](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305690)
+shows checkout of `ae9f5c8f204cb16f5a9b40b9e4372ed2c43af6db` and execution of
+`python3.13 -B tests/no_fuzzing.py`. The **Audit sources and CLI subprocesses**
+step and its job both passed. This result covers that revision only.
+The audit supplies no cache rates for the frozen benchmark.
+
+The [ledger](results-H.json) records the job IDs and conclusions under
+`measurement.postClose`. For each `test (N)` job, check **Run one part of the matrix**
+and the job conclusion. Both passed for shards 0, 1 and 3–15. Both failed
+for shard 2. These are separate from the 16 successful `pre-isel (N)` jobs.
+Job conclusions alone do not establish that every required test ran without
+skips or that every package claim has its own replay evidence.
+
 ## Failed regression and missing evidence
 
 [Job 160218305828](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305828)
@@ -832,4 +848,5 @@ The [Close finding map](limitations-Close.md#resolved-deferred-findings)
 covers F25-001 through F25-030. Close review also confirmed F25-031
 (field width, type and offset diagnostics) and F25-032 (intrinsic family ownership)
 in [diagnosis.py](diagnosis.py) and [inventory controls](../../tests/test_preisel.py).
-These are implementation dispositions. The full CI and source audit conditions remain open.
+These are implementation dispositions. The release candidate still needs its
+own source audit and complete passing matrix.

@@ -536,6 +536,30 @@
         "functions.jsonl": "fb2274fdd501d5347e30c1cdfdee510c67453f60f5df5262aa544c256f12aaf3"
       },
       "workflow": "FAIL",
+      "sourceAudit": {
+        "job": "160218305690",
+        "step": "Audit sources and CLI subprocesses",
+        "command": "python3.13 -B tests/no_fuzzing.py",
+        "state": "PASS"
+      },
+      "testShards": {
+        "0": {"job": "160218305851", "state": "PASS"},
+        "1": {"job": "160218305947", "state": "PASS"},
+        "2": {"job": "160218305828", "state": "FAIL"},
+        "3": {"job": "160218305847", "state": "PASS"},
+        "4": {"job": "160218305896", "state": "PASS"},
+        "5": {"job": "160218305840", "state": "PASS"},
+        "6": {"job": "160218305978", "state": "PASS"},
+        "7": {"job": "160218305954", "state": "PASS"},
+        "8": {"job": "160218305884", "state": "PASS"},
+        "9": {"job": "160218305841", "state": "PASS"},
+        "10": {"job": "160218305952", "state": "PASS"},
+        "11": {"job": "160218305876", "state": "PASS"},
+        "12": {"job": "160218305916", "state": "PASS"},
+        "13": {"job": "160218305934", "state": "PASS"},
+        "14": {"job": "160218305845", "state": "PASS"},
+        "15": {"job": "160218305903", "state": "PASS"}
+      },
       "benchmark": "PASS",
       "populations": {
         "gfx1250": {

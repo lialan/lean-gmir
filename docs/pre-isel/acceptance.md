@@ -1,7 +1,8 @@
 # Pre-ISel verification acceptance
 
 **H fails acceptance. Release is BLOCKED.** All four coverage targets were missed.
-The post-Close benchmark and its merge passed. The [workflow failed in test (2)](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305828).
+The post-Close benchmark, merge and [source audit](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305690) passed.
+The regression matrix passed 15 of 16 shards. [Test (2) failed](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305828).
 The 1,613 accepted function replays are observations of the measured product.
 They cannot certify the local trunk or clear the open MIR identity and evidence review.
 
@@ -46,10 +47,10 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 | 100% independent strict replay of new and retained claims | BLOCKED | Benchmark **PASS** for 1,613/1,613 including all 18 retained and all 66 additional decisions. No complete all-package claim and replay inventory for this release. |
 | Zero loss under identical contracts | BLOCKED | No lost or reversed decision among 1,547 common claims. **Zero** common claims have equal contract hashes. Neither exact baseline has a matching table. |
 | Zero incorrect proofs or refutations | BLOCKED | [24 proofs and 27 refutations](limitations.md#decisions-with-and-without-a-frozen-expectation) matched frozen expectations. Another 1,538 proofs and 24 refutations have no prescribed verdict. Strict replay alone cannot validate import. Repair `51713299854` is unpublished with MIR identity and evidence findings. |
-| Zero fuzzing | BLOCKED | [Formal discovery inventory](../zero-fuzzing.md) and named controls remain required. CI source and subprocess audit success is unconfirmed. |
+| Zero fuzzing | BLOCKED | The [source and CLI subprocess audit](limitations.md#measured-workflow) passed on `ae9f5c8f`. The release candidate still needs its own audit against the [formal discovery inventory](../zero-fuzzing.md). |
 | No unexplained regression | FAIL | Two load verdict changes and a sustained `legalizer/before/verifyPeakKiB` increase failed the Phase 2.11 comparison. |
 | No new timeout or OOM on previously decided mandatory cases | BLOCKED | Both runs completed [all 100 comparisons with frozen expectations](limitations.md#costs-on-frozen-expectations), including the same 51 function decisions. The complete mandatory trunk comparison and repeated resource checks are missing. |
-| Full CI and source audit pass | FAIL | 1 of 37 groups failed in shard 2. The benchmark required the Lean build, but the separate audit and a complete successful matrix are still required. |
+| Full CI and source audit pass | FAIL | The measured audit passed. One of 37 groups failed in regression shard 2. A passing candidate workflow is CI pending. |
 | All known limitations with reproducers | BLOCKED | [Limitations](limitations.md) links the stage records, all 3,140 undecided changed rows, historical differences, the failed job and evidence gaps. The supplied runs do not establish completeness across the full matrix. |
 
 ### Evidence still required
@@ -89,7 +90,7 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   Record at least three independent same-machine runs under the same budgets,
   with uncached, cold and warm results, hits and misses by key, elapsed time,
   timeouts and OOMs. No aggregate or printed assumption establishes identity.
-  The complete source audit and mandatory matrix evidence are still required.
+  Require a successful source audit and complete matrix on that same candidate.
 
 ## Frozen populations
 
