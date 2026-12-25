@@ -18,10 +18,17 @@
   "matrix": ["test_preisel_intrinsics.Production", "test_machine_add.Snapshots.test_isa"],
   "intrinsics": [
     {"id": "llvm.amdgcn.workitem.id.x", "state": "NOT RUN", "prove": ["item", "repeat_item", "pick_item"], "refute": ["lost_item", "wrong_pick_item"]},
-    {"id": "llvm.amdgcn.groupstaticsize", "state": "NOT RUN", "prove": ["size", "repeat_size", "pick_size"], "refute": ["lost_size", "wrong_pick_size"]},
+    {"id": "llvm.amdgcn.groupstaticsize", "state": "NOT RUN", "prove": ["size", "lost_size", "repeat_size", "pick_size"], "refute": ["allocated_size", "wrong_pick_size"]},
     {"id": "llvm.amdgcn.readfirstlane", "state": "BLOCKED", "reason": "Missing dynamic convergence, EXEC, consumer and per-lane values for the first active source"},
     {"id": "llvm.amdgcn.readlane", "state": "BLOCKED", "reason": "Missing dynamic convergence, EXEC, consumer, uniform selector and reachable source values"}
   ],
+  "layoutRegression": {
+    "source": "AMDGPUInstructionSelector.cpp:1756-1777",
+    "reason": "AMDHSA materializes the machine function LDS byte count. Mask 524283 preserves zero and removes bit 2 of four.",
+    "lost_size": {"ldsSize": 0, "prior": "REFUTED", "expected": "PROVED"},
+    "allocated_size": {"ldsSize": 4, "expected": "REFUTED"}
+  },
+  "history": {"state": "NOT RUN", "ledger": "../phase211/changes.json", "check": "test_historical_target_refusal"},
   "acceptance": [
     {"duty": "Document semantic assumptions for each supported intrinsic", "state": "PASS", "record": "limitations-G.md"},
     {"duty": "Real transformations, positive proofs and negative cases for both supported IDs", "state": "NOT RUN", "checks": ["test_llvm", "test_strict_claims", "test_binding"]},

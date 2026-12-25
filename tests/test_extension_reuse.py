@@ -16,7 +16,7 @@ import region_graph
 import region_replay
 import regions
 from region_core import check, contract, evidence, instances, profiles
-from region_core.canon import canonical, digest
+from region_core.canon import canonical, digest, sha256
 from region_core.graph.model import Graph
 from test_region_repairs import case_of
 from test_region_replay import rebuild
@@ -138,7 +138,11 @@ def seal(out, path, files):
     rebuild(path)
     manifest = read(path / "manifest.json")
     sealed = {name: read(path / name) for name in files}
-    certs = {r["certificateSha256"] for r in sealed["instances.json"]["instances"] if r["certificate"]}
+    records = sealed["instances.json"]["instances"]
+    contexts = sealed.get("composition.json", {}).get("contexts", [])
+    certs = {r["certificateSha256"] for r in [*records, *contexts] if r["certificateSha256"]}
+    planned = evidence.planned(sealed.get("composition.json") or sealed.get("memory.json"))
+    certs.update(sha256((path / name).read_bytes()) for name in planned)
     check.check_manifest(sealed, manifest, certs)
     index = read(out / "run.json")
     claim, = (x for x in index["manifests"] if x["function"] == manifest["identity"]["function"])

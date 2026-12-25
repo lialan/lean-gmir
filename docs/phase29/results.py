@@ -133,7 +133,7 @@ def historical(old, raw, inputs, *, pairs=81):
             continue
         same = (n, f) in equal
         opaque = same and y["status"] == "UNSUPPORTED" and report.reason(y) == "nondeterministic-value" and report.opaque_afn(raw / n / "out", f)
-        kind = report.classify(x, y, same, opaque, legacy_ubyte=(n, f) in legacy)
+        kind = report.classify(x, y, same, opaque, legacy_target=(n, f) in legacy)
         changes.append(dict(fixture=n, function=f, before=x["status"], after=y["status"], reason=y.get("reason"),
                             theorem=(y.get("function") or {}).get("theorem"), investigation=kind))
     print(json.dumps(dict(base=report.metrics([x for r in base.values() for x in r["functions"].values()]),

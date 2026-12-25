@@ -8,10 +8,9 @@ namespace GMIR.AMDGPUGMIR
 def workitemX (word : Value 32) : Value 32 :=
   Op.and.eval word (.val 1023)
 
-/-- The static LDS allocation is a link parameter. Saturation gives a total
-    encoding of the inclusive gfx1250 byte interval, including its endpoint. -/
-def groupStaticSize (word : Value 32) : Value 32 :=
-  Op.umin.eval word (.val 327680)
+/-- AMDHSA and AMDPAL materialize the machine function's static LDS byte count. -/
+def groupStaticSize (bytes : Nat) : Value 32 :=
+  .val (BitVec.ofNat 32 bytes)
 
 theorem workitem_range (x : BitVec 32) :
     workitemX (.val x) = .val (x.setWidth 10 |>.setWidth 32) := by
@@ -19,44 +18,44 @@ theorem workitem_range (x : BitVec 32) :
   change x &&& 1023 = _
   bv_decide
 
-theorem group_range (x : BitVec 32) :
-    groupStaticSize (.val x) = .val (BitVec.ofNat 32 (min x.toNat 327680)) := by
-  simp only [groupStaticSize, Op.eval, strict, BitVec.ult, decide_eq_true_eq,
-    show (327680 : BitVec 32).toNat = 327680 by rfl]
-  split
-  · rw [Nat.min_eq_left (by omega), BitVec.ofNat_toNat, BitVec.setWidth_eq]
-  · rw [Nat.min_eq_right (by omega)]
-    rfl
+theorem representable (x : BitVec 32) (hx : x.toNat < 1024) :
+    workitemX (.val x) = .val x := by
+  rw [workitem_range]
+  apply congrArg Value.val
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_setWidth]
+  omega
 
-theorem representable (x size : BitVec 32) (hx : x.toNat < 1024) (hs : size.toNat ≤ 327680) :
-    workitemX (.val x) = .val x ∧ groupStaticSize (.val size) = .val size := by
-  rw [workitem_range, group_range, Nat.min_eq_left hs]
-  constructor <;> apply congrArg Value.val <;> apply BitVec.eq_of_toNat_eq <;>
-    simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat] <;> omega
+theorem group_exact (bytes : Nat) (h : bytes ≤ 327680) :
+    ∃ word, groupStaticSize bytes = .val word ∧ word.toNat = bytes := by
+  refine ⟨_, rfl, ?_⟩
+  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
 
-private theorem context_steps (id : String) (op : Op) (limit : BitVec 32)
-    (input tmp dst : Nat) (_fresh : tmp ≠ dst ∧ tmp ≠ input ∧ dst ≠ input) :
-    PureExpansion id 32 dst [tmp] (fun s => op.eval (s 32 input) (.val limit))
-      [⟨32, tmp, .input input⟩, ⟨32, dst, .bin op (.input tmp) (.lit limit)⟩] := by
+theorem workitem_steps (input tmp dst : Nat) (_fresh : tmp ≠ dst ∧ tmp ≠ input ∧ dst ≠ input) :
+    PureExpansion "llvm.amdgcn.workitem.id.x" 32 dst [tmp] (fun s => workitemX (s 32 input))
+      [⟨32, tmp, .input input⟩, ⟨32, dst, .bin .and (.input tmp) (.lit 1023)⟩] := by
   constructor
   intro s
   let t := s.set 32 tmp (s 32 input)
-  refine ⟨t.set 32 dst (op.eval (s 32 input) (.val limit)), ?_, Regs.set_same .., ?_⟩
-  · simp [execInsts, Inst.exec, Expr.traps, Expr.eval, Regs.env, t]
+  refine ⟨t.set 32 dst (workitemX (s 32 input)), ?_, Regs.set_same .., ?_⟩
+  · simp [execInsts, Inst.exec, Expr.traps, Expr.eval, Regs.env, t, workitemX]
   · intro v i hi
     simp only [List.mem_singleton] at hi
     rw [Regs.set_other _ _ _ _ _ _ (by grind)]
     exact Regs.set_other _ _ _ _ _ _ (by grind)
 
-theorem workitem_steps (input tmp dst : Nat) (fresh : tmp ≠ dst ∧ tmp ≠ input ∧ dst ≠ input) :
-    PureExpansion "llvm.amdgcn.workitem.id.x" 32 dst [tmp] (fun s => workitemX (s 32 input))
-      [⟨32, tmp, .input input⟩, ⟨32, dst, .bin .and (.input tmp) (.lit 1023)⟩] :=
-  context_steps _ .and _ input tmp dst fresh
-
-theorem group_steps (input tmp dst : Nat) (fresh : tmp ≠ dst ∧ tmp ≠ input ∧ dst ≠ input) :
-    PureExpansion "llvm.amdgcn.groupstaticsize" 32 dst [tmp] (fun s => groupStaticSize (s 32 input))
-      [⟨32, tmp, .input input⟩, ⟨32, dst, .bin .umin (.input tmp) (.lit 327680)⟩] :=
-  context_steps _ .umin _ input tmp dst fresh
+theorem group_steps (bytes tmp dst : Nat) (_fresh : tmp ≠ dst) :
+    PureExpansion "llvm.amdgcn.groupstaticsize" 32 dst [tmp] (fun _ => groupStaticSize bytes)
+      [⟨32, tmp, .lit (BitVec.ofNat 32 bytes)⟩, ⟨32, dst, .input tmp⟩] := by
+  constructor
+  intro s
+  let t := s.set 32 tmp (groupStaticSize bytes)
+  refine ⟨t.set 32 dst (groupStaticSize bytes), ?_, Regs.set_same .., ?_⟩
+  · simp [execInsts, Inst.exec, Expr.traps, Expr.eval, Regs.env, t, groupStaticSize]
+  · intro v i hi
+    simp only [List.mem_singleton] at hi
+    rw [Regs.set_other _ _ _ _ _ _ (by grind)]
+    exact Regs.set_other _ _ _ _ _ _ (by grind)
 
 end GMIR.AMDGPUGMIR
 

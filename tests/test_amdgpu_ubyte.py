@@ -164,13 +164,13 @@ class ByteBoundary(unittest.TestCase):
         case.settle({})
         old, new = pair["functions"][name], case.report()
         self.assertEqual(new["status"], "UNSUPPORTED")
-        self.assertNotIn("investigate", report.classify(old, new, True, legacy_ubyte=True))
+        self.assertNotIn("investigate", report.classify(old, new, True, legacy_target=True))
         self.assertIn("investigate", report.classify(old, new, True))
-        self.assertIn("investigate", report.classify(old, new, False, legacy_ubyte=True))
+        self.assertIn("investigate", report.classify(old, new, False, legacy_target=True))
         for change in (dict(reason="unmodeled-effect", gaps=[dict(name="unmodeled-effect")]),
                        dict(function=dict(status="PROVED")), dict(regions=[dict(status="REGION_REFUTED")])):
             with self.subTest(change=change):
-                self.assertIn("investigate", report.classify(old, new | change, True, legacy_ubyte=True))
+                self.assertIn("investigate", report.classify(old, new | change, True, legacy_target=True))
 
 
 def pairs():

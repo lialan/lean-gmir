@@ -110,22 +110,26 @@ def bodies(path, sha):
 
 
 def input_facts(inputs, reports):
-    """Equal MIR and the subset with an unprofiled legacy UBYTE instruction."""
+    """Equal MIR and the subset with a checked instruction on an unprofiled legacy target."""
     equal, legacy = set(), set()
     for name, report in reports.items():
         sides = (report["base"], report["head"])
         (before, old), (after, new) = (documents(inputs / name / path, side["sha256"])
                                       for path, side in zip(("before.mir", "after.mir"), sides))
         # The historical triple fails the amdgcn check before the missing CPU and wave checks.
-        unprofiled = all(side.get("triple") == "amdgpu8.03-amd-amdhsa"
-                         and 'target triple = "amdgpu8.03-amd-amdhsa"' in text
+        triple = sides[0].get("triple")
+        instruction = {
+            "amdgpu8.03-amd-amdhsa": r"(?m)^\s*%[^=\n]+ = G_AMDGPU_CVT_F32_UBYTE[0-3] %",
+            "amdgpu9.00-amd-amdhsa": r"(?m)^ +%\w+:_\(s32\) = G_INTRINSIC intrinsic\(@llvm\.amdgcn\.groupstaticsize\) *$",
+        }.get(triple)
+        unprofiled = all(side.get("triple") == triple and f'target triple = "{triple}"' in text
                          and not re.search(r"target-cpu|target-features|wavefrontsize", text)
                          for text, side in zip((before, after), sides))
         for f in old.keys() & new.keys():
             if lines(old[f]) == lines(new[f]):
                 equal.add((name, f))
-            if (unprofiled and old[f] == new[f] and all(s.get("subtargets", {}).get(f) == {} for s in sides)
-                    and re.search(r"(?m)^\s*%[^=\n]+ = G_AMDGPU_CVT_F32_UBYTE[0-3] %", old[f])):
+            if (instruction and unprofiled and old[f] == new[f] and all(s.get("subtargets", {}).get(f) == {} for s in sides)
+                    and re.search(instruction, old[f])):
                 legacy.add((name, f))
     return equal, legacy
 
@@ -145,7 +149,7 @@ def opaque_afn(root, function):
                for side in ("old", "new"))
 
 
-def classify(a, b, same=False, opaque=False, *, legacy_ubyte=False):
+def classify(a, b, same=False, opaque=False, *, legacy_target=False):
     """The class of a changed verdict from the recorded fields only. A lost claim needs a manual investigation.
     `same` says that the text of the function is equal on both sides."""
     before, after = a["status"], b["status"]
@@ -159,12 +163,12 @@ def classify(a, b, same=False, opaque=False, *, legacy_ubyte=False):
             and b.get("basis") == "regions" and reason(b) == "nondeterministic-value"
             and (b.get("function") or {}).get("status") == "UNKNOWN"):
         return "equal text with distinct opaque AFN choices, no claim in either run"
-    if (same and legacy_ubyte and before == "NO_GMIR_CHANGE" and after == "UNSUPPORTED"
+    if (same and legacy_target and before == "NO_GMIR_CHANGE" and after == "UNSUPPORTED"
             and b.get("reason") == "amdgpu-gmir-v1: architecture mismatch"
             and b.get("gaps") == [{"name": b["reason"]}] and b.get("regions") == []
             and all(row.get(k) is None for row in (a, b) for k in ("basis", "scope", "function"))
             and not a.get("regions") and b.get("contractHash") is None and b.get("semanticKey") is None):
-        return "equal UBYTE text on an unprofiled legacy target, no claim in either run"
+        return "equal MIR with a checked operation on an unprofiled legacy target, no claim in either run"
     if before == "NO_GMIR_CHANGE" or after == "NO_GMIR_CHANGE":
         return "change detection: investigate"
     return "no function claim in either run"
@@ -205,7 +209,7 @@ def corpus(args):
     kinds = {(n, f): classify(x, y, (n, f) in same,
                               (n, f) in same and x["status"] == "NO_GMIR_CHANGE" and y["status"] == "UNSUPPORTED"
                               and reason(y) == "nondeterministic-value" and opaque_afn(args.new / n, f),
-                              legacy_ubyte=(n, f) in legacy)
+                              legacy_target=(n, f) in legacy)
              for n, f, x, y in rows if x["status"] != y["status"] or reason(x) != reason(y)}
     print(f"Old: `{old_runs['checkout']}`, {old_runs['jobs']} jobs. New: `{new_runs['checkout']}`, {new_runs['jobs']} jobs. "
           f"{len(old)} pairs.\n")

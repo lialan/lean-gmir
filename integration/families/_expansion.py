@@ -19,7 +19,7 @@ def instructions(ins, op, binding, source=None):
         raise Unsupported(f"{op.name}: unmodeled flag or effect")
     if op.context:
         from . import _amdgpu_intrinsics
-        return _amdgpu_intrinsics.application(ins, op, binding, source), None
+        return _amdgpu_intrinsics.application(ins, op, binding, source)
     if op.fp_site:
         from . import _amdgpu_float
         return _amdgpu_float.application(ins, op, source)
@@ -70,11 +70,11 @@ def obligation(ins, op, rows, names, modes=None):
         args = [("in", names[r["def"]], width(r["type"])) if "def" in r else
                 ("in", location(r["loc"]), width(r["type"])) if "loc" in r else
                 ("lit", width(r["type"]), r["imm"]) for r in row["reads"]]
-        expr = args[0] if row["opKey"] == "COPY" else ("op", row["opKey"], v, args)
+        expr = args[0] if row["opKey"] in ("COPY", "const") else ("op", row["opKey"], v, args)
         code.append(lean_inst((v, dst, expr)))
     if op.context:
         from . import _amdgpu_intrinsics
-        return _amdgpu_intrinsics.obligation(op, outputs, code)
+        return _amdgpu_intrinsics.obligation(op, outputs, code, modes)
     iw = width(ins["reads"][0]["type"])
     reads = " ".join(f"(s {iw} {i})" for i in inputs)
     actuals = " ".join(map(str, [iw, *inputs, *outputs]))

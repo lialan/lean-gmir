@@ -2,14 +2,15 @@
 from family import TargetOperation
 
 
-def parameter(name, ident, value, theorem, op, limit):
+def parameter(name, ident, value, theorem):
     return TargetOperation("G_AMDGPU_INTRINSIC_" + name, 0, (32,), "GMIR.AMDGPUGMIR." + value,
-                           intrinsic=("G_INTRINSIC", ident), context=("$context." + ident, op, limit),
+                           intrinsic=("G_INTRINSIC", ident), context=True,
                            theorem="GMIR.AMDGPUGMIR." + theorem, counterexample=True, supplied=True)
 
 
-X = parameter("WORKITEM_ID_X", "llvm.amdgcn.workitem.id.x", "workitemX", "workitem_steps", "G_AND", 1023)
-SIZE = parameter("GROUPSTATICSIZE", "llvm.amdgcn.groupstaticsize", "groupStaticSize", "group_steps", "G_UMIN", 327680)
+X = parameter("WORKITEM_ID_X", "llvm.amdgcn.workitem.id.x", "workitemX", "workitem_steps")
+SIZE = parameter("GROUPSTATICSIZE", "llvm.amdgcn.groupstaticsize", "groupStaticSize", "group_steps")
+X_INPUT = "$context." + X.intrinsic[1]
 MISSING = "missing single-wave EXEC, consumer lane and per-lane values at convergence"
 OPERATIONS = (
     X, SIZE,
@@ -28,7 +29,7 @@ def pair(old, new):
     from region_vector import entries
     from region_core.storage import units, view
 
-    if X.context[0] not in old.locations and X.context[0] not in new.locations:
+    if X_INPUT not in old.locations and X_INPUT not in new.locations:
         return
     inputs = set(entries(old)) | set(entries(new))
     if any((units(v[0]) or set()) & {"vgpr0", "vgpr31"} for name in inputs if (v := view(name))):
@@ -36,34 +37,48 @@ def pair(old, new):
 
 
 def check_context(op, source):
-    """The free parameter must not contradict a known layout, launch bound or ABI."""
+    """Bind the layout of both snapshots and exclude unknown launch constraints."""
     import re
     from mir import Unsupported
     from region_graph import embedded_target, read_functions
     from target import modules
 
-    machine, _ = embedded_target(source.text)
-    header = machine["functions"][source.function]["header"]
-    if op.name == X.name and any(k in header for k in (
-            "amdgpu-no-workitem-id-x", "amdgpu-flat-work-group-size", "reqd_work_group_size",
-            "amdgpu_vs", "amdgpu_ls", "amdgpu_hs", "amdgpu_es", "amdgpu_gs", "amdgpu_ps")):
-        raise Unsupported("workitem.id.x: missing launch range or preload contract")
+    size = None
     for text in (source.text, source.other() if source.other else None):
         if not text or source.function not in read_functions(text):
             continue
+        machine, _ = embedded_target(text)
+        if not machine or source.function not in machine["functions"]:
+            raise Unsupported(f"{op.name}: missing target context")
+        header = machine["functions"][source.function]["header"]
         props = read_functions(text)[source.function]["properties"]
         info = props.get("machineFunctionInfo", {}) if isinstance(props, dict) else None
         if not isinstance(info, dict):
             raise Unsupported(f"{op.name}: unknown machine function info")
         if op.name == SIZE.name:
-            if (info.get("ldsSize", "0") != "0" or info.get("dynLDSAlign", "1") != "1"
-                    or any(re.search(r"addrspace\(3\)\s+(?:global|constant)", ir) for ir in modules(text))):
+            # selectGroupStaticSize emits the MFI immediate only on these ABIs.
+            if machine["triple"] not in ("amdgcn-amd-amdhsa", "amdgcn-amd-amdpal"):
+                raise Unsupported("groupstaticsize: unresolved link-time LDS size")
+            count = info.get("ldsSize", "0")
+            if (not isinstance(count, str) or not re.fullmatch(r"0|[1-9][0-9]{0,5}", count)
+                    or int(count) > 327680 or info.get("dynLDSAlign", "1") != "1"
+                    or "amdgpu-lds-size" in header or any("addrspace(3)" in ir for ir in modules(text))):
                 raise Unsupported("groupstaticsize: missing static LDS layout constraints")
+            if size is not None and size != int(count):
+                raise Unsupported("groupstaticsize: inconsistent static LDS layout")
+            size = int(count)
         else:
-            args = info.get("argumentInfo", {})
-            reg = args.get("workItemIDX") if isinstance(args, dict) else None
-            if not isinstance(args, dict) or (reg and not re.search(r"\$vgpr(?:0|31)\b", str(reg))):
-                raise Unsupported("workitem.id.x: unknown ABI workitem preload")
+            if any(k in header for k in (
+                    "amdgpu-no-workitem-id-x", "amdgpu-flat-work-group-size", "reqd_work_group_size",
+                    "amdgpu_vs", "amdgpu_ls", "amdgpu_hs", "amdgpu_es", "amdgpu_gs", "amdgpu_ps")):
+                raise Unsupported("workitem.id.x: missing launch range or preload contract")
+            if "argumentInfo" in info:
+                args = info["argumentInfo"]
+                reg = args.get("workItemIDX") if isinstance(args, dict) else None
+                if not isinstance(reg, str) or not re.fullmatch(
+                        r"\{\s*reg:\s*'\$vgpr(?:0|31)',\s*mask:\s*1023\s*\}", reg):
+                    raise Unsupported("workitem.id.x: unknown ABI workitem preload or mask")
+    return size
 
 
 def application(ins, op, binding, source):
@@ -72,26 +87,32 @@ def application(ins, op, binding, source):
 
     if ins["reads"] or ins["defs"] != ["i32"]:
         raise Unsupported(f"{op.name}: unsupported context read")
-    check_context(op, source)
-    place, key, limit = op.context
+    size = check_context(op, source)
     temp = f"{ins['id']}.{op.name}.{binding}.0"
     base = dict(ins, valueIdentity="structural", effects=None)
-    return [dict(base, id=temp, opKey="COPY", reads=[dict(loc=place, type="i32")]),
-            dict(base, opKey=key, reads=[{"def": temp + "#0", "type": "i32"},
-                                        dict(imm=hexbits(limit, "i32"), type="i32")])]
+    use = {"def": temp + "#0", "type": "i32"}
+    if op.name == SIZE.name:
+        return [dict(base, id=temp, opKey="const", reads=[dict(imm=hexbits(size, "i32"), type="i32")]),
+                dict(base, opKey="COPY", reads=[use])], size
+    return [dict(base, id=temp, opKey="COPY", reads=[dict(loc=X_INPUT, type="i32")]),
+            dict(base, opKey="G_AND", reads=[use, dict(imm=hexbits(1023, "i32"), type="i32")])], None
 
 
-def obligation(op, outputs, code):
-    """The entry location follows from the ID, independently of the emitted COPY."""
+def obligation(op, outputs, code, size):
+    """Derive the expected value from the original ID and layout, independently of the rows."""
     import proof
     from region_program import location
 
     tmp, dst = outputs
     ident = op.intrinsic[1]
-    entry = location("$context." + ident)
+    if op.name == SIZE.name:
+        arg, value = size, f"(fun _ => {op.lean} {size})"
+    else:
+        arg = location("$context." + ident)
+        value = f"(fun s => {op.lean} (s 32 {arg}))"
     return f"""import GMIR
 open GMIR
 theorem verified : PureExpansion "{ident}" 32 {dst} [{tmp}]
-    (fun s => {op.lean} (s 32 {entry})) [{', '.join(code)}] :=
-  {op.theorem} {entry} {tmp} {dst} (by decide)
+    {value} [{', '.join(code)}] :=
+  {op.theorem} {arg} {tmp} {dst} (by decide)
 """ + proof.AUDIT

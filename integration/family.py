@@ -237,8 +237,8 @@ class TargetOperation:
     fp_site: bool = False
     # Exact MIR opcode and intrinsic ID. The internal operation name is never a MIR spelling.
     intrinsic: tuple = ()
-    # A defined immutable entry word, decoded by one binary operation and a literal.
-    context: tuple = ()
+    # A zero-operand intrinsic with a family-checked execution context.
+    context: bool = False
 
     def accepts(self, results, inputs):
         if self.signatures:
@@ -334,9 +334,8 @@ def check(family, name):
             want(type(op.intrinsic) is tuple and (not op.intrinsic or
                  (len(op.intrinsic) == 2 and op.intrinsic[0] in ("G_INTRINSIC", "G_INTRINSIC_CONVERGENT")
                   and re.fullmatch(r"llvm\.[a-z0-9.]+", op.intrinsic[1]))), "invalid intrinsic")
-            want(type(op.context) is tuple and (not op.context or
+            want(type(op.context) is bool and (not op.context or
                  (op.intrinsic and op.intrinsic[0] == "G_INTRINSIC" and op.operands == 0 and op.widths == (32,)
-                  and len(op.context) == 3 and op.context[0] == "$context." + op.intrinsic[1]
                   and not op.steps and not op.fp_site)), "invalid context read")
             want(not op.intrinsic or not op.lean or op.context, "missing intrinsic context")
             want(type(op.widths) is tuple and all(type(w) is int and w > 0 for w in op.widths)

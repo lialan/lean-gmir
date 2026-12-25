@@ -17,8 +17,8 @@ mode checks and the `AMDGPUFloat.checked` application theorem.
 
 The [Pre-ISel intrinsic contract](../pre-isel/limitations-G.md) registers
 `G_AMDGPU_INTRINSIC_WORKITEM_ID_X` and `G_AMDGPU_INTRINSIC_GROUPSTATICSIZE`
-as checked reads of shared entry parameters, including supplied GMIR at
-the model pin. `G_AMDGPU_INTRINSIC_READFIRSTLANE` and
+as checked reads of the workitem coordinate and machine function LDS
+size, including supplied GMIR at the model pin. `G_AMDGPU_INTRINSIC_READFIRSTLANE` and
 `G_AMDGPU_INTRINSIC_READLANE` preserve a convergence gap. These internal
 keys require the exact MIR intrinsic opcode and ID in the first operand.
 The importer rejects a bare key.

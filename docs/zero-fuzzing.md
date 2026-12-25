@@ -26,7 +26,7 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | --- | --- | --- |
 | `families.collect`, `families.original_opcode`, `region_graph.Builder.build`, `resolve_extensions` | f | Match the original opcode and ID exactly, check target and preserve unregistered effects. |
 | `_amdgpu_intrinsics.check_context`, `pair`, `region_replay.entry_origins`, `core/storage.units` | f | Read explicit launch, layout and storage facts. Only the adapter introduces immutable context locations. |
-| `_amdgpu_intrinsics.application`, `obligation`, `_expansion.instructions`, `obligation`, `checked` | f, a | Rebuild the two actual steps and check the entry, literal, operation and result against the ID-specific theorem. |
+| `_amdgpu_intrinsics.application`, `obligation`, `_expansion.instructions`, `obligation`, `checked` | f, a | Check the actual steps against the ID-specific theorem using the shared X location or the fixed LDS count from both snapshots. No layout choice enters the solver. |
 | `WaveContext.firstSource`, `readFirstLane`, `readLane`, `read` | b, g | Exact Wave32 selection and uniformity over the whole EXEC domain. The independent bridge checks least active lane and successful reads. |
 
 ## Pre-ISel verification C

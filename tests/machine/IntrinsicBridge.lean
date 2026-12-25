@@ -60,7 +60,7 @@ open Lean in
 run_cmd do
   for name in [``first, ``indexed, ``leastActiveSource, ``WaveContext.empty, ``WaveContext.reachable,
       ``WaveContext.uniform, ``GMIR.AMDGPUGMIR.representable, ``GMIR.AMDGPUGMIR.workitem_steps,
-      ``GMIR.AMDGPUGMIR.group_steps] do
+      ``GMIR.AMDGPUGMIR.group_exact, ``GMIR.AMDGPUGMIR.group_steps] do
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "untrusted axiom {ax} in {name}"
