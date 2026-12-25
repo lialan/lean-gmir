@@ -23,15 +23,16 @@ def wide_minimum(source, target):
             and any(not is_site(i) and i[2][:2] == ("op", "G_SMIN") for i in body))
 
 
-def minimum_transfer(inputs, required):
-    """Keep the sign of each signed minimum. Quantify away all less significant bits."""
+def minimum_separation(source, target, inputs, required):
+    """Try the sign abstraction first. A miss needs the full signed comparison."""
     from region_cycle import Transfer
 
-    class Signs(Transfer):
+    class Exact(Transfer):
         def enumeration(self, inst, regs, guard, used):
             # The kernel proves separation for symbolic source picks.
             return used
 
+    class Signs(Exact):
         def operation(self, w, name, args):
             if name != "G_SMIN":
                 return super().operation(w, name, args)
@@ -42,7 +43,7 @@ def minimum_transfer(inputs, required):
             self.universal.update(self.support(low))
             return self.both(left, right), (*low, self.either(a[-1], b[-1]))
 
-    return Signs(inputs, required)
+    return Signs(inputs, required).solve(source, target) or Exact(inputs, required).solve(source, target)
 
 
 def minimum_proof(coins):

@@ -1109,7 +1109,8 @@ class Batch:
                 list(pool.map(lambda case: case.compose(self.proof_dir(case)), again))
             self.add_facts(again)
             for case in again:
-                goals = {t for _, t in case.goals()}
+                policy = profile_key(case.contract)
+                goals = {(policy, t) for _, t in case.goals()}
                 case.note_round(len(goals - fresh), len(goals & fresh), facts=True)
                 case.prefer(first)
         for case, kept in first.values():
@@ -1164,7 +1165,7 @@ class Batch:
             keys, premises, dags, known, directories = {}, {}, {}, {}, {}
             for item, (case, rid) in group.items():
                 policy, text = item
-                fresh.add(text)
+                fresh.add(item)
                 directories[item] = self.proof_dir(case)
                 premises[item] = local_premises(text, policy[0], [policy[1]])
                 dags[item] = case.statements[rid]["dag"] if rid is not None else dict(rewrite=text)
@@ -1215,7 +1216,8 @@ class Batch:
             with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
                 list(pool.map(lambda case: case.compose(self.proof_dir(case)), again))
             for case in again:
-                goals = {t for _, t in case.goals()}
+                policy = profile_key(case.contract)
+                goals = {(policy, t) for _, t in case.goals()}
                 case.note_round(len(goals - fresh), len(goals & fresh))
                 case.prefer(first)
         for case, kept in first.values():

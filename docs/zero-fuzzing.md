@@ -16,7 +16,8 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | Function | Source | Constraint or check |
 | --- | --- | --- |
 | `integration/families/choices.wide_minimum` | f | Recognize a single returning block per side with a wide source pick and signed minimum. |
-| `integration/region_cycle.refute_choices`, `families/choices.minimum_transfer`, `Signs.enumeration`, `Signs.operation` | b, c, d | Solve for one shared entry and target execution against every source pick. Keep the exact sign of each signed minimum by `GMIR.smin_sign` and universally quantify the remaining bits on both sides. |
+| `integration/region_cycle.refute_choices`, `families/choices.minimum_separation`, `Signs.operation` | b, c, d | Solve for one shared entry and target execution against every source pick. Keep the exact sign by `GMIR.smin_sign` and universally quantify the remaining bits on both sides. A miss goes to exact transfer. |
+| `families/choices.Exact.enumeration`, `region_plan.Logic.operation`, `region_cycle.Transfer.separating` | b, c | Use signed order on every bit and quantify all source choices in the decision diagram. The symbolic return theorem below replaces enumeration. Exhaustion remains inconclusive. |
 | `integration/families/choices.minimum_proof`, `region_program.render_refutation`, `separateMinima` | a, b, c | Reduce the exact joint return in Lean. Integer order and `omega` discharge the separation premise of `ChoiceProgram.not_refinesOn_of_returns` for all source coins. |
 
 ## gfx1250 opcode batch
@@ -682,7 +683,7 @@ finite indices. A separate last index represents poison when requested.
 | `symbolic_program.initial`, `propose`, `symbolic_memory.query`, `symbolic_float_memory.joint` | Shared input variables and exact definedness constraints in symbolic execution. A solver model still requires kernel confirmation. |
 | `symbolic_float.solve`, `propose`, `region_float_search.refute_constants` | The FP separation constraint uses the same required register keys. The square bound uses a theorem for closed programs. |
 | `region_cycle.refute_choices`, `refute_integer`, `refute`, `regions.Case` and `region_memory_search.World.__init__`, `refutation` | Symbolic transfer constrains physical inputs before executing the two programs, including the vector-access fallback. |
-| `regions.Batch.prove_local`, `prove_group` | Partition existing proof requests by entry policy and statement. The same verifier checks each certificate. |
+| `regions.Batch.prove_requests` | (f) Partition by entry policy, semantic domain, checker and exact statement. `verify.verify_batch` sends certificates through `proof.checked_results`. |
 
 ## Phase 2.10 F
 
@@ -700,7 +701,7 @@ finite indices. A separate last index represents poison when requested.
 | `region_compose.Composer.document`, `region_memory_search.search`, `_packing.document`, `region_edges.obligations`, `check` | f | Enumerate aligned jump outcomes, predecessor PHI bundles and natural loop roles using the projected CFG. Reconstruct all rows on replay. |
 | `region_edges.jump` | a, f | Instantiate the Lean terminator rules on those outcomes and the actual final relation of the step chain. Kernel reduction checks every edge and guard. |
 | `core/graph/loopdoc.discharge` | f | Index the checked edge records by header and role for the evidence digest. |
-| `regions.local_premises`, `Batch.prove_local`, `Batch.prove_group`, `core/store.ProofCache.get`, `region_chunks.build` | f | Match the exact rewrite, premise record and cache key, or module text and imports. Every stored region certificate undergoes replay. |
+| `regions.local_premises`, `Batch.prove_requests`, `core/store.ProofCache.get`, `region_chunks.build` | f | Match the exact rewrite, premise record and cache key, or module text and imports. `proof.checked_results` replays each stored region certificate. |
 
 The new tests use named MIR regressions and Lean proofs for parallel PHIs, overflow and partial EXEC.
 ## Phase 2.10 F

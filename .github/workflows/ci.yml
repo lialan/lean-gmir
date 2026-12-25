@@ -132,9 +132,13 @@ jobs:
           mkdir -p .build/phase29-ci/claims
           sha256sum "$GMIR_LLC" "$GMIR_TEST_FLOAT_LLC" > .build/phase29-ci/compilers-${{ matrix.shard }}
           PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
+          python3.13 -B docs/phase211/accept.py --check .build/ci.jobs
           # Heavy groups first, so that each part has the same number of them.
           { grep -- '-heavy ' .build/ci.jobs; grep -v -- '-heavy ' .build/ci.jobs; } | awk 'NR % 16 == ${{ matrix.shard }}' > .build/part.jobs
           test -s .build/part.jobs
+          if grep -Eq 'test_phase211\.(Corpus|Legalizer)\.' .build/part.jobs; then
+            echo "phase211=true" >> "$GITHUB_ENV"
+          fi
           if grep -Eq 'test_profile_acceptance\.(History|Corpus|Timing)\.' .build/part.jobs; then
             if [ "${{ needs.baseline.result }}" != success ]; then
               echo "::error::This shard requires the historical baseline (job result: ${{ needs.baseline.result }})."
@@ -148,9 +152,17 @@ jobs:
       - name: Restore the historical checker
         if: env.baseline == 'true'
         run: tar --zstd -xf .build/phase20/baseline.tar.zst -C .build/phase20
-      - name: Prepare the source objects cited by the floating-point inventory
+      - name: Restore incremental builds for the Phase 2.11 comparison jobs
+        if: env.phase211 == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/phase24/phaseStart/.lake
+            .build/phase24/before/.lake
+          key: phase211-${{ runner.os }}-${{ hashFiles('docs/phase211/baseline.json', 'lean-toolchain') }}
+      - name: Prepare the source objects for inventories and Legalizer comparisons
         run: |
-          if grep -Eq 'test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History' .build/part.jobs; then
+          if grep -Eq 'test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History|test_phase211\.Legalizer\.' .build/part.jobs; then
             llvm="$RUNNER_TEMP/llvm-sources"
             arith="$RUNNER_TEMP/arith-sources"
             git init -q "$llvm"
@@ -185,6 +197,19 @@ jobs:
           PYTHONPATH: tests:region-core/tests
           GMIR_PHASE29_EVIDENCE: ${{ github.workspace }}/.build/phase29-ci/claims
         run: python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/ci-logs --jobs 4 --serial=-heavy$ --timeout 10800
+      - name: Report Phase 2.11 historical comparisons and collect raw evidence
+        if: always() && env.phase211 == 'true'
+        run: |
+          tar --zstd -cf phase211.tar.zst -C .build/phase24 ci
+          cat .build/phase24/ci/*/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.phase211 == 'true'
+        with:
+          name: phase211-${{ matrix.shard }}
+          path: phase211.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Archive directed comparisons and raw certificates
         if: always() && hashFiles('.build/phase20/ci/**/*.json') != ''
         uses: actions/upload-artifact@v4

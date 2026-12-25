@@ -1,0 +1,171 @@
+{
+  "phase": "2.11",
+  "stage": "G",
+  "base": "8a45cdeafeb8d5e80ca1b552cb8bd02537f0fb50",
+  "reference": "e75b06c68ef09ecc7bbc88ac3f641b5fe5d5294d",
+  "difference": "132 additions, 73 modifications and zero deletions relative to the planning tree. Includes the A freeze, B through F implementation, concurrent corpus and CI repairs.",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "readOnlyReferences": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "ci": "CI pending",
+  "baselineCounts": "CI pending",
+  "baselineFailures": "CI pending",
+  "casesSHA256": "83234b37301c63d31a1f357c5b92a2f2cf336dddb64c443058ea59598f37c88b",
+  "genericInventory": {
+    "count": 283,
+    "sha256": "950f9a992255d2550934b01ce8034ae45ba31ec6de62ce0f68dde29efa1d6643"
+  },
+  "results": [
+    {
+      "id": "G01",
+      "state": "NOT RUN",
+      "gate": "lean / lake build"
+    },
+    {
+      "id": "G02",
+      "state": "NOT RUN",
+      "gate": "gate / tests/no_fuzzing.py"
+    },
+    {
+      "id": "G03",
+      "state": "NOT RUN",
+      "gate": "test_families"
+    },
+    {
+      "id": "G04",
+      "state": "NOT RUN",
+      "gate": "test_semantic_profiles"
+    },
+    {
+      "id": "G05",
+      "state": "NOT RUN",
+      "gate": "test_region_alignment.Evaluator"
+    },
+    {
+      "id": "G06",
+      "state": "NOT RUN",
+      "gate": "test_amdgpu_gmir"
+    },
+    {
+      "id": "G07",
+      "state": "NOT RUN",
+      "gate": "test_contract_v3"
+    },
+    {
+      "id": "G08",
+      "state": "NOT RUN",
+      "gate": "test_contract_v3.Contracts.test_provenance",
+      "tests": [
+        "test_contract_v3.Contracts.test_hidden_unknown"
+      ]
+    },
+    {
+      "id": "G09",
+      "state": "NOT RUN",
+      "gate": "test_smin3_expansion.Boundaries",
+      "tests": [
+        "test_smin3_expansion.Boundaries.test_retained_effects"
+      ]
+    },
+    {
+      "id": "G10",
+      "state": "NOT RUN",
+      "gate": "test_smin3_expansion.Production",
+      "tests": [
+        "test_smin3_expansion.Production.test_wide_choice_separation"
+      ]
+    },
+    {
+      "id": "G11",
+      "state": "NOT RUN",
+      "gate": "test_extension_reuse.Production.test_cache_modes",
+      "tests": [
+        "test_extension_reuse.Production.test_dependency_keys",
+        "test_extension_reuse.Production.test_directed_directories"
+      ]
+    },
+    {
+      "id": "G12",
+      "state": "NOT RUN",
+      "gate": "test_extension_reuse.Production.test_tampering",
+      "tests": [
+        "test_extension_reuse.Production.test_omission",
+        "test_extension_reuse.Production.test_generic_substitution"
+      ]
+    },
+    {
+      "id": "G13",
+      "state": "NOT RUN",
+      "gate": "test_smin3",
+      "tests": [
+        "test_smin3_expansion.Production.test_function_claims"
+      ]
+    },
+    {
+      "id": "G14",
+      "state": "NOT RUN",
+      "gate": "test / all light groups"
+    },
+    {
+      "id": "G15",
+      "state": "NOT RUN",
+      "gate": "test / all heavy groups"
+    },
+    {
+      "id": "G16",
+      "state": "NOT RUN",
+      "gate": "test / docs/phase211/accept.py --check"
+    },
+    {
+      "id": "G17",
+      "state": "NOT RUN",
+      "gate": "test_phase211.Corpus.test_historical_pairs"
+    },
+    {
+      "id": "G18",
+      "state": "NOT RUN",
+      "gate": "test_phase211.Legalizer.test_workloads"
+    },
+    {
+      "id": "G19",
+      "state": "NOT RUN",
+      "gate": "test_phase211.Comparisons.test_claim_changes",
+      "tests": [
+        "test_phase211.Corpus.test_historical_pairs",
+        "test_phase211.Legalizer.test_workloads"
+      ]
+    },
+    {
+      "id": "G20",
+      "state": "NOT RUN",
+      "gate": "test_extension_reuse.Production.test_strict",
+      "tests": [
+        "test_phase211.Comparisons.test_rejected_input_and_unbound_claim",
+        "test_smin3_expansion.Production.test_strict_replay_without_certificates",
+        "test_phase211.Corpus.test_historical_pairs",
+        "test_phase211.Legalizer.test_workloads"
+      ]
+    },
+    {
+      "id": "G21",
+      "state": "NOT RUN",
+      "gate": "test_selected.Production",
+      "tests": [
+        "test_selected.Production.test_unsupported",
+        "test_smin3.Baseline.test_frozen_inventory"
+      ]
+    },
+    {
+      "id": "G22",
+      "state": "NOT RUN",
+      "gate": "test / paired cold and warm reports",
+      "tests": [
+        "test_phase211.Corpus.test_historical_pairs",
+        "test_phase211.Legalizer.test_workloads"
+      ]
+    }
+  ]
+}

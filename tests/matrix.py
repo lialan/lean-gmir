@@ -117,6 +117,7 @@ CONSUMER = {"test_" + m for m in (
 WHOLE = {("test_" + m, c) for m, c in (
     ("profile_acceptance", "Timing"), ("profile_acceptance", "Corpus"),
     ("profile_acceptance", "History"), ("profile_acceptance", "Batches"),
+    ("phase211", "Corpus"), ("phase211", "Legalizer"),
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
     ("facts", "Production"), ("float_modes", "Limits"), ("float_modes", "Forgery"), ("fastmath", "OtherEvidence"),

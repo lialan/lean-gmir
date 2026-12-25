@@ -11,9 +11,10 @@ BASE = ROOT / ".build/phase20/baseline"
 INDEX = ROOT / "docs/phase210/baseline.json"
 
 
-def baseline(root):
+def baseline(root, identity=None):
     """The private trunk SHA need not be reachable on main. Its exact product trees are."""
-    identity = json.loads(INDEX.read_bytes())
+    if identity is None:
+        identity = json.loads(INDEX.read_bytes())
     for name, oid in identity["product"].items():
         dest = root / name
         kind = subprocess.check_output(["git", "cat-file", "-t", oid], cwd=ROOT, text=True).strip()
@@ -28,7 +29,7 @@ def baseline(root):
             raise ValueError(f"{name}: unexpected Git object type {kind} for {oid}")
     subprocess.run(["lake", "build"], cwd=root, check=True)
     shutil.copy2(ROOT / ".github/leanchecker", root / ".lake/build/bin/leanchecker")
-    shutil.copyfile(INDEX, root / "identity.json")
+    (root / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
 
 
 if __name__ == "__main__":

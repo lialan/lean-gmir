@@ -47,7 +47,7 @@ The [AMDGPU registration](semantic-extensions.md) also checks CPU, features, Wav
 For the [combiner captures](../../tests/gmir/fixtures/phase211-smin3), the before side requires no extension.
 The after side requires `amdgpu-gmir-v1` for `G_AMDGPU_SMIN3`.
 Reversing the pair exchanges those lists. Both directions require the same model at function scope.
-The model is registered at this stage. A missing checked interpretation still blocks the function claim with `missing-semantic-justification`.
+The raw reader retains `missing-semantic-justification` until the [checked expansion](checked-expansion.md) succeeds. See the [worked comparison](architecture.md) for the resulting function claim and strict replay.
 
 ## Binding through the pipeline
 

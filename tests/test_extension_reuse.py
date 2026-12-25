@@ -377,7 +377,10 @@ class Production(unittest.TestCase):
                 return [dict(status="UNKNOWN") for _ in texts]
 
             with patch("verify.verify_batch", side_effect=observe):
-                batch.prove_requests(requests)
+                batch.prove_requests(requests[:1])
+                fresh, _ = batch.prove_requests(requests)
+                self.assertEqual(fresh, {(regions.profile_key(c.contract), text) for c in candidates})
+                self.assertNotIn((regions.profile_key(case.contract), text), fresh)
                 self.assertEqual((batch.store.hits, batch.store.misses), (1, len(candidates)))
                 self.assertEqual(len(batch.answers), 1 + len(candidates))
                 batch.prove_texts([(c, text) for c in candidates], "context")
@@ -388,6 +391,22 @@ class Production(unittest.TestCase):
                 with patch("verify.verify_batch", return_value=[dict(status="UNKNOWN")]):
                     changed.prove_requests([(case, rid, text)])
                 self.assertEqual((changed.store.hits, changed.store.misses), (0, 1))
+
+    def test_directed_directories(self):
+        from verify import verify_batch
+
+        rewrite = ("inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_ADD %x, %y\nret %r\n=>\n"
+                   "%r:_(i32) = G_ADD %y, %x\nret %r\n")
+        for option in ("equiv", "reverse_diagnostics"):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as tmp:
+                folders = [Path(tmp) / name for name in ("left", "right")]
+                for folder in folders:
+                    folder.mkdir()
+                rows = verify_batch(Path(tmp), [rewrite, rewrite], {}, directories=folders, **{option: True})
+                for folder, row in zip(folders, rows, strict=True):
+                    self.assertEqual(row["status"], "PROVED")
+                    self.assertEqual((folder / row["rewrite"]).read_text(), rewrite)
+                    self.assertTrue((folder / row["certificate"]).is_file())
 
 
 def variants(files):

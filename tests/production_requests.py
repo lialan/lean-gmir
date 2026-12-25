@@ -111,6 +111,7 @@ COMPARED = """
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
+    test_phase211="Its matrix jobs compare the same historical inputs and strict replays on three pinned products.",
     no_fuzzing="It audits the CLI with fixed fixtures and an isolated interpreter.",
     test_cut="It injects rejected candidates and checks verifier control flow in process.",
     test_coverage="It reads the declarations and the case tables. It gives no request.",

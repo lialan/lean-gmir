@@ -269,7 +269,9 @@ class Production(unittest.TestCase):
         self.compare("back", self.selected, self.generic, "auto", "UNSUPPORTED")
         self.compare("both", self.selected, self.selected, "gmir-to-machine", "UNSUPPORTED")
         self.compare("mixed", self.generic, self.selected, "machine", "UNSUPPORTED")
-        self.compare("generic", self.generic, self.generic, "machine", "UNSUPPORTED")
+        for profile in ("machine", "gmir-to-machine"):
+            row = self.compare("generic-" + profile, self.generic, self.generic, profile, "UNSUPPORTED")
+            self.assertIn("unsupported semantic profile for target stage gmir", row["reason"])
         self.compare("old", self.generic, self.selected, "gmir-v1", "UNSUPPORTED")
 
     def test_decoder_gaps(self):

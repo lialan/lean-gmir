@@ -97,3 +97,5 @@ Keep every new test in the ordinary matrix and preserve the original records and
 For §9, compare each function and direction, record every metric in the freeze for both builds and separate cold from warm cache results.
 Require no new unsound claims, strict replay failures or material unexplained performance changes.
 Record incomplete or unavailable checks explicitly.
+
+See the [worked example](architecture.md), [extension procedure](semantic-extensions.md#adding-a-pure-operation), [migration](migration.md), [acceptance records](acceptance.md) and [Chinese summary](summary.zh-CN.md).

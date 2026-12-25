@@ -58,8 +58,9 @@ macro "separateMinima" : tactic => `(tactic| (
     Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil, freeze,
     Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,
     Seen.refinesB, Bool.and_eq_true, equal_signed_bits]
-  all_goals simp (disch := decide) only [BitVec.toInt_signExtend_of_le, smin_toInt]
-  all_goals simp +ground
+  all_goals simp (config := { failIfUnchanged := false }) (disch := decide) only
+    [BitVec.toInt_signExtend_of_le, smin_toInt]
+  all_goals simp +ground -failIfUnchanged
   all_goals omega))
 
 end GMIR

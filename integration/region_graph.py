@@ -906,8 +906,10 @@ def derived(graph, keys):
             if families.target_operation(op):
                 model = families.dependency(families.target_family(op).extension.name, [op])
                 ins["semanticOrigin"] = dict(instruction=name, opcode=op, model=model)
-            elif ins["opKey"].split(" ")[0] != op or not ins["effects"]:
-                raise Unsupported("unmodeled-target-opcode: " + op)
+            else:
+                effect = ins["effects"] or {}
+                if ins["opKey"].split(" ")[0] != op or not (effect.get("unknowns") or effect.get("events")):
+                    raise Unsupported("unmodeled-target-opcode: " + op)
         if targets.keys() != seen:
             raise Unsupported("missing semantic dependency: lost target instruction")
     copies = [ins for ins in graph["instrs"] if ins["opKey"] == "COPY" and ins["reads"]

@@ -25,8 +25,11 @@ In the straight-line signed minimum fragment the [choice family](../../integrati
 uses the existing decision diagram solver. A signed minimum is negative exactly when at least
 one operand is negative. The solver keeps that sign and quantifies universally over all lower
 bits of **both** minima and all source picks. A satisfying assignment fixes a common entry
-and the target choices. A miss supplies no verdict. The abstraction can miss differences
-in magnitude alone.
+and the target choices. A miss is inconclusive, so the solver then compares the
+full signed values symbolically, including differences in magnitude alone.
+For instance the source minimum of a pick and zero cannot return one, while
+the target minimum of a pick, one and the same pick can. Both signs are possible
+on each side. Diagram exhaustion gives no proof or refutation.
 
 [ChoiceMinimum.lean](../../GMIR/ChoiceMinimum.lean) proves the sign rule at every width.
 For a candidate, the kernel checks the original full-width return expressions with arbitrary

@@ -58,10 +58,10 @@ def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=F
 
     group = list(pending)
     if equiv or reverse_diagnostics:
-        jobs = [(pending[k], directory/(k+".mir"), directory/(k+".gmir")) for k in group]
+        jobs = [(pending[k], paths[k], paths[k].with_suffix(".gmir")) for k in group]
         for key, answer in zip(group, equivalences(jobs, explain=explain), strict=True):
             if "certificate" in answer:
-                answer["certificate"] = key + ".gmir"
+                answer["certificate"] = paths[key].with_suffix(".gmir").name
             cache[key].update(answer)
         return [cache[key] for key in keys]
     fresh = [pending[key] for key in group if key not in reused]

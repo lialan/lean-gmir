@@ -1,0 +1,37 @@
+{
+  "before": {
+    "trunk": "8a45cdeafeb8d5e80ca1b552cb8bd02537f0fb50",
+    "product": {
+      "AMDGCN.lean": "d9e558251802087588c930cf2046f9e55a3e465f",
+      "GMIR.lean": "f44f279028056b0e35ebce23791c7c9bd387e343",
+      "GMIR": "28e0ec3c20e7c85b513cf822713f80cd7a3485b6",
+      "Main.lean": "8721255e60ea734eb1070892100966c9ab169776",
+      "MainCore.lean": "cfc52a412667b62878930ed602549d4f12c88bb0",
+      "integration": "ba6ee4146509ae564a6ae0c0d6bb7b344ce80ccf",
+      "lake-manifest.json": "b6b58a22d2441d17c17449d0e40487ca2f1e188a",
+      "lakefile.toml": "f22773ede4575c3bb29eb10658e5abfb0acac423",
+      "lean-toolchain": "27eb7cb9b55fe3ff08f63f01d77c471703db8820",
+      "tests/Registry.lean": "05dae927d28f067f740ec9e0fe7506f745e16928",
+      "tests/Trust.lean": "c2d4a0645ed53be52cc89cf1c75ba7e205bd5e85",
+      "region-core": "1de2c5841d54db6f3b9668b19204e49eed931ce1"
+    }
+  },
+  "phaseStart": {
+    "trunk": "94e40790e6559ec59116a99195c927a2c3d48e32",
+    "product": {
+      "AMDGCN.lean": "d9e558251802087588c930cf2046f9e55a3e465f",
+      "GMIR.lean": "1f73c6b1706f071f3c90d9a5f6cfdf9cb7fb0113",
+      "GMIR": "9153ece31c00c9679521eca16dd38a3de4cfd5d7",
+      "Main.lean": "8721255e60ea734eb1070892100966c9ab169776",
+      "MainCore.lean": "cfc52a412667b62878930ed602549d4f12c88bb0",
+      "integration": "3b01e420b8b8c08af2d3b4fea40aa3c7f0f55ab7",
+      "lake-manifest.json": "b6b58a22d2441d17c17449d0e40487ca2f1e188a",
+      "lakefile.toml": "f22773ede4575c3bb29eb10658e5abfb0acac423",
+      "lean-toolchain": "27eb7cb9b55fe3ff08f63f01d77c471703db8820",
+      "tests/Registry.lean": "05dae927d28f067f740ec9e0fe7506f745e16928",
+      "tests/Trust.lean": "c2d4a0645ed53be52cc89cf1c75ba7e205bd5e85",
+      "region-core": "df84afdce7ebe68fec752d2ad9b25fa236446236"
+    }
+  },
+  "corpus": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486"
+}

@@ -1,4 +1,11 @@
-# Phase 2.10 A · ComparisonContract/v2
+# Semantic profiles · ComparisonContract/v3
+
+In the [Phase 2.11 RegBankCombiner example](../phase211/architecture.md), both endpoints are bank-selected `gmir-v1`.
+The source needs no extension. The target uses `amdgpu-gmir-v1` for signed MIN3, so the function claim requires its model digest and target conditions.
+Installed models alone leave generic comparisons target-independent. Both selected profiles retain the [machine checks](machine.md).
+Use [the migration instructions](../phase211/migration.md) for v2 evidence.
+
+## Phase 2.10 provenance
 
 The stage base is `4153147ce438120a1e90705fca010c16c93646a9`.
 The [ledger](ledger.json) uses the line numbers of the 2026-12-24 assignment.

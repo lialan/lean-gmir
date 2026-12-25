@@ -5,6 +5,14 @@ modules read the declarations. They have no list of operations.
 [family.py](../integration/family.py) defines each field. The pages of the families are in
 [docs/families](families).
 
+## Target GMIR families
+
+The [AMDGPU GMIR family](../integration/families/amdgpu_gmir.py) declares an `Extension` and owns `TargetOperation` values.
+Its namespace, version, model sources and steps determine the semantic dependencies of original operations.
+The [pure operation procedure](phase211/semantic-extensions.md#adding-a-pure-operation) covers the Lean theorem, declaration, tests and replay requirements.
+Keep these operations out of the generic opcode inventory. A target opcode can occur before selection even with a register bank.
+See the [MIN3 example](phase211/architecture.md) for the path from original reads to function composition.
+
 ## What a family declares
 
 | Subject | Field | Reader |

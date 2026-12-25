@@ -15,6 +15,8 @@ import region_memory
 import region_program
 import regions
 from mir import Unsupported
+from region_core.canon import digest
+from region_core.effects import summary_gaps
 from region_replay import project
 from test_amdgpu_gmir import AFTER, BEFORE, OP
 from test_choice_production import run_texts
@@ -110,6 +112,15 @@ def snapshots():
             text = "\n".join(pairs[original])
             pairs[alias] = fx.renumber(text, fx.permutation(text))
         pairs["same_smin3"] = body(32, 10, True)
+        undef = "%u:vgpr_32(i32) = IMPLICIT_DEF"
+        pairs["same_sign"] = fx.number([
+            undef, "%r = G_AMDGPU_SMIN3 %u, #1, %u" if target else "%r = G_SMIN %u, #0",
+            "$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"])
+        pairs["dead_min"] = fx.number([
+            undef, "%f = G_FREEZE %u", "%dead = G_SMIN %f, #0",
+            *(["%g = G_FREEZE %u"] if target else []),
+            "$vgpr0 = COPY %f(i32)", "$vgpr1 = COPY %g(i32)" if target else "$vgpr1 = COPY %f(i32)",
+            "S_ENDPGM 0, implicit $vgpr0, implicit $vgpr1"])
         # A deterministic source makes the wrong repeated-operand fold refutable
         # without enumerating source choices.
         pairs["wrong_shared"] = body(32, 11, True) if target else [
@@ -224,6 +235,21 @@ class Production(unittest.TestCase):
             self.assertEqual((row["status"], row["scope"]), (want, "Function"))
             self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                              ("ACCEPTED", want, want))
+
+    def test_wide_choice_separation(self):
+        for name in ("same_sign", "dead_min"):
+            row, again = self.rows[name], self.again[name]
+            self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"))
+            self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                             ("ACCEPTED", "REFUTED", "REFUTED"))
+            path, = self.root.glob(f"out/evidence/*-{name}")
+            ref = json.loads((path / "refutation.json").read_bytes())
+            self.assertTrue(ref["ends"]["old"]["every"])
+            graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+            contract = json.loads((path / "contract.json").read_bytes())
+            source, _, _ = region_program.render_refutation(graphs, ref["inputs"], ref["ends"], contract)
+            self.assertIn("separateMinima", source)
+            self.assertEqual(digest(source), ref["lean"])
 
     def test_shared_pick_controls(self):
         """Function checks and strict replay of generic code under ComparisonContract/v3."""
@@ -399,13 +425,27 @@ class Boundaries(unittest.TestCase):
 
     def test_retained_effects(self):
         """D14. An unrelated memory or ordering effect survives the checked substitution."""
-        for line in ("G_STORE %0, %1 :: (volatile store (s32))", "G_STORE %0, %1 :: (store monotonic (s32))",
-                     "G_FENCE 7, 1", "S_BARRIER", "G_STORE %0, %1"):
+        store = "G_STORE %0(i32), %13(p3)"
+        for line, event, reason in (
+                (store + " :: (volatile store (s32), addrspace 3)",
+                 ("memory-effect", True, [], False), "volatile-effect"),
+                (store + " :: (store monotonic (s32), addrspace 3)",
+                 ("atomic-effect", False, ["monotonic"], False), "atomic-effect"),
+                ("G_FENCE 7, 1", ("fence-effect", False, ["seq_cst"], True), "unmodeled-memory-opcode"),
+                ("S_BARRIER", None, "unmodeled-opcode"),
+                (store, ("memory-effect", False, [], False), "missing-memory-operand")):
             with self.subTest(line=line):
-                text = AFTER.replace("    %12:vgpr(i32) = ", f"    {line}\n    %12:vgpr(i32) = ")
+                pointer = "%13:vgpr(p3) = G_INTTOPTR %1(i32)\n    " if line.startswith(store) else ""
+                text = AFTER.replace("    %12:vgpr(i32) = ", f"    {pointer}{line}\n    %12:vgpr(i32) = ")
                 _, profile, graph = project(text, "min32", "new")
                 ins, = (i for i in graph.doc["instrs"] if i["opKey"].split()[0] == line.split()[0])
-                self.assertTrue(ins["effects"])
-                self.assertTrue(region_memory.untracked(ins) or region_memory.gap(graph.doc, graph.doc, [profile, profile]))
+                if event:
+                    e, = ins["effects"]["events"]
+                    self.assertEqual((e["kind"], e["volatile"], e["orders"], e["fence"]), event)
+                    self.assertIn(("volatile-effect" if e["volatile"] else e["kind"], ins["id"]), summary_gaps(graph))
+                    self.assertEqual(region_memory.gap(graph.doc, graph.doc, [profile, profile]), reason + ": " + ins["id"])
+                else:
+                    self.assertTrue(region_memory.untracked(ins))
+                    self.assertIn((reason, ins["id"]), summary_gaps(graph))
                 with self.assertRaises(region_program.Unsupported):
                     region_program.Program(graph.doc)

@@ -1,5 +1,6 @@
 """Phase 2.11 C. Bind the two original GMIR functions to their semantic models."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,6 +141,10 @@ class Contracts(unittest.TestCase):
         self.assertEqual(ins["id"], original["id"])
         self.assertEqual(part["origin"], original["origin"])
         self.assertEqual(ins["origin"], original["origin"])
+        read = region_replay.raw_record(region_graph.read_functions(AFTER)["min32"], g)
+        raw = b"%12:vgpr(i32) = G_AMDGPU_SMIN3 %0, %1, %2\n"
+        self.assertEqual(read([[i, j + 1]]), dict(sha256=hashlib.sha256(raw * 2).hexdigest(),
+                                                 types=[original["origin"]["types"]] * 2))
         ins["origin"] = None
         self.assertEqual(content_digest(doc), content_digest(g.doc))
         ins["origin"] = original["origin"]
@@ -182,6 +187,12 @@ class Contracts(unittest.TestCase):
         self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
         self.assertTrue(any("unmodeled-target-opcode" in (ins["effects"] or {}).get("unknowns", ())
                             for ins in case.new.instrs))
+        doc = deepcopy(case.new.doc)
+        owners = region_graph.opcodes(doc)
+        unknown, = (i for i in doc["instrs"] if i["opKey"] == "G_AMDGPU_UNREGISTERED")
+        unknown["effects"] = region_graph.effects()
+        with self.assertRaisesRegex(Unsupported, "unmodeled-target-opcode"):
+            region_graph.derived(doc, owners)
 
     @fx.real_library_check
     def test_required_models(self):
