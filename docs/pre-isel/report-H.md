@@ -194,6 +194,27 @@ assert differences == record["comparison"]["commonClaimFieldDifferences"]
 assert differences["contractHash"] == len(common)
 assert not differences.keys() - {"contractHash", "verifyMs", "verifyPeakKiB", "replayMs", "replayPeakKiB"}
 
+# Distinct passes can produce the same pair. Keep the frozen row and replay for each pass.
+identity = record["comparison"]["inputAndContractIdentity"]
+hashes = {}
+for label, rows in zip(("postG", "postClose"), tables):
+    assert len({r["id"] for r in rows}) == len(rows) == ledger["functions"]
+    inputs = defaultdict(list)
+    for k, r in enumerate(rows):
+        inputs[tuple(r["inputSHA256"])].append(k)
+    assert len(inputs) == identity["distinctInputPairs"]
+    repeated = [indices for indices in inputs.values() if len(indices) > 1]
+    for i, j in repeated:
+        x, y = rows[i], rows[j]
+        assert x["population"] == y["population"] == "llvm"
+        assert x["stage"] != y["stage"] and x["evidence"] != y["evidence"]
+        assert all(x[f] == y[f] for f in ("source", "function", "verdict", "contractHash", "scope", "replay"))
+    assert Counter(rows[i]["verdict"] for i, j in repeated) == identity["repeatedPairsByVerdict"]
+    assert [pair for pair in repeated if rows[pair[0]]["verdict"] in b.DECISIONS] == identity["repeatedDecisionIndices"]
+    hashes[label] = {r["contractHash"] for r in rows if r["verdict"] in b.DECISIONS}
+    assert len(hashes[label]) == identity["distinctFunctionContractHashes"][label]
+assert len(hashes["postG"] & hashes["postClose"]) == identity["sharedFunctionContractHashes"] == 0
+
 # Resolve printed operations with the H registry. CI contract bodies are absent.
 registry = record["comparison"]["commonClaimsByTrunkRegistry"]
 assert region_graph.declarations() == registry["opcodeTable"]
@@ -353,6 +374,15 @@ for scope, percent in ledger["targetPercent"].items():
 
 # Count overlapping rows only once in the lower bound.
 bound = record["primaryObservationLimits"]
+filtered = [r for r in undecided if r["scopes"]]
+assert all(set(r["scopes"]) - {"fixed-vector"} for r in filtered)
+assert sum("fixed-vector" in r["scopes"] for r in filtered) == 865
+unsupported = sum(r["verdict"] == "UNSUPPORTED" for r in filtered)
+misses = sum(t["allowedMisses"] for scope, t in record["targets"].items() if scope != "fixed-vector")
+assert bound["allFilteredUndecided"] == dict(
+    rows=len(filtered), unsupported=unsupported, maximumDistinctMisses=misses,
+    minimumAdditionalDecisions=len(filtered) - misses, minimumFromUnsupported=unsupported - misses)
+
 sets = {s: {k for k in limits if s in after[k]["scopes"]} for s in ledger["targetPercent"]}
 vectors = sets.pop("fixed-vector")
 union = set.union(*sets.values())

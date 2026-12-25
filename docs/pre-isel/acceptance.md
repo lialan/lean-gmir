@@ -52,13 +52,14 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 
 ### Evidence still required
 
-* **Coverage fails under the current contract.** At least **388 distinct primary
-  rows** would need decisions within the [unobservable or prohibited subsets](limitations.md#what-still-prevents-release),
-  even if every other row were decided. Independently, at least **1,524 distinct
-  changes with two printed observation lists** need decisions, including at least
-  **1,011 currently UNSUPPORTED**. See the [overlap calculation](limitations.md#remaining-work-on-rows-with-observations).
-  The observation rule requires a user
-  decision. H retains all inputs, thresholds, refusals and full-function obligations.
+* **Coverage fails under the current contract.** The four thresholds together
+  require at least [2,207 additional primary decisions](limitations.md#what-still-prevents-release),
+  including at least 1,692 currently UNSUPPORTED. At least 388 decisions must
+  come from rows with no usable observation or a prohibited effect. At least
+  [1,524](limitations.md#remaining-work-on-rows-with-observations) must come
+  from rows with two printed observation lists. These separate bounds each
+  allow the entire miss budget. The observation rule requires a user decision.
+  H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
   is G1-R at K=6107. The original CI check omits G1–J2 and wide-P. Require
@@ -206,7 +207,10 @@ Of the 66 new proofs, 65 previously replayed a ValueSlice. Only K=138
 changed from rejected replay to accepted replay.
 Across the 1,547 common decisions, including the 18 retained outcomes (7 P, 11 R),
 the only differences in the merged rows are the contract hash and command costs.
-All 1,547 contract hashes differ. The tables preserve both input hashes, printed
+All 1,547 contract hashes differ between runs. Within each run, six pairs of
+decided rows have the same inputs at different pass boundaries. The 1,613
+post-Close replays cover [1,607 distinct function contract hashes](limitations.md#contract-identity).
+The tables preserve both input hashes, printed
 observations, direction and reported assumptions, but omit the contract bodies.
 For example K=5712 goes from `8c926f31…` to `43f0f332…`.
 The [dependency breakdown](limitations.md#contract-identity) finds no registered

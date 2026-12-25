@@ -109,6 +109,17 @@ have 42, 1, 2 and 40 respectively. All remain in the [table](functions-H.tsv),
 including expected refusals. Outside the changed sets the 1,419 unchanged,
 six invalid and 65 noncomparable comparisons earn no decision credit.
 
+**At least 2,207 more primary comparisons need function decisions.**
+Select the 2,797 undecided primary changes in [functions-H.tsv](functions-H.tsv)
+and keep each K with at least one filter once. This gives 2,409 rows,
+including 1,894 UNSUPPORTED. Every one belongs to integer, exact FP or
+ordinary memory and pointer, including all 865 undecided fixed vectors.
+Those three filters allow at most 43 + 64 + 95 = 202 distinct misses in
+total. Subtracting 202 once gives lower bounds of 2,207 decisions overall
+and 1,692 from UNSUPPORTED even if all other outcomes become decisions.
+The vector limit of 70 still applies within this set. The remaining 388
+unfiltered-only rows cannot reduce any of these deficits.
+
 The [Close audit](limitations-Close.md#why-more-instruction-rules-alone-cannot-meet-the-targets)
 counts pairs with one block and an empty observation list on **both** sides.
 Stage A and post-G have 728 such primary changes. Post-Close has **720**.
@@ -319,6 +330,25 @@ These old records lack matching v3 contracts. Keep the separate
 
 ## Contract identity
 
+Both CI runs have 6,243 distinct row IDs and 6,165 distinct ordered pairs
+of input SHA-256 values. In each run, 78 LLVM pairs occur at two different
+pass boundaries for the same source and function. The verdict, contract
+hash, scope and replay outcome agree within each pair. The evidence paths
+are separate. Of the repeated pairs, 58 report UNSUPPORTED and 14 report
+NO_GMIR_CHANGE. The remaining six pairs have function decisions.
+
+| Outcome in both runs | K pairs | Passes |
+| --- | --- | --- |
+| REFUTED | 387/427, 390/430, 410/450 | PostLegalizerCombiner and PreLegalizerCombiner |
+| PROVED | 701/707, 702/708, 703/709 | PreLegalizerCombiner and RegBankCombiner |
+
+For example, inspect [K=387 and K=427](#reproduce-a-row) in parts 3 and 11.
+Both compare `combine-foldable-fneg/test_fadd` with the same input hashes.
+Both replays count because Stage A freezes the pass boundary in the ID.
+The 1,541 distinct function contract hashes after G and 1,607 after Close
+have an empty intersection, even allowing matches at different indices.
+Repeated inputs within a run establish no cache hit or proof reuse.
+
 The [reproduction script](report-H.md#regenerate-the-two-tables) resolves each
 original opcode and intrinsic ID against the H trunk registry on both endpoints.
 All 1,547 common decisions changed contract hash, including all three groups below.
@@ -388,6 +418,14 @@ accepted ValueSlice replay. These eight miss the refusal scope. The other
 to reproduce the split.
 The [matrix reader](../../tests/test_gfx1250.py) checks target, operand, shape,
 flag, extension and opcode diagnostics. No B earns decision credit.
+Compare H1-B (K=6132) with H2-B (K=6135). On the H trunk the
+[importer](../../integration/region_graph.py#L492-L506) records the wrong
+shape of an operation without a Lean model as an unknown effect. An extra
+operand instead stops import immediately. The [report](../../integration/regions.py#L984)
+can still carry ValueSlice scope when region rows exist. CI reports that
+scope for H1-B and null scope for H2-B. Both refuse the function, but only
+H2-B meets its frozen boundary duty.
+
 The 14 core proofs and 16 core refutations leave 12 positives and 10 negatives
 undecided. The [release ledger](results-H.json) lists each missing ID.
 The six decisions beyond the original core are G1-P, G2-P, G3-R, G4-R,

@@ -1172,6 +1172,13 @@
     }
   },
   "primaryObservationLimits": {
+    "allFilteredUndecided": {
+      "rows": 2409,
+      "unsupported": 1894,
+      "maximumDistinctMisses": 202,
+      "minimumAdditionalDecisions": 2207,
+      "minimumFromUnsupported": 1692
+    },
     "distinctFilteredRows": 590,
     "minimumDistinctDecisionsRequiredWithinLimits": 388,
     "undecidedWithBothObservationLists": {
@@ -1219,6 +1226,13 @@
     "commonClaims": 1547,
     "commonClaimsWithSameContractHash": 0,
     "commonClaimsWithSameAssumptions": 1547,
+    "inputAndContractIdentity": {
+      "distinctInputPairs": 6165,
+      "repeatedPairsByVerdict": {"UNSUPPORTED": 58, "NO_GMIR_CHANGE": 14, "REFUTED": 3, "PROVED": 3},
+      "repeatedDecisionIndices": [[387, 427], [390, 430], [410, 450], [701, 707], [702, 708], [703, 709]],
+      "distinctFunctionContractHashes": {"postG": 1541, "postClose": 1607},
+      "sharedFunctionContractHashes": 0
+    },
     "commonClaimsByTrunkRegistry": {
       "opcodeTable": "b309d83eb68f23ec7cd199a346657e6a9e73a123a401530ef762f2358a6d3577",
       "amdgpu-gmir-v1": "ede9758e00851252c2622b60191c16bd6befda4bba10e908b872a3c9d5f4df22",
