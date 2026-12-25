@@ -537,6 +537,7 @@ for item in reg["unexplained"]:
     for side, digest in zip(p.SIDES, r["inputSHA256"], strict=True):
         header, bodies = memory.functions(capture[side]["text"])
         assert p.sha((header + bodies[r["function"]]).encode()) == digest == item["preIselInputSHA256"][side]
+        assert p.sha(bodies[r["function"]].encode()) == item["machineFunctionSHA256"][side]
         index = list(bodies).index(r["function"])
         part = index // memory.PART
         assert index == item["captureIndex"] and memory.PART == 12
@@ -918,6 +919,62 @@ for pop, title in {"llvm": "LLVM", "kernels": "Kernels", "history": "History", "
 PY
 cmp docs/pre-isel/metrics-H.tsv "$out/metrics-H.tsv"
 cmp docs/pre-isel/functions-H.tsv "$out/functions-H.tsv"
+```
+
+## Compare the two load captures
+
+Set `GMIR_LLC` to the Stage A capture binary. This checks only the two
+[reported load changes](limitations.md#failed-regression-and-missing-evidence).
+Use the [Phase 2.11 file arguments](../phase28/workloads.py#L106-L118)
+and preserve the embedded module when comparing the individual functions.
+The check uses no CI job outputs and supplies no verdict or performance result.
+
+```bash
+python3.13 -B -S - "$GMIR_LLC" <<'PY'
+from pathlib import Path
+import json, lzma, subprocess, sys
+from docs.gfx1250 import capture
+from docs.phase28 import workloads as w
+
+llc = Path(sys.argv[1]).resolve()
+docs = Path("docs/pre-isel")
+h = json.loads((docs / "results-H.json").read_bytes())
+assert w.sha(llc.read_bytes()) == h["compiler"]["llc"]["sha256"]
+assert capture.PIN in (llc.parents[1] / "include/llvm/Support/VCSRevision.h").read_text()
+check = h["regression"]["localCaptureComparison"]
+assert check["preIselFeatures"] == ["+wavefrontsize32"] and check["phase211RecipeFeatures"] == []
+with lzma.open(docs / "captures.json.xz") as stream:
+    frozen = json.load(stream)
+out = Path(".build/phase25/H/loads")
+count = 0
+for row in h["regression"]["unexplained"]:
+    name = row["function"]
+    job, = [r for r in w.registry() if r["name"] == row["phase211Job"].rsplit("-", 1)[0]]
+    src = out / job["source"]
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_bytes(frozen["sources"][job["source"]].encode())
+    assert w.sha(src.read_bytes()) == job["capture"]["source"] == row["sourceSHA256"]
+    rec, = [r for r in frozen["records"] if r["path"] == job["source"] and r["stage"] == "legalizer"]
+    for side, mode in (("before", "none"), ("after", "legalizer")):
+        dest = out / f'{row["K"]}.{side}.mir'
+        subprocess.run([llc, *w.TARGET, "-global-isel-abort=0", "-run-pass=" + mode, src, "-o", dest], check=True)
+        old, a = w.functions(rec[side]["text"])
+        new, b = w.functions(dest.read_text())
+        assert list(a).index(name) == list(b).index(name) == row["captureIndex"]
+        assert w.sha((old + a[name]).encode()) == row["preIselInputSHA256"][side]
+        assert a[name] == b[name] and w.sha(b[name].encode()) == row["machineFunctionSHA256"][side]
+        capture.verify(llc, w.TARGET, (new + b[name]).encode())
+        assert all(f"define void @{name}() #0 {{" in head for head in (old, new))
+        changes = [(x, y) for x, y in zip(old.splitlines(), new.splitlines(), strict=True) if x != y]
+        assert changes == [
+            ("  ; ModuleID = '<stdin>'", f"  ; ModuleID = '{src}'"),
+            ('  source_filename = "<stdin>"', f'  source_filename = "{src}"'),
+            ('  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }',
+             '  attributes #0 = { "target-cpu"="gfx1250" }')]
+        print(row["K"], side, changes[-1])
+        count += 1
+assert count == check["matchedMachineFunctions"] == check["differentHeaders"] == 4
+PY
 ```
 
 ## Reproduce the addendum pass inputs

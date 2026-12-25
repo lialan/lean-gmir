@@ -82,8 +82,9 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   contain an addendum opcode and have recorded observations on both sides.
 * **Regression fails.** [The two load changes and peak RSS increase](limitations.md#failed-regression-and-missing-evidence)
   require a reviewed resolution and a successful matrix on the candidate.
-  Both load source hashes match the workload registry. The two single-function
-  input pairs still need comparison with the Phase 2.11 captures.
+  The [local fixture comparison](report-H.md#compare-the-two-load-captures)
+  matches all four machine function documents but finds a different Wave32
+  attribute in the embedded IR. The actual Phase 2.11 CI inputs remain unconfirmed.
   The separate MIR identity and evidence repair has no accepted result here.
 * **Comparable measurements are blocked.** CI must identify the trunk baseline
   and candidate by revision, checker and search digests. On identical inputs

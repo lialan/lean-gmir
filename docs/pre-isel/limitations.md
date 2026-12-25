@@ -809,11 +809,26 @@ places them at offsets 9 and 1 in parts 6 and 8 respectively.
 Phase 2.11 [reads the pinned source](../../tests/test_profile_acceptance.py#L50-L64)
 from a file and passes the whole part to the checker. Pre-ISel reads the
 source on stdin, requests `+wavefrontsize32` explicitly and passes only the
-embedded module and one machine function. To check the correspondence in
+embedded module and one machine function.
+
+With the [Stage A compiler and Phase 2.11 arguments](report-H.md#compare-the-two-load-captures),
+the four individual machine function documents match byte for byte.
+The embedded IR differs on exactly three lines per endpoint. Two identify
+the source file. The third changes attribute group `#0` used by both loads.
+Pre-ISel records `"target-cpu"="gfx1250" "target-features"="+wavefrontsize32"`.
+The file-based capture records only `"target-cpu"="gfx1250"`.
+On the H trunk [build_profile](../../integration/region_graph.py#L1015-L1036)
+records wave size 32 in the first case and `unspecified` in the second.
+The [contract](../../region-core/python/region_core/contract.py#L215-L221)
+binds both wave sizes and both profile digests. Matching machine instructions
+therefore cannot establish an identical contract across these capture methods.
+
+This local check used a different compiler binary from CI. To check the correspondence in
 `ci/legalizer/inputs`, verify the source and capture hashes in `index.json`
 against the files, then split both `captures/ORIGIN/JOB.{before,after}.mir`
 with [functions](../phase28/workloads.py#L41). Compare the header plus the
-named document in order with `preIselInputSHA256`. Keep any differences in
+named document in order with `preIselInputSHA256` and the document alone
+with `machineFunctionSHA256` in the [ledger](results-H.json). Keep any differences in
 target attributes, live-ins, flags and memory operands visible. The merged
 Pre-ISel tables cannot establish this match or identify which part set the
 Phase 2.11 peak.

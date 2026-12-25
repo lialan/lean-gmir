@@ -1582,6 +1582,10 @@
           "after": "cbf4af297e192e4f301cff30787db691cb0aacf753ac28f314bce32e7b3f0536"
         },
         "captureIndex": 81,
+        "machineFunctionSHA256": {
+          "before": "23b48d7d917fe79d128b7b268b264c1794f878be98e03e043992ec5e44326418",
+          "after": "2937d5655678b9baddc920c5609d674b1b48c98516dd72e2947424b3930790e7"
+        },
         "phase211EvidenceMatch": "CI pending",
         "benchmark": {
           "postG": {
@@ -1604,6 +1608,10 @@
           "after": "d023b818048d74638635b372e0e600f3c295afecdd49bb963fdab6d891411b8c"
         },
         "captureIndex": 97,
+        "machineFunctionSHA256": {
+          "before": "c31450dd9b1789d307a6236f7e3b79a920f352e227f0424198f92d1d14672a39",
+          "after": "e3c3a46b804c39b53ce10c785f5f446f6d92647173b78c268d7c862e8799f7f5"
+        },
         "phase211EvidenceMatch": "CI pending",
         "benchmark": {
           "postG": {
@@ -1617,6 +1625,13 @@
         }
       }
     ],
+    "localCaptureComparison": {
+      "compiler": "compiler.llc",
+      "matchedMachineFunctions": 4,
+      "differentHeaders": 4,
+      "preIselFeatures": ["+wavefrontsize32"],
+      "phase211RecipeFeatures": []
+    },
     "direction": "new_refines_old",
     "from": "UNSUPPORTED",
     "to": "UNKNOWN",
