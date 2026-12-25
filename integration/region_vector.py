@@ -36,6 +36,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 
 * MachineVerifier.cpp gives the legal operand types, subvector indices and masks.
   An index register has the type VectorIdxTy: AMDGPUISelLowering.cpp, getVectorIdxWidth, gives 32 bits.
+  AArch64ISelLowering.h gives 64 bits for AArch64, including ILP32.
 * LangRef.md, insertelement and extractelement: the index is unsigned, and the
   result is poison if the index is not a position of the vector. GlobalISel/Utils.cpp,
   canCreateUndefOrPoison, has the same rule for the generic opcodes: poison only, and
@@ -402,7 +403,7 @@ def structural(ins, known):
         want(scalar(types[0]) is None, "needs a vector")
         if known.index is None and scalar(types[-1]) != INDEX_WIDTH:
             raise Unsupported("operand-type")  # Another target can have another VectorIdxTy.
-        want(scalar(types[-1]) == INDEX_WIDTH, "index type")
+        want(scalar(types[-1]) == (known.index or INDEX_WIDTH), "index type")
         want(not any(shapes[1:]) and types[1:] and (not insert or types[0] == to), "operand types")
         modeled(shapes[0], *(scalar(t) for t in types[1:] if t != ty or not real))
         want(result is None, "needs a scalar result") if not insert else None
@@ -589,20 +590,33 @@ def lower(doc, index=INDEX_WIDTH, little=None, pinned=True, truth=False):
         instrs += rows
     region_vector_ops.settle(instrs)
     edges, exits = [edge(e, known) for e in doc["edges"]], [leave(x, known) for x in doc["exits"]]
-    # The operations have their own values now, so an IMPLICIT_DEF register, a lane of one or a copy of it can be without a
-    # reader. It has no value and no effect, so its definition goes away. A definition with a flag or with another gap
-    # stays: the reader of the program refuses it.
+    # An extraction or shuffle can leave some lanes without a reader. Remove
+    # each dead PHI lane together with the assignments on all incoming edges.
+    # Keep physical writes, choices with other effects, and flagged definitions.
     def removable(i):
-        return i["opKey"] in ("IMPLICIT_DEF", "COPY") and not i["flags"] and not i["writes"] and (
-            i["opKey"] == "COPY" or pure_choice(i))
-    ends = [t["value"] for e in edges for t in e["transfer"]] + [e["condition"]["read"] for e in edges if e["condition"]]
+        if i["flags"] or i["writes"] or len(i["defs"]) != 1:
+            return False
+        if i["opKey"] == "phi":
+            return moves(i) and not i["effects"]
+        if i["opKey"] == "G_IMPLICIT_DEF":
+            return computes(i) and pure_choice(i)
+        # A copy or definition of an IMPLICIT_DEF register can lose its last
+        # reader when the operation gets a separate choice for that operand.
+        return owner(i["id"]) + "#0" in known.undefined and (
+            i["opKey"] == "COPY" or i["opKey"] == "IMPLICIT_DEF" and pure_choice(i))
+
+    ends = [e["condition"]["read"] for e in edges if e["condition"]]
     ends += [o["read"] for x in exits for o in x["observes"]]
-    size = None
-    while size != len(instrs):
-        size = len(instrs)
-        seen = {r.get("def") for r in [*ends, *(r for i in instrs for r in [*i["reads"], *(w["value"] for w in i["writes"])])]}
-        instrs = [i for i in instrs if not removable(i) or i["id"] + "#0" in seen
-                  or owner(i["id"]) + "#0" not in known.undefined]
+    while True:
+        seen = {r.get("def") for r in ends}
+        seen.update(t["value"].get("def") for e in edges for t in e["transfer"])
+        seen.update(r.get("def") for i in instrs for r in i["reads"])
+        seen.update(r.get("def") for i in instrs for w in i["writes"] for r in (w["value"], w["guard"]) if r)
+        dead = {i["id"] + "#0" for i in instrs if removable(i)} - seen
+        if not dead:
+            break
+        instrs = [i for i in instrs if i["id"] + "#0" not in dead]
+        edges = [dict(e, transfer=[t for t in e["transfer"] if t["def"] not in dead]) for e in edges]
     left = {i["id"] for i in instrs}
     blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i] if x in left]) for b in doc["blocks"]]
     doc = dict(doc, blocks=blocks, instrs=instrs, edges=edges, exits=exits,

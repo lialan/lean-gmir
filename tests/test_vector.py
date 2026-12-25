@@ -325,6 +325,39 @@ class Import(unittest.TestCase):
     def program(self, types, code, to):
         return region_program.Program(graph(function_of(types, code, to)))
 
+    def test_phi_lane_readers(self):
+        body = """bb.0:
+%a:_(<2 x i32>) = COPY $d0
+%b:_(<2 x i32>) = G_IMPLICIT_DEF
+%c:_(i32) = COPY $w0
+%t:_(i1) = G_TRUNC %c(i32)
+G_BRCOND %t(i1), %bb.2
+bb.1:
+G_BR %bb.2
+bb.2:
+%v:_(<2 x i32>) = G_PHI %b(<2 x i32>), %bb.1, %a(<2 x i32>), %bb.0
+%k:_(i64) = G_CONSTANT i64 1
+%r:_(i32) = G_EXTRACT_VECTOR_ELT %v(<2 x i32>), %k(i64)
+$w0 = COPY %r(i32)
+RET_ReallyLR implicit $w0"""
+
+        def read(lines):
+            text = fx.module({"f": lines}, triple="aarch64", cpu="generic", features="")
+            return region_graph.graph_of(text, "f", "old").doc
+
+        doc = read(body)
+        phi, = [i["id"] for i in doc["instrs"] if i["opKey"] == "phi"]
+        undef, = [i["id"] for i in doc["instrs"] if i["opKey"] == "G_IMPLICIT_DEF"]
+        incoming = {e["from"]: e["transfer"] for e in doc["edges"] if e["to"] == "bb.2"}
+        self.assertEqual([t["def"] for ts in incoming.values() for t in ts], [phi + "#0"] * 2)
+        self.assertEqual(incoming["bb.1"][0]["value"]["def"], undef + "#0")
+        self.assertTrue(phi.endswith("~1") and undef.endswith(":1"))
+        # A nonconstant index can read both lanes.
+        dynamic = read(body.replace("G_CONSTANT i64 1", "COPY $x1"))
+        self.assertEqual(sum(i["opKey"] == "phi" for i in dynamic["instrs"]), 2)
+        with self.assertRaisesRegex(Invalid, "index type"):
+            read(body.replace("i64", "i32"))
+
     def test_illegal_forms_are_rejected(self):
         """27C06, 27C07 and 27C09: forms that MachineVerifier.cpp rejects at the pin."""
         v, half = self.V, "<2 x i32>"

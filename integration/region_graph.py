@@ -25,7 +25,7 @@ from dependencies import digests  # noqa: E402
 from families import fields  # noqa: E402
 from family import Source  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read these names here.
-from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
+from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial, vector_index_width  # noqa: E402
 from region_core import profiles, schema  # noqa: E402
 from region_core.canon import RegionError
 from region_core.graph.model import Graph, full_write  # noqa: E402
@@ -964,7 +964,7 @@ def architecture(text):
 
 def index_width(text):
     """The width of VectorIdxTy of the target (`region_vector.lower`), or None if it is not known."""
-    return region_vector.INDEX_WIDTH if architecture(text).startswith(("amdgcn", "amdgpu", "r600")) else None
+    return vector_index_width(architecture(text))
 
 
 # The first part of the triple. A true lane is 1 there (SIISelLowering.cpp). It is all ones for AArch64 and R600.

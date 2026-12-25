@@ -370,7 +370,14 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
                     bounds[x] = value + (op == "G_AND")
         for i,(t,refs) in enumerate(zip(results,groups,strict=True)):
             values[x if not i else f"{x}.{i}"] = t,list(refs)
-    return out, [read(a) for a in returns]
+    outputs = [read(a) for a in returns]
+    # A shuffle may select no lanes of an implicit vector. Only discard
+    # choices with no scalar consumer or return, never assign them a value.
+    if any(op == "G_IMPLICIT_DEF" for _, op, _, _ in out):
+        used = {a for _, _, _, args in out for a in args if isinstance(a, str)}
+        used.update(a for _, refs in outputs for a in refs if isinstance(a, str))
+        out = [s for s in out if s[1] != "G_IMPLICIT_DEF" or s[0] in used]
+    return out, outputs
 
 
 def expand(obj, pointers, ptr_out):

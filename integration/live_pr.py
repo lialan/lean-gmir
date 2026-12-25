@@ -60,6 +60,8 @@ def changed_functions(item, text, *, banked=False):
 
 def expected(lines, prefix, name):
     """Accept concrete CHECK/NEXT chains with only SSA-number captures."""
+    from cfg import LABEL
+
     regs = {}
     def capture(m):
         key = m[1]
@@ -77,7 +79,7 @@ def expected(lines, prefix, name):
     checks = [m.groups() for line in lines if (m := pattern.fullmatch(line))]
     require(len(checks) >= 2 and checks[0] == ("-LABEL", "name: " + name),
             "missing MIR CHECK label")
-    result = ["bb.0:"]
+    result = []
     for i, (kind, value) in enumerate(checks[1:]):
         require(kind == ("-NEXT" if i else None), "non-contiguous FileCheck pattern")
         if value == "{{  $}}":
@@ -86,6 +88,10 @@ def expected(lines, prefix, name):
         value = re.sub(r"\[\[(\w+)(:%\[0-9\]\+)?\]\]", capture, value)
         require("[[" not in value and "{{" not in value, "unsupported FileCheck pattern")
         result.append(value)
+    # Single-block checks often start at liveins. Multi-block checks
+    # can already name the entry, including an entry other than bb.0.
+    if not result or not LABEL.fullmatch(result[0]):
+        result.insert(0, "bb.0:")
     return result
 
 

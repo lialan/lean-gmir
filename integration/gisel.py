@@ -345,7 +345,7 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
     if change := memory_change(left, right):
         return change
     try:
-        from cfg import flatten
+        from cfg import flatten, printed_body
         little = byte_order(layout)
         left, before = lower_instructions(left, triple)
         right, after = lower_instructions(right, triple)
@@ -364,8 +364,10 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
             raise Unsupported("unknown or big-endian bitcast")
     except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
-    if forward and info.get("unchanged") and not (before or after or any(cfg)):
-        return dict(status="NO_GMIR_CHANGE", boundary=info)
+    if forward and info.get("unchanged") and not (before or after):
+        # Equal projected roots alone cannot establish an unchanged CFG.
+        if not any(cfg) or (fixture and all(cfg) and printed_body(left) == printed_body(right)):
+            return dict(status="NO_GMIR_CHANGE", boundary=info)
     result = refinement(directory, cache, inputs + src + "=>\n" + dst)
     if any(cfg):
         result["status"] = "CFG_" + result["status"]

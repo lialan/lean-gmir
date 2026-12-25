@@ -314,16 +314,19 @@ def compatible(a, b):
     return a == b or a.startswith("s") or b.startswith("s")
 
 
-def check_vector_index(triple, ty):
-    # MachineVerifier checks the target's getVectorIdxWidth before legalization.
-    arch = triple.partition("-")[0]
+def vector_index_width(arch):
+    # MachineVerifier checks getVectorIdxWidth. AArch64 uses i64 even for ILP32.
     if arch in ("aarch64", "aarch64_be", "aarch64_32", "arm64", "arm64_32", "arm64e"):
-        width = 64
-    elif re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?|r600", arch):
-        width = 32
-    else:
-        return
-    if not re.fullmatch(rf"[isf]{width}", ty):
+        return 64
+    if re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?|r600", arch):
+        return 32
+    return None
+
+
+def check_vector_index(triple, ty):
+    arch = triple.partition("-")[0]
+    width = vector_index_width(arch)
+    if width is not None and not re.fullmatch(rf"[isf]{width}", ty):
         raise Unsupported(f"expected {width}-bit vector index for {arch}")
 
 
