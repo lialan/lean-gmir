@@ -201,7 +201,7 @@ def build():
                 ty, bits, *code, result="%3"), REFUTED
         # A value that is not a NaN has one result, so both directions hold for it.
         c["reverse_number_" + ty] = ("29A05.narrow",), fixed_input(ty, bits=0x3C01, *(), result="%1"), fixed_input(
-            ty, 0x3C01, *code, result="%3"), None
+            ty, 0x3C01, *code, result="%3"), PROVED
     # 29A06: one execution has one NaN, and two conversions can have two.
     c["split"] = ("29A06.split",), observed(False), observed(True), REFUTED
     c["merge"] = ("29A06.merge",), observed(True), observed(False), PROVED
@@ -284,9 +284,6 @@ def build():
 
 # The expected verdict None: LangRef does not decide it alone. Each reason is here, and `verdict` has the value.
 OPEN = {
-    # 0x3C01 is a number in both formats, so extend and truncate have one result: the value. But no rule of the search
-    # adds a conversion to the new side, so the correct pair can stay without a verdict.
-    "reverse_number_f16", "reverse_number_bf16",
     # A target can have the extra payload 1, and another one does not have it. No verdict holds for each target.
     "nan_constant_other_payload",
 }

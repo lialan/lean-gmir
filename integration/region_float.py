@@ -105,7 +105,8 @@ DEFAULT_ONLY = (FLIP,)
 OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
               *region_convert.KEYS)
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
-TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_SELECT", "phi")
+TRANSPARENT = ("COPY", "G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF",
+               "IMPLICIT_DEF", "G_FREEZE", "G_SELECT", "phi")
 # If the production path cannot read a function, the effect of each of these operations names its own gap.
 NAMED = (*DECIDED, *COMPARISONS, *region_convert.KEYS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_SELECT")
 # The operations of the production path that need the default environment. `with_flags` tests it for `nsz`.
@@ -159,17 +160,22 @@ def plain_form(ins):
 
 
 def declared(graph):
-    """The graph with the declared format of each register that has one definition in its instruction.
+    """Restore explicit scalar LLTs before erasing formats to bits.
 
-    The reader gives such a register the integer type of its width (`region_graph.FLOATS`). The first printed type
-    of the instruction is the type of the definition: a definition without a printed type has no integer type here.
-    region_vector.py and region_float_access.py already write the format into the definition.
+    The reader records the definition types first. Unmerge has one type per
+    result. A lane emitted by region_vector already has its type and can
+    have a vector origin. Never infer a format from the width or a use.
     """
     formats = {}
     for ins in graph["instrs"]:
         printed = ins["origin"]["types"]
-        if len(ins["defs"]) == 1 and printed and printed[0] in FORMATS and ins["defs"][0] in (printed[0], bits(printed[0])):
-            formats[ins["id"] + "#0"] = printed[0]
+        defs = ins["defs"]
+        for k, ty in enumerate(defs):
+            if ty in FORMATS:
+                formats[f"{ins['id']}#{k}"] = ty
+            elif (len(defs) == 1 or ins["opKey"] == "G_UNMERGE_VALUES") and k < len(printed) and \
+                    printed[k] in FORMATS and ty == bits(printed[k]):
+                formats[f"{ins['id']}#{k}"] = printed[k]
     if not formats:
         return graph
 
@@ -180,7 +186,8 @@ def declared(graph):
         own = formats.get(ins["id"] + "#0")
         # A copy from a physical register reads the bits as the type of its result.
         copy = own if ins["opKey"] == "COPY" else None
-        instrs.append(dict(ins, defs=[own] if own else ins["defs"], reads=[read(r, copy) for r in ins["reads"]],
+        defs = [formats.get(f"{ins['id']}#{k}", ty) for k, ty in enumerate(ins["defs"])]
+        instrs.append(dict(ins, defs=defs, reads=[read(r, copy) for r in ins["reads"]],
                            writes=[dict(w, value=read(w["value"], None)) for w in ins["writes"]]))
     return dict(graph, instrs=instrs)
 
@@ -272,6 +279,10 @@ def imported(graph, amdgpu=False):
                 m[2] in FORMATS for m in map(UNDEF.fullmatch, extra) if m):
             if key not in TRANSPARENT or ins["flags"]:
                 raise Unsupported(float_boundary.reason(ins["opKey"]))
+            if key in ("G_MERGE_VALUES", "G_UNMERGE_VALUES"):
+                parts = ins["defs"] if key == "G_UNMERGE_VALUES" else [r["type"] for r in reads]
+                if len(set(parts)) != 1 or extra or ins["writes"]:
+                    raise Unsupported("fp-format-change: " + key)
             if key == "COPY" and len(set(types)) != 1:
                 raise Unsupported("fp-format-change: COPY")
             if key == "G_SELECT" and len(set(types) - {"i1"}) != 1:
@@ -996,6 +1007,12 @@ def truncate(step, inst, facts):
     return f".truncate{rule} (x := {x}) (y := {y}) {given} {TEST} {TEST} {TEST}", kept(inst, facts)
 
 
+def recanon(step, inst, facts):
+    require(inst[0] in ("canon", "canonIn"), "composition canonicalization")
+    x, y = number(step, "operand"), number(step, "mate")
+    return f".recanon (x := {x}) (y := {y}) {lean_op(inst)} {TEST} {TEST} {TEST} {TEST}", kept(inst, facts)
+
+
 def twin(step, inst, facts):
     e, y = number(step, "first"), number(step, "mate")
     return f"{rule_of('.twin', inst)} (e := {e}) (y := {y}) {lean_op(inst)} {TEST} {TEST} {TEST}", kept(inst, facts)
@@ -1125,9 +1142,13 @@ def selected(step):
 
 def new_fold(step, inst, facts):
     """An operation of the new side on constants. Its result is one number, so each execution has it."""
-    values, count = step["values"], {"arith": 2, "wide": 3, "wideIn": 3}.get(inst[0])
+    values, count = step["values"], OPERANDS.get(inst[0])
+    require(inst[0] not in (*MARKS, "rewrite"), "composition float step operation")
     require(type(values) is list and len(values) == count and all(type(v) is int and v >= 0 for v in values),
             "composition float step values")
+    if count == 1:
+        return (f".newConstant (n := {values[0]}) (c := {number(step, 'result')}) {lean_op(inst)} "
+                f"{TEST} {TEST} {TEST}"), facts
     given = " ".join(f"({name} := {v})" for name, v in zip("xyz", values))
     tests = " ".join([TEST] * (2 * count))      # The result, each constant and the relation, and the format of a site `wide`.
     return f"{rule_of('.newConstant', inst)} {given} (r := {number(step, 'result')}) {lean_op(inst)} {tests}", facts
@@ -1163,6 +1184,7 @@ RULES = {
     "truncate": (("operand", "mate"), truncate),
     # The same operation on the same operand as the site of `first`. The new side reads `mate` for both.
     "twin": (("first", "mate"), twin),
+    "recanon": (("operand", "mate"), recanon),
     # A conversion of the constant `value`. `result` is a permitted result, and each of `mates` has it.
     "constant": (("value", "choice", "result", "mates"), constant),
     "constantMark": (("value", "choice", "result", "mates"), constant_mark),
@@ -1183,7 +1205,7 @@ RULES = {
     "keepLeft": (("value", "mate"), neutral("keepLeft")),
 }
 # These rules read a fact of an earlier step.
-READERS = ("truncate", "twin")
+READERS = ("truncate", "twin", "recanon")
 FIELDS = {"kind", "rule", "old", "new", "to"}
 
 

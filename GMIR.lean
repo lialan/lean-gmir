@@ -95,6 +95,7 @@ import GMIR.Reorder
 import GMIR.ChoiceReorder
 import GMIR.ChoiceGhost
 import GMIR.Indexed
+import GMIR.FPCanonical
 import GMIR.FPCompare
 import GMIR.FPFold
 import GMIR.FPArith

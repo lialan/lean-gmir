@@ -53,9 +53,11 @@ def accepts(ins):
     op, unknowns = ins["opKey"].partition(" ")[0], (ins["effects"] or {}).get("unknowns")
     # The reader marks an operation of CHOICES as a choice, and a G_BITCAST of a scalar floating-point register with two gaps.
     allowed = [["unmodeled-opcode"], ["unmodeled-type"], *([[rv.NONDETERMINISTIC]] if op in CHOICES else []),
-               *([["unmodeled-type", "unmodeled-opcode"]] if op == "G_BITCAST" else [])]
+               *([["unmodeled-type", "unmodeled-opcode"]] if op in ("G_BITCAST", "G_UNMERGE_VALUES") else [])]
     if "undef" in ins["opKey"] or unknowns not in allowed or ins["effects"]["events"]:
         return False
+    if ins["opKey"] == "G_UNMERGE_VALUES":
+        return real(ins) and not ins["writes"] and not any(v for k, v in ins["effects"].items() if k != "unknowns")
     return op in LANEWISE or ins["opKey"] in ("G_SELECT", "G_BITCAST") and real(ins)
 
 
@@ -68,6 +70,8 @@ def divided(doc):
 def reinterprets(ins):
     """The operation joins or divides lanes, so the result depends on the layout."""
     shapes = [rv.shape(t) for t in types_of(ins)]
+    if ins["opKey"] == "G_UNMERGE_VALUES" and accepts(ins):
+        return len({sizes(t)[1] for t in types_of(ins)}) > 1
     return ins["opKey"] == "G_BITCAST" and accepts(ins) and any(shapes) and shapes.count(shapes[0]) != len(shapes)
 
 
@@ -77,7 +81,7 @@ def emit(ins, known, out):
     Raise `Invalid` for a form that MachineVerifier rejects, and `Unsupported` for a form without a rule here.
     """
     op, types = ins["opKey"].partition(" ")[0], types_of(ins)
-    if op == "G_BITCAST":
+    if op in ("G_BITCAST", "G_UNMERGE_VALUES"):
         return bitcast(ins, known, out)
 
     def invalid(text):
@@ -106,28 +110,39 @@ def emit(ins, known, out):
 
 def bitcast(ins, known, out):
     """Read each floating-point lane as an integer, change the shape, and give each result lane its format."""
-    to, source = ins["defs"][0], ins["reads"][0]
+    op, defs = ins["opKey"], ins["defs"]
+    split = op == "G_UNMERGE_VALUES"
+    if len(ins["reads"]) != 1 or len(set(defs)) != 1 or (len(defs) > 1) != split:
+        raise Invalid(f"{op} operand list: {rv.typed(ins)}")
+    to, source = defs[0], ins["reads"][0]
     if ins["flags"]:
         raise Unsupported("unmodeled-flag")
-    if len(ins["reads"]) != 1 or to == source["type"]:
+    if not split and to == source["type"]:
         raise Invalid(f"G_BITCAST must change the type: {rv.typed(ins)}")
     (m, w), (n, v) = sizes(to), sizes(source["type"])
+    # MachineVerifier checks homogeneous results and matching vector elements.
+    # Flatten the results in definition order, as in region_vector.Values.
+    if split and rv.shape(to) and (not rv.shape(source["type"]) or lane(to) != lane(source["type"])):
+        raise Invalid(f"{op} element types: {rv.typed(ins)}")
+    m *= len(defs)
     if m * w != n * v:
-        raise Invalid(f"G_BITCAST sizes must match: {rv.typed(ins)}")
+        raise Invalid(f"{op} sizes must match: {rv.typed(ins)}")
     lanes = known.lanes(source) if rv.shape(source["type"]) else [source]
     result = lane(to)
 
     def final(k, key, *reads, unknowns=None):
-        if rv.shape(to):
+        if split or rv.shape(to):
             return out.lane(k, key, result, *reads, unknowns=unknowns)
         return out.add(ins["id"], key, result, reads, unknowns)
 
     def cast(k, x):
         return final(k, "G_BITCAST", x, unknowns=["unmodeled-type"])
     if (m, w) == (n, v):
-        # Two integer types of one width are one type of the model, so one side has a format here.
         for k, x in enumerate(lanes):
-            cast(k, x)
+            if result == x["type"]:
+                final(k, "COPY", x)
+            else:
+                cast(k, x)
         return
     if lane(source["type"]) in rv.FLOATS:
         lanes = [out.add(f"{ins['id']}:b{k}", "G_BITCAST", f"i{v}", [x], ["unmodeled-type"]) for k, x in enumerate(lanes)]
@@ -148,20 +163,24 @@ def sizes(ty):
 
 
 def literals(graph, found):
-    """Carry the exact bits of a G_FCONSTANT into a constructed lane.
+    """Carry exact bits through a literal bitcast or a constructed lane.
 
     Only a direct COPY of an earlier literal in this block qualifies. In
     particular never duplicate a conversion, a NaN choice or a flag.
     """
     by_id = {i["id"]: i for i in graph["instrs"]}
     for block in graph["blocks"]:
-        constants = {}
+        constants, integers = {}, {}
         for name in block["instrs"]:
             ins = by_id[name]
-            if name in found and found[name][0] == "G_FCONSTANT" and ins["opKey"] == "const":
-                constants[name + "#0"] = ins
+            if ins["opKey"] == "const":
+                (constants if name in found else integers)[name + "#0"] = ins
+            elif name in found and found[name][0] == "G_BITCAST" and ins["opKey"] == "COPY":
+                source = integers.get(ins["reads"][0].get("def"))
+                if source and source["defs"] == ins["defs"]:
+                    by_id[name] = constants[name + "#0"] = dict(ins, opKey="const", reads=source["reads"])
             elif ":" in name and ins["opKey"] == "COPY" and not ins["flags"] and not ins["writes"] and not ins["effects"]:
                 source = constants.get(ins["reads"][0].get("def"))
                 if source and source["defs"] == ins["defs"]:
-                    by_id[name] = dict(ins, opKey="const", reads=source["reads"], valueIdentity="structural")
+                    by_id[name] = constants[name + "#0"] = dict(ins, opKey="const", reads=source["reads"], valueIdentity="structural")
     return dict(graph, instrs=[by_id[i["id"]] for i in graph["instrs"]])

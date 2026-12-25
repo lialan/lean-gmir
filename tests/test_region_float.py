@@ -88,7 +88,7 @@ class Semantics(unittest.TestCase):
 
     def test_open_conversions(self):
         """Both finite values round-trip exactly. The extra NaN payload is target-dependent."""
-        self.assertEqual(float_cases.OPEN, {"reverse_number_f16", "reverse_number_bf16", "nan_constant_other_payload"})
+        self.assertEqual(float_cases.OPEN, {"nan_constant_other_payload"})
         for name in ("reverse_number_f16", "reverse_number_bf16"):
             for side in CASES[name][1:3]:
                 self.assertEqual(float_model.outcomes(side, {}, float_model.Target()), {(0x3c01,)}, name)
@@ -298,6 +298,8 @@ class Production(Verdicts, unittest.TestCase):
     def test_29a05(self):
         self.decided(PROVED, *self.of("29A05.narrow", PROVED))
         self.decided(REFUTED, *self.of("29A05.widen", REFUTED))
+        for name in ("reverse_number_f16", "reverse_number_bf16"):
+            self.assertEqual(self.steps(name).count("newFold"), 2)
         for name, bits in (("reverse_signaling_f16", 0x7c01), ("reverse_quiet_f16", 0x7e01)):
             text = "\n".join(CASES[name][1])
             self.assertIn(f"i16 {bits}", text)

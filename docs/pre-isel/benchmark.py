@@ -175,6 +175,33 @@ def summarize(rows, denominators):
     return summary
 
 
+def exact_fp_cause(row):
+    """Classify a missing function decision by the first recorded obstacle.
+
+    This runs after evidence validation. A tool failure stays a failure of
+    collection even when its diagnostic mentions a floating-point operation.
+    """
+    if row["group"] != "changed" or "exact-fp" not in row["scopes"] or row["verdict"] in DECISIONS:
+        return None
+    status, why = row["verdict"], str(row["firstBlocker"]).lower()
+    if status in ("TOOL_ERROR", "REGIONS_PROVED", "REGIONS_REFUTED", "NO_COMPARABLE_GMIR", "NO_GMIR_CHANGE"):
+        return "composition"
+    if any(tag in why for tag in ("fp-format", "inconsistent type", "without a format", "fp-bitcast", "register-view")):
+        return "format"
+    if any(tag in why for tag in ("fp-environment", "fp-strict", "fp-rounding", "fp-flags", "denormal", "strictfp")):
+        return "environment"
+    if any(tag in why for tag in ("composition", "interface", "try-other-cut", "entry", "observable", "control flow",
+                                  "terminator", "block mismatch", "live-in", "live-out", "capture", "contract mismatch",
+                                  "local-counterexample", "no changed region")):
+        return "composition"
+    if any(tag in why for tag in ("unmodeled", "fp-boundary", "fp-operand", "fp-approximate", "opcode", "unsupported effect")):
+        return "semantics"
+    if status == "UNKNOWN" or any(tag in why for tag in ("need-stronger-fact", "nondeterministic-value", "proof",
+                                                         "solver", "counterexample", "witness", "timeout")):
+        return "proof search"
+    return "semantics"
+
+
 def merge(folder):
     ledger, rows = bench.load()
     identity = None
@@ -191,6 +218,8 @@ def merge(folder):
             if result["id"] != row["id"]:
                 raise ValueError(f"wrong row {key}")
             row.update(result)
+            if cause := exact_fp_cause(row):
+                row["exactFPCause"] = cause
             if row["verdict"] in DECISIONS and row.get("expected") not in (None, row["verdict"]):
                 row["expectationError"] = f'expected {row["expected"]}, got {row["verdict"]}'
     with (folder / "functions.jsonl").open("w") as stream:

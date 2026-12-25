@@ -30,7 +30,7 @@ from region_program import Unsupported, echo_term, lean_inst, lean_list, lean_te
 
 # The rule of a step -> the fields that the step has in addition.
 RULES = {"site": (), "relax": (), "mark": (), "rewrite": (), "old": (), "new": (), "extend": (),
-         "truncate": ("operand", "mate"), "twin": ("first", "mate")}
+         "truncate": ("operand", "mate"), "twin": ("first", "mate"), "recanon": ("operand", "mate")}
 
 
 class FPMemoryProgram(MemoryProgram, FPProgram):

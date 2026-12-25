@@ -106,6 +106,8 @@ class FloatComposer(PlannedComposer):
                         (sources[1 - at] for at, c in enumerate(given) if c is not None and neutral(inst, at, c)), None)
                     if inst[0] == "wide" and (back := returned(inst, given)):
                         kept = sources[back[1]]
+                    if above and inst[0] in ("canon", "canonIn") and shape(above[0]) == shape(inst):
+                        kept = sources[0]
                     if side == "old" and kept:
                         if above and folds(above[0], inst):
                             self.given.add(target(above[0]))
@@ -175,9 +177,7 @@ class FloatComposer(PlannedComposer):
                 key, value = target(inst), literal(inst)
                 if prog is self.old and key in self.zeros:
                     value = self.zeros[key][1]
-                eligible = inst[0] in ("arith", "wide", "wideIn")
-                if singles:
-                    eligible = is_fp(inst) and inst[0] not in (*MARKS, "rewrite")
+                eligible = is_fp(inst) and inst[0] not in (*MARKS, "rewrite")
                 if eligible and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
                     args = [known[x] for x in reads(inst)]
                     if singles:
@@ -411,6 +411,9 @@ class FloatComposer(PlannedComposer):
                 return dict(unit, rule=rule, ins=[(*operands[place], y)], fields=dict(mate=y),
                             ca=[(*r, c) for k, (r, c) in enumerate(others) if k != place])
             source = next((k for k in range(at - 1, -1, -1) if target(above[k]) == (v, x)), None)
+            if inst[0] in ("canon", "canonIn") and source is not None and source not in alone and \
+                    is_fp(above[source]) and shape(above[source]) == shape(inst):
+                return dict(unit, rule="recanon", ins=[(w, x, y)], fields=dict(operand=above[source][-1], mate=y))
             if source in alone and is_fp(above[source]) and folds(above[source], inst):
                 self.via.add((b, x))
                 operand = above[source][-1]
@@ -463,7 +466,11 @@ def number_of(inst, values):
         return None
     if inst[0] in MODED:
         modes, a, b = parts(inst)
-        return None if a.is_nan(values[0]) else fixed(a, b, values[0], 0, modes)
+        if a.is_nan(values[0]):
+            return None
+        # FPOp.every covers every denormal reading, including both flush choices.
+        results = {fixed(a, b, values[0], k, modes) for k in CHOICES}
+        return results.pop() if len(results) == 1 else None
     return float_arith.exact(inst, formats(inst), values)
 
 

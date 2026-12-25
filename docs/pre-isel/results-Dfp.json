@@ -1,0 +1,29 @@
+{
+  "stage": "Dfp",
+  "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+  "frozen": {
+    "coverage.json": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+    "functions.json.xz": "a0b36b942940d3b1c81670147c7ce476669b0b59dd7320ff33d0743d5013f710",
+    "scope": "exact-fp",
+    "changed": 643,
+    "unfiltered": 4098,
+    "expectationChanges": []
+  },
+  "audit": {
+    "artifact": "functions.jsonl",
+    "key": "id",
+    "diagnostic": "firstBlocker",
+    "cause": "exactFPCause",
+    "categories": ["semantics", "format", "environment", "proof search", "composition"]
+  },
+  "checks": {
+    "build": "PASS",
+    "preflight": "PASS",
+    "productionAndStrictReplay": "NOT RUN",
+    "mandatoryControls": "NOT RUN",
+    "tampering": "NOT RUN"
+  },
+  "benchmark": "NOT RUN",
+  "coverage": "CI pending",
+  "regressions": "NOT RUN"
+}
