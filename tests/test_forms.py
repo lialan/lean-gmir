@@ -247,9 +247,8 @@ class Probes(unittest.TestCase):
                          {f"{form}/G_{op}" for form, ops in form_probes.SCALAR.items() for op in ops.split()})
 
     def test_no_ambiguous_or_deferred_form_has_a_claim(self):
-        """No recorded claim about the function or the rewrite, and the present function reader refuses each one except the vector
-        G_IMPLICIT_DEF and the wide vector carries. This also covers later stages. REGIONS_PROVED and REGIONS_REFUTED are certificates for the region of the
-        other instruction only."""
+        """Keep the baseline refusals. The current reader also models vector implicit defs,
+        wide carries and the two aligned single-element fields. Region claims concern the other instruction."""
         for name, p in PROBES.items():
             if FORMS[p.form]["classification"] in ("ambiguous", "deferred", "version-inapplicable"):
                 with self.subTest(name):
@@ -257,7 +256,10 @@ class Probes(unittest.TestCase):
                     self.assertIn(status(row["function"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_PROVED"))
                     self.assertIn(status(row["mutant"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_REFUTED"))
                     self.assertNotIn(status(row.get("rewrite")), ("PROVED", "REFUTED"))
-                    if p.form in ("DEF.IMPLICIT_DEF.vector", "AMB.CARRY_WIDE"):
+                    if name in form_probes.VECTOR_FIELDS:
+                        self.assertIsNone(self.reader[name])
+                        self.assertEqual(form_probes.expected(name, row), dict(row, function="PROVED", mutant="REFUTED"))
+                    elif p.form in ("DEF.IMPLICIT_DEF.vector", "AMB.CARRY_WIDE"):
                         # Not in the denominator, but package C has a function model: one undefined value for each lane
                         # (docs/phase27/vectors.md). And the target of the probes is AMDGPU, where a true lane is 1, so stage D has
                         # a model for part 4 of the other form (docs/phase27/vector-operations.md). The record above is the baseline
@@ -404,7 +406,8 @@ class Pinned(unittest.TestCase):
 class Reader(unittest.TestCase):
     """`form_probes.measurement` on a small output of the product: each kind of answer, and then each fault."""
     NAMES = ("S.WRAP/G_ADD", "S.BARRIER/G_CONSTANT_FOLD_BARRIER", "V.REDUCE.wide/G_VECREDUCE_ADD", "S.ANYEXT/G_ANYEXT-terminal-wrong",
-             "AMB.SINGLE_PIECE/G_MERGE_VALUES", "INAPP.BFX.vector/G_UBFX", "DEF.EFFECT/G_READCYCLECOUNTER")
+             "AMB.SINGLE_PIECE/G_MERGE_VALUES", "INAPP.BFX.vector/G_UBFX", "DEF.EFFECT/G_READCYCLECOUNTER",
+             *sorted(form_probes.VECTOR_FIELDS))
 
     @classmethod
     def setUpClass(cls):
@@ -431,7 +434,7 @@ class Reader(unittest.TestCase):
     def test_the_output_gives_the_answers_of_the_inventory(self):
         found, wrong, text = self.read()
         self.assertEqual(wrong, [], text)
-        self.assertEqual(found, {n: FORMS[PROBES[n].form]["now"][PROBES[n].name] for n in self.NAMES})
+        self.assertEqual(found, {n: form_probes.expected(n, FORMS[PROBES[n].form]["now"][PROBES[n].name]) for n in self.NAMES})
         self.assertEqual({status(x) for row in found.values() for x in row.values()} & {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"},
                          {"PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT"})
 

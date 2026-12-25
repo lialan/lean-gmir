@@ -12,16 +12,16 @@ row	id	verdict	cause	firstBlocker
 10	kernels/kernels/amdgpu-reg-bank-select/histogram_bin	UNSUPPORTED	access outside memory model	unmodeled-memory-attribute: bb.0/4
 11	kernels/kernels/amdgpu-reg-bank-select/pack_channels	UNSUPPORTED	access outside memory model	unmodeled-memory-attribute: bb.0/4
 34	llvm/artifact-combiner-cse-leaves-dead-cast/legalizer/artifact_combiner_sext_already_exists	UNSUPPORTED	access outside memory model	unmodeled-memory-attribute: bb.0/1
-35	llvm/artifact-combiner-extract/legalizer/extract_s16_build_vector_v2s64_v2s16_v2s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-36	llvm/artifact-combiner-extract/legalizer/extract_s16_build_vector_v2s64_v2s16_v2s16_offset48	UNSUPPORTED	vector bit container present	unmodeled-type
+35	llvm/artifact-combiner-extract/legalizer/extract_s16_build_vector_v2s64_v2s16_v2s16_offset32	UNSUPPORTED	G_EXTRACT <4 x s16> field s16 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+36	llvm/artifact-combiner-extract/legalizer/extract_s16_build_vector_v2s64_v2s16_v2s16_offset48	UNSUPPORTED	G_EXTRACT <4 x s16> field s16 at bit 48 (aligned single element requires little-endian lane projection)	unmodeled-type
 37	llvm/artifact-combiner-extract/legalizer/extract_s16_merge_s128_s64_s64_offset18	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 38	llvm/artifact-combiner-extract/legalizer/extract_s16_merge_s128_s64_s64_offset82	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
-40	llvm/artifact-combiner-extract/legalizer/extract_s32_build_vector_v2s64_s64_s64_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-49	llvm/artifact-combiner-extract/legalizer/extract_s64_build_vector_v2s64_s64_s64_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-50	llvm/artifact-combiner-extract/legalizer/extract_s64_build_vector_v2s64_s64_s64_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-51	llvm/artifact-combiner-extract/legalizer/extract_s64_build_vector_v2s64_s64_s64_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-58	llvm/artifact-combiner-extract/legalizer/extract_v2s16_build_vector_v2s64_v2s16_v2s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-59	llvm/artifact-combiner-extract/legalizer/extract_v2s16_build_vector_v2s64_v2s16_v2s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
+40	llvm/artifact-combiner-extract/legalizer/extract_s32_build_vector_v2s64_s64_s64_offset64	UNSUPPORTED	G_EXTRACT <2 x s64> field s32 at bit 64 (field and lane widths differ)	unmodeled-type
+49	llvm/artifact-combiner-extract/legalizer/extract_s64_build_vector_v2s64_s64_s64_offset0	UNSUPPORTED	G_EXTRACT <2 x s64> field s64 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+50	llvm/artifact-combiner-extract/legalizer/extract_s64_build_vector_v2s64_s64_s64_offset32	UNSUPPORTED	G_EXTRACT <2 x s64> field s64 at bit 32 (offset splits an element)	unmodeled-type
+51	llvm/artifact-combiner-extract/legalizer/extract_s64_build_vector_v2s64_s64_s64_offset64	UNSUPPORTED	G_EXTRACT <2 x s64> field s64 at bit 64 (aligned single element requires little-endian lane projection)	unmodeled-type
+58	llvm/artifact-combiner-extract/legalizer/extract_v2s16_build_vector_v2s64_v2s16_v2s16_offset0	UNSUPPORTED	G_EXTRACT <4 x s16> field <2 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+59	llvm/artifact-combiner-extract/legalizer/extract_v2s16_build_vector_v2s64_v2s16_v2s16_offset32	UNSUPPORTED	G_EXTRACT <4 x s16> field <2 x s16> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
 81	llvm/artifact-combiner-unmerge-values/legalizer/test_unmerge_values_s16_of_anyext_v4s64_concat_vectors_v2s32_v2s32	UNSUPPORTED	unowned-node	unowned-node
 83	llvm/artifact-combiner-unmerge-values/legalizer/test_unmerge_values_s16_trunc_s96_of_merge_values_s192_s32	UNKNOWN	proof budget	DAG exceeds node or poison case budget
 90	llvm/artifact-combiner-unmerge-values/legalizer/test_unmerge_values_s32_anyext_v2s32_of_build_vector_v2s16	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
@@ -280,8 +280,8 @@ row	id	verdict	cause	firstBlocker
 858	llvm/legalize-and/legalizer/test_and_v3s16	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 860	llvm/legalize-and/legalizer/test_and_v3s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 863	llvm/legalize-and/legalizer/test_and_v4s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-864	llvm/legalize-and/legalizer/test_and_v5s16	UNSUPPORTED	vector bit container present	unmodeled-type
-865	llvm/legalize-and/legalizer/test_and_v5s32	UNSUPPORTED	vector bit container present	unmodeled-type
+864	llvm/legalize-and/legalizer/test_and_v5s16	UNSUPPORTED	G_INSERT <8 x s16> field <5 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+865	llvm/legalize-and/legalizer/test_and_v5s32	UNSUPPORTED	G_INSERT <8 x s32> field <5 x s32> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 866	llvm/legalize-and/legalizer/test_and_v8s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 868	llvm/legalize-anyext/legalizer/test_anyext_s128_to_s256	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 874	llvm/legalize-anyext/legalizer/test_anyext_s2_to_s112	UNSUPPORTED	unsupported register type	unmodeled-type
@@ -301,7 +301,7 @@ row	id	verdict	cause	firstBlocker
 889	llvm/legalize-anyext/legalizer/test_anyext_s64_to_s256	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 890	llvm/legalize-anyext/legalizer/test_anyext_s64_to_s512	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 895	llvm/legalize-anyext/legalizer/test_anyext_s96_to_s128	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-898	llvm/legalize-anyext/legalizer/test_anyext_v3s16_to_v3s32	UNSUPPORTED	vector bit container present	unmodeled-type
+898	llvm/legalize-anyext/legalizer/test_anyext_v3s16_to_v3s32	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 899	llvm/legalize-anyext/legalizer/test_anyext_v3s32_to_v3s64	UNSUPPORTED	NOP use is not a return	no observable output
 900	llvm/legalize-anyext/legalizer/test_anyext_v4s16_to_v4s32	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 903	llvm/legalize-ashr/legalizer/test_ashr_s128_s128	UNKNOWN	proof search exhausted	bounded search exhausted with an open Lean goal
@@ -314,7 +314,7 @@ row	id	verdict	cause	firstBlocker
 925	llvm/legalize-ashr/legalizer/test_ashr_v2s128_v2s32	UNSUPPORTED	entry or physical register relation	register-view: $vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7 and $vgpr4_vgpr5
 927	llvm/legalize-ashr/legalizer/test_ashr_v2s16_v2s32	UNSUPPORTED	entry or physical register relation	register-view: $vgpr0 and $vgpr0_vgpr1
 930	llvm/legalize-ashr/legalizer/test_ashr_v3s16_v3s16	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
-932	llvm/legalize-ashr/legalizer/test_ashr_v3s64_v3s32	UNSUPPORTED	vector bit container present	unmodeled-type
+932	llvm/legalize-ashr/legalizer/test_ashr_v3s64_v3s32	UNSUPPORTED	G_EXTRACT <4 x s64> field <3 x s64> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s64> field <3 x s64> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 934	llvm/legalize-atomic-cmpxchg-with-success/legalizer/test_atomic_cmpxchg_with_success_s32_flat	UNSUPPORTED	ordered effect refused	atomic-effect
 935	llvm/legalize-atomic-cmpxchg-with-success/legalizer/test_atomic_cmpxchg_with_success_s32_global	UNSUPPORTED	ordered effect refused	atomic-effect
 936	llvm/legalize-atomic-cmpxchg-with-success/legalizer/test_atomic_cmpxchg_with_success_s32_local	UNSUPPORTED	ordered effect refused	atomic-effect
@@ -432,32 +432,32 @@ row	id	verdict	cause	firstBlocker
 1253	llvm/legalize-extract-vector-elt/legalizer/extract_vector_elt_v4s8_varidx_i32	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1260	llvm/legalize-extract-vector-elt/legalizer/extract_vector_elt_v8s8_varidx_i32	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1263	llvm/legalize-extract-vector-elt/legalizer/extract_vector_elt_varidx_v64s32	UNKNOWN	proof budget	verifier-limit
-1264	llvm/legalize-extract/legalizer/extract_s16_p3_offset0	UNSUPPORTED	pointer bit field present	unmodeled-type
-1265	llvm/legalize-extract/legalizer/extract_s16_p3_offset1	UNSUPPORTED	pointer bit field present	unmodeled-type
+1264	llvm/legalize-extract/legalizer/extract_s16_p3_offset0	UNSUPPORTED	G_EXTRACT p3 field s16 at bit 0 (requires integral pointer layout)	unmodeled-type
+1265	llvm/legalize-extract/legalizer/extract_s16_p3_offset1	UNSUPPORTED	G_EXTRACT p3 field s16 at bit 1 (requires integral pointer layout)	unmodeled-type
 1266	llvm/legalize-extract/legalizer/extract_s16_s32_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1267	llvm/legalize-extract/legalizer/extract_s16_s32_offset1	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1268	llvm/legalize-extract/legalizer/extract_s16_s32_offset16	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1269	llvm/legalize-extract/legalizer/extract_s16_s32_offset8	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
-1270	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1271	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset1	UNSUPPORTED	vector bit container present	unmodeled-type
-1272	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1273	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset8	UNSUPPORTED	vector bit container present	unmodeled-type
-1274	llvm/legalize-extract/legalizer/extract_s16_v3s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1275	llvm/legalize-extract/legalizer/extract_s8_v3s8_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1276	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1277	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1278	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset24	UNSUPPORTED	vector bit container present	unmodeled-type
-1279	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset8	UNSUPPORTED	vector bit container present	unmodeled-type
-1280	llvm/legalize-extract/legalizer/extract_s8_v5s1_offset4	UNSUPPORTED	vector bit container present	unmodeled-type
-1281	llvm/legalize-extract/legalizer/extract_v2s16_v3s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1282	llvm/legalize-extract/legalizer/extract_v2s16_v4s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1283	llvm/legalize-extract/legalizer/extract_v2s16_v5s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1284	llvm/legalize-extract/legalizer/extract_v2s16_v6s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1285	llvm/legalize-extract/legalizer/test_extract_p0_v4s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1286	llvm/legalize-extract/legalizer/test_extract_p0_v4s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1287	llvm/legalize-extract/legalizer/test_extract_p0_v4s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1288	llvm/legalize-extract/legalizer/test_extract_p3_p0_offset0	UNSUPPORTED	pointer bit field present	unmodeled-type
-1289	llvm/legalize-extract/legalizer/test_extract_p3_s64_offset32	UNSUPPORTED	pointer bit field present	unmodeled-type
+1270	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset0	UNSUPPORTED	G_EXTRACT <2 x s16> field s16 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1271	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset1	UNSUPPORTED	G_EXTRACT <2 x s16> field s16 at bit 1 (offset splits an element)	unmodeled-type
+1272	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset16	UNSUPPORTED	G_EXTRACT <2 x s16> field s16 at bit 16 (aligned single element requires little-endian lane projection)	unmodeled-type
+1273	llvm/legalize-extract/legalizer/extract_s16_v2s16_offset8	UNSUPPORTED	G_EXTRACT <2 x s16> field s16 at bit 8 (offset splits an element)	unmodeled-type
+1274	llvm/legalize-extract/legalizer/extract_s16_v3s16_offset0	UNSUPPORTED	G_EXTRACT <3 x s16> field s16 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1275	llvm/legalize-extract/legalizer/extract_s8_v3s8_offset16	UNSUPPORTED	G_EXTRACT <3 x s8> field s8 at bit 16 (aligned single element requires little-endian lane projection)	unmodeled-type
+1276	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset0	UNSUPPORTED	G_EXTRACT <4 x s8> field s8 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1277	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset16	UNSUPPORTED	G_EXTRACT <4 x s8> field s8 at bit 16 (aligned single element requires little-endian lane projection)	unmodeled-type
+1278	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset24	UNSUPPORTED	G_EXTRACT <4 x s8> field s8 at bit 24 (aligned single element requires little-endian lane projection)	unmodeled-type
+1279	llvm/legalize-extract/legalizer/extract_s8_v4s8_offset8	UNSUPPORTED	G_EXTRACT <4 x s8> field s8 at bit 8 (aligned single element requires little-endian lane projection)	unmodeled-type
+1280	llvm/legalize-extract/legalizer/extract_s8_v5s1_offset4	UNSUPPORTED	G_EXTRACT <5 x s1> field s1 at bit 4 (aligned single element requires little-endian lane projection)	unmodeled-type
+1281	llvm/legalize-extract/legalizer/extract_v2s16_v3s16_offset0	UNSUPPORTED	G_EXTRACT <3 x s16> field <2 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1282	llvm/legalize-extract/legalizer/extract_v2s16_v4s16_offset32	UNSUPPORTED	G_EXTRACT <4 x s16> field <2 x s16> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1283	llvm/legalize-extract/legalizer/extract_v2s16_v5s16_offset0	UNSUPPORTED	G_EXTRACT <5 x s16> field <2 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1284	llvm/legalize-extract/legalizer/extract_v2s16_v6s16_offset32	UNSUPPORTED	G_EXTRACT <6 x s16> field <2 x s16> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1285	llvm/legalize-extract/legalizer/test_extract_p0_v4s32_offset0	UNSUPPORTED	G_EXTRACT <4 x s32> field p0 at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1286	llvm/legalize-extract/legalizer/test_extract_p0_v4s32_offset32	UNSUPPORTED	G_EXTRACT <4 x s32> field p0 at bit 32 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1287	llvm/legalize-extract/legalizer/test_extract_p0_v4s32_offset64	UNSUPPORTED	G_EXTRACT <4 x s32> field p0 at bit 64 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1288	llvm/legalize-extract/legalizer/test_extract_p3_p0_offset0	UNSUPPORTED	G_EXTRACT p0 field p3 at bit 0 (requires integral pointer layout)	unmodeled-type
+1289	llvm/legalize-extract/legalizer/test_extract_p3_s64_offset32	UNSUPPORTED	G_EXTRACT s64 field p3 at bit 32 (requires integral pointer layout)	unmodeled-type
 1290	llvm/legalize-extract/legalizer/test_extract_s16_s31_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1291	llvm/legalize-extract/legalizer/test_extract_s16_s64_offset16	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1292	llvm/legalize-extract/legalizer/test_extract_s16_s64_offset32	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
@@ -467,21 +467,21 @@ row	id	verdict	cause	firstBlocker
 1296	llvm/legalize-extract/legalizer/test_extract_s24_s32_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1297	llvm/legalize-extract/legalizer/test_extract_s24_s64_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1298	llvm/legalize-extract/legalizer/test_extract_s24_s64_offset8	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
-1299	llvm/legalize-extract/legalizer/test_extract_s32_p0_offset32	UNSUPPORTED	pointer bit field present	unmodeled-type
-1311	llvm/legalize-extract/legalizer/test_extract_s32_v2s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1312	llvm/legalize-extract/legalizer/test_extract_s32_v2s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1313	llvm/legalize-extract/legalizer/test_extract_s32_v3s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1314	llvm/legalize-extract/legalizer/test_extract_s32_v3s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1315	llvm/legalize-extract/legalizer/test_extract_s32_v3s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1316	llvm/legalize-extract/legalizer/test_extract_s32_v4s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
+1299	llvm/legalize-extract/legalizer/test_extract_s32_p0_offset32	UNSUPPORTED	G_EXTRACT p0 field s32 at bit 32 (requires integral pointer layout)	unmodeled-type
+1311	llvm/legalize-extract/legalizer/test_extract_s32_v2s32_offset0	UNSUPPORTED	G_EXTRACT <2 x s32> field s32 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1312	llvm/legalize-extract/legalizer/test_extract_s32_v2s32_offset32	UNSUPPORTED	G_EXTRACT <2 x s32> field s32 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+1313	llvm/legalize-extract/legalizer/test_extract_s32_v3s32_offset0	UNSUPPORTED	G_EXTRACT <3 x s32> field s32 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1314	llvm/legalize-extract/legalizer/test_extract_s32_v3s32_offset32	UNSUPPORTED	G_EXTRACT <3 x s32> field s32 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+1315	llvm/legalize-extract/legalizer/test_extract_s32_v3s32_offset64	UNSUPPORTED	G_EXTRACT <3 x s32> field s32 at bit 64 (aligned single element requires little-endian lane projection)	unmodeled-type
+1316	llvm/legalize-extract/legalizer/test_extract_s32_v4s32_offset0	UNSUPPORTED	G_EXTRACT <4 x s32> field s32 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
 1320	llvm/legalize-extract/legalizer/test_extract_s48_s128_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1321	llvm/legalize-extract/legalizer/test_extract_s48_s128_offset32	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1322	llvm/legalize-extract/legalizer/test_extract_s48_s64_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
-1327	llvm/legalize-extract/legalizer/test_extract_s64_v4s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1328	llvm/legalize-extract/legalizer/test_extract_s64_v4s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1329	llvm/legalize-extract/legalizer/test_extract_s64_v4s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1330	llvm/legalize-extract/legalizer/test_extract_s8_p3_offset0	UNSUPPORTED	pointer bit field present	unmodeled-type
-1331	llvm/legalize-extract/legalizer/test_extract_s8_p3_offset8	UNSUPPORTED	pointer bit field present	unmodeled-type
+1327	llvm/legalize-extract/legalizer/test_extract_s64_v4s32_offset0	UNSUPPORTED	G_EXTRACT <4 x s32> field s64 at bit 0 (field and lane widths differ)	unmodeled-type
+1328	llvm/legalize-extract/legalizer/test_extract_s64_v4s32_offset32	UNSUPPORTED	G_EXTRACT <4 x s32> field s64 at bit 32 (field and lane widths differ)	unmodeled-type
+1329	llvm/legalize-extract/legalizer/test_extract_s64_v4s32_offset64	UNSUPPORTED	G_EXTRACT <4 x s32> field s64 at bit 64 (field and lane widths differ)	unmodeled-type
+1330	llvm/legalize-extract/legalizer/test_extract_s8_p3_offset0	UNSUPPORTED	G_EXTRACT p3 field s8 at bit 0 (requires integral pointer layout)	unmodeled-type
+1331	llvm/legalize-extract/legalizer/test_extract_s8_p3_offset8	UNSUPPORTED	G_EXTRACT p3 field s8 at bit 8 (requires integral pointer layout)	unmodeled-type
 1332	llvm/legalize-extract/legalizer/test_extract_s8_s15_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1333	llvm/legalize-extract/legalizer/test_extract_s8_s16_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1334	llvm/legalize-extract/legalizer/test_extract_s8_s16_offset1	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
@@ -494,10 +494,10 @@ row	id	verdict	cause	firstBlocker
 1341	llvm/legalize-extract/legalizer/test_extract_s8_s64_offset16	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1342	llvm/legalize-extract/legalizer/test_extract_s8_s64_offset2	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
 1343	llvm/legalize-extract/legalizer/test_extract_s90_s128_offset9	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-1346	llvm/legalize-extract/legalizer/test_extract_s96_s288_offset96	UNSUPPORTED	unsupported register type	unmodeled-type
-1347	llvm/legalize-extract/legalizer/test_extract_v2s32_v4s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1348	llvm/legalize-extract/legalizer/test_extract_v2s32_v4s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1349	llvm/legalize-extract/legalizer/test_extract_v2s32_v4s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
+1346	llvm/legalize-extract/legalizer/test_extract_s96_s288_offset96	UNSUPPORTED	G_EXTRACT s288 field s96 at bit 96 (scalar container exceeds field width limit)	unmodeled-type
+1347	llvm/legalize-extract/legalizer/test_extract_v2s32_v4s32_offset0	UNSUPPORTED	G_EXTRACT <4 x s32> field <2 x s32> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1348	llvm/legalize-extract/legalizer/test_extract_v2s32_v4s32_offset32	UNSUPPORTED	G_EXTRACT <4 x s32> field <2 x s32> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1349	llvm/legalize-extract/legalizer/test_extract_v2s32_v4s32_offset64	UNSUPPORTED	G_EXTRACT <4 x s32> field <2 x s32> at bit 64 (aligned subvector requires little-endian lane projection)	unmodeled-type
 1350	llvm/legalize-extractelement-crash/legalizer/f	UNSUPPORTED	recorded exit or effect lacks a contract observation	no observable output
 1359	llvm/legalize-fabs/legalizer/test_fabs_v3f16	UNSUPPORTED	NOP use is not a return	no observable output
 1363	llvm/legalize-fadd/legalizer/test_fadd_bf16	UNSUPPORTED	NOP use is not a return	no observable output
@@ -717,12 +717,12 @@ row	id	verdict	cause	firstBlocker
 1805	llvm/legalize-implicit-def-s1025/legalizer/test_implicit_def_s1025	UNSUPPORTED	unsupported register type	unmodeled-type
 1807	llvm/legalize-implicit-def/legalizer/test_implicit_def_48	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 1815	llvm/legalize-implicit-def/legalizer/test_implicit_def_s1	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-1816	llvm/legalize-implicit-def/legalizer/test_implicit_def_s1024	UNSUPPORTED	unsupported register type	unmodeled-type
+1816	llvm/legalize-implicit-def/legalizer/test_implicit_def_s1024	UNSUPPORTED	G_EXTRACT s1024 field s32 at bit 0 (scalar container exceeds field width limit)	unmodeled-type
 1817	llvm/legalize-implicit-def/legalizer/test_implicit_def_s1056	UNSUPPORTED	unsupported register type	unmodeled-type
 1819	llvm/legalize-implicit-def/legalizer/test_implicit_def_s16	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 1820	llvm/legalize-implicit-def/legalizer/test_implicit_def_s2048	UNSUPPORTED	unsupported register type	unmodeled-type
-1822	llvm/legalize-implicit-def/legalizer/test_implicit_def_s448	UNSUPPORTED	unsupported register type	unmodeled-type
-1823	llvm/legalize-implicit-def/legalizer/test_implicit_def_s512	UNSUPPORTED	unsupported register type	unmodeled-type
+1822	llvm/legalize-implicit-def/legalizer/test_implicit_def_s448	UNSUPPORTED	G_EXTRACT s448 field s32 at bit 0 (scalar container exceeds field width limit)	unmodeled-type
+1823	llvm/legalize-implicit-def/legalizer/test_implicit_def_s512	UNSUPPORTED	G_EXTRACT s512 field s32 at bit 0 (scalar container exceeds field width limit)	unmodeled-type
 1825	llvm/legalize-implicit-def/legalizer/test_implicit_def_s65	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 1826	llvm/legalize-implicit-def/legalizer/test_implicit_def_s7	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 1827	llvm/legalize-implicit-def/legalizer/test_implicit_def_s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
@@ -730,10 +730,10 @@ row	id	verdict	cause	firstBlocker
 1834	llvm/legalize-implicit-def/legalizer/test_implicit_def_v2s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 1836	llvm/legalize-implicit-def/legalizer/test_implicit_def_v33s32	UNSUPPORTED	ordered effect refused	volatile-effect: bb.0/3
 1837	llvm/legalize-implicit-def/legalizer/test_implicit_def_v3s1	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-1839	llvm/legalize-implicit-def/legalizer/test_implicit_def_v3s16	UNSUPPORTED	vector bit container present	unmodeled-type
+1839	llvm/legalize-implicit-def/legalizer/test_implicit_def_v3s16	UNSUPPORTED	G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 1841	llvm/legalize-implicit-def/legalizer/test_implicit_def_v3s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-1845	llvm/legalize-implicit-def/legalizer/test_implicit_def_v5s16	UNSUPPORTED	vector bit container present	unmodeled-type
-1848	llvm/legalize-implicit-def/legalizer/test_implicit_def_v6s16	UNSUPPORTED	vector bit container present	unmodeled-type
+1845	llvm/legalize-implicit-def/legalizer/test_implicit_def_v5s16	UNSUPPORTED	G_INSERT <8 x s16> field <5 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1848	llvm/legalize-implicit-def/legalizer/test_implicit_def_v6s16	UNSUPPORTED	G_INSERT <8 x s16> field <6 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 1853	llvm/legalize-insert-vector-elt/legalizer/insert_vector_elt_0_v16s64	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 1854	llvm/legalize-insert-vector-elt/legalizer/insert_vector_elt_0_v2i8_i32	UNSUPPORTED	unowned-node	unowned-node
 1858	llvm/legalize-insert-vector-elt/legalizer/insert_vector_elt_33_v64s32	UNSUPPORTED	contradictory-memory-operand	contradictory-memory-operand: bb.0/2
@@ -741,67 +741,67 @@ row	id	verdict	cause	firstBlocker
 1863	llvm/legalize-insert-vector-elt/legalizer/insert_vector_elt_varidx_v4s8	UNKNOWN	proof search exhausted	bounded search exhausted with an open Lean goal
 1864	llvm/legalize-insert-vector-elt/legalizer/insert_vector_elt_varidx_v64s32	UNSUPPORTED	contradictory-memory-operand	contradictory-memory-operand: bb.0/2
 1865	llvm/legalize-insert-vector-elt/legalizer/insert_vector_elt_varidx_v8s8	UNKNOWN	proof budget	verifier-limit
-1866	llvm/legalize-insert/legalizer/test_insert_p0_s32_offset0	UNSUPPORTED	pointer bit field present	unmodeled-type
-1867	llvm/legalize-insert/legalizer/test_insert_p0_s32_offset32	UNSUPPORTED	pointer bit field present	unmodeled-type
-1868	llvm/legalize-insert/legalizer/test_insert_s128_p0_offset0	UNSUPPORTED	pointer bit field present	unmodeled-type
-1869	llvm/legalize-insert/legalizer/test_insert_s128_p0_offset32	UNSUPPORTED	pointer bit field present	unmodeled-type
-1870	llvm/legalize-insert/legalizer/test_insert_s128_p0_offset64	UNSUPPORTED	pointer bit field present	unmodeled-type
+1866	llvm/legalize-insert/legalizer/test_insert_p0_s32_offset0	UNSUPPORTED	G_INSERT p0 field s32 at bit 0 (requires integral pointer layout)	unmodeled-type
+1867	llvm/legalize-insert/legalizer/test_insert_p0_s32_offset32	UNSUPPORTED	G_INSERT p0 field s32 at bit 32 (requires integral pointer layout)	unmodeled-type
+1868	llvm/legalize-insert/legalizer/test_insert_s128_p0_offset0	UNSUPPORTED	G_INSERT s128 field p0 at bit 0 (requires integral pointer layout)	unmodeled-type
+1869	llvm/legalize-insert/legalizer/test_insert_s128_p0_offset32	UNSUPPORTED	G_INSERT s128 field p0 at bit 32 (requires integral pointer layout)	unmodeled-type
+1870	llvm/legalize-insert/legalizer/test_insert_s128_p0_offset64	UNSUPPORTED	G_INSERT s128 field p0 at bit 64 (requires integral pointer layout)	unmodeled-type
 1871	llvm/legalize-insert/legalizer/test_insert_s128_s16_offset0	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 1872	llvm/legalize-insert/legalizer/test_insert_s128_s16_offset112	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 1873	llvm/legalize-insert/legalizer/test_insert_s128_s16_offset16	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 1874	llvm/legalize-insert/legalizer/test_insert_s128_s16_offset32	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
-1888	llvm/legalize-insert/legalizer/test_insert_s64_p3_offset32	UNSUPPORTED	pointer bit field present	unmodeled-type
+1888	llvm/legalize-insert/legalizer/test_insert_s64_p3_offset32	UNSUPPORTED	G_INSERT s64 field p3 at bit 32 (requires integral pointer layout)	unmodeled-type
 1889	llvm/legalize-insert/legalizer/test_insert_s64_s16_offset0	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
-1899	llvm/legalize-insert/legalizer/test_insert_v2p0_p0_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1900	llvm/legalize-insert/legalizer/test_insert_v2s16_s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1901	llvm/legalize-insert/legalizer/test_insert_v2s16_s16_offset1	UNSUPPORTED	vector bit container present	unmodeled-type
-1902	llvm/legalize-insert/legalizer/test_insert_v2s16_s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1903	llvm/legalize-insert/legalizer/test_insert_v2s32_s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1904	llvm/legalize-insert/legalizer/test_insert_v2s32_s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1905	llvm/legalize-insert/legalizer/test_insert_v2s64_p0_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1906	llvm/legalize-insert/legalizer/test_insert_v3s16_s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1907	llvm/legalize-insert/legalizer/test_insert_v3s16_s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1908	llvm/legalize-insert/legalizer/test_insert_v3s16_s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1909	llvm/legalize-insert/legalizer/test_insert_v3s16_s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1910	llvm/legalize-insert/legalizer/test_insert_v3s16_s32_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1911	llvm/legalize-insert/legalizer/test_insert_v3s16_v2s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1912	llvm/legalize-insert/legalizer/test_insert_v3s16_v2s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1913	llvm/legalize-insert/legalizer/test_insert_v3s32_s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1914	llvm/legalize-insert/legalizer/test_insert_v3s32_s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1915	llvm/legalize-insert/legalizer/test_insert_v3s32_s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1916	llvm/legalize-insert/legalizer/test_insert_v4p0_v2p0_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1917	llvm/legalize-insert/legalizer/test_insert_v4p0_v2p0_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1918	llvm/legalize-insert/legalizer/test_insert_v4p3_p3_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1919	llvm/legalize-insert/legalizer/test_insert_v4p3_s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1920	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1921	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1922	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1923	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset48	UNSUPPORTED	vector bit container present	unmodeled-type
-1924	llvm/legalize-insert/legalizer/test_insert_v4s16_s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1925	llvm/legalize-insert/legalizer/test_insert_v4s16_s32_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1926	llvm/legalize-insert/legalizer/test_insert_v4s16_s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1927	llvm/legalize-insert/legalizer/test_insert_v4s16_v2s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1928	llvm/legalize-insert/legalizer/test_insert_v4s16_v2s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1929	llvm/legalize-insert/legalizer/test_insert_v4s16_v2s16_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1930	llvm/legalize-insert/legalizer/test_insert_v4s16_v3s16_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1931	llvm/legalize-insert/legalizer/test_insert_v4s16_v3s16_offset16	UNSUPPORTED	vector bit container present	unmodeled-type
-1932	llvm/legalize-insert/legalizer/test_insert_v4s32_p0_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1933	llvm/legalize-insert/legalizer/test_insert_v4s32_p0_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1934	llvm/legalize-insert/legalizer/test_insert_v4s32_p0_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1935	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1936	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1937	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1938	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset96	UNSUPPORTED	vector bit container present	unmodeled-type
-1939	llvm/legalize-insert/legalizer/test_insert_v4s32_s64_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1940	llvm/legalize-insert/legalizer/test_insert_v4s32_s64_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1941	llvm/legalize-insert/legalizer/test_insert_v4s32_s64_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1942	llvm/legalize-insert/legalizer/test_insert_v4s32_s96_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1943	llvm/legalize-insert/legalizer/test_insert_v4s32_s96_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1944	llvm/legalize-insert/legalizer/test_insert_v4s32_v2s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1945	llvm/legalize-insert/legalizer/test_insert_v4s32_v2s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
-1946	llvm/legalize-insert/legalizer/test_insert_v4s32_v2s32_offset64	UNSUPPORTED	vector bit container present	unmodeled-type
-1947	llvm/legalize-insert/legalizer/test_insert_v4s32_v3s32_offset0	UNSUPPORTED	vector bit container present	unmodeled-type
-1948	llvm/legalize-insert/legalizer/test_insert_v4s32_v3s32_offset32	UNSUPPORTED	vector bit container present	unmodeled-type
+1899	llvm/legalize-insert/legalizer/test_insert_v2p0_p0_offset0	UNSUPPORTED	G_INSERT <2 x p0> field p0 at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1900	llvm/legalize-insert/legalizer/test_insert_v2s16_s16_offset0	UNSUPPORTED	G_INSERT <2 x s16> field s16 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1901	llvm/legalize-insert/legalizer/test_insert_v2s16_s16_offset1	UNSUPPORTED	G_INSERT <2 x s16> field s16 at bit 1 (offset splits an element)	unmodeled-type
+1902	llvm/legalize-insert/legalizer/test_insert_v2s16_s16_offset16	UNSUPPORTED	G_INSERT <2 x s16> field s16 at bit 16 (aligned single element requires little-endian lane projection)	unmodeled-type
+1903	llvm/legalize-insert/legalizer/test_insert_v2s32_s32_offset0	UNSUPPORTED	G_INSERT <2 x s32> field s32 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1904	llvm/legalize-insert/legalizer/test_insert_v2s32_s32_offset32	UNSUPPORTED	G_INSERT <2 x s32> field s32 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+1905	llvm/legalize-insert/legalizer/test_insert_v2s64_p0_offset0	UNSUPPORTED	G_INSERT <2 x s64> field p0 at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1906	llvm/legalize-insert/legalizer/test_insert_v3s16_s16_offset0	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field s16 at bit 0 (aligned single element requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1907	llvm/legalize-insert/legalizer/test_insert_v3s16_s16_offset16	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field s16 at bit 16 (aligned single element requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1908	llvm/legalize-insert/legalizer/test_insert_v3s16_s16_offset32	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field s16 at bit 32 (aligned single element requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1909	llvm/legalize-insert/legalizer/test_insert_v3s16_s32_offset0	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field s32 at bit 0 (field and lane widths differ) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1910	llvm/legalize-insert/legalizer/test_insert_v3s16_s32_offset16	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field s32 at bit 16 (field and lane widths differ) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1911	llvm/legalize-insert/legalizer/test_insert_v3s16_v2s16_offset0	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field <2 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1912	llvm/legalize-insert/legalizer/test_insert_v3s16_v2s16_offset16	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <3 x s16> field <2 x s16> at bit 16 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1913	llvm/legalize-insert/legalizer/test_insert_v3s32_s32_offset0	UNSUPPORTED	G_INSERT <3 x s32> field s32 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1914	llvm/legalize-insert/legalizer/test_insert_v3s32_s32_offset32	UNSUPPORTED	G_INSERT <3 x s32> field s32 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+1915	llvm/legalize-insert/legalizer/test_insert_v3s32_s32_offset64	UNSUPPORTED	G_INSERT <3 x s32> field s32 at bit 64 (aligned single element requires little-endian lane projection)	unmodeled-type
+1916	llvm/legalize-insert/legalizer/test_insert_v4p0_v2p0_offset0	UNSUPPORTED	G_INSERT <4 x p0> field <2 x p0> at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1917	llvm/legalize-insert/legalizer/test_insert_v4p0_v2p0_offset64	UNSUPPORTED	G_INSERT <4 x p0> field <2 x p0> at bit 64 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1918	llvm/legalize-insert/legalizer/test_insert_v4p3_p3_offset0	UNSUPPORTED	G_INSERT <4 x p3> field p3 at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1919	llvm/legalize-insert/legalizer/test_insert_v4p3_s32_offset0	UNSUPPORTED	G_INSERT <4 x p3> field s32 at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1920	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset0	UNSUPPORTED	G_INSERT <4 x s16> field s16 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1921	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset16	UNSUPPORTED	G_INSERT <4 x s16> field s16 at bit 16 (aligned single element requires little-endian lane projection)	unmodeled-type
+1922	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset32	UNSUPPORTED	G_INSERT <4 x s16> field s16 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+1923	llvm/legalize-insert/legalizer/test_insert_v4s16_s16_offset48	UNSUPPORTED	G_INSERT <4 x s16> field s16 at bit 48 (aligned single element requires little-endian lane projection)	unmodeled-type
+1924	llvm/legalize-insert/legalizer/test_insert_v4s16_s32_offset0	UNSUPPORTED	G_INSERT <4 x s16> field s32 at bit 0 (field and lane widths differ)	unmodeled-type
+1925	llvm/legalize-insert/legalizer/test_insert_v4s16_s32_offset16	UNSUPPORTED	G_INSERT <4 x s16> field s32 at bit 16 (field and lane widths differ)	unmodeled-type
+1926	llvm/legalize-insert/legalizer/test_insert_v4s16_s32_offset32	UNSUPPORTED	G_INSERT <4 x s16> field s32 at bit 32 (field and lane widths differ)	unmodeled-type
+1927	llvm/legalize-insert/legalizer/test_insert_v4s16_v2s16_offset0	UNSUPPORTED	G_INSERT <4 x s16> field <2 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1928	llvm/legalize-insert/legalizer/test_insert_v4s16_v2s16_offset16	UNSUPPORTED	G_INSERT <4 x s16> field <2 x s16> at bit 16 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1929	llvm/legalize-insert/legalizer/test_insert_v4s16_v2s16_offset32	UNSUPPORTED	G_INSERT <4 x s16> field <2 x s16> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1930	llvm/legalize-insert/legalizer/test_insert_v4s16_v3s16_offset0	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1931	llvm/legalize-insert/legalizer/test_insert_v4s16_v3s16_offset16	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 16 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1932	llvm/legalize-insert/legalizer/test_insert_v4s32_p0_offset0	UNSUPPORTED	G_INSERT <4 x s32> field p0 at bit 0 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1933	llvm/legalize-insert/legalizer/test_insert_v4s32_p0_offset32	UNSUPPORTED	G_INSERT <4 x s32> field p0 at bit 32 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1934	llvm/legalize-insert/legalizer/test_insert_v4s32_p0_offset64	UNSUPPORTED	G_INSERT <4 x s32> field p0 at bit 64 (pointer and vector combination outside integer lane rule)	unmodeled-type
+1935	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset0	UNSUPPORTED	G_INSERT <4 x s32> field s32 at bit 0 (aligned single element requires little-endian lane projection)	unmodeled-type
+1936	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset32	UNSUPPORTED	G_INSERT <4 x s32> field s32 at bit 32 (aligned single element requires little-endian lane projection)	unmodeled-type
+1937	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset64	UNSUPPORTED	G_INSERT <4 x s32> field s32 at bit 64 (aligned single element requires little-endian lane projection)	unmodeled-type
+1938	llvm/legalize-insert/legalizer/test_insert_v4s32_s32_offset96	UNSUPPORTED	G_INSERT <4 x s32> field s32 at bit 96 (aligned single element requires little-endian lane projection)	unmodeled-type
+1939	llvm/legalize-insert/legalizer/test_insert_v4s32_s64_offset0	UNSUPPORTED	G_INSERT <4 x s32> field s64 at bit 0 (field and lane widths differ)	unmodeled-type
+1940	llvm/legalize-insert/legalizer/test_insert_v4s32_s64_offset32	UNSUPPORTED	G_INSERT <4 x s32> field s64 at bit 32 (field and lane widths differ)	unmodeled-type
+1941	llvm/legalize-insert/legalizer/test_insert_v4s32_s64_offset64	UNSUPPORTED	G_INSERT <4 x s32> field s64 at bit 64 (field and lane widths differ)	unmodeled-type
+1942	llvm/legalize-insert/legalizer/test_insert_v4s32_s96_offset0	UNSUPPORTED	G_INSERT <4 x s32> field s96 at bit 0 (field and lane widths differ)	unmodeled-type
+1943	llvm/legalize-insert/legalizer/test_insert_v4s32_s96_offset32	UNSUPPORTED	G_INSERT <4 x s32> field s96 at bit 32 (field and lane widths differ)	unmodeled-type
+1944	llvm/legalize-insert/legalizer/test_insert_v4s32_v2s32_offset0	UNSUPPORTED	G_INSERT <4 x s32> field <2 x s32> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1945	llvm/legalize-insert/legalizer/test_insert_v4s32_v2s32_offset32	UNSUPPORTED	G_INSERT <4 x s32> field <2 x s32> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1946	llvm/legalize-insert/legalizer/test_insert_v4s32_v2s32_offset64	UNSUPPORTED	G_INSERT <4 x s32> field <2 x s32> at bit 64 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1947	llvm/legalize-insert/legalizer/test_insert_v4s32_v3s32_offset0	UNSUPPORTED	G_INSERT <4 x s32> field <3 x s32> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+1948	llvm/legalize-insert/legalizer/test_insert_v4s32_v3s32_offset32	UNSUPPORTED	G_INSERT <4 x s32> field <3 x s32> at bit 32 (aligned subvector requires little-endian lane projection)	unmodeled-type
 1949	llvm/legalize-intrinsic-amdgcn-fdiv-fast/legalizer/test_amdgcn_fdiv_fast	UNSUPPORTED	fp-approximate	fp-approximate: llvm.amdgcn.rcp
 1950	llvm/legalize-intrinsic-amdgcn-fdiv-fast/legalizer/test_amdgcn_fdiv_fast_propagate_flags	UNSUPPORTED	fp-flags	fp-flags: nsz on G_SELECT
 1951	llvm/legalize-intrinsic-round/legalizer/test_intrinsic_round_f16	UNSUPPORTED	FP choice across environment readings	nondeterministic-value: unresolved FP choices across permitted environment readings at old/bb.0/3=G_INTRINSIC_ROUND:f16
@@ -1023,8 +1023,8 @@ row	id	verdict	cause	firstBlocker
 2561	llvm/legalize-lshr/legalizer/test_lshr_s65_s32_known_pow2	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 2562	llvm/legalize-lshr/legalizer/test_lshr_v2s128_v2s32	UNSUPPORTED	entry or physical register relation	register-view: $vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7 and $vgpr4_vgpr5
 2564	llvm/legalize-lshr/legalizer/test_lshr_v2s16_v2s32	UNSUPPORTED	entry or physical register relation	register-view: $vgpr0 and $vgpr0_vgpr1
-2567	llvm/legalize-lshr/legalizer/test_lshr_v3s16_v3s16	UNSUPPORTED	vector bit container present	unmodeled-type
-2569	llvm/legalize-lshr/legalizer/test_lshr_v3s64_v3s32	UNSUPPORTED	vector bit container present	unmodeled-type
+2567	llvm/legalize-lshr/legalizer/test_lshr_v3s16_v3s16	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+2569	llvm/legalize-lshr/legalizer/test_lshr_v3s64_v3s32	UNSUPPORTED	G_EXTRACT <4 x s64> field <3 x s64> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s64> field <3 x s64> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 2572	llvm/legalize-memcpy/legalizer/memcpy_test_volatile	UNSUPPORTED	ordered effect refused	volatile-effect: bb.0/8
 2574	llvm/legalize-memcpyinline/legalizer/memcpyinline_test_volatile	UNSUPPORTED	ordered effect refused	volatile-effect: bb.0/8
 2576	llvm/legalize-memmove/legalizer/memmove_test_volatile	UNSUPPORTED	ordered effect refused	volatile-effect: bb.0/8
@@ -1047,8 +1047,8 @@ row	id	verdict	cause	firstBlocker
 2635	llvm/legalize-or/legalizer/test_or_v3s16	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 2637	llvm/legalize-or/legalizer/test_or_v3s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 2640	llvm/legalize-or/legalizer/test_or_v4s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-2641	llvm/legalize-or/legalizer/test_or_v5s16	UNSUPPORTED	vector bit container present	unmodeled-type
-2642	llvm/legalize-or/legalizer/test_or_v5s32	UNSUPPORTED	vector bit container present	unmodeled-type
+2641	llvm/legalize-or/legalizer/test_or_v5s16	UNSUPPORTED	G_INSERT <8 x s16> field <5 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+2642	llvm/legalize-or/legalizer/test_or_v5s32	UNSUPPORTED	G_INSERT <8 x s32> field <5 x s32> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 2650	llvm/legalize-phi/legalizer/test_phi_s128	UNSUPPORTED	indirect PC transfer outside modeled exits	no observable output
 2652	llvm/legalize-phi/legalizer/test_phi_s256	UNSUPPORTED	indirect PC transfer outside modeled exits	no observable output
 2655	llvm/legalize-phi/legalizer/test_phi_s7	UNSUPPORTED	indirect PC transfer outside modeled exits	no observable output
@@ -1128,7 +1128,7 @@ row	id	verdict	cause	firstBlocker
 2842	llvm/legalize-sext/legalizer/test_sext_s32_to_s992	UNSUPPORTED	unsupported register type	unmodeled-type
 2843	llvm/legalize-sext/legalizer/test_sext_s64_to_s1024	UNSUPPORTED	unsupported register type	unmodeled-type
 2847	llvm/legalize-sext/legalizer/test_sext_s64_to_s512	UNSUPPORTED	unsupported register type	unmodeled-type
-2855	llvm/legalize-sext/legalizer/test_sext_v3s16_to_v3s32	UNSUPPORTED	vector bit container present	unmodeled-type
+2855	llvm/legalize-sext/legalizer/test_sext_v3s16_to_v3s32	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 2856	llvm/legalize-sext/legalizer/test_sext_v3s32_to_v3s64	UNSUPPORTED	NOP use is not a return	no observable output
 2859	llvm/legalize-sextload-constant-32bit/legalizer/test_sextload_constant32bit_s32_s16_align1	UNSUPPORTED	access outside memory model	memory-effect
 2860	llvm/legalize-sextload-constant-32bit/legalizer/test_sextload_constant32bit_s32_s16_align2	UNSUPPORTED	access outside memory model	memory-effect
@@ -1151,11 +1151,11 @@ row	id	verdict	cause	firstBlocker
 2927	llvm/legalize-shl/legalizer/test_shl_v2s128_v2s32	UNSUPPORTED	entry or physical register relation	register-view: $vgpr0_vgpr1_vgpr2_vgpr3_vgpr4_vgpr5_vgpr6_vgpr7 and $vgpr4_vgpr5
 2929	llvm/legalize-shl/legalizer/test_shl_v2s16_v2s32	UNSUPPORTED	entry or physical register relation	register-view: $vgpr0 and $vgpr0_vgpr1
 2932	llvm/legalize-shl/legalizer/test_shl_v3s16_v3s16	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
-2934	llvm/legalize-shl/legalizer/test_shl_v3s64_v3s32	UNSUPPORTED	vector bit container present	unmodeled-type
+2934	llvm/legalize-shl/legalizer/test_shl_v3s64_v3s32	UNSUPPORTED	G_EXTRACT <4 x s64> field <3 x s64> at bit 0 (aligned subvector requires little-endian lane projection) / G_INSERT <4 x s64> field <3 x s64> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 2945	llvm/legalize-shuffle-vector/legalizer/shufflevector_v2s32_undef_undef	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
-2946	llvm/legalize-shuffle-vector/legalizer/shufflevector_v3s16_2_0	UNSUPPORTED	vector bit container present	unmodeled-type
+2946	llvm/legalize-shuffle-vector/legalizer/shufflevector_v3s16_2_0	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 2969	llvm/legalize-shuffle-vector.s16/legalizer/shufflevector_v2s16_v2s16_undef_undef	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
-2972	llvm/legalize-shuffle-vector.s16/legalizer/shufflevector_v4s16_v3s16_2_0	UNSUPPORTED	vector bit container present	unmodeled-type
+2972	llvm/legalize-shuffle-vector.s16/legalizer/shufflevector_v4s16_v3s16_2_0	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 2974	llvm/legalize-sitofp/legalizer/test_sitofp_s16_to_s32	UNKNOWN	proof search exhausted	bounded search exhausted with an open Lean goal
 2975	llvm/legalize-sitofp/legalizer/test_sitofp_s16_to_s64	UNKNOWN	proof search exhausted	bounded search exhausted with an open Lean goal
 2976	llvm/legalize-sitofp/legalizer/test_sitofp_s1_to_s16	UNSUPPORTED	unresolved choice relation with G_ANYEXT	nondeterministic-value
@@ -1400,8 +1400,8 @@ row	id	verdict	cause	firstBlocker
 3465	llvm/legalize-xor/legalizer/test_xor_v3s16	UNSUPPORTED	unresolved choice relation with G_IMPLICIT_DEF	nondeterministic-value
 3467	llvm/legalize-xor/legalizer/test_xor_v3s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
 3470	llvm/legalize-xor/legalizer/test_xor_v4s8	UNSUPPORTED	unresolved choice relation with G_ANYEXT, G_IMPLICIT_DEF	nondeterministic-value
-3471	llvm/legalize-xor/legalizer/test_xor_v5s16	UNSUPPORTED	vector bit container present	unmodeled-type
-3472	llvm/legalize-xor/legalizer/test_xor_v5s32	UNSUPPORTED	vector bit container present	unmodeled-type
+3471	llvm/legalize-xor/legalizer/test_xor_v5s16	UNSUPPORTED	G_INSERT <8 x s16> field <5 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
+3472	llvm/legalize-xor/legalizer/test_xor_v5s32	UNSUPPORTED	G_INSERT <8 x s32> field <5 x s32> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 3480	llvm/legalize-zext/legalizer/test_zext_s2_to_s112	UNSUPPORTED	unsupported register type	unmodeled-type
 3481	llvm/legalize-zext/legalizer/test_zext_s32_to_s1024	UNSUPPORTED	unsupported register type	unmodeled-type
 3483	llvm/legalize-zext/legalizer/test_zext_s32_to_s160	UNSUPPORTED	unsupported register type	unmodeled-type
@@ -1411,7 +1411,7 @@ row	id	verdict	cause	firstBlocker
 3491	llvm/legalize-zext/legalizer/test_zext_s32_to_s992	UNSUPPORTED	unsupported register type	unmodeled-type
 3492	llvm/legalize-zext/legalizer/test_zext_s64_to_s1024	UNSUPPORTED	unsupported register type	unmodeled-type
 3496	llvm/legalize-zext/legalizer/test_zext_s64_to_s512	UNSUPPORTED	unsupported register type	unmodeled-type
-3504	llvm/legalize-zext/legalizer/test_zext_v3s16_to_v3s32	UNSUPPORTED	vector bit container present	unmodeled-type
+3504	llvm/legalize-zext/legalizer/test_zext_v3s16_to_v3s32	UNSUPPORTED	G_EXTRACT <4 x s16> field <3 x s16> at bit 0 (aligned subvector requires little-endian lane projection)	unmodeled-type
 3505	llvm/legalize-zext/legalizer/test_zext_v3s32_to_v3s64	UNSUPPORTED	NOP use is not a return	no observable output
 3508	llvm/legalize-zextload-constant-32bit/legalizer/test_zextload_constant32bit_s32_s16_align1	UNSUPPORTED	access outside memory model	memory-effect
 3509	llvm/legalize-zextload-constant-32bit/legalizer/test_zextload_constant32bit_s32_s16_align2	UNSUPPORTED	access outside memory model	memory-effect

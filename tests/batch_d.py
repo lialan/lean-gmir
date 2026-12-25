@@ -180,13 +180,14 @@ def close(root):
         inputs=probes / "in", outputs=probes / "out", out=probes / "read", verifier=probes / "verifier.json"))
     if wrong or not found:
         sys.exit(f"probe failures: {wrong}")
-    changes = list(form_probes.compare(doc, found))
+    changes = list(form_probes.compare(doc, found, historical=True))
     for form in doc["forms"]:
         for key, row in form.get("now", {}).items():
-            here = found.pop(f"{form['id']}/{key}")
+            name = f"{form['id']}/{key}"
+            here = found.pop(name)
             if here.keys() != row.keys():
                 sys.exit(f"{key}: changed probe paths")
-            for path, value in row.items():
+            for path, value in form_probes.expected(name, row).items():
                 if value != here[path] and (path == "verifier" or value.split()[0] != here[path].split()[0]):
                     sys.exit(f"{key}: {path} changed from {value} to {here[path]}")
             row.update(here)

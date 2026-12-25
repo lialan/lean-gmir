@@ -70,6 +70,13 @@ def cases():
     rows = {f"legalize_v{n}": (*legalization(n), "PROVED") for n in (2, 3, 4, 8, 16)}
     full, pair = "<4 x i32>", "<2 x i32>"
     base = [f"%x{k} = COPY $vgpr{k}" for k in range(4)]
+    two = [*base[:2], f"%a:_({pair}) = G_BUILD_VECTOR %x0(i32), %x1(i32)"]
+    first = body([*two, f"%r:_(i32) = G_EXTRACT %a({pair}), 0"], "i32")
+    replace = body([*two, base[2], f"%r:_({pair}) = G_INSERT %a, %x2(i32), 0"], pair)
+    for name, lane, args, want in (("low", 0, "%x2(i32), %x1(i32)", "PROVED"),
+                                   ("high", 1, "%x0(i32), %x2(i32)", "REFUTED")):
+        rows["extract_lane_" + name] = first, body([*base[:2], f"%r = COPY %x{lane}(i32)"], "i32"), want
+        rows["insert_lane_" + name] = replace, body([*base[:3], f"%r:_({pair}) = G_BUILD_VECTOR {args}"], pair), want
     vector = f"%a:_({full}) = G_BUILD_VECTOR %x0(i32), %x1(i32), %x2(i32), %x3(i32)"
     piece = f"%b:_({pair}) = G_BUILD_VECTOR %x2(i32), %x1(i32)"
     extract = body([*base, vector, f"%r:_({pair}) = G_EXTRACT %a({full}), 32"], pair)

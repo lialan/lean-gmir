@@ -3,10 +3,13 @@ from collections import Counter, defaultdict
 import csv
 import json
 from pathlib import Path
+import re
 import sys
 
 import preisel
 import families
+
+OWNERS = {op.name: family.name for family in families.FAMILIES for op in (*family.operations, *family.choices)}
 
 
 def ordered_accesses(side):
@@ -20,6 +23,32 @@ def ordered_accesses(side):
         return side
     return dict(side, addressSpaces=sorted({2, *side["addressSpaces"]}),
                 observations=side["observations"] + extra)
+
+
+def field_cause(ins):
+    """Describe a measured type gap and the applicable Close rule, without assuming a layout."""
+    whole = ins["inputs"][0]
+    part = ins["inputs"][1] if ins["opcode"] == "G_INSERT" else ins["outputs"][0]
+    offset = int(ins["arguments"][-1])
+    field = f"{ins['opcode']} {whole} field {part} at bit {offset}"
+    if "p" in whole + part:
+        reason = ("pointer and vector combination outside integer lane rule" if "<" in whole + part
+                  else "requires integral pointer layout")
+    elif not whole.startswith("<"):
+        if int(whole[1:]) <= 256:
+            return None
+        reason = "scalar container exceeds field width limit"
+    else:
+        width = int(re.fullmatch(r"<\d+ x [is](\d+)>", whole)[1])
+        bits = int(re.search(r"[is](\d+)", part)[1])
+        if offset % width:
+            reason = "offset splits an element"
+        elif bits != width:
+            reason = "field and lane widths differ"
+        else:
+            reason = "aligned subvector" if part.startswith("<") else "aligned single element"
+            reason += " requires little-endian lane projection"
+    return f"{field} ({reason})"
 
 
 def cause(row):
@@ -60,12 +89,8 @@ def cause(row):
                                          for side in sides for i in side["instructions"]):
         return "inbounds pointer object obligation"
     if why == "unmodeled-type":
-        fields = [i for side in sides for i in side["instructions"] if i["opcode"] in ("G_INSERT", "G_EXTRACT")]
-        if any(t.startswith("<") for i in fields for t in i["inputs"] + i["outputs"]):
-            return "vector bit container present"
-        if any(t.startswith("p") for i in fields for t in i["inputs"] + i["outputs"]):
-            return "pointer bit field present"
-        return "unsupported register type"
+        fields = [field_cause(i) for side in sides for i in side["instructions"] if i["opcode"] in ("G_INSERT", "G_EXTRACT")]
+        return " / ".join(dict.fromkeys(filter(None, fields))) or "unsupported register type"
     if why.startswith(("unmodeled-memory", "memory-effect", "atomic-effect", "volatile-effect")):
         return "ordered effect refused" if "ordered effect" in row["exclusions"] else "access outside memory model"
     if why.startswith("memory:"):
@@ -91,17 +116,26 @@ def cause(row):
     return why.partition(":")[0]
 
 
+def family_key(ins):
+    """Use the importer's exact opcode and intrinsic ID pair, even for registered refusals."""
+    op = families.original_opcode(ins)
+    if op in OWNERS:
+        return OWNERS[op]
+    args = ins["arguments"]
+    if args and args[0].startswith("intrinsic(@"):
+        return f"{op} {args[0]}"
+    return op
+
+
 def costs(rows, path):
     """Whole command costs attributed once to each applicable group, including failed replays."""
     groups = defaultdict(list)
-    owners = {op.name: family.name for family in families.FAMILIES for op in (*family.operations, *family.choices)}
     for row in rows:
         if row["group"] != "changed":
             continue
         pop = "gfx1250" if row["population"] in ("llvm", "kernels") else row["population"]
         sides = [row[key] for key in preisel.SIDES]
-        ops = {i["opcode"] for side in sides for i in side["instructions"]}
-        kinds = {owners.get(op, op) for op in ops}
+        kinds = {family_key(i) for side in sides for i in side["instructions"]}
         types = {t for side in sides for t in side["scalarTypes"] + side["vectorTypes"]}
         for dimension, keys in (("all", {"changed"}), ("pass", {row["stage"]}), ("family", kinds), ("type", types)):
             for key in keys:

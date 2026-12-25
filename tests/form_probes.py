@@ -801,9 +801,25 @@ def measurement(args):
     return result, wrong, found["compiler"]
 
 
-def compare(doc, found):
-    """Each difference between a measurement and the last one in the inventory, as text."""
+VECTOR_FIELDS = {"AMB.SCALAR_BITCONTAINER.vector/G_EXTRACT", "AMB.SCALAR_BITCONTAINER.vector/G_INSERT"}
+
+
+def expected(name, row):
+    """Keep the archived measurement and the standalone rewrite answer intact.
+
+    LegalizerHelper.cpp:9986-10110 at the pin selects or replaces lane zero in both
+    probes. The function can now prove the independent mask fold and refute its mutant.
+    """
+    if name in VECTOR_FIELDS and (row["function"], row["mutant"]) == ("UNSUPPORTED (unmodeled-type)", "REGIONS_REFUTED"):
+        return dict(row, function="PROVED", mutant="REFUTED")
+    return row
+
+
+def compare(doc, found, *, historical=False):
+    """Differences from current expectations, or from the raw archive for the change log."""
     saved = {f"{f['id']}/{name}": row for f in doc["forms"] for name, row in f.get("now", {}).items()}
+    if not historical:
+        saved = {name: expected(name, row) for name, row in saved.items()}
     for name in sorted(saved.keys() | found.keys()):
         if saved.get(name) != found.get(name):
             yield f"{name}: the inventory has {saved.get(name)}, the measurement has {found.get(name)}"

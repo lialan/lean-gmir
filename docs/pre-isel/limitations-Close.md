@@ -84,6 +84,17 @@ function outcome. A local proof requires composition over every path.
   A field must be smaller than the containing vector. Repeated reads of
   one undefined register cannot have both operand shapes. Extraction is
   unary. See [vector rules](../families/vectors.md).
+  The two `AMB.SCALAR_BITCONTAINER.vector` probes in the Phase 2.6 inventory
+  use a single i32 element of a two-element vector at bit zero. Pinned
+  LegalizerHelper.cpp lines 9986–10110 select or replace the low lane.
+  [Current expectations](../../tests/form_probes.py) therefore require
+  PROVED for the independent mask fold and REFUTED for its mutant in place
+  of UNSUPPORTED and REGIONS_REFUTED. The historical classification,
+  measurements and standalone rewrite answers stay fixed. The
+  [direct controls](../../tests/test_preisel_vectors.py) also check the
+  actual lane against both correct and incorrect replacements.
+  K=1932, 1935 and 1939 distinguish pointer insertion, an aligned scalar
+  element and a field spanning two elements. K=1901 splits an element.
 * [C and the earlier opcode stages](limitations-C.md) passed the measured
   original 12 combination checks (12 proofs, 12 refutations, 12 refusals)
   and three shift companions. D1-fold and D2-fold remain missed folds. Keep
@@ -140,7 +151,10 @@ cmp docs/pre-isel/costs-Close.tsv .build/phase25/Close-tables/costs-Close.tsv
 
 [Costs and outcomes](costs-Close.tsv) group changed comparisons by pass,
 family and type. Each pair contributes once per distinct key across either
-side. Unregistered instructions retain their opcode. Groups overlap.
+side. Intrinsics use the registry's exact opcode and ID pair. For example,
+K=0 counts workitem.id.x under `amdgpu_gmir` and keeps kernarg.segment.ptr
+under its printed opcode and ID. Group membership does not imply a proof.
+Groups overlap.
 Times cover complete commands, including unsuccessful attempts and rejected
 replays. For gfx1250, verification took 25,414,190 ms summed across processes,
 median 380 ms, nearest-rank p95 11,460 ms, peak 11,348,768 KiB. Replay

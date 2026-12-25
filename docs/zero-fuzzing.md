@@ -28,7 +28,7 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `_expansion.checked`, `_amdgpu_float.application`, `obligation` | f, a | Recount sites from MIR and check each emitted site with `AMDGPUFloat.checked` during generation and strict replay. |
 | `region_pointer.lower` | f, a | Require integral address layout and scalar field type ties. Reuse the checked fields operations without changing the operands. |
 | `region_vector_ops.accepts`, `emit`, `field` | f, a | Divide the literal bit offset by the lane width exactly. Only complete elements enter the existing subvector projection and insertion rules. |
-| `diagnosis.ordered_accesses`, `cause`, `costs`, `reconcile`, `benchmark.exact_fp_cause` | f | Classify frozen instructions and existing CI evidence after collection. These reports never propose a proof or a witness. |
+| `diagnosis.ordered_accesses`, `field_cause`, `cause`, `family_key`, `costs`, `reconcile`, `benchmark.exact_fp_cause` | f | Classify frozen operands, offsets, registered intrinsic IDs and existing CI evidence after collection. These reports never propose a proof or a witness. |
 | `test_dfp.Evidence.test_mandatory_controls.live` | f | Follow output copy dependencies backwards to associate named transformations with their expected verdicts. |
 
 ## Pre-ISel verification G

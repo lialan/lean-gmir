@@ -239,6 +239,17 @@ class Inventory(unittest.TestCase):
             for side in preisel.SIDES:
                 self.assertEqual(row[side]["addressSpaces"], [3])
 
+    def test_field_diagnostics_and_intrinsic_owners(self):
+        for k, reason in ((1932, "pointer and vector"), (1935, "aligned single element"),
+                          (1939, "field and lane widths differ"), (1901, "offset splits an element")):
+            row = self.rows[k]
+            field, = (i for i in row["before"]["instructions"] if i["opcode"] == "G_INSERT")
+            cause = diagnosis.cause(dict(row, verdict="UNSUPPORTED", firstBlocker="unmodeled-type"))
+            self.assertIn(reason, cause)
+            self.assertIn(f"field {field['inputs'][1]} at bit {field['arguments'][-1]}", cause)
+        keys = {diagnosis.family_key(i) for i in self.rows[0]["before"]["instructions"] if i["opcode"] == "G_INTRINSIC"}
+        self.assertEqual(keys, {"amdgpu_gmir", "G_INTRINSIC intrinsic(@llvm.amdgcn.kernarg.segment.ptr)"})
+
     def test_post_g_diagnosis(self):
         record = json.loads((preisel.HERE / "results-Close.json").read_bytes())["measurement"]
         for name, expected in record["derivedSHA256"].items():
