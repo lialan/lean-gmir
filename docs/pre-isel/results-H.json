@@ -1047,6 +1047,15 @@
       "measurement": "CI pending"
     },
     "comparison": "postG",
+    "pairedMetricRowsByAxis": {
+      "all": 67,
+      "pass": 229,
+      "family": 2269,
+      "target opcode": 328,
+      "type": 2797,
+      "shape": 111
+    },
+    "pairedMetricRowsWithTrunkMeasurement": 0,
     "absoluteDeltasAgainstTrunk": "CI pending",
     "absoluteDeltasAgainstFreeze": "CI pending",
     "productMatches": {
@@ -1245,6 +1254,13 @@
     "commonClaims": 1547,
     "commonClaimsWithSameContractHash": 0,
     "commonClaimsWithSameAssumptions": 1547,
+    "functionClaimsByReportedAssumptions": [
+      {"names": [], "postG": 108, "postClose": 112},
+      {"names": ["entry:gmir-entry-v2"], "postG": 1158, "postClose": 1219},
+      {"names": ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison", "entry:gmir-entry-v2"], "postG": 275, "postClose": 276},
+      {"names": ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison"], "postG": 4, "postClose": 4},
+      {"names": ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison", "symbol-has-one-address"], "postG": 2, "postClose": 2}
+    ],
     "inputAndContractIdentity": {
       "distinctInputPairs": 6165,
       "repeatedPairsByVerdict": {"UNSUPPORTED": 58, "NO_GMIR_CHANGE": 14, "REFUTED": 3, "PROVED": 3},

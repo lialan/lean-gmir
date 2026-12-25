@@ -102,6 +102,8 @@ Set `ARTIFACTS` to the parent of the unpacked `pre-isel-51797979425-1` and
 `functions.jsonl`. The following reads those CI results without starting the product.
 It verifies both pairs of hashes, rebuilds the expected ordered-access metadata,
 checks frozen fields, replay outcomes and the full opcode list, then reproduces the aggregates.
+It counts the named assumptions of every function decision and checks that
+each metric has the same population, group and denominator in the two tables.
 It checks the population fractions in [acceptance](acceptance.md#decisions-and-thresholds)
 and the [opcode duties by pass](limitations.md#expanded-opcode-obligations) against both runs.
 It also counts the [combined deficit](limitations.md#combined-effect-on-the-four-targets)
@@ -160,8 +162,12 @@ for label in ("postG", "postClose"):
             assert (r["scope"], r["direction"], r["exit"]) == ("Function", "new_refines_old", 0)
             assert (r["replay"], r["replayExit"]) == ("ACCEPTED", 0) and r["contractHash"]
             assert r.get("expected") in (None, r["verdict"])
-            if any(i["memory"] for side in p.SIDES for i in r[side]["instructions"]):
-                assert "memory-interference:no-other-agent" in r["assumptions"]
+            instructions = [i for side in p.SIDES for i in r[side]["instructions"]]
+            access = any(i["memory"] for i in instructions)
+            physical = any(i["opcode"] == "COPY" and i["inputs"][0].startswith("$") for i in instructions)
+            assert access == ("memory-interference:no-other-agent" in r["assumptions"])
+            assert access == ("memory-bytes:defined-or-poison" in r["assumptions"])
+            assert physical == ("entry:gmir-entry-v2" in r["assumptions"])
         else:
             assert r["firstBlocker"]
         assert ledger["retained"].get(r["id"], r["verdict"]) == r["verdict"]
@@ -171,6 +177,9 @@ for label in ("postG", "postClose"):
     assert Counter(r["replay"] for r in rows) == run["replay"]
     assert len(ledger["retained"]) == run["retained"]
     assert Counter(r["verdict"] for r in rows if r["verdict"] in b.DECISIONS) == run["strictReplay"]
+    named = record["comparison"]["functionClaimsByReportedAssumptions"]
+    assert Counter(tuple(r["assumptions"]) for r in rows if r["verdict"] in b.DECISIONS) == {
+        tuple(group["names"]): group[label] for group in named}
     assert b.package_c(rows) == summary["packageC"] == run["originalPackageC"]
     assert summary["packageC"]["state"] == "PASS"
     tables.append(rows)
@@ -191,6 +200,15 @@ common = [(x, y) for x, y in zip(before, after, strict=True) if x["verdict"] in 
 assert all(x["verdict"] == y["verdict"] and x["direction"] == y["direction"]
            and x["assumptions"] == y["assumptions"] for x, y in common)
 assert len(common) == record["comparison"]["commonClaims"]
+assert len(common) == record["comparison"]["commonClaimsWithSameAssumptions"]
+access_name = "memory-interference:no-other-agent"
+mem = {k: r for k, r in enumerate(after)
+       if r["verdict"] in b.DECISIONS and "ordinary-memory-pointer" in r["scopes"]}
+assert Counter((r["population"], access_name in r["assumptions"]) for r in mem.values()) == {
+    ("llvm", True): 246, ("llvm", False): 39, ("history", True): 36, ("history", False): 9}
+gains = [k for k in mem if before[k]["verdict"] not in b.DECISIONS]
+assert gains == [138, 1288, 1289, 1299, *range(1866, 1871), 1888, 3384]
+assert [k for k in gains if access_name in mem[k]["assumptions"]] == [138]
 assert not any(x["contractHash"] == y["contractHash"] for x, y in common)
 differences = Counter(k for x, y in common for k in x.keys() | y.keys()
                       if k not in x or k not in y or x[k] != y[k])
@@ -637,10 +655,20 @@ with (out / "metrics-H.tsv").open("w") as stream:
                                  *cost(part, "verify"), *cost(part, "replay"), *cost(claims, "replay"),
                                  "CI pending", "CI pending", "CI pending"])
 
-# Count both signs in each printed population fraction, including the two workload views.
+# Pair the measured rows by key and denominator, independently of their order.
 with (out / "metrics-H.tsv").open() as stream:
-    totals = {(r["population"], r["run"], r["set"]): r for r in csv.DictReader(stream, delimiter="\t")
-              if r["by"] == "all"}
+    metrics = list(csv.DictReader(stream, delimiter="\t"))
+axes = record["baselines"]["pairedMetricRowsByAxis"]
+paired = [Counter((r["population"], r["by"], r["key"], r["set"], r["n"])
+                  for r in metrics if r["run"] == run) for run in ("G", "Close")]
+assert paired[0] == paired[1] and set(paired[0].values()) == {1}
+assert Counter(key[1] for key in paired[0]) == axes and len(metrics) == 2 * sum(axes.values())
+has_trunk = any(run["identity"]["revision"] == record["base"] and run["identity"]["product"] == record["baseProduct"]
+                for run in record["measurement"].values())
+assert (len(paired[0]) if has_trunk else 0) == record["baselines"]["pairedMetricRowsWithTrunkMeasurement"] == 0
+
+# Count both signs in each printed population fraction, including the two workload views.
+totals = {(r["population"], r["run"], r["set"]): r for r in metrics if r["by"] == "all"}
 acceptance = (p.HERE / "acceptance.md").read_text().splitlines()
 for pop, title in {"llvm": "LLVM", "kernels": "Kernels", "history": "History", "opcode-cases": "Opcode cases",
                    "opcode-companions": "Companions", "opcode-misses": "Misses", "opcode-upstream": "Upstream",

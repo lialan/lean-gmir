@@ -437,6 +437,42 @@ Check the proof plan, theorem or refutation and strict replay against each
 original manifest. Removing a differing field before comparison cannot
 establish the required identical-contract result.
 
+### Reported function assumptions
+
+The two merged tables give the complete list of **printed** assumptions for
+each function decision. Group by that ordered list across all populations.
+Each row below counts claims, including separate pass boundaries for repeated inputs.
+
+| Names in the result | Post-G | Post-Close | Example K |
+| --- | ---: | ---: | ---: |
+| Empty list | 108 | 112 | 49 |
+| Entry only | 1,158 | 1,219 | 16 |
+| Memory and entry | 275 | 276 | 138 |
+| Memory only | 4 | 4 | 215 |
+| Memory and `symbol-has-one-address` | 2 | 2 | 214, 5370 |
+
+The [contract reporter](../../region-core/python/region_core/contract.py#L233-L252)
+names `entry:gmir-entry-v2` for physical live-ins. In these claims that name
+coincides with a printed COPY from a physical register on at least one side.
+An empty list still leaves the entry policy in force. For example, K=49
+builds a vector from two constants and copies the extracted value **to** a
+physical output. Its proof needs no physical input.
+
+Every memory row names both `memory-interference:no-other-agent` and
+`memory-bytes:defined-or-poison`. K=214 also requires the [same address](../../integration/region_pointer.py#L364-L375)
+for `@buffer` on both sides. K=138 reads four words from AS4 and stores
+two words in AS5. Its proof accounts for the only new decision with a
+memory access. The other ten gains in the primary memory and pointer
+filter concern pointer fields at K=1288, 1289, 1299, 1866–1870, 1888 and 3384.
+
+Of the 285 primary decisions in that filter, 246 have printed memory
+operands and 39 have none. History contributes 36 more access claims
+and nine without printed accesses in its own 45 decisions. This explains
+why the 282 claims with interference assumptions across all populations
+have a different count from the primary filter. The unchanged lists on all 1,547
+common claims establish agreement only on these names. The remaining
+contract fields and proof dependencies still require the raw evidence.
+
 ## Expanded opcode obligations
 
 [Core inputs, witnesses sought and observations](../gfx1250/cases.json)

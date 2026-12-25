@@ -109,10 +109,11 @@ that contradicts a frozen expectation fails CI and earns no coverage credit.
 
 All claims use [forward refinement](scope.md#claim-boundary) under ComparisonContract/v3,
 `gmir-v1`, `gmir-entry-v2` and one sequential context of at most one wave.
-Every access requires `memory-interference:no-other-agent`. The post-Close table
-reports it on 282 claims, including every claim with printed memory operands.
-No other agent changes
-bytes read or observes intermediate states. Global and LDS memory retain their visibility.
+Every access requires `memory-interference:no-other-agent`. The [assumption counts](limitations.md#reported-function-assumptions)
+match all 281 post-G and 282 post-Close claims with printed memory operands.
+K=138 is the only new proof with this assumption.
+No other agent changes bytes read or observes intermediate states.
+Global and LDS memory retain their visibility.
 See [execution scope](../verification-scope.md). Neither concurrency nor LLVM pass correctness follows.
 
 ## Decisions and thresholds
@@ -177,6 +178,12 @@ and give each nonempty filter beside the unfiltered denominator and numerator.
 For each key the table also separates unchanged, invalid and noncomparable
 inputs from changes, and reports costs for common and newly decided changes.
 The [method](report-H.md) defines key membership, missing values and timing.
+The 11,602 rows form 5,801 post-G and post-Close pairs with matching
+denominators. These include 229 pass pairs, 2,269 family pairs, 328 target
+opcode pairs, 2,797 type pairs, 111 shape pairs and 67 population totals
+or subsets. Each count includes the applicable filters and structural groups.
+Neither run measures `797097b7`. **All 5,801 trunk comparisons are CI pending.**
+
 The following are per-command wall times in milliseconds and maximum RSS in KiB.
 Sums span parallel workers. The median averages the middle pair and p95 uses nearest rank.
 
