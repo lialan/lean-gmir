@@ -16,7 +16,9 @@ theorem workitem_range (x : BitVec 32) :
     workitemX (.val x) = .val (x.setWidth 10 |>.setWidth 32) := by
   apply congrArg Value.val
   change x &&& 1023 = _
-  bv_decide
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_and, BitVec.toNat_setWidth_of_le (by decide : 10 ≤ 32), BitVec.toNat_setWidth]
+  exact Nat.and_two_pow_sub_one_eq_mod x.toNat 10
 
 theorem representable (x : BitVec 32) (hx : x.toNat < 1024) :
     workitemX (.val x) = .val x := by

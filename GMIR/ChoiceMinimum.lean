@@ -47,6 +47,13 @@ theorem equal_signed_bits {w : Nat} (x y : BitVec w) :
     (Value.val x).refinesB (.val y) = true ↔ x.toInt = y.toInt := by
   simp only [Value.refinesB, beq_iff_eq, BitVec.toInt_inj]
 
+/-- Expose the trap guard before simplifying the rest of the block. This avoids
+    reducing nested matches on the entire register file in the kernel. -/
+theorem runWith_det {w d : Nat} {e : Expr w} {ns : List Nat} {s : Regs} {xs : List ChoiceInst} :
+    runWith (.det ⟨w, d, e⟩ :: xs) ns s =
+      if e.traps s.env then none else runWith xs ns.tail (s.set w d (e.eval s.env)) := by
+  cases h : e.traps s.env <;> simp [runWith, ChoiceInst.run, Inst.exec, h]
+
 /-- Reduce both actual programs at the candidate entry, leaving every
     source pick symbolic. Signed minima and widening then use integer order. -/
 macro "separateMinima" : tactic => `(tactic| (
@@ -54,7 +61,7 @@ macro "separateMinima" : tactic => `(tactic| (
   -- Reduce reads at concrete locations. Unfolding set duplicates the previous
   -- register file under both conditionals at every symbolic write.
   simp (config := { maxSteps := 200000 }) (disch := decide) only [ChoiceProgram.next, ChoiceProgram.follow,
-    Program.init, List.getElem?_cons_zero, Jump.after, Jump.exec, runWith, ChoiceInst.run,
+    Program.init, List.getElem?_cons_zero, Jump.after, Jump.exec, ↓runWith_det, runWith, ChoiceInst.run,
     Inst.exec, Expr.traps, Expr.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
     ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, entryRegs, List.find?, List.headD, List.tail,
     Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil, freeze,

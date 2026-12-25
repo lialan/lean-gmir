@@ -127,9 +127,10 @@ def render(doc, graphs, real, contract):
     return "\n".join(out) + "\n", real, "GMIR." + statement
 
 
-PROOF = """  simp (config := { maxSteps := 1000000 }) only [old, new, Program.withChoices, Block.withChoices,
+PROOF = """  simp (config := { maxSteps := 1000000 }) (disch := decide) only [old, new, Program.withChoices, Block.withChoices,
     ChoiceProgram.next, Program.init, List.getElem?_cons_zero, List.getElem?_cons_succ, Jump.after,
-    Jump.exec, runWith, ChoiceInst.run, Inst.exec, Expr.traps, Expr.eval, Regs.env, Regs.set,
+    Jump.exec, ↓runWith_det, runWith, ChoiceInst.run, Inst.exec, Expr.traps, Expr.eval, Regs.env,
+    Regs.set_same, Regs.set_other,
     Nat.reduceEqDiff, Nat.reduceBEq, ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, List.headD, List.tail,
     List.map_cons, List.map_nil, Pieces.eval_more, Pieces.eval_last, mergeStep, resizeVal, Op.eval,
     freeze, anyext, band, bor, bxor, add, sub, strict, extractBits, shift, compareVal, choose, rotate,

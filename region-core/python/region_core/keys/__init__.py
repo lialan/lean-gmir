@@ -46,6 +46,10 @@ class Classes:
         g = self.graph
         if v in g.const:
             ty, bits = g.const[v]
+            # A derived literal still needs the same model on both sides of a context pair.
+            kind, i, _ = g.value[v]
+            if kind == "instr" and "semanticOrigin" in g.instrs[i]:
+                return self.table.get(("const", ty, bits, operation(g, i)))
             return self.table.get(("const", ty, bits))
         kind, a, b = g.value[v]
         if kind == "entry":
