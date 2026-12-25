@@ -138,6 +138,12 @@ these deficits. Turning temporary values into outputs, ignoring effects or
 moving rows between filters would invalidate the comparison.
 K=91 illustrates a different obstruction, an indirect PC transfer outside modeled exits.
 
+For concrete examples, compare the last instruction on both sides of K=791
+and K=1359. Each uses the rebuilt three-element vector as an implicit operand
+of `S_NOP`. Neither writes it to an exit register. K=4865 ends at the virtual
+result of `G_PTR_ADD` with no load or store. Proving the arithmetic in each
+example would still leave the function without a contract observation.
+
 Only three pass boundaries contribute to these lower bounds. The combined
 register-bank boundary alone accounts for 341 of the 416 integer cases.
 The columns overlap. Each column sums to the corresponding subset above.
@@ -309,6 +315,27 @@ real pass proof. None of the added prelegalizer positives proves.
 K=6152–6153 remain UNKNOWN for the two missed byte folds.
 Complete tamper, cache, cross-region and multi-output controls remain necessary.
 
+### Real addendum captures
+
+The [matrix recapture loop](../../tests/test_gfx1250.py#L155-L161) selects
+C, D, E and the shift companions. H separately regenerated the following
+fixtures with the [pinned capture build](report-H.md#reproduce-the-addendum-pass-inputs).
+All 24 endpoints passed MachineVerifier and matched the frozen hashes.
+The last column gives function outcomes from run 51815135920 only.
+
+| Pass | Real fixtures | Returned result | Post-Close |
+| --- | --- | --- | --- |
+| RegBankCombiner | G1-P through G8-P | Both nestings in `$vgpr0` and `$vgpr1` | G1-P and G2-P PROVED, six UNSUPPORTED |
+| PreLegalizerCombiner | H2-P | Zero-extended low half after packed conversion and signed median with bounds −100 and 100 | UNSUPPORTED |
+| PostLegalizerCombiner | I1-P, I2-P | 64-bit product of two explicit zero or sign extensions | Both UNSUPPORTED |
+| Legalizer | wide-P | Three 32-bit words of the s96 product | UNSUPPORTED |
+
+In `wide-P` the three MADs define result pairs `%10,%11`, `%20,%21` and
+`%22,%23`. Only the first result of each reaches the return. The three
+directed positives H1-P, J1-P and J2-P use `none` on both sides.
+In particular [J2-P](../gfx1250/inputs/J2-P.mir) returns the zero-extended
+second result. A proof of the real wide multiply would leave that duty open.
+
 For G1–G8 inspect both returned nestings. The [integer family](../../integration/families/_amdgpu_integer.py)
 has an expansion for SMIN3. SMAX3, UMIN3, UMAX3 and the packed conversion have
 signatures only. H1 requires signed saturation with operand one in lane zero.
@@ -354,6 +381,18 @@ still quantifies over the full permission model and needs evidence that
 bytes 24 through 31 are readable. Both runs replayed only ValueSlice evidence.
 The post-Close UNKNOWN leaves the function proof open and gives no evidence
 of an illegal LLVM transformation.
+
+The [Close change](../../integration/region_vector_ops.py#L143-L167) explains
+how the checker can reach the memory obligation. Both inputs insert three
+64-bit lanes at bit zero of a four-lane vector. An
+[opaque vector insertion](../../integration/region_vector.py#L660-L667)
+has four scalar results in one instruction, which the
+[program importer](../../integration/region_program.py#L287-L288) can reject
+as `unmodeled-multi-result`. The aligned field rule emits four separate
+copies, keeping the undefined fourth lane. The post-Close diagnostic comes
+from [block proof search](../../integration/region_memory_search.py#L766).
+This explains the two stages of checking on the H source. The tables contain
+no execution trace tying that source to the separate Phase 2.11 job.
 
 The single-function benchmark also shows higher costs on these two inputs.
 These are uncached verification commands, each measured once. The

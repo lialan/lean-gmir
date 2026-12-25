@@ -60,7 +60,9 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
   is G1-R at K=6107. The original CI check omits G1–J2 and wide-P. Require
   the full list, the specified refusal levels, both operand extension facts,
-  the MAD sum and carry, and a real pass proof for every opcode.
+  the MAD sum and carry, and a real pass proof for every opcode. The
+  [local fixture check](report-H.md#reproduce-the-addendum-pass-inputs)
+  reproduced all 12 real addendum pairs byte for byte. CI proved two of them.
 * **Regression fails.** [The two load changes and peak RSS increase](limitations.md#failed-regression-and-missing-evidence)
   require a reviewed resolution and a successful matrix on the candidate.
   The separate MIR identity and evidence repair has no accepted result here.
@@ -197,8 +199,10 @@ The [diagnostic comparison](limitations.md#changes-in-the-first-blocker)
 also finds 58 changes to the first blocker without a verdict change.
 Of the 66 new proofs, 65 previously replayed a ValueSlice. Only K=138
 changed from rejected replay to accepted replay.
-All 1,547 common decisions keep the same direction and printed assumptions,
-including the 18 retained outcomes (7 P, 11 R). Their contract hashes all differ.
+Across the 1,547 common decisions, including the 18 retained outcomes (7 P, 11 R),
+the only differences in the merged rows are the contract hash and command costs.
+All 1,547 contract hashes differ. The tables preserve both input hashes, printed
+observations, direction and reported assumptions, but omit the contract bodies.
 For example K=5712 goes from `8c926f31…` to `43f0f332…`.
 Comparing the full contracts, observations, admissible entries and semantic dependencies
 remains necessary before treating claims as identical.

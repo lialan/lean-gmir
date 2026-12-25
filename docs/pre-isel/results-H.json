@@ -1188,6 +1188,13 @@
     "commonClaims": 1547,
     "commonClaimsWithSameContractHash": 0,
     "commonClaimsWithSameAssumptions": 1547,
+    "commonClaimFieldDifferences": {
+      "contractHash": 1547,
+      "verifyMs": 1543,
+      "verifyPeakKiB": 1545,
+      "replayMs": 1537,
+      "replayPeakKiB": 1546
+    },
     "sameContractNonRegression": "BLOCKED",
     "archiveToPostClose": {
       "NO_GMIR_CHANGE -> NO_GMIR_CHANGE": 177,
@@ -1260,6 +1267,16 @@
   },
   "expandedOpcodeBatch": {
     "state": "FAIL",
+    "localAddendumFixtures": {
+      "source": "docs/gfx1250/cases.json",
+      "compiler": "compiler.llc",
+      "pairs": [
+        "G1-P", "G2-P", "G3-P", "G4-P", "G5-P", "G6-P", "G7-P", "G8-P",
+        "H2-P", "I1-P", "I2-P", "wide-P"
+      ],
+      "verifiedEndpointsMatchingFrozenSHA256": 24,
+      "ciRecapture": "CI pending"
+    },
     "required": {
       "operations": 16,
       "combinations": 26,

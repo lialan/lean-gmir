@@ -186,6 +186,11 @@ assert all(x["verdict"] == y["verdict"] and x["direction"] == y["direction"]
            and x["assumptions"] == y["assumptions"] for x, y in common)
 assert len(common) == record["comparison"]["commonClaims"]
 assert not any(x["contractHash"] == y["contractHash"] for x, y in common)
+differences = Counter(k for x, y in common for k in x.keys() | y.keys()
+                      if k not in x or k not in y or x[k] != y[k])
+assert differences == record["comparison"]["commonClaimFieldDifferences"]
+assert differences["contractHash"] == len(common)
+assert not differences.keys() - {"contractHash", "verifyMs", "verifyPeakKiB", "replayMs", "replayPeakKiB"}
 transitions = Counter(x["verdict"] + " -> " + y["verdict"] for x, y in zip(before, after))
 assert transitions == record["comparison"]["postGToPostClose"]
 stable = [(x, y) for x, y in zip(before, after)
@@ -348,6 +353,9 @@ assert Counter(r["expected"] for r in misses) == batch["observed"]["missesByExpe
 assert Counter(r["refusal"] for r in misses if r["refusal"]) == batch["observed"]["missesByRefusal"]
 assert sum(all(duties[f"{k}-{s}"] == "PASS" for s in "PRB") for k in core) == batch["observed"]["completeTriplets"]
 assert real == batch["realPassProofs"] and len({x["opcode"] for x in cases}) == 16
+assert [r["origin"] for r in after if r["population"] in ("opcode-cases", "opcode-companions")
+        and (r["population"], r["origin"]) not in b.PACKAGE_C and r["expected"] == "PROVED"
+        and r["command"] == ["none", r["stage"]]] == batch["localAddendumFixtures"]["pairs"]
 
 workloads = {"phase27": integer.SETS["amdgpu-legalizer"][2]["legalizer"],
              "phase28": {x["name"] for x in memory.registry()}}
@@ -430,4 +438,62 @@ with (out / "metrics-H.tsv").open("w") as stream:
 PY
 cmp docs/pre-isel/metrics-H.tsv "$out/metrics-H.tsv"
 cmp docs/pre-isel/functions-H.tsv "$out/functions-H.tsv"
+```
+
+## Reproduce the addendum pass inputs
+
+Set `GMIR_LLC` to the capture binary identified by `compiler.llc` in the
+[ledger](results-H.json). This recipe uses [capture.py](../gfx1250/capture.py)
+to generate the 12 addendum pairs with real passes, check MachineVerifier
+and trace target results to physical outputs. It writes only local fixtures.
+The CI build of LLVM has a different binary digest. This check cannot establish
+CI recapture, a proof, a counterexample or strict replay.
+
+```bash
+set -eu
+python3.13 -B -S - "$GMIR_LLC" <<'PY'
+from pathlib import Path
+import json, sys
+from docs.gfx1250 import capture
+
+llc = Path(sys.argv[1]).resolve()
+report = json.loads(Path("docs/pre-isel/results-H.json").read_bytes())
+fixtures = report["expandedOpcodeBatch"]["localAddendumFixtures"]
+source = Path(fixtures["source"])
+assert capture.sha(source.read_bytes()) == report["files"][str(source)]
+ledger = json.loads(source.read_bytes())
+compiler = ledger["compiler"]["llc"]
+assert compiler == report["compiler"]["llc"]
+assert capture.sha(llc.read_bytes()) == compiler["sha256"]
+header = llc.parents[1] / "include/llvm/Support/VCSRevision.h"
+assert capture.sha(header.read_bytes()) == compiler["vcsHeaderSHA256"]
+assert ledger["llvm"] == capture.PIN and capture.PIN in header.read_text()
+out = Path(".build/phase25/H/addendum")
+out.mkdir(parents=True, exist_ok=True)
+generated = []
+for case in ledger["cases"] + ledger["companions"]:
+    if case["expected"] != "PROVED" or not case["id"].startswith(("G", "H", "I", "J", "wide")):
+        continue
+    left, right = (ledger["snapshots"][case[s]] for s in ("before", "after"))
+    if right["runPass"] == "none":
+        continue
+    assert left["runPass"] == "none" and right["runPass"] == case["stage"]
+    assert left["input"] == right["input"] and left["target"] == right["target"]
+    for side, recipe in (("before", left), ("after", right)):
+        data = capture.capture(llc, recipe)
+        assert capture.sha(data) == recipe["sha256"] == recipe["repeatSHA256"]
+        assert capture.representation(data) == recipe["representation"]
+        facts = capture.observed(capture.bodies(data)[case["function"]])
+        assert facts["observations"] == case["observations"]
+        if side == "before":
+            assert case["opcode"] not in {op["opcode"] for op in facts["operations"]}
+        else:
+            assert facts["operations"] == case["operations"]
+            assert all(op["observedResults"] for op in facts["operations"])
+        (out / (case[side] + ".mir")).write_bytes(data)
+        print(case["id"], side, capture.sha(data))
+    generated.append(case["id"])
+assert generated == fixtures["pairs"]
+assert 2 * len(generated) == fixtures["verifiedEndpointsMatchingFrozenSHA256"]
+PY
 ```
