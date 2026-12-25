@@ -1,9 +1,9 @@
 {
   "phase": "2.11",
   "stage": "E",
-  "base": "b407fd7a25816551351d7cf70f28f33d842b6569",
+  "base": "bd7a9b73d8d875158133cec89b5272f2315e6b2a",
   "reference": "e75b06c68ef09ecc7bbc88ac3f641b5fe5d5294d",
-  "difference": "The stage trunk adds 127 files, changes 67 and deletes none relative to the planning tree. It includes A through D, the v3 contract, the closed registry and checked expansion. Only the stage trunk is the baseline.",
+  "difference": "The stage trunk adds 130 files, changes 71 and deletes none relative to the recorded planning tree. It includes A through D and F, with the v3 contract, closed registry, checked expansion and function-level SMIN3 claims.",
   "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
   "lean": "4.37.0",
   "readOnlyReferences": {
@@ -15,7 +15,7 @@
   "baselineFailures": "CI pending",
   "casesSHA256": "83234b37301c63d31a1f357c5b92a2f2cf336dddb64c443058ea59598f37c88b",
   "genericInventory": {"count": 283, "sha256": "950f9a992255d2550934b01ce8034ae45ba31ec6de62ce0f68dde29efa1d6643"},
-  "fixture": "Stage F is absent. The base checks G_AMDGPU_SMIN3 locally and blocks function composition. E uses the same checked expansion and ordinary function pipeline for a minimal s32 pair. The old side computes min(min(y,x),z). The new side computes SMIN3(x,y,z) for the proof and SMIN3(x,y,x) for the refutation. Generic donors replace the target instruction with its two minima. The test checks both sides with MachineVerifier.",
+  "fixture": "E originally used a minimal s32 pair because b407fd7a25816551351d7cf70f28f33d842b6569 lacked Stage F. The merge base includes F. The retained pair uses its checked expansion and ordinary function pipeline. The old side computes min(min(y,x),z). The new side computes SMIN3(x,y,z) for the proof and SMIN3(x,y,x) for the refutation. Generic donors replace the target instruction with its two minima. The test checks both sides with MachineVerifier.",
   "scope": "The kernel checks GMIR.AMDGPUGMIR.smin3_steps for the original operands before a graph is released. The existing function theorem or counterexample uses that graph. The parser, registry and binding of original MIR to the expansion remain trusted. No new arithmetic, machine semantics, dependency, witness search or sampling is introduced. The two wide source-choice refutations F12 and F13 remain with F.",
   "reproduce": "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest test_extension_reuse.Production test_smin3.Baseline.test_function_limit test_contract_v3.Contracts.test_required_models test_smin3_expansion.Production",
   "audit": [

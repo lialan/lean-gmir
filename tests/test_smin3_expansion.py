@@ -281,6 +281,7 @@ class Production(unittest.TestCase):
                     want = "PROVED" if case <= 11 else "REFUTED"
                     self.assertEqual((row["status"], row["scope"], again["function"]["status"]),
                                      (want, "Function", want))
+                    self.claim(name, FROZEN[f"F{case:02}-s{w}"])
                     graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
                     for side, program in region_program.programs(graphs).items():
                         self.binding(program, w, case, side == "new")

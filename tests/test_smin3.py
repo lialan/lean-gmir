@@ -49,6 +49,7 @@ class Baseline(unittest.TestCase):
             code, answer, error = replay(out)
             self.assertEqual(code, 0, error)
             self.assertEqual(answer["status"], "ACCEPTED")
+            self.assertEqual(len(answer["manifests"]), 2)
             checked = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in answer["manifests"]}
             after = (FIXTURE / "after.mir").read_text()
             originals = region_graph.read_functions(after)
