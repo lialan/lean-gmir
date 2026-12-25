@@ -93,11 +93,11 @@ class Projection(unittest.TestCase):
         self.assertEqual(x["status"], "REGIONS_PROVED")
         keys = [[c["members"] if "members" in c else c for c in z.files["seeds.json"].get("classes", [])] for z in (a, b)]
         self.assertEqual(*keys)
-        body = fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #0", "%r")
-        _, row = extract((body, fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #1", "%r")))
+        body = fx.block("%a = G_AMDGPU_SMAX3 %x, %y, #3\n%r = G_XOR %a, #0", "%r")
+        _, row = extract((body, fx.block("%a = G_AMDGPU_SMAX3 %x, %y, #3\n%r = G_XOR %a, #1", "%r")))
         self.assertIn("unmodeled-target-opcode", [g["name"] for g in row["gaps"]])
         self.assertEqual((row["status"], row["reason"]),
-                         ("UNSUPPORTED", "target-model: G_AMDGPU_SMED3: no enabled extension for this operation"))
+                         ("UNSUPPORTED", "target-model: G_AMDGPU_SMAX3: no enabled extension for this operation"))
 
 
 class Keys(unittest.TestCase):

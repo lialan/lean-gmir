@@ -824,3 +824,15 @@ The independent checks are general signed integer, poison and repeated-choice th
 Counterexamples use the existing exact symbolic separation constraint and
 kernel confirmation. Universal scan and mirror theorems and named MIR
 regressions replace sampling.
+
+## gfx1250 opcode batch E
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families._amdgpu_integer.median` | f, a | Instantiate the strict min/max network for the opcode's order. The existing expansion checker applies `median_steps` to the actual register slots. |
+| `families._amdgpu_integer.median_candidate` | f | Inspect the scalar DAG for the min and max operations in one order. |
+| `families._amdgpu_integer.median_theorem` | a | Fold the exact network, apply permutation equalities and require a kernel proof of the matching order on the MIR literals for either clamp. |
+
+The existing symbolic solver and Lean checker handle refutations on the
+expanded graph. All-input arithmetic proofs and named regressions replace
+sampling. The test checks the reported witness without searching for one.

@@ -1,0 +1,140 @@
+{
+  "stage": "Med3",
+  "stageBase": "ea974d63d1ede9b26899160d10e1c577104fc327",
+  "state": "NOT RUN",
+  "reason": "CI pending",
+  "casesSHA256": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
+  "inventory": {
+    "generic": 283,
+    "target": 16,
+    "combinations": 26,
+    "coreCases": 78,
+    "upstreamFunctions": 89
+  },
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "references": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "extension": "amdgpu-gmir-v1",
+  "contract": "ComparisonContract/v3",
+  "entry": "gmir-entry-v2",
+  "profile": "gmir-v1",
+  "direction": "new_refines_old",
+  "newCheckedOperations": [
+    "G_AMDGPU_SMED3",
+    "G_AMDGPU_UMED3"
+  ],
+  "cases": [
+    {
+      "id": "E1-P",
+      "before": "E1",
+      "after": "E1.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E1-R",
+      "before": "E1",
+      "after": "E1-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E1-B",
+      "before": "E1",
+      "after": "E1-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "LLT",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E2-P",
+      "before": "E2",
+      "after": "E2.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E2-R",
+      "before": "E2",
+      "after": "E2-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E2-B",
+      "before": "E2",
+      "after": "E2-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "implicit operand",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E3-P",
+      "before": "E3",
+      "after": "E3.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E3-R",
+      "before": "E3",
+      "after": "E3-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E3-B",
+      "before": "E3",
+      "after": "E3-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "LLT",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E4-P",
+      "before": "E4",
+      "after": "E4.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E4-R",
+      "before": "E4-old",
+      "after": "E4-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "E4-B",
+      "before": "E4",
+      "after": "E4-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "target",
+      "state": "NOT RUN"
+    }
+  ],
+  "source": "docs/gfx1250/cases.json and snapshots.tar.xz. E1 and E2 are signed s16 and s32, E3 and E4 unsigned s16 and s32. All four P targets are amdgpu-regbank-combiner outputs. P and R require Function scope and accepted strict replay. B checks the first refusal. The frozen v2 contract fields are checked against the installed v3 contract with extension dependencies.",
+  "evidence": "CI pending. gfx1250-A-<shard> contains raw/<id>/out, raw/<id>.replay, read/verdicts.json and results-A.json with the CI revision, run and dependency digests.",
+  "additional": [
+    "tests/test_amdgpu_med3.py",
+    "GMIR/AMDGPUMed3.lean",
+    "tests/machine/Med3Bridge.lean"
+  ],
+  "reproduction": [
+    "lake build",
+    "python3.13 -B tests/no_fuzzing.py",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S tests/matrix.py jobs",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_gfx1250 test_amdgpu_med3 test_machine_add.Snapshots.test_isa"
+  ]
+}

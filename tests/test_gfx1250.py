@@ -182,13 +182,15 @@ class Freeze(unittest.TestCase):
                     reason = row["gaps"][0]["name"]
                 if status in ("UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"):
                     self.assertTrue(reason, key)
+                if key in ("regbankcombiner-smed3", "regbankcombiner-umed3") and name != "test_uniform_min_max":
+                    self.assertEqual((status, reason), ("UNSUPPORTED", "no observable output"), (key, name))
                 if pair in ledger["cases"]:
                     # Check the actual target of R too. It can differ from the opcode under test.
                     ops = [families.target_operation(i["opcode"]) for i in pair["operations"]]
                     if pair["refusal"] or any(op is None or not op.lean for op in ops):
                         self.assertEqual(status, "UNSUPPORTED", key)
                         self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"), key)
-                    if key.startswith("C"):
+                    if key.startswith(("C", "E")):
                         self.assertEqual(status, pair["expected"], key)
                         if not pair["refusal"]:
                             self.assertEqual(row["function"]["status"], status, key)
@@ -203,6 +205,17 @@ class Freeze(unittest.TestCase):
                                 x = inputs["$vgpr0_vgpr1"]
                                 self.assertEqual(x & 0xffffffff, 0, key)
                                 self.assertNotEqual(x >> 32, 0, key)
+                            elif key == "E1-R":
+                                x = inputs["$vgpr0"] & 0xffff
+                                signed = x - 65536 if x >= 32768 else x
+                                self.assertNotEqual(min(max(signed, -12), 17) & 0xffff,
+                                                    sorted((x, 0xfff4, 17))[1], key)
+                            elif key == "E2-R":
+                                self.assertTrue(17 <= inputs["$vgpr0"] < 1 << 31, key)
+                            elif key == "E3-R":
+                                self.assertNotEqual(inputs["$vgpr0"] & 0x8000, 0, key)
+                            elif key == "E4-R":
+                                self.assertGreater(inputs["$vgpr0"], 12, key)
                     refusal = pair["refusal"]
                     if refusal == "target":
                         enabled = any(op is not None and op.lean for op in ops)

@@ -105,7 +105,7 @@ def refusals():
     yield "BUFFER_LOAD", "missing execution and buffer memory model", "i32", [
         "%4:_(i128) = G_MERGE_VALUES %0(i32), %1, %2, %0",
         "%3:_(i32) = G_AMDGPU_BUFFER_LOAD %4(i128), %0(i32), %1, %2, 0, 0, 0 :: (load (s32), addrspace 8)"]
-    yield "SMED3", "no enabled extension for this operation", "i32", ["%3:_(i32) = G_AMDGPU_SMED3 %0, %1, %2"]
+    yield "SMAX3", "no enabled extension for this operation", "i32", ["%3:_(i32) = G_AMDGPU_SMAX3 %0, %1, %2"]
 
 
 def snapshots():
@@ -423,7 +423,7 @@ class Boundaries(unittest.TestCase):
                 ("missing target floating-point mode model", ("FMIN3", "FMAX3")),
                 ("missing wave execution state model", ("READANYLANE", "BALLOT")),
                 ("missing execution and buffer memory model", ("BUFFER_LOAD",)),
-                ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3", "SMED3", "UMED3")),
+                ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3")),
                 ("unsupported operand shape", ("S_MUL_U64_U32", "S_MUL_I64_I32"))):
             for name in names:
                 op = "G_INTRINSIC intrinsic(@llvm.amdgcn.ballot)," if name == "BALLOT" else "G_AMDGPU_" + name

@@ -29,7 +29,7 @@ implicit reads or writes, memory annotations and extra operands have no rule.
 | G_AMDGPU_FFBH_U32, G_AMDGPU_FFBL_B32 | s32 or s64 → s32 | AMDGPULegalizerInfo.cpp:4844. Checked scan. Zero gives 0xffffffff before the unsigned cap. |
 | G_AMDGPU_SMIN3 | three equal s16 or s32 → same | AMDGPURegBankCombiner.cpp:530. Existing checked signed minimum. gfx1250 has hasMin3Max3_16. |
 | G_AMDGPU_SMAX3, G_AMDGPU_UMIN3, G_AMDGPU_UMAX3 | three equal s16 or s32 → same | Same producer. Opaque. A match on bank and use count supplies no semantics. |
-| G_AMDGPU_SMED3, G_AMDGPU_UMED3 | three equal s16 or s32 → same | AMDGPURegBankCombiner.cpp:210. Opaque. No assumption about the order of bounds. |
+| G_AMDGPU_SMED3, G_AMDGPU_UMED3 | three equal s16 or s32 → same | AMDGPURegBankCombiner.cpp:210. Checked signed and unsigned medians. Bounds need no ordering for the operation itself. |
 | G_AMDGPU_CVT_PK_I16_I32 | s32, s32 → <2 x s16> | AMDGPUPreLegalizerCombiner.cpp:164. Opaque. One LLVM vector result, independent of hardware EXEC lanes. |
 | G_AMDGPU_S_MUL_U64_U32, G_AMDGPU_S_MUL_I64_I32 | s64, s64 → s64 | AMDGPUPostLegalizerCombiner.cpp:380 and AMDGPURegisterBankInfo.cpp:2599. Opaque. Both extension facts need proof from MIR. |
 | G_AMDGPU_MAD_U64_U32 | s32, s32, s64 → s64, s1 | AMDGPULegalizerInfo.cpp:4679. Opaque. Keep both results including carry. Signed MAD is undeclared. |
@@ -66,8 +66,8 @@ captures block expansion. The original profile and the expansion binding
 include the identity. The generic revision policy still uses only the commit
 advertised by llc.
 
-Bare diff supplies text and leaves compiler identity null. SMIN3 and the
-two scans permit supplied statements interpreted at the model pin. This
+Bare diff supplies text and leaves compiler identity null. SMIN3, the
+two medians and both scans permit supplied statements at the model pin. This
 makes no assertion about which compiler produced the text. Other declarations
 default to requiring compiler provenance.
 The [v3 contract](../phase211/checked-expansion.md) records the installed
@@ -137,3 +137,43 @@ selected instruction, memory assumption or wave operation.
 uses the capped result, swapped scans, shared picks, a shared freeze, dead
 and independent uses, overflow poison and resealed evidence. The
 [stage record](../gfx1250/results-C.json) identifies the frozen pairs.
+
+## Integer medians
+
+SIInstructions.td:4868–4878 defines three inputs and a single result.
+AMDGPURegBankCombiner.cpp:190–235 checks the destination VGPR bank,
+the 16-bit capability and the order of constant bounds when it forms
+a median. These are conditions for the combine. On gfx1250 Wave32 the
+value of an existing scalar instruction depends only on its three operands
+and the opcode's order. The pre-selection model has no implicit operands,
+flags, memory effects or mode-dependent behavior. Bare diff interprets the
+original instruction at the pin above using only the existing strict,
+revision-stable integer min and max operations. The importer rejects
+packed v2i16, mixed widths and incompatible profiles before a claim.
+
+[AMDGPUMed3.lean](../../GMIR/AMDGPUMed3.lean) proves that the result reaches
+each threshold exactly when two or more inputs do. The proof uses signed
+integers for SMED3 and natural numbers for UMED3. It covers permutations,
+ties, equal bounds, the sign bit, extrema and strict poison propagation.
+The local proof folds the exact four operations into a median. It rewrites
+either clamp nesting only after Lean proves the corresponding signed or
+unsigned comparison on the MIR constants. No bound enters the contract.
+
+`median_steps` checks the instruction list, destination and three private
+temporaries. The two uses of each input in the min/max network share the
+original instruction's choice, including when two operands name the same
+undefined register. The trusted importer and choice ownership are the same
+as for SMIN3. Projection and strict replay check the same application.
+[Med3Bridge.lean](../../tests/machine/Med3Bridge.lean) checks all defined
+word inputs against the lean-rj-isa lane functions. For halfwords it checks
+the True16 descriptors and proves equality to the lean-rj-arith element
+kernel they use with modifiers disabled. These are checks of arithmetic
+only. The [stage record](../gfx1250/results-Med3.json) gives both pins.
+
+[CI](../../tests/test_gfx1250.py) checks E1–E4 against the frozen snapshots
+and preserves `no observable output` for the original upstream functions
+without a recognized return. The observable versions use the same live-out
+on both sides. [Additional regressions](../../tests/test_amdgpu_med3.py)
+cover the other clamp nesting across a block edge, exchanges, reversed
+unsigned bounds, poison, independent and repeated choices, dead results,
+freeze and changes to the recipe or resealed graph.

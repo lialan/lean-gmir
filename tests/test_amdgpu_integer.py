@@ -28,7 +28,7 @@ from test_smin3 import FIXTURE, PIN, TARGET
 from docs.gfx1250.capture import verify
 
 CASES = json.loads((fx.ROOT / "docs/gfx1250/cases.json").read_bytes())["cases"]
-CHECKED = {OP, "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"}
+CHECKED = {OP, "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32", "G_AMDGPU_SMED3", "G_AMDGPU_UMED3"}
 
 
 class Declarations(unittest.TestCase):
