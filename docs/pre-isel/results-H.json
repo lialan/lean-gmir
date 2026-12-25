@@ -1181,6 +1181,12 @@
     },
     "distinctFilteredRows": 590,
     "minimumDistinctDecisionsRequiredWithinLimits": 388,
+    "combinedWithFilteredNoGMIRChange": {
+      "distinctRows": 786,
+      "exactFPAndMemoryOverlap": [4702, 4711, 4712],
+      "minimumDecisionsByFilter": {"integer": 488, "fixed-vector": 88, "exact-fp": 38, "ordinary-memory-pointer": 61},
+      "minimumDistinctDecisions": 584
+    },
     "undecidedWithBothObservationLists": {
       "exactFPAndMemoryOverlap": 47,
       "minimumAdditionalDecisions": 1524,
@@ -1205,6 +1211,7 @@
       "inAnyFilter": 196,
       "byFilter": {"integer": 115, "fixed-vector": 52, "exact-fp": 24, "ordinary-memory-pointer": 60},
       "integerByPass": {"reg-bank-select": 16, "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize": 99},
+      "integerFirstBlockers": {"no GMIR change": 86, "nondeterministic-value": 26, "unmodeled-opcode": 2, "target-model": 1},
       "minimumIntegerDecisionsRequired": 72,
       "equalInstructionLists": 211,
       "differentInstructionLists": {
@@ -1352,11 +1359,13 @@
       "operations": 16,
       "combinations": 26,
       "core": 78,
+      "companions": 4,
       "proofs": 26,
       "refutations": 26,
       "boundaries": 26
     },
     "observed": {
+      "outsideOriginalCICheck": {"PASS": 12, "FAIL": 31},
       "coreVerdicts": {
         "PROVED": 14,
         "REFUTED": 16,
@@ -1409,6 +1418,15 @@
       "J2-R",
       "wide-P"
     ],
+    "missingDecisionsByTargetModel": {
+      "G_AMDGPU_SMAX3": ["G3-P", "G4-P"],
+      "G_AMDGPU_UMIN3": ["G1-R", "G2-R", "G5-P", "G6-P"],
+      "G_AMDGPU_UMAX3": ["G7-P", "G7-R", "G8-P", "G8-R"],
+      "G_AMDGPU_CVT_PK_I16_I32": ["H1-P", "H1-R", "H2-P", "H2-R"],
+      "G_AMDGPU_S_MUL_U64_U32": ["I1-P", "I2-R"],
+      "G_AMDGPU_S_MUL_I64_I32": ["I1-R", "I2-P"],
+      "G_AMDGPU_MAD_U64_U32": ["J1-P", "J1-R", "J2-P", "J2-R", "wide-P"]
+    },
     "realPassProofs": {
       "G_AMDGPU_FFBH_U32": [
         "C1-P",

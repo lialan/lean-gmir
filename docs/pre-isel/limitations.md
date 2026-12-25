@@ -261,6 +261,36 @@ six rows (odd K from 3721 to 3731) retain a volatile load and the
 `volatile-effect` diagnostic. Keep those effects refused even when the
 printed changes only affect register banks and numbering.
 
+### Combined effect on the four targets
+
+The 590 restricted changes and the 196 filtered `NO_GMIR_CHANGE` rows
+are disjoint. Each filter has **one** allowance for misses across both
+groups and the rest of the benchmark. Even if every other change succeeds,
+the two groups together require the following additional function decisions.
+
+| Filter | Restricted | NO_GMIR_CHANGE | Combined | Allowed misses | Decisions needed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Integer | 416 | 115 | 531 | 43 | 488 |
+| Fixed vector | 106 | 52 | 158 | 70 | 88 |
+| Exact FP | 78 | 24 | 102 | 64 | 38 |
+| Ordinary memory and pointer | 96 | 60 | 156 | 95 | 61 |
+
+Select primary changes with a filter and either an `observationLimit` marker
+or `postClose=NO_GMIR_CHANGE`. Count each K once. Integer, exact FP and
+memory cover all 786 rows. Only K=4702, 4711 and 4712 occur in two of these
+three filters. All three belong to exact FP and memory. Even granting
+double credit within those two filters, at least **488 + 38 + 61 − 3 = 584**
+distinct decisions are necessary. The 88 vector decisions must also be met
+within this population. The 584 are part of the 2,207 overall lower bound.
+
+For example, 86 of the 115 integer rows with unchanged graphs report
+`no GMIR change` as their first diagnostic. The other 29 report
+`nondeterministic-value` (26), `unmodeled-opcode` (2) or `target-model` (1).
+If only the 86 received proofs, the remaining 29 would use 29 of the 43
+allowed integer misses. K=3891, for instance, lacks the wave execution
+state needed for `llvm.amdgcn.ballot`.
+Graph identity alone discharges none of the outstanding semantic obligations.
+
 ### Printed observations without a function output
 
 For the 124 UNSUPPORTED rows with two lists and `no observable output`,
@@ -463,6 +493,27 @@ accepted ValueSlice replay. These eight miss the refusal scope. The other
 23 require a function decision, including 13 proofs counting `wide-P` and
 10 refutations. Filter the function table by `opcodeDuty=FAIL` and `expected`
 to reproduce the split.
+
+For the 23 missing function decisions, group the first `target-model`
+diagnostic by the opcode in the actual MIR. The [reproduction](report-H.md#regenerate-the-two-tables)
+checks both endpoints against the [H registry](../../integration/families/_amdgpu_integer.py).
+Each of these rows uses exactly one distinct target operation without a Lean
+value. A negative case can use a different operation from its positive partner.
+
+| Missing model (prefix `G_AMDGPU_`) | Proofs needed | Refutations needed |
+| --- | --- | --- |
+| SMAX3 | G3-P, G4-P | — |
+| UMIN3 | G5-P, G6-P | G1-R, G2-R |
+| UMAX3 | G7-P, G8-P | G7-R, G8-R |
+| CVT_PK_I16_I32 | H1-P, H2-P | H1-R, H2-R |
+| S_MUL_U64_U32 | I1-P | I2-R |
+| S_MUL_I64_I32 | I2-P | I1-R |
+| MAD_U64_U32 | J1-P, J2-P, wide-P | J1-R, J2-R |
+
+These are first blockers. Adding a model still leaves the obligations
+to validate the operands, prove the whole function or validate a reachable
+witness, and replay that claim. The eight refusal mismatches remain separate.
+
 The [matrix reader](../../tests/test_gfx1250.py) checks target, operand, shape,
 flag, extension and opcode diagnostics. No B earns decision credit.
 Compare H1-B (K=6132) with H2-B (K=6135). On the H trunk the

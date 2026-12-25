@@ -58,13 +58,16 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   come from rows with no usable observation or a prohibited effect. At least
   [1,524](limitations.md#remaining-work-on-rows-with-observations) must come
   from rows with two printed observation lists. These separate bounds each
-  allow the entire miss budget. Even with all other integer cases decided,
-  [72 of 115 integer changes reported as NO_GMIR_CHANGE](limitations.md#changed-mir-with-no-gmir-change)
-  would still need replayed function decisions. The observation rule requires a user decision.
+  allow the entire miss budget. Counting restricted rows and filtered
+  `NO_GMIR_CHANGE` rows together, [at least 584 of 786](limitations.md#combined-effect-on-the-four-targets)
+  need function decisions, including 488 of 531 integer rows. The observation
+  rule requires a user decision. Equal graphs need a checked function claim
+  and corresponding strict replay before they can earn credit.
   H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
-  is G1-R at K=6107. The original CI check omits G1–J2 and wide-P. Require
+  is G1-R at K=6107. Of the 43 duties outside the original CI check,
+  12 meet their frozen outcomes and 31 fail. Require
   the full list, the specified refusal levels, both operand extension facts,
   the MAD sum and carry, and a real pass proof for every opcode. The
   [local fixture check](report-H.md#reproduce-the-addendum-pass-inputs)

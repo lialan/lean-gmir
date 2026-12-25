@@ -104,6 +104,8 @@ It verifies both pairs of hashes, rebuilds the expected ordered-access metadata,
 checks frozen fields, replay outcomes and the full opcode list, then reproduces the aggregates.
 It checks the population fractions in [acceptance](acceptance.md#decisions-and-thresholds)
 and the [opcode duties by pass](limitations.md#expanded-opcode-obligations) against both runs.
+It also counts the [combined deficit](limitations.md#combined-effect-on-the-four-targets)
+and checks which missing target models occur in the undecided opcode cases.
 It also checks the two load transitions against the Phase 2.11 job names and the
 configured peak memory limit. The job log supplies the failure, without the ratios.
 For independent proof replay use the [raw CI inputs](limitations.md#reproduce-a-row).
@@ -410,6 +412,22 @@ assert Counter(s for k in indices for s in after[k]["scopes"]) == same["byFilter
 passes = Counter(after[k]["stage"] for k in indices if "integer" in after[k]["scopes"])
 assert passes == same["integerByPass"]
 assert passes.total() - targets["integer"]["allowedMisses"] == same["minimumIntegerDecisionsRequired"]
+for rows in tables:
+    reasons = Counter(rows[k]["firstBlocker"].partition(":")[0] for k in indices if "integer" in rows[k]["scopes"])
+    assert reasons == same["integerFirstBlockers"]
+
+# Each filter allows misses only once across the two disjoint groups.
+joint = bound["combinedWithFilteredNoGMIRChange"]
+combined = union | {k for k in indices if after[k]["scopes"]}
+assert len(combined) == joint["distinctRows"] == len(union) + same["inAnyFilter"]
+members = {s: {k for k in combined if s in after[k]["scopes"]} for s in targets}
+needed = {s: len(ids) - targets[s]["allowedMisses"] for s, ids in members.items()}
+assert needed == joint["minimumDecisionsByFilter"]
+ints, fp, mem = (members[s] for s in ("integer", "exact-fp", "ordinary-memory-pointer"))
+assert ints | fp | mem == combined and ints.isdisjoint(fp | mem)
+assert sorted(fp & mem) == joint["exactFPAndMemoryOverlap"]
+assert sum(needed[s] for s in sets) - len(fp & mem) == joint["minimumDistinctDecisions"]
+
 different = [k for k in indices if after[k]["before"]["instructions"] != after[k]["after"]["instructions"]]
 assert len(indices) - len(different) == same["equalInstructionLists"]
 diffs = same["differentInstructionLists"]
@@ -486,6 +504,10 @@ for stage, counts in by_pass.items():
     columns.append(f"{sum(n for (_, ok), n in counts.items() if ok)}/{counts.total()}")
     assert "| " + " | ".join([stage, *columns]) + " |" in (p.HERE / "limitations.md").read_text()
 batch = record["expandedOpcodeBatch"]
+assert len(b.OPCODES["companions"]) == batch["required"]["companions"]
+original = {name for _, name in b.PACKAGE_C}
+assert len(original) == 39 and all(duties[name] == "PASS" for name in original)
+assert Counter(duties[name] for name in duties.keys() - original) == batch["observed"]["outsideOriginalCICheck"]
 addendum = {x["opcode"] for x in b.OPCODES["cases"] if x["id"][0] in "GHIJ"}
 primary = batch["primaryChangesWithAddendumOpcodes"]
 assert len(addendum) == 8
@@ -520,6 +542,16 @@ assert all((r["verdict"], r["scope"], r["replay"]) == ("UNSUPPORTED", "ValueSlic
            for r in misses)
 assert Counter(r["expected"] for r in misses) == batch["observed"]["missesByExpectedVerdict"]
 assert Counter(r["refusal"] for r in misses if r["refusal"]) == batch["observed"]["missesByRefusal"]
+# Identify the operation in the mutant itself. Its partner can use a different opcode.
+by_model = defaultdict(list)
+for r in misses:
+    if r["refusal"]:
+        continue
+    ops = {i["opcode"] for s in p.SIDES for i in r[s]["instructions"] if i["opcode"].startswith("G_AMDGPU_")}
+    op, = [name for name in ops if not families.target_operation(name).lean]
+    assert r["firstBlocker"] == f"target-model: {op}: {families.target_operation(op).gap}"
+    by_model[op].append(r["origin"])
+assert by_model == batch["missingDecisionsByTargetModel"]
 assert sum(all(duties[f"{k}-{s}"] == "PASS" for s in "PRB") for k in core) == batch["observed"]["completeTriplets"]
 assert real == batch["realPassProofs"] and len({x["opcode"] for x in cases}) == 16
 assert [r["origin"] for r in after if r["population"] in ("opcode-cases", "opcode-companions")
