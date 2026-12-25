@@ -7,7 +7,7 @@ lemma, vectors only, a target mode and a missing asset.
 | Repository | Commit | Citation |
 |---|---|---|
 | lean-rj-arith | `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914` | the first part, and the prefix `arith:` |
-| lean-gmir | `c7b6d980c8b2b49da5d8336c82a0f115148454dc` | the second part, and the prefix `gmir:` |
+| lean-gmir | `d900a6cc70e74c48dcc86fa75b5e76a9ad73e150` | Source citations and LLVM pin checks. The historical stage label in the forms and ledger remains `c7b6d980c8b2b49da5d8336c82a0f115148454dc`. |
 
 [freeze.py](freeze.py) reads each citation from the Git object of the commit. `thm` means that the line declares a theorem.
 `def` means that it declares a definition, which proves nothing about LLVM.

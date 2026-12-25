@@ -378,7 +378,7 @@ def refinement(directory, cache, rewrite):
     return dict(status="PENDING", obligation=rewrite)
 
 
-def directions(batch, name, source, inputs, src, dst, row):
+def queue_directions(batch, name, source, inputs, src, dst, row):
     for side, left, right in (("forward", src, dst), ("reverse", dst, src)):
         batch.local(inputs + left + "=>\n" + right, name, source + "/" + side,
                     lambda answer, key=side: row.update({key: answer}))
@@ -415,7 +415,7 @@ def validate_functions(ir, target, bodies, batch):
             results[name] = dict(status="UNSUPPORTED", reason=str(exc))
             continue
         results[name] = dict(boundary=signature, model="AArch64 integral p0")
-        directions(batch, name, "IR vs IRTranslator", inputs, expected, actual, results[name])
+        queue_directions(batch, name, "IR vs IRTranslator", inputs, expected, actual, results[name])
     return results
 
 

@@ -83,6 +83,7 @@ class Production(unittest.TestCase):
 
     def test_capture_routes(self):
         import gisel
+        import region_capture
 
         before = self.root / "banked.mir"
         before.write_text(subprocess.check_output([fx.LLC, *ARGS, "-stop-before=instruction-select",
@@ -99,6 +100,9 @@ class Production(unittest.TestCase):
         dump = subprocess.run([fx.LLC, *ARGS, "-print-after=instruction-select", INPUT, "-o", os.devnull],
                               text=True, capture_output=True, check=True).stderr
         self.assertEqual(gisel.dump_functions(dump)["sum"][1], gisel.SELECTED_STAGE)
+        self.assertTrue(region_capture.same_function(self.selected, dump, "sum"))
+        wrong = dump.replace("V_ADD_U32_e64 %0:vgpr_32", "V_ADD_U32_e64 %0:sgpr_32")
+        self.assertFalse(region_capture.same_function(self.selected, wrong, "sum"))
         after = self.root / "selected.mir"
         after.write_text(self.selected.replace("amdgcn-amd-amdhsa", "amdgcn-amd-amdpal"))
         run = gmir("diff", before, after, "--diff-only", "--output", self.root / "diff")

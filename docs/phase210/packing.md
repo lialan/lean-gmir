@@ -131,10 +131,12 @@ on the certificate input, without requiring a particular solver model.
 
 ## Reproduction
 
-The [snapshots](../../tests/gmir/fixtures/memory/packing) use the Phase 2.8
-`llc` with SHA-256 `2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f`.
+The [snapshots](../../tests/gmir/fixtures/memory/packing) target LLVM
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The source omits
+`tracksRegLiveness`, so both snapshots retain the `true` default from
+`llvm/include/llvm/CodeGen/MIRYamlMapping.h`.
 [The test](../../tests/test_store_packing.py) checks the hashes of both snapshots.
-With the original compiler and `LLVM_SRC` it also reads the pinned
+With the pinned compiler and `LLVM_SRC` it also reads the pinned
 `llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir` with `git show`
 and pipes it to `llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -global-isel-abort=0 -run-pass=PASS -x mir - -o -`.
 For `none` and `legalizer` it keeps the original module header and the three

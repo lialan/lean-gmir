@@ -134,6 +134,7 @@ class Production(test_vector.Production):
         for name, row in rows.items():
             with self.subTest(name):
                 self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", ALIAS), row)
+                self.assertFalse(any(x["location"].startswith(("$vgpr0", "$vgpr1")) for x in row["entry"]["inputs"]))
                 self.assertTrue(row["regions"])
                 self.assertEqual({(r["status"], r["reason"]) for r in row["regions"]}, {("UNSUPPORTED", ALIAS)})
                 self.assertNotIn("witnesses", row)

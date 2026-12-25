@@ -133,6 +133,7 @@ class Entry(unittest.TestCase):
             batch.prove_texts([(left, text), (right, text), (left, text)], "context")
             batch.prove_texts([(right, text)], "context")
             self.assertEqual(verify.call_count, 2)
+            self.assertNotEqual(verify.call_args_list[0].args[0], verify.call_args_list[1].args[0])
             self.assertEqual(set(gisel.directions(batch)), {text})
             self.assertEqual(batch.answers[regions.profile_key(left.contract)][text]["status"], "UNKNOWN")
             self.assertEqual(batch.answers[regions.profile_key(right.contract)][text]["status"], "PROVED")

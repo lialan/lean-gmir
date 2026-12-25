@@ -324,6 +324,9 @@ class Production(Verdicts, unittest.TestCase):
         """Integer code that also changes, branches, other readers and dead conversions."""
         self.decided(PROVED, "trip_and_masks", "trip_in_branch", "context_only", "dead_removed", "dead_added")
         self.decided(REFUTED, "trip_and_wrong_mask", "reverse_in_branch", "trip_with_reader")
+        for name in ("trip_in_branch", "reverse_in_branch"):
+            with self.subTest(name):
+                self.assertEqual({x["location"] for x in self.rows[name]["entry"]["inputs"]}, {"$vgpr0", "$vgpr1"})
 
     def test_the_rules(self):
         """Each rule for a conversion has a production case. The other rules are in test_region_arith and test_region_fused."""

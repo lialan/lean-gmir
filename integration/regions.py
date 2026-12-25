@@ -1054,6 +1054,24 @@ class Batch:
         root = os.environ.get("GMIR_CACHE") if cache else None
         self.store = ProofCache(root, proof.checker_digest())
         self.answers, self.rewrites, self.later = {}, {}, {}
+        self.proof_dirs = {}
+
+    def proof_dir(self, case):
+        """Keep text-addressed files in the same partitions as the answers.
+
+        Standalone statements are replayed from the run root. Each function
+        copies its own partition's certificates into its evidence directory.
+        """
+        if not case or not case.planner:
+            return self.directory
+        key = profile_key(case.contract)
+        if key not in self.proof_dirs:
+            path = self.directory
+            if self.leaves or self.proof_dirs:
+                path = path / ("profile-" + digest(key))
+                path.mkdir()
+            self.proof_dirs[key] = path
+        return self.proof_dirs[key]
 
     def add(self, texts, name, capture, comparison, put, limit=None, *, selected=False):
         """Queue one function. `put` receives its finished report row."""
@@ -1082,7 +1100,7 @@ class Batch:
                 case.settle(self.answers)
             self.plan_choices(again)
             with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-                list(pool.map(lambda case: case.compose(self.directory), again))
+                list(pool.map(lambda case: case.compose(self.proof_dir(case)), again))
             self.add_facts(again)
             for case in again:
                 goals = {t for _, t in case.goals()}
@@ -1101,7 +1119,7 @@ class Batch:
             case.contextual += proposal.texts()
         self.prove_texts([(c, t) for c, p in found for t in p.texts()], "context")
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-            list(pool.map(lambda x: x[0].compose_context(self.directory, x[1], x[0].answers), found))
+            list(pool.map(lambda x: x[0].compose_context(self.proof_dir(x[0]), x[1], x[0].answers), found))
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
@@ -1128,6 +1146,7 @@ class Batch:
             domains.setdefault(text, set()).add(case.cache_domain)
         texts, submitted = [t for t in domains if t not in answers], set()
         if texts:
+            directory = self.proof_dir(requests[0][0])
             # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
             policy = requests[0][0].contract["entryPolicy"]
             premises = {t: local_premises(t, policy, domains[t]) for t in texts}
@@ -1138,10 +1157,10 @@ class Batch:
                             for t in sorted(texts, key=keys.get)}
                 known = {t: hit["certificate"] for t, hit in hits.items() if hit}
                 with self.clock("prove_ms"):
-                    rows = verify_batch(self.directory, texts, {}, known=known, submitted=submitted, regions=True)
+                    rows = verify_batch(directory, texts, {}, known=known, submitted=submitted, regions=True)
                 for text, answer in zip(texts, rows, strict=True):
                     if answer.get("certificate"):
-                        data = (self.directory / answer["certificate"]).read_bytes()
+                        data = (directory / answer["certificate"]).read_bytes()
                         answer["certificateSHA256"] = sha256(data)
                         if text not in known:
                             self.store.put(keys[text], dict(rewrite=text), answer["status"], json.loads(data),
@@ -1175,7 +1194,7 @@ class Batch:
                 case.settle(self.answers)
             self.plan_choices(again)
             with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-                list(pool.map(lambda case: case.compose(self.directory), again))
+                list(pool.map(lambda case: case.compose(self.proof_dir(case)), again))
             for case in again:
                 goals = {t for _, t in case.goals()}
                 case.note_round(len(goals - fresh), len(goals & fresh))
@@ -1203,6 +1222,7 @@ class Batch:
 
     def prove_local(self, cases, leaves, policy):
         from verify import verify_batch
+        directory = self.proof_dir(cases[0] if cases else None)
         owners, domains, local = {}, {}, []
         for case in cases:
             for rid, text in case.goals():
@@ -1226,14 +1246,14 @@ class Batch:
             with self.clock("prove_ms"):
                 texts = list(dict.fromkeys(local))
                 submitted = set()
-                rows = verify_batch(self.directory, texts, {}, known=known,
+                rows = verify_batch(directory, texts, {}, known=known,
                                     submitted=submitted, equiv=self.equiv, explain=self.explain,
                                     reverse_diagnostics=self.reverse_diagnostics,
                                     regions=not self.leaves) if texts else []
             self.answers[policy] = dict(zip(texts, rows, strict=True))
             for text, answer in self.answers[policy].items():
                 if answer.get("certificate"):
-                    data = (self.directory / answer["certificate"]).read_bytes()
+                    data = (directory / answer["certificate"]).read_bytes()
                     answer["certificateSHA256"] = sha256(data)
                     if text in owners and text not in known:
                         case, rid = owners[text]
@@ -1252,7 +1272,7 @@ class Batch:
         self.plan_choices([case for case, *_ in self.cases])
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             # Each function has its own Lean process. The processes share nothing.
-            list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))
+            list(pool.map(lambda entry: entry[0].compose(self.proof_dir(entry[0])), self.cases))
         # An expansion can absorb the definitions that supply a contextual proof.
         # Discharge the original obligations before replacing them by a wider cut.
         self.add_facts([c for c, *_ in self.cases if c.release and c.wants_other_plan()])
@@ -1272,7 +1292,7 @@ class Batch:
             put(row)
             path = f"evidence/{k:04d}-{case.name[:80]}"
             with self.clock("evidence_ms"):
-                sha = case.write(self.directory / path, self.directory)
+                sha = case.write(self.directory / path, self.proof_dir(case))
             pairing = case.capture["pairing"]
             index.append(dict(path=path, comparison=case.comparison, input=str(pairing["input"]),
                               **{"pass": pairing["pass"]}, occurrence=pairing["occurrence"] or 0, function=case.name,

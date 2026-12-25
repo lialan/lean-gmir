@@ -7,7 +7,7 @@ import resource
 import subprocess
 
 from mir import Invalid, Unsupported
-from region_graph import build_graph, read_functions
+from region_graph import build_graph, flags_of, read_functions
 from region_core import contract, schema
 from region_core.graph.model import content_digest
 from worker import HEADER
@@ -83,6 +83,16 @@ def instruction_lines(function):
 
 def program(function):
     """Content of one function, equal for both printed forms."""
+    flags = flags_of(function)
+    if flags["selected"] and function["blocks"]:
+        # MachineFunction::print repeats the register class on uses. MIRPrinter
+        # prints it on definitions only. Expand YAML so a wrong class still fails.
+        start = function["blocks"][0]["start"]
+        lines = [item["text"] for item in function["body"][start:]]
+        if isinstance(function["properties"], dict):
+            classes = {m[1]: m[0] for line in lines if (m := re.match(r"(%\d+):\w+(?= = )", line))}
+            lines = [re.sub(r"%\d+\b(?!:)", lambda m: classes.get(m[0], m[0]), line) for line in lines]
+        return flags, lines
     try:
         return content_digest(build_graph(function, "old"))
     except ValueError:

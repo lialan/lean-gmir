@@ -184,7 +184,7 @@ legalized:       true
 regBankSelected: false
 selected:        false
 failedISel:      false
-tracksRegLiveness: false
+tracksRegLiveness: true
 hasWinCFI:       false
 noPhis:          false
 isSSA:           true
@@ -338,7 +338,7 @@ legalized:       true
 regBankSelected: false
 selected:        false
 failedISel:      false
-tracksRegLiveness: false
+tracksRegLiveness: true
 hasWinCFI:       false
 noPhis:          false
 isSSA:           true
@@ -492,7 +492,7 @@ legalized:       true
 regBankSelected: false
 selected:        false
 failedISel:      false
-tracksRegLiveness: false
+tracksRegLiveness: true
 hasWinCFI:       false
 noPhis:          false
 isSSA:           true

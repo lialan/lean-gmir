@@ -253,6 +253,4 @@ def assumptions(contract, ends=None):
 
 
 def uses_entry(g, loc):
-    v = g.lookup["entry/" + loc]
-    return g.uses[v] or any(v in t.values() for t in g.incoming.values()) or any(
-        c and c[0] == v for c in g.conditions) or any(v == w for rows in g.observed for _, w in rows or ())
+    return loc in g.entry_reads

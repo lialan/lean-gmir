@@ -84,8 +84,8 @@ class Stores(unittest.TestCase):
         subprocess.run(["lake", "env", "lean", "tests/packing/Store.lean"], cwd=fx.ROOT, check=True)
 
     def test_real_captures(self):
-        for side, sha in (("before", "b8efb33bea8fe9b9ef99b1cebe69754d90023b38fbd1c800a5b4b009efb9503f"),
-                          ("after", "674b9dbb1e8841565252391366e7826d1ab215ae4f3703d330605f826534e17e")):
+        for side, sha in (("before", "17e7ec5ccd19fc9e05c62c60664ca682e138452ffcc2d96aa2ca512bf24e4cdf"),
+                          ("after", "7b4b527ebc867c166c64e17c81cace8475c99a2b13a5d68a0553f1b2686f8798")):
             self.assertEqual(hashlib.sha256((FIXTURES / f"real.{side}.mir").read_bytes()).hexdigest(), sha)
         if not os.environ.get("LLVM_SRC") or not fx.LLC:
             if os.getenv("GMIR_LONG") or os.getenv("GITHUB_ACTIONS"):

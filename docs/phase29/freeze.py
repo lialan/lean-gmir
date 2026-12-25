@@ -21,6 +21,9 @@ ROOT = HERE.parents[1]
 LLVM = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 ARITH = "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914"
 BASE = "c7b6d980c8b2b49da5d8336c82a0f115148454dc"
+# The historical stage label is absent from main. Pin the source citations
+# separately to the reachable revision containing all cited declarations.
+GMIR_SOURCES = "d900a6cc70e74c48dcc86fa75b5e76a9ad73e150"
 
 # The coverage matrix of the assignment.
 CORE = """G_FCONSTANT G_FNEG G_FABS G_FCOPYSIGN G_FCMP G_IS_FPCLASS G_FCANONICALIZE G_FADD G_FSUB G_FMUL G_FDIV G_FMA G_FMAD
@@ -396,7 +399,7 @@ def main():
     try:
         docs = load()
         drafts = a.drafts and Repo(a.drafts, docs["ledger"]["drafts"]["commit"])
-        found = problems(docs, Repo(a.llvm, LLVM), Repo(a.arith, ARITH), Repo(ROOT, BASE), drafts)
+        found = problems(docs, Repo(a.llvm, LLVM), Repo(a.arith, ARITH), Repo(ROOT, GMIR_SOURCES), drafts)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"freeze.py: input error: {type(error).__name__}: {error}", file=sys.stderr)
         return 2

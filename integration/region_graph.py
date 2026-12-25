@@ -27,8 +27,8 @@ from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read 
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
 from region_core import profiles, schema  # noqa: E402
 from region_core.canon import RegionError
-from region_core.graph.model import Graph  # noqa: E402
-from region_core.storage import ALIAS, overlapping  # noqa: E402
+from region_core.graph.model import Graph, full_write  # noqa: E402
+from region_core.storage import ALIAS, overlapping, units, view  # noqa: E402
 from target import Unknown, byte_order, describe  # noqa: E402
 from worker import HEADER, digest  # noqa: E402
 
@@ -803,6 +803,45 @@ def resolve_extensions(function, profile):
     return result
 
 
+def alias_reads(doc):
+    """Keep dependencies of blocked reads through another physical view.
+
+    A full write in the entry block precedes reads in all successor blocks.
+    The one-location-per-view graph would otherwise invent a live-in for the
+    other view. Keep the alias gap and give the read no executable semantics.
+    """
+    if not any(u["kind"] == ALIAS for u in doc["unknowns"]):
+        return doc
+
+    def storage(loc, ty):
+        register = view(loc)
+        if not register or not re.fullmatch(r"\$[vs]gpr\d+(?:_[vs]gpr\d+)*", register[0]):
+            return None
+        reg, shape = register
+        parts = units(reg)
+        # Vector lowering emits all lanes of a physical COPY consecutively.
+        lanes = int(shape.partition("x")[0]) if shape else 1
+        return parts if parts and lanes * (region_vector.scalar(ty) or 0) == 32 * len(parts) else None
+
+    written, covered, instrs = {}, set(), []
+    for ins in doc["instrs"]:
+        if ins["opKey"] == "COPY" and not ins["effects"] and len(ins["reads"]) == 1 and "loc" in ins["reads"][0]:
+            read, = ins["reads"]
+            loc = read["loc"]
+            needed = storage(loc, read["type"])
+            if needed and needed <= covered and loc not in written:
+                sources = [dict(loc=name, type=ty) for name, (parts, ty) in written.items() if parts & needed]
+                ins = dict(ins, opKey=f"{ALIAS} {loc}", reads=sources, valueIdentity="unique",
+                           effects=effects(unknowns=[ALIAS]))
+        instrs.append(ins)
+        if ins["id"].partition("/")[0] == doc["entry"]:
+            for w in ins["writes"]:
+                if full_write(w) and (parts := storage(w["location"], w["value"]["type"])):
+                    written[w["location"]] = parts, w["value"]["type"]
+                    covered.update(parts)
+    return dict(doc, instrs=instrs)
+
+
 def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, source=None):
     """`source` is a `family.Source`. Without it no pointer and no operation that depends on the byte order has a meaning."""
     representation(function)
@@ -811,7 +850,7 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, so
     for family in families.FAMILIES:
         if family.lower:
             graph = family.lower(graph, source)
-    return derived(graph, keys)
+    return alias_reads(derived(graph, keys))
 
 
 def opcodes(graph):

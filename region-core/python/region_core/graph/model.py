@@ -129,6 +129,28 @@ class Graph:
     def digest(self):
         return digest(self.doc)
 
+    @cached_property
+    def entry_reads(self):
+        """Trace actual reads through logical merges, including loop backedges.
+
+        A join creates merge candidates even for registers only ever written.
+        An unused candidate alone does not read the incoming physical register.
+        Explicit PHI operands, like other instruction operands, are always reads.
+        """
+        needed = {v for v, uses in enumerate(self.uses) if uses}
+        needed.update(v for row in self.write_reads.values() for v in row)
+        needed.update(c[0] for c in self.conditions if c)
+        needed.update(v for row in self.observed for _, v in row or ())
+        needed.update(v for block in self.phis for v in block)
+        pending = list(needed & self.incoming.keys())
+        while pending:
+            for v in self.incoming[pending.pop()].values():
+                if v not in needed:
+                    needed.add(v)
+                    if v in self.incoming:
+                        pending.append(v)
+        return {self.value[v][1] for v in needed if self.value[v][0] == "entry"}
+
     def source(self, e):
         return self.block_index[self.edges[e]["from"]]
 

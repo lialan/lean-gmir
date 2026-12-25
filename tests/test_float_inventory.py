@@ -78,7 +78,7 @@ class Freeze(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         need((LLVM / ".git").exists() and (ARITH / ".git").exists(), "the checkouts of LLVM and lean-rj-arith")
-        cls.repos = freeze.Repo(LLVM, freeze.LLVM), freeze.Repo(ARITH, freeze.ARITH), freeze.Repo(fx.ROOT, freeze.BASE)
+        cls.repos = freeze.Repo(LLVM, freeze.LLVM), freeze.Repo(ARITH, freeze.ARITH), freeze.Repo(fx.ROOT, freeze.GMIR_SOURCES)
 
     def problems(self, change=None):
         docs = documents()
