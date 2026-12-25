@@ -159,8 +159,9 @@ reported measurements. Reconstructing the propositions still requires the
 
 ```bash
 python3.13 -B -S - <<'PY'
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
+from statistics import median
 import csv, json
 
 docs = Path("docs/pre-isel")
@@ -182,6 +183,33 @@ for run, replay in (("postG", "postGReplay"), ("postClose", "replay")):
     assert elapsed == h["measurement"][run]["claimReplaySumMs"]
     print(run, len(claims), elapsed, "ms")
 assert len(hashes["postG"] & hashes["postClose"]) == identity["sharedFunctionContractHashes"] == 0
+
+# Separate the retained claims from the three observed scopes of the opcode duties.
+groups = defaultdict(list)
+for r in rows:
+    if r["expected"] == "-":
+        continue
+    assert (r["postG"], r["postGScope"], r["postGReplay"]) == (r["postClose"], r["scope"], r["replay"])
+    if r["id"] in h["retained"]:
+        assert r["postClose"] == h["retained"][r["id"]]
+        groups["Retained"].append(r)
+    else:
+        assert r["opcodeDuty"] in ("PASS", "FAIL")
+        groups[{"Function": "Opcode functions", "ValueSlice": "Opcode slices", "-": "Null scope"}[r["scope"]]].append(r)
+counts = h["comparison"]["frozenExpectationsInBothRuns"]
+assert {name: len(part) for name, part in groups.items()} == {
+    "Retained": counts["acceptedFunctionReplays"]["retained"],
+    "Opcode functions": counts["acceptedFunctionReplays"]["opcode"],
+    "Opcode slices": counts["acceptedSliceReplays"], "Null scope": counts["rejectedNullScopeReplays"]}
+lines = (docs / "limitations.md").read_text().splitlines()
+for name, part in groups.items():
+    for run in ("postG", "postClose"):
+        cells = [name, str(len(part)), run[4:]]
+        for cmd in ("Verify", "Replay"):
+            ms = sorted(int(r[run + cmd + "Ms"]) for r in part)
+            peak = max(int(r[run + cmd + "PeakKiB"]) for r in part)
+            cells.extend(f"{v:,.0f}" for v in (sum(ms), median(ms), ms[(95 * len(ms) - 1) // 100], peak))
+        assert "| " + " | ".join(cells) + " |" in lines, cells
 PY
 ```
 
@@ -282,6 +310,13 @@ for label in ("postG", "postClose"):
         tuple(group["names"]): group[label] for group in named}
     assert b.package_c(rows) == summary["packageC"] == run["originalPackageC"]
     assert summary["packageC"]["state"] == "PASS"
+    counts = record["comparison"]["frozenExpectationsInBothRuns"]
+    required = [r for r in rows if r.get("expected") is not None]
+    assert len(required) == counts["rows"] == 100
+    assert sum(r["exit"] == 0 for r in required) == counts["verifyExitZero"] == len(required)
+    assert Counter((r["scope"], r["replayExit"]) for r in required) == {
+        ("Function", 0): sum(counts["acceptedFunctionReplays"].values()),
+        ("ValueSlice", 0): counts["acceptedSliceReplays"], (None, 1): counts["rejectedNullScopeReplays"]}
     tables.append(rows)
 assert changes == [(k, side) for k in range(3920, 3928) for side in p.SIDES]
 before, after = tables

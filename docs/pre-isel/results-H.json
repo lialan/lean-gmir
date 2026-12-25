@@ -1256,6 +1256,14 @@
     "commonClaims": 1547,
     "commonClaimsWithSameContractHash": 0,
     "commonClaimsWithSameAssumptions": 1547,
+    "frozenExpectationsInBothRuns": {
+      "rows": 100,
+      "verifyExitZero": 100,
+      "acceptedFunctionReplays": {"retained": 18, "opcode": 33},
+      "acceptedSliceReplays": 31,
+      "rejectedNullScopeReplays": 18,
+      "trunkComparison": "CI pending"
+    },
     "functionClaimsByFrozenExpectation": {
       "postG": {
         "matched": {"PROVED": 24, "REFUTED": 27},

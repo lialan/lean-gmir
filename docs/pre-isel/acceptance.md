@@ -48,7 +48,7 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 | Zero incorrect proofs or refutations | BLOCKED | [24 proofs and 27 refutations](limitations.md#decisions-with-and-without-a-frozen-expectation) matched frozen expectations. Another 1,538 proofs and 24 refutations have no prescribed verdict. Strict replay alone cannot validate import. Repair `51713299854` is unpublished with MIR identity and evidence findings. |
 | Zero fuzzing | BLOCKED | [Formal discovery inventory](../zero-fuzzing.md) and named controls remain required. CI source and subprocess audit success is unconfirmed. |
 | No unexplained regression | FAIL | Two load verdict changes and a sustained `legalizer/before/verifyPeakKiB` increase failed the Phase 2.11 comparison. |
-| No new timeout or OOM on previously decided mandatory cases | BLOCKED | None observed on common or retained benchmark decisions. The complete mandatory baseline comparison and repeated resource checks are missing. |
+| No new timeout or OOM on previously decided mandatory cases | BLOCKED | Both runs completed [all 100 comparisons with frozen expectations](limitations.md#costs-on-frozen-expectations), including the same 51 function decisions. The complete mandatory trunk comparison and repeated resource checks are missing. |
 | Full CI and source audit pass | FAIL | 1 of 37 groups failed in shard 2. The benchmark required the Lean build, but the separate audit and a complete successful matrix are still required. |
 | All known limitations with reproducers | BLOCKED | [Limitations](limitations.md) links the stage records, all 3,140 undecided changed rows, historical differences, the failed job and evidence gaps. The supplied runs do not establish completeness across the full matrix. |
 

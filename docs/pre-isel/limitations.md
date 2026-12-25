@@ -660,6 +660,36 @@ i32, outside the frozen s1 signature. Keep that shape distinct from J2.
 The historical multiplies K=5898–5899 report an architecture mismatch.
 Neither the historical controls nor the addendum cases enter primary coverage.
 
+## Costs on frozen expectations
+
+In each run, all 100 comparisons with a frozen verdict exited with code 0.
+Strict replay accepted 51 function decisions and 31 slices with code 0.
+The remaining 18 were null-scope boundary refusals with `REPLAY_REJECTED`
+and code 1. No process timeout or OOM appears in these records. The 31
+slices still fail their opcode duties. All 51 decision hashes changed.
+The two runs cannot establish resource stability against the H trunk.
+
+Use the [offline check](report-H.md#check-replay-costs-and-contract-hashes)
+to separate the 18 retained results from the 82 opcode duties by ID and
+scope. Times are uncached command wall times in ms. Peak is maximum RSS
+in KiB. Replay includes the rejection cost in the last group.
+
+| Group | Rows | Run | Verify sum | Median | p95 | Peak | Replay sum | Median | p95 | Peak |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Retained | 18 | G | 78,560 | 4,560 | 6,340 | 1,654,428 | 42,220 | 2,330 | 3,650 | 1,657,532 |
+| Retained | 18 | Close | 84,550 | 4,750 | 8,150 | 1,684,436 | 43,800 | 2,335 | 3,480 | 1,661,504 |
+| Opcode functions | 33 | G | 206,620 | 6,270 | 10,230 | 1,676,428 | 114,820 | 3,600 | 5,360 | 1,674,476 |
+| Opcode functions | 33 | Close | 205,830 | 5,630 | 11,670 | 1,673,260 | 109,810 | 3,120 | 4,750 | 1,667,100 |
+| Opcode slices | 31 | G | 13,370 | 310 | 1,300 | 1,637,308 | 12,050 | 290 | 1,620 | 1,599,488 |
+| Opcode slices | 31 | Close | 13,890 | 330 | 1,010 | 1,630,004 | 11,710 | 310 | 1,140 | 1,598,328 |
+| Null scope | 18 | G | 5,010 | 290 | 400 | 96,464 | 3,020 | 165 | 250 | 74,308 |
+| Null scope | 18 | Close | 5,230 | 300 | 370 | 96,488 | 3,040 | 165 | 220 | 74,664 |
+
+For 18 rows the nearest-rank p95 is the maximum. K=5714
+(`ushlsat_or_1`) sets both post-Close maxima for retained elapsed time.
+It took 6,190 then 8,150 ms to verify and 3,030 then 3,480 ms to replay.
+Both runs report PROVED. One observation per product cannot establish a trend.
+
 ## Long verification and replay commands
 
 Use the [row recipe](#reproduce-a-row) with `verifyMs`, `verifyPeakKiB`,
