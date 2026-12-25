@@ -1,6 +1,6 @@
 {
   "stage": "Bvec",
-  "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+  "base": "aab9a3a7fbe83222c4af11b7f5a030a176a5a42f",
   "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
   "lean": "4.37.0",
   "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
@@ -13,6 +13,7 @@
     "history": {"changed": 516, "fixed-vector": 124}
   },
   "reproduction": {
+    "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
     "endpointHashes": "PASS",
     "rowsPerPopulation": {"changed": 17, "unchanged": 3},
     "rows": [
@@ -27,6 +28,8 @@
     "packFrame": "PASS",
     "function coverage and individual blockers in functions.jsonl": "NOT RUN",
     "positive shifts and legalization": "NOT RUN",
+    "wide merge, unmerge and swapped pieces": "NOT RUN",
+    "unpinned over-limit operation, context priority and batch migration": "NOT RUN",
     "incorrect saturation, amount, shift, mask, flags and poison": "NOT RUN",
     "shared choices, strict replay and resealed witness rejection": "NOT RUN",
     "existing valid proofs and historical ushlsat_and_2": "NOT RUN"

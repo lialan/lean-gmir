@@ -33,7 +33,7 @@ import tempfile
 import batch_a
 import batch_results
 import flag_cases
-from flag_cases import OPEN, PROVED, REFUTED
+from flag_cases import OPEN, PROVED, REFUTED, VALID
 import legal_mir
 import region_fixtures as fx
 import register_view_cases
@@ -103,6 +103,31 @@ def expectations():
         assert not found.keys() & rows.keys(), found.keys() & rows.keys()
         found |= rows
     return found
+
+
+def migrated_cases(archived):
+    """Require exactly the Bvec upgrades without changing the historical record."""
+    previous = {
+        "c02_overflow_is_lost": VALID,
+        "c02_overflow_is_lost_back": VALID,
+        "c10_packed_xor_i16": OPEN,
+        "c10_packed_xor_i8": OPEN,
+        "c10_packed_xor_i8_back": VALID,
+        "c11_other_lane_back": VALID,
+        "c15_round_trip_back": OPEN,
+        "c15_rotate_is_shuffle_back": OPEN,
+        "c16_high_half_is_lane_1_back": OPEN,
+        "real_v2s16_undefhi": VALID,
+        "real_v2s32_undefhi": VALID,
+    }
+    cases = dict(archived)
+    for name, expected in previous.items():
+        if archived.get(name, {}).get("expected") != expected:
+            raise ValueError(f"{name}: expected {expected} in the batch C archive")
+        kind = "ChoiceProgram" if name.startswith("real_") else "Program"
+        cases[name] = dict(archived[name], expected=PROVED, status=PROVED, scope="Function", reason=None,
+                           theorem=f"GMIR.{kind}.Refines Composition.old Composition.new")
+    return cases
 
 
 def cases_of(number, names):

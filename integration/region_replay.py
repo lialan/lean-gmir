@@ -12,7 +12,7 @@ import float_env
 import proof
 import region_pointer
 import verdict
-from families import _selected
+from families import _selected, vectors
 from family import Source
 from mir import Invalid, Unsupported, partial_text, read_rewrite, require_formats
 from region_graph import Syntax, architecture, build_graph, build_profile, derived, flags_of, opcodes, read_functions, resolve_extensions
@@ -270,13 +270,16 @@ class Adapter:
             self.expanded = True
         return profile, graph, raw_record(function, graph)
 
-    def function_check(self, composition, graphs, jobs, contract):
+    def function_check(self, composition, graphs, jobs, contract, capture):
         """Render the function-level theorem again and let Lean check it."""
         self.audit()
         try:
             if observes_memory(contract):
                 demand("summary" in composition, "memory.json: no summary of the memory effects")
                 return region_memory.check(composition, graphs, contract, jobs)
+            if vectors.joint.applies(composition):
+                unstable = vectors.joint.unstable(graphs, revision(capture))
+                demand(not unstable, "composition.jointReturn", f"opcode-not-revision-stable: {unstable}")
             return region_program.check(composition, graphs, jobs, contract=contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("function.json: " + str(exc)[:600]) from exc

@@ -668,6 +668,12 @@ class Production(test_vector.Production):
     CASES = vector_ops_cases
     SHARDS = 8
 
+    def test_context_precedes_joint_return(self):
+        for name in ("c13_mask_lane_0", "c13_mask_lane_0_back"):
+            with self.subTest(name):
+                doc = json.loads((self.evidence(name) / "composition.json").read_bytes())
+                self.assertEqual(sum("context" in step for b in doc["blocks"] for step in b["steps"]), 1)
+
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)

@@ -274,7 +274,7 @@ def prepare(directory, adapter):
             demand(results[x["certificate"]]["status"] == "PROVED", "composition.contexts[].status")
         if function:
             # Lean checks the composition again, from the rebuilt graphs and the bound certificates.
-            checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs, contract)
+            checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs, contract, capture)
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == function[k], "function." + k)
             demand(duties == relations["obligations"], "relations.obligations")

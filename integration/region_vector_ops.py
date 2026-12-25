@@ -48,6 +48,7 @@ shapes and through single lanes for others. These forms stay opaque, so they get
 from math import gcd
 import re
 
+from families.fields import PACKED_WIDTH
 from family import PARTS
 from mir import Invalid, Unsupported
 import families
@@ -267,7 +268,7 @@ def parts(ty, known, read=None):
     # A scalar container can be as wide as a complete v16s64. This
     # does not change the lane width or enable general wide arithmetic.
     match = re.fullmatch(r"i([1-9][0-9]{0,3})", ty)
-    if not match or int(match[1]) > 1024:
+    if not match or int(match[1]) > PACKED_WIDTH:
         raise Unsupported("unmodeled-type")
     return 1, int(match[1]), read and [read]
 

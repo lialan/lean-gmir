@@ -2,6 +2,15 @@
 from families import _scalars
 from family import NUMBER, PARTS, Family, Operation, Step, Strategy, semantic_scope, signed
 
+# The widest packed container needed for sixteen 64-bit lanes.
+PACKED_WIDTH = 1024
+PACKING = {"G_MERGE_VALUES", "G_UNMERGE_VALUES"}
+
+
+def packed_result(key, width):
+    """Concatenating existing symbolic words needs no fresh variable of this width."""
+    return key == "G_MERGE_VALUES" and 1 <= width <= PACKED_WIDTH
+
 
 def merge_types(outs, ins, extra):
     return len(set(ins)) == 1 and sum(ins) == outs[0]
@@ -75,7 +84,7 @@ def field_limits(outs, ins, extra, args):
     return args[0][0] == "in" and ins[1] == ins[2]
 
 
-NAMES = {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_INSERT"}
+NAMES = PACKING | {"G_EXTRACT", "G_INSERT"}
 # The rewrite lemmas of GMIR/Fields.lean. None of them has a `match` on its right side, so `split` finds each `if`
 # of a poison condition, also below a merge or an insertion.
 LEMMAS = """extractBits_val, extractBits_poison, insertBits_val, insertBits_left, insertBits_right,

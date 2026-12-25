@@ -28,7 +28,7 @@ The row numbers in the stage record are the zero-based indices for the
 `combine-shift-imm-chain-shlsat` and `combine-binop-s64-with-s32-mask`
 have scalar endpoints only. The separate historical
 `combine-shift-of-shifted-logic-shlsat/ushlsat_and_2` retains its mandatory
-REFUTED expectation. The single base diagnostic on row 3573
+REFUTED expectation. The pre-merge diagnostic on row 3573 at `ac1f3b39502b`
 (`v2s16_undefhi`) reported UNSUPPORTED with no choice plan for block 0.
 The new theorem for its saved graphs elaborated with only propext,
 Classical.choice and Quot.sound. The CI table determines actual product
@@ -37,13 +37,15 @@ outcomes for these rows.
 ## Proof boundary
 
 The fixed-vector reader retains the existing lane definitions, shared
-undefined-register reads and little-endian regrouping. A bitcast container
-may span v16s64. The merge arity comes from the scalar family. Ordinary
+undefined-register reads and little-endian regrouping. Both bitcasts and
+explicit merges and unmerges can use containers through v16s64. The merge
+arity comes from the scalar family. Ordinary
 lane widths and arithmetic limits are unchanged. The existing VectorOp,
 LaneOp, LanePair and Cast lowering theorems cover construction, truncation,
 extract, insert, shuffle, split, concatenate, arithmetic and bit transport.
 
-After ordinary composition and refutation, a pure returning block can use
+After ordinary composition, refutation, realignment and contextual proofs,
+a pure returning block can use
 `ChoiceProgram.refinesOn_of_jointReturn`. For each admissible entry and each
 complete target choice stream, the source needs one stream for the whole
 return. A forwarded source pick can use the corresponding target result.
@@ -58,7 +60,8 @@ return and gives no proof on a trap. Deterministic programs use the
 The fallback does not handle general control flow, memory, FP, total
 correctness or instructions needing a separate range proof. Existing
 strategies remain available. A failed witness leaves the earlier result
-intact. Strict replay rebuilds the document from the two graphs and checks
+intact. Search and replay check the LLVM revision against both graphs even
+if local limits prevented a statement. Strict replay rebuilds the document and checks
 the exact RefinesOn proposition with the recorded EntryContract. There is
 no new input assumption. LLVM vector elements are independent of EXEC
 lanes. No claim covers concurrent execution.
@@ -67,8 +70,9 @@ lanes. No claim covers concurrent execution.
 
 The matrix includes `test_preisel_vectors.Production` through the vectors
 family. It checks MachineVerifier on both sides, function verdicts, strict
-replay and a resealed witness edit. It exercises v2/v3/v4/v8/v16, a 512-bit
-round trip, split/concat order, correlated truncations, the historical
+replay and a resealed witness edit. It exercises v2/v3/v4/v8/v16, 512-bit
+bitcast and explicit pack round trips, swapped pieces, an unpinned operation
+above the local budget, split/concat order, correlated truncations, the historical
 masked shifts and negative controls. The independent interpreter evaluates
 the checked counterexamples. Named regressions and universal Lean lemmas
 replace sampling. The existing vector, vector_ops and vector_flow modules

@@ -5,6 +5,7 @@ import region_program as rp
 import region_pointer
 from worker import evaluate_for
 import region_partial
+from families.fields import packed_result
 from region_core import contract as rules
 from symbolic_bits import Circuit, Limit, Unsupported, bits, value
 from symbolic_ops import Value, choose, decided, mismatch, operation, site, traps
@@ -109,7 +110,7 @@ class Execution:
                     row.append(())
                     continue
                 w, r = rp.target(inst)
-                if not 1 <= w <= 128:
+                if not 1 <= w <= 128 and (rp.is_site(inst) or not packed_result(rp.opcode(inst[2]), w)):
                     raise Unsupported(f"width {w}")
                 coin = ()
                 if rp.is_site(inst):

@@ -4,13 +4,19 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import legal_mir
 import region_fixtures as fx
 import region_program
+import region_replay
 import test_vector_ops
+from families import vectors
+from region_core import evidence
+from region_core.binding import BindingError
 from test_choice_production import run_texts
 from test_flags import AXIOMS
+from test_region_realign import run
 from test_region_replay import answers, forged
 from test_vector import allowed
 
@@ -70,6 +76,13 @@ def cases():
     plain = body([*prefix, f"%r:_({ty}) = COPY %a({ty})"], ty)
     packed = [f"%p:_(i512) = G_BITCAST %a({ty})", f"%r:_({ty}) = G_BITCAST %p(i512)"]
     rows["wide_container"] = body(prefix + packed, ty), plain, "PROVED"
+    parts = ", ".join(f"%y{k}:_(i32)" for k in range(16))
+    rebuild = ", ".join(f"%y{k}(i32)" for k in range(16))
+    for name, order, want in (("wide_merge", range(16), "PROVED"), ("wide_swap", [1, 0, *range(2, 16)], "REFUTED")):
+        args = ", ".join(f"%x{k}(i32)" for k in order)
+        explicit = [f"%p:_(i512) = G_MERGE_VALUES {args}", f"{parts} = G_UNMERGE_VALUES %p(i512)",
+                    f"%r:_({ty}) = G_BUILD_VECTOR {rebuild}"]
+        rows[name] = body(prefix[:-1] + explicit, ty), plain, want
     halves = [*prefix[:-1], *(f"%h{k}:_(i16) = G_TRUNC %x{k}(i32)" for k in range(16))]
     args = ", ".join(f"%h{k}(i16)" for k in range(16))
     half_ty = "<16 x i16>"
@@ -155,6 +168,30 @@ class Production(unittest.TestCase):
         pack, = [expr for w, _, expr in body if w == 512 and region_program.opcode(expr) == "G_MERGE_VALUES"]
         self.assertEqual(len(pack[3]), 16)
         self.assertEqual(len(term[2]), 16)
+
+    def test_unpinned_over_limit(self):
+        """No region certificate checks G_ABDU when the local node budget is exhausted."""
+        ty = "<2 x i32>"
+        prefix = ["%x = COPY $vgpr0", "%y = COPY $vgpr1", f"%a:_({ty}) = G_BUILD_VECTOR %x(i32), %y(i32)",
+                  f"%b:_({ty}) = G_BUILD_VECTOR %y(i32), %x(i32)"]
+        pair = (body([*prefix, f"%r:_({ty}) = G_ABDU %a, %b"], ty),
+                body([*prefix, f"%z:_({ty}) = G_XOR %a, %a", f"%v:_({ty}) = G_XOR %b, %z",
+                      f"%r:_({ty}) = G_ABDU %a, %v"], ty))
+        with patch.object(evidence, "budget", return_value=evidence.budget(limits={"nodes": 0})):
+            row, path, out = run(self.root, "unpinned", pair)
+        for side in ("before", "after"):
+            self.assertIsNone(legal_mir.errors(os.environ.get("GMIR_LLC") or fx.LLC, (self.root / (side + ".mir")).read_text()))
+        self.assertEqual(row["status"], "UNKNOWN")
+        answer, = region_replay.strict(out)["manifests"]
+        self.assertIn("verifier-limit", answer["gaps"])
+        self.assertIsNone(answer["function"])
+        graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+        contract = json.loads((path / "contract.json").read_bytes())
+        capture = json.loads((path / "capture.json").read_bytes())
+        doc = vectors.joint.proposal(graphs, contract)
+        self.assertIsNotNone(doc)
+        with self.assertRaisesRegex(BindingError, "opcode-not-revision-stable: G_ABDU"):
+            region_replay.Adapter().function_check(doc, graphs, {}, contract, capture)
 
     def test_resealed_witness(self):
         original, = (self.root / "pair/out/evidence").glob("*-free_high")

@@ -22,6 +22,7 @@ import region_vector  # noqa: E402
 import region_vector_ops  # noqa: E402
 import traps  # noqa: E402
 from dependencies import digests  # noqa: E402
+from families import fields  # noqa: E402
 from family import Source  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read these names here.
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
@@ -68,8 +69,9 @@ def scalar(ty):
     return "i" + ty[1:] if ty and re.fullmatch(r"[si][1-9][0-9]*", ty) else ty
 
 
-def integer(ty):
-    return ty is not None and re.fullmatch(r"i[1-9][0-9]*", ty) is not None and int(ty[1:]) <= 256
+def integer(ty, op=None):
+    limit = fields.PACKED_WIDTH if op in fields.PACKING else 256
+    return ty is not None and re.fullmatch(r"i[1-9][0-9]*", ty) is not None and int(ty[1:]) <= limit
 
 
 def payload(ty):
@@ -531,7 +533,7 @@ class Builder:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
             record["effects"] = effects(unknowns=["unmodeled-flag"])
-        elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]) or \
+        elif not all(integer(t, op) for t in [*record["defs"], *(r["type"] for r in reads)]) or \
                 formatted and not decl.formats:
             record["effects"] = effects(unknowns=["unmodeled-type"])
         elif decl.gap and (reason := decl.gap(*([int(t[1:]) for t in ts] for ts in (

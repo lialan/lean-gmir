@@ -150,7 +150,6 @@ class Case:
         self.contextual = []    # The statements of `add_facts`, for the counts in the report.
         self.turns = set()      # The alignments that had a try with facts.
         self.queried_function = False
-        self.tried_joint_return = False
         self.diagram_limit = None
         self.plan = None
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
@@ -473,19 +472,25 @@ class Case:
             self.compose_regions(batch, proposal=proposal)
         if proposal is None and not self.unchanged and not self.composed and (checked := self.refute()):
             self.confirm(*checked)
-        if (proposal is None and not self.unchanged and not self.composed and not self.refuted
-                and not self.tried_joint_return and transport() == "kernel-chunks"
-                and "proof-plan.json" in self.files and set(self.blocking()) <= {region_choice.REASON, "verifier-limit"}
-                and all(x["reason"] == "verifier-limit" for x in self.skipped.values())):
-            # This whole-block proof is independent of the current region cuts.
-            self.tried_joint_return = True
-            graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
-            doc, _ = self.searched(lambda: vectors.joint.proposal(graphs, self.contract), "jointReturn")
-            if doc:
-                kept = self.function, self.release, self.divided
-                self.compose_regions(batch, ready=True, doc=doc)
-                if not self.composed:
-                    self.function, self.release, self.divided = kept
+
+    def compose_joint_return(self, batch):
+        """Try one proof independent of the cuts after all region and context proofs."""
+        if (not self.planner or self.unchanged or self.composed or self.refuted or transport() != "kernel-chunks"
+                or "proof-plan.json" not in self.files or contract.observes_memory(self.contract)
+                or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
+                or set(self.blocking()) - {region_choice.REASON, "verifier-limit"}
+                or any(x["reason"] != "verifier-limit" for x in self.skipped.values())
+                or region_memory.gap(self.old.doc, self.new.doc, self.profiles)):
+            return
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        if vectors.joint.unstable(graphs, revision(self.capture)):
+            return
+        doc, _ = self.searched(lambda: vectors.joint.proposal(graphs, self.contract), "jointReturn")
+        if doc:
+            kept = self.function, self.release, self.divided
+            self.compose_regions(batch, ready=True, doc=doc)
+            if not self.composed:
+                self.function, self.release, self.divided = kept
 
     def nondeterministic(self):
         return any(region_choice.nondeterministic(g.doc) for g in (self.old, self.new))
@@ -1278,6 +1283,9 @@ class Batch:
         self.realign()
         self.add_facts()
         self.turn()
+        with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
+            list(pool.map(lambda case: case.compose_joint_return(self.proof_dir(case)),
+                          (case for case, *_ in self.cases if not case.composed and not case.refuted)))
         for k, (case, put, limit) in enumerate(self.cases):
             row = case.report()
             # The capture written as evidence decides the restriction, as in strict replay

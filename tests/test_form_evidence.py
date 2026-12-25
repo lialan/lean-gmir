@@ -55,8 +55,12 @@ class Record(unittest.TestCase):
         for module in (batch_a, batch_b, batch_c):
             doc = json.loads(module.RECORD.read_text())
             with self.subTest(batch=doc["batch"]):
-                reference = batch_b.preisel_reference(doc) if module is batch_b else doc
-                self.assertEqual({n: x["expected"] for n, x in reference["cases"].items()}, module.expectations())
+                cases = doc["cases"]
+                if module is batch_b:
+                    cases = batch_b.preisel_reference(doc)["cases"]
+                elif module is batch_c:
+                    cases = batch_c.migrated_cases(cases)
+                self.assertEqual({n: x["expected"] for n, x in cases.items()}, module.expectations())
                 self.assertEqual(module.table(doc), module.RECORD.with_suffix(".md").read_text())
                 counts.update(x["status"] for x in doc["cases"].values())
         self.assertEqual(counts, F1["totals"])
@@ -104,6 +108,26 @@ class Changed(unittest.TestCase):
         doc = copy.deepcopy(DOC)
         edit(doc)
         self.assertIn(text, "\n".join(form_evidence.faults(doc)))
+
+    def test_vector_migration_preserves_the_archive_and_requires_function_proofs(self):
+        import batch_c
+        import batch_d
+
+        saved = json.loads(batch_c.RECORD.read_text())
+        cases = batch_c.migrated_cases(saved["cases"])
+        self.assertEqual(saved, json.loads(batch_c.RECORD.read_text()))
+        changed = {n for n, row in cases.items() if row != saved["cases"][n]}
+        self.assertEqual(Counter(saved["cases"][n]["expected"] for n in changed), {"OPEN": 5, "VALID": 6})
+        for name in changed:
+            with self.subTest(name):
+                row = cases[name]
+                kind = "ChoiceProgram" if name.startswith("real_") else "Program"
+                self.assertEqual((row["expected"], row["status"], row["scope"]), ("PROVED", "PROVED", "Function"))
+                self.assertEqual(batch_d.restricted(row["theorem"]),
+                                 f"GMIR.{kind}.RefinesOn Composition.old Composition.new (GMIR.EntryContract.Holds Composition.inputs)")
+        saved["cases"]["c15_round_trip_back"]["expected"] = "VALID"
+        with self.assertRaisesRegex(ValueError, "c15_round_trip_back"):
+            batch_c.migrated_cases(saved["cases"])
 
     def test_the_refutation_may_change_its_input_but_must_keep_its_claim(self):
         import batch_d

@@ -31,12 +31,24 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `region_float_search.FloatComposer.exacts`, `number_of` | a, b, g | Compute unary constants under `FPOp.exact`. `FPOp.values_all` covers all mode readings and choice residues. |
 | `region_float.new_fold`, `recanon` | a | Reconstruct `FPSim.newConstant` and `FPSim.recanon` with their operand and frame obligations. |
 | `docs/pre-isel/benchmark.exact_fp_cause` | f | Classify the first recorded obstacle after checking evidence. No proposals or verdicts. |
+## Pre-ISel verification E
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `integration/region_pointer.meaning`, `lower` | a, f | Require the target layout and a full-width integral index. Lower a differently sized mask by unsigned resize and AND as in `Pointer.resize_mask`. |
+| `integration/region_memory.access` | f | Decode the exact byte range, base alignment and pointer-info offset of the single memory operand. |
+| `integration/region_memory_search.Memory.loaded` | a, f | Order the component registers before the whole-vector check using the lane count from `MemoryProgram.lanes`. Lean checks `MemRel.implies` and reconstructs each byte with `MemRel.gather`. |
+| `integration/region_weave_search.expression` | a, d | Propagate bit origins and all strict operands of merges, unmerges and extractions in the existing memory planner. |
+| `GMIR.Weave.slice`, `prepend`, `Expr.weave`, `Pieces.weave` | a, d | Reconstruct the bit map in Lean. `Of.slice`, `Of.prepend` and the mutual soundness proof cover source and target definedness. |
+
 ## Pre-ISel verification Bvec
 
 | Function | Source | Constraint or check |
 | --- | --- | --- |
 | `integration/region_vector_ops.parts`, `fans` | f | Derive lane and container sizes and the arity of each merge from the types and the existing number of parts. |
-| `integration/regions.Case.compose`, `integration/families/_vector_composition.proposal` | f | Recognize two returning blocks with fixed vectors after ordinary composition and refutation. Require the original entry and observation contract. |
+| `integration/region_graph.integer`, `families/fields.packed_result`, `symbolic_program.Execution`, `symbolic_ops.operation` | b, f | Permit a wide packed intermediate for equal-width pieces. Concatenate existing symbolic bits in operand order and project slices with the poison of the packed word. |
+| `_vector_composition.applies`, `unstable` | f | Inspect the step kind and both projected graphs. Require the pinned LLVM revision for each revision-dependent operation even when a local statement exceeded its limit. |
+| `integration/regions.Case.compose_joint_return`, `integration/families/_vector_composition.proposal` | f | Recognize two returning blocks with fixed vectors after ordinary composition, refutation, realignment and contextual proofs. Require the original entry and observation contract. |
 | `_vector_composition.witnesses`, `GMIR.returnBits` | b, f | Follow moves, resizes and select arms back from each output. Forward one target word to a source site or align the sites by position. An unassigned coin uses the program's zero default. No alternative values are tried. |
 | `_vector_composition.render`, `GMIR.ChoiceProgram.refinesOn_of_jointReturn` | a, b, c | Reconstruct the proposal and symbolically reduce both complete programs for all admitted entries and target choices. One source execution must refine every observation. Use slice theorems, mask bounds and bit extensionality. |
 

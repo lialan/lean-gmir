@@ -1,6 +1,23 @@
 """Joint return proof for straight-line fixed vectors, under the original entry contract."""
 
 
+def applies(doc):
+    return any(s.get("kind") == "jointReturn" for b in doc["blocks"] for s in b["steps"])
+
+
+def unstable(graphs, revision):
+    """A local size limit can prevent statement_failure from seeing a lane instruction."""
+    import families
+    from worker import HEADER
+    if revision != HEADER["llvm"]:
+        for graph in graphs.values():
+            for ins in graph["instrs"]:
+                key = ins["opKey"].partition(" ")[0]
+                op, _ = families.split(key)
+                if op and not op.stable:
+                    return key
+
+
 def witnesses(old, new):
     """Trace output slots backwards through moves, resizes and both arms of a select.
 

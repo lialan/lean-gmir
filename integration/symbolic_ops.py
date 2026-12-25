@@ -4,6 +4,7 @@ from typing import NamedTuple
 import fixed_point
 import float_ops
 import region_convert
+from families.fields import packed_result
 from float_format import HALF, SINGLE, DOUBLE
 from symbolic_bits import Unsupported, bits, resize
 
@@ -168,7 +169,7 @@ def traps(c, key, args):
 
 def operation(c, key, widths, args):
     w = widths[0]
-    if any(not 1 <= n <= 128 for n in widths):
+    if any(not 1 <= n <= 128 and not packed_result(key, n) for n in widths):
         raise Unsupported(f"widths {widths}")
     op, _, extra = key.partition(":")
     x = args[0].word
