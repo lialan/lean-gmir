@@ -7,7 +7,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# No `concurrency` group: each push gets a complete run, and no run stops or replaces another one.
+# Let the active run finish and keep only the newest pending run.
+concurrency:
+  group: main-ci
+  cancel-in-progress: false
 env:
   PYTHONDONTWRITEBYTECODE: 1
   LEAN_NUM_THREADS: 2
