@@ -54,7 +54,10 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 
 * **Coverage fails under the current contract.** At least **388 distinct primary
   rows** would need decisions within the [unobservable or prohibited subsets](limitations.md#what-still-prevents-release),
-  even if every other row were decided. The observation rule requires a user
+  even if every other row were decided. Independently, at least **1,524 distinct
+  changes with two printed observation lists** need decisions, including at least
+  **1,011 currently UNSUPPORTED**. See the [overlap calculation](limitations.md#remaining-work-on-rows-with-observations).
+  The observation rule requires a user
   decision. H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
@@ -206,6 +209,9 @@ the only differences in the merged rows are the contract hash and command costs.
 All 1,547 contract hashes differ. The tables preserve both input hashes, printed
 observations, direction and reported assumptions, but omit the contract bodies.
 For example K=5712 goes from `8c926f31…` to `43f0f332…`.
+The [dependency breakdown](limitations.md#contract-identity) finds no registered
+target operation on either side of 1,474 common decisions, including K=5712.
+Even those contracts bind the installed registry and both target profiles.
 Comparing the full contracts, observations, admissible entries and semantic dependencies
 remains necessary before treating claims as identical.
 

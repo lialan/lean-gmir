@@ -119,6 +119,8 @@ sys.path.insert(0, "docs/pre-isel")
 import preisel as p
 import benchmark as b
 import diagnosis
+import families
+import region_graph
 from docs.phase27 import workloads as integer
 from docs.phase28 import workloads as memory
 
@@ -191,6 +193,19 @@ differences = Counter(k for x, y in common for k in x.keys() | y.keys()
 assert differences == record["comparison"]["commonClaimFieldDifferences"]
 assert differences["contractHash"] == len(common)
 assert not differences.keys() - {"contractHash", "verifyMs", "verifyPeakKiB", "replayMs", "replayPeakKiB"}
+
+# Resolve printed operations with the H registry. CI contract bodies are absent.
+registry = record["comparison"]["commonClaimsByTrunkRegistry"]
+assert region_graph.declarations() == registry["opcodeTable"]
+assert families.model_digest("amdgpu-gmir-v1") == registry["amdgpu-gmir-v1"]
+endpoints = defaultdict(Counter)
+for _, row in common:
+    sides = [s for s in p.SIDES if any(families.target_operation(families.original_opcode(i))
+                                       for i in row[s]["instructions"])]
+    key = "both" if len(sides) == 2 else sides[0] if sides else "neither"
+    endpoints[key][row["verdict"]] += 1
+assert endpoints == registry["endpointsWithTargetOperation"]
+
 transitions = Counter(x["verdict"] + " -> " + y["verdict"] for x, y in zip(before, after))
 assert transitions == record["comparison"]["postGToPostClose"]
 stable = [(x, y) for x, y in zip(before, after)
@@ -307,6 +322,21 @@ assert {s: len(rows & vectors) for s, rows in sets.items()} == bound["fixedVecto
 targets = record["targets"]
 assert len(vectors & sets["integer"]) - targets["integer"]["allowedMisses"] >= targets["fixed-vector"]["minimumExcessMisses"]
 assert sum(targets[s]["minimumExcessMisses"] for s in sets) == bound["minimumDistinctDecisionsRequiredWithinLimits"]
+
+# Even if every other row succeeds, the three filters together allow at
+# most the sum of their miss allowances in the union. Count shared IDs once.
+observed_bound = bound["undecidedWithBothObservationLists"]
+for part, expected in ((observed, observed_bound),
+                       ([r for r in observed if r["verdict"] == "UNSUPPORTED"], observed_bound["unsupported"])):
+    groups = {s: {r["id"] for r in part if s in r["scopes"]} for s in targets}
+    if part is not observed:
+        assert all(len(ids) == expected[s] for s, ids in groups.items())
+    del groups["fixed-vector"]
+    fp, memory_ids = groups["exact-fp"], groups["ordinary-memory-pointer"]
+    assert groups["integer"].isdisjoint(fp | memory_ids)
+    assert len(fp & memory_ids) == expected["exactFPAndMemoryOverlap"]
+    misses = sum(targets[s]["allowedMisses"] for s in groups)
+    assert len(set.union(*groups.values())) - misses == expected["minimumAdditionalDecisions"]
 
 # Score all frozen core and companion obligations, independently of summary.packageC.
 cases = b.OPCODES["cases"] + b.OPCODES["companions"]

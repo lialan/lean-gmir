@@ -171,7 +171,9 @@ These are necessary conditions, with no credit for an empty observation
 or a prohibited effect. The open question is what full function behavior
 can legitimately be compared for a fixture with no output such as K=791.
 
-There are also **2,058 undecided primary changes with observations on both sides**.
+### Remaining work on rows with observations
+
+There are **2,058 undecided primary changes with observations on both sides**.
 The following counts use the two nonempty observation lists in the post-Close
 table. A printed observation alone cannot establish a valid contract or make a
 transformation provable. All examples below report UNKNOWN.
@@ -194,6 +196,26 @@ budget and eight Lean. Use `group=changed`, the `llvm/` and `kernels/` IDs,
 to locate each obligation by `filters` and `cause`.
 The remaining 739 undecided primary rows have two empty observation lists.
 Of those, 720 have one block on each side.
+
+Even if every other input were decided, each filter could leave at most its
+allowed misses in this set. Subtract that allowance from each count separately.
+The last column assumes that every other verdict, including UNKNOWN, can be resolved.
+
+| Filter | Allowed misses | Decisions needed among the 2,058 | Of those 2,058 currently UNSUPPORTED in this filter | Decisions needed from UNSUPPORTED |
+| --- | ---: | ---: | ---: | ---: |
+| Integer | 43 | 747 | 502 | 459 |
+| Fixed vector | 70 | 684 | 554 | 484 |
+| Exact FP | 64 | 346 | 342 | 278 |
+| Ordinary memory and pointer | 95 | 478 | 408 | 313 |
+
+Among these rows, integer is disjoint from both exact FP and memory.
+Exact FP and memory share 47 undecided rows, 39 of them UNSUPPORTED.
+Allowing every shared row to count twice gives a lower bound of
+747 + 346 + 478 − 47 = **1,524 distinct additional decisions**.
+At least 459 + 278 + 313 − 39 = **1,011** must come from UNSUPPORTED.
+The vector requirement still applies independently. These bounds omit it
+to avoid counting the same rows again. Resolving only the observation
+contract and the open proof goals would leave a substantial support gap.
 
 The filter counts overlap and leave the frozen denominators unchanged. To inspect
 each example, use the [row recipe](#reproduce-a-row) with the given K and
@@ -271,6 +293,37 @@ K=5331 has an architecture mismatch, K=5376 and K=5944 lack an FP format.
 K=5950 was a slice proof and now reports a volatile effect.
 These old records lack matching v3 contracts. Keep the separate
 [withdrawn witness record](../phase210/withdrawn.md). No older evidence is reinstated.
+
+## Contract identity
+
+The [reproduction script](report-H.md#regenerate-the-two-tables) resolves each
+original opcode and intrinsic ID against the H trunk registry on both endpoints.
+All 1,547 common decisions changed contract hash, including all three groups below.
+The counts describe the printed operations. Only the raw contracts can establish
+the actual dependency lists used in each CI run.
+
+| Endpoints with a registered AMDGPU operation | PROVED | REFUTED | Example |
+| --- | ---: | ---: | --- |
+| Neither | 1,441 | 33 | K=5712, historical saturating shift |
+| After only | 31 | 16 | K=6106, both signed minimum trees become SMIN3 |
+| Both | 24 | 2 | K=170 and 6171, UBYTE1 becomes UBYTE2 |
+
+[Target profiles](../../integration/region_graph.py#L1038) bind the digest
+of `integration/family.py` and all Python files in `integration/families/`.
+The [contract](../../region-core/python/region_core/contract.py#L219) binds both
+profile digests. It also binds [availableExtensions](../phase211/migration.md#reading-a-v3-comparison)
+separately from the required models on each side. A change to an unused
+family can therefore change the contract hash of a generic shift.
+The merged tables cannot identify the cause of any particular hash change.
+
+For K=5712 and K=6106 use the [raw row recipe](#reproduce-a-row) in each run.
+Follow the single manifest path in `out/run.json`. Compare `contract.json`,
+`profile.old.json`, `profile.new.json` and the two graph documents with their
+bound digests. Inspect the machine and opcode table, entry and admissibility,
+observations, memory, events, both endpoint extension lists and their union.
+Check the proof plan, theorem or refutation and strict replay against each
+original manifest. Removing a differing field before comparison cannot
+establish the required identical-contract result.
 
 ## Expanded opcode obligations
 

@@ -1174,6 +1174,18 @@
   "primaryObservationLimits": {
     "distinctFilteredRows": 590,
     "minimumDistinctDecisionsRequiredWithinLimits": 388,
+    "undecidedWithBothObservationLists": {
+      "exactFPAndMemoryOverlap": 47,
+      "minimumAdditionalDecisions": 1524,
+      "unsupported": {
+        "integer": 502,
+        "fixed-vector": 554,
+        "exact-fp": 342,
+        "ordinary-memory-pointer": 408,
+        "exactFPAndMemoryOverlap": 39,
+        "minimumAdditionalDecisions": 1011
+      }
+    },
     "fixedVectorOverlap": {
       "integer": 89,
       "exact-fp": 15,
@@ -1197,6 +1209,15 @@
     "commonClaims": 1547,
     "commonClaimsWithSameContractHash": 0,
     "commonClaimsWithSameAssumptions": 1547,
+    "commonClaimsByTrunkRegistry": {
+      "opcodeTable": "b309d83eb68f23ec7cd199a346657e6a9e73a123a401530ef762f2358a6d3577",
+      "amdgpu-gmir-v1": "ede9758e00851252c2622b60191c16bd6befda4bba10e908b872a3c9d5f4df22",
+      "endpointsWithTargetOperation": {
+        "neither": {"PROVED": 1441, "REFUTED": 33},
+        "after": {"PROVED": 31, "REFUTED": 16},
+        "both": {"PROVED": 24, "REFUTED": 2}
+      }
+    },
     "commonClaimFieldDifferences": {
       "contractHash": 1547,
       "verifyMs": 1543,
