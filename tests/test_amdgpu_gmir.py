@@ -57,6 +57,8 @@ class Requirements(unittest.TestCase):
         self.assertNotIn(OP, families.listed())
         self.assertNotIn(OP, families.OPERATIONS)
         graph = region_graph.graph_of(AFTER, "min32", "new")
+        raw, = (ins for ins in graph.instrs if ins["opKey"] == OP)
+        self.assertEqual(raw["effects"]["unknowns"], ["missing-semantic-justification"])
         with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-effect"):
             region_program.Program(graph.doc)
         registered = replace(families.target_operation(OP), steps=(), theorem="", counterexample=False)
@@ -169,3 +171,5 @@ class Registry(unittest.TestCase):
             family.check(replace(model, operations=(replace(op, lean=""),)), model.name)
         with self.assertRaisesRegex(family.Invalid, "counterexample"):
             family.check(replace(model, operations=(replace(op, steps=(), theorem=""),)), model.name)
+        with self.assertRaisesRegex(family.Invalid, "temporary"):
+            family.check(replace(model, operations=(replace(op, steps=op.steps[:1]),)), model.name)

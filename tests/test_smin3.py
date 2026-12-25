@@ -40,6 +40,7 @@ class Baseline(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads((out / "report.json").read_bytes())
             self.assertEqual(report["counts"], {"UNSUPPORTED": 2})
+            self.assertEqual(report["summary"]["attempted"], 0)
             after = (FIXTURE / "after.mir").read_text()
             originals = region_graph.read_functions(after)
             types = {"min16": "i16", "min32": "i32"}
@@ -59,6 +60,8 @@ class Baseline(unittest.TestCase):
                 self.assertEqual(row["source"]["semanticExtensions"], [])
                 self.assertEqual(row["target"]["semanticExtensions"], required)
                 self.assertEqual(row["regions"][0]["semanticExtensions"], required)
+                self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
+                self.assertEqual(row["gaps"], [])
                 self.assertEqual(row["profiles"]["old"], row["profiles"]["new"])
                 self.assertEqual((row["captureSource"], row["pairCheck"]), ("supplied", "not-run"))
                 observation, = row["observations"]
@@ -89,10 +92,17 @@ class Baseline(unittest.TestCase):
                 self.assertEqual([read["type"] for read in op["reads"]], [types[name]] * 3)
                 self.assertEqual(op["effects"]["unknowns"], ["missing-semantic-justification"])
                 self.assertEqual(first["origin"], last["origin"])
-                self.assertEqual(originals[name]["body"][first["origin"]["line"]]["opcode"], "G_AMDGPU_SMIN3")
+                original = originals[name]["body"][first["origin"]["line"]]
+                self.assertEqual(original["opcode"], "G_AMDGPU_SMIN3")
+                instance, = json.loads(path.with_name("instances.json").read_bytes())["instances"]
+                self.assertEqual(instance["semanticExtensions"], required)
+                self.assertEqual(instance["raw"]["new"]["sha256"],
+                                 hashlib.sha256(((original["text"] + "\n") * 2).encode()).hexdigest())
                 self.assertTrue(first["id"].startswith(last["id"] + ".G_AMDGPU_SMIN3."))
                 for inst in (first, last):
                     self.assertEqual(inst["semanticOrigin"], op["semanticOrigin"])
+                    self.assertEqual(inst["semanticOrigin"],
+                                     dict(instruction=last["id"], opcode="G_AMDGPU_SMIN3", model=model))
                     self.assertEqual(inst["defs"], [types[name]])
                     self.assertEqual([read["type"] for read in inst["reads"]], [types[name]] * 2)
                     self.assertIsNone(inst["effects"])
@@ -105,7 +115,7 @@ class Baseline(unittest.TestCase):
                 self.assertEqual(first["reads"], inner["reads"])
                 self.assertEqual(last["reads"][1], outer["reads"][1])
                 self.assertEqual((row["status"], row["reason"], row["scope"], row["basis"]),
-                                 ("UNSUPPORTED", "missing-extension-contract", "ValueSlice", "regions"))
+                                 ("UNSUPPORTED", "missing-extension-composition", "ValueSlice", "regions"))
 
     def test_frozen_inventory(self):
         frozen = (fx.ROOT / "docs/phase211/cases.json").read_bytes()

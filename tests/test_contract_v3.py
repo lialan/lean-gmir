@@ -128,6 +128,39 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(Unsupported, "missing semantic dependency"):
             region_graph.derived(doc, owners)
 
+        original = g.instrs[i]
+        g = case.new
+        i, j = (i for i, ins in enumerate(g.instrs) if ins["opKey"] == "G_SMIN")
+        self.assertEqual(j, i + 1)
+        self.assertEqual(side_record(g, g.doc["profileRef"], {0}, set())["semanticExtensions"], [])
+        for k in (i, j):
+            self.assertEqual(side_record(g, g.doc["profileRef"], {0}, {k})["semanticExtensions"], g.extensions)
+        doc = deepcopy(g.doc)
+        part, ins = doc["instrs"][i:j+1]
+        self.assertEqual(ins["id"], original["id"])
+        self.assertEqual(part["origin"], original["origin"])
+        self.assertEqual(ins["origin"], original["origin"])
+        ins["origin"] = None
+        self.assertEqual(content_digest(doc), content_digest(g.doc))
+        ins["origin"] = original["origin"]
+        origin = original["semanticOrigin"]
+        for node in (ins, part):
+            self.assertEqual(node.pop("semanticOrigin"), origin)
+        self.assertNotEqual(content_digest(doc), content_digest(g.doc))
+        for k in (i, j):
+            self.assertNotEqual(keys.operation(g, k), keys.operation(SimpleNamespace(instrs=doc["instrs"]), k))
+        projected = region_graph.derived(doc, owners)
+        self.assertEqual(schema.check(projected, "FlowGraph/v1"), g.doc)
+        projected_owners = region_graph.opcodes(projected)
+        for node in (ins, part):
+            del node["semanticOrigin"]
+        region_graph.derived(projected, projected_owners)
+        self.assertEqual(region_graph.opcodes(projected), owners)
+        self.assertEqual(profiles.dependencies(projected["instrs"]), case.new.extensions)
+        del doc["instrs"][i:i+2], doc["blocks"][0]["instrs"][i:i+2]
+        with self.assertRaisesRegex(Unsupported, "missing semantic dependency"):
+            region_graph.derived(doc, owners)
+
     def test_unchanged_context(self):
         """An unchanged target operation still contributes to the function domain."""
         case, row = extract([AFTER, AFTER])

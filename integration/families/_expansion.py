@@ -85,8 +85,8 @@ def checked(graph, function, extensions, compiler):
     instrs = [row for rows in made.values() for row in rows]
     blocks = [dict(b, instrs=[row["id"] for i in b["instrs"] for row in made[i]]) for b in graph["blocks"]]
     names, _ = numbering(instrs)
-    # The ordinary claim checker audits the library. No proof cache or search
-    # participates in this prerequisite, even when the regions are unchanged.
+    # Strict replay audits the library even when there are no certificates.
+    # No proof cache or search participates in this prerequisite.
     try:
         proof.elaborate([obligation(*app, names) for app in applications], replaying=True)
     except proof.Rejected as exc:

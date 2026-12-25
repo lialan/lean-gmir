@@ -718,11 +718,12 @@ The new tests use named MIR regressions and Lean proofs for parallel PHIs, overf
 | `families.available_extensions`, `families.dependency` | f | Enumerate the reviewed declarations and their versioned model identities. |
 | `region_graph.opcodes`, `derived` | f | Retain the original owner and opcode through both hook passes. Refuse a lost target instruction. |
 | `profiles.base`, `resolve`, `statements`, `combine`, `dependencies`, `local_extensions` | f | Resolve validated representations and take canonical unions of declared operations from the original endpoints, covered nodes, read-only nodes and context. Check the same bindings on replay. |
+
 ## Phase 2.11 D
 
 | Function | Source | Constraint or check |
 | --- | --- | --- |
-| `families.amdgpu_gmir.project` | f | Read the opcode or intrinsic and refuse missing mode, execution, memory and integer models. |
+| `families.amdgpu_gmir.project`, `regions.Case.outcome` | f | Keep missing model reasons on the original instructions. Report the gap on a changed graph after the existing content and target checks. |
 | `region_replay.project`, `families._expansion.checked` | f, a | Match the original instruction and model in the closed registry, check the capture and apply the declared theorem once per occurrence. |
 | `families._expansion.instructions`, `obligation` | f, a | Follow the ordered read and temporary indices. The kernel checks the actual generic code against the target value on the original reads. |
 

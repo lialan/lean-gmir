@@ -315,6 +315,7 @@ def check(family, name):
             want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
             want(op.counterexample is bool(op.steps), "counterexample support requires a checked expansion")
             want(type(op.steps) is tuple and bool(op.steps) == bool(op.theorem), "missing expansion or theorem")
+            want(len(op.steps) != 1, "expansion needs a temporary to bind the model identity")
             for k, (key, indices) in enumerate(op.steps):
                 want(type(key) is str and type(indices) is tuple and
                      all(type(i) is int and 0 <= i < op.operands + k for i in indices), "invalid expansion step")

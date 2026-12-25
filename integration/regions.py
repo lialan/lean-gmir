@@ -884,7 +884,10 @@ class Case:
             return "UNSUPPORTED", gaps[0]["name"]
         if self.aliased():
             return "UNSUPPORTED", ALIAS     # The same for a value that depends on another view of its register.
-        if gap := float_env.reported(self.blocking()):
+        blocked = self.blocking()
+        if gap := next((g for g in blocked if g.startswith("target-model: ")), None):
+            return "UNSUPPORTED", gap
+        if gap := float_env.reported(blocked):
             return "UNSUPPORTED", gap
         states = [r["status"] for r in self.rows]
         if any(r["reason"] == "local-counterexample" for r in self.rows) and not any(
@@ -902,11 +905,13 @@ class Case:
             if bad := next((r for r in self.rows if r["status"] == status), None):
                 if status == "UNSUPPORTED" and bad["reason"] == region_choice.REASON:
                     # A choice can have a proof. Another gap of the function is the reason that there is none.
-                    return status, next((g for g in self.blocking() if g != region_choice.REASON), bad["reason"])
+                    return status, next((g for g in blocked if g != region_choice.REASON), bad["reason"])
                 return status, bad["reason"]
-        if blocked := self.blocking():
+        if blocked:
             # An instruction that depends on the FP environment has a name in the report, also on one side only.
             return "UNSUPPORTED", float_env.reported(blocked) or blocked[0]
+        if self.contract["semanticExtensions"]:
+            return "UNSUPPORTED", "missing-extension-composition"
         if self.old.extensions or self.new.extensions:
             return "UNSUPPORTED", "missing-extension-contract"
         if not states:

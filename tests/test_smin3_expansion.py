@@ -16,6 +16,7 @@ from mir import Unsupported
 from region_replay import project
 from test_amdgpu_gmir import AFTER, BEFORE, OP
 from test_choice_production import run_texts
+from test_region_report import replay
 from test_region_repairs import case_of
 from test_smin3 import TARGET
 
@@ -66,10 +67,32 @@ def body(width, case, target):
     return fx.number(lines, ty)
 
 
+def refusals():
+    """D07–D13 and D16. Each result is observable, including the ballot and buffer read."""
+    for op in ("FMED3", "CLAMP", "FMIN3", "FMAX3"):
+        args = "%0" if op == "CLAMP" else "%0, %1, %2"
+        yield op, "missing target floating-point mode model", "f32", [f"%3:_(f32) = G_AMDGPU_{op} {args}"]
+    wave = "missing wave execution state model"
+    yield "READANYLANE", wave, "i32", ["%3:_(i32) = G_AMDGPU_READANYLANE %0"]
+    yield "BALLOT", wave, "i32", ["%4:_(i1) = G_ICMP intpred(eq), %0(i32), %1",
+                                   "%3:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.ballot), %4(i1)"]
+    yield "BUFFER_LOAD", "missing execution and buffer memory model", "i32", [
+        "%4:_(i128) = G_MERGE_VALUES %0(i32), %1, %2, %0",
+        "%3:_(i32) = G_AMDGPU_BUFFER_LOAD %4(i128), %0(i32), %1, %2, 0, 0, 0 :: (load (s32), addrspace 8)"]
+    yield "SMED3", "no enabled extension for this operation", "i32", ["%3:_(i32) = G_AMDGPU_SMED3 %0, %1, %2"]
+
+
 def snapshots():
     for target in (False, True):
         pairs = {f"bind{case}_{w}": body(w, case, target) for w in (16, 32) for case in range(8, 14)}
+        pairs["same_smin3"] = body(32, 10, True)
         controls = {f"generic{int(wrong)}_{w}": control(w, wrong, target) for w in (16, 32) for wrong in (True, False)}
+        for op, _, ty, lines in refusals():
+            inputs = [f"%{k}:_({ty}) = COPY $vgpr{k}" for k in range(3)]
+            end = "S_ENDPGM 0, implicit $vgpr0"
+            same = [*inputs, *lines, f"$vgpr0 = COPY %3({ty})", end]
+            pairs["same_" + op] = same
+            pairs["changed_" + op] = same if target else [*inputs, f"$vgpr0 = COPY %0({ty})", end]
         yield fx.module({**pairs, **controls})
 
 
@@ -110,7 +133,7 @@ class Production(unittest.TestCase):
                             self.root / (side + ".mir"), "-o", os.devnull], check=True)
 
     def test_shared_pick_controls(self):
-        """Function checks and strict replay of generic code under ComparisonContract/v2."""
+        """Function checks and strict replay of generic code under ComparisonContract/v3."""
         for w in (16, 32):
             for k, want in enumerate(("PROVED", "REFUTED")):
                 name = f"generic{k}_{w}"
@@ -118,6 +141,34 @@ class Production(unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"))
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                  ("ACCEPTED", want, want))
+
+    def test_unsupported_changes_and_identical_programs(self):
+        """Unmodeled operations remain blockers even when both snapshots have the same graph."""
+        for op, reason, _, _ in refusals():
+            for prefix, status in (("changed_", "UNSUPPORTED"), ("same_", "NO_GMIR_CHANGE")):
+                name = prefix + op
+                with self.subTest(name=name):
+                    row, again = self.rows[name], self.again[name]
+                    self.assertEqual((row["status"], again["status"], again["claim"]["status"]),
+                                     (status, "ACCEPTED", status))
+                    self.assertIsNone(again["function"])
+                    key = "llvm.amdgcn.ballot" if op == "BALLOT" else "G_AMDGPU_" + op
+                    gap = f"target-model: {key}: {reason}"
+                    self.assertIn(gap, [g["name"] for g in row["gaps"]])
+                    if status == "UNSUPPORTED":
+                        self.assertEqual(row["reason"], gap)
+                    if op == "BUFFER_LOAD":
+                        self.assertIn("memory-effect", [g["name"] for g in row["gaps"]])
+
+    def test_strict_replay_without_certificates(self):
+        """Replay this expansion alone, without a library audit from other jobs."""
+        path, = self.root.glob("out/evidence/*-same_smin3")
+        self.assertEqual(self.rows["same_smin3"]["status"], "NO_GMIR_CHANGE")
+        self.assertEqual(self.rows["same_smin3"]["semanticExtensions"][0]["operations"], [OP])
+        self.assertEqual(json.loads((path / "instances.json").read_bytes())["instances"], [])
+        code, answer, error = replay(path)
+        self.assertEqual(code, 0, error)
+        self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
 
     def test_choice_binding(self):
         """D06. Inspect the exact choice program of each checked graph, including both occurrences of u."""
@@ -197,8 +248,12 @@ class Boundaries(unittest.TestCase):
                                           "S_MUL_U64_U32", "S_MUL_I64_I32"))):
             for name in names:
                 op = "G_INTRINSIC intrinsic(@llvm.amdgcn.ballot)," if name == "BALLOT" else "G_AMDGPU_" + name
-                with self.subTest(name=name), self.assertRaisesRegex(region_program.Unsupported, reason):
-                    project(AFTER.replace(OP, op), "min32", "new")
+                with self.subTest(name=name):
+                    _, _, graph = project(AFTER.replace(OP, op), "min32", "new")
+                    ins, = (i for i in graph.instrs if i["opKey"].startswith(op.split()[0]))
+                    self.assertIn(reason, ins["effects"]["unknowns"][0])
+                    with self.assertRaises(region_program.Unsupported):
+                        region_program.Program(graph.doc)
 
     def test_retained_effects(self):
         """D14. An unrelated memory or ordering effect survives the checked substitution."""

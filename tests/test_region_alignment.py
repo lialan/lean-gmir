@@ -95,8 +95,9 @@ class Projection(unittest.TestCase):
         self.assertEqual(*keys)
         body = fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #0", "%r")
         _, row = extract((body, fx.block("%a = G_AMDGPU_SMED3 %x, %y, #3\n%r = G_XOR %a, #1", "%r")))
+        self.assertIn("unmodeled-target-opcode", [g["name"] for g in row["gaps"]])
         self.assertEqual((row["status"], row["reason"]),
-                         ("UNSUPPORTED", "G_AMDGPU_SMED3: no enabled extension for this operation"))
+                         ("UNSUPPORTED", "target-model: G_AMDGPU_SMED3: no enabled extension for this operation"))
 
 
 class Keys(unittest.TestCase):

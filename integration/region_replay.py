@@ -159,8 +159,8 @@ def context_failure(text, capture, budget):
 class Adapter:
     """What the strict checker needs to know about GMIR. One instance serves one replay run.
 
-    Each accepted certificate and function claim uses the compiled library, so
-    the kernel rechecks the library once before the first of them.
+    Certificates, function claims and target expansions share one library
+    audit. A replay with only target expansions also needs that audit.
     """
     syntax = Syntax
     statement_failure = staticmethod(statement_failure)
@@ -179,6 +179,7 @@ class Adapter:
 
     def __init__(self):
         self.audited = False
+        self.expanded = False
 
     def audit(self):
         if not self.audited:
@@ -230,9 +231,7 @@ class Adapter:
         except (ValueError, region_program.Unsupported) as exc:
             raise BindingError(f"graph.{side}.json: {exc}") from exc
         if graph.extensions:
-            # The v2 contract cannot bind a target interpretation to a function claim.
-            manifest = evidence.read(directory, "manifest.json", "EvidenceManifest/v1")
-            demand(not manifest["functionHash"] and not manifest["refutationHash"], "missing-extension-contract")
+            self.expanded = True
         return profile, graph, raw_record(function, graph)
 
     def function_check(self, composition, graphs, jobs, contract):
@@ -443,7 +442,11 @@ def check(directory):
     if manifest["protocols"].get("graph.new.json") == f"{_selected.BLOCK}#{schema.load(_selected.BLOCK)[0]}":
         _, finish = _selected.prepare_evidence(Path(directory), Adapter())
         return finish([])
-    return core.check(directory, Adapter())
+    adapter = Adapter()
+    result = core.check(directory, adapter)
+    if adapter.expanded:
+        adapter.audit()
+    return result
 
 
 def strict(directory):
@@ -483,6 +486,9 @@ def replay_directory(directory):
         raise proof.Rejected("no region evidence below " + str(directory))
     jobs = list(dict.fromkeys(job for _, part, _ in work + statements for job in part))
     answers = dict(zip(jobs, adapter.replay(jobs) if jobs else [], strict=True))
+    # Certificate replay already audited the library if there were any jobs.
+    if adapter.expanded:
+        adapter.audit()
     for row, part, last in work:
         row.update(last([answers[job] for job in part]))
     for row, part, entry in statements:
