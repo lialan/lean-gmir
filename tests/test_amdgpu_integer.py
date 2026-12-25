@@ -40,18 +40,19 @@ class Declarations(unittest.TestCase):
         self.assertTrue(names.isdisjoint(families.listed()))
         self.assertEqual(families.available_extensions(), [families.dependency(NAME, [OP])])
         for row in CASES:
-            with self.subTest(case=row["id"]):
-                ins = row["operations"][0]
-                op = families.target_operation(ins["opcode"])
-                if row["refusal"] == "opcode":
-                    self.assertIsNone(op)
-                    continue
-                outputs = list(map(region_graph.scalar, ins["outputs"]))
-                inputs = list(map(region_graph.scalar, ins["inputs"]))
-                self.assertEqual(op.accepts(outputs, inputs), "LLT" not in (row["refusal"] or ""))
-                if op.name != OP:
-                    self.assertEqual((op.lean, op.steps, op.theorem, op.counterexample, op.supplied),
-                                     (None, (), "", False, False))
+            for index, ins in enumerate(row["operations"]):
+                with self.subTest(case=row["id"], index=index, opcode=ins["opcode"]):
+                    op = families.target_operation(ins["opcode"])
+                    if row["refusal"] == "opcode":
+                        self.assertIsNone(op)
+                        continue
+                    self.assertIsNotNone(op)
+                    outputs = list(map(region_graph.scalar, ins["outputs"]))
+                    inputs = list(map(region_graph.scalar, ins["inputs"]))
+                    self.assertEqual(op.accepts(outputs, inputs), "LLT" not in (row["refusal"] or ""))
+                    if op.name != OP:
+                        self.assertEqual((op.lean, op.steps, op.theorem, op.counterexample, op.supplied),
+                                         (None, (), "", False, False))
 
     def test_declaration_cannot_authorize_expansion(self):
         model = families.extension(NAME)

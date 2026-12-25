@@ -188,10 +188,13 @@ class Freeze(unittest.TestCase):
                     if pair["refusal"] or any(op is None or not op.lean for op in ops):
                         self.assertEqual(status, "UNSUPPORTED", key)
                         self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"), key)
-                    if refusal := pair["refusal"]:
+                    refusal = pair["refusal"]
+                    if refusal == "target":
+                        enabled = any(op is not None and op.lean for op in ops)
+                        self.assertIn("capability unavailable" if enabled else "target-mismatch", reason, key)
+                    elif refusal:
                         expected = "shape" if "LLT" in refusal else {
                             "implicit operand": "operand or effect", "flags": "flag",
-                            "target": "capability unavailable" if ops[0].lean else "target-mismatch",
                             "extension proof": "extension proof", "opcode": "unmodeled-target-opcode"}[refusal]
                         self.assertIn(expected, reason, key)
                 if status in ("PROVED", "REFUTED"):
