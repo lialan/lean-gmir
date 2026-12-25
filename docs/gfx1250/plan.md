@@ -2,7 +2,7 @@
 
 ## Package A freeze
 
-The baseline is trunk `94e40790e6559ec59116a99195c927a2c3d48e32`, with Lean 4.37.0.
+The baseline is trunk `7b4e3e34e86e1830777639bc9770ec030d608269`, with Lean 4.37.0.
 The planning reference `eca0adb5139e63c8a2c327bb6297963307541162` is absent
 from the isolated checkout, so no source diff against it is assumed. The trunk
 [Phase 2.10 record](../phase210/acceptance.md) still says CI pending.

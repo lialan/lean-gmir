@@ -1,6 +1,6 @@
 {
   "batch": "gfx1250 opcode batch",
-  "stageBase": "94e40790e6559ec59116a99195c927a2c3d48e32",
+  "stageBase": "7b4e3e34e86e1830777639bc9770ec030d608269",
   "specSHA256": "60cebff7904b36b3128abeef4eb3d96880f60a2493fc811ab7a9e2b9efc63ea1",
   "lean": "4.37.0",
   "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
@@ -21,8 +21,8 @@
       "vcsHeaderSHA256": "af00575d044f1da9fe0a23f11d3c456d4e589bf57996d1333b558bfdee69e212"
     }
   },
-  "checkerFilesSHA256": "a1e132521f41b8fc6e8ae39869e06c7210bcb122126e04e77abdee7bbf358dfc",
-  "searchSHA256": "7bbec45f6847cc8154ebbdca2868d7ec73b2103c86c7948fd497a11dae6a4b66",
+  "checkerFilesSHA256": "8d73907e474a9b549314ec1d9fc1d7ba9c2c2df8d8810d7d4a0908b7f6bff9cf",
+  "searchSHA256": "8f91557d0c7cc3a43d8ec66062584472d99c3b4cef1e7127b05b6b1918b19e8c",
   "contract": {
     "schema": "ComparisonContract/v2",
     "profile": "gmir-v1",

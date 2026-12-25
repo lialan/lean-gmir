@@ -14,7 +14,7 @@ import verdicts
 from worker import digest
 from docs.gfx1250 import capture
 
-FROZEN = "f85ba40c644fc85371a92b34b6179f207a8964b621bd7e10c91e14bfeace46ac"
+FROZEN = "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
 PASSES = {"legalizer", "amdgpu-prelegalizer-combiner", "amdgpu-postlegalizer-combiner", "amdgpu-regbank-combiner"}
 
