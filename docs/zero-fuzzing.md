@@ -11,6 +11,14 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## gfx1250 opcode batch
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `docs/gfx1250/capture.bodies`, `representation` | f | Read named functions and printed stage flags from frozen LLVM snapshots. |
+| `docs/gfx1250/capture.observed` | f | Trace explicit physical outputs through straight-line definitions and record the observed target result indices. |
+| `tests/test_gfx1250.Freeze.inventory` | f | Count changed pass pairs with a new target opcode on the output path. No concrete inputs or verifier hints are generated. |
+
 ## Phase 2.10 entry counterexamples
 
 | Function | Source | Constraint or check |

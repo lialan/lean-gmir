@@ -1,0 +1,16 @@
+---
+name: observe_mad_u64_u32_j2
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1, $vgpr2_vgpr3
+    %a:_(s32) = COPY $vgpr0
+    %b:_(s32) = COPY $vgpr1
+    %acc:_(s64) = COPY $vgpr2_vgpr3
+    %r:_(s64), %carry:_(s1) = G_AMDGPU_MAD_U64_U32 %a, %b, %acc
+    %one:_(s1) = G_CONSTANT i1 true
+    %bad:_(s1) = G_XOR %carry, %one
+    %out:_(s32) = G_ZEXT %bad
+    $vgpr0 = COPY %out
+    S_ENDPGM 0, implicit $vgpr0
+...

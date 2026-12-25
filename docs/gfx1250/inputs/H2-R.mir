@@ -1,0 +1,18 @@
+---
+name: observe_clamp_i64_i16
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0_vgpr1
+    %0:_(s64) = COPY $vgpr0_vgpr1
+    %7:_(i32), %8:_(i32) = G_UNMERGE_VALUES %0(s64)
+    %9:_(<2 x s16>) = G_AMDGPU_CVT_PK_I16_I32 %7, %8
+    %10:_(i32) = G_CONSTANT i32 -100
+    %11:_(i32) = G_CONSTANT i32 100
+    %12:_(i32) = G_BITCAST %9(<2 x s16>)
+    %13:_(i32) = G_AMDGPU_SMED3 %10, %12, %11
+    %5:_(s16) = G_TRUNC %13(i32)
+    %6:_(s32) = G_ZEXT %5(s16)
+    $vgpr0 = COPY %6(s32)
+    S_ENDPGM 0, implicit $vgpr0
+...
