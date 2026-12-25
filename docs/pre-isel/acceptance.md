@@ -71,7 +71,8 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   is G1-R at K=6107. Of the 43 duties outside the original CI check,
   12 meet their frozen outcomes and 31 fail. Require
   the full list, the specified refusal levels, both operand extension facts,
-  the MAD sum and carry, and a real pass proof for every opcode. The
+  [separate MAD sum and carry checks](limitations.md#which-target-result-reaches-the-return),
+  and a real pass proof for every opcode. The
   [local fixture check](report-H.md#reproduce-the-addendum-pass-inputs)
   reproduced all 12 real addendum pairs byte for byte. CI proved two of them.
   Only [three primary changes](limitations.md#addendum-operations-in-the-primary-benchmark)

@@ -607,6 +607,28 @@ real pass proof. None of the added prelegalizer positives proves.
 K=6152–6153 remain UNKNOWN for the two missed byte folds.
 Complete tamper, cache, cross-region and multi-output controls remain necessary.
 
+### Which target result reaches the return
+
+The [offline ledger check](report-H.md#assemble-the-release-ledger) binds
+the 164 endpoints of the 82 obligations to 117 distinct archived snapshots.
+It checks source and MIR digests, target fields, stage flags, physical input
+copies and explicit returns. Following the returns backwards with
+[capture.observed](../gfx1250/capture.py#L62-L91) identifies 111 target
+instructions on the after sides, counting each use of a fixture. Of these,
+102 have one result. The other nine have two results each.
+
+| Cases | Target instructions | Result reaching the return |
+| --- | ---: | --- |
+| J1-P, J1-R, J1-B | 3 | Result 0, the low 64 bits. J1-B uses the excluded signed MAD. |
+| J2-P, J2-R, J2-B | 3 | Result 1. P and R use s1. B changes the definition to s16. |
+| wide-P | 3 | Result 0 from each MAD contributes to the s96 product. |
+
+This explains why a proof of the wide multiply alone cannot establish the
+carry result. The archive check establishes structural dependencies only.
+The comparison still needs both live-in and observation bindings from the
+actual v3 contract and the function evidence. All seven rows above missed
+their frozen outcomes or refusal scopes in both runs.
+
 ### Real addendum captures
 
 The [matrix recapture loop](../../tests/test_gfx1250.py#L155-L161) selects
@@ -623,10 +645,8 @@ The last column gives function outcomes from run 51815135920 only.
 | Legalizer | wide-P | Three 32-bit words of the s96 product | UNSUPPORTED |
 
 In `wide-P` the three MADs define result pairs `%10,%11`, `%20,%21` and
-`%22,%23`. Only the first result of each reaches the return. The three
-directed positives H1-P, J1-P and J2-P use `none` on both sides.
-In particular [J2-P](../gfx1250/inputs/J2-P.mir) returns the zero-extended
-second result. A proof of the real wide multiply would leave that duty open.
+`%22,%23`. The three directed positives H1-P, J1-P and
+[J2-P](../gfx1250/inputs/J2-P.mir) use `none` on both sides.
 
 For G1–G8 inspect both returned nestings. The [integer family](../../integration/families/_amdgpu_integer.py)
 has an expansion for SMIN3. SMAX3, UMIN3, UMAX3 and the packed conversion have
@@ -711,7 +731,12 @@ below are separate from both maxima.
 ## Failed regression and missing evidence
 
 [Job 160218305828](https://github.com/lialan/lean-gmir/actions/runs/51815135920/job/160218305828)
-ran all 37 groups. `g02-test_phase211-legalizer-heavy` failed.
+ran all 37 groups assigned to shard 2 in 3,166 seconds with no group reuse.
+The log reports 36 successful groups and one failure in
+`g02-test_phase211-legalizer-heavy` after 1,536 seconds.
+The successful groups include `g12-test_amdgpu_ubyte-0` (eight tests)
+and `g02-test_smin3-0` (three tests). These group results cover neither
+the entire matrix nor all expanded C obligations.
 In the workflow environment on the measured commit, reproduce the comparison in CI with
 
 ```bash
@@ -720,7 +745,11 @@ PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_phase211
 
 The [Phase 2.11 comparison](../phase211/acceptance.md#historical-comparisons)
 uses its own two [pinned products](../phase211/baseline.json) and cold and warm caches.
-Both forward comparisons flagged the same two functions in both modes.
+The final assertion lists each of the two forward verdict changes four
+times, once per baseline and cache mode, plus one sustained increase.
+Count two affected functions across those eight messages. For each load,
+match the job and function below followed by
+`/new_refines_old/UNSUPPORTED/UNKNOWN` in the job log.
 The Pre-ISel tables independently show UNSUPPORTED (`unmodeled-multi-result`)
 becoming UNKNOWN (`memory: block 0 has no proof with these rules`).
 

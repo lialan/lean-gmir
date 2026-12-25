@@ -1376,6 +1376,11 @@
   },
   "expandedOpcodeBatch": {
     "state": "FAIL",
+    "frozenFixtures": {
+      "distinctSnapshots": 117,
+      "afterTargetInstructions": 111,
+      "secondResultOnly": 3
+    },
     "primaryChangesWithAddendumOpcodes": {
       "distinctRows": 17,
       "bothObservationLists": [2614, 3656, 3657],
@@ -1527,6 +1532,15 @@
   },
   "regression": {
     "job": "160218305828",
+    "shard": {
+      "index": 2,
+      "groupsRun": 37,
+      "groupsReused": 0,
+      "groupsPassed": 36,
+      "elapsedSeconds": 3166,
+      "failedGroup": "g02-test_phase211-legalizer-heavy",
+      "failedGroupSeconds": 1536
+    },
     "test": "test_phase211.Legalizer.test_workloads",
     "unexplained": [
       {

@@ -11,16 +11,19 @@ The [inventory check](../../tests/test_coverage.py) permits one benchmark
 inventory in the repository. Export the verified release record under the
 artifact name `coverage.json` without overwriting that inventory.
 This offline check recomputes the four shortfalls from the frozen memberships
-and the reported function decisions. It also checks verdict and scope against
-all 82 opcode expectations, including the six noncomparable controls.
+and the reported function decisions. For all 82 opcode expectations it checks
+both reported outcomes, including the refusal diagnostics and replay levels.
+It follows the printed returns in the archived MIR to the target results.
+This checks the frozen fixtures, including the six noncomparable controls.
 It can reproduce the failed criteria without access to CI. It cannot establish
 the missing baseline, check raw proofs or approve a release.
 
 ```bash
 python3.13 -B -S - <<'PY'
 from hashlib import sha256
-import csv, json, lzma
+import csv, json, lzma, re, tarfile
 from pathlib import Path
+from docs.gfx1250 import capture
 
 docs = Path("docs/pre-isel")
 raw = (docs / "results-H.json").read_bytes()
@@ -50,6 +53,14 @@ with (docs / "functions-H.tsv").open() as stream:
 cases = json.loads(Path(a["opcodeExpectations"]).read_bytes())
 duties = {(f"opcode-{group}", c["id"]): c for group in ("cases", "companions") for c in cases[group]}
 assert len(duties) == 82
+batch = h["expandedOpcodeBatch"]
+archive = capture.DOCS / "snapshots.tar.xz"
+assert capture.sha(archive.read_bytes()) == cases["archiveSHA256"]
+names = {c[side] for c in duties.values() for side in ("before", "after")}
+with tarfile.open(archive) as files:
+    snapshots = {name: files.extractfile(name + ".mir").read() for name in names}
+assert len(set(snapshots.values())) == len(names) == batch["frozenFixtures"]["distinctSnapshots"]
+targets = []
 failed = set()
 primary = []
 for k, (src, r) in enumerate(zip(frozen, rows, strict=True)):
@@ -66,11 +77,40 @@ for k, (src, r) in enumerate(zip(frozen, rows, strict=True)):
     if src["population"] in ("opcode-cases", "opcode-companions"):
         case = duties.pop((src["population"], src["origin"]))
         assert case["expected"] == src["expected"] == r["expected"]
+        for j, side in enumerate(("before", "after")):
+            recipe = cases["snapshots"][case[side]]
+            data = snapshots[case[side]]
+            assert capture.sha(Path(recipe["input"]).read_bytes()) == recipe["inputSHA256"]
+            assert capture.sha(data) == recipe["sha256"] == src["inputSHA256"][j]
+            assert capture.representation(data) == recipe["representation"] == src[side]["representation"]
+            assert [arg.split("=", 1)[1] for arg in recipe["target"]] == [
+                src[side][key] for key in ("triple", "cpu", "features")]
+            body = capture.bodies(data)[case["function"]]
+            live, = re.findall(r"liveins: (.*)", body)
+            assert re.findall(r"\$\w+", live) == [i["inputs"][0] for i in src[side]["instructions"]
+                                                 if i["opcode"] == "COPY" and i["inputs"][0].startswith("$")]
+            facts = capture.observed(body)
+            assert facts["observations"] == case["observations"]
+            if side == "after":
+                assert facts["operations"] == case["operations"]
+                targets.extend(facts["operations"])
+        assert (r["postG"], r["postGScope"], r["postGReplay"], r["postGFirstBlocker"]) == (
+            r["postClose"], r["scope"], r["replay"], r["firstBlocker"])
+        assert r["replay"] == ("REPLAY_REJECTED" if r["scope"] == "-" else "ACCEPTED")
+        refusal = case["refusal"]
+        if refusal:
+            reasons = ("unsupported operand shape",) if "LLT" in refusal else {
+                "target": ("capability unavailable", "target-mismatch"), "implicit operand": ("operand or effect",),
+                "flags": ("unmodeled flag",), "extension proof": ("extension proof required for both operands",),
+                "opcode": ("unmodeled-target-opcode",)}[refusal]
+            assert any(reason in r["firstBlocker"] for reason in reasons)
         match = (r["postClose"], r["scope"]) == (case["expected"], case["scope"] or "-")
         assert r["opcodeDuty"] == ("PASS" if match else "FAIL")
         if not match:
             failed.add(case["id"])
-batch = h["expandedOpcodeBatch"]
+assert len(targets) == batch["frozenFixtures"]["afterTargetInstructions"]
+assert all(op["observedResults"] for op in targets)
+assert sum(op["observedResults"] == [1] for op in targets) == batch["frozenFixtures"]["secondResultOnly"]
 assert not duties and failed == set(batch["missingDecisions"] + batch["boundaryScopeMismatches"])
 assert len(failed) == 31 and batch["state"] == "FAIL"
 for name, percent in a["targetPercent"].items():
