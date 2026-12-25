@@ -851,7 +851,7 @@ def pointers(text, name, other=None):
     return machine or None
 
 
-def build_profile(function, snapshot_text, name, compiler):
+def build_profile(function, snapshot_text, name, compiler, *, selected=False):
     """Describe one side. Missing required fields are errors, never defaults.
 
     The machine is the description that target.describe reads from the module
@@ -860,7 +860,7 @@ def build_profile(function, snapshot_text, name, compiler):
     profile. An IR function without target attributes states that no CPU was
     selected.
     """
-    representation = profiles.representation(flags_of(function))
+    representation = profiles.representation(flags_of(function), selected=selected)
     target, problem = embedded_target(snapshot_text)
     if target is None:
         raise Unsupported("target-unknown: " + problem)

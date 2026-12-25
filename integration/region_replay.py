@@ -12,6 +12,7 @@ import float_env
 import proof
 import region_pointer
 import verdict
+from families import _selected
 from family import Source
 from mir import Invalid, Unsupported, partial_text, read_rewrite, require_formats
 from region_graph import Syntax, architecture, build_graph, build_profile, derived, flags_of, opcodes, read_functions
@@ -305,7 +306,9 @@ def check_index(directory):
             demand(x["semanticKey"] == function_key(request, graphs), where + ".semanticKey")
             if (x.get("reason") or "").partition(":")[0] == "nondeterministic-value":
                 demand(x["reason"] == float_env.unresolved(graphs), where + ".reason")
-            same = len({content_digest(dict(g, side="")) for g in graphs.values()}) == 1
+            # A selected block has a direct function proof even for an identity mapping.
+            same = graphs["new"]["schema"] != _selected.BLOCK and len({
+                content_digest(dict(g, side="")) for g in graphs.values()}) == 1
             hidden = same and contract.hidden_change(request, graphs.values())
             demand((x["status"] == "NO_GMIR_CHANGE") == (same and not hidden), where + ".status")
             if hidden:
@@ -380,6 +383,10 @@ def prepare_statement(directory, manifest):
 
 
 def check(directory):
+    manifest = evidence.read(directory, "manifest.json", "EvidenceManifest/v1")
+    if manifest["protocols"].get("graph.new.json") == _selected.BLOCK + "#1":
+        _, finish = _selected.prepare_evidence(Path(directory), Adapter())
+        return finish([])
     return core.check(directory, Adapter())
 
 
@@ -407,6 +414,8 @@ def replay_directory(directory):
             elif manifest.get("contractHash") is None:
                 check_unbound(path, manifest)
                 row.update(status="NO_EVIDENCE", reason="no region evidence was produced")
+            elif manifest["protocols"].get("graph.new.json") == _selected.BLOCK + "#1":
+                work.append((row, *_selected.prepare_evidence(path, adapter)))
             else:
                 work.append((row, *core.prepare(path, adapter)))
         except (BindingError, ValueError) as exc:

@@ -1,0 +1,182 @@
+{
+  "phase": "2.10",
+  "planSHA256": "62ad3a1ab9be45a7cc6c61b1eeb2c92a46b77e6842b5886a6ae75c38c6c206d2",
+  "idScheme": "210-L followed by the original plan line number",
+  "states": {
+    "pending": "No evidence recorded here",
+    "prepared": "Partial evidence only. Product acceptance remains open.",
+    "checked": "The stated row was checked."
+  },
+  "rows": [
+    {
+      "id": "210-L19",
+      "owner": "F",
+      "subject": "Machine interface and cross-layer refinement",
+      "state": "prepared",
+      "evidence": [
+        "docs/phase210/machine.md",
+        "tests/machine/IsaBridge.lean#lowering",
+        "tests/test_machine_add.py",
+        "integration/regions.py#Case",
+        "integration/region_replay.py#replay_directory",
+        "tests/test_selected.py"
+      ],
+      "expected": "One real instruction with mapping, EXEC and side effects"
+    },
+    {
+      "id": "210-L56",
+      "owner": "F",
+      "subject": "GMIR to Machine",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/GMIRToMachine.lean#add_refines",
+        "tests/machine/Add.lean#captured",
+        "GMIR/Machine/Selected.lean#lower",
+        "integration/gisel.py#queue_pair",
+        "tests/test_selected.py#test_lowering"
+      ],
+      "expected": "GMIR to Machine via ABI and register mapping"
+    },
+    {
+      "id": "210-L57",
+      "owner": "F",
+      "subject": "Machine to Machine",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Renaming.lean#rename",
+        "tests/machine/Add.lean#wrongOutput",
+        "GMIR/Machine/Selected.lean#Preserved",
+        "tests/test_selected.py#test_rename_and_wrong_output"
+      ],
+      "expected": "Machine to Machine with observable state and effects"
+    },
+    {
+      "id": "210-L68",
+      "owner": "F",
+      "subject": "Integer operations and shifts",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/GMIRToMachine.lean#gAdd_expr",
+        "GMIR/Machine/Arithmetic.lean#Add.active",
+        "GMIR/Machine/Selected.lean#step",
+        "integration/families/_selected.py#decode",
+        "tests/test_selected.py#test_unsupported"
+      ],
+      "expected": "Instruction-specific integers and shifts"
+    },
+    {
+      "id": "210-L71",
+      "owner": "F",
+      "subject": "EXEC, VCC and SCC",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Arithmetic.lean#Add.frame",
+        "tests/machine/IsaBridge.lean#agrees",
+        "GMIR/Machine/Selected.lean#Code.run",
+        "tests/test_selected.py#test_clobber",
+        "tests/test_selected.py#test_decoder_gaps"
+      ],
+      "expected": "Model supported implicit uses and definitions of EXEC, VCC and SCC"
+    },
+    {
+      "id": "210-L79",
+      "owner": "F",
+      "subject": "BehaviorRefines",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Observation.lean#block_iff",
+        "GMIR/Bridge/GMIRToMachine.lean#Refines",
+        "region-core/lean/RegionCore/Behavior.lean#BehaviorRefines",
+        "GMIR/Machine/Selected.lean#Lowering",
+        "GMIR/Machine/Selected.lean#Preserved"
+      ],
+      "expected": "Keep the behavior relation"
+    },
+    {
+      "id": "210-L84",
+      "owner": "F",
+      "subject": "Selected MIR adapter",
+      "state": "prepared",
+      "evidence": [
+        "integration/families/_selected.py#project",
+        "region-core/schema/BoundaryBlock.v1.json",
+        "tests/test_selected.py#test_lowering"
+      ]
+    },
+    {
+      "id": "210-L87",
+      "owner": "F",
+      "subject": "Target compatibility",
+      "state": "prepared",
+      "evidence": [
+        "integration/families/_selected.py#prepare",
+        "region-core/python/region_core/profiles.py#resolve",
+        "tests/test_selected.py#test_resealed_gmir",
+        "tests/test_selected.py#test_resealed_domain"
+      ]
+    },
+    {
+      "id": "210-L268",
+      "owner": "F",
+      "subject": "VGPR mapping",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Bridge/RegisterMapping.lean",
+        "GMIR/Bridge/GMIRToMachine.lean#coverage",
+        "GMIR/Bridge/GMIRToMachine.lean#targetCoverage",
+        "tests/machine/Add.lean#abi",
+        "integration/families/_selected.py#decode",
+        "GMIR/Machine/Selected.lean#mapping",
+        "tests/test_selected.py#test_rename_and_wrong_output"
+      ],
+      "expected": "Map inputs and logical outputs independently of temporary names"
+    },
+    {
+      "id": "210-L269",
+      "owner": "F",
+      "subject": "All EXEC masks and effects",
+      "state": "prepared",
+      "evidence": [
+        "GMIR/Machine/Arithmetic.lean",
+        "GMIR/Bridge/MemoryMapping.lean",
+        "tests/machine/IsaBridge.lean#everyMask",
+        "tests/machine/IsaBridge.lean#agrees",
+        "GMIR/Machine/Selected.lean#source_eq",
+        "tests/test_selected.py#test_inactive"
+      ],
+      "expected": "Prove active and inactive add behavior and other observable effects"
+    },
+    {
+      "id": "210-L270",
+      "owner": "F",
+      "subject": "Wrong mapping, clobber and gaps",
+      "state": "prepared",
+      "evidence": [
+        "tests/machine/Add.lean#wrongOperand",
+        "tests/machine/Add.lean#changedInactive",
+        "tests/machine/Add.lean#extraClobber",
+        "GMIR/Machine/SemanticProfile.lean#resolve",
+        "integration/symbolic_selected.py#query",
+        "GMIR/Machine/Selected.lean#wrongLowering",
+        "tests/test_selected.py#test_operand",
+        "tests/test_selected.py#test_inactive",
+        "tests/test_selected.py#test_clobber",
+        "tests/test_selected.py#test_decoder_gaps"
+      ],
+      "expected": "Refute wrong operands, inactive writes and clobbers or refuse missing semantics"
+    },
+    {
+      "id": "210-L271",
+      "owner": "F",
+      "subject": "Machine renaming and output bug",
+      "state": "prepared",
+      "evidence": [
+        "tests/machine/Add.lean#renamed",
+        "tests/machine/Add.lean#wrongOutput",
+        "GMIR/Machine/Selected.lean#wrong",
+        "tests/test_selected.py#test_rename_and_wrong_output"
+      ],
+      "expected": "Prove temporary renaming and refute observable output error on machine code"
+    }
+  ]
+}

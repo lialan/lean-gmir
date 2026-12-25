@@ -177,6 +177,13 @@ def cuts(args, text, hints=()):
     return ["legalizer", bank]
 
 
+SELECTED_STAGE = 3   # The three earlier stages are generic, legalized and bank-selected.
+
+
+def has_selected(*parts):
+    return any(part and part[1] == SELECTED_STAGE for part in parts)
+
+
 def staged(lines, function, cut):
     """Check snapshot properties and the stage promised by the pipeline cut."""
     from region_graph import flags_of
@@ -184,10 +191,12 @@ def staged(lines, function, cut):
     from region_core.canon import RegionError
     flags = flags_of(function)
     try:
-        profiles.representation(flags)
+        profiles.representation(flags, selected=flags["selected"] is True)
     except RegionError:
         return None
     passes = cut.partition("=")[2].split(",")
+    if flags["selected"]:
+        return (lines, SELECTED_STAGE) if lines else None
     if "instruction-select" in passes or ("legalizer" in passes and not flags["legalized"]):
         return None
     return (lines, int(flags["legalized"]) + int(flags["regBankSelected"])) if lines else None
@@ -442,19 +451,23 @@ def dump_functions(text):
 
 
 def diff(args):
+    from region_core import profiles
     base, a = snapshot(args.before)
     head, b = snapshot(args.after)
-    require(same_target((base, head), (a, b)), "incompatible targets")
     left, right = map(dump_functions, (base, head))
+    machine = getattr(args, "semantic_profile", "auto") in profiles.SELECTED
+    names = left.keys() | right.keys()
+    selected = all(has_selected(left.get(n), right.get(n)) for n in names)
+    require(same_target((base, head), (a, b)) or machine or selected, "incompatible targets")
     a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
     require(left and right, "expected LLVM MIR dumps")
     directory = output_dir(args)
     cache, results = {}, {}
-    report = dict(base=a, head=b, functions=results, forwardOnly=args.forward)
+    report = dict(base=a, head=b, functions=results, forwardOnly=args.forward or machine or selected)
     batch = region_batch(directory, args)
-    for name in sorted(left.keys() | right.keys()):
+    for name in sorted(names):
         queue_pair(batch, name, left.get(name), right.get(name), a, b, (base, head), results,
-                   args.before.name, args.diff_only, args.forward)
+                   args.before.name, args.diff_only, args.forward or machine)
     finish(batch, report, cache)
     return save(directory, report, cache)
 
@@ -463,7 +476,7 @@ def queue_pair(batch, name, left, right, a, b, texts, results, source, diff_only
                snapshots=("base.before", "base.after")):
     """Queue one or both directions. Each comparison names its own old and new snapshot."""
     old, new = snapshots
-    if forward or diff_only or not left or not right:
+    if forward or diff_only or not left or not right or has_selected(left, right):
         forward_row(batch, name, left, right, a, b, texts, results, source=source, diff_only=diff_only,
                     comparison=f"{new}_refines_{old}")
         return
@@ -487,8 +500,9 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
     from regions import pairing
     key = key or name
     results[key] = None
+    from region_core import profiles
+    selected = has_selected(left, right)
     if not left or not right:
-        from region_core import profiles
         from region_graph import flags_of, read_functions
         reason = "missing function or body in snapshot"
         for side, part, text in zip(("source", "target"), (left, right), texts):
@@ -497,14 +511,22 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
             try:
                 function = read_functions(text).get(name)
                 if function:
-                    profiles.representation(flags_of(function))
+                    flags = flags_of(function)
+                    selected |= batch.requested == "auto" and flags["selected"] is True
+                    profiles.representation(flags)
                     reason = "missing body or incompatible pipeline stage"
             except ValueError as exc:
                 reason = f"{side}: {exc}"
                 break
-        results[key] = dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right), reason=reason)
+        status = "UNSUPPORTED" if batch.requested in profiles.SELECTED or selected else "NO_COMPARABLE_GMIR"
+        results[key] = dict(status=status, base=bool(left), head=bool(right), reason=reason)
         return
     if diff_only:
+        if selected or batch.requested in profiles.SELECTED:
+            kind = "machine" if has_selected(left) else "gmir-to-machine"
+            if not has_selected(right) or batch.requested not in ("auto", kind):
+                results[key] = dict(status="UNSUPPORTED", reason="incompatible selection stages")
+                return
         # Each side is (lines, pass stage). The stage alone is not a change of the function.
         results[key] = dict(status="GMIR_CHANGE" if left[0] != right[0] else "NO_GMIR_CHANGE")
         return
@@ -515,7 +537,8 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
                 pairing=pairing(name, source=source), source="supplied",
                 snapshots={k: dict(sha256=h) for k, h in zip(reversed(comparison.split("_refines_")), hashes)},
                 pair=dict(status="not-run", checks={}), structural=structural_checks(*texts, name))
-    batch.add(texts, name, capture, comparison, lambda row: results.update({key: row}), limit)
+    batch.add(texts, name, capture, comparison, lambda row: results.update({key: row}), limit,
+              selected=selected)
 
 
 def finish(batch, report, cache):

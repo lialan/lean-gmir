@@ -1,0 +1,188 @@
+"""Phase 2.10.5. Real LLVM instruction selection, function claims and strict replay."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import proof
+import region_replay
+from families import _selected
+from region_core import evidence, schema
+from region_core.canon import canonical, digest
+from test_machine_add import INPUT, ARGS, RETURN
+from test_regions import gmir
+from test_region_replay import edit
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def capture(stop):
+    return subprocess.check_output([fx.LLC, *ARGS, "-stop-after=" + stop, INPUT, "-o", "-"], text=True)
+
+
+@fx.real_library_check
+class Production(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.generic = capture("legalizer")
+        cls.selected = capture("instruction-select")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_machine_theorems(self):
+        subprocess.run(["lake", "env", "lean", "tests/machine/Add.lean"], cwd=fx.ROOT, check=True)
+
+    def compare(self, name, before, after, profile, expected):
+        paths = [self.root / f"{name}-{side}.mir" for side in ("old", "new")]
+        for path, text in zip(paths, (before, after)):
+            path.write_text(text)
+            run = subprocess.run([fx.LLC, "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs",
+                                  "-o", os.devnull, path], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        out = self.root / name
+        run = gmir("diff", *paths, "--semantic-profile", profile, "--output", out)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        report = read(out / "report.json")
+        row, = report["functions"].values()
+        self.assertTrue(report["forwardOnly"])
+        self.assertNotIn("reverse", row)
+        self.assertEqual(row["status"], expected, row.get("reason"))
+        if expected == "UNSUPPORTED":
+            self.assertTrue(row["reason"])
+            return row
+        self.assertEqual(row["scope"], "Function")
+        self.assertEqual(report["summary"]["attempted"], 1)
+        replay, = region_replay.strict(out)["manifests"]
+        self.assertEqual(replay["function"], row["function"])
+        path, = (out / "evidence").iterdir()
+        contract = schema.check(read(path / "contract.json"), "ComparisonContract/v2")
+        self.assertEqual(row["contractHash"], digest(contract))
+        self.assertEqual(row["machines"]["new"]["waveSize"], 32)
+        self.assertIn("arbitrary defined bits", row["assumptions"][0])
+        for key in ("source", "target", "direction", "contractHash", "entry", "admissible", "observations"):
+            self.assertEqual(replay[key], row[key])
+        return path, row
+
+    def test_inactive(self):
+        after = self.selected.replace(RETURN, "$vgpr2 = V_WRITELANE_B32 0, 7, $vgpr2\n    " + RETURN)
+        _, row = self.compare("inactive", self.generic, after, "gmir-to-machine", "REFUTED")
+        inputs = row["function"]["inputs"]
+        self.assertEqual((inputs["register"], inputs["lane"]), (2, 7))
+        self.assertFalse(inputs["$exec"] & (1 << 7))
+        self.assertNotEqual(inputs["$vgpr2"], 0)
+
+    def test_lowering(self):
+        path, row = self.compare("lower", self.generic, self.selected, "gmir-to-machine", "PROVED")
+        self.assertEqual(row["semanticProfile"], "gmir-to-machine-v1")
+        self.assertEqual(row["source"]["representation"]["kind"], "gmir")
+        self.assertEqual(row["target"]["representation"]["kind"], "selected-mir")
+        self.assertEqual(row["machines"]["new"]["targetId"], "amdgcn-amd-amdhsa/gfx1250")
+        self.assertIn("%10:vgpr_32 = V_ADD_U32_e64 %0, %1, 0, implicit $exec", self.selected)
+        for side in ("old", "new"):
+            block = read(path / f"graph.{side}.json")
+            self.assertEqual(block["inputs"], {"%0": 0, "%1": 1})
+            self.assertEqual(block["outputs"]["$vgpr2"], "%10")
+            self.assertEqual(block["code"], [2, 0, 1])
+        _, auto = self.compare("auto", self.generic, self.selected, "auto", "PROVED")
+        self.assertEqual(auto["contractHash"], row["contractHash"])
+
+    def test_operand(self):
+        after = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
+        path, row = self.compare("operand", self.generic, after, "gmir-to-machine", "REFUTED")
+        inputs = row["function"]["inputs"]
+        self.assertNotEqual(inputs["$vgpr0"], inputs["$vgpr1"])
+        self.assertTrue(inputs["$exec"] & (1 << inputs["lane"]))
+        edit(path, "refutation.json", lambda d: d["inputs"].update({"$exec": 0}))
+        reseal(path)
+        with self.assertRaisesRegex(proof.Rejected, "Lean rejected selected block"):
+            region_replay.strict(path)
+
+    def test_clobber(self):
+        after = self.selected.replace(RETURN, "S_CMP_EQ_U32 0, 0, implicit-def $scc\n    " + RETURN)
+        _, row = self.compare("scc", self.generic, after, "gmir-to-machine", "REFUTED")
+        self.assertEqual(row["function"]["inputs"]["$scc"], 0)
+
+    def test_rename_and_wrong_output(self):
+        head, body = self.selected.split("body:")
+        # Exchange the entry temporary and the sum, both of class vgpr_32.
+        renamed = head + "body:" + re.sub(r"%(0|10)\b", lambda m: "%10" if m[1] == "0" else "%0", body)
+        path, row = self.compare("rename", self.selected, renamed, "machine", "PROVED")
+        self.assertEqual(row["semanticProfile"], "machine-v1")
+        self.assertEqual(read(path / "graph.new.json")["outputs"]["$vgpr2"], "%0")
+        wrong = renamed.replace("V_ADD_U32_e64 %10, %1,", "V_ADD_U32_e64 %1, %1,")
+        _, bad = self.compare("wrong", self.selected, wrong, "machine", "REFUTED")
+        self.assertIn("¬ GMIR.Machine.Selected.Preserved", bad["function"]["theorem"])
+        self.assertEqual(bad["function"]["inputs"]["register"], 2)
+
+    def test_unsupported(self):
+        sub = self.selected.replace("V_ADD_U32_e64", "V_SUB_U32_e64")
+        row = self.compare("sub", self.generic, sub, "auto", "UNSUPPORTED")
+        self.assertIn("V_SUB_U32_e64", row["reason"])
+        self.compare("back", self.selected, self.generic, "auto", "UNSUPPORTED")
+        self.compare("both", self.selected, self.selected, "gmir-to-machine", "UNSUPPORTED")
+        self.compare("mixed", self.generic, self.selected, "machine", "UNSUPPORTED")
+        self.compare("generic", self.generic, self.generic, "machine", "UNSUPPORTED")
+        self.compare("old", self.generic, self.selected, "gmir-v1", "UNSUPPORTED")
+
+    def test_decoder_gaps(self):
+        # Reader-only negatives include malformed MIR. No product verdict is requested.
+        for old, new, reason in (
+            (", implicit $exec", "", "implicit"),
+            ("implicit $exec", "implicit $exec, implicit-def $vcc", "implicit"),
+            ("%0, %1, 0, implicit", "%0, %1, 1, implicit", "operands"),
+            ("%0, %1, 0, implicit", "undef %0, undef %0, 0, implicit", "operands"),
+            ("%0, %1, 0, implicit", "%0, %3, 0, implicit", "SSA mapping"),
+            ("id: 0, class: vgpr_32", "id: 0, class: sgpr_32", "register class"),
+            ("gfx1250", "gfx1200", "target"),
+            ("selected:        true", "selected:        false", "operands"),
+            (RETURN, "S_BARRIER\n    " + RETURN, "S_BARRIER"),
+        ):
+            with self.subTest(change=new), self.assertRaisesRegex(ValueError, reason):
+                _selected.project(self.selected.replace(old, new), "sum", "new", None)
+
+    def test_resealed_gmir(self):
+        original = fx.FROZEN / "chain-n10"
+        pair = [original / f"{side}.mir" for side in ("before", "after")]
+        for path in pair:
+            subprocess.run([fx.LLC, "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs",
+                            "-o", os.devnull, path], check=True)
+        out = self.root / "generic"
+        run = gmir("diff", *pair, "--forward", "--output", out)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        generic, = out.glob("evidence/*/function.json")
+        self.assertIn("GMIR.Program.", read(generic)["theorem"])
+        path, _ = self.compare("machine", self.selected, self.selected, "machine", "PROVED")
+        # Rebind the genuine GMIR theorem to the selected graphs and contract.
+        original = read(path / "function.json")
+        forged = read(generic)
+        forged.update({k: original[k] for k in ("composition", "contractHash", "graphs", "programs")})
+        evidence.write(path, "function.json", forged)
+        reseal(path)
+        self.assertEqual(read(path / "manifest.json")["functionHash"], digest(forged))
+        with self.assertRaisesRegex(proof.Rejected, "different selected certificate"):
+            region_replay.strict(path)
+
+    def test_resealed_domain(self):
+        path, _ = self.compare("lower", self.generic, self.selected, "gmir-to-machine", "PROVED")
+        edit(path, "contract.json", lambda d: d["admissible"]["and"].clear())
+        edit(path, "function.json", lambda d: d.update(contractHash=digest(read(path / "contract.json"))))
+        reseal(path)
+        with self.assertRaisesRegex(proof.Rejected, "contract.json.*differs from snapshot"):
+            region_replay.strict(path)
+
+
+def reseal(path):
+    old = read(path / "manifest.json")
+    files = {k: read(path / k) for k in old["protocols"]}
+    sealed = evidence.manifest(files, [], [], search_deps=old["searchDeps"], checker_deps=old["checkerDeps"],
+                               used_budget=old["budget"], trust=old["trust"], identity=old["identity"])
+    (path / "manifest.json").write_bytes(canonical(sealed) + b"\n")

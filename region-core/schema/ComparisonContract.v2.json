@@ -116,7 +116,8 @@
      },
      "statements": {
       "enum": [
-       "target-independent"
+       "target-independent",
+       "target-specific"
       ]
      },
      "status": {

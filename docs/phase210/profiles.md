@@ -3,9 +3,8 @@
 The stage base is `4153147ce438120a1e90705fca010c16c93646a9`.
 The [ledger](ledger.json) uses the line numbers of the 2026-12-24 assignment.
 Each data row and checkbox has one owner. Checks for A cover the GMIR pair
-below and await the driver's review and gate. The [Machine proofs](machine.md)
-for register mapping, implicit state, EXEC and renaming remain standalone.
-Their evidence is recorded as preparation for F. The [packing cases](packing.md)
+below and await the driver's review and gate. [Stage F](machine.md)
+adds the directed `gmir-to-machine` and `machine` profiles for selected SSA MIR. The [packing cases](packing.md)
 retain their expected verdicts for C.
 
 ## Comparing snapshots
@@ -28,7 +27,7 @@ Standalone rewrite commands retain their existing statement protocol.
 | ComparisonContract | `contract.json` binds the entry mapping, admissibility, ordered observations, events, relation, conclusion, execution scope, model versions, graphs and any memory and placement premises. `targetCompatibility` carries the previous compatibility result. |
 | Proof fragment | `fragment` describes expression, acyclic CFG or loop structure and the presence of a memory part. Partitioning, solver budget and loop strategy cannot select an entry policy or change the observation. |
 
-The reviewed pair consists of two SSA GMIR snapshots before selection. Each
+The `gmir-v1` pair consists of two SSA GMIR snapshots before selection. Each
 can be before legalization, legalized, or legalized with register banks.
 Bank assignment does not change generic instruction semantics. Missing flags,
 bank selection without legalization, non-SSA, selected and failed selection

@@ -146,7 +146,7 @@ class Profiles(unittest.TestCase):
             _, row, _ = self.compare(name, "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
             self.assertEqual(row["status"], "NO_COMPARABLE_GMIR")
             self.assertIn(name, row["reason"])
-        with self.assertRaisesRegex(RegionError, "unsupported semantic profile"):
+        with self.assertRaisesRegex(RegionError, "expected two representations"):
             profiles.resolve([], False, "machine")
 
     def test_cache_across_stages(self):

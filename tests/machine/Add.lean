@@ -1,5 +1,4 @@
-import GMIR.Bridge.GMIRToMachine
-import GMIR.Machine.Renaming
+import GMIR.Machine.Selected
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
@@ -79,6 +78,7 @@ theorem wrongOutput : ¬ Preserves 3 4 (chain inst 3) wrongChain := by
 open Lean in
 run_cmd do
   for name in [``Add.active, ``Add.inactive, ``Add.frame, ``gAdd_expr, ``coverage, ``targetCoverage, ``inhabitedEntry,
+      ``Selected.source_eq, ``Selected.lower, ``Selected.wrongLowering, ``Selected.preserve, ``Selected.wrong,
       ``captured, ``renamed, ``wrongOperand, ``changedInactive, ``extraClobber, ``wrongOutput] do
     let axioms ← collectAxioms name
     for ax in axioms do

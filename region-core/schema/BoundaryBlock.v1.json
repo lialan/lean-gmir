@@ -1,0 +1,17 @@
+{
+ "body": {
+  "object": {
+   "code": {"list": "int"},
+   "inputs": {"map": "int"},
+   "instrs": {"list": {"object": {"text": "str"}}},
+   "outputs": {"map": "str"},
+   "profileRef": "str",
+   "rawDigest": "str",
+   "returns": {"list": "int"},
+   "side": {"enum": ["old", "new"]}
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "BoundaryBlock/v1"
+}

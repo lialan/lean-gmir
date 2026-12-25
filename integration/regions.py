@@ -27,6 +27,7 @@ import region_plan
 import region_program
 import region_rank
 from dependencies import search_digest
+from families import _selected
 from mir import Invalid, Unsupported, header
 from region_graph import Syntax
 from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
@@ -139,7 +140,7 @@ def line_seeds(before, after, trusted):
 class Case:
     """One function of one pass instance, from raw text to evidence files."""
 
-    def __init__(self, texts, name, capture, comparison, used_budget, clock, requested="auto"):
+    def __init__(self, texts, name, capture, comparison, used_budget, clock, requested="auto", selected=False):
         self.texts, self.name, self.capture, self.comparison = texts, name, capture, comparison
         self.budget, self.clock = used_budget, clock
         self.reason, self.problem = None, "UNSUPPORTED"
@@ -153,6 +154,7 @@ class Case:
         self.plan = None
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
         self.unchanged = False
+        self.selected = selected or requested in profiles.SELECTED
         try:
             self.prepare(requested)
         except (Invalid, InvalidProgram) as exc:
@@ -163,6 +165,16 @@ class Case:
 
     def prepare(self, requested):
         clock = self.clock
+        if self.selected:
+            if transport() != TRANSPORT or conclusion() != contract.REFINES:
+                raise Unsupported("selected MIR requires kernel-checked behavioral refinement")
+            with clock("parse_ms"):
+                try:
+                    self.files.update(_selected.prepare(self.texts, self.name, self.capture, requested))
+                except ValueError as exc:
+                    raise Unsupported(str(exc)) from exc
+            self.contract = self.files["contract.json"]
+            return
         graphs, self.functions, self.profiles = [], [], []
         with clock("parse_ms"):
             for side, text, other in zip(("old", "new"), self.texts, self.texts[::-1], strict=True):
@@ -419,6 +431,17 @@ class Case:
         """
         self.function = self.composed = self.refuted = None
         self.release, self.divided = [], None
+        if self.selected and not self.reason:
+            try:
+                record = _selected.decide(self.files, self.budget)
+            except region_program.Rejected as exc:
+                self.problem, self.reason = "UNKNOWN", str(exc)
+                return
+            self.function = _selected.result(record)
+            self.refuted = "inputs" in record
+            self.composed = not self.refuted
+            self.files["refutation.json" if self.refuted else "function.json"] = record
+            return
         if self.planner and contract.target_gaps(self.contract):
             return  # Two machines or two entry states: the contract allows no function claim, proved or refuted.
         if self.planner and contract.capture_gaps(self.capture):
@@ -908,6 +931,13 @@ class Case:
             reason = float_env.unresolved({"old": self.old.doc, "new": self.new.doc})
         if reason:
             item["reason"] = reason
+        if self.selected and self.function:
+            graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+            return dict(item, **profiles.summary(self.contract), semanticKey=function_key(self.contract, graphs),
+                        comparison=self.comparison, scope="Function", assumptions=self.function["assumptions"],
+                        certificateHash=self.function["certificateHash"], captureSource=self.capture["source"],
+                        pairCheck=self.capture["pairCheck"]["status"], coverage="complete", gaps=[],
+                        regions=[], regionCounts={}, regionInstances=0)
         if self.planner and not (self.refuted or self.composed):
             details = [a["detail"] for a in self.planner.attempts if a["strategy"] == "refute" and a["detail"]]
             if details:
@@ -915,7 +945,7 @@ class Case:
         if len(self.rounds) > 1:
             item["alignmentRounds"] = self.rounds
         graphs = [self.files[k] for k in ("graph.old.json", "graph.new.json") if k in self.files]
-        if boundary := float_boundary.found(*graphs):
+        if not self.selected and (boundary := float_boundary.found(*graphs)):
             item["floatBoundary"] = boundary
         item.update(
             comparison=self.comparison,
@@ -971,7 +1001,7 @@ class Case:
             certificates.add(x["certificateSha256"])
         bound = {k: v for k, v in self.files.items() if k != "seeds.json"}
         complete = "proof-plan.json" in bound
-        if not complete:
+        if not complete and not (self.selected and self.function):
             # A case outside the model has no region evidence to bind.
             bound = {k: v for k, v in bound.items() if k == "capture.json" or k.startswith(("profile.", "graph."))}
         regions = self.files["regions.json"]["regions"] if complete else []
@@ -1012,9 +1042,9 @@ class Batch:
         self.store = ProofCache(root, proof.checker_digest())
         self.answers, self.rewrites, self.later = {}, {}, {}
 
-    def add(self, texts, name, capture, comparison, put, limit=None):
+    def add(self, texts, name, capture, comparison, put, limit=None, *, selected=False):
         """Queue one function. `put` receives its finished report row."""
-        case = Case(texts, name, capture, comparison, self.budget, self.clock, self.requested)
+        case = Case(texts, name, capture, comparison, self.budget, self.clock, self.requested, selected)
         self.cases.append((case, put, limit))
         return case
 
@@ -1118,7 +1148,7 @@ class Batch:
         """Give each function whose composition failed its next plans, within `maxAlignments`."""
         first = {}
         for case, *_ in self.cases:
-            if case.function is not None or case.wants_other_plan():
+            if case.planner and (case.function is not None or case.wants_other_plan()):
                 case.note_round()
         for _ in range(self.budget["maxAlignments"] - 1):
             again = [case for case, *_ in self.cases if case.wants_other_plan()]
@@ -1267,7 +1297,8 @@ class Batch:
         """Report fields that describe the whole command."""
         rows = list(rows)
         changed = [r for r in rows if r["status"] not in ("NO_GMIR_CHANGE", "NO_COMPARABLE_GMIR")]
-        good = sum(bool(r.get("regions")) and r["status"] not in ("UNSUPPORTED", "INVALID_INPUT") for r in changed)
+        good = sum((bool(r.get("regions")) or r.get("scope") == "Function")
+                   and r["status"] not in ("UNSUPPORTED", "INVALID_INPUT") for r in changed)
         regions = [x for r in rows for x in r.get("regions") or ()]
         # A stored library check of a test run is not a check. Other runs do not have this field.
         stats = self.clock.counted()
