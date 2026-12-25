@@ -148,7 +148,7 @@ def machine(function):
     return found
 
 
-def read(text, name):
+def read(text, name, *, target=False):
     """The denormal modes of one function. Each other property must have its default value."""
     # These modules read the families, and a family reads this file.
     from region_graph import read_functions
@@ -175,9 +175,13 @@ def read(text, name):
         key = w.strip('"')
         if key == "strictfp" or key.startswith("denormal-fp-math"):
             raise Gap("fp-environment: " + key)
+        if target and key == "amdgpu-dx10-clamp" and words[k + 1:k + 3] != ["=", '"true"']:
+            raise Gap("fp-environment: " + key)
         if key in FREE_ATTRIBUTES and words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
             raise Gap("fp-environment: " + key)
     fields = machine(read_functions(text)[name])
+    if target and fields["dx10-clamp"] != "true":
+        raise Gap("fp-environment: dx10-clamp")
     modes = attribute(words)
     if fields["ieee"] != "true" or SHADERS & set(words) and '"amdgpu-ieee"' not in words:
         raise Gap("fp-environment: ieee")

@@ -6,17 +6,20 @@ recipe. The code side uses the instructions actually returned to the planner.
 """
 
 
-def instructions(ins, op, binding):
+def instructions(ins, op, binding, source=None):
     import families
     from mir import Unsupported
     from region_graph import check_operands, effects, hexbits
     from traps import DIVISIONS
 
-    if not op.steps or not op.theorem:
+    if not (op.steps or op.fp_site) or not op.theorem:
         raise Unsupported(f"{op.name}: missing-semantic-justification")
     if (ins["flags"] or ins["writes"] or ins["effects"] != effects(unknowns=["missing-semantic-justification"])
             or ins["valueIdentity"] != "unique" or op.implicit or op.effects != ("read-operands", "write-result")):
         raise Unsupported(f"{op.name}: unmodeled flag or effect")
+    if op.fp_site:
+        from . import _amdgpu_float
+        return _amdgpu_float.application(ins, op, source)
     reads = list(ins["reads"])
     if (len(ins["defs"]) != 1 or any("def" not in r for r in reads)
             or not op.accepts(ins["defs"], [r["type"] for r in reads])):
@@ -37,10 +40,14 @@ def instructions(ins, op, binding):
         reads.append({"def": name + "#0", "type": defs[0]})
     if rows[-1]["defs"] != ins["defs"]:
         raise Unsupported(f"{op.name}: wrong expansion result type")
-    return rows
+    return rows, None
 
 
-def obligation(ins, op, rows, names):
+def obligation(ins, op, rows, names, modes=None):
+    if op.fp_site:
+        from . import _amdgpu_float
+        return _amdgpu_float.obligation(ins, op, rows, names, modes)
+
     import proof
     from region_program import lean_inst, width
 
@@ -68,9 +75,10 @@ theorem verified : {kind} "{ins['opKey']}" {w} {outputs[-1]} {temps}
 """ + proof.AUDIT
 
 
-def checked(graph, function, extensions, compiler):
+def checked(graph, function, extensions, compiler, source=None):
     """Release the graph only after checking every original application, also in strict replay."""
     import families
+    import float_env
     import proof
     from mir import Unsupported
     from region_core.canon import digest
@@ -78,6 +86,8 @@ def checked(graph, function, extensions, compiler):
 
     models = {key: model for model in extensions for key in model["operations"]}
     original = {k: item["opcode"] for k, item in enumerate(function["body"]) if item.get("opcode") in models}
+    if not original:
+        raise Unsupported("missing original target operation during expansion")
     made, applications = {}, []
     for ins in graph["instrs"]:
         key = ins["opKey"]
@@ -89,18 +99,27 @@ def checked(graph, function, extensions, compiler):
         op = families.target_operation(key)
         binding = digest(dict(extension=models[key], profile=graph["profileRef"], compiler=compiler,
                               opcode=key, defs=ins["defs"], reads=ins["reads"]))
-        rows = instructions(ins, op, binding)
+        try:
+            rows, modes = instructions(ins, op, binding, source)
+        except float_env.Gap as exc:
+            # A mode gap preserves the original instruction and every effect.
+            gap = f"target-model: {op.name}: {exc}"
+            effect = dict(ins["effects"], unknowns=[gap, *ins["effects"]["unknowns"]])
+            made[ins["id"]] = [dict(ins, effects=effect)]
+            continue
         made[ins["id"]] = rows
-        applications.append((ins, op, rows))
-    if original or not applications:
+        applications.append((ins, op, rows, modes))
+    if original:
         raise Unsupported("missing original target operation during expansion")
     instrs = [row for rows in made.values() for row in rows]
     blocks = [dict(b, instrs=[row["id"] for i in b["instrs"] for row in made[i]]) for b in graph["blocks"]]
     names, _ = numbering(instrs)
+    if not applications:
+        return dict(graph, instrs=instrs, blocks=blocks), set()
     # Strict replay audits the library even when there are no certificates.
     # No proof cache or search participates in this prerequisite.
     try:
-        audits = proof.elaborate([obligation(*app, names) for app in applications], replaying=True)
+        audits = proof.elaborate([obligation(ins, op, rows, names, modes) for ins, op, rows, modes in applications], replaying=True)
     except proof.Rejected as exc:
         raise Unsupported(f"rejected target expansion: {exc}") from exc
     return dict(graph, instrs=instrs, blocks=blocks), {a for audit in audits for a in audit}

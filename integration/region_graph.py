@@ -491,7 +491,8 @@ class Builder:
             if flags:
                 raise Unsupported(f"{op}: unmodeled flag at {ident}")
             inputs = [r["type"] for r in reads]
-            matches = not formatted and target.accepts(record["defs"], inputs)
+            matches = (target.accepts(spelled[:1], spelled[1:]) if target.fp_site else
+                       not formatted and target.accepts(record["defs"], inputs))
             if target.lean is None:
                 # Preserve opaque values and the original gap even on identical snapshots.
                 reason = target.gap if matches else "unsupported operand shape"

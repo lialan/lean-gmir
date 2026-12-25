@@ -111,8 +111,10 @@ import GMIR.FPFlagRules
 import GMIR.FPFacts
 import GMIR.FPGuard
 import GMIR.FPFused
+import GMIR.FPIntegral
 import GMIR.FPWide
 import GMIR.FPWideRules
+import GMIR.AMDGPUFloat
 import GMIR.FPInteger
 import GMIR.ChoiceFacts
 import GMIR.ChoiceReading

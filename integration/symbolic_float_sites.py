@@ -98,8 +98,65 @@ def extremes(c, op, f, x, y, low, high):
         yield c.both(low, -c.any(x[:-1] + y[:-1])), -1, c.select(first, y, x)
 
 
+def integral(c, op, f, x):
+    """Round a binary magnitude by the exponent. Carry into the exponent is intentional."""
+    def up(nonzero, guard, sticky, odd):
+        if op == "trunc":
+            return -1
+        if op in ("ceil", "floor"):
+            return c.both(nonzero, x[-1] if op == "floor" else -x[-1])
+        return guard if op == "round" else c.both(guard, c.either(sticky, odd))
+
+    magnitude, exponent = x[:-1], x[f.frac:-1]
+    half = bits(len(magnitude), (f.bias - 1) << f.frac)
+    one = bits(len(magnitude), f.bias << f.frac)
+    small = up(c.any(magnitude), -c.less(magnitude, half), c.less(half, magnitude), -1)
+    value = c.select(c.less(magnitude, one), c.select(small, one, bits(len(magnitude), 0)), magnitude)
+    for k in range(1, f.frac + 1):
+        match = c.equal(exponent, bits(len(exponent), f.bias + f.frac - k))
+        carry = up(c.any(x[:k]), x[k-1], c.any(x[:k-1]), 1 if k == f.frac else x[k])
+        high = magnitude[k:]
+        rounded = bits(k, 0) + c.select(carry, plus(c, high, 1), high)
+        value = c.select(match, rounded, value)
+    return value + x[-1:]
+
+
+def selection(c, op, f, x, y, z):
+    """Both ordered minimum chains of FPIntegral.median. All NaN payload bits are explicit."""
+    def pick(a, b, high=False):
+        less = c.mux(c.xor(a[-1], b[-1]), a[-1], c.xor(a[-1], c.less(a, b)))
+        return c.select(-less if high else less, a, b)
+
+    def minimum(a, b, priority):
+        na, nb = nan(c, f, a), nan(c, f, b)
+        qa = a[:f.frac-1] + (1,) + a[f.frac:]
+        qb = b[:f.frac-1] + (1,) + b[f.frac:]
+        r = c.select(na, c.select(nb, qa, b), c.select(nb, a, pick(a, b)))
+        if priority:
+            r = c.select(c.both(nb, -b[f.frac-1]), qb, r)
+            r = c.select(c.both(na, -a[f.frac-1]), qa, r)
+        return r
+
+    if op == "clamp_true_true":
+        zero = bits(f.width, 0)
+        yield c.select(nan(c, f, x), zero, pick(pick(x, zero, True), bits(f.width, f.bias << f.frac)))
+        return
+    invalid = c.any(nan(c, f, v) for v in (x, y, z))
+    middle = pick(pick(x, y), pick(pick(x, y, True), z), True)
+    for priority in (True, False):
+        yield c.select(invalid, minimum(minimum(x, y, priority), z, priority), middle)
+
+
 def wide(c, inst, xs, coin):
     op, f, modes = float_wide.parts(inst)
+    if op in float_wide.INTEGRAL.values():
+        args = [flush(c, modes[0], f, x) for x in xs]
+        if op in float_wide.ROUNDING.values():
+            yield 1, nan(c, f, args[0]), integral(c, op, f, args[0])
+        else:
+            for r in selection(c, op, f, *args):
+                yield 1, -1, flush(c, modes[1], f, r)
+        return
     if modes and op in float_wide.COUNT:
         i, o = modes
         last = 1 if coin is None else coin[f.coins+1]
@@ -135,7 +192,7 @@ def payloads(c, inst, xs):
     ieee = False
     if float_wide.is_wide(inst):
         op = float_wide.parts(inst)[0]
-        xs = xs[:float_wide.COUNT.get(op, 2)]
+        xs = xs[:float_wide.ARITY.get(op, 2)]
         ieee = float_wide.RULES.get(op) == "ieee"
     for x in xs:
         yield nan(c, a, x), 1 if ieee else x[a.frac-1], align(x[:a.frac-1], f.frac-1)

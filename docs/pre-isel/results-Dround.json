@@ -1,0 +1,50 @@
+{
+  "stage": "Dround",
+  "base": "22d1bdec9317dfdf6ee75814859037233a0c23d8",
+  "frozen": {
+    "coverage.json": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+    "functions.json.xz": "a0b36b942940d3b1c81670147c7ce476669b0b59dd7320ff33d0743d5013f710",
+    "scope": "exact-fp",
+    "changed": 643,
+    "unfiltered": 4098,
+    "expectationChanges": []
+  },
+  "audit": {
+    "artifact": "functions.jsonl",
+    "key": "id",
+    "diagnostic": "firstBlocker",
+    "cause": "exactFPCause",
+    "categories": [
+      "semantics",
+      "format",
+      "environment",
+      "proof search",
+      "composition"
+    ]
+  },
+  "checks": {
+    "build": "PASS",
+    "preflight": "PASS",
+    "productionAndStrictReplay": "NOT RUN",
+    "mandatoryControls": "NOT RUN",
+    "tampering": "NOT RUN",
+    "bridge": "PASS",
+    "llvmFixtureGeneration": "PASS"
+  },
+  "benchmark": "NOT RUN",
+  "coverage": "CI pending",
+  "regressions": "NOT RUN",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "bridge": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "fixtureSHA256": {
+    "amdgpu-prelegalizer-combiner.mir": "cd64b56206f8914b87dec96f1ce64d142e926087210fe199f21b48b5f7db00d9",
+    "amdgpu-regbank-combiner.mir": "bfa0c05d50f929288c3ce74772f8feff5e9347a5950030b5d25219af2fa23932",
+    "amdgpu-prelegalizer-combiner-amdgpu-prelegalizer-combiner.mir": "267f56c3b6bd4f692adb6346e082d4151405753c5108e1f902a793eb8b76d2a5",
+    "amdgpu-prelegalizer-combiner-none.mir": "f21532b881d82f54c7ac66bc255fe99bf8c59287ac00d32754b2b0adb0e2bd86",
+    "amdgpu-regbank-combiner-amdgpu-regbank-combiner.mir": "6bedd1325e9f466d6e9131931b896fd601e1c89948a71e4f24b75f487e3594b3",
+    "amdgpu-regbank-combiner-none.mir": "b9a623e5d7e72744ae7dac72257f3a20d00adfbd8889cbd1ddeaae609df96cf1"
+  }
+}

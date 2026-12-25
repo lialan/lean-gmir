@@ -90,7 +90,7 @@ theorem extremeIn_mod (env : FPEnv) (i o : Flush) (op : FPExtreme) (f : FPFormat
     gives the value. Without it, the flush of the result is a permission of one reading. -/
 theorem extremeIn_readings : ∀ f ∈ FPFormat.all, ∀ op ∈ [FPExtreme.minnum, .minnum_ieee, .minimum, .minimumnum],
     let env := fun flushed : Bool => (⟨fun _ _ _ => false, fun _ => none, false, false, false, false, false, false, false, flushed,
-      fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩ : FPEnv)
+      fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0, false⟩ : FPEnv)
     let run := fun flushed i o n => extremeIn (env flushed) i o op f 1 f.oneBits n
     run true .preserveSign .preserveSign 0 = 0 ∧ run false .preserveSign .preserveSign 0 = 1 ∧
       run true .ieee .preserveSign 0 = 1 ∧ run true .ieee .preserveSign (2 ^ FPExtreme.coins f) = 0 ∧

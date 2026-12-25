@@ -1,4 +1,4 @@
-import GMIR.FPModed
+import GMIR.FPIntegral
 
 /-!
 The operations of B3 with a site: the eight minimum and maximum operations and G_FMA (Phase 2.9, 29B10 to 29B13). The arithmetic
@@ -23,22 +23,26 @@ inductive FPWide where
   | extremeIn (i o : Flush) (op : FPExtreme) (f : FPFormat)
   /-- An arithmetic operation, or the operand of a comparison, with an input mode and an output mode. -/
   | moded (i o : Flush) (op : FPModed) (f : FPFormat)
+  | integral (i o : Flush) (op : FPIntegral) (f : FPFormat)
   deriving DecidableEq
 
 namespace FPWide
 
 def format : FPWide → FPFormat
-  | extreme _ f | fma f | extremeIn _ _ _ f | moded _ _ _ f => f
+  | extreme _ f | fma f | extremeIn _ _ _ f | moded _ _ _ f | integral _ _ _ f => f
 
 def name : FPWide → String
   | extreme op _ | extremeIn _ _ op _ => op.name | fma _ => "fma" | moded _ _ op _ => op.name
+  | integral _ _ op _ => op.name
 
 def key : FPWide → String
   | extreme op f => op.key ++ ":" ++ f.name | fma f => "G_FMA:" ++ f.name
   | extremeIn i o op f => op.key ++ ":" ++ f.name ++ ":" ++ i.name ++ ":" ++ o.name
   | moded i o op f => op.key f ++ ":" ++ i.name ++ ":" ++ o.name
+  | integral i o op f => op.key f ++ ":" ++ i.name ++ ":" ++ o.name
 
 def coins : FPWide → Nat
+  | integral _ _ _ f => f.coins
   | extreme _ f => FPExtreme.coins f | fma f => f.coins | extremeIn _ _ _ f | moded _ _ _ f => FPExtreme.coinsIn f
 
 /-- The instruction has a meaning in its mode. The path of a `bf16` operation in AMDGPULegalizerInfo.cpp depends on the operation and
@@ -47,6 +51,11 @@ def coins : FPWide → Nat
     arithmetic operations of `bf16` are the same three steps. -/
 def direct : FPWide → Bool
   | extremeIn _ _ _ f | moded _ _ _ f => decide (f ≠ .bfloat)
+  | integral i o (.med3 m) f => decide (m = .gfx1250 ∧ i ≠ .positiveZero ∧ o ≠ .positiveZero ∧
+      (f = .half ∨ f = .single))
+  | integral i o (.clamp m) f => decide (m = .gfx1250 ∧ i ≠ .positiveZero ∧ o ≠ .positiveZero ∧
+      (f = .half ∨ f = .single ∨ f = .double))
+  | integral i o _ f => decide (f ≠ .bfloat ∨ (i = .ieee ∧ o = .ieee))
   | _ => true
 
 def run (env : FPEnv) : FPWide → Nat → Nat → Nat → Nat → Nat
@@ -54,6 +63,7 @@ def run (env : FPEnv) : FPWide → Nat → Nat → Nat → Nat → Nat
   | fma f, x, y, z, n => fmaRun env f x y z n
   | extremeIn i o op f, x, y, _, n => GMIR.extremeIn env i o op f x y n
   | moded i o op f, x, y, z, n => op.run env i o f x y z n
+  | integral i o op f, x, y, z, n => op.run env i o f x y z n
 
 end FPWide
 
@@ -67,6 +77,7 @@ def FPWide.ins : FPWide → Nat → Nat → Nat → List Nat
   | .extreme op f, x, y, _ | .extremeIn _ _ op f, x, y, _ => if op.rule = .ieee then [f.quieten x, f.quieten y] else [x, y]
   | .fma _, x, y, z => [x, y, z]
   | .moded _ _ op _, x, y, z => op.ins x y z
+  | .integral _ _ op _, x, y, z => op.ins x y z
 
 /-- One NaN `m` and the number `v`. -/
 def FPExtreme.single (op : FPExtreme) (f : FPFormat) (high : Bool) (m v : Nat) : List (Option Nat) :=
@@ -93,6 +104,7 @@ def FPWide.outcomes (low high last : Bool) : FPWide → Nat → Nat → Nat → 
     op.outcomes f low high x y ++ (read ++ if last then read.map (Option.map fun v => o.output f v 1) else [])
   | .fma f, x, y, z =>
     if f.isNaN x || f.isNaN y || f.isNaN z then [none] else [fmaValue false f x y z, fmaValue true f x y z]
+  | .integral i o op f, x, y, z => [op.value false i o f x y z, op.value true i o f x y z]
   | .moded i o op f, x, y, z =>
     let read := [op.value f x y z, op.value f (i.input f x) (i.input f y) (i.input f z)]
     -- Moded operations ignore the high bit. Use it to retain both alternatives
@@ -111,6 +123,7 @@ def FPWide.extra (env : FPEnv) : FPWide → Nat → Nat → Nat → Nat → Bool
   | .fma f, x, y, z => env.extra ("G_FMA:" ++ f.name) [x, y, z]
   | .extremeIn i _ op f, x, y, _ => if env.flushed then op.extra env f [i.input f x, i.input f y] else op.extra env f [x, y]
   | .moded _ _ op f, x, y, z => env.extra (op.key f) (op.ins x y z)
+  | .integral _ _ op f, x, y, z => env.extra (op.key f) (op.ins x y z)
 
 theorem FPFormat.nan_payload {f : FPFormat} (h : f ∈ all) {s q p : Nat} (hp : p < 2 ^ (f.frac - 1)) :
     f.payload (f.nan s q p) = p := by
@@ -214,6 +227,11 @@ theorem FPWide.run_outcome (env : FPEnv) {o : FPWide} (h : o.format ∈ FPFormat
       o.run env x y z (n % 2 ^ o.coins) =
         outcomeResult o.format (o.extra env x y z) (o.ins x y z) (n % 2 ^ o.format.coins) v := by
   cases o with
+  | integral i u op f =>
+    refine ⟨op.value env.med3Number i u f x y z, ?_, ?_⟩
+    · cases env.med3Number <;> simp [outcomes]
+    · simp only [run, FPIntegral.run, coins, format, extra, ins, outcomeResult]
+      cases op.value env.med3Number i u f x y z <;> rfl
   | fma f =>
     simp only [run, fmaRun, outcomes, format, extra, ins, coins]
     cases nan : f.isNaN x || f.isNaN y || f.isNaN z with
@@ -320,7 +338,7 @@ private theorem extreme_every (op : FPExtreme) (f : FPFormat) (low high : Bool) 
 theorem FPWide.outcomes_every (o : FPWide) (low high last : Bool) (x y z : Nat) {v : Option Nat}
     (m : v ∈ o.outcomes low high last x y z) : v ∈ o.outcomes true true true x y z := by
   cases o with
-  | fma => exact m
+  | fma | integral => exact m
   | extreme op f => exact extreme_every op f low high x y m
   | extremeIn i u op f =>
     simp only [outcomes, ite_true] at m ⊢

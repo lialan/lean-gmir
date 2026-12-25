@@ -41,6 +41,8 @@ class Contracts(unittest.TestCase):
                 doc = schema.check(case.contract, "ComparisonContract/v3")
                 self.assertEqual(doc, explicit.contract)
                 self.assertEqual(doc["availableExtensions"], families.available_extensions())
+                self.assertEqual(doc["availableExtensions"], [dict(models[0], operations=[
+                    "G_AMDGPU_CLAMP", "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32", "G_AMDGPU_FMED3", OP])])
                 self.assertEqual(doc["semanticExtensions"], left or right)
                 label = "target-specific" if left or right else "target-independent"
                 self.assertEqual(doc["targetCompatibility"], dict(status="same", differs=[], gaps=[], statements=label))

@@ -52,7 +52,7 @@ infinity. Each other original value is the same number in both calculations, if 
 Each other form is a gap with the reason `fp-flags`.
 """
 from float_format import BFLOAT, FORMATS, UNIQUE, Gap, constant, format_of
-from float_wide import MODED
+from float_wide import MODED, ROUNDING
 
 VALUE = ("nnan", "ninf", "nsz", "nneg")
 REWRITE = ("contract", "reassoc", "arcp", "afn")        # The order of `GMIR.FPPermit`.
@@ -74,6 +74,7 @@ EXTREMA = ("G_FMINNUM", "G_FMAXNUM", "G_FMINNUM_IEEE", "G_FMAXNUM_IEEE", "G_FMIN
 # - G_FMAD has an intermediate result, and no text says if a value flag applies to it.
 # - `reassoc` on G_FCMP: the text says that it has an effect, and it does not say which one.
 LEGAL = {
+    **dict.fromkeys(ROUNDING, ("nnan", "ninf", "nsz")),
     **{k: ("nnan", "ninf", "nsz", *REWRITE) for k in ARITHMETIC},
     **{k: ("nnan", "ninf", *REWRITE) for k in (*EXTREMA, "G_FCOPYSIGN", "G_SELECT")},
     "G_FCMP": ("nnan", "ninf", "nsz", "contract", "arcp", "afn"),
@@ -85,10 +86,10 @@ LEGAL = {
 WITHOUT_EFFECT = {"G_FCMP": ("nsz", "contract", "arcp", "afn")}
 PRODUCTS, SUMS = ("G_FMUL", "G_FMA", "G_FMAD"), ("G_FADD", "G_FSUB", "G_FMA", "G_FMAD")
 # The operations with a second calculation. G_FCMP, G_FMAD and G_FCANONICALIZE have none.
-CHOOSING = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FMA", "G_FPEXT", "G_FPTRUNC")      # The bits of a NaN result are a choice.
+CHOOSING = (*ROUNDING, *SIMPLE, "G_FDIV", "G_FSQRT", "G_FMA", "G_FPEXT", "G_FPTRUNC")      # The bits of a NaN result are a choice.
 SHADOWED = (*CHOOSING, "G_FNEG", "G_FABS", "G_FCOPYSIGN", *INTEGERS)
 # The result is a NaN, or an infinity, only if an operand is one. So the test of the operands is enough.
-KEEPING = ("G_FNEG", "G_FABS", "G_FCOPYSIGN", "G_FPEXT", *EXTREMA)
+KEEPING = (*ROUNDING, "G_FNEG", "G_FABS", "G_FCOPYSIGN", "G_FPEXT", *EXTREMA)
 ALTERNATIVES = 12       # The largest number of rewrites with an exact form in one function. `FP_REWRITE` stands for the others.
 # The operations of an expression with a text. Each one gives poison for a poison operand, as `FP_REWRITE` does.
 DESCRIBED = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FCOPYSIGN", *EXTREMA)

@@ -20,6 +20,17 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `integration/region_memory_search.Memory.loaded` | a, f | Order the component registers before the whole-vector check using the lane count from `MemoryProgram.lanes`. Lean checks `MemRel.implies` and reconstructs each byte with `MemRel.gather`. |
 | `integration/region_weave_search.expression` | a, d | Propagate bit origins and all strict operands of merges, unmerges and extractions in the existing memory planner. |
 | `GMIR.Weave.slice`, `prepend`, `Expr.weave`, `Pieces.weave` | a, d | Reconstruct the bit map in Lean. `Of.slice`, `Of.prepend` and the mutual soundness proof cover source and target definedness. |
+## Pre-ISel verification Dround
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `float_env.read`, `_amdgpu_float.application`, `_expansion.checked` | f, a | Read function attributes, machine fields and LLTs from the original snapshot. Require the extension and checked application before releasing a site. |
+| `_amdgpu_float.obligation`, its `operands`, `region_float.conversion`, `float_wide.integral_lean` | f, a | Bind the opcode, ordered SSA reads, format, modes and result to `AMDGPUFloat.Application` and the emitted instruction. |
+| `float_wide.integral`, its `minimum`, `outcomes`, `run`, `choices`, `region_float.Moded` | b, g | Evaluate exact operands and both median readings. Lean checks the site outcomes, NaN witnesses and choice bounds. |
+| `symbolic_float_sites.integral`, its `up`, `selection`, its `pick` and `minimum` | b, c | Bit formulas for every exponent, remainder, tie, ordered comparison and NaN branch. |
+| `symbolic_float_sites.wide`, `payloads` | b, c | Encode flushes, payload sources and both ordered minima for the solver. A refutation requires Lean checking of the whole function. |
+| `FPIntegral.value`, `integral`, `median`, `minimum`, `saturate`, `run`, `FPWide.outcomes`, `FPWide.silentAlts` | b, g | Execute the specified operations. `FPWide.run_outcome` checks completeness. Unresolved symbolic operands retain the full bit pattern. |
+
 ## Pre-ISel verification Dfp
 
 | Function | Source | Constraint or check |

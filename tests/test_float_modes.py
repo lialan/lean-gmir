@@ -398,7 +398,7 @@ class Lean(unittest.TestCase):
             result = f"some {stable}" if stable is not None else "none"
             rows.append(f"(FPOp.fixed (.{kind} {given} {formats}) {x} {n} == {result})")
             flags = ", ".join(str(r).lower() for r in reading)
-            env = "⟨fun _ _ _ => false, fun _ => .none, " + flags + ", false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩"
+            env = "⟨fun _ _ _ => false, fun _ => .none, " + flags + ", false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0, false⟩"
             rows.append(f"({kind} {env} {given} {formats} {x} {n} == {want})")
         parts = [rows[k:k + 150] for k in range(0, len(rows), 150)]
         self.lean(text="import GMIR.FPProgram\nopen GMIR\nset_option maxRecDepth 100000\n" + "".join(

@@ -90,7 +90,7 @@ def outcomes(p, *values, env=Env()):
 # One instruction for each key of `LEGAL`: the operation, and the types of the operands and the result.
 FORMS = {
     **{k: (f"{k} %0, %1", "ff", "f32") for k in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", *float_flags.EXTREMA)},
-    **{k: (f"{k} %0", "f", "f32") for k in ("G_FNEG", "G_FABS", "G_FSQRT", "G_FCANONICALIZE")},
+    **{k: (f"{k} %0", "f", "f32") for k in ("G_FNEG", "G_FABS", "G_FSQRT", "G_FCANONICALIZE", *float_flags.ROUNDING)},
     **{k: (f"{k} %0, %1, %2", "fff", "f32") for k in ("G_FMA", "G_FMAD")},
     "G_FCOPYSIGN": ("G_FCOPYSIGN %0, %1(f32)", "ff", "f32"),
     "G_FPEXT": ("G_FPEXT %0(f32)", "f", "f64"),
@@ -323,7 +323,7 @@ OPERANDS = {
     **dict.fromkeys(("G_FATAN2", "G_FPOW", "G_FREM", "G_STRICT_FADD", "G_STRICT_FSUB", "G_STRICT_FMUL", "G_STRICT_FDIV",
                      "G_STRICT_FREM", "G_AMDGPU_FMAX_LEGACY", "G_AMDGPU_FMIN_LEGACY", "llvm.amdgcn.fdiv.fast",
                      "llvm.amdgcn.fmul.legacy"), "ff"),
-    **dict.fromkeys(("G_STRICT_FMA", "G_AMDGPU_FMED3", "G_AMDGPU_FMAX3", "G_AMDGPU_FMIN3", "G_AMDGPU_FMAXIMUM3",
+    **dict.fromkeys(("G_STRICT_FMA", "G_AMDGPU_FMAX3", "G_AMDGPU_FMIN3", "G_AMDGPU_FMAXIMUM3",
                      "G_AMDGPU_FMINIMUM3", "llvm.amdgcn.div.fixup", "llvm.amdgcn.fma.legacy"), "fff"),
     **dict.fromkeys(("G_FPOWI", "G_FLDEXP", "G_STRICT_FLDEXP", "llvm.amdgcn.trig.preop", "llvm.amdgcn.class"), "fi"),
     **dict.fromkeys(("G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE1", "G_AMDGPU_CVT_F32_UBYTE2",

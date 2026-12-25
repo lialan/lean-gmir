@@ -9,6 +9,9 @@ This family reads their formats.
 
 | Opcodes | Meaning | Lean |
 | --- | --- | --- |
+| `G_FCEIL`, `G_FFLOOR`, `G_INTRINSIC_TRUNC` | Toward positive infinity, negative infinity and zero respectively | `FPIntegral.integral`, `FPIntegral.fixed` |
+| `G_INTRINSIC_ROUND`, `G_INTRINSIC_ROUNDEVEN` | Nearest with ties away from zero or to even | `FPIntegral.halfAway`, `FPIntegral.value` |
+| `G_FRINT`, `G_FNEARBYINT` | Nearest even in the [accepted environment](../pre-isel/limitations-Dround.md) | `FPIntegral.run` |
 | `G_FCONSTANT` | The bit pattern of the constant | An integer constant |
 | `G_FNEG`, `G_FABS` | A change of the sign bit | `neg_xor`, `abs_and`, `sign_masks` |
 | `G_FPEXT`, `G_FPTRUNC` | One rounding, or one of a set of NaN results | `castRun`, `castRun_nan_iff`, `castValue_round` |

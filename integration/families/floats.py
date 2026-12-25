@@ -44,7 +44,7 @@ from float_format import FORMATS, READINGS, fixed, nan_result, value_at
 
 CONVERSIONS = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
 # Their operands and their result have one format.
-ARITHMETIC = {**dict.fromkeys(float_arith.BINARY, 2), "G_FSQRT": 1, "G_FMA": 3, "G_FMAD": 3, **dict.fromkeys(float_wide.EXTREMA, 2)}
+ARITHMETIC = {**dict.fromkeys(float_wide.ROUNDING, 1), **dict.fromkeys(float_arith.BINARY, 2), "G_FSQRT": 1, "G_FMA": 3, "G_FMAD": 3, **dict.fromkeys(float_wide.EXTREMA, 2)}
 MODES = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}     # `GMIR.Flush`
 
 
@@ -226,6 +226,10 @@ def wide_numbers(x, read):
 
 def wide_lean(x):
     f, given = FORMATS[x.a], [MODES[m] for m in modes(x)]
+    if given and x.op in float_wide.INTEGRAL.values():
+        op = f"(FPWide.integral {' '.join(given)} {float_wide.integral_lean(x.op)} {f.lean})"
+        return (f"fun s n => siteValue₃ {x.w} ({op}.run env) (n % 2 ^ {f.coins}) "
+                f"{' '.join(f'(s {w} {r})' for w, r in wide_operands(x))}")
     if given and x.op in float_wide.COUNT:
         from region_float import moded
         return (f"fun s n => siteValue₃ {x.w} ((FPWide.moded {' '.join(given)} {moded(x.op)} {f.lean}).run env) (n % 2 ^ {f.coins + 2}) "
@@ -274,7 +278,7 @@ FAMILY = Family(
              lambda x, read: range(1)),
     ),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
-    tests=("test_dfp", "test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
+    tests=("test_dround", "test_dfp", "test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
            "test_float_minmax", "test_fastmath", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory",
            "test_float_joined", "test_float_release", "test_arith_sites", "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
@@ -284,7 +288,7 @@ FAMILY = Family(
             "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPSquare.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
             "GMIR/FPArithRules.lean", "GMIR/FPExtreme.lean", "GMIR/FPExtremeMode.lean", "GMIR/FPFused.lean", "GMIR/FPWide.lean",
             "GMIR/FPWideRules.lean", "GMIR/FPFlag.lean", "GMIR/FPFlagRules.lean", "GMIR/FPGuard.lean", "GMIR/ChoiceGhost.lean",
-            "GMIR/FPFacts.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean", "GMIR/FPMemoryRefute.lean", "GMIR/FPModed.lean"),
+            "GMIR/FPFacts.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean", "GMIR/FPMemoryRefute.lean", "GMIR/FPModed.lean", "GMIR/FPIntegral.lean"),
     lower=lower,
     project=project,
 )

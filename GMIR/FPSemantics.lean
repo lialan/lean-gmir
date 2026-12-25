@@ -234,6 +234,8 @@ structure FPEnv where
       text of the complete expression, the ordinary result with the value of each operand, and a number for each choice. So two
       expressions have one set of values only if their texts and all their operands are equal. -/
   active : FPPermit → String → List Nat → Nat → Nat
+  /-- GFX12 MED3_NUM selection versus the ordered IEEE minimum chain of GMIR. -/
+  med3Number : Bool
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

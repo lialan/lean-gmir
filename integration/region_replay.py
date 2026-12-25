@@ -147,7 +147,7 @@ def project(text, name, side, compiler=None, other=None, revision=None, capture=
         if family.project:
             graph = family.project(graph, source)
     if extensions:
-        graph, axioms = families.checked_expansion(graph, function, extensions, compiler or revision)
+        graph, axioms = families.checked_expansion(graph, function, extensions, compiler or revision, source)
     projected = Graph(derived(graph, keys))
     projected.available_extensions = families.available_extensions()
     projected.extensions = extensions

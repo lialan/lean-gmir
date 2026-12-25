@@ -91,9 +91,12 @@ def body(width, case, target):
 
 
 def refusals():
-    """D07–D13 and D16. Each result is observable, including the ballot and buffer read."""
-    for op in ("FMED3", "CLAMP", "FMIN3", "FMAX3"):
+    """D07–D13 and D16. D07 and D08 now require a mode outside the supported profile."""
+    for op in ("FMED3", "CLAMP"):
         args = "%0" if op == "CLAMP" else "%0, %1, %2"
+        yield op, "fp-environment: dx10-clamp", "f32", [f"%3:_(f32) = G_AMDGPU_{op} {args}"]
+    for op in ("FMIN3", "FMAX3"):
+        args = "%0, %1, %2"
         yield op, "missing target floating-point mode model", "f32", [f"%3:_(f32) = G_AMDGPU_{op} {args}"]
     wave = "missing wave execution state model"
     yield "READANYLANE", wave, "i32", ["%3:_(i32) = G_AMDGPU_READANYLANE %0"]
@@ -132,7 +135,12 @@ def snapshots():
             same = [*inputs, *lines, f"$vgpr0 = COPY %3({ty})", end]
             pairs["same_" + op] = same
             pairs["changed_" + op] = same if target else [*inputs, f"$vgpr0 = COPY %0({ty})", end]
-        yield fx.module({**pairs, **controls})
+        text = fx.module({**pairs, **controls})
+        for prefix in ("same_", "changed_"):
+            for op in ("FMED3", "CLAMP"):
+                header = f"name:            {prefix}{op}\n"
+                text = text.replace(header, header + "machineFunctionInfo:\n  mode:\n    dx10-clamp: false\n")
+        yield text
 
 
 def control(width, wrong, expanded):
@@ -412,7 +420,7 @@ class Boundaries(unittest.TestCase):
             with self.assertRaisesRegex(Unsupported, "unsupported operand shape"):
                 project(AFTER.replace(OP, op), "min32", "new")
         for reason, names in (
-                ("missing target floating-point mode model", ("FMED3", "CLAMP", "FMIN3", "FMAX3")),
+                ("missing target floating-point mode model", ("FMIN3", "FMAX3")),
                 ("missing wave execution state model", ("READANYLANE", "BALLOT")),
                 ("missing execution and buffer memory model", ("BUFFER_LOAD",)),
                 ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3", "SMED3", "UMED3")),

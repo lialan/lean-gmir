@@ -388,8 +388,8 @@ class Lean(unittest.TestCase):
                 "canonRun one .half 0x7c01 0", "FPFormat.half.classBit 0x7c01"]
         want = [0x7fc00005, 0x7e01, 0xfe05, 1]
         text = ("import GMIR.FPSemantics\nopen GMIR Lean\n"
-                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, false, false, false, false, false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩\n"
-                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5), false, false, false, false, false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩\n"
+                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, false, false, false, false, false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0, false⟩\n"
+                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5), false, false, false, false, false, false, false, false, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0, false⟩\n"
                 f"#eval IO.println (toJson ([{', '.join(rows)}] : List Nat)).compress\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

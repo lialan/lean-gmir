@@ -161,7 +161,7 @@ def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env : FPEnv, env.Idle 
 
 /-- An environment, for tests that do not depend on it. -/
 def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false, false, false,
-  fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩
+  fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0, false⟩
 
 theorem FPEnv.none_idle : FPEnv.none.Idle := fun _ _ _ _ => rfl
 
@@ -1184,6 +1184,8 @@ def FPInst.json : FPInst → Json
       toJson a.name, toJson b.name, toJson dst, toJson src]
   | .canonIn i o f dst src => toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src]
   | .wide (.extremeIn i u op f) dst a b c =>
+    toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
+  | .wide (.integral i u op f) dst a b c =>
     toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
   | .wide (.moded i u op f) dst a b c =>
     toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]

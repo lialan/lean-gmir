@@ -166,7 +166,9 @@ class Registry(unittest.TestCase):
         files = {path: sha256((fx.ROOT / path).read_bytes())
                  for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/AMDGPUScan.lean", "GMIR/BitOps.lean",
                               "GMIR/PureExpansion.lean", "GMIR/Program.lean",
-                              "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean")}
+                              "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean",
+                              "GMIR/AMDGPUFloat.lean", "GMIR/FPIntegral.lean", "GMIR/FPWide.lean", "GMIR/FPWideRules.lean",
+                              "GMIR/FPProgram.lean", "GMIR/FPSemantics.lean", "GMIR/FPExtreme.lean", "GMIR/FPMode.lean")}
         self.assertEqual(families.model_digest(NAME),
                          digest(dict(extension=asdict(ext), llvm=PIN, files=files,
                                      operations={item.name: asdict(item) for item in model.operations})))

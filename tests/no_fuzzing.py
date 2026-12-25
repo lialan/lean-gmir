@@ -30,7 +30,7 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 EXCEPTIONS = {
     ("tests/test_region_float.py", "Semantics.test_the_expected_verdicts", "21e7d4e615d473c02629fa59"): "fixed vector signaling NaN regression of the independent interpreter",
     ("integration/symbolic_memory.py", "query", "c71dee90bc7ec19c61c8e19b"): "check the submitted joint solver model with its registers, coins and bytes",
-    ("GMIR/FPWide.lean", "run", "afda22a8d10f28649b50a941"): "the semantics of one instruction with its supplied operands and choice",
+    ("GMIR/FPWide.lean", "run", "cb61a702bee81622239a7a66"): "the semantics of one instruction with its supplied operands and choice",
     ("GMIR/FPMemoryRefute.lean", "symLoad", "844364c150edb152d7d3e243"): "read the bytes of the submitted load",
     ("GMIR/FPMemoryRefute.lean", "symMemory", "00660e764af00571ab76798e"): "the bytes of one submitted memory access",
     ("AMDGCN.lean", "supports", "cc428342c7c4ae2f654fd221"): "type signature of the supplied intrinsic",
@@ -80,7 +80,7 @@ EXCEPTIONS = {
     ("GMIR/FPRefute.lean", "pattern", "879cc8fec0563324e4c46fe4"): "wire symbolic variables for unknown bits of a certificate NaN",
     ("GMIR/FPRefute.lean", "constBits", "7ee2e0d05f566c2b29b2c3f5"): "encode bits of a certificate constant as literals",
     ("GMIR/FPSite.lean", "siteRegs", "50e3fc1f4b0890e257624db2"): "apply floating semantics to the certificate registers and choice",
-    ("GMIR/FPWide.lean", "outcomes", "d3d22acf41ed04afe084099c"): "all semantic outcomes of the supplied instruction at the certificate state",
+    ("GMIR/FPWide.lean", "outcomes", "908e70983f47e395319ba1a1"): "all semantic outcomes of the supplied instruction at the certificate state",
     ("GMIR/FPWideRules.lean", "fixed", "6d92a66423a9dc2fd10c4a4a"): "common floating result at the supplied certificate choice via fixed_run",
     ("GMIR/FPWideRules.lean", "exact", "5b7657ff9a5aaac4355656b0"): "exact floating result for the supplied user operands",
     ("GMIR/FieldRules.lean", "fieldRules", "49e05736ac57fc1cd7bdbd13"): "registered theorem certificate schemas for fieldRules at their declared widths",

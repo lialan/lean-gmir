@@ -20,19 +20,19 @@ Consequences, and their sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa
 A reduction (`G_VECREDUCE_F*`), an operand with `undef` and each other operation stay opaque: there is no claim.
 """
 from float_arith import BINARY
-from float_wide import EXTREMA, FUSED
+from float_wide import EXTREMA, FUSED, ROUNDING
 from mir import Invalid, Unsupported
 import region_convert
 import region_vector as rv
 import region_vector_ops
 
-SAME = frozenset(("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", *FUSED, *EXTREMA))
+SAME = frozenset((*ROUNDING, "G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", *FUSED, *EXTREMA))
 # The verifier has a rule for the number of lanes of these.
 COUNTED = frozenset(("G_FPEXT", "G_FPTRUNC", "G_FCMP", "G_IS_FPCLASS", *region_convert.KEYS))
 LANEWISE = SAME | COUNTED | {"G_FCOPYSIGN"}
-CHOICES = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
+CHOICES = (*ROUNDING, "G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
 OPERANDS = {**dict.fromkeys(SAME, 2), **dict.fromkeys(COUNTED, 1), **dict.fromkeys(FUSED, 3), "G_FCMP": 2, "G_FCOPYSIGN": 2,
-            **dict.fromkeys(("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT"), 1)}
+            **dict.fromkeys(("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", *ROUNDING), 1)}
 
 
 def types_of(ins):

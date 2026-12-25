@@ -233,6 +233,7 @@ class TargetOperation:
     signatures: tuple = ()
     supplied: bool = False
     gap: str = "no enabled extension for this operation"
+    fp_site: bool = False
 
     def accepts(self, results, inputs):
         if self.signatures:
@@ -331,15 +332,16 @@ def check(family, name):
             for results, inputs in op.signatures:
                 want(type(results) is tuple and results and type(inputs) is tuple and len(inputs) == op.operands
                      and all(type(t) is str and t for t in results + inputs), "invalid target signature")
-            want((op.lean is None and not op.steps) or (type(op.lean) is str and op.lean), "Lean value is missing")
+            want((op.lean is None and not op.steps and not op.fp_site) or (type(op.lean) is str and op.lean), "Lean value is missing")
             want(type(op.supplied) is bool and (not op.supplied or op.lean), "invalid supplied MIR policy")
             want(type(op.gap) is str and op.gap, "missing model gap")
             want(not op.steps or op.widths or op.operands == 1 and all(
                 len(results) == 1 and all(re.fullmatch(r"i[1-9][0-9]*", t) for t in results + inputs)
                 for results, inputs in op.signatures), "expected a scalar expansion")
             want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
-            want(op.counterexample is bool(op.steps), "counterexample support requires a checked expansion")
-            want(type(op.steps) is tuple and bool(op.steps) == bool(op.theorem), "missing expansion or theorem")
+            want(type(op.fp_site) is bool and (not op.fp_site or (op.signatures and not op.steps)), "invalid FP site")
+            want(op.counterexample is bool(op.steps or op.fp_site), "counterexample support requires a checked expansion")
+            want(type(op.steps) is tuple and bool(op.steps or op.fp_site) == bool(op.theorem), "missing expansion or theorem")
             want(len(op.steps) != 1, "expansion needs a temporary to bind the model identity")
             for k, (key, indices) in enumerate(op.steps):
                 want(type(key) is str and type(indices) is tuple and

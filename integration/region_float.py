@@ -93,13 +93,13 @@ from region_core.storage import view
 from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, width
 
 # The operations that have a choice: a NaN result, the sign of a zero, or a result that a rewrite flag permits.
-ARITHMETIC = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, FLIP, HOLE, OTHER)
+ARITHMETIC = (*float_wide.ROUNDING, *CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, FLIP, HOLE, OTHER)
 # The operations with a choice for which GMIR/FPArithRules.lean, GMIR/FPWideRules.lean and GMIR/FPFlagRules.lean have the rules of
 # a composition.
 DECIDED = ARITHMETIC
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
 # The operations whose key and site have the denormal modes of the function.
-WITH_MODES = (*CONVERSIONS, *EXTREMA, *MODED, "G_FMAD", "G_FCMP")
+WITH_MODES = (*float_wide.INTEGRAL, *CONVERSIONS, *EXTREMA, *MODED, "G_FMAD", "G_FCMP")
 # These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
 DEFAULT_ONLY = (FLIP,)
 OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
@@ -244,6 +244,10 @@ def imported(graph, amdgpu=False):
             new.update(valueIdentity="unique", effects=dict(old, unknowns=[reason, *(
                 u for u in old.get("unknowns", ()) if u not in ("unmodeled-type", "unmodeled-opcode"))]))
             found[name] = "limit", (), reason
+        elif key in float_wide.TARGET:
+            # Keep the unresolved effect until the target application has been checked.
+            if not families.target_operation(key).accepts(ins["defs"], [r["type"] for r in reads]):
+                raise Unsupported("fp-format-mismatch: " + key)
         elif key in OPERATIONS:
             # The order of the reasons is part of the report: an undef operand, the form, the flags, the types.
             # `UNDEF` has no vector type. An integer conversion names the undef operand there too.
@@ -623,7 +627,7 @@ def meaning(key, extra, out, types, printed):
         return key, (), None
     # The operand is first: `<2 x s16>` has no format, and that is a stronger reason than its shape.
     a, b = format_of(types[0]), format_of(out)
-    if key in ("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", FLIP):
+    if key in ("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", FLIP, *float_wide.ROUNDING):
         if a != b:
             raise Unsupported("fp-format-mismatch: " + key)
         return key, (a,), None
@@ -664,7 +668,7 @@ def numeric(key, extra, out, types):
 
 def site_form(key):
     """(operation, words after it) of the key of an operation with a site, or None."""
-    op = next((op for op in (*ARITHMETIC, READ, *region_convert.FROM_INTEGER) if key.startswith(op) and key[len(op):len(op) + 1] in ("", ":", " ")), None)
+    op = next((op for op in (*ARITHMETIC, *float_wide.TARGET, READ, *region_convert.FROM_INTEGER) if key.startswith(op) and key[len(op):len(op) + 1] in ("", ":", " ")), None)
     # The expression is the entire final field of a rewrite. The decoder
     # still validates it against TEXT before granting any permission.
     return None if op is None else (op, key[len(op) + 1:].split(":", 2 if op == OTHER else -1))
@@ -693,7 +697,7 @@ def conversion(ins):
         if not set(flags) <= set(REWRITE) or flags != sorted(set(flags), key=REWRITE.index):
             raise Unsupported("unmodeled-opcode")
     count = 2 if op in ("G_FPEXT", "G_FPTRUNC") else 1
-    operands = 3 if op in FUSED or op == OTHER else 2 if op in BINARY or op in EXTREMA else 1
+    operands = 3 if op in FUSED or op in (OTHER, "G_AMDGPU_FMED3") else 2 if op in BINARY or op in EXTREMA else 1
     names, modes = words[:count], words[count:]
     if modes and (op not in WITH_MODES or len(modes) != 2 * count or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
         raise Unsupported("unmodeled-opcode")
@@ -708,6 +712,8 @@ def conversion(ins):
     if any(width(r["type"]) != a.width for r in ins["reads"]) or width(ins["defs"][0]) != b.width or \
             op == "G_FPEXT" and a.width >= b.width or op == "G_FPTRUNC" and a.width <= b.width:
         raise Unsupported("operand-type")
+    if op in float_wide.INTEGRAL:
+        return ("wideIn", *(modes or ("ieee", "ieee")), float_wide.INTEGRAL[op], *names, b.width), a.width
     if modes and op not in CONVERSIONS:
         return ("wideIn", *modes, EXTREMA.get(op) or MODED[op], *names, b.width), a.width
     kind = (("arith", BINARY[op]) if op in BINARY else ("wide", WIDE[op]) if op in WIDE else ("root",) if op == "G_FSQRT" else
@@ -937,6 +943,8 @@ def lean_op(inst):
     require(kind in ("cast", "canon", "castIn", "canonIn", "root", "arith", "int", "wide", "wideIn"), "composition float step operation")
     if kind == "wideIn":
         given, out, op, f = names
+        if op in float_wide.INTEGRAL.values():
+            return f"(.integral {MODES[given]} {MODES[out]} {float_wide.integral_lean(op)} {FORMATS[f].lean})"
         if op in COUNT:
             return f"(.moded {MODES[given]} {MODES[out]} {moded(op)} {FORMATS[f].lean})"
         return f"(.extremeIn {MODES[given]} {MODES[out]} .{op} {FORMATS[f].lean})"
@@ -1348,6 +1356,7 @@ class Env(NamedTuple):
     stepped: bool = False
     doubled: bool = False
     flushed: bool = False
+    med3_number: bool = False
 
     @property
     def reading(self):
@@ -1522,11 +1531,17 @@ class Moded(NamedTuple):
     modes: tuple
 
     def extra(self, xs):
+        if self.op in float_wide.INTEGRAL.values():
+            key = next(k for k, v in float_wide.INTEGRAL.items() if self.op == v)
+            return self.env.extra.get((key + ":" + self.f.name, xs[0]), ()) if key in float_wide.ROUNDING else ()
         key = next(k for k, v in MODED.items() if self.op == v)
         return self.env.extra.get((("G_FCMP" if key == READ else key) + ":" + self.f.name, *xs[:COUNT[self.op]]), ())
 
     def __call__(self, x, y, z, n):
         xs, f = (x, y, z), self.f
+        if self.op in float_wide.INTEGRAL.values():
+            v = float_wide.integral(self.op, f, xs, self.modes, self.env.med3_number)
+            return nan_result(f, self.extra(xs), float_arith.nans(f, xs[:1]), n) if v is None else v
         read = [flushed(self.modes[0], f, v) for v in xs] if self.env.flushed else xs
         if (number := float_wide.number(self.op, f, read)) is None:
             return nan_result(f, self.extra(xs), float_arith.nans(f, xs[:COUNT[self.op]]), n % (1 << f.coins))
@@ -1595,8 +1610,8 @@ def compiled(inst, env):
         coins, run = (coins, Fma(env, f)) if names[0] == "fma" else (coins + 1, Extreme(env, names[0], f))
     elif kind == "wideIn":
         given, out, op, _ = names
-        coins += 2
-        run = Moded(env, op, f, (given, out)) if op in COUNT else ExtremeIn(Extreme(env, op, f), (given, out))
+        coins += 0 if op in float_wide.INTEGRAL.values() else 2
+        run = Moded(env, op, f, (given, out)) if op in float_wide.ARITY else ExtremeIn(Extreme(env, op, f), (given, out))
     elif kind == "arith":
         run = Arith(env, names[0], f)
     elif kind == "flip":

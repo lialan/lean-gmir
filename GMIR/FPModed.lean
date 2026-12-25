@@ -102,7 +102,7 @@ The least subnormal value and 1, for each format with a meaning. -/
 
 /-- One reading of the operands. -/
 def reading (flushed : Bool) : FPEnv :=
-  ⟨fun _ _ _ => false, fun _ => none, false, false, false, false, false, false, false, flushed, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0⟩
+  ⟨fun _ _ _ => false, fun _ => none, false, false, false, false, false, false, false, flushed, fun _ _ x _ => x, fun _ _ xs _ => xs.headD 0, false⟩
 
 /-- The input mode changes an operand, and the output mode only permits another result. `-0` has its own sign in `preservesign`. -/
 theorem run_values : ∀ f ∈ [FPFormat.half, .single, .double],

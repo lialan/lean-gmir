@@ -25,3 +25,4 @@ class Isa(unittest.TestCase):
         env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, paths)))
         subprocess.run(["lean", "tests/machine/IsaBridge.lean"], env=env, check=True)
         subprocess.run(["lean", "tests/machine/ScanBridge.lean"], env=env, check=True)
+        subprocess.run(["lean", "tests/dround/Bridge.lean"], env=env, check=True)

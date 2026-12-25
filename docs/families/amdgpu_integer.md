@@ -9,6 +9,10 @@ evaluator, or the machine and gmir-to-machine adapters. The independent
 standalone rewrite reader keeps its existing MINMAX3 rules. The target
 registry gives that reader no additional operations.
 
+The extension also owns `G_AMDGPU_FMED3` and `G_AMDGPU_CLAMP`.
+See [floating selection](../pre-isel/limitations-Dround.md) for the separate
+mode checks and the `AMDGPUFloat.checked` application theorem.
+
 ## Instruction shapes
 
 The source pin is LLVM `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
