@@ -1254,6 +1254,16 @@
     "commonClaims": 1547,
     "commonClaimsWithSameContractHash": 0,
     "commonClaimsWithSameAssumptions": 1547,
+    "functionClaimsByFrozenExpectation": {
+      "postG": {
+        "matched": {"PROVED": 24, "REFUTED": 27},
+        "unspecified": {"PROVED": 1472, "REFUTED": 24}
+      },
+      "postClose": {
+        "matched": {"PROVED": 24, "REFUTED": 27},
+        "unspecified": {"PROVED": 1538, "REFUTED": 24}
+      }
+    },
     "functionClaimsByReportedAssumptions": [
       {"names": [], "postG": 108, "postClose": 112},
       {"names": ["entry:gmir-entry-v2"], "postG": 1158, "postClose": 1219},

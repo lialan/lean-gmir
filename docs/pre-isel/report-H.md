@@ -102,7 +102,8 @@ Set `ARTIFACTS` to the parent of the unpacked `pre-isel-51797979425-1` and
 `functions.jsonl`. The following reads those CI results without starting the product.
 It verifies both pairs of hashes, rebuilds the expected ordered-access metadata,
 checks frozen fields, replay outcomes and the full opcode list, then reproduces the aggregates.
-It counts the named assumptions of every function decision and checks that
+It counts [frozen verdicts](limitations.md#decisions-with-and-without-a-frozen-expectation)
+and named assumptions of every function decision and checks that
 each metric has the same population, group and denominator in the two tables.
 It checks the population fractions in [acceptance](acceptance.md#decisions-and-thresholds)
 and the [opcode duties by pass](limitations.md#expanded-opcode-obligations) against both runs.
@@ -147,6 +148,7 @@ for label in ("postG", "postClose"):
     with (folder / "functions.jsonl").open() as stream:
         rows = [json.loads(line) for line in stream]
     changes = []
+    by_expectation = defaultdict(Counter)
     for k, (r, src) in enumerate(zip(rows, frozen, strict=True)):
         expected = src.copy()
         if label == "postClose":
@@ -161,7 +163,8 @@ for label in ("postG", "postClose"):
         if r["verdict"] in b.DECISIONS:
             assert (r["scope"], r["direction"], r["exit"]) == ("Function", "new_refines_old", 0)
             assert (r["replay"], r["replayExit"]) == ("ACCEPTED", 0) and r["contractHash"]
-            assert r.get("expected") in (None, r["verdict"])
+            assert r.get("expected") == src.get("expected") in (None, r["verdict"])
+            by_expectation["unspecified" if src.get("expected") is None else "matched"][r["verdict"]] += 1
             instructions = [i for side in p.SIDES for i in r[side]["instructions"]]
             access = any(i["memory"] for i in instructions)
             physical = any(i["opcode"] == "COPY" and i["inputs"][0].startswith("$") for i in instructions)
@@ -177,6 +180,7 @@ for label in ("postG", "postClose"):
     assert Counter(r["replay"] for r in rows) == run["replay"]
     assert len(ledger["retained"]) == run["retained"]
     assert Counter(r["verdict"] for r in rows if r["verdict"] in b.DECISIONS) == run["strictReplay"]
+    assert by_expectation == record["comparison"]["functionClaimsByFrozenExpectation"][label]
     named = record["comparison"]["functionClaimsByReportedAssumptions"]
     assert Counter(tuple(r["assumptions"]) for r in rows if r["verdict"] in b.DECISIONS) == {
         tuple(group["names"]): group[label] for group in named}
@@ -185,6 +189,10 @@ for label in ("postG", "postClose"):
     tables.append(rows)
 assert changes == [(k, side) for k in range(3920, 3928) for side in p.SIDES]
 before, after = tables
+assert [k for k, r in enumerate(after) if r["verdict"] == "REFUTED" and frozen[k].get("expected") is None] == [
+    170, 387, 390, 410, 427, 430, 450, *range(642, 652), 655, 1953, 5070, 5488, 5491, 5511, 6171]
+assert after[170]["sourceSHA256"] == after[6171]["sourceSHA256"]
+assert all(x != y for x, y in zip(after[170]["inputSHA256"], after[6171]["inputSHA256"], strict=True))
 assert Counter(r["scope"] for r in after if r["replay"] == "ACCEPTED") == {
     "Function": 1613, "ValueSlice": 1398, None: 1514}
 

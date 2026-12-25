@@ -387,6 +387,34 @@ K=5950 was a slice proof and now reports a volatile effect.
 These old records lack matching v3 contracts. Keep the separate
 [withdrawn witness record](../phase210/withdrawn.md). No older evidence is reinstated.
 
+## Decisions with and without a frozen expectation
+
+The benchmark reports no conflicting decisions in either run. To see what this
+checks, group function claims by the Stage A `expected` field. In the
+[function table](functions-H.tsv) a dash in that column means there was no
+prescribed verdict. The 51 matches comprise 18 retained claims and 33 opcode
+decisions. Boundary refusals and unfulfilled expectations stay outside these
+counts. All 66 additional proofs lack a prescribed verdict.
+
+| Frozen verdict | Post-G P | Post-G R | Post-Close P | Post-Close R |
+| --- | ---: | ---: | ---: | ---: |
+| Matches the decision | 24 | 27 | 24 | 27 |
+| None | 1,472 | 24 | 1,538 | 24 |
+
+The following 24 refutations have no frozen verdict in either run. Use the
+[row recipe](#reproduce-a-row) for each K. Inspect the admissible entry,
+target behavior and exclusion of all matching source behaviors in the
+original refutation evidence. The merged tables give the scope, direction
+and replay result but omit the witness. These rows alone establish no LLVM bug.
+
+| Transformation | K | What to check against the two MIR inputs |
+| --- | --- | --- |
+| Saturating shifts through logic | 642–651, 655 | Compare saturation before and after AND, OR or XOR. The corresponding historical controls have their own IDs and expectations. |
+| Folding a floating negation | 387, 390, 410, 427, 430, 450, 5488, 5491, 5511 | Track the placement of `nsz`, the FP environment and the observable zero sign for add, fused multiply-add and subtract. The [earlier witnesses](../zero-fuzzing.md#saved-reports-and-losses) cover add and subtract in a separate run. |
+| Shift and unsigned byte conversion | 170, 6171 | The source shifts a truncated 16-bit value right by eight and zero-extends before UBYTE1. The target selects UBYTE2 from the original word. Both rows share the source hash but differ in both input hashes. |
+| Rounding legalization | 1953 | Compare `nsz G_INTRINSIC_ROUND` with the truncation, fractional comparison, sign-bit reconstruction and final flagged addition. |
+| Two-lane shift | 5070 | Compare the two 16-bit shift counts with the scalarized counts. The first scalar shift reads the full packed count word. Check poison and both elements of the implicit `S_ENDPGM` operand. |
+
 ## Contract identity
 
 Both CI runs have 6,243 distinct row IDs and 6,165 distinct ordered pairs
