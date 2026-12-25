@@ -15,7 +15,7 @@ import verdict
 from families import _selected
 from family import Source
 from mir import Invalid, Unsupported, partial_text, read_rewrite, require_formats
-from region_graph import Syntax, architecture, build_graph, build_profile, derived, flags_of, opcodes, read_functions
+from region_graph import Syntax, architecture, build_graph, build_profile, derived, flags_of, opcodes, read_functions, resolve_extensions
 import region_memory
 import region_program
 from region_core import check as core
@@ -91,6 +91,7 @@ def project(text, name, side, compiler=None, other=None, revision=None):
         raise Unsupported("function missing from snapshot: " + name)
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
+    extensions = resolve_extensions(function, profile)
     source = Source(text, name, side, other, revision)
     graph = build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), source)
     keys = opcodes(graph)       # A hook can change the graph in place.
@@ -98,6 +99,7 @@ def project(text, name, side, compiler=None, other=None, revision=None):
         if family.project:
             graph = family.project(graph, source)
     projected = Graph(derived(graph, keys))
+    projected.extensions = extensions
     projected.entry_origins = entry_origins(function, projected, architecture(text))
     return function, profile, projected
 

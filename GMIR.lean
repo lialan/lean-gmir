@@ -6,6 +6,8 @@ import GMIR.X86
 import GMIR.Mips
 import GMIR.BitTest
 import GMIR.AMDGPUState
+import GMIR.AMDGPUGMIR
+import GMIR.Machine.Selected
 import GMIR.Bridge.Edge
 import GMIR.Machine.Selected
 import GMIR.FPRefine

@@ -1,0 +1,27 @@
+{
+  "phase": "2.11",
+  "stage": "B",
+  "base": "7b4e3e34e86e1830777639bc9770ec030d608269",
+  "reference": "e75b06c68ef09ecc7bbc88ac3f641b5fe5d5294d",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "ci": "CI pending",
+  "baselineCounts": "CI pending",
+  "baselineFailures": "CI pending",
+  "results": [
+    {"id": "B01", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_original_endpoints"},
+    {"id": "B02", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_original_endpoints"},
+    {"id": "B03", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_order_and_multiplicity"},
+    {"id": "B04", "state": "NOT RUN", "test": "test_amdgpu_gmir.Registry.test_ownership"},
+    {"id": "B05", "state": "NOT RUN", "test": "test_amdgpu_gmir.Registry.test_closed"},
+    {"id": "B06", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_unknown_live_target"},
+    {"id": "B07", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_machine_requirements"},
+    {"id": "B08", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_machine_requirements"},
+    {"id": "B09", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_no_generic_interpretation", "production": "test_smin3.Baseline.test_function_limit"},
+    {"id": "B10", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_original_endpoints"},
+    {"id": "B11", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_stage_validation"},
+    {"id": "B12", "state": "NOT RUN", "test": "test_amdgpu_gmir.Registry.test_closed"},
+    {"id": "B13", "state": "NOT RUN", "test": "test_amdgpu_gmir.Registry.test_model"},
+    {"id": "B14", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_search_independence"},
+    {"id": "B15", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_machine_requirements"}
+  ]
+}

@@ -9,6 +9,7 @@ modules read the declarations. They have no list of operations.
 
 | Subject | Field | Reader |
 | --- | --- | --- |
+| [Pre-ISel target models](phase211/semantic-extensions.md) | `Family.extension`, `TargetOperation` in `Family.operations` | `families.collect`, `region_graph.resolve_extensions`, `region_replay.project` |
 | Operand and type rules | `Operation.operands`, `types`, `limits`, `gap`, `declared`, `formats`, `variadic`, `literals`, `derived` | `region_graph.py`, `region_program.py` |
 | Immediate | `Operation.immediate` | `region_graph.py`, `mir.py` |
 | Results | `Operation.outs`, and one `lean` text for each result | `region_program.py` |
@@ -65,6 +66,8 @@ A new family does not need a line in this table. Its page in `docs/families` is 
   After an error, no command runs.
 - No option, environment variable or package entry point adds a family.
 - An operation without a family stays `UNSUPPORTED`, with the reason `unmodeled-opcode`.
+  In a declared target namespace the corresponding gap is `unmodeled-target-opcode`.
+  A registered target value without a checked instruction binding has the gap `missing-semantic-justification`.
 
 `dependencies.CHECKER` contains `integration/families/*.py`. The checker identity thus has each family file.
 A new, changed or removed file makes old evidence stale (`checkerDeps`). This also applies to a change that affects

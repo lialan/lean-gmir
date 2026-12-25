@@ -189,10 +189,44 @@ class Step:
 
 
 @dataclass(frozen=True)
+class Extension:
+    """Target requirements of a family of pre-ISel value operations."""
+    name: str
+    version: int
+    prefix: str
+    architectures: tuple
+    stages: tuple
+    cpus: tuple
+    wave: Optional[int]
+    features: tuple
+    capabilities: tuple
+    assumptions: tuple
+    replay_dependencies: tuple
+    base: str = "gmir-v1"
+
+
+@dataclass(frozen=True)
+class TargetOperation:
+    """One scalar integer result and equally typed register reads. No generic decoder entry.
+
+    `lean` names a value on already chosen operands. It cannot authorize an application
+    to an instruction. That also needs a checked binding of the original reads and effects.
+    """
+    name: str
+    operands: int
+    widths: tuple
+    lean: str
+    effects: tuple = ("read-operands", "write-result")
+    implicit: tuple = ()
+    counterexample: bool = False
+
+
+@dataclass(frozen=True)
 class Family:
     """One instruction family.
 
-    operations  the deterministic operations
+    operations  the deterministic operations, or TargetOperation declarations for an extension
+    extension   the requirements shared by the target operations of this family
     choices     the opcodes with a choice
     sites       the kinds of choice sites
     strategies  proofs of local statements that Lean can reject
@@ -222,6 +256,7 @@ class Family:
     project: Optional[Callable] = None
     pair: Optional[Callable] = None
     refutation: Optional[Callable] = None
+    extension: Optional[Extension] = None
 
 
 # What `lower` and `project` can read: the text of the snapshot, the function, the side, and other() -> the text of the
@@ -243,7 +278,19 @@ def check(family, name):
             raise Invalid(f"family {name}: {what}")
     need(type(family) is Family, "FAMILY is not a family.Family")
     need(family.name == name, f"the field name is {family.name!r}, but it must be the file name")
-    for field, kind in dict(operations=Operation, choices=Choice, sites=Site, strategies=Strategy, steps=Step).items():
+    ext = family.extension
+    if ext is not None:
+        need(type(ext) is Extension and re.fullmatch(r"[a-z][a-z0-9-]*", ext.name), "invalid extension")
+        need(type(ext.version) is int and ext.version > 0 and ext.base == "gmir-v1", "invalid extension version or base")
+        need(re.fullmatch(r"G_[A-Z0-9]+_", ext.prefix), "invalid target prefix")
+        need(ext.wave is None or (type(ext.wave) is int and ext.wave > 0), "invalid wave size")
+        for field in ("architectures", "stages", "cpus", "features", "capabilities", "assumptions", "replay_dependencies"):
+            items = getattr(ext, field)
+            need(type(items) is tuple and (items or field == "features") and all(type(x) is str and x for x in items)
+                 and len(set(items)) == len(items), f"invalid extension {field}")
+        need(ext.stages == ("gmir",) and family.operations and not family.choices, "expected GMIR value operations")
+    operation = TargetOperation if ext else Operation
+    for field, kind in dict(operations=operation, choices=Choice, sites=Site, strategies=Strategy, steps=Step).items():
         value = getattr(family, field)
         need(type(value) is tuple and all(type(x) is kind for x in value), f"{field} must be a tuple of {kind.__name__}")
     need(family.operations or family.choices or family.lower, "it declares no operation, no choice and no `lower`")
@@ -256,6 +303,14 @@ def check(family, name):
             need(good, f"{op.name}: {what}")
         need(type(op.name) is str and re.fullmatch(r"[A-Z][A-Z0-9_]*", op.name), f"operation name {op.name!r}")
         want(type(op.operands) is int and op.operands > 0, "operands is missing")
+        if ext:
+            want(op.name.startswith(ext.prefix), "wrong target namespace")
+            want(type(op.widths) is tuple and op.widths and all(type(w) is int and w > 0 for w in op.widths)
+                 and tuple(sorted(set(op.widths))) == op.widths, "invalid scalar widths")
+            want(type(op.lean) is str and op.lean, "Lean value is missing")
+            want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
+            want(op.counterexample is False, "no checked counterexample binding")
+            continue
         want(callable(op.types), "types is missing")
         want(op.copy or callable(op.run), "run is missing")
         want(type(op.stable) is bool, "stable is missing")

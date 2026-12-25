@@ -703,3 +703,10 @@ The new tests use named MIR regressions and Lean proofs for parallel PHIs, overf
 | `families._selected.physical`, `suffix`, `decode`, `project`, `prepare`, `registers` | (f) Derive the physical mapping and frame from unique definitions, COPYs, live-ins, return operands, target and entire instruction forms. |
 | `families._selected.decide`, `check`, `witness`, `prepare_evidence` | (a, f) Apply `Selected.lower` or `preserve` to identical resolved operations. A separating model must instantiate `wrongLowering` or `wrong` for these exact operations. Replay reconstructs the claim and runs only the checker. |
 | `symbolic_selected.query`, its local `execute` | (b, c) Solve for the observed work-item, EXEC bit, SCC and shared register words on the two symbolic executions. No operation reads another work-item. Extend the model to a concrete wave, then check the separation and admissibility in Lean. No verdict follows from UNSAT or a rejected model. |
+
+## Phase 2.11 B
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families.collect`, `extension`, `target_family`, `target_operation` | f | Match original opcodes by exact membership in the closed family declarations. Reject duplicate owners and namespaces. A prefix alone supplies no meaning. |
+| `region_graph.resolve_extensions`, `Builder.operation` | f | Read the original instruction names, operand types and properties. Validate the machine and stage before projection. Generation and replay retain a blocking effect until there is a checked binding. |

@@ -19,6 +19,10 @@ and `offline`. An explicit `gmir-v1` still requires the same checks on each
 snapshot. The ordinary two-direction diff checks two directed claims.
 Standalone rewrite commands retain their existing statement protocol.
 
+[Target GMIR extensions](../phase211/semantic-extensions.md) are dependencies of the base semantics.
+The four profile requests stay unchanged.
+ComparisonContract/v2 cannot bind these extensions, so registration gives no function verdict.
+
 | Record | How to read the evidence |
 | --- | --- |
 | Representation | Each endpoint records GMIR and the SSA, legalized, bank selection, instruction selection and failed selection flags. |

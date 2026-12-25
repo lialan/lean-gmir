@@ -449,6 +449,9 @@ class Case:
             return  # The dump format may have changed. Strict replay rejects each function claim here.
         if not self.planner:
             return
+        if self.old.extensions or self.new.extensions:
+            # No checked application of a target value model to a GMIR function yet.
+            return
         if contract.observes_memory(self.contract):
             if not self.unchanged:
                 self.compose_memory(batch)

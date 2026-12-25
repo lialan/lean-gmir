@@ -61,7 +61,7 @@ class Baseline(unittest.TestCase):
                     self.assertEqual(observation[side], dict(loc="$vgpr0", type="i32"))
                 self.assertIsNone(row["function"])
                 gap, = row["gaps"]
-                self.assertEqual((gap["name"], gap["blocks"]), ("unmodeled-target-opcode", "function"))
+                self.assertEqual((gap["name"], gap["blocks"]), ("missing-semantic-justification", "function"))
                 self.assertIsNone(gap["old"])
                 path, = out.glob(f"evidence/*-{name}/graph.new.json")
                 manifest = json.loads(path.with_name("manifest.json").read_bytes())
@@ -79,7 +79,7 @@ class Baseline(unittest.TestCase):
                 # The two captures have identical input copies and truncations before the fold.
                 self.assertEqual(op["reads"], [*inner["reads"], outer["reads"][1]])
                 self.assertEqual((row["status"], row["reason"], row["scope"], row["basis"]),
-                                 ("UNSUPPORTED", "unmodeled-target-opcode", "ValueSlice", "regions"))
+                                 ("UNSUPPORTED", "missing-semantic-justification", "ValueSlice", "regions"))
 
     def test_frozen_inventory(self):
         frozen = (fx.ROOT / "docs/phase211/cases.json").read_bytes()

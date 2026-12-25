@@ -483,7 +483,18 @@ class Builder:
                 key, extra = f"{op}:{m[1]}", extra[:-1]
         # A register of a floating-point type holds bits whose meaning only COPY, phis and `formats` operations keep.
         formatted = any(s in FLOATS for s in spelled)
-        if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
+        if target := families.target_operation(op):
+            if memory or problems or extra:
+                raise Unsupported(f"{op}: unmodeled operand or effect at {ident}")
+            if flags:
+                raise Unsupported(f"{op}: unmodeled flag at {ident}")
+            types = [*record["defs"], *(r["type"] for r in reads)]
+            if (len(left) != 1 or len(reads) != target.operands or formatted or
+                    len(set(types)) != 1 or not integer(types[0]) or int(types[0][1:]) not in target.widths):
+                raise Unsupported(f"{op}: unsupported operand shape at {ident}")
+            # A declared value is not a checked application to the reads of this instruction.
+            record["effects"] = effects(unknowns=["missing-semantic-justification"])
+        elif memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
                 "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
             record["effects"] = effects(events=[memory_event(op, args, memory)])
         elif problems:
@@ -495,7 +506,7 @@ class Builder:
             record["effects"] = effects(unknowns=list(dict.fromkeys(problems)))
         elif op in CHOICES:
             record["effects"] = effects(unknowns=["nondeterministic-value"])
-        elif op.startswith("G_AMDGPU_") and not decl:
+        elif not decl and families.target_family(op):
             record["effects"] = effects(unknowns=["unmodeled-target-opcode"])
         elif len(left) > 1 and not (decl and decl.outs):
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
@@ -758,6 +769,39 @@ def representation(function, *, selected=False):
         return profiles.representation(flags_of(function), selected=selected)
     except RegionError as exc:
         raise Unsupported(str(exc)) from exc
+
+
+def resolve_extensions(function, profile):
+    """Requirements of the original machine function, before any family rewrites its graph.
+
+    Unregistered operations have no model to require. The importer retains their unknown
+    effects. A successful resolution gives no instruction a generic interpretation.
+    """
+    stage = representation(function)
+    required = {}
+    for item in function["body"]:
+        op = item.get("opcode")
+        if not families.target_operation(op):
+            continue
+        ext = families.target_family(op).extension
+        required.setdefault(ext.name, set()).add(op)
+    result = []
+    for name, operations in sorted(required.items()):
+        ext = families.extension(name).extension
+        if profile.get("representation") != stage or stage["kind"] not in ext.stages:
+            raise Unsupported(f"{name}: unsupported representation")
+        triple, _, cpu = profile.get("targetId", "").partition("/")
+        if triple.partition("-")[0] not in ext.architectures:
+            raise Unsupported(f"{name}: architecture mismatch")
+        if profile.get("gaps") != [] or not cpu or cpu == "unspecified" or profile.get("modelPin") != HEADER["llvm"]:
+            raise Unsupported(f"{name}: no applicable target: " + ", ".join(profile.get("gaps", [])))
+        if (cpu not in ext.cpus or (ext.wave is not None and profile.get("waveSize") != ext.wave) or
+                not set(ext.features).issubset(profile.get("features", ())) or
+                not set(ext.capabilities).issubset(profile.get("capabilities", ()))):
+            raise Unsupported(f"{name}: required target capability unavailable")
+        result.append(dict(id=name, version=ext.version, modelDigest=families.model_digest(name),
+                           requiredCapabilities=list(ext.capabilities), operations=sorted(operations)))
+    return result
 
 
 def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, source=None):

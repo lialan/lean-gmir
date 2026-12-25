@@ -10,6 +10,8 @@ An operation that no family declares has no meaning: each function that uses it 
 `dependencies.CHECKER` contains all files of this directory by a pattern, so a changed, new or removed family
 makes old evidence stale.
 """
+from dataclasses import asdict
+from functools import cache
 import importlib
 from pathlib import Path
 import re
@@ -57,6 +59,7 @@ def load(name):
 
 def collect(families):
     """Index the declarations by name. Two declarations of one name are an error."""
+    families = tuple(families)
     tables = {k: {} for k in ("operations", "choices", "sites", "strategies", "steps")}
     owner = {}
     for family in families:
@@ -70,7 +73,19 @@ def collect(families):
                 owner[group, key] = family.name
                 table[key] = x
     hooks = {family.name for family in families if family.lower or family.project}
+    extensions = {}
+    for family in families:
+        if ext := family.extension:
+            if ext.name in extensions or any(f.extension.prefix == ext.prefix for f in extensions.values()):
+                raise Invalid(f"duplicate extension or namespace {ext.name} ({ext.prefix})")
+            extensions[ext.name] = family
+    tables["extensions"] = dict(sorted(extensions.items()))
+    for op in (*tables["operations"].values(), *tables["choices"].values()):
+        if type(op) is not protocol.TargetOperation and any(op.name.startswith(f.extension.prefix) for f in extensions.values()):
+            raise Invalid(f"{op.name}: target opcode in a generic family")
     for op in tables["operations"].values():
+        if type(op) is protocol.TargetOperation:
+            continue
         if type(op.derived) is str and op.derived not in hooks:
             raise Invalid(f"{op.name}: the family {op.derived} has no hook `lower` or `project` for the derived operation")
     return tables
@@ -82,10 +97,42 @@ for helper in HELPERS:
     if f"{__name__}.{helper}" not in sys.modules:
         raise Invalid(f"no family imports the helper {helper}")
 TABLES = collect(FAMILIES)
-if any(op.derived for op in TABLES["operations"].values()) and not any(family.lower or family.project for family in FAMILIES):
+# Only unconditional operations are visible to the generic decoders, evaluator and proof strategies.
+OPERATIONS = {key: op for key, op in TABLES["operations"].items() if type(op) is protocol.Operation}
+if any(op.derived for op in OPERATIONS.values()) and not any(family.lower or family.project for family in FAMILIES):
     raise Invalid("a derived operation needs the hook `lower` or `project` of a family")
-OPERATIONS, CHOICES, SITES, STEPS = (TABLES[k] for k in ("operations", "choices", "sites", "steps"))
+CHOICES, SITES, STEPS = (TABLES[k] for k in ("choices", "sites", "steps"))
 STRATEGIES = {x.name: x for x in sorted(TABLES["strategies"].values(), key=lambda x: (x.order, x.name))}
+
+
+def extension(name):
+    """Only a family in this checkout can supply a model."""
+    if name not in TABLES["extensions"]:
+        raise Invalid(f"unknown extension {name}")
+    return TABLES["extensions"][name]
+
+
+def target_family(opcode):
+    """The owner of a target namespace, including its still unsupported opcodes."""
+    return next((f for f in TABLES["extensions"].values() if opcode.startswith(f.extension.prefix)), None)
+
+
+def target_operation(opcode):
+    op = TABLES["operations"].get(opcode)
+    return op if type(op) is protocol.TargetOperation else None
+
+
+@cache
+def model_digest(name):
+    """Commit to the complete value model independently of proof search and traversal order."""
+    from dependencies import digests
+    from worker import HEADER, digest
+    family = extension(name)
+    files = digests(family.lemmas)
+    if files.keys() != set(family.lemmas):
+        raise Invalid(f"{name}: missing Lean model")
+    return digest(dict(extension=asdict(family.extension), llvm=HEADER["llvm"], files=files,
+                       operations={op.name: asdict(op) for op in family.operations}))
 
 
 def split(key):
