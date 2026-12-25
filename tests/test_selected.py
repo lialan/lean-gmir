@@ -120,8 +120,27 @@ class Production(unittest.TestCase):
         pair, = region_capture.instances(region_capture.frames(log))
         after = pair["after"]
         self.assertTrue(region_capture.same_function(yaml, after, "sum"))
+        self.assertEqual(capture["source"], "paired-replay")
+
+        def reject(changed, status):
+            sha = region_capture.store(out, log.replace(after, changed).encode())
+
+            def update(doc):
+                doc["pairing"]["log"] = sha
+                doc["pairCheck"]["status"] = status
+
+            edit(path, "capture.json", update)
+            reseal(path)
+            manifest = digest(read(path / "manifest.json"))
+            edit(out, "run.json", lambda d: d["manifests"][0].update(sha256=manifest))
+            with self.assertRaisesRegex(proof.Rejected, r"capture\.pairCheck"):
+                region_replay.strict(out)
+
         for prop, key in (("FailsVerification", "failsVerification"), ("NoVRegs", "noVRegs")):
             with self.subTest(prop=prop):
+                alternate = re.sub(rf"^{key}: +false$", f"{key}: False", yaml, flags=re.M)
+                self.assertNotEqual(alternate, yaml)
+                self.assertTrue(region_capture.same_function(alternate, after, "sum"))
                 invalid = re.sub(rf"^{key}: +false$", f"{key}: true", yaml, flags=re.M)
                 self.assertFalse(region_capture.same_function(invalid, after, "sum"))
                 with self.assertRaisesRegex(ValueError, "unsupported stage"):
@@ -130,13 +149,16 @@ class Production(unittest.TestCase):
                                          after, flags=re.M)
                 self.assertEqual(count, 1)
                 self.assertFalse(region_capture.same_function(yaml, changed, "sum"))
-                sha = region_capture.store(out, log.replace(after, changed).encode())
-                edit(path, "capture.json", lambda d: d["pairing"].update(log=sha))
-                reseal(path)
-                manifest = digest(read(path / "manifest.json"))
-                edit(out, "run.json", lambda d: d["manifests"][0].update(sha256=manifest))
-                with self.assertRaisesRegex(proof.Rejected, r"capture\.pairCheck"):
-                    region_replay.strict(out)
+                reject(changed, "pass")
+                reject(changed, "not-run")
+                reject(changed.replace(", " + prop, ",  " + prop), "pass")
+
+    def test_false_verification_flags(self):
+        for key in ("failsVerification", "noVRegs"):
+            with self.subTest(key=key):
+                after, count = re.subn(rf"^{key}: +false$", f"{key}: False", self.selected, flags=re.M)
+                self.assertEqual(count, 1)
+                self.compare(key, self.generic, after, "gmir-to-machine", "PROVED")
 
     def test_inactive(self):
         after = self.selected.replace(RETURN, "$vgpr2 = V_WRITELANE_B32 0, 7, $vgpr2\n    " + RETURN)

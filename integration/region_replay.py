@@ -195,14 +195,13 @@ class Adapter:
         return search_digest()
 
     def check_capture(self, directory, capture, ident):
-        from region_capture import pair_check
+        from region_capture import pair_check, valid_pair_status
         for k in IDENTITY:
             demand(capture["pairing"].get(k) == ident.get(k), "capture.pairing." + k)
         demand(capture["modelPin"] == HEADER["llvm"], "capture.modelPin")
-        demand(capture["pairCheck"]["status"] != "fail", "capture.pairCheck")
-        log = capture["pairing"].get("log")
-        if capture["pairCheck"]["status"] == "pass":
-            demand(log is not None, "capture.pairing.log")
+        demand(valid_pair_status(capture), "capture.pairCheck")
+        if capture["source"] == "paired-replay":
+            log = capture["pairing"]["log"]
             passes = capture["pairing"]["pass"].split(",")
             before, after = (self.text(directory, capture, ident, s) for s in ("old", "new"))
             again = pair_check(before, after, self.fetch(directory, log), ident["function"],

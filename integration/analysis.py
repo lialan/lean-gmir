@@ -25,6 +25,9 @@ REG = re.compile(rf"(?<![\w.$])(?!(?:%ir|%subreg|%bb|%const|%stack)\.)"
 REG_MASK = re.compile(r"<regmask[^>]*>|\b(?:CustomRegMask|liveout)\([^)]*\)")
 REGISTER_FLAGS = set("""implicit implicit-def dead killed undef renamable internal
 early-clobber debug-use def""".split())
+# MachineFunctionProperties::print emits these names separated by exactly ", ".
+MACHINE_PROPERTIES = set("""FailedISel IsSSA Legalized NoPHIs NoVRegs RegBankSelected Selected
+TracksLiveness TiedOpsRewritten FailsVerification FailedRegAlloc TracksDebugUserValues""".split())
 
 
 def register(function, x, ty=None):
@@ -662,7 +665,10 @@ def read_dump(text, functions, *, pass_name=None):
             if mode != "tracking":
                 expect("properties" not in function, "multiple MIR snapshots for " + name)
                 if human:
-                    function["properties"] = human[2].split(", ") if human[2] else []
+                    props = human[2].split(", ") if human[2] else []
+                    expect(set(props) <= MACHINE_PROPERTIES and len(set(props)) == len(props),
+                           "invalid machine function properties")
+                    function["properties"] = props
                 else:
                     yaml_functions.append(function)
                     function["properties"] = pending

@@ -106,6 +106,15 @@ def same_function(yaml_text, frame_text, name):
             and program(left) == program(right))
 
 
+def valid_pair_status(capture):
+    """A paired capture needs a checked log. Supplied snapshots have no log."""
+    status = capture["pairCheck"]["status"]
+    log = capture["pairing"].get("log")
+    if capture["source"] == "paired-replay":
+        return status == "pass" and log is not None
+    return status == "not-run" and log is None
+
+
 def pair_check(before, after, log, name, *, first=None, last=None, passes=None, occurrence=0):
     """Select a complete instance of a pipeline, or a legacy endpoint range."""
     checks = {}

@@ -768,7 +768,10 @@ def verification_flags(function):
     """Read the selected adapter's rejection flags separately from the five stage fields."""
     props = function.get("properties", ())
     if isinstance(props, dict):
-        return props.get("failsVerification", "false") != "false", props.get("noVRegs", "false") != "false"
+        # LLVM yaml::parseBool accepts these exact false spellings. An
+        # unrecognized value must never clear a rejection flag.
+        false = ("n", "N", "no", "No", "NO", "off", "Off", "OFF", "false", "False", "FALSE")
+        return props.get("failsVerification", "false") not in false, props.get("noVRegs", "false") not in false
     return "FailsVerification" in props, "NoVRegs" in props
 
 

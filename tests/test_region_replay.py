@@ -302,6 +302,8 @@ class Replay(unittest.TestCase):
             def swap(doc):
                 doc["snapshots"]["base.after"]["sha256"] = other
                 if not log:
+                    doc["source"] = "supplied"
+                    doc["pairing"].update(log=None, logFiles={})
                     doc["pairCheck"] = dict(status="not-run", checks={})
             edit(path, "capture.json", swap)
             reseal(path)

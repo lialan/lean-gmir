@@ -139,6 +139,7 @@ def project(text, name, side, compiler):
 def prepare(texts, name, capture, requested):
     """Rebuild both sides from scratch, including the common input and observation domain."""
     from families import available_extensions
+    from region_capture import valid_pair_status
     from region_core import contract, profiles, schema
     from region_core.canon import require, digest
     from worker import HEADER
@@ -148,7 +149,7 @@ def prepare(texts, name, capture, requested):
             "unsupported compiler revision")
     gaps = contract.capture_gaps(capture)
     require(not gaps, "unsupported capture: " + ", ".join(gaps))
-    require(capture["pairCheck"]["status"] != "fail", "unverified snapshot pair")
+    require(valid_pair_status(capture), "unverified snapshot pair")
     files, machines, graphs = {}, {}, {}
     for side, text in zip(("old", "new"), texts, strict=True):
         try:

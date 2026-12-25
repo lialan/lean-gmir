@@ -42,9 +42,16 @@ class Translation(unittest.TestCase):
         self.check_stride(IR, DUMP, [(12, "PROVED"), (16, "REFUTED")])
 
     def test_decimal_width_stride(self):
-        layout = "e-i064:64"
+        for layout in ("e-i064:64", "e-i64:64-a0:0:64", "e-i064:256-i64:64"):
+            with self.subTest(layout=layout):
+                self.check_struct_stride(layout, [(12, "REFUTED"), (16, "PROVED")])
+
+    def test_escaped_width_stride(self):
+        self.check_struct_stride(r"e-i064:64-\6964:32", [(12, "PROVED"), (16, "REFUTED")])
+
+    def check_struct_stride(self, layout, cases):
         source = f'target datalayout = "{layout}"\n' + IR.replace("i32,", "{i8, i64},").replace("i64 3", "i64 1")
-        self.check_stride(source, DUMP.replace("e-i64:64", layout), [(12, "REFUTED"), (16, "PROVED")])
+        self.check_stride(source, DUMP.replace("e-i64:64", layout), cases)
 
     def check_stride(self, ir_text, mir_text, cases):
         with tempfile.TemporaryDirectory() as tmp:
@@ -83,7 +90,8 @@ RET_ReallyLR implicit $w0"""
         self.assertIn("i64 32", ir.reference(definition, signature, target))
         override = dict(target, layout="e-i64:32-i0064:064:128")
         self.assertIn("i64 32", ir.reference(definition, signature, override))
-        for layout in ("e-i064:64:32", "e-i064:256", "e-a0:128"):
+        for layout in ("e-i064:64:32", "e-i064:256", "e-a0:128", "e-i064:64:32-i64:64",
+                       "e-a0:0:0", "e-a1:0:64", r"e-i64:64-\70:32:32", r"e-i64:64-\45", r"e-i64:64-\\6964:32"):
             with self.subTest(layout=layout), self.assertRaises(gisel.Unsupported):
                 ir.reference(definition, signature, dict(target, layout=layout))
         for mutation in [source.replace("i32 1", "i32 2"), source.replace("i64 -1", "i64 %oops"),

@@ -3,6 +3,7 @@ import re
 
 from mir import REGISTER, Unsupported, bit_pattern
 from slices import check, check_p0_layout
+from target import unescape
 
 SCALAR = r"(?:i(?:8|16|32|64)|ptr)"
 TY = rf"(?:{SCALAR}|<(?:vscale x )?[1-9][0-9]? x {SCALAR}>)"
@@ -97,30 +98,52 @@ def fold_insert_extract(lines):
     return re.sub(pattern, replace, text, flags=re.M).splitlines()
 
 
-def reference(definition, signature, target):
-    check(definition, "unsupported definition or attributes")
-    check(target["triple"].split("-")[0] == "aarch64" and target["layout"].startswith("e-"),
-          "expected little-endian AArch64 with DataLayout")
-    check_p0_layout(target["layout"])
+def abi_alignments(target):
+    # Decode LLVM hex escapes before splitting specs. A literal backslash
+    # (including a doubled one in the source) is outside this layout subset.
+    data = unescape(target["layout"])
+    check("\\" not in data, "unsupported DataLayout escape")
+    check_p0_layout(data)
     alignments = dict(i8=1, i16=2, i32=4, i64=4, ptr=8)
-    for part in target["layout"].split("-"):
+    aggregate = 1
+    little = None
+    for part in data.split("-"):
+        if part in ("e", "E"):
+            little = part == "e"
         if part.startswith(("p:", "p0:")):
             check(re.fullmatch(r"p0?:64:64(?::64(?::64)?)?", part), "unsupported p0 layout")
-        if part.startswith("a"):
-            # LLVM also accepts a legacy zero size before the first colon.
-            check(part.startswith("a:0:"), "unsupported aggregate alignment")
-        if part.startswith("i"):
-            # DataLayout indexes primitive specs by decimal bit width, including leading zeros.
-            m = re.fullmatch(r"i0*([0-9]{1,8}):0*([0-9]{1,5})(?::0*([0-9]{1,5}))?", part)
-            check(m, "invalid integer layout")
-            width, abi_bits, pref_bits = int(m[1]), int(m[2]), int(m[3] or m[2])
+        if not part.startswith(("a", "i")):
+            continue
+        # Aggregate size may be omitted or zero. Only its ABI alignment
+        # may use zero to mean one byte.
+        m = re.fullmatch(r"(?:i0*([0-9]{1,8})|a0*):0*([0-9]{1,5})(?::0*([0-9]{1,5}))?", part)
+        check(m, "invalid integer or aggregate layout")
+        abi_bits = int(m[2])
+        if m[1] is None and abi_bits == 0:
+            abi_bits = 8
+        pref_bits = int(m[3]) if m[3] else abi_bits
+        check(all(8 <= n < (1 << 16) and n & (n - 1) == 0 for n in (abi_bits, pref_bits))
+              and pref_bits >= abi_bits, "invalid alignment")
+        if m[1] is None:
+            aggregate = abi_bits // 8
+        else:
+            width = int(m[1])
             check(0 < width < (1 << 24), "invalid integer width")
-            check(all(8 <= n < (1 << 16) and n & (n - 1) == 0 for n in (abi_bits, pref_bits))
-                  and pref_bits >= abi_bits and (width != 8 or abi_bits == 8), "invalid integer alignment")
+            check(width != 8 or abi_bits == 8, "invalid i8 alignment")
             ty = f"i{width}"
             if ty in alignments:
-                check(abi_bits in (8, 16, 32, 64, 128), "unsupported integer alignment")
                 alignments[ty] = abi_bits // 8
+    # Validate each spec above, then check support for the effective layout.
+    check(target["triple"].split("-")[0] == "aarch64" and data.startswith("e-") and little,
+          "expected little-endian AArch64 with DataLayout")
+    check(aggregate == 1, "unsupported aggregate alignment")
+    check(all(n in (1, 2, 4, 8, 16) for n in alignments.values()), "unsupported integer alignment")
+    return alignments
+
+
+def reference(definition, signature, target):
+    check(definition, "unsupported definition or attributes")
+    alignments = abi_alignments(target)
 
     ret, args, lines = definition
     check(re.fullmatch(TY, ret) and lines, "unsupported return type")
