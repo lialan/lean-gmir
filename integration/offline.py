@@ -14,6 +14,7 @@ import region_capture
 from gisel import finish, forward_row, functions, output_dir, region_batch, save, snapshot, subtargets
 from mir import Invalid, Unsupported
 from region_core import contract, schema
+from target import Unknown
 from worker import require
 
 
@@ -53,7 +54,7 @@ def run(args):
             continue
         try:
             one_side(batch, source, capture, side, entries, comparison, logs.get(side), row, paths)
-        except (Invalid, Unsupported) as exc:
+        except (Invalid, Unsupported, Unknown) as exc:
             row.update(status="UNSUPPORTED", reason=str(exc))
     report.pop("functions")
     finish(batch, report, cache)

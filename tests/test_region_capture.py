@@ -243,6 +243,8 @@ class Directory(unittest.TestCase):
         report = self.check(dict(base=failed, patched=mixed))
         self.assertEqual([r["status"] for r in report["runs"]], ["COMPILATION_FAILURE", "PAIR_UNVERIFIED"])
         report = self.check(dict(base=empty, patched=same))
+        self.assertEqual(report["runs"][0]["status"], "UNSUPPORTED")
+        self.assertIn("indentation of the embedded IR", report["runs"][0]["reason"])
         self.assertNotIn("PROVED", json.dumps([r.get("status") for r in report["runs"]]))
         self.assertEqual(report["runs"][1]["functions"]["long_chain"]["status"], "NO_GMIR_CHANGE")
         report = self.check({})
