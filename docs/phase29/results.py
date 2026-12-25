@@ -126,14 +126,14 @@ def historical(old, raw, inputs, *, pairs=81):
             if row["status"] in report.BASES:
                 checked[row["status"]] += 1
     check(len(base) == runs["pairs"] == pairs, "corpus denominator")
-    equal = report.unchanged(inputs, current)
+    equal, legacy = report.input_facts(inputs, current)
     changes = []
     for n, f, x, y in report.functions(base, current):
         if (x["status"], report.reason(x)) == (y["status"], report.reason(y)):
             continue
         same = (n, f) in equal
         opaque = same and y["status"] == "UNSUPPORTED" and report.reason(y) == "nondeterministic-value" and report.opaque_afn(raw / n / "out", f)
-        kind = report.classify(x, y, same, opaque)
+        kind = report.classify(x, y, same, opaque, legacy_ubyte=(n, f) in legacy)
         changes.append(dict(fixture=n, function=f, before=x["status"], after=y["status"], reason=y.get("reason"),
                             theorem=(y.get("function") or {}).get("theorem"), investigation=kind))
     print(json.dumps(dict(base=report.metrics([x for r in base.values() for x in r["functions"].values()]),

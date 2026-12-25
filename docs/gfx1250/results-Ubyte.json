@@ -169,6 +169,15 @@
     }
   ],
   "source": "docs/gfx1250/cases.json and snapshots.tar.xz. D0-P, D3-P and shift1-P through shift3-P are actual postlegalizer combiner outputs. D1-P and D2-P are directed. B preserves the frozen refusal. P and R require Function scope and accepted strict replay.",
+  "historicalControl": {
+    "fixture": "combine-amdgpu-cvt-f32-ubyte",
+    "functions": 29,
+    "expectedChanges": 15,
+    "transition": "NO_GMIR_CHANGE to UNSUPPORTED",
+    "reason": "The amdgpu8.03 triple fails the extension architecture check before graph comparison. These identical functions lack CPU and wave attributes. Neither run makes a semantic claim.",
+    "ledger": "docs/phase211/changes.json",
+    "state": "NOT RUN"
+  },
   "evidence": "CI pending. gfx1250-A-<shard> contains raw/<id>/out, raw/<id>.replay, read/verdicts.json and results-A.json with the CI revision, run and dependency digests.",
   "additional": [
     "tests/test_amdgpu_ubyte.py",
@@ -179,6 +188,7 @@
     "lake build",
     "python3.13 -B tests/no_fuzzing.py",
     "PYTHONPATH=tests:region-core/tests python3.13 -B -S tests/matrix.py jobs",
-    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_gfx1250 test_amdgpu_ubyte test_machine_add.Snapshots.test_isa"
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_gfx1250 test_amdgpu_ubyte test_machine_add.Snapshots.test_isa",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_float_release.Production.test_workload_and_cost test_phase211.Corpus.test_historical_pairs"
   ]
 }

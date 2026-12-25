@@ -844,6 +844,7 @@ sampling. The test checks the reported witness without searching for one.
 | `families._amdgpu_ubyte.candidate`, `theorem` | f, a | Identify shift, mask and conversion nodes. Simplify the actual rule using checked shift, mask and guarded choice equalities. |
 | `region_plan.Logic.from_integer`, `symbolic_ops.operation` | b, c | Existing exact symbolic integer conversion and separation constraint on the same expanded graph. The checker and Lean confirm witnesses. |
 | `UByteBridge.encodings`, `lane`, `kernel`, `bindings` | g, a | Complete kernel decision over Fin 256, a general lane theorem and definitional checks of the ISA bindings. |
+| `docs.phase26.report.input_facts`, `classify` | f | Compare digest-checked MIR documents, original target information and refusal fields for historical reporting only. No proof or witness is selected. |
 
 Universal bit and poison proofs, the finite encoding proof and named MIR
 regressions replace sampling. No host floating point is involved.

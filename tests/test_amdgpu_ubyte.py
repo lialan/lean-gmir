@@ -1,6 +1,7 @@
 """gfx1250 opcode batch Ubyte. Check the four byte selectors against the frozen pass output."""
 from dataclasses import replace
 import json
+import lzma
 from pathlib import Path
 import shutil
 import tarfile
@@ -18,6 +19,7 @@ from region_replay import project, strict
 from test_amdgpu_integer import CASES
 from test_choice_production import run_texts
 from test_extension_reuse import seal
+from test_region_repairs import case_of
 from test_smin3 import TARGET
 from docs.gfx1250.capture import verify
 
@@ -118,6 +120,46 @@ class ByteBoundary(unittest.TestCase):
         ins, = (i for i in graph.instrs if i["opKey"] == unknown)
         self.assertEqual(ins["effects"]["unknowns"], ["unmodeled-target-opcode"])
         self.assertFalse(graph.extensions)
+
+    def test_historical_target_refusal(self):
+        from docs.phase26 import report
+        from target import subtargets
+
+        fixture = "combine-amdgpu-cvt-f32-ubyte"
+        with lzma.open(fx.ROOT / "docs/phase29/workload.json.xz") as source:
+            pair = json.load(source)["pairs"][fixture]
+        expected = {f for f, row in pair["functions"].items() if row["status"] == "NO_GMIR_CHANGE"}
+        self.assertEqual(len(expected), 15)
+        notes = json.loads((fx.ROOT / "docs/phase211/changes.json").read_bytes())
+        prefix = "history-" + fixture + "/"
+        for base in ("phaseStart", "before"):
+            self.assertEqual({k for k, v in notes[base].items() if k.startswith(prefix) and v["reason"]},
+                             {f"{prefix}{f}/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED" for f in expected})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / fixture).mkdir()
+            for path, side in (("before", "base"), ("after", "head")):
+                (root / fixture / (path + ".mir")).write_text(pair[path])
+                pair[side]["subtargets"] = subtargets(pair[path])
+            equal, legacy = report.input_facts(root, {fixture: pair})
+            self.assertEqual(legacy, {(fixture, f) for f in expected})
+            self.assertTrue(legacy <= equal)
+            name = "cvt_f32_ubyte0_shl_8"
+            pair["head"]["subtargets"][name] = {"target-cpu": "gfx1250"}
+            self.assertNotIn((fixture, name), report.input_facts(root, {fixture: pair})[1])
+
+        case = case_of([pair["before"], pair["after"]], name)
+        case.settle({})
+        old, new = pair["functions"][name], case.report()
+        self.assertEqual(new["status"], "UNSUPPORTED")
+        self.assertNotIn("investigate", report.classify(old, new, True, legacy_ubyte=True))
+        self.assertIn("investigate", report.classify(old, new, True))
+        self.assertIn("investigate", report.classify(old, new, False, legacy_ubyte=True))
+        for change in (dict(reason="unmodeled-effect", gaps=[dict(name="unmodeled-effect")]),
+                       dict(function=dict(status="PROVED")), dict(regions=[dict(status="REGION_REFUTED")])):
+            with self.subTest(change=change):
+                self.assertIn("investigate", report.classify(old, new | change, True, legacy_ubyte=True))
 
 
 def pairs():

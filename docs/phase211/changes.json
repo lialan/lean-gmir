@@ -31,6 +31,51 @@
     "history-combine-binop-s64-with-s32-mask/test_or_mask_hi_with_merge_unmerge/new_refines_old/UNKNOWN/PROVED": {
       "reason": "The bitwise proof now handles the returned 0xffffffff literal, proving the high OR mask and preserving the low word.",
       "regression": "test_preisel_scalar.History.test_high_word"
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte0_shl_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte0_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte0_shl_8/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_lshr_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_7/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_8/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_lshr_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_lshr_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_shl_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_lshr_8/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_shl_17/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
     }
   },
   "before": {
@@ -65,6 +110,51 @@
     "history-combine-binop-s64-with-s32-mask/test_or_mask_hi_with_merge_unmerge/new_refines_old/UNKNOWN/PROVED": {
       "reason": "The bitwise proof now handles the returned 0xffffffff literal, proving the high OR mask and preserving the low word.",
       "regression": "test_preisel_scalar.History.test_high_word"
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte0_shl_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte0_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte0_shl_8/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_lshr_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_7/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte1_shl_8/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_lshr_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_lshr_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_shl_16/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte2_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_lshr_8/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_shl_17/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
     }
   },
   "performance": {}

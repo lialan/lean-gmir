@@ -85,27 +85,54 @@ def metrics(rows):
         "Other status": sum(n for k, n in status.items() if k not in known)}
 
 
-def bodies(path, sha):
-    """{function: its document in the MIR file without comments}. The file must be the input of the run."""
+def documents(path, sha):
+    """Read the original MIR and its function documents only at the recorded digest."""
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != sha:
         sys.exit(f"{path}: not the input of the run")
+    text = data.decode()
     found = {}
-    for part in re.split(r"(?m)^---.*$", data.decode()):
+    for part in re.split(r"(?m)^---.*$", text):
         if m := re.search(r"(?m)^name: +['\"]?([^\s'\"]+)", part):
             if m[1] in found:
                 sys.exit(f"{path}: two functions {m[1]}")
-            found[m[1]] = [x for x in (re.sub(r"\s*;.*", "", y).rstrip() for y in part.splitlines()) if x]
-    return found
+            found[m[1]] = part
+    return text, found
+
+
+def lines(part):
+    return [x for x in (re.sub(r"\s*;.*", "", y).rstrip() for y in part.splitlines()) if x]
+
+
+def bodies(path, sha):
+    """{function: its document in the MIR file without comments}."""
+    return {f: lines(part) for f, part in documents(path, sha)[1].items()}
+
+
+def input_facts(inputs, reports):
+    """Equal MIR and the subset with an unprofiled legacy UBYTE instruction."""
+    equal, legacy = set(), set()
+    for name, report in reports.items():
+        sides = (report["base"], report["head"])
+        (before, old), (after, new) = (documents(inputs / name / path, side["sha256"])
+                                      for path, side in zip(("before.mir", "after.mir"), sides))
+        # The historical triple fails the amdgcn check before the missing CPU and wave checks.
+        unprofiled = all(side.get("triple") == "amdgpu8.03-amd-amdhsa"
+                         and 'target triple = "amdgpu8.03-amd-amdhsa"' in text
+                         and not re.search(r"target-cpu|target-features|wavefrontsize", text)
+                         for text, side in zip((before, after), sides))
+        for f in old.keys() & new.keys():
+            if lines(old[f]) == lines(new[f]):
+                equal.add((name, f))
+            if (unprofiled and old[f] == new[f] and all(s.get("subtargets", {}).get(f) == {} for s in sides)
+                    and re.search(r"(?m)^\s*%[^=\n]+ = G_AMDGPU_CVT_F32_UBYTE[0-3] %", old[f])):
+                legacy.add((name, f))
+    return equal, legacy
 
 
 def unchanged(inputs, reports):
     """The functions (fixture, function) with equal text on both sides."""
-    found = set()
-    for name, report in reports.items():
-        old, new = (bodies(inputs / name / f"{k}.mir", report[side]["sha256"]) for k, side in (("before", "base"), ("after", "head")))
-        found |= {(name, f) for f in old.keys() & new.keys() if old[f] == new[f]}
-    return found
+    return input_facts(inputs, reports)[0]
 
 
 def opaque_afn(root, function):
@@ -118,7 +145,7 @@ def opaque_afn(root, function):
                for side in ("old", "new"))
 
 
-def classify(a, b, same=False, opaque=False):
+def classify(a, b, same=False, opaque=False, *, legacy_ubyte=False):
     """The class of a changed verdict from the recorded fields only. A lost claim needs a manual investigation.
     `same` says that the text of the function is equal on both sides."""
     before, after = a["status"], b["status"]
@@ -132,6 +159,12 @@ def classify(a, b, same=False, opaque=False):
             and b.get("basis") == "regions" and reason(b) == "nondeterministic-value"
             and (b.get("function") or {}).get("status") == "UNKNOWN"):
         return "equal text with distinct opaque AFN choices, no claim in either run"
+    if (same and legacy_ubyte and before == "NO_GMIR_CHANGE" and after == "UNSUPPORTED"
+            and b.get("reason") == "amdgpu-gmir-v1: architecture mismatch"
+            and b.get("gaps") == [{"name": b["reason"]}] and b.get("regions") == []
+            and all(row.get(k) is None for row in (a, b) for k in ("basis", "scope", "function"))
+            and not a.get("regions") and b.get("contractHash") is None and b.get("semanticKey") is None):
+        return "equal UBYTE text on an unprofiled legacy target, no claim in either run"
     if before == "NO_GMIR_CHANGE" or after == "NO_GMIR_CHANGE":
         return "change detection: investigate"
     return "no function claim in either run"
@@ -168,10 +201,11 @@ def corpus(args):
         if not complete:
             sys.exit(f"{root}: the replay records differ: {sorted(names ^ again)}")
     rows = list(functions(old, new))
-    same = unchanged(args.inputs, new) if args.inputs else set()
+    same, legacy = input_facts(args.inputs, new) if args.inputs else (set(), set())
     kinds = {(n, f): classify(x, y, (n, f) in same,
                               (n, f) in same and x["status"] == "NO_GMIR_CHANGE" and y["status"] == "UNSUPPORTED"
-                              and reason(y) == "nondeterministic-value" and opaque_afn(args.new / n, f))
+                              and reason(y) == "nondeterministic-value" and opaque_afn(args.new / n, f),
+                              legacy_ubyte=(n, f) in legacy)
              for n, f, x, y in rows if x["status"] != y["status"] or reason(x) != reason(y)}
     print(f"Old: `{old_runs['checkout']}`, {old_runs['jobs']} jobs. New: `{new_runs['checkout']}`, {new_runs['jobs']} jobs. "
           f"{len(old)} pairs.\n")
