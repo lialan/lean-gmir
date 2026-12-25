@@ -66,7 +66,7 @@ theorem verified : rewrite.Valid := by
     simp only [Expr.eval, Pieces.eval]
     try simp (disch := decide +kernel) only [ShiftFolds.step, chain, signedCap, selfFunnel,
       BitVec.reduceToNat, Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
-    exact Refines.refl _
+    try exact Refines.refl _
 """
 
 

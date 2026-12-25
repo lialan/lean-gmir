@@ -375,9 +375,13 @@ def main():
         args.record.write_text(written(doc))
         args.record.with_suffix(".md").write_text(table(doc))
     elif args.command == "check":
+        import batch_d
         saved = json.loads(args.record.read_text())
         now = settled(rows, args.tests) if rows else {}
-        wrong += batch_results.faults(saved, now, args.tests)
+        if rows:
+            wrong += batch_d.compare_batch(saved, now, migration=True, logs=args.tests)
+        else:
+            wrong.append("no batch B rows")
     for x in wrong:
         print("FAIL", x[:1500])
     print(f"batch B: {len(rows)} cases, {len(wrong)} faults")

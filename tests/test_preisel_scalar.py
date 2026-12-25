@@ -31,6 +31,9 @@ def cases():
     add(out, "wrong_saturation", chain, "%s = G_USHLSAT %x, #31", REFUTED)
     add(out, "left_funnel", "%s = G_FSHL %x, %x, %y", "%s = G_ROTL %x, %y", PROVED)
     add(out, "right_funnel", "%s = G_FSHR %x, %x, %y", "%s = G_ROTR %x, %y", PROVED)
+    # The self-funnel lemma alone leaves a goal for the general scalar strategies.
+    add(out, "split_funnel", "%s = G_FSHL %x, %x, #8",
+        "%a = G_SHL %x, #8\n%b = G_LSHR %x, #24\n%s = G_OR %a, %b", PROVED)
     add(out, "wrong_rotation", "%s = G_FSHR %x, %x, %y", "%s = G_ROTL %x, %y", REFUTED)
     add(out, "invented_exact", "%s = G_LSHR %x, #4", "%s = exact G_LSHR %x, #4", REFUTED)
     return out

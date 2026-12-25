@@ -62,6 +62,12 @@ def value(op, flags, w, args, widths):
         return None if a is None else args[1] if a else args[2]
     if None in args:
         return None
+    if op in ("G_SSHLSAT", "G_USHLSAT", "G_FSHL", "G_FSHR", "G_ROTL", "G_ROTR"):
+        # The scalar reference delegates ordinary flagged shifts back to this module.
+        from test_scalar_domains import reference
+        assert not flags
+        result, = reference(op, widths, (w,), args)
+        return result
     s, t = signed(a, iw), signed(b, widths[-1])
     low, high = -(1 << (w - 1)), (1 << (w - 1)) - 1
     if op in ("G_ADD", "G_SUB", "G_MUL"):

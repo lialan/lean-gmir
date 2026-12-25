@@ -71,3 +71,7 @@ PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v \
   requires function proofs for the former open high OR, narrow arithmetic,
   shifts, freeze and seven-bit addition in both copies of each capture.
   These are expectations. CI records the actual outcomes separately.
+* Both [Phase 2.11 baselines](../phase211/changes.json) link the seven
+  historical chains and the high OR transition to function regressions
+  with strict replay. The Phase 2.11 Legalizer comparison covers memory
+  and pointer workloads. Batch B checks the narrow integer Legalizer changes.

@@ -1,5 +1,71 @@
 {
-  "phaseStart": {},
-  "before": {},
+  "phaseStart": {
+    "history-combine-shift-imm-chain-shlsat/sshlsat_1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Two signed shifts by 2 compose to scaling by 2^4 with the same signed clamp.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/sshlsat_i32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Four signed shifts by 10 reach the signed endpoint at bit 31 for every nonzero input.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/sshlsat_i64/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Six signed shifts by 10 and one by 2 compose to a shift by 62 before both word projections.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Two unsigned shifts by 2 compose to scaling by 2^4 with the same unsigned clamp.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The unsigned shifts by 1, 2, 3 and 4 compose to a saturating shift by 10.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_i32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Four shifts by 10 and the separate legal shifts by 30 and 10 give the same unsigned scaling and clamp.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_i64/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Seven shifts by 10 and the legal shifts by 60 and 10 give the same unsigned saturation in both words.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-binop-s64-with-s32-mask/test_or_mask_hi_with_merge_unmerge/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The bitwise proof now handles the returned 0xffffffff literal, proving the high OR mask and preserving the low word.",
+      "regression": "test_preisel_scalar.History.test_high_word"
+    }
+  },
+  "before": {
+    "history-combine-shift-imm-chain-shlsat/sshlsat_1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Two signed shifts by 2 compose to scaling by 2^4 with the same signed clamp.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/sshlsat_i32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Four signed shifts by 10 reach the signed endpoint at bit 31 for every nonzero input.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/sshlsat_i64/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Six signed shifts by 10 and one by 2 compose to a shift by 62 before both word projections.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Two unsigned shifts by 2 compose to scaling by 2^4 with the same unsigned clamp.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The unsigned shifts by 1, 2, 3 and 4 compose to a saturating shift by 10.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_i32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Four shifts by 10 and the separate legal shifts by 30 and 10 give the same unsigned scaling and clamp.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-shift-imm-chain-shlsat/ushlsat_i64/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "Seven shifts by 10 and the legal shifts by 60 and 10 give the same unsigned saturation in both words.",
+      "regression": "test_preisel_scalar.History.test_pure_chains"
+    },
+    "history-combine-binop-s64-with-s32-mask/test_or_mask_hi_with_merge_unmerge/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The bitwise proof now handles the returned 0xffffffff literal, proving the high OR mask and preserving the low word.",
+      "regression": "test_preisel_scalar.History.test_high_word"
+    }
+  },
   "performance": {}
 }
