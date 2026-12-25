@@ -1207,6 +1207,11 @@
     }
   },
   "primaryObservationLimits": {
+    "flagFreeBitwise": {
+      "sourceFinalOpcode": {"G_AND": 16, "G_OR": 16, "G_XOR": 16},
+      "distinctInputPairs": 48,
+      "maximumIntegerDecisionsWithTheseRefusals": 2123
+    },
     "allFilteredUndecided": {
       "rows": 2409,
       "unsupported": 1894,

@@ -182,6 +182,30 @@ These are necessary conditions, with no credit for an empty observation
 or a prohibited effect. The open question is what full function behavior
 can legitimately be compared for a fixture with no output such as K=791.
 
+### Integer target and the observation rule
+
+The conflict can be reproduced with three LLVM files at the combined
+register-bank boundary. Select changed LLVM integer rows whose source ends
+in `G_AND`, `G_OR` or `G_XOR`. Allow only those operations, COPY, merge,
+unmerge and vector concatenation on both sides, with no flags. This selects
+16 rows each from `regbankselect-and.mir`, `regbankselect-or.mir` and
+`regbankselect-xor.mir`. The [ledger export](report-H.md#assemble-the-release-ledger)
+checks this selection before reading the verdicts for these rows.
+
+For example, [K=4083](#reproduce-a-row), `and_s32_ss`, copies the live-ins
+`$sgpr0` and `$sgpr1` to virtual registers and ends in
+`%2:_(s32) = G_AND %0, %1`. The new body assigns the SGPR bank to all three
+registers and ends in `%2:sgpr(s32) = G_AND %0, %1`. Neither body returns
+the temporary or copies it out. All 48 distinct pairs passed the frozen
+MachineVerifier checks. None has a [terminal physical output copy](../../integration/region_graph.py#L671-L682),
+return or memory access. Both runs report UNSUPPORTED with `no observable output`
+and rejected replay for each pair.
+
+The integer target requires 2,128 of 2,171 decisions. These 48 cases alone
+leave at most 2,123 under the present contract, even if every other row
+is decided. This bound needs no assumption about `S_NOP`, indirect transfers,
+intrinsics or ordered effects. These cases already belong to the 416 above.
+
 ### Remaining work on rows with observations
 
 There are **2,058 undecided primary changes with observations on both sides**.

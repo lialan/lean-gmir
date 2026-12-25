@@ -24,6 +24,7 @@ the missing baseline, check raw proofs or approve a release.
 
 ```bash
 python3.13 -B -S - <<'PY'
+from collections import Counter
 from hashlib import sha256
 import csv, json, lzma, re, tarfile
 from pathlib import Path
@@ -64,6 +65,35 @@ with lzma.open(a["expectedClassifications"]) as stream:
     frozen = json.load(stream)
 with (docs / "functions-H.tsv").open() as stream:
     rows = list(csv.DictReader(stream, delimiter="\t"))
+
+# Isolate the integer observation conflict using only frozen instruction facts.
+example = h["primaryObservationLimits"]["flagFreeBitwise"]
+bitwise = {"G_AND", "G_OR", "G_XOR"}
+allowed = bitwise | {"COPY", "G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_CONCAT_VECTORS"}
+selected = {}
+for k, src in enumerate(frozen):
+    if src["population"] != "llvm" or src["group"] != "changed" or "integer" not in src["scopes"]:
+        continue
+    sides = (src["before"], src["after"])
+    last = sides[0]["instructions"][-1]["opcode"]
+    if last in bitwise and all(i["opcode"] in allowed and not i["flags"] for s in sides for i in s["instructions"]):
+        assert src["stage"] == "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize"
+        assert src["origin"] == "regbankselect-" + last[2:].lower()
+        assert all(check["exit"] == 0 for check in src["machineVerifier"])
+        assert all(s["blocks"] == {"bb.0": []} and not s["observations"] for s in sides)
+        assert all(not i["memory"] and not any(t.startswith("$") for t in i["outputs"])
+                   for s in sides for i in s["instructions"])
+        selected[k] = last
+assert Counter(selected.values()) == example["sourceFinalOpcode"]
+assert len({tuple(frozen[k]["inputSHA256"]) for k in selected}) == len(selected) == example["distinctInputPairs"]
+for k in selected:
+    for fields in (("postG", "postGFirstBlocker", "postGScope", "postGReplay"),
+                   ("postClose", "firstBlocker", "scope", "replay")):
+        assert tuple(rows[k][f] for f in fields) == ("UNSUPPORTED", "no observable output", "-", "REPLAY_REJECTED")
+integer = h["targets"]["integer"]
+ceiling = integer["denominator"] - len(selected)
+assert ceiling == example["maximumIntegerDecisionsWithTheseRefusals"] < integer["minimumDecisions"]
+
 cases = json.loads(Path(a["opcodeExpectations"]).read_bytes())
 duties = {(f"opcode-{group}", c["id"]): c for group in ("cases", "companions") for c in cases[group]}
 assert len(duties) == 82

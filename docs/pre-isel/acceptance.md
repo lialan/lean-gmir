@@ -64,7 +64,9 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   allow the entire miss budget. Counting restricted rows and filtered
   `NO_GMIR_CHANGE` rows together, [at least 584 of 786](limitations.md#combined-effect-on-the-four-targets)
   need function decisions, including 488 of 531 integer rows. The observation
-  rule requires a user decision. Equal graphs need a checked function claim
+  rule requires a user decision. Even [48 bitwise comparisons](limitations.md#integer-target-and-the-observation-rule)
+  without flags or effects exceed the entire integer allowance of 43 misses.
+  Equal graphs need a checked function claim
   and corresponding strict replay before they can earn credit.
   H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
