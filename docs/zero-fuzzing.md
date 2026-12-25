@@ -836,6 +836,7 @@ regressions replace sampling.
 The existing symbolic solver and Lean checker handle refutations on the
 expanded graph. All-input arithmetic proofs and named regressions replace
 sampling. The test checks the reported witness without searching for one.
+
 ## gfx1250 opcode batch Ubyte
 
 | Function | Source | Constraint or check |

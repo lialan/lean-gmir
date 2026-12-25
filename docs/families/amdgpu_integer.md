@@ -66,13 +66,10 @@ captures block expansion. The original profile and the expansion binding
 include the identity. The generic revision policy still uses only the commit
 advertised by llc.
 
-Bare diff supplies text and leaves compiler identity null. SMIN3, the
-two medians and both scans permit supplied statements at the model pin. This
 Bare diff supplies text and leaves compiler identity null. SMIN3, the two
-scans and the four byte conversions permit supplied statements interpreted
-at the model pin. This
-makes no assertion about which compiler produced the text. Other declarations
-default to requiring compiler provenance.
+medians, both scans and the four byte conversions permit supplied statements
+at the model pin. This makes no assertion about which compiler produced
+the text. Other declarations default to requiring compiler provenance.
 The [v3 contract](../phase211/checked-expansion.md) records the installed
 and required models separately. Its model digest covers all declarations.
 
