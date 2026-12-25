@@ -154,7 +154,7 @@ def record_ci(work):
     verify_tests(cases, work / "logs", extra=["test_memory.AddressEnd.test_frame_read_extent"])
     doc["observations"] = []
     want, seen = dict(expected()), set()
-    check(len(want) == 1924 and sum(v in report.BASES for _, v in want.values()) == 1620, "production registry")
+    check(len(want) == 1925 and sum(v in report.BASES for _, v in want.values()) == 1623, "production registry")
     boundary = {key for key, (refs, _) in want.items() if "E" in refs}
     check(len(boundary) == 38, "section E registry")
     targets = load(HERE / "targets.json")

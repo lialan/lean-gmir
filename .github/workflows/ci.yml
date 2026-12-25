@@ -162,11 +162,15 @@ jobs:
           key: phase211-${{ runner.os }}-${{ hashFiles('docs/phase211/baseline.json', 'lean-toolchain') }}
       - name: Prepare the source objects for inventories and Legalizer comparisons
         run: |
-          if grep -Eq 'test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History|test_phase211\.Legalizer\.' .build/part.jobs; then
+          if grep -Eq 'test_forms\.Pinned\.|test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History|test_phase211\.Legalizer\.' .build/part.jobs; then
             llvm="$RUNNER_TEMP/llvm-sources"
             arith="$RUNNER_TEMP/arith-sources"
             git init -q "$llvm"
-            for revision in 37a1706d0eac1774701a0a44d9fb4fa542f56fde 57ec09d1ec11c77d7bc14fa10a38539094a93e78; do
+            revisions=(37a1706d0eac1774701a0a44d9fb4fa542f56fde 57ec09d1ec11c77d7bc14fa10a38539094a93e78)
+            if grep -q 'test_forms\.Pinned\.' .build/part.jobs; then
+              revisions+=("$(python3 -c 'import json; print(json.load(open("docs/phase26/coverage.json"))["upstream"]["revision"])')")
+            fi
+            for revision in "${revisions[@]}"; do
               git -C "$llvm" fetch -q --depth=1 https://github.com/lialan/llvm-project "$revision" ||
                 git -C "$llvm" fetch -q --depth=1 https://github.com/llvm/llvm-project "$revision"
             done

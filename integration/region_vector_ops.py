@@ -331,6 +331,15 @@ def regroup(out, known, lanes, v, w, m, place):
     q, levels = v // g, fans(w // g)
     if levels is None:
         raise Unsupported("bitcast-pieces")
+    if v > rv.MAX_WIDTH and g == w and q <= PARTS:
+        # Keep a wide scalar in the packing domain. Each projection reads
+        # the same word, including its whole-word poison.
+        ty = f"i{w}"
+        name = out.ins["id"] + ":parts"
+        out.add(name, "G_UNMERGE_VALUES", ty, lanes, also=[ty] * (q - 1))
+        for k in range(q):
+            place(k, "COPY", {"def": f"{name}#{k}", "type": ty})
+        return
     if q > 1:
         amounts = [out.const(f"a{j}", j * g, v.bit_length()) for j in range(1, q)]
         shifted = [[x, *(out.aux(f"h{i}x{j}", "G_LSHR", f"i{v}", x, a) for j, a in enumerate(amounts, 1))]

@@ -47,7 +47,10 @@ def steps(planner, emit, found, mem, a, c, at, old):
             if kind == "via" and target(first) == operands[0] and is_conversion(a) and floats.folds(first, a):
                 rule, name, (w, e) = "truncate", "operand", reads(first)[0]
             elif kind == "result" and a[0] in ("canon", "canonIn") and shape(first) == shape(a) and target(first) == operands[0]:
-                for y in dict.fromkeys(planner.partner(found, *target(first))):
+                # The first result is an old register. Its mate is on the new side.
+                for w, src, y in sorted(found):
+                    if (w, src) != target(first):
+                        continue
                     yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), kept,
                                fp=dict(rule="recanon", operand=first[-1], mate=y))
                 continue

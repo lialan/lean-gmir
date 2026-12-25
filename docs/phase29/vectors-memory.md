@@ -214,10 +214,10 @@ These forms have no verdict.
 - A volatile or atomic access, and each other attribute that the memory model
   refuses. `G_ATOMICRMW_F*` is not a part of Phase 2.9.
 - A reduction (`G_VECREDUCE_F*`), an `undef` operand, and operands with two formats.
-- `neg_by_register` and `abs_by_register`: a sign operation on two lanes as one
-  32-bit integer. It is correct for values and wrong with one poison lane. A proof
-  over all states still covers poison. [Function entry](../phase210/entry-contract.md)
-  excludes poison in ordinary physical lanes. Internal poison remains possible.
+- `abs_by_register` still lacks a function proof. Both register sign operations
+  lose the defined lane when the other lane is poison. [Function entry](../phase210/entry-contract.md)
+  defines both physical input lanes, so `neg_by_register` can use a single
+  32-bit XOR to flip both signs. The local poison controls cover both operations.
 - `joint_neg_twice`: a correct pair whose source has two equal instructions. The
   memory rules do not join two registers of the old side.
 

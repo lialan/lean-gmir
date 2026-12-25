@@ -64,7 +64,8 @@ theorem verified : rewrite.Valid := by
   rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
   all_goals
     simp only [Expr.eval, Pieces.eval]
-    try simp (disch := decide +kernel) only [ShiftFolds.step, chain, signedCap, selfFunnel,
+    -- Match the scaling lambda before ite_true simplifies its signed branch.
+    try simp (disch := decide +kernel) only [↓ShiftFolds.step, chain, signedCap, selfFunnel,
       BitVec.reduceToNat, Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
     try exact Refines.refl _
 """

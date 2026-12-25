@@ -22,6 +22,31 @@ STAGES = ("parse_ms", "graph_ms", "prove_ms", "compose_ms", "lean_elab_ms", "lib
 load, save = history.load, history.save
 
 
+def corpus_inputs(root):
+    """Keep pure and memory certificates in separate output directories on all three products.
+
+    The phase-start batch groups requests by contract but names files only
+    by rewrite text. A common rewrite in two groups collides on creation.
+    """
+    jobs = history.corpus_inputs(root)
+    for name, job in list(jobs.items()):
+        sides = [workloads.functions(text.decode()) for text in verdicts.sources(job, root)]
+        (_, old), (_, new) = sides
+        if old.keys() != new.keys():
+            raise ValueError("unpaired inputs " + name)
+        memory = {n for n in old if ":: (" in old[n] or ":: (" in new[n]}
+        if not memory or memory == old.keys():
+            continue
+        for part, names in ((name, old.keys() - memory), (name + "-memory", memory)):
+            paths = []
+            for side, (header, docs) in zip(("before", "after"), sides):
+                path = root / f"{part}.{side}.mir"
+                path.write_text(header + "".join(doc for n, doc in docs.items() if n in names))
+                paths.append(str(path))
+            jobs[part] = dict(command=["diff", *paths, "--forward"])
+    return jobs
+
+
 def capture(checkout, source, jobs, dest, cache):
     """One cold cache per input and product. Only its warm repeat can read it."""
     dest.mkdir(parents=True)
@@ -353,8 +378,9 @@ class Comparisons(unittest.TestCase):
 @fx.real_library_check
 class Corpus(unittest.TestCase):
     def test_historical_pairs(self):
-        root, jobs = run_history("corpus", history.corpus_inputs)
-        self.assertEqual(len(jobs), 81)
+        root, jobs = run_history("corpus", corpus_inputs)
+        self.assertEqual(len(list((root / "inputs/historical").glob("*/before.mir"))), 81)
+        self.assertEqual(len(jobs), 87)  # Six mixed files each supply two disjoint partitions.
         for row in load(root / "summary.json").values():
             self.assertEqual(sum(row["counts"].values()), 771)
 

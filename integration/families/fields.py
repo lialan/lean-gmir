@@ -99,13 +99,20 @@ def candidate(dag, layout):
 
 
 def theorem(dag):
-    """Each poison case, then each bit (`getLsbD_insertWord`). The theorem does not use the guard or the facts."""
+    """Split poison cases before comparing bits. A guarded choice has only its defined case."""
+    intro = ""
     cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    if len(dag["inputs"]) == 1 and dag["guard"] == ["defined", dag["inputs"][0], 0]:
+        intro = f"""
+  simp only [rewrite, Guard.holds] at hg
+  cases pick : e.read {dag["inputs"][0]} 0
+  case poison => simp [pick] at hg"""
+        cases = "simp -failIfUnchanged (disch := decide +kernel) only [pick, repeatedHalves]"
     return f"""
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 4000000 in
 theorem verified : rewrite.Valid := by
-  intro e he hg o ho
+  intro e he hg o ho{intro}
   clear he hg
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
   rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}

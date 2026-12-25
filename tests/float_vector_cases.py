@@ -89,6 +89,8 @@ NAN = ["%5:_(i16) = G_CONSTANT i16 32257", "%6:_(<2 x i16>) = G_BUILD_VECTOR %5(
 SAME = unary(V2H, result="%0")
 BITS = {
     # 29D01, the sign operations and the bits of a vector: LegalizerHelper::lowerFNeg and lowerFAbs.
+    # gmir-entry-v2 defines both halves of the physical input. XOR flips both sign bits.
+    "neg_by_register": (unary(V2H, "%1:_(<2 x f16>) = G_FNEG %0"), register_masked(-2147450880), True),
     "neg_v2f16": (unary(V2H, "%1:_(<2 x f16>) = G_FNEG %0"), masked(-32768, -32768), True),
     "neg_v2f16_one_lane": (unary(V2H, "%1:_(<2 x f16>) = G_FNEG %0"), masked(0, -32768), False),
     "abs_v2f16": (unary(V2H, "%1:_(<2 x f16>) = G_FABS %0"), masked(32767, 32767, "G_AND"), True),
@@ -200,12 +202,11 @@ OLD_VERDICT = 0x7C01, 0x7E01, 0x7C01
 # The first lane in which the results differ, for each wrong pair with a vector result. The other lanes agree.
 WRONG_LANE = {"neg_v2f16_one_lane": 0, "abs_by_lanes_one_lane": 1, "mul_one_lane_two": 1, "add_zero_lane_two": 2}
 
-# Correct if each lane of the operand has a value, and not correct if one lane is poison: LangRef.md, bitcast. The contract
-# covers each entry state, so there is no proof. A counterexample of the product has no poison, so there is no refutation.
+# The AND form is also valid at defined entry but still lacks a function proof.
 OPEN = {
-    "neg_by_register": (unary(V2H, "%1:_(<2 x f16>) = G_FNEG %0"), register_masked(-2147450880)),
     "abs_by_register": (unary(V2H, "%1:_(<2 x f16>) = G_FABS %0"), register_masked(2147450879, "G_AND")),
 }
+REGISTER_FORMS = {"neg_by_register": BITS["neg_by_register"][:2], **OPEN}
 
 # Forms without a meaning. Each one must prevent a verdict, and the reason is a part of the message of the reader.
 GAPS = {

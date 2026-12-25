@@ -139,7 +139,7 @@ class Model(float_pairs.Model, unittest.TestCase):
 
     def test_a_poison_lane_decides_the_register_form(self):
         """29D02. The two forms are equal for values. With one poison lane the integer of the register loses the other lane."""
-        for old, new in cases.OPEN.values():
+        for old, new in cases.REGISTER_FORMS.values():
             self.assertTrue(float_text_model.refines(old, new, dict([("$vgpr0", (0x3C00, 0x7C01))])))
             self.assertFalse(float_text_model.refines(old, new, dict([("$vgpr0", (None, 0x7C01))])))
 
@@ -158,9 +158,9 @@ class Import(unittest.TestCase):
 
     def test_pairs(self):
         """The imported program has the same answer on the named state, including a poison lane."""
-        for name, (old, new, *_) in {**cases.BITS, **cases.CHOICES, **cases.OPEN}.items():
+        for name, (old, new, *_) in {**cases.BITS, **cases.CHOICES, **cases.REGISTER_FORMS}.items():
             sides = [program(x).at(Env()) for x in (old, new)]
-            x = {"$vgpr0": (None, 0x7C01)} if name in cases.OPEN else Model.state(name, old)[0]
+            x = {"$vgpr0": (None, 0x7C01)} if name in cases.REGISTER_FORMS else Model.state(name, old)[0]
             with self.subTest(name=name, x=x):
                 found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
                 self.assertEqual(found, float_text_model.refines(old, new, x))

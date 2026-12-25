@@ -67,6 +67,17 @@ theorem packedDrop {v w u : Nat} (a : BitVec v) (b : BitVec w) (d : Nat)
     hi, BitVec.getLsbD_of_ge a (d + i) (show v ≤ d + i by omega), show d + i < w by omega,
     show ¬ d + i < v by omega, show d + i - v = d - v + i by omega]
 
+/-- Two reads of one defined word cannot form a constant with unequal halves. -/
+theorem repeatedHalves {v w : Nat} (x : BitVec v) (c : BitVec w)
+    (fits : v + v ≤ w) (different : c.setWidth v ≠ (c >>> v).setWidth v) :
+    compareVal .eq (mergeStep v (.val x) (resizeVal false (.val x))) (.val c) = .val 0 := by
+  have ne : x.setWidth w ||| (x.setWidth w <<< v) ≠ c := by
+    intro h
+    apply different
+    rw [← h, packedLow _ _ (by omega) (by omega), packedDrop _ _ _ (by omega) fits]
+    simp [BitVec.setWidth_setWidth_of_le _ (show v ≤ w by omega)]
+  simp [mergeStep, resizeVal, compareVal, ne, BitVec.ofBool]
+
 theorem packedRotate {v w : Nat} (x y : BitVec v) (fits : w = 2 * v) :
     let p := x.setWidth w ||| (y.setWidth w <<< v)
     (p <<< v) ||| (p >>> v) = y.setWidth w ||| (x.setWidth w <<< v) := by

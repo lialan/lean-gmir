@@ -88,6 +88,394 @@
     },
     "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
       "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-fcanonicalize/test_fcanonicalize/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "A second canonicalization preserves the first canonical result under the same floating-point environment.",
+      "regression": "test_dfp.Production.test_verdicts"
+    },
+    "history-compute-num-sign-bits-med3/not_enough_sign_bits_smed3_0/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked SMED3 model rejects amdgpu9.00 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-compute-num-sign-bits-med3/not_enough_sign_bits_smed3_1/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked SMED3 model rejects amdgpu9.00 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-compute-num-sign-bits-med3/not_enough_sign_bits_smed3_2/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked SMED3 model rejects amdgpu9.00 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-postlegalizer-combiner-buildvector-identities/v2s16_undefhi/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The low lane is preserved. The source implicit definition can choose the target high lane in the joint return proof.",
+      "regression": "test_preisel_vectors.Production.test_all_claims"
+    },
+    "history-postlegalizer-combiner-buildvector-identities/v2s32_undefhi/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The low lane is preserved. The source implicit definition can choose the target high lane in the joint return proof.",
+      "regression": "test_preisel_vectors.Production.test_all_claims"
+    },
+    "history-postlegalizer-combiner-trunc-bitcast-buildvector/s32_trunc_v2s32_buildvector_multiple_users/new_refines_old/REGIONS_PROVED/PROVED": {
+      "reason": "Truncating the little-endian pair returns the low word. The joint proof preserves the other uses of the same packed value.",
+      "regression": "test_preisel_vectors.Production.test_all_claims"
+    },
+    "history-regbankcombiner-clamp-fmed3-const/test_fmed3_f32_maybe_NaN_ieee_false/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked FMED3 model rejects amdgpu10.10 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-regbankcombiner-clamp-fmed3-const/test_fmed3_non_SNaN_input_ieee_true_dx10clamp_false/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked FMED3 model rejects amdgpu10.10 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "legalize-load-constant-0/test_load_constant_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-0/test_load_constant_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-1/test_load_constant_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s256_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-3/test_load_constant_v3s8_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-3/test_load_constant_v4s8_align2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-3/test_load_constant_v4s8_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-4/test_load_constant_v4s8_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-4/test_load_constant_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-7/test_load_constant_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-9/test_load_constant_v4s128_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 64 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-0/test_load_global_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-0/test_load_global_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-1/test_load_global_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-1/test_load_global_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-2/test_load_global_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-2/test_load_global_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_frozen_legalizer_load"
+    },
+    "legalize-load-global-2/test_load_global_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-2/test_load_global_s256_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-3/test_load_global_v3s8_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-4/test_load_global_v16s8_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-4/test_load_global_v32s8_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-4/test_load_global_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 10-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align2/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-6/test_load_global_v6s16_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 14-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-8/test_load_global_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-9/test_ext_load_global_s32_from_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-0/test_load_local_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-0/test_load_local_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-1/test_load_local_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-1/test_load_local_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-1/test_load_local_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-1/test_load_local_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-3/test_load_local_v16s8_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-3/test_load_local_v4s8_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-3/test_load_local_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-0/test_load_private_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-private-0/test_load_private_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-private-1/test_load_private_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-private-1/test_load_private_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-3/test_load_private_v16s8_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-3/test_load_private_v4s8_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-3/test_load_private_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p0_s16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s16 mask to the 64-bit p0 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p0_s32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s32 mask to the 64-bit p0 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p0_s96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s96 mask to the 64-bit p0 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p1_s16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s16 mask to the 64-bit p1 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p1_s32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s32 mask to the 64-bit p1 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p1_s96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s96 mask to the 64-bit p1 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p3_s16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s16 mask to the 32-bit p3 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p3_s64/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s64 mask to the 32-bit p3 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p3_s96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s96 mask to the 32-bit p3 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-1/test_store_global_96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-1/test_store_global_p0_align1/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align16/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align2/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align4/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align8/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-6/test_store_global_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
     }
   },
   "before": {
@@ -179,7 +567,436 @@
     },
     "history-combine-amdgpu-cvt-f32-ubyte/cvt_f32_ubyte3_shl_24/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
       "reason": "The checked UBYTE model rejects amdgpu8.03 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-combine-fcanonicalize/test_fcanonicalize/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "A second canonicalization preserves the first canonical result under the same floating-point environment.",
+      "regression": "test_dfp.Production.test_verdicts"
+    },
+    "history-compute-num-sign-bits-med3/not_enough_sign_bits_smed3_0/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked SMED3 model rejects amdgpu9.00 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-compute-num-sign-bits-med3/not_enough_sign_bits_smed3_1/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked SMED3 model rejects amdgpu9.00 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-compute-num-sign-bits-med3/not_enough_sign_bits_smed3_2/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked SMED3 model rejects amdgpu9.00 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-postlegalizer-combiner-buildvector-identities/v2s16_undefhi/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The low lane is preserved. The source implicit definition can choose the target high lane in the joint return proof.",
+      "regression": "test_preisel_vectors.Production.test_all_claims"
+    },
+    "history-postlegalizer-combiner-buildvector-identities/v2s32_undefhi/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The low lane is preserved. The source implicit definition can choose the target high lane in the joint return proof.",
+      "regression": "test_preisel_vectors.Production.test_all_claims"
+    },
+    "history-postlegalizer-combiner-trunc-bitcast-buildvector/s32_trunc_v2s32_buildvector_multiple_users/new_refines_old/REGIONS_PROVED/PROVED": {
+      "reason": "Truncating the little-endian pair returns the low word. The joint proof preserves the other uses of the same packed value.",
+      "regression": "test_preisel_vectors.Production.test_all_claims"
+    },
+    "history-regbankcombiner-clamp-fmed3-const/test_fmed3_f32_maybe_NaN_ieee_false/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked FMED3 model rejects amdgpu10.10 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "history-regbankcombiner-clamp-fmed3-const/test_fmed3_non_SNaN_input_ieee_true_dx10clamp_false/new_refines_old/NO_GMIR_CHANGE/UNSUPPORTED": {
+      "reason": "The checked FMED3 model rejects amdgpu10.10 before comparing identical MIR. Neither side specifies a CPU or wave size."
+    },
+    "legalize-load-constant-0/test_load_constant_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-0/test_load_constant_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-1/test_load_constant_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-2/test_load_constant_s256_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-3/test_load_constant_v3s8_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-constant-3/test_load_constant_v4s8_align2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-3/test_load_constant_v4s8_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-4/test_load_constant_v4s8_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-4/test_load_constant_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-7/test_load_constant_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-9/test_load_constant_v4s128_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 64 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-0/test_load_global_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-0/test_load_global_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-1/test_load_global_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-1/test_load_global_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-1/test_load_global_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-2/test_load_global_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-2/test_load_global_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_frozen_legalizer_load"
+    },
+    "legalize-load-global-2/test_load_global_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-2/test_load_global_s256_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-3/test_load_global_v3s8_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-4/test_load_global_v16s8_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-4/test_load_global_v32s8_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-4/test_load_global_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 10-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align2/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-5/test_load_global_v6s16_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-6/test_load_global_v6s16_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 12-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 14-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-global-8/test_load_global_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-9/test_ext_load_global_s32_from_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-0/test_load_local_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-0/test_load_local_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-1/test_load_local_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-local-1/test_load_local_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-1/test_load_local_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-1/test_load_local_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s128_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-2/test_load_local_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-3/test_load_local_v16s8_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-3/test_load_local_v4s8_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-local-3/test_load_local_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-0/test_load_private_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-private-0/test_load_private_s24_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-private-1/test_load_private_s48_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The memory reader now admits the exact 6-byte access. Composition cannot prove the legalized block under the original access bounds."
+    },
+    "legalize-load-private-1/test_load_private_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-1/test_load_private_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The memory proof traces all 12 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align1/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align2/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-2/test_load_private_s128_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-3/test_load_private_v16s8_align16/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 16 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-3/test_load_private_v4s8_align4/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 4 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-private-3/test_load_private_v8s8_align8/new_refines_old/UNKNOWN/PROVED": {
+      "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p0_s16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s16 mask to the 64-bit p0 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p0_s32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s32 mask to the 64-bit p0 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p0_s96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s96 mask to the 64-bit p0 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p1_s16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s16 mask to the 64-bit p1 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p1_s32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s32 mask to the 64-bit p1 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p1_s96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s96 mask to the 64-bit p1 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p3_s16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Zero-extending the s16 mask to the 32-bit p3 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p3_s64/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s64 mask to the 32-bit p3 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-ptrmask-0/ptrmask_p3_s96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Truncating the s96 mask to the 32-bit p3 index preserves the masked pointer by Pointer.resize_mask.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-1/test_store_global_96/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-1/test_store_global_p0_align1/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align16/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align2/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align4/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-2/test_store_global_p0_align8/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
+      "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-6/test_store_global_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-store-global-6/test_store_global_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
+      "regression": "test_preisel_memory.Production.test_functions"
     }
   },
-  "performance": {}
+  "performance": {
+    "legalizer/phaseStart/verifyMs": {
+      "reason": "Run 51760970951 proves 153 functions against 84. Cold composition alone adds about 520 s over before, including the newly covered load decompositions.",
+      "disposition": "Retain the 69 additional proofs and bound the cost of composition in both cache modes.",
+      "maxGrowth": 1.4
+    },
+    "legalizer/phaseStart/replayMs": {
+      "reason": "Strict replay checks 153 function proofs against 84 in run 51760970951. The additional global load proofs in legalize-load-global-4 alone add about 96 s over before.",
+      "disposition": "Keep independent replay of every function claim and bound the additional checking time.",
+      "maxGrowth": 2.0
+    },
+    "legalizer/phaseStart/verifyPeakKiB": {
+      "reason": "Run 51760970951 reaches 6.04 million KiB verifying the newly proved wide loads in the constant and global load batches.",
+      "disposition": "Retain the wide load proofs and require further review above the observed memory range.",
+      "maxGrowth": 1.8
+    },
+    "legalizer/phaseStart/replayPeakKiB": {
+      "reason": "Rechecking the same wide load certificates in run 51760970951 reaches 6.04 million KiB even with a warm cache.",
+      "disposition": "Keep full certificate checking and bound peak memory separately from verification.",
+      "maxGrowth": 1.8
+    },
+    "legalizer/before/verifyMs": {
+      "reason": "Run 51760970951 proves 153 functions against 84. Cold composition alone adds about 520 s over before, including the newly covered load decompositions.",
+      "disposition": "Retain the 69 additional proofs and bound the cost of composition in both cache modes.",
+      "maxGrowth": 1.3
+    },
+    "legalizer/before/replayMs": {
+      "reason": "Strict replay checks 153 function proofs against 84 in run 51760970951. The additional global load proofs in legalize-load-global-4 alone add about 96 s over before.",
+      "disposition": "Keep independent replay of every function claim and bound the additional checking time.",
+      "maxGrowth": 1.9
+    },
+    "legalizer/before/verifyPeakKiB": {
+      "reason": "Run 51760970951 reaches 6.04 million KiB verifying the newly proved wide loads in the constant and global load batches.",
+      "disposition": "Retain the wide load proofs and require further review above the observed memory range.",
+      "maxGrowth": 1.8
+    },
+    "legalizer/before/replayPeakKiB": {
+      "reason": "Rechecking the same wide load certificates in run 51760970951 reaches 6.04 million KiB even with a warm cache.",
+      "disposition": "Keep full certificate checking and bound peak memory separately from verification.",
+      "maxGrowth": 1.8
+    }
+  }
 }

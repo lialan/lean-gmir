@@ -34,10 +34,10 @@ LEDGER = {
     # Two, three and four lanes, f16 and f32: tests/float_matrix_cases.py. Then the sign operations. A wrong lane has an index.
     "29D01": row(["neg_v2f16", "neg_v2f16_one_lane", "abs_v2f16", "abs_of_neg_v4f32", "neg_of_abs_v4f16", "abs_by_lanes_v2f32",
                   "abs_by_lanes_one_lane", "less_is_greater", "less_or_equal", "copysign_neg_v2f16", "nan_test_v2f16", "quiet_test_v2f16",
-                  *matrix("compare_select")],
+                  "neg_by_register", *matrix("compare_select")],
                  ["mul_one_v2f16", "mul_one_lane_two", "add_zero_v4f32", "add_zero_lane_two", *matrix("add", "mul", "convert")],
                  ["keep_lane"],
-                 ["two_formats", "build_other_format", "integer_add", "reduction", "neg_by_register", "abs_by_register"]),
+                 ["two_formats", "build_other_format", "integer_add", "reduction", "abs_by_register"]),
     "29D02": row(["swap_twice", "swap_once", "undef_lane_chosen", "undef_lane_added", "nan_is_a_value", "drop_nnan_v2f32",
                   "add_nnan_v2f32", "nnan_is_for_one_lane", "unselected_poison", "unselected_nan", "unselected_poison_mask",
                   "unselected_nan_mask"], refused=["undefined_operand"]),

@@ -120,7 +120,9 @@ def input_facts(inputs, reports):
         triple = sides[0].get("triple")
         instruction = {
             "amdgpu8.03-amd-amdhsa": r"(?m)^\s*%[^=\n]+ = G_AMDGPU_CVT_F32_UBYTE[0-3] %",
-            "amdgpu9.00-amd-amdhsa": r"(?m)^ +%\w+:_\(s32\) = G_INTRINSIC intrinsic\(@llvm\.amdgcn\.groupstaticsize\) *$",
+            "amdgpu9.00-amd-amdhsa": (r"(?m)^ +%\w+:_\(s32\) = (?:G_INTRINSIC intrinsic\(@llvm\.amdgcn\.groupstaticsize\)"
+                                      r"|G_AMDGPU_SMED3 %\w+, %\w+, %\w+) *$"),
+            "amdgpu10.10-amd-mesa3d": r"(?m)^ +%\w+:vgpr\(s32\) = G_AMDGPU_FMED3 %\w+, %\w+, %\w+ *$",
         }.get(triple)
         unprofiled = all(side.get("triple") == triple and f'target triple = "{triple}"' in text
                          and not re.search(r"target-cpu|target-features|wavefrontsize", text)
