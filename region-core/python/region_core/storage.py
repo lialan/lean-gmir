@@ -28,6 +28,9 @@ def units(reg, fp=True):
     if m := re.fullmatch(r"(src_(?:(?:shared|private)_(?:base|limit)|flat_scratch_base))(_lo|_hi)?", name):
         # AMDGPU aperture registers (SIRegisterInfo.td). They are read-only.
         return frozenset([m[1]])
+    if name.startswith("context."):
+        # Immutable adapter inputs have disjoint storage outside the register file.
+        return frozenset([name])
     if name.startswith("object."):
         # The address of an object (`region_pointer.OBJECT`). It is an input of the function and no register.
         return frozenset([name])

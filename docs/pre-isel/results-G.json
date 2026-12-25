@@ -1,0 +1,32 @@
+{
+  "stage": "G",
+  "name": "Pre-ISel verification",
+  "base": "2cfd5f77b0db9204cad91df81a10f5a162608f3f",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "readOnlyReferences": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "inventory": "coverage.json",
+  "inventorySHA256": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+  "limitations": "limitations-G.md",
+  "state": "NOT RUN",
+  "measurement": "CI pending",
+  "contract": "ComparisonContract/v3",
+  "direction": "new_refines_old",
+  "matrix": ["test_preisel_intrinsics.Production", "test_machine_add.Snapshots.test_isa"],
+  "intrinsics": [
+    {"id": "llvm.amdgcn.workitem.id.x", "state": "NOT RUN", "prove": ["item", "repeat_item", "pick_item"], "refute": ["lost_item", "wrong_pick_item"]},
+    {"id": "llvm.amdgcn.groupstaticsize", "state": "NOT RUN", "prove": ["size", "repeat_size", "pick_size"], "refute": ["lost_size", "wrong_pick_size"]},
+    {"id": "llvm.amdgcn.readfirstlane", "state": "BLOCKED", "reason": "Missing dynamic convergence, EXEC, consumer and per-lane values for the first active source"},
+    {"id": "llvm.amdgcn.readlane", "state": "BLOCKED", "reason": "Missing dynamic convergence, EXEC, consumer, uniform selector and reachable source values"}
+  ],
+  "acceptance": [
+    {"duty": "Document semantic assumptions for each supported intrinsic", "state": "PASS", "record": "limitations-G.md"},
+    {"duty": "Real transformations, positive proofs and negative cases for both supported IDs", "state": "NOT RUN", "checks": ["test_llvm", "test_strict_claims", "test_binding"]},
+    {"duty": "Reject unsupported IDs", "state": "NOT RUN", "checks": ["test_strict_claims", "test_import"]},
+    {"duty": "Exclude incorrect lane or EXEC assumptions", "state": "NOT RUN", "checks": ["tests/machine/IntrinsicBridge.lean", "test_wave_boundary"]},
+    {"duty": "Refuse unavailable execution state with a precise diagnostic", "state": "NOT RUN", "checks": ["test_wave_boundary"]}
+  ]
+}

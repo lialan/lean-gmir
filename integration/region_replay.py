@@ -72,6 +72,9 @@ def entry_origins(function, graph, arch):
     result = {}
     for loc in graph.locations:
         result[loc] = contract.origin(loc)
+        # Only a checked target expansion can introduce these read-only locations.
+        if loc.startswith("$context."):
+            continue
         if check and result[loc] == "physicalLiveIn" and (arch or "").startswith(("amdgcn", "amdgpu", "r600")):
             reg, _ = storage.view(loc)
             units = storage.units(reg)

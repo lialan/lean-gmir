@@ -33,7 +33,9 @@ class Contracts(unittest.TestCase):
                        operations=[OP], requiredCapabilities=["execute", "parse", "prove-local"])]
         installed = ["G_AMDGPU_CLAMP", "G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE1",
                      "G_AMDGPU_CVT_F32_UBYTE2", "G_AMDGPU_CVT_F32_UBYTE3", "G_AMDGPU_FFBH_U32",
-                     "G_AMDGPU_FFBL_B32", "G_AMDGPU_FMED3", "G_AMDGPU_SMED3", OP, "G_AMDGPU_UMED3"]
+                     "G_AMDGPU_FFBL_B32", "G_AMDGPU_FMED3",
+                     "G_AMDGPU_INTRINSIC_GROUPSTATICSIZE", "G_AMDGPU_INTRINSIC_WORKITEM_ID_X",
+                     "G_AMDGPU_SMED3", OP, "G_AMDGPU_UMED3"]
         self.assertEqual(families.available_extensions(), [dict(models[0], operations=installed)])
         for source, left in ((BEFORE, []), (AFTER, models)):
             for target, right in ((BEFORE, []), (AFTER, models)):

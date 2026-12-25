@@ -38,10 +38,13 @@ class Declarations(unittest.TestCase):
         names = {row["opcode"] for row in CASES}
         self.assertEqual(len(names), 16)
         fp = {"G_AMDGPU_CLAMP", "G_AMDGPU_FMED3"}
-        self.assertCountEqual([op.name for op in owner.operations], names | fp)
-        self.assertTrue((names | fp).isdisjoint(families.OPERATIONS))
-        self.assertTrue((names | fp).isdisjoint(families.listed()))
-        self.assertEqual(families.available_extensions(), [families.dependency(NAME, CHECKED | fp)])
+        context = {"G_AMDGPU_INTRINSIC_GROUPSTATICSIZE", "G_AMDGPU_INTRINSIC_WORKITEM_ID_X"}
+        wave = {"G_AMDGPU_INTRINSIC_READFIRSTLANE", "G_AMDGPU_INTRINSIC_READLANE"}
+        all_names = names | fp | context | wave
+        self.assertCountEqual([op.name for op in owner.operations], all_names)
+        self.assertTrue(all_names.isdisjoint(families.OPERATIONS))
+        self.assertTrue(all_names.isdisjoint(families.listed()))
+        self.assertEqual(families.available_extensions(), [families.dependency(NAME, CHECKED | fp | context)])
         for row in CASES:
             for index, ins in enumerate(row["operations"]):
                 with self.subTest(case=row["id"], index=index, opcode=ins["opcode"]):

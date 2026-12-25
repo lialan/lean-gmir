@@ -84,8 +84,15 @@ def collect(families):
     for op in (*tables["operations"].values(), *tables["choices"].values()):
         if type(op) is not protocol.TargetOperation and any(op.name.startswith(f.extension.prefix) for f in extensions.values()):
             raise Invalid(f"{op.name}: target opcode in a generic family")
+    tables["intrinsics"] = {}
     for op in tables["operations"].values():
         if type(op) is protocol.TargetOperation:
+            if op.intrinsic:
+                opcode, ident = op.intrinsic
+                key = opcode, f"intrinsic(@{ident})"
+                if key in tables["intrinsics"]:
+                    raise Invalid(f"duplicate intrinsic {ident}")
+                tables["intrinsics"][key] = op.name
             continue
         if type(op.derived) is str and op.derived not in hooks:
             raise Invalid(f"{op.name}: the family {op.derived} has no hook `lower` or `project` for the derived operation")
@@ -118,6 +125,17 @@ def extension(name):
 def target_family(opcode):
     """The owner of a target namespace, including its still unsupported opcodes."""
     return next((f for f in TABLES["extensions"].values() if opcode.startswith(f.extension.prefix)), None)
+
+
+def original_opcode(item):
+    """Resolve the exact first operand for an intrinsic, in import and replay."""
+    opcode, args = item.get("opcode"), item.get("arguments")
+    if args and (name := TABLES["intrinsics"].get((opcode, args[0]))):
+        return name
+    if (op := target_operation(opcode)) and op.intrinsic:
+        from mir import Unsupported
+        raise Unsupported(f"{opcode}: expected {op.intrinsic[0]} intrinsic(@{op.intrinsic[1]})")
+    return opcode
 
 
 def target_operation(opcode):

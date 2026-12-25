@@ -235,6 +235,10 @@ class TargetOperation:
     supplied: bool = False
     gap: str = "no enabled extension for this operation"
     fp_site: bool = False
+    # Exact MIR opcode and intrinsic ID. The internal operation name is never a MIR spelling.
+    intrinsic: tuple = ()
+    # A defined immutable entry word, decoded by one binary operation and a literal.
+    context: tuple = ()
 
     def accepts(self, results, inputs):
         if self.signatures:
@@ -324,9 +328,17 @@ def check(family, name):
         def want(good, what, op=op):
             need(good, f"{op.name}: {what}")
         need(type(op.name) is str and re.fullmatch(r"[A-Z][A-Z0-9_]*", op.name), f"operation name {op.name!r}")
-        want(type(op.operands) is int and op.operands > 0, "operands is missing")
+        want(type(op.operands) is int and (op.operands > 0 or (ext and op.context and op.operands == 0)), "operands is missing")
         if ext:
             want(op.name.startswith(ext.prefix), "wrong target namespace")
+            want(type(op.intrinsic) is tuple and (not op.intrinsic or
+                 (len(op.intrinsic) == 2 and op.intrinsic[0] in ("G_INTRINSIC", "G_INTRINSIC_CONVERGENT")
+                  and re.fullmatch(r"llvm\.[a-z0-9.]+", op.intrinsic[1]))), "invalid intrinsic")
+            want(type(op.context) is tuple and (not op.context or
+                 (op.intrinsic and op.intrinsic[0] == "G_INTRINSIC" and op.operands == 0 and op.widths == (32,)
+                  and len(op.context) == 3 and op.context[0] == "$context." + op.intrinsic[1]
+                  and not op.steps and not op.fp_site)), "invalid context read")
+            want(not op.intrinsic or not op.lean or op.context, "missing intrinsic context")
             want(type(op.widths) is tuple and all(type(w) is int and w > 0 for w in op.widths)
                  and tuple(sorted(set(op.widths))) == op.widths, "invalid scalar widths")
             want(type(op.signatures) is tuple and bool(op.signatures) != bool(op.widths), "expected one type rule")
@@ -341,13 +353,13 @@ def check(family, name):
                         want(op.operands == 1 and len(results) == 1 and
                              all(re.fullmatch(r"i[1-9][0-9]*", t) for t in results + inputs),
                              "expected a scalar expansion")
-            want((op.lean is None and not op.steps and not op.fp_site) or (type(op.lean) is str and op.lean), "Lean value is missing")
+            want((op.lean is None and not op.steps and not op.fp_site and not op.context) or (type(op.lean) is str and op.lean), "Lean value is missing")
             want(type(op.supplied) is bool and (not op.supplied or op.lean), "invalid supplied MIR policy")
             want(type(op.gap) is str and op.gap, "missing model gap")
             want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
             want(type(op.fp_site) is bool and (not op.fp_site or (op.signatures and not op.steps)), "invalid FP site")
-            want(op.counterexample is bool(op.steps or op.fp_site), "counterexample support requires a checked expansion")
-            want(type(op.steps) is tuple and bool(op.steps or op.fp_site) == bool(op.theorem), "missing expansion or theorem")
+            want(op.counterexample is bool(op.steps or op.fp_site or op.context), "counterexample support requires a checked expansion")
+            want(type(op.steps) is tuple and bool(op.steps or op.fp_site or op.context) == bool(op.theorem), "missing expansion or theorem")
             want(len(op.steps) != 1, "expansion needs a temporary to bind the model identity")
             for k, (key, indices) in enumerate(op.steps):
                 want(type(key) is str and type(indices) is tuple and

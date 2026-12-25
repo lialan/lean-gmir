@@ -26,6 +26,23 @@ These three words are different things:
 - A **hardware lane** is one position in the EXEC mask of a wave. It belongs to layer 2.
 - A **wavefront** is an execution agent. Relations between wavefronts belong to layer 3.
 
+## An operation across lanes of one wave
+
+Pre-ISel verification can describe an individual cross-lane read at one
+dynamic instruction of one Wave32. The AMDGPU adapter needs the same
+convergence event, the EXEC mask, the consuming hardware lane and a source
+value map indexed by hardware lane. The source of `readfirstlane` is the
+lowest active lane. For `readlane` all active lanes must agree on the
+selector. Both the consumer and the selected source must participate. A
+missing source, empty mask or unjustified selector supplies no result.
+The adapter must establish this context separately for each execution.
+Moving a read through a change in EXEC needs evidence for both events.
+
+The scalar GMIR capture does not supply that context. Both reads retain a
+blocking effect. An LLVM vector index, a workitem X coordinate or a
+Wave32 feature alone cannot identify the source. This local operation
+adds no scheduling, inter-wave or memory semantics to RegionCore.
+
 ## What a verdict states
 
 The direction stays `Behaviors(Target) ⊆ Behaviors(Source)`, under the

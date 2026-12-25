@@ -20,6 +20,15 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `integration/region_memory_search.Memory.loaded` | a, f | Order the component registers before the whole-vector check using the lane count from `MemoryProgram.lanes`. Lean checks `MemRel.implies` and reconstructs each byte with `MemRel.gather`. |
 | `integration/region_weave_search.expression` | a, d | Propagate bit origins and all strict operands of merges, unmerges and extractions in the existing memory planner. |
 | `GMIR.Weave.slice`, `prepend`, `Expr.weave`, `Pieces.weave` | a, d | Reconstruct the bit map in Lean. `Of.slice`, `Of.prepend` and the mutual soundness proof cover source and target definedness. |
+## Pre-ISel verification G
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families.collect`, `families.original_opcode`, `region_graph.Builder.build`, `resolve_extensions` | f | Match the original opcode and ID exactly, check target and preserve unregistered effects. |
+| `_amdgpu_intrinsics.check_context`, `pair`, `region_replay.entry_origins`, `core/storage.units` | f | Read explicit launch, layout and storage facts. Only the adapter introduces immutable context locations. |
+| `_amdgpu_intrinsics.application`, `obligation`, `_expansion.instructions`, `obligation`, `checked` | f, a | Rebuild the two actual steps and check the entry, literal, operation and result against the ID-specific theorem. |
+| `WaveContext.firstSource`, `readFirstLane`, `readLane`, `read` | b, g | Exact Wave32 selection and uniformity over the whole EXEC domain. The independent bridge checks least active lane and successful reads. |
+
 ## Pre-ISel verification C
 
 | Function | Source | Constraint or check |

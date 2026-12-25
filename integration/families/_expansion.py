@@ -12,11 +12,14 @@ def instructions(ins, op, binding, source=None):
     from region_graph import check_operands, effects, hexbits
     from traps import DIVISIONS
 
-    if not (op.steps or op.fp_site) or not op.theorem:
+    if not (op.steps or op.fp_site or op.context) or not op.theorem:
         raise Unsupported(f"{op.name}: missing-semantic-justification")
     if (ins["flags"] or ins["writes"] or ins["effects"] != effects(unknowns=["missing-semantic-justification"])
             or ins["valueIdentity"] != "unique" or op.implicit or op.effects != ("read-operands", "write-result")):
         raise Unsupported(f"{op.name}: unmodeled flag or effect")
+    if op.context:
+        from . import _amdgpu_intrinsics
+        return _amdgpu_intrinsics.application(ins, op, binding, source), None
     if op.fp_site:
         from . import _amdgpu_float
         return _amdgpu_float.application(ins, op, source)
@@ -56,7 +59,7 @@ def obligation(ins, op, rows, names, modes=None):
         return _amdgpu_float.obligation(ins, op, rows, names, modes)
 
     import proof
-    from region_program import lean_inst, width
+    from region_program import lean_inst, location, width
 
     w = width(ins["defs"][0])
     inputs = [names[r["def"]] for r in ins["reads"]]
@@ -65,8 +68,13 @@ def obligation(ins, op, rows, names, modes=None):
     for row, dst in zip(rows, outputs, strict=True):
         v = width(row["defs"][0])
         args = [("in", names[r["def"]], width(r["type"])) if "def" in r else
+                ("in", location(r["loc"]), width(r["type"])) if "loc" in r else
                 ("lit", width(r["type"]), r["imm"]) for r in row["reads"]]
-        code.append(lean_inst((v, dst, ("op", row["opKey"], v, args))))
+        expr = args[0] if row["opKey"] == "COPY" else ("op", row["opKey"], v, args)
+        code.append(lean_inst((v, dst, expr)))
+    if op.context:
+        from . import _amdgpu_intrinsics
+        return _amdgpu_intrinsics.obligation(op, outputs, code)
     iw = width(ins["reads"][0]["type"])
     reads = " ".join(f"(s {iw} {i})" for i in inputs)
     actuals = " ".join(map(str, [iw, *inputs, *outputs]))
@@ -92,7 +100,7 @@ def checked(graph, function, extensions, compiler, source=None):
     from region_program import numbering
 
     models = {key: model for model in extensions for key in model["operations"]}
-    original = {k: item["opcode"] for k, item in enumerate(function["body"]) if item.get("opcode") in models}
+    original = {k: key for k, item in enumerate(function["body"]) if (key := families.original_opcode(item)) in models}
     if not original:
         raise Unsupported("missing original target operation during expansion")
     made, applications = {}, []

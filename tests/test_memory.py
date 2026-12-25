@@ -559,9 +559,11 @@ class Real(unittest.TestCase):
     FILES = fx.ROOT / "tests/gmir/fixtures/memory"
     SEARCH = "memory: block 0 has no proof with these rules"
     # The reason of each pair without a verdict. docs/phase28/memory.md explains it and names the owner.
+    # The two workitem.id.x captures use the unsupported triple amdgpu6.00.
+    TARGET = "amdgpu-gmir-v1: architecture mismatch"
     WANT = {
         "combine-add-nullptr": dict(store_via_constant_null="PROVED"),
-        "combine-shifts": dict(combine_ashr="unmodeled-effect", combine_ashr2="PROVED", combine_lshr="unmodeled-effect", combine_shl="PROVED"),
+        "combine-shifts": dict(combine_ashr=TARGET, combine_ashr2="PROVED", combine_lshr=TARGET, combine_shl="PROVED"),
         "postlegalizer-combiner-sextload-from-sextinreg": dict.fromkeys(
             ("sext_inreg_8_sextload_s8", "sext_inreg_8_sextload_s32", "sext_inreg_16_sextload_s16", "sext_inreg_16_sextload_s32"), "PROVED"),
         "postlegalizer-combiner-zextload-from-and": dict.fromkeys(
@@ -583,12 +585,18 @@ class Real(unittest.TestCase):
                 return json.loads((out / "report.json").read_text())["functions"], replay(out)
             for name, (rows, (code, answer, error)) in zip(self.WANT, each(one, self.WANT)):
                 self.assertEqual(code, 0, error)
-                found = {n: r for n, r in rows.items() if r["status"] != "NO_GMIR_CHANGE" and "observed" in (r.get("memory") or {})}
+                found = {n: r for n, r in rows.items() if r["status"] != "NO_GMIR_CHANGE" and
+                         ("observed" in (r.get("memory") or {}) or self.WANT[name].get(n) == self.TARGET)}
                 self.assertEqual(found.keys(), self.WANT[name].keys(), name)
                 again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
                 for function, want in self.WANT[name].items():
                     with self.subTest(function):
                         row = found[function]
+                        if want == self.TARGET:
+                            self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", want, None))
+                            self.assertEqual((again[function]["status"], again[function]["claim"]["status"]),
+                                             ("NO_EVIDENCE", "UNSUPPORTED"))
+                            continue
                         self.assertEqual((again[function]["status"], again[function]["claim"]["status"]), ("ACCEPTED", row["status"]))
                         if want == "PROVED":
                             self.assertEqual((row["status"], row["scope"], again[function]["function"]["status"]), ("PROVED", "Function", "PROVED"))

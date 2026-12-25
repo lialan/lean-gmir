@@ -164,7 +164,8 @@ class Registry(unittest.TestCase):
         self.assertEqual(op.theorem, "GMIR.AMDGPUGMIR.smin3_steps")
         self.assertEqual(op.steps, (("G_SMIN", (0, 1)), ("G_SMIN", (3, 2))))
         files = {path: sha256((fx.ROOT / path).read_bytes())
-                 for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/AMDGPUScan.lean", "GMIR/AMDGPUMed3.lean", "GMIR/AMDGPUUByte.lean",
+                 for path in ("GMIR/AMDGPUIntrinsics.lean", "GMIR/Machine/State.lean", "GMIR/Machine/SemanticProfile.lean",
+                              "GMIR/AMDGPUGMIR.lean", "GMIR/AMDGPUScan.lean", "GMIR/AMDGPUMed3.lean", "GMIR/AMDGPUUByte.lean",
                               "GMIR/Conversion.lean", "GMIR/FPInteger.lean", "GMIR/BitOps.lean",
                               "GMIR/PureExpansion.lean", "GMIR/Program.lean",
                               "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean",

@@ -13,6 +13,16 @@ The extension also owns `G_AMDGPU_FMED3` and `G_AMDGPU_CLAMP`.
 See [floating selection](../pre-isel/limitations-Dround.md) for the separate
 mode checks and the `AMDGPUFloat.checked` application theorem.
 
+## Intrinsic IDs
+
+The [Pre-ISel intrinsic contract](../pre-isel/limitations-G.md) registers
+`G_AMDGPU_INTRINSIC_WORKITEM_ID_X` and `G_AMDGPU_INTRINSIC_GROUPSTATICSIZE`
+as checked reads of shared entry parameters, including supplied GMIR at
+the model pin. `G_AMDGPU_INTRINSIC_READFIRSTLANE` and
+`G_AMDGPU_INTRINSIC_READLANE` preserve a convergence gap. These internal
+keys require the exact MIR intrinsic opcode and ID in the first operand.
+The importer rejects a bare key.
+
 ## Instruction shapes
 
 The source pin is LLVM `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.

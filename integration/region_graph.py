@@ -271,6 +271,11 @@ class Builder:
                     continue
                 ident = f"bb.{k}/{len(here)}"
                 left, flags, op, args, memory = split(item)
+                original = families.original_opcode(item)
+                if original != op:
+                    if not args or args[0] != item["arguments"][0]:
+                        raise Unsupported("inconsistent intrinsic operand")
+                    op, args = original, args[1:]
                 for j, d in enumerate(left):
                     m = re.fullmatch(rf"(?:dead )?(%\w+):(\w+)(?:\(({TYPE})\))?", d)
                     if m:
@@ -495,7 +500,7 @@ class Builder:
                        target.accepts(record["defs"], inputs))
             if target.lean is None:
                 # Preserve opaque values and the original gap even on identical snapshots.
-                reason = target.gap if matches else "unsupported operand shape"
+                reason = target.gap if matches or target.intrinsic else "unsupported operand shape"
                 record["effects"] = effects(unknowns=[f"target-model: {op}: {reason}", "unmodeled-target-opcode"])
             elif not matches:
                 raise Unsupported(f"{op}: unsupported operand shape at {ident}")
@@ -801,7 +806,7 @@ def resolve_extensions(function, profile, *, blocked=None):
     stage = representation(function)
     required = {}
     for item in function["body"]:
-        op = item.get("opcode")
+        op = families.original_opcode(item)
         if not families.target_operation(op):
             continue
         ext = families.target_family(op).extension
