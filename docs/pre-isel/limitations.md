@@ -699,9 +699,26 @@ becoming UNKNOWN (`memory: block 0 has no proof with these rules`).
 | 2082 | legalize-load-constant-6 | test_load_constant_v3s64_align32 | AS4 |
 | 2298 | legalize-load-global-8 | test_load_global_v3s64_align32 | AS1 |
 
-Phase 2.11 groups functions in [capture order](../phase28/workloads.py#L127).
-Match by source and function. A matching name does not imply identical MIR.
-Both Pre-ISel runs use the same before and after hashes for each load.
+The [offline check](report-H.md#regenerate-the-two-tables) matches the two
+source SHA-256 values to the [workload registry](../phase26/coverage.json)
+and reconstructs both pairs of Pre-ISel input hashes in the
+[regression record](results-H.json). Both runs used the same pair for each load.
+In the unsorted captures the constant and global loads are at zero-based
+positions 81 and 97 on both sides. Applying the [12-function partition](../phase28/workloads.py#L127)
+places them at offsets 9 and 1 in parts 6 and 8 respectively.
+
+Phase 2.11 [reads the pinned source](../../tests/test_profile_acceptance.py#L50-L64)
+from a file and passes the whole part to the checker. Pre-ISel reads the
+source on stdin, requests `+wavefrontsize32` explicitly and passes only the
+embedded module and one machine function. To check the correspondence in
+`ci/legalizer/inputs`, verify the source and capture hashes in `index.json`
+against the files, then split both `captures/ORIGIN/JOB.{before,after}.mir`
+with [functions](../phase28/workloads.py#L41). Compare the header plus the
+named document in order with `preIselInputSHA256`. Keep any differences in
+target attributes, live-ins, flags and memory operands visible. The merged
+Pre-ISel tables cannot establish this match or identify which part set the
+Phase 2.11 peak.
+
 In each pair the source loads 24 bytes at alignment 32 and inserts the
 three elements into an undefined four-element vector. The target loads 32 bytes.
 [LLVM's pinned `shouldWidenLoad`](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp#L588-L603)

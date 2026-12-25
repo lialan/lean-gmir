@@ -10,19 +10,27 @@ and `measurement.postClose.identity` for the measured commit and CI tools.
 The [inventory check](../../tests/test_coverage.py) permits one benchmark
 inventory in the repository. Export the verified release record under the
 artifact name `coverage.json` without overwriting that inventory.
+This offline check recomputes the four shortfalls from the frozen memberships
+and the reported function decisions. It also checks verdict and scope against
+all 82 opcode expectations, including the six noncomparable controls.
+It can reproduce the failed criteria without access to CI. It cannot establish
+the missing baseline, check raw proofs or approve a release.
 
 ```bash
 python3.13 -B -S - <<'PY'
 from hashlib import sha256
-import json
+import csv, json, lzma
 from pathlib import Path
 
 docs = Path("docs/pre-isel")
 raw = (docs / "results-H.json").read_bytes()
 h = json.loads(raw)
+assert h["inventorySHA256"] == "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75"
 for name, digest in {h["inventory"]: h["inventorySHA256"], **h["derivedSHA256"]}.items():
     assert sha256((docs / name).read_bytes()).hexdigest() == digest
 a = json.loads((docs / h["inventory"]).read_bytes())
+for name, digest in a["files"].items():
+    assert sha256(Path(name).read_bytes()).hexdigest() == digest
 assert a["stages"].keys() == h["stages"].keys()
 assert all(h[k] == v for k, v in a.items() if k not in ("stages", "measurement"))
 assert a["stageBase"] == h["baselines"]["frozen"]["revision"]
@@ -34,6 +42,48 @@ for run in h["measurement"].values():
             assert sum(measured["groups"][name].values()) == n
         for name in ["unfiltered", *a["targetPercent"]]:
             assert measured[name]["denominator"] == counts[name]
+
+with lzma.open(a["expectedClassifications"]) as stream:
+    frozen = json.load(stream)
+with (docs / "functions-H.tsv").open() as stream:
+    rows = list(csv.DictReader(stream, delimiter="\t"))
+cases = json.loads(Path(a["opcodeExpectations"]).read_bytes())
+duties = {(f"opcode-{group}", c["id"]): c for group in ("cases", "companions") for c in cases[group]}
+assert len(duties) == 82
+failed = set()
+primary = []
+for k, (src, r) in enumerate(zip(frozen, rows, strict=True)):
+    assert (r["K"], r["id"], r["group"]) == (str(k), src["id"], src["group"])
+    assert r["filters"] == (",".join(src["scopes"]) or "-")
+    decided = r["postClose"] in ("PROVED", "REFUTED")
+    if decided:
+        assert (r["scope"], r["replay"]) == ("Function", "ACCEPTED")
+        assert len(r["postCloseClaimContractHash"]) == 64
+    if src["id"] in a["retained"]:
+        assert decided and r["postClose"] == a["retained"][src["id"]]
+    if src["population"] in a["primary"] and src["group"] == "changed":
+        primary.append((src["scopes"], decided))
+    if src["population"] in ("opcode-cases", "opcode-companions"):
+        case = duties.pop((src["population"], src["origin"]))
+        assert case["expected"] == src["expected"] == r["expected"]
+        match = (r["postClose"], r["scope"]) == (case["expected"], case["scope"] or "-")
+        assert r["opcodeDuty"] == ("PASS" if match else "FAIL")
+        if not match:
+            failed.add(case["id"])
+batch = h["expandedOpcodeBatch"]
+assert not duties and failed == set(batch["missingDecisions"] + batch["boundaryScopeMismatches"])
+assert len(failed) == 31 and batch["state"] == "FAIL"
+for name, percent in a["targetPercent"].items():
+    values = [ok for scopes, ok in primary if name in scopes]
+    target = h["targets"][name]
+    assert (len(primary), sum(ok for _, ok in primary)) == (
+        target["unfiltered"]["denominator"], target["unfiltered"]["decisions"])
+    assert (len(values), sum(values)) == (target["denominator"], target["decisions"])
+    shortfall = (len(values) * percent + 99) // 100 - sum(values)
+    assert shortfall == target["shortfall"] > 0 and target["state"] == "FAIL"
+    print(name, sum(values), "/", len(values), "shortfall", shortfall)
+assert h["state"] == h["stages"]["H"] == "FAIL" and h["release"] == "BLOCKED"
+print("Unmet opcode duties", len(failed), "Release", h["release"])
 out = Path(".build/phase25/H") / h["measurement"]["postClose"]["artifact"] / "coverage.json"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_bytes(raw)
@@ -153,8 +203,9 @@ It checks the population fractions in [acceptance](acceptance.md#decisions-and-t
 and the [opcode duties by pass](limitations.md#expanded-opcode-obligations) against both runs.
 It also counts the [combined deficit](limitations.md#combined-effect-on-the-four-targets)
 and checks which missing target models occur in the undecided opcode cases.
-It also checks the two load transitions against the Phase 2.11 job names and the
-configured peak memory limit. The job log supplies the failure, without the ratios.
+It reconstructs both single-function load comparisons, checks the source hashes
+against the Phase 2.11 workload registry and derives the expected job names.
+The job log supplies the peak memory failure, without the ratios or captured MIR.
 For independent proof replay use the [raw CI inputs](limitations.md#reproduce-a-row).
 
 ```bash
@@ -348,7 +399,7 @@ reg = record["regression"]
 loads = {k: r for k, (old, r) in enumerate(zip(before, after))
          if (old["verdict"], r["verdict"]) == (reg["from"], reg["to"])}
 assert len(loads) == len(reg["unexplained"]) == 2
-captures = p.unpack(p.HERE / "captures.json.xz")["records"]
+captures = p.unpack(p.HERE / "captures.json.xz")
 for item in reg["unexplained"]:
     r = loads.pop(item["K"])
     old = before[item["K"]]
@@ -359,10 +410,19 @@ for item in reg["unexplained"]:
     assert r["firstBlocker"] == "memory: block 0 has no proof with these rules"
     for label, row in zip(("postG", "postClose"), (old, r)):
         assert item["benchmark"][label] == {key: row[key] for key in ("verifyMs", "verifyPeakKiB")}
-    capture, = [c for c in captures if (c["path"], c["stage"]) == (r["source"], r["stage"])]
-    for side in p.SIDES:
-        names = list(memory.functions(capture[side]["text"])[1])
-        assert item["phase211Job"] == f'{r["origin"]}-{names.index(r["function"]) // memory.PART}'
+    source = r["source"]
+    workload, = [w for w in memory.registry() if w["source"] == source]
+    assert workload["capture"]["source"] == r["sourceSHA256"] == item["sourceSHA256"]
+    assert p.sha(captures["sources"][source].encode()) == item["sourceSHA256"]
+    capture, = [c for c in captures["records"] if (c["path"], c["stage"]) == (source, r["stage"])]
+    for side, digest in zip(p.SIDES, r["inputSHA256"], strict=True):
+        header, bodies = memory.functions(capture[side]["text"])
+        assert p.sha((header + bodies[r["function"]]).encode()) == digest == item["preIselInputSHA256"][side]
+        index = list(bodies).index(r["function"])
+        part = index // memory.PART
+        assert index == item["captureIndex"] and memory.PART == 12
+        assert (part + 1) * memory.PART <= len(bodies)
+        assert item["phase211Job"] == f'{workload["name"]}-{part}'
 limit = reg["increase"]
 notes = json.loads(Path("docs/phase211/changes.json").read_bytes())["performance"][limit["key"]]
 assert notes["reason"] and notes["disposition"] and notes["maxGrowth"] == limit["maxGrowth"]

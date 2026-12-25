@@ -30,8 +30,10 @@ The [freeze test](../../tests/test_preisel.py) pins every byte of the Stage A
 `coverage.json`. The [H ledger](results-H.json) contains the complete release
 version, including every frozen field except the two pending placeholders
 for stages and measurements. [Verify and export it](report-H.md#assemble-the-release-ledger)
-as `coverage.json` for run 51815135920, attempt 1. CI supplied the two source
-tables. H derived this report offline. No H artifact has been published.
+as `coverage.json` for run 51815135920, attempt 1. The export rechecks all
+four shortfalls and the 31 opcode verdict or scope mismatches from the
+repository tables. CI supplied the two source tables. H derived this report
+offline. No H artifact has been published.
 
 ## Release criteria
 
@@ -76,6 +78,8 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   contain an addendum opcode and have recorded observations on both sides.
 * **Regression fails.** [The two load changes and peak RSS increase](limitations.md#failed-regression-and-missing-evidence)
   require a reviewed resolution and a successful matrix on the candidate.
+  Both load source hashes match the workload registry. The two single-function
+  input pairs still need comparison with the Phase 2.11 captures.
   The separate MIR identity and evidence repair has no accepted result here.
 * **Comparable measurements are blocked.** CI must identify the trunk baseline
   and candidate by revision, checker and search digests. On identical inputs

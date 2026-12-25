@@ -1525,6 +1525,13 @@
         "K": 2082,
         "phase211Job": "legalize-load-constant-6",
         "function": "test_load_constant_v3s64_align32",
+        "sourceSHA256": "37fbc1b506c36cfa39f4f8532307ac3a2b31c9645de50116d54008a974a96811",
+        "preIselInputSHA256": {
+          "before": "ce4cf524540f22d722df6ec0f24e2df0a7ef3dcda48da59e0a464a860b204675",
+          "after": "cbf4af297e192e4f301cff30787db691cb0aacf753ac28f314bce32e7b3f0536"
+        },
+        "captureIndex": 81,
+        "phase211EvidenceMatch": "CI pending",
         "benchmark": {
           "postG": {
             "verifyMs": 280,
@@ -1540,6 +1547,13 @@
         "K": 2298,
         "phase211Job": "legalize-load-global-8",
         "function": "test_load_global_v3s64_align32",
+        "sourceSHA256": "68a30728ed0e5496419bc76135791cd98e13a0df4cb0773a5b241fbf095549e9",
+        "preIselInputSHA256": {
+          "before": "911221a6fc0551e511ac22b77f90ba2332a48678df21903c1b1bc3d8b092acbe",
+          "after": "d023b818048d74638635b372e0e600f3c295afecdd49bb963fdab6d891411b8c"
+        },
+        "captureIndex": 97,
+        "phase211EvidenceMatch": "CI pending",
         "benchmark": {
           "postG": {
             "verifyMs": 320,
