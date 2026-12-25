@@ -488,12 +488,17 @@ class Builder:
                 raise Unsupported(f"{op}: unmodeled operand or effect at {ident}")
             if flags:
                 raise Unsupported(f"{op}: unmodeled flag at {ident}")
-            types = [*record["defs"], *(r["type"] for r in reads)]
-            if (len(left) != 1 or len(reads) != target.operands or formatted or
-                    len(set(types)) != 1 or not integer(types[0]) or int(types[0][1:]) not in target.widths):
+            inputs = [r["type"] for r in reads]
+            matches = not formatted and target.accepts(record["defs"], inputs)
+            if target.lean is None:
+                # Preserve opaque values and the original gap even on identical snapshots.
+                reason = target.gap if matches else "unsupported operand shape"
+                record["effects"] = effects(unknowns=[f"target-model: {op}: {reason}", "unmodeled-target-opcode"])
+            elif not matches:
                 raise Unsupported(f"{op}: unsupported operand shape at {ident}")
-            # A declared value is not a checked application to the reads of this instruction.
-            record["effects"] = effects(unknowns=["missing-semantic-justification"])
+            else:
+                # Only the checked expansion can remove this effect.
+                record["effects"] = effects(unknowns=["missing-semantic-justification"])
         elif memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
                 "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
             record["effects"] = effects(events=[memory_event(op, args, memory)])
@@ -782,11 +787,13 @@ def representation(function, *, selected=False):
         raise Unsupported(str(exc)) from exc
 
 
-def resolve_extensions(function, profile):
+def resolve_extensions(function, profile, *, blocked=None):
     """Requirements of the original machine function, before any family rewrites its graph.
 
     Unregistered operations have no model to require. The importer retains their unknown
     effects. A successful resolution gives no instruction a generic interpretation.
+    With `blocked`, keep target mismatches on opaque instructions so identical
+    snapshots remain comparable. An executable model always requires a match.
     """
     stage = representation(function)
     required = {}
@@ -799,18 +806,23 @@ def resolve_extensions(function, profile):
     result = []
     for name, operations in sorted(required.items()):
         ext = families.extension(name).extension
-        if profile.get("representation") != stage or stage["kind"] not in ext.stages:
+        if profile.get("representation") != stage or stage["kind"] not in ext.stages or any(verification_flags(function)):
             raise Unsupported(f"{name}: unsupported representation")
         triple, _, cpu = profile.get("targetId", "").partition("/")
         if triple.partition("-")[0] not in ext.architectures:
-            raise Unsupported(f"{name}: architecture mismatch")
-        if profile.get("gaps") != [] or not cpu or cpu == "unspecified" or profile.get("modelPin") != HEADER["llvm"]:
-            raise Unsupported(f"{name}: no applicable target: " + ", ".join(profile.get("gaps", [])))
-        if (cpu not in ext.cpus or (ext.wave is not None and profile.get("waveSize") != ext.wave) or
-                not set(ext.features).issubset(profile.get("features", ())) or
-                not set(ext.capabilities).issubset(profile.get("capabilities", ()))):
-            raise Unsupported(f"{name}: required target capability unavailable")
-        result.append(families.dependency(name, operations))
+            reason = "architecture mismatch"
+        elif profile.get("gaps") != [] or not cpu or cpu == "unspecified" or profile.get("modelPin") != HEADER["llvm"]:
+            reason = "no applicable target: " + ", ".join(profile.get("gaps", []))
+        elif (cpu not in ext.cpus or (ext.wave is not None and profile.get("waveSize") != ext.wave) or
+              not set(ext.features).issubset(profile.get("features", ())) or
+              not set(ext.capabilities).issubset(profile.get("capabilities", ()))):
+            reason = "required target capability unavailable"
+        else:
+            result.append(families.dependency(name, operations))
+            continue
+        if blocked is None or any(families.target_operation(op).lean for op in operations):
+            raise Unsupported(f"{name}: {reason}")
+        blocked.update(dict.fromkeys(operations, reason))
     return result
 
 
@@ -903,7 +915,7 @@ def derived(graph, keys):
                 continue
             seen.add(name)
             op = targets[name]
-            if families.target_operation(op):
+            if (target := families.target_operation(op)) and target.lean:
                 model = families.dependency(families.target_family(op).extension.name, [op])
                 ins["semanticOrigin"] = dict(instruction=name, opcode=op, model=model)
             else:

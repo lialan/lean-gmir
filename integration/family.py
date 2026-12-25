@@ -207,8 +207,12 @@ class Extension:
 
 @dataclass(frozen=True)
 class TargetOperation:
-    """One scalar integer result and equally typed register reads. No generic decoder entry.
+    """An original target instruction. No generic decoder entry.
 
+    `widths` permits one scalar result and equally typed reads. For other
+    shapes, `signatures` lists (result LLTs, operand LLTs) in MIR order.
+    A declaration without a Lean value checks the input but remains opaque.
+    `supplied` permits interpreting unversioned supplied MIR at the model pin.
     `lean` names a value on already chosen operands. It cannot authorize an application
     to an instruction. Each expansion step names a generic operation and its operand
     indices in the original reads followed by earlier results. The last step writes
@@ -217,12 +221,21 @@ class TargetOperation:
     name: str
     operands: int
     widths: tuple
-    lean: str
+    lean: Optional[str] = None
     effects: tuple = ("read-operands", "write-result")
     implicit: tuple = ()
     counterexample: bool = False
     steps: tuple = ()
     theorem: str = ""
+    signatures: tuple = ()
+    supplied: bool = False
+    gap: str = "no enabled extension for this operation"
+
+    def accepts(self, results, inputs):
+        if self.signatures:
+            return (tuple(results), tuple(inputs)) in self.signatures
+        return (len(results) == 1 and results[0] in {f"i{w}" for w in self.widths}
+                and inputs == results * self.operands)
 
 
 @dataclass(frozen=True)
@@ -309,9 +322,16 @@ def check(family, name):
         want(type(op.operands) is int and op.operands > 0, "operands is missing")
         if ext:
             want(op.name.startswith(ext.prefix), "wrong target namespace")
-            want(type(op.widths) is tuple and op.widths and all(type(w) is int and w > 0 for w in op.widths)
+            want(type(op.widths) is tuple and all(type(w) is int and w > 0 for w in op.widths)
                  and tuple(sorted(set(op.widths))) == op.widths, "invalid scalar widths")
-            want(type(op.lean) is str and op.lean, "Lean value is missing")
+            want(type(op.signatures) is tuple and bool(op.signatures) != bool(op.widths), "expected one type rule")
+            for results, inputs in op.signatures:
+                want(type(results) is tuple and results and type(inputs) is tuple and len(inputs) == op.operands
+                     and all(type(t) is str and t for t in results + inputs), "invalid target signature")
+            want((op.lean is None and not op.steps) or (type(op.lean) is str and op.lean), "Lean value is missing")
+            want(type(op.supplied) is bool and (not op.supplied or op.lean), "invalid supplied MIR policy")
+            want(type(op.gap) is str and op.gap, "missing model gap")
+            want(not op.steps or op.widths, "expanded operations need equal scalar types")
             want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
             want(op.counterexample is bool(op.steps), "counterexample support requires a checked expansion")
             want(type(op.steps) is tuple and bool(op.steps) == bool(op.theorem), "missing expansion or theorem")

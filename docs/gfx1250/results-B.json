@@ -1,0 +1,31 @@
+{
+  "stage": "B",
+  "stageBase": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+  "state": "NOT RUN",
+  "reason": "CI pending",
+  "casesSHA256": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
+  "inventory": {"generic": 283, "target": 16, "combinations": 26, "coreCases": 78, "upstreamFunctions": 89},
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "references": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "extension": "amdgpu-gmir-v1",
+  "contract": "ComparisonContract/v3",
+  "entry": "gmir-entry-v2",
+  "existingCheckedOperations": ["G_AMDGPU_SMIN3"],
+  "newCheckedOperations": [],
+  "checks": [
+    {"item": 1, "implementation": "integration/region_graph.py resolve_extensions, Builder.operation and derived", "tests": ["test_amdgpu_integer", "test_amdgpu_ubyte", "test_gfx1250"]},
+    {"item": 2, "reuse": "Phase 2.11 integration/families/_expansion.py checked, region_choice.ChoiceProgram.uses and GMIR/AMDGPUGMIR.lean smin3_steps, smin3_signed, smin3_poison and smin3_repeat", "tests": ["test_smin3", "test_smin3_expansion", "test_amdgpu_integer"]},
+    {"item": 3, "implementation": "integration/families/amdgpu_gmir.py and the two helper modules. No new arithmetic or machine semantics.", "documents": ["docs/families/amdgpu_integer.md", "docs/families/amdgpu_ubyte.md"], "tests": ["test_amdgpu_gmir", "test_families"]},
+    {"item": 4, "implementation": "region_capture.compiler_identity and region_replay.target_compiler before checked expansion", "tests": ["test_amdgpu_integer", "test_contract_v3", "test_extension_reuse"]}
+  ],
+  "reproduction": [
+    "lake build",
+    "python3.13 -B tests/no_fuzzing.py",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S tests/matrix.py jobs",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest test_amdgpu_integer test_amdgpu_ubyte test_gfx1250"
+  ]
+}

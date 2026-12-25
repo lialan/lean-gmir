@@ -44,6 +44,8 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 
 | Function | Source | Constraint or check |
 | --- | --- | --- |
+| `family.TargetOperation.accepts`, `region_graph.resolve_extensions`, `region_replay.target_compiler` | f | Check ordered LLTs and the original target, stage and compiler identity before projection. No candidate values or new proof search. |
+| `region_capture.compiler_identity` | f | Read the compiler version line and its own build header separately. A missing revision remains unknown. |
 | `docs/gfx1250/capture.bodies`, `representation` | f | Read named functions and printed stage flags from frozen LLVM snapshots. |
 | `docs/gfx1250/capture.observed` | f | Trace explicit physical outputs through straight-line definitions and record the observed target result indices. |
 | `tests/test_gfx1250.Freeze.inventory` | f | Count changed pass pairs with a new target opcode on the output path. No concrete inputs or verifier hints are generated. |

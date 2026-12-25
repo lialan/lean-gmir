@@ -156,8 +156,8 @@ class Registry(unittest.TestCase):
                          (("amdgcn",), ("gfx1250",), 32, ("+wavefrontsize32",)))
         self.assertEqual(ext.assumptions, ("bits-or-poison", "instruction-choice", "single-wave"))
         self.assertEqual(ext.replay_dependencies, ("original-mir", "target-profile", "model-pin", "checked-interpretation"))
-        op, = model.operations
-        self.assertIs(families.target_operation(OP), op)
+        op = families.target_operation(OP)
+        self.assertIn(op, model.operations)
         self.assertEqual((op.operands, op.widths, op.lean), (3, (16, 32), "GMIR.AMDGPUGMIR.smin3"))
         self.assertEqual((op.effects, op.implicit, op.counterexample), (("read-operands", "write-result"), (), True))
         self.assertEqual(op.theorem, "GMIR.AMDGPUGMIR.smin3_steps")
@@ -166,7 +166,8 @@ class Registry(unittest.TestCase):
                  for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/PureExpansion.lean", "GMIR/Program.lean",
                               "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean")}
         self.assertEqual(families.model_digest(NAME),
-                         digest(dict(extension=asdict(ext), llvm=PIN, files=files, operations={OP: asdict(op)})))
+                         digest(dict(extension=asdict(ext), llvm=PIN, files=files,
+                                     operations={item.name: asdict(item) for item in model.operations})))
         with self.assertRaisesRegex(family.Invalid, "Lean value is missing"):
             family.check(replace(model, operations=(replace(op, lean=""),)), model.name)
         with self.assertRaisesRegex(family.Invalid, "counterexample"):

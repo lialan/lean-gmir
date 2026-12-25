@@ -146,8 +146,8 @@ def dependency(name, operations):
 
 def available_extensions():
     """Installed models, independent of the target or the operations used by a function."""
-    return [dependency(name, (op.name for op in family.operations))
-            for name, family in sorted(TABLES["extensions"].items())]
+    return [dependency(name, enabled) for name, family in sorted(TABLES["extensions"].items())
+            if (enabled := [op.name for op in family.operations if op.lean])]
 
 
 def split(key):

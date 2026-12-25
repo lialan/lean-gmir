@@ -10,6 +10,7 @@ import unittest
 
 import region_fixtures as fx
 import dependencies
+import families
 import verdicts
 from region_core import schema
 from worker import digest
@@ -181,6 +182,18 @@ class Freeze(unittest.TestCase):
                     reason = row["gaps"][0]["name"]
                 if status in ("UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"):
                     self.assertTrue(reason, key)
+                if pair in ledger["cases"]:
+                    # Check the actual target of R too. It can differ from the opcode under test.
+                    ops = [families.target_operation(i["opcode"]) for i in pair["operations"]]
+                    if pair["refusal"] or any(op is None or not op.lean for op in ops):
+                        self.assertEqual(status, "UNSUPPORTED", key)
+                        self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"), key)
+                    if refusal := pair["refusal"]:
+                        expected = "shape" if "LLT" in refusal else {
+                            "implicit operand": "operand or effect", "flags": "flag",
+                            "target": "capability unavailable" if ops[0].lean else "target-mismatch",
+                            "extension proof": "extension proof", "opcode": "unmodeled-target-opcode"}[refusal]
+                        self.assertIn(expected, reason, key)
                 if status in ("PROVED", "REFUTED"):
                     if "expected" in pair:
                         self.assertEqual(status, pair["expected"], key)

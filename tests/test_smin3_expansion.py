@@ -412,8 +412,8 @@ class Boundaries(unittest.TestCase):
                 ("missing target floating-point mode model", ("FMED3", "CLAMP", "FMIN3", "FMAX3")),
                 ("missing wave execution state model", ("READANYLANE", "BALLOT")),
                 ("missing execution and buffer memory model", ("BUFFER_LOAD",)),
-                ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3", "SMED3", "UMED3", "FFBH_U32", "FFBL_B32",
-                                          "S_MUL_U64_U32", "S_MUL_I64_I32"))):
+                ("no enabled extension", ("UMIN3", "SMAX3", "UMAX3", "SMED3", "UMED3")),
+                ("unsupported operand shape", ("FFBH_U32", "FFBL_B32", "S_MUL_U64_U32", "S_MUL_I64_I32"))):
             for name in names:
                 op = "G_INTRINSIC intrinsic(@llvm.amdgcn.ballot)," if name == "BALLOT" else "G_AMDGPU_" + name
                 with self.subTest(name=name):

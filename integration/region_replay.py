@@ -80,6 +80,36 @@ def entry_origins(function, graph, arch):
     return result
 
 
+def target_compiler(pin, compiler, revision, capture):
+    """Validate the original target input before any generic step replaces it."""
+    build = None
+    if capture is not None:
+        expected = "pass" if capture["source"] == "paired-replay" else "not-run"
+        if (capture["modelPin"] != pin or contract.capture_gaps(capture) or capture["pairCheck"]["status"] != expected
+                or capture["source"] not in ("supplied", "same-run", "paired-replay")):
+            raise Unsupported("untrusted target capture")
+        if compiler is not None and compiler != capture["captureCompiler"]:
+            raise Unsupported("inconsistent target compiler identity")
+        compiler = capture["captureCompiler"]
+        build = capture["pairing"].get("build")
+        if compiler is None and (capture["source"] != "supplied" or build is not None):
+            raise Unsupported("missing target compiler identity")
+    if revision not in (None, pin):
+        raise Unsupported("unsupported target compiler revision")
+    if compiler is None:
+        # A supplied MIR statement has no compiler provenance. The existing
+        # SMIN3 model interprets such text at the model pin.
+        return None
+    commit, header = compiler.get("commit"), compiler.get("vcsRevision")
+    if pin not in (commit, header) or commit not in (None, pin) or header not in (None, pin):
+        raise Unsupported("unsupported target compiler revision")
+    if (not re.fullmatch("[0-9a-f]{64}", compiler.get("sha256") or "")
+            or build is not None and build != compiler["sha256"]
+            or header and not re.fullmatch("[0-9a-f]{64}", compiler.get("vcsHeaderSHA256") or "")):
+        raise Unsupported("inconsistent target compiler identity")
+    return compiler
+
+
 def project(text, name, side, compiler=None, other=None, revision=None, capture=None):
     """Parse one snapshot and build the profile and the graph of one function.
 
@@ -91,22 +121,27 @@ def project(text, name, side, compiler=None, other=None, revision=None, capture=
         raise Unsupported("function missing from snapshot: " + name)
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
-    extensions = resolve_extensions(function, profile)
-    if extensions:
-        # Supplied text is interpreted at the model pin. A compiler-produced
-        # snapshot must additionally identify the compiler that wrote it.
-        pin = profile["modelPin"]
-        if capture is not None:
-            if capture["modelPin"] != pin or contract.capture_gaps(capture) or capture["pairCheck"]["status"] == "fail":
-                raise Unsupported("untrusted target capture")
-            compiler = capture["captureCompiler"]
-            if capture["source"] != "supplied" and compiler is None:
-                raise Unsupported("missing target compiler identity")
-        if revision not in (None, pin) or (compiler is not None and compiler.get("commit") != pin):
-            raise Unsupported("unsupported target compiler revision")
+    blocked = {}
+    required = resolve_extensions(function, profile, blocked=blocked)
+    extensions = []
+    if required or blocked:
+        compiler = target_compiler(profile["modelPin"], compiler, revision, capture)
         profile["captureCompiler"] = compiler
+        # Signature-only declarations undergo the same target checks. Their
+        # opaque instructions cannot participate in a checked expansion.
+        for model in required:
+            enabled = [op for op in model["operations"] if families.target_operation(op).lean]
+            if compiler is None and any(not families.target_operation(op).supplied for op in enabled):
+                raise Unsupported("missing target compiler identity")
+            if enabled:
+                extensions.append(dict(model, operations=enabled))
     source = Source(text, name, side, other, revision)
     graph = build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), source)
+    if blocked:
+        for ins in graph["instrs"]:
+            op = ins["opKey"].split(" ")[0]
+            if op in blocked:
+                ins["effects"]["unknowns"].insert(0, f"target-model: {op}: {blocked[op]}")
     keys = opcodes(graph)       # A hook can change the graph in place.
     for family in families.FAMILIES:
         if family.project:

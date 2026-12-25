@@ -203,15 +203,25 @@ def run_llc(argv, output, log, *, cwd=None, limits=LIMITS):
 
 
 def compiler_identity(path):
-    """Name the compiler that produced a snapshot. An unknown commit is null."""
+    """Keep the compiler's own version separate from its build's VCS header."""
+    path = Path(path).resolve()
     text = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30).stdout
-    version = re.search(r"LLVM version (\S+)", text)
-    commit = re.search(r"\b([0-9a-f]{40})\b", text)
-    with Path(path).open("rb") as stream:
+    version = re.search(r"LLVM version (\S+).*", text)
+    commits = re.findall(r"\b[0-9a-f]{40}\b", version[0]) if version else []
+    with path.open("rb") as stream:
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
-    return dict(version=version and version[1], commit=commit and commit[1], sha256=sha,
-                targets=re.findall(r"^    (\S+) +- ", text, re.M),
-                build=[s.strip() for s in text.splitlines() if "build" in s.lower()])
+    identity = dict(version=version and version[1], commit=commits[0] if len(commits) == 1 else None, sha256=sha,
+                    targets=re.findall(r"^    (\S+) +- ", text, re.M),
+                    build=[s.strip() for s in text.splitlines() if "build" in s.lower()])
+    # Like target.tool_directory, trust a complete build tree. Never take
+    # this revision from the IR tools, the model pin or a different llc.
+    header = path.parent.parent / "include/llvm/Support/VCSRevision.h"
+    if path.parts[-2:] == ("bin", "llc") and header.is_file() and version and len(commits) <= 1:
+        data = header.read_bytes()
+        lines = [line for line in data.splitlines() if line.startswith(b"#define LLVM_REVISION ")]
+        if len(lines) == 1 and (m := re.fullmatch(rb'#define LLVM_REVISION R"\(([0-9a-f]{40})\)"', lines[0])):
+            identity.update(vcsRevision=m[1].decode(), vcsHeaderSHA256=hashlib.sha256(data).hexdigest())
+    return identity
 
 
 def patch_name(text):
