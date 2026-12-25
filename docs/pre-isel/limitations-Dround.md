@@ -1,6 +1,6 @@
 # Pre-ISel verification of integral rounding and floating selection
 
-Dround starts at trunk `ecf19bc5d3f0664b825a7c3444af36f10e62c75a`.
+Dround starts at trunk `e4f8cd382a6113d7e6a56b71f1af26f9ed783127`.
 The [Dfp audit](limitations-Dfp.md) still applies. The exact FP population
 contains 643 of 4098 changed functions and the history population contains
 165 of 516. All Stage A rows, exclusions and expectations are unchanged.
