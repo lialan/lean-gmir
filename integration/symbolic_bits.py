@@ -148,12 +148,14 @@ class Circuit:
             rem = self.select(x[-1], self.negate(rem), rem)
         return self.select(self.any(y), quotient, bits(len(x), 0)), rem
 
-    def solve(self, goal, budget, *, prefer=()):
-        """Prefer an explanatory subcase without restricting the actual obligation."""
-        if prefer:
+    def solve(self, goal, budget, *, prefer=(), fallback=()):
+        """Try preferred subcases in order before the unrestricted obligation."""
+        for literals in (prefer, fallback):
+            if not literals:
+                continue
             from copy import copy
             restricted = copy(self)
-            restricted.clauses = self.clauses + [(literal,) for literal in prefer]
+            restricted.clauses = self.clauses + [(literal,) for literal in literals]
             try:
                 model = restricted.solve(goal, budget)
             except Limit:

@@ -116,11 +116,12 @@ def build():
     pair("merge_constants_order", "%u = 4386 i16\n%v = 13124 i16\n%a2 = %p + 2\nstore i16 %v, %p, align 4\nstore i16 %u, %a2\n",
          "%w = 860098850\nstore i32 %w, %p", REFUTED, None)
     pair("merge_local", halves.replace("%p", "%l"), "store i32 %x, %l", PROVED, None)
+    packed = "%zl = zext i32 %lo\n%zh = zext i32 %hi\n%sl = shl i32 %zh, 16\n%v = or i32 %zl, %sl\nstore i32 %v, %p"
+    # Both physical inputs are defined at entry, so packing preserves both halves.
+    pair("merge_values_defined", two, mix + packed, OPEN, None)
     # With defined inputs, a shift by at least 32 poisons only the high half before packing.
     parts = HALVES.replace("lshr i32 %x, 16", "lshr i32 %y, %x")
-    pair("merge_values", parts + "store i16 %lo, %p, align 4\nstore i16 %hi, %a2",
-         parts + "%zl = zext i32 %lo\n%zh = zext i32 %hi\n%sl = shl i32 %zh, 16\n%v = or i32 %zl, %sl\nstore i32 %v, %p",
-         REFUTED, None)
+    pair("merge_values", parts + "store i16 %lo, %p, align 4\nstore i16 %hi, %a2", parts + packed, REFUTED, None)
     # Only 2-byte alignment: a range with the last and the first bytes of the space is an entry state of the claim.
     pair("merge_weak", HALVES + "store i16 %lo, %p\nstore i16 %hi, %a2\n", "store i32 %x, %p, align 2", OPEN, None)
     pair("merge_weak_local", (HALVES + "store i16 %lo, %p\nstore i16 %hi, %a2\n").replace("%p", "%l"),

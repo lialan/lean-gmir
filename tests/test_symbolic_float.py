@@ -9,6 +9,30 @@ import symbolic_float
 
 
 class FloatSearch(unittest.TestCase):
+    def test_overflow_cancellation(self):
+        from types import SimpleNamespace
+        from float_format import FORMATS
+        from symbolic_bits import Circuit
+        from symbolic_float_arith import arithmetic, inf
+        from symbolic_ops import Value
+
+        for f in FORMATS.values():
+            with self.subTest(format=f.name):
+                c = Circuit()
+                x, y, z = (c.word(f.width) for _ in range(3))
+                entry = {(f.width, k): Value(word) for k, word in enumerate((x, y, z))}
+                fused = ("wide", "fma", f.name, f.width, 3, 0, 1, 2)
+                mul = ("arith", "mul", f.name, f.width, 3, 0, 1)
+                left = SimpleNamespace(blocks=[([fused], None)])
+                right = SimpleNamespace(blocks=[([mul], None)])
+                prefer = symbolic_float.overflow_cancellation(c, left, right, entry)
+                self.assertTrue(prefer)
+                bad_mul, product = arithmetic(c, f, "mul", x, y)
+                bad_fma, result = arithmetic(c, f, "fma", x, y, z)
+                # Require the preference itself, so an unrestricted retry cannot hide a miss.
+                goal = c.all([*prefer, -bad_mul, inf(c, f, product), -bad_fma, -inf(c, f, result)])
+                self.assertIsNotNone(c.solve(goal, 50000))
+
     def test_search_review_regressions(self):
         from symbolic_float_cases import additional, check
 

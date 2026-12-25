@@ -327,11 +327,12 @@ def propose(graphs, contract, budget, path, use_bound=True):
     # executions must still fail to match the same target observation.
     if path is not None:
         goal = c.both(goal, path_condition(c, old, new, *path))
-    # A target trap can separate the programs without comparing their quotients.
-    prefer = [-x.poison for _, x in entry.values() if x.poison != -1]
+    # Try a target trap before comparing quotients. Keep the defined-input preference on a miss.
+    defined = [-x.poison for _, x in entry.values() if x.poison != -1]
+    prefer = ()
     if path is None and not above and new.ub != -1 and new.ub != old.ub:
-        prefer.append(new.ub)
-    model = c.solve(goal, budget, prefer=prefer)
+        prefer = [*defined, new.ub]
+    model = c.solve(goal, budget, prefer=prefer, fallback=defined)
     if model is None:
         if old.bounded or new.bounded:
             raise Limit("no separation within symbolic block bound")

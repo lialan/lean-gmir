@@ -315,6 +315,37 @@ bb.2:
             result = symbolic.refute(*programs(*sides), budget=BUDGET)
             self.assertEqual(result["status"], status, result)
 
+    @fx.real_library_check
+    def test_inactive_wide_anyext(self):
+        from region_replay import strict
+        from test_regions import gmir
+
+        # The frozen byte is shared, so the sum is even. Extending poison adds no choices.
+        old = scalar("""%one:_(i8) = G_CONSTANT i8 1
+%nine:_(i8) = G_CONSTANT i8 9
+%q:_(i8) = G_SHL %one, %nine
+%u:_(i8) = G_FREEZE %q
+%s:_(i8) = G_ADD %u, %u
+%base:_(i16) = G_CONSTANT i16 1
+%amount:_(i16) = G_CONSTANT i16 40
+%p:_(i16) = G_SHL %base, %amount
+%g:_(i32) = G_ANYEXT %p(i16)
+%r:_(i32) = G_ZEXT %s(i8)""")
+        new = scalar("%r:_(i32) = G_CONSTANT i32 1")
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ("old.mir", "new.mir")]
+            for path, body in zip(paths, (old, new), strict=True):
+                path.write_text(fx.module({"f": body}))
+            out = Path(tmp) / "out"
+            run = gmir("diff", *paths, "--forward", "--output", out)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            row = json.loads((out / "report.json").read_bytes())["functions"]["f"]
+            self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row)
+            self.assertEqual(row["function"]["inputs"], {})
+            replay = strict(out)
+            self.assertEqual(replay["status"], "ACCEPTED")
+            self.assertEqual(replay["manifests"][0]["function"]["status"], "REFUTED")
+
     def test_freeze_sharing(self):
         shared = scalar("""%raw:_(i32) = COPY $vgpr0
 %a:_(i32) = nsw G_ADD %raw, %raw
@@ -604,6 +635,14 @@ class Encoding(unittest.TestCase):
         circuit = Circuit()
         defined = circuit.fresh()
         self.assertEqual(circuit.solve(-defined, BUDGET, prefer=(defined,)), {1, -defined})
+
+    def test_defined_inputs_after_trap_miss(self):
+        circuit = Circuit()
+        defined, trap = circuit.fresh(), circuit.fresh()
+        model = circuit.solve(-trap, BUDGET, prefer=(defined, trap), fallback=(defined,))
+        self.assertEqual(model, {1, defined, -trap})
+        # Only the unrestricted query would have appended the goal to the original circuit.
+        self.assertEqual(circuit.clauses, [(1,)])
 
     def test_bad_model_and_limit(self):
         with patch("symbolic_bits.solver", return_value="cadical"), patch("subprocess.run") as solve:

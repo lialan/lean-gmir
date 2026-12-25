@@ -459,7 +459,7 @@ def propose(sides, contract, budget, *, use_bound=True):
         return dict(status="candidate", inputs={}, ends=ends, facts={}, square=True)
     found = solve(sides["old"], sides["new"], inputs, budget, rp.admissible(contract))
     if found is None:
-        return dict(status="none", reason="no separating observation under the witness constraint")
+        return dict(status="none", reason="incomplete symbolic abstraction found no separating observation")
     given, ends = found
     if not sides["old"].CHOICES:
         ends = {s: dict(kind=end["kind"], fuel=len(sides[s].blocks)) for s, end in ends.items()}

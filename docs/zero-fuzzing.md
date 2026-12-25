@@ -15,10 +15,11 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 
 | Function | Source | Constraint or check |
 | --- | --- | --- |
-| `integration/symbolic_program.propose` | b, c | Prefer the target UB branch of the full separation formula. |
+| `integration/symbolic_program.propose` | b, c | Prefer target UB with defined inputs, then defined inputs alone, before unrestricted separation. |
 | `integration/symbolic_float.overflow_cancellation` | b, c | Constrain the exponent sum, signs and significands so only the intermediate multiply overflows. |
 | `integration/region_program.wide_anyext`, `symbolic_float.clash` | b, f | Represent arbitrary high bits by shared symbolic literals when a source extension exceeds the enumeration budget. |
 | `GMIR.ChoiceProgram.not_refinesOn_of_symbolic` | a | Check the original integer programs via base instructions and prove that compilation recovers each program. |
+| `integration/region_program.render_refutation` | a, g | For a wide source extension, try the symbolic theorem first. If it fails, check the same entry, fuel and target choices against every source execution with `ChoiceProgram.refutes`. |
 
 Both solver preferences retain the unrestricted query on a miss or conflict
 limit. Lean checks the legal entry and the full function counterexample.

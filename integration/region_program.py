@@ -1210,11 +1210,13 @@ def render_refutation(graphs, inputs, ends, contract):
                        "by decide +kernel, by decide +kernel⟩")
         else:
             statement = f"¬ GMIR.ChoiceProgram.RefinesOn Refutation.old Refutation.new {domain}"
-            rule, state_arg = "refutes", f"entryRegs {lean_list(entry)}"
+            args = f"(fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)"
+            proof = f"ChoiceProgram.not_refinesOn_of_refutes (z := entryRegs {lean_list(entry)}) {args}"
             if wide_anyext(sides["old"]):
-                rule, state_arg = "symbolic (p := old) (q := new)", lean_list(entry)
-            out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := ChoiceProgram.not_refinesOn_of_{rule} "
-                       f"(z := {state_arg}) (fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)")
+                # An inactive extension can leave a small choice product that patterns cannot separate.
+                symbolic = f"ChoiceProgram.not_refinesOn_of_symbolic (p := old) (q := new) (z := {lean_list(entry)}) {args}"
+                proof = f"by\n  first\n  | exact {symbolic}\n  | exact {proof}"
+            out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := {proof}")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
         run = "(new.at .none)" if floats else "new"
