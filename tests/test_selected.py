@@ -98,8 +98,12 @@ class Production(unittest.TestCase):
             self.assertEqual(manifest["function"]["status"], "PROVED")
             self.assertEqual(manifest["semanticProfile"], "gmir-to-machine-v1")
         self.check_pass_properties(self.root / "pass")
-        dump = subprocess.run([fx.LLC, *ARGS, "-print-after=instruction-select", INPUT, "-o", os.devnull],
-                              text=True, capture_output=True, check=True).stderr
+        log = subprocess.run([fx.LLC, *ARGS, "-print-after=instruction-select", INPUT, "-o", os.devnull],
+                             text=True, capture_output=True, check=True).stderr
+        frame, = region_capture.frames(log)
+        self.assertTrue(frame["complete"])
+        self.assertEqual((frame["position"], frame["function"]), ("After", "sum"))
+        dump = frame["text"]
         self.assertEqual(gisel.dump_functions(dump)["sum"][1], gisel.SELECTED_STAGE)
         self.assertTrue(region_capture.same_function(self.selected, dump, "sum"))
         wrong = dump.replace("V_ADD_U32_e64 %0:vgpr_32", "V_ADD_U32_e64 %0:sgpr_32")

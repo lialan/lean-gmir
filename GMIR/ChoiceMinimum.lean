@@ -51,9 +51,11 @@ theorem equal_signed_bits {w : Nat} (x y : BitVec w) :
     source pick symbolic. Signed minima and widening then use integer order. -/
 macro "separateMinima" : tactic => `(tactic| (
   intro ns
-  simp (config := { maxSteps := 200000 }) only [ChoiceProgram.next, ChoiceProgram.follow,
+  -- Reduce reads at concrete locations. Unfolding set duplicates the previous
+  -- register file under both conditionals at every symbolic write.
+  simp (config := { maxSteps := 200000 }) (disch := decide) only [ChoiceProgram.next, ChoiceProgram.follow,
     Program.init, List.getElem?_cons_zero, Jump.after, Jump.exec, runWith, ChoiceInst.run,
-    Inst.exec, Expr.traps, Expr.eval, Regs.env, Regs.set, Nat.reduceEqDiff, Nat.reduceBEq,
+    Inst.exec, Expr.traps, Expr.eval, Regs.env, Regs.set_same, Regs.set_other, Nat.reduceBEq,
     ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, entryRegs, List.find?, List.headD, List.tail,
     Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil, freeze,
     Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,

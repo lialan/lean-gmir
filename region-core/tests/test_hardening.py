@@ -79,10 +79,13 @@ class ConditionalWrites(unittest.TestCase):
 
     def test_old_destination(self):
         """The kept lanes come from the old value, so a change there matters."""
-        done = verdict(*graphs(write(" := 7 if $M", "  $A := $X\n"), write(" := 7 if $M", "  $A := $Y\n")))
+        # Both initial writes read an entry register, even when the write is dead.
+        # Use disjoint storage so the contract can rule out aliasing.
+        left, right = "  $A := $vgpr0\n", "  $A := $vgpr1\n"
+        done = verdict(*graphs(write(" := 7 if $M", left), write(" := 7 if $M", right)))
         self.assertTrue(done.bad)
         # Every lane is written or cleared here, so the old value is dead.
-        done = verdict(*graphs(write(" := 7 if $M else zero", "  $A := $X\n"), write(" := 7 if $M else zero", "  $A := $Y\n")))
+        done = verdict(*graphs(write(" := 7 if $M else zero", left), write(" := 7 if $M else zero", right)))
         self.assertEqual((done.status, done.bad), ("complete", []))
 
     def test_mask_restoration(self):

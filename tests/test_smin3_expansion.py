@@ -183,19 +183,22 @@ class Production(unittest.TestCase):
         row, again = self.rows[name], self.again[name]
         want = expected["expected"]
         basis = {"PROVED": "function-theorem", "REFUTED": "function-refutation"}[want]
+        detail = None
+        if want == "REFUTED":
+            path, = self.root.glob(f"out/evidence/*-{name}")
+            attempts = [json.loads(line) for line in (path / "attempts.jsonl").read_bytes().splitlines()]
+            detail = [a["detail"] for a in attempts if a["strategy"] == "refute"]
         self.assertEqual((row["status"], row["scope"], row["basis"], row["function"]["status"]),
-                         (want, expected["scope"], basis, want))
+                         (want, expected["scope"], basis, want), detail)
         self.assertEqual((again["status"], again["claim"]["status"], again["claim"]["basis"], again["function"]["status"]),
                          (expected["strictReplay"], want, basis, want))
         model, = row["semanticExtensions"]
         self.assertEqual(model["operations"], [OP])
         self.assertEqual(again["semanticExtensions"], [model])
         if want == "REFUTED":
-            path, = self.root.glob(f"out/evidence/*-{name}")
             ref = json.loads((path / "refutation.json").read_bytes())
             self.assertTrue(ref["inputs"])
             self.assertEqual(row["function"]["inputs"], ref["inputs"])
-            attempts = [json.loads(line) for line in (path / "attempts.jsonl").read_bytes().splitlines()]
             self.assertIn(("refute", "symbolic", ref["theorem"]),
                           [(a["strategy"], a["source"], a["detail"]) for a in attempts])
             if expected["id"].startswith(("F12-", "F13-")):
