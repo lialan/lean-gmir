@@ -1,0 +1,34 @@
+{
+  "stage": "Bvec",
+  "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+  "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5",
+  "inventorySHA256": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+  "state": "NOT RUN",
+  "measurement": "CI pending",
+  "denominators": {
+    "primary": {"changed": 4098, "fixed-vector": 1419, "targetPercent": 95},
+    "history": {"changed": 516, "fixed-vector": 124}
+  },
+  "reproduction": {
+    "endpointHashes": "PASS",
+    "rowsPerPopulation": {"changed": 17, "unchanged": 3},
+    "rows": [
+      {"origin": "combine-shl-from-extend-narrow.prelegal", "llvm": [677,681,682], "history": [5739,5743,5744]},
+      {"origin": "postlegalizer-combiner-buildvector-identities", "llvm": [3568,3569,3570,3571,3572,3573,3574], "history": [5810,5811,5812,5813,5814,5815,5816]},
+      {"origin": "postlegalizer-combiner-trunc-bitcast-buildvector", "llvm": [3613,3614,3615,3616,3617,3618], "history": [5855,5856,5857,5858,5859,5860]},
+      {"origin": "postlegalizercombiner-select", "llvm": [3664,3665,3666,3667], "history": [5906,5907,5908,5909]}
+    ]
+  },
+  "checks": {
+    "lake build": "PASS",
+    "packFrame": "PASS",
+    "function coverage and individual blockers in functions.jsonl": "NOT RUN",
+    "positive shifts and legalization": "NOT RUN",
+    "incorrect saturation, amount, shift, mask, flags and poison": "NOT RUN",
+    "shared choices, strict replay and resealed witness rejection": "NOT RUN",
+    "existing valid proofs and historical ushlsat_and_2": "NOT RUN"
+  }
+}

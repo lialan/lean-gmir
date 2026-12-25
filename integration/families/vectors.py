@@ -5,6 +5,7 @@ The family declares no operation: `lower` gives each lane the scalar operation o
 `pointers`, because the hooks run in the order of the names.
 """
 import indexed
+from families import _vector_composition as joint
 from family import Family, Strategy
 
 
@@ -28,9 +29,10 @@ FAMILY = Family(
     operations=(),
     # It runs after the case split (`Strategy.order`).
     strategies=(Strategy("indexed", 110, indexed.candidate, indexed.theorem),),
-    tests=("test_vector", "test_vector_ops", "test_vector_flow", "test_register_views"),
+    tests=("test_vector", "test_vector_ops", "test_vector_flow", "test_register_views", "test_preisel_vectors"),
     document="docs/families/vectors.md",
-    lemmas=("GMIR/Vector.lean", "GMIR/VectorLanes.lean", "GMIR/VectorCast.lean", "GMIR/VectorPairs.lean", "GMIR/Indexed.lean"),
+    lemmas=("GMIR/Vector.lean", "GMIR/VectorLanes.lean", "GMIR/VectorCast.lean", "GMIR/VectorPairs.lean", "GMIR/Indexed.lean",
+            "GMIR/VectorComposition.lean"),
     lower=lower,
     pair=pair,
 )

@@ -30,6 +30,17 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `region_float_search.FloatComposer.exacts`, `number_of` | a, b, g | Compute unary constants under `FPOp.exact`. `FPOp.values_all` covers all mode readings and choice residues. |
 | `region_float.new_fold`, `recanon` | a | Reconstruct `FPSim.newConstant` and `FPSim.recanon` with their operand and frame obligations. |
 | `docs/pre-isel/benchmark.exact_fp_cause` | f | Classify the first recorded obstacle after checking evidence. No proposals or verdicts. |
+## Pre-ISel verification Bvec
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `integration/region_vector_ops.parts`, `fans` | f | Derive lane and container sizes and the arity of each merge from the types and the existing number of parts. |
+| `integration/regions.Case.compose`, `integration/families/_vector_composition.proposal` | f | Recognize two returning blocks with fixed vectors after ordinary composition and refutation. Require the original entry and observation contract. |
+| `_vector_composition.witnesses`, `GMIR.returnBits` | b, f | Follow moves, resizes and select arms back from each output. Forward one target word to a source site or align the sites by position. An unassigned coin uses the program's zero default. No alternative values are tried. |
+| `_vector_composition.render`, `GMIR.ChoiceProgram.refinesOn_of_jointReturn` | a, b, c | Reconstruct the proposal and symbolically reduce both complete programs for all admitted entries and target choices. One source execution must refine every observation. Use slice theorems, mask bounds and bit extensionality. |
+
+The existing symbolic function refuter checks counterexamples. Named MIR
+regressions and quantified Lean proofs replace input sampling.
 
 ## Phase 2.11 F
 

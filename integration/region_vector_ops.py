@@ -46,7 +46,9 @@ integer of the total width, `LegalizerHelper::lowerBitcast` goes through one int
 shapes and through single lanes for others. These forms stay opaque, so they get no verdict.
 """
 from math import gcd
+import re
 
+from family import PARTS
 from mir import Invalid, Unsupported
 import families
 from pairs import CARRY, DIVREM, PAIRS
@@ -69,8 +71,6 @@ REDUCTIONS = {f"G_VECREDUCE_{x}": f"G_{x}" for x in "ADD MUL AND OR XOR SMAX SMI
 # These have no rule for a register of a floating-point type. region_graph.py gives such an instruction two gaps, so
 # `accepts` rejects it.
 INTEGER = LANEWISE | REDUCTIONS.keys() | {"G_BITCAST", "G_UNMERGE_VALUES"}
-# The largest number of operands of one G_MERGE_VALUES in the program model.
-FAN = 8
 
 
 def accepts(ins):
@@ -264,9 +264,12 @@ def parts(ty, known, read=None):
     """(number of lanes, width of a lane, reads). An integer is one lane."""
     if rv.shape(ty):
         return *rv.shape(ty), read and known.lanes(read)
-    if rv.scalar(ty) is None:
+    # A scalar container can be as wide as a complete v16s64. This
+    # does not change the lane width or enable general wide arithmetic.
+    match = re.fullmatch(r"i([1-9][0-9]{0,3})", ty)
+    if not match or int(match[1]) > 1024:
         raise Unsupported("unmodeled-type")
-    return 1, rv.scalar(ty), read and [read]
+    return 1, int(match[1]), read and [read]
 
 
 def bitcast(op, ins, known, out):
@@ -308,8 +311,8 @@ def unmerge(op, ins, known, out):
 def fans(count):
     """The levels of G_MERGE_VALUES for `count` pieces, or None."""
     out = []
-    while count > FAN:
-        step = next((p for p in range(FAN, 1, -1) if count % p == 0), None)
+    while count > PARTS:
+        step = next((p for p in range(PARTS, 1, -1) if count % p == 0), None)
         if step is None:
             return None
         out.append(step)

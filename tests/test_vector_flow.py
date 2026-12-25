@@ -397,7 +397,7 @@ class Passes(unittest.TestCase):
         for name, (k, *_) in VARIANTS.items():
             run = self.upstream if k == POSTLEGALIZER else self.runs[k]
             self.assertEqual(run["functions"][name]["status"], PROVED, name)
-        self.assertEqual(self.upstream["functions"].keys(), UPSTREAM_CASES.keys())
+        self.assertEqual({n: row["status"] for n, row in self.upstream["functions"].items()}, UPSTREAM_CASES)
 
     def test_only_the_result_of_the_upstream_case_is_changed(self):
         """27C18: the old side is the capture of the untouched LLVM test. MachineVerifier accepts both sides of each variant."""

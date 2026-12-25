@@ -90,8 +90,8 @@ def arithmetic(add, both):
     mixed = "".join(op(f"m{k}", f"G_ADD %g{k}, %h{k ^ (k > 1)}") for k in range(4)) + join("m0", "m1", "m2", "m3")
     add("c10_add_wrong_lane", op("r", "G_ADD %a, %b", W4), split + mixed, REFUTED, W4)
     for ty, x, y in ((H2, "e", "f"), (B4, "c", "d")):
-        # The solver splits on the poison of each input, and 8 inputs are too many for a proof.
-        for name, there, back in (("ADD", REFUTED, REFUTED), ("XOR", OPEN, PROVED if ty == H2 else VALID)):
+        # Entry-v2 requires all physical inputs defined. Packing cannot spread poison here.
+        for name, there, back in (("ADD", REFUTED, REFUTED), ("XOR", PROVED, PROVED)):
             packed = (op("i", f"G_BITCAST %{x}({ty})") + op("j", f"G_BITCAST %{y}({ty})") + op("k", f"G_{name} %i, %j") +
                       op("r", "G_BITCAST %k(i32)", ty))
             both(f"c10_packed_{name.lower()}_{ty[5:-1]}", op("r", f"G_{name} %{x}, %{y}", ty), packed, there, back, ty)
@@ -107,8 +107,8 @@ def arithmetic(add, both):
     first = op("m", "G_AND %y, #255") + op("v", "G_BUILD_VECTOR %x(i32), %m(i32), %y(i32), %x(i32)", W4) + ones
     flagged, plain = (first + op("w", f"{flag}G_ADD %v, %o", W4) for flag in ("nuw ", ""))
     whole = op("r", "COPY %w(<4 x i32>)", W4)
-    # The way back needs the bound of %m. The solver does not find it for a scalar addition either.
-    both("c11_other_lane", flagged + pick("w", 1), plain + pick("w", 1), PROVED, VALID)
+    # The mask bounds this particular lane even if the addition overflows in its neighbors.
+    both("c11_other_lane", flagged + pick("w", 1), plain + pick("w", 1), PROVED, PROVED)
     both("c11_overflow_lane", flagged + pick("w", 0), plain + pick("w", 0), PROVED, REFUTED)
     both("c11_all_lanes", flagged + whole, plain + whole, PROVED, REFUTED, W4)
     # Lane 0 is poison for each input. A wrong lane 2 stays wrong.
@@ -246,7 +246,7 @@ def reductions(add, both):
 def casts(add, both):
     # 27C15: a round trip gives a defined vector back. A poison lane spreads to the lanes that share its wide lane.
     trip = op("i", "G_BITCAST %c(<4 x i8>)") + op("r", "G_BITCAST %i(i32)", B4)
-    both("c15_round_trip", trip, op("r", "COPY %c(<4 x i8>)", B4), PROVED, OPEN, B4)
+    both("c15_round_trip", trip, op("r", "COPY %c(<4 x i8>)", B4), PROVED, PROVED, B4)
     halves = op("v", "G_BITCAST %e(<2 x i16>)", B4) + op("r", "G_BITCAST %v(<4 x i8>)", H2)
     both("c15_round_trip_narrow", halves, op("r", "COPY %e(<2 x i16>)", H2), PROVED, PROVED, H2)
     both("c15_scalar_round_trip", op("v", "G_BITCAST %l(i64)", W2) + op("r", "G_BITCAST %v(<2 x i32>)", "i64"),
@@ -264,7 +264,7 @@ def casts(add, both):
     # The same size and another structure.
     swap = op("i", "G_BITCAST %e(<2 x i16>)") + op("m", "G_SHL %i, #16") + op("n", "G_LSHR %i, #16") + op("j", "G_OR %m, %n") + \
         op("r", "G_BITCAST %j(i32)", H2)
-    both("c15_rotate_is_shuffle", swap, op("r", "G_SHUFFLE_VECTOR %e(<2 x i16>), %e, shufflemask(1, 0)", H2), PROVED, OPEN, H2)
+    both("c15_rotate_is_shuffle", swap, op("r", "G_SHUFFLE_VECTOR %e(<2 x i16>), %e, shufflemask(1, 0)", H2), PROVED, PROVED, H2)
     add("c15_wrong_structure", op("r", "G_BITCAST %e(<2 x i16>)", B4),
         op("v", "G_SHUFFLE_VECTOR %e(<2 x i16>), %e, shufflemask(1, 0)", H2) + op("r", "G_BITCAST %v(<2 x i16>)", B4), REFUTED, B4)
 
@@ -291,11 +291,12 @@ def casts(add, both):
     add("c16_unmerge_vectors_wrong_half", halves, slices[1], REFUTED, H2)
     bits = op("i", "G_BITCAST %p(<2 x i32>)", "i64")
     add("c16_high_half", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 0, W2), REFUTED)
-    both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, OPEN)
+    both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, PROVED)
 
 
-# The OPEN pairs whose poison lane comes from a shift and not from an input.
-OWN_POISON = "c15_poison_spreads_back", "c15_same_group_is_poison_back"
+# Counterexamples only outside the entry contract. Retain them in the independent interpreter.
+POISON_ENTRY = ("c10_packed_xor_i16", "c10_packed_xor_i8", "c15_round_trip_back",
+                "c15_rotate_is_shuffle_back", "c16_high_half_is_lane_1_back")
 
 # `Operation.stable`: an LLVM revision can give these opcodes another meaning. A proof needs a capture of the pinned
 # compiler, for a scalar as for a vector (stage B4). A refutation does not need it.
@@ -412,4 +413,4 @@ def pairs(rows):
     return out
 
 
-__all__ = ["OPEN", "OWN_POISON", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]
+__all__ = ["OPEN", "POISON_ENTRY", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]

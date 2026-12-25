@@ -630,6 +630,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean, GMIR/FPReading.lean), and both sides stay in the range
     # (GMIR/InRange.lean).
     each = region_partial.needs_check(*real.values())
+    if any(s.get("kind") == "jointReturn" for b in doc["blocks"] for s in b["steps"]):
+        from families import vectors
+        require(not compiled, "composition.jointReturn transport")
+        return vectors.joint.render(doc, graphs, real, contract)
     if each and total:
         raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
     if each and floats and "facts" in doc:

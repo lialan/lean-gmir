@@ -57,7 +57,7 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
         **{k: hashed(name) for k, name in FILES.items()})
 
 
-OWN = {"planned", "float"}     # Steps that do not use the certificate of a region.
+OWN = {"planned", "float", "jointReturn"}     # Steps that do not use the certificate of a region.
 
 
 def steps(block, at):

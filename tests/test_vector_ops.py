@@ -288,7 +288,7 @@ class Meaning(unittest.TestCase):
     def test_the_theorems(self):
         """The theorems use the standard axioms only, and the files have no unproved part."""
         names = []
-        for file in ("VectorLanes", "VectorCast", "VectorPairs"):
+        for file in ("VectorLanes", "VectorCast", "VectorPairs", "VectorComposition"):
             source = (fx.ROOT / f"GMIR/{file}.lean").read_text()
             self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", source))
             space = []
@@ -672,7 +672,9 @@ class Production(test_vector.Production):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)
             given = self.given(name, types) if expected == flag_cases.REFUTED else test_vector.marked_entry(types)
-            if expected == flag_cases.OPEN and name not in vector_ops_cases.OWN_POISON:
+            if name in vector_ops_cases.POISON_ENTRY:
+                with self.subTest(name, domain="defined entry"):
+                    self.assertTrue(allowed(run(source, given, 0), run(target, given, 0)))
                 for row in given.values():
                     if isinstance(row, list):
                         row[0] = None
@@ -680,7 +682,7 @@ class Production(test_vector.Production):
             high = -1 if expected == flag_cases.REFUTED and name in vector_ops_cases.unspecified() else 0
             with self.subTest(name):
                 self.assertEqual(allowed(run(source, given, 0), run(target, given, high)),
-                                 expected not in (flag_cases.OPEN, flag_cases.REFUTED), given)
+                                 name not in vector_ops_cases.POISON_ENTRY and expected not in (flag_cases.OPEN, flag_cases.REFUTED), given)
 
     def test_the_counterexamples(self):
         """27C11: the wrong lane is lane 2, next to the poison lane 0."""

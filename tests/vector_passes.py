@@ -8,7 +8,7 @@ UPSTREAM is a test of the AMDGPU post-legalizer combiner in LLVM. The file is by
 """
 import re
 
-from flag_cases import PROVED, VALID
+from flag_cases import PROVED
 import legal_mir
 import region_fixtures as fx
 from test_vector import entry_types, flat, lanes_of
@@ -30,17 +30,16 @@ CHANGED = dict(
     masked_in_arm=(COMBINER, "both", "G_BUILD_VECTOR %3(i32), %3(i32)", "G_BUILD_VECTOR %3(i32), %2(i32)", [1]),
     masked_join=(COMBINER, "head", "G_BUILD_VECTOR %3(i32), %3(i32)", "G_BUILD_VECTOR %3(i32), %2(i32)", [1]))
 
-# The functions of UPSTREAM. The combiner does not change two of them. It fills an undefined lane in the last two: this is right, and
-# the tool has no verdict for it.
+# The final two return a defined input lane in place of the free high lane.
 SAME = "NO_GMIR_CHANGE"
 UPSTREAM_CASES = dict(v2s16_trunc_same_bitcast_lshr16=PROVED, v2s16_trunc_different_bitcast_lshr16=PROVED, v2s16_same_bitcast_lshr16=PROVED,
                       v2s16_trunc_same_bitcast_lshr8_nocombine=SAME, v2s16_same_bitcast_lshr8_nocombine=SAME,
-                      v2s16_undefhi=VALID, v2s32_undefhi=VALID)
+                      v2s16_undefhi=PROVED, v2s32_undefhi=PROVED)
 # The combiner returns the source vector. Here its result has lane 0 in both lanes, as if the shift had no effect. The old side is
 # the capture of the untouched LLVM test, and only the result of the pass is wrong.
 CHANGED_UPSTREAM = {n: (POSTLEGALIZER, "head", "    $vgpr0 = COPY %src(<2 x s16>)\n",
                         "    %low:_(s32) = G_BITCAST %src(<2 x s16>)\n    %wrong:_(<2 x s16>) = G_BUILD_VECTOR_TRUNC %low(s32), %low(s32)\n"
-                        "    $vgpr0 = COPY %wrong(<2 x s16>)\n", [1]) for n, x in UPSTREAM_CASES.items() if x == PROVED}
+                        "    $vgpr0 = COPY %wrong(<2 x s16>)\n", [1]) for n, x in UPSTREAM_CASES.items() if x == PROVED and not n.endswith("_undefhi")}
 VARIANTS = CHANGED | CHANGED_UPSTREAM
 
 

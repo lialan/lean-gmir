@@ -27,7 +27,7 @@ import region_plan
 import region_program
 import region_rank
 from dependencies import search_digest
-from families import _selected
+from families import _selected, vectors
 from mir import Invalid, Unsupported, header
 from region_graph import Syntax
 from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
@@ -150,6 +150,7 @@ class Case:
         self.contextual = []    # The statements of `add_facts`, for the counts in the report.
         self.turns = set()      # The alignments that had a try with facts.
         self.queried_function = False
+        self.tried_joint_return = False
         self.diagram_limit = None
         self.plan = None
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
@@ -472,6 +473,19 @@ class Case:
             self.compose_regions(batch, proposal=proposal)
         if proposal is None and not self.unchanged and not self.composed and (checked := self.refute()):
             self.confirm(*checked)
+        if (proposal is None and not self.unchanged and not self.composed and not self.refuted
+                and not self.tried_joint_return and transport() == "kernel-chunks"
+                and "proof-plan.json" in self.files and set(self.blocking()) <= {region_choice.REASON, "verifier-limit"}
+                and all(x["reason"] == "verifier-limit" for x in self.skipped.values())):
+            # This whole-block proof is independent of the current region cuts.
+            self.tried_joint_return = True
+            graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+            doc, _ = self.searched(lambda: vectors.joint.proposal(graphs, self.contract), "jointReturn")
+            if doc:
+                kept = self.function, self.release, self.divided
+                self.compose_regions(batch, ready=True, doc=doc)
+                if not self.composed:
+                    self.function, self.release, self.divided = kept
 
     def nondeterministic(self):
         return any(region_choice.nondeterministic(g.doc) for g in (self.old, self.new))

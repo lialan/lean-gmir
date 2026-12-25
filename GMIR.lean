@@ -93,6 +93,7 @@ import GMIR.Vector
 import GMIR.VectorLanes
 import GMIR.VectorCast
 import GMIR.VectorPairs
+import GMIR.VectorComposition
 import GMIR.Reorder
 import GMIR.ChoiceReorder
 import GMIR.ChoiceGhost

@@ -143,6 +143,16 @@ def compare_batch(previous, current, *, migration=False, logs=True):
         import batch_b
         previous = batch_b.preisel_reference(previous)
     previous, current = (dict(d, cases={n: dict(x) for n, x in d["cases"].items()}) for d in (previous, current))
+    if migration and previous.get("batch") == "C":
+        # Retain the original measurements. Require the newly proved vector
+        # cases to have their exact entry-v2 theorem, even on a fresh replay.
+        import batch_c
+        required = batch_c.expectations()
+        for name, old in previous["cases"].items():
+            if old["expected"] in ("OPEN", "VALID") and required.get(name) == "PROVED":
+                kind = "ChoiceProgram" if name.startswith("real_") else "Program"
+                old.update(expected="PROVED", status="PROVED", scope="Function", reason=None,
+                           theorem=f"GMIR.{kind}.Refines Composition.old Composition.new")
     for name, old in previous["cases"].items():
         new = current["cases"].get(name, {})
         # Keep both diagnostics in the records. The two budgets can expire in either order.

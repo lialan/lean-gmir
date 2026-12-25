@@ -1,0 +1,170 @@
+"""Pre-ISel fixed-vector function proofs, refutations and evidence binding."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+import legal_mir
+import region_fixtures as fx
+import region_program
+import test_vector_ops
+from test_choice_production import run_texts
+from test_flags import AXIOMS
+from test_region_replay import answers, forged
+from test_vector import allowed
+
+
+def body(lines, ty):
+    return fx.number([*lines, f"S_ENDPGM 0, implicit %r({ty})"])
+
+
+def legalization(n):
+    """Keep both input vectors independent, including all 32 inputs of the v16 pair."""
+    ty = f"<{n} x i32>"
+    copies = [f"%x{k} = COPY $vgpr{k}" for k in range(2 * n)]
+
+    def build(name, prefix, indices):
+        args = ", ".join(f"%{prefix}{k}(i32)" for k in indices)
+        return f"%{name}:_({ty}) = G_BUILD_VECTOR {args}"
+
+    wide = [build("a", "x", range(n)), build("b", "x", range(n, 2 * n)), f"%r:_({ty}) = G_XOR %a, %b"]
+    narrow = [f"%y{k} = G_XOR %x{k}, %x{n+k}" for k in range(n)]
+    return body(copies + wide, ty), body([*copies, *narrow, build("r", "y", range(n))], ty)
+
+
+def control(op, amount):
+    """Only the second lane differs. Both lanes read the same entry value."""
+    return fx.number(["%x = COPY $vgpr0", "%a:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %x(i32)",
+                      "%lo = G_CONSTANT i32 0", f"%hi = G_CONSTANT i32 {amount}",
+                      "%m:_(<2 x i32>) = G_BUILD_VECTOR %lo(i32), %hi(i32)",
+                      f"%r:_(<2 x i32>) = {op} %a, %m", "$vgpr2_vgpr3 = COPY %r(<2 x i32>)",
+                      "S_ENDPGM 0, implicit $vgpr2_vgpr3"])
+
+
+def masked_shift(width, extension, mask):
+    """The two historical vector narrowings, including the original amount types."""
+    narrow, wide = f"<2 x i{width}>", f"<2 x i{2 * width}>"
+    src = "$vgpr0" if width == 16 else "$vgpr0_vgpr1"
+    dst = "$vgpr0_vgpr1" if width == 16 else "$vgpr0_vgpr1_vgpr2_vgpr3"
+    common = [f"%x:_({narrow}) = COPY {src}", f"%m:_(i{width}) = G_CONSTANT i{width} {mask}",
+              f"%bits:_({narrow}) = G_BUILD_VECTOR %m(i{width}), %m(i{width})",
+              f"%y:_({narrow}) = G_AND %x, %bits"]
+    end = [f"{dst} = COPY %r({wide})", f"S_ENDPGM 0, implicit {dst}"]
+
+    def amount(w):
+        return [f"%k:_(i{w}) = G_CONSTANT i{w} 2", f"%s:_(<2 x i{w}>) = G_BUILD_VECTOR %k(i{w}), %k(i{w})"]
+
+    before = [*common, f"%e:_({wide}) = {extension} %y({narrow})", *amount(32), f"%r:_({wide}) = G_SHL %e, %s", *end]
+    after = [*common, *amount(width), f"%n:_({narrow}) = G_SHL %y, %s", f"%r:_({wide}) = G_ZEXT %n({narrow})", *end]
+    return fx.number(before), fx.number(after)
+
+
+def cases():
+    rows = {f"legalize_v{n}": (*legalization(n), "PROVED") for n in (2, 3, 4, 8, 16)}
+    rows["shift_from_zext"] = (*masked_shift(16, "G_ZEXT", 0x3fff), "PROVED")
+    rows["shift_from_anyext"] = (*masked_shift(32, "G_ANYEXT", 0x3fffffff), "PROVED")
+    ty = "<16 x i32>"
+    prefix = [f"%x{k} = COPY $vgpr{k}" for k in range(16)]
+    prefix.append(f"%a:_({ty}) = G_BUILD_VECTOR " + ", ".join(f"%x{k}(i32)" for k in range(16)))
+    plain = body([*prefix, f"%r:_({ty}) = COPY %a({ty})"], ty)
+    packed = [f"%p:_(i512) = G_BITCAST %a({ty})", f"%r:_({ty}) = G_BITCAST %p(i512)"]
+    rows["wide_container"] = body(prefix + packed, ty), plain, "PROVED"
+    halves = [*prefix[:-1], *(f"%h{k}:_(i16) = G_TRUNC %x{k}(i32)" for k in range(16))]
+    args = ", ".join(f"%h{k}(i16)" for k in range(16))
+    half_ty = "<16 x i16>"
+    merge = [f"%p:_(i256) = G_MERGE_VALUES {args}", f"%r:_({half_ty}) = G_BITCAST %p(i256)"]
+    rows["merge_to_build"] = (body(halves + merge, half_ty),
+                              body([*halves, f"%r:_({half_ty}) = G_BUILD_VECTOR {args}"], half_ty), "PROVED")
+    split = [f"%l:_(<8 x i32>), %h:_(<8 x i32>) = G_UNMERGE_VALUES %a({ty})",
+             f"%r:_({ty}) = G_CONCAT_VECTORS %l(<8 x i32>), %h"]
+    rows["split_concat"] = body(prefix + split, ty), plain, "PROVED"
+    rows["split_swap"] = body(prefix + split, ty), body([*prefix, split[0], split[1].replace("%l(<8 x i32>), %h",
+                                                                                           "%h(<8 x i32>), %l")], ty), "REFUTED"
+
+    # One source read supplies both truncated elements. A per-lane existential would accept (0, 1).
+    pair = "<2 x i2>"
+    together = body(["%u:vgpr_32(i4) = IMPLICIT_DEF", f"%r:_({pair}) = G_BUILD_VECTOR_TRUNC %u(i4), %u(i4)"], pair)
+    zero = "%z:_(i2) = G_CONSTANT i2 0"
+    rows["shared_trunc"] = together, body([zero, f"%r:_({pair}) = G_BUILD_VECTOR %z(i2), %z(i2)"], pair), "PROVED"
+    rows["split_trunc"] = together, body([zero, "%o:_(i2) = G_CONSTANT i2 1",
+                                          f"%r:_({pair}) = G_BUILD_VECTOR %z(i2), %o(i2)"], pair), "REFUTED"
+
+    src = "%x:_(<2 x i16>) = COPY $vgpr0"
+    end = "$vgpr0 = COPY %r(<2 x i16>)"
+    undef = [src, "%p = G_BITCAST %x(<2 x i16>)", "%l:_(i16) = G_TRUNC %p(i32)", "%u:_(i16) = G_IMPLICIT_DEF",
+             "%r:_(<2 x i16>) = G_BUILD_VECTOR %l(i16), %u(i16)"]
+    rows["free_high"] = fx.number([*undef, end]), fx.number([src, "$vgpr0 = COPY %x(<2 x i16>)"]), "PROVED"
+    select = ["%u:_(<2 x i32>) = G_IMPLICIT_DEF", "%x = COPY $vgpr0", "%c:_(i1) = G_TRUNC %x(i32)",
+              "%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %u(<2 x i32>)", "%r = G_SELECT %c(i1), %a, %b"]
+    sink = "$vgpr0 = COPY %r(i32)"
+    rows["select_free"] = fx.number([*select, sink]), fx.number(["%r = G_IMPLICIT_DEF", sink]), "PROVED"
+    shift = control("G_SHL", 1)
+    rows["shift"] = shift, control("G_ADD", 1), "REFUTED"
+    rows["amount"] = shift, control("G_SHL", 2), "REFUTED"
+    rows["saturation"] = control("G_USHLSAT", 1), shift, "REFUTED"
+    rows["mask"] = control("G_AND", 16383), control("G_AND", 32767), "REFUTED"
+    rows["poison"] = shift, control("G_SHL", 32), "REFUTED"
+    rows["overflow"] = control("G_ADD", 1), control("nuw G_ADD", 1), "REFUTED"
+    rows["remove_overflow"] = control("nuw G_ADD", 1), control("G_ADD", 1), "PROVED"
+    rows["shift_identity"] = control("G_SHL", 0), control("G_LSHR", 0), "PROVED"
+    return rows
+
+
+@fx.real_library_check
+class Production(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.cases = cases()
+        texts = [fx.module({n: c[i] for n, c in cls.cases.items()}, legalized=False) for i in (0, 1)]
+        cls.rows, reports = run_texts(cls.root / "pair", texts)
+        cls.replayed = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in reports}
+
+    def test_machine_verifier(self):
+        llc = os.environ.get("GMIR_LLC") or fx.LLC
+        self.assertTrue(llc)
+        for side in ("before", "after"):
+            self.assertIsNone(legal_mir.errors(llc, (self.root / "pair" / (side + ".mir")).read_text()))
+
+    def test_all_claims(self):
+        self.assertEqual(self.rows.keys(), self.cases.keys())
+        self.assertEqual(self.replayed.keys(), self.cases.keys())
+        for name, (_, _, want) in self.cases.items():
+            with self.subTest(name):
+                row, replay = self.rows[name], self.replayed[name]
+                self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
+                self.assertEqual(row["function"]["axioms"], AXIOMS)
+                self.assertEqual((replay["status"], replay["function"]["status"]), ("ACCEPTED", want))
+
+    def test_counterexamples(self):
+        """Re-evaluate the actual checked model using the independent LangRef interpreter."""
+        for name in ("shift", "amount", "saturation", "mask", "poison", "overflow"):
+            with self.subTest(name):
+                old, new, _ = self.cases[name]
+                inputs = self.rows[name]["function"]["inputs"]
+                self.assertIn("$vgpr0", inputs)
+                left, right = (test_vector_ops.run(lines, inputs) for lines in (old, new))
+                self.assertFalse(allowed(left, right))
+                self.assertEqual(left["$vgpr2_vgpr3"][0], right["$vgpr2_vgpr3"][0])
+
+    def test_complete_pack(self):
+        path, = (self.root / "pair/out/evidence").glob("*-wide_container")
+        graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+        body, term = region_program.programs(graphs)["old"].blocks[0]
+        pack, = [expr for w, _, expr in body if w == 512 and region_program.opcode(expr) == "G_MERGE_VALUES"]
+        self.assertEqual(len(pack[3]), 16)
+        self.assertEqual(len(term[2]), 16)
+
+    def test_resealed_witness(self):
+        original, = (self.root / "pair/out/evidence").glob("*-free_high")
+
+        def redirect(doc):
+            step, = doc["blocks"][0]["steps"]
+            self.assertEqual(step["kind"], "jointReturn")
+            witness, = step["witnesses"]
+            self.assertEqual(witness[1:], ["output", 1])
+            witness[2] = 0
+
+        changed = forged(original, {"redirect": redirect})
+        self.assertRegex(answers(changed)[0], "^REJECTED .*jointReturn")

@@ -311,7 +311,11 @@ def main():
     elif args.command == "check":
         saved = json.loads(args.record.read_text())
         now = settled(rows, args.tests) if rows else {}
-        wrong += batch_results.faults(saved, now, args.tests)
+        if rows and args.record.resolve() == RECORD:
+            import batch_d
+            wrong += batch_d.compare_batch(saved, now, migration=True, logs=args.tests)
+        else:
+            wrong += batch_results.faults(saved, now, args.tests)
     for x in wrong:
         print("FAIL", x[:1500])
     print(f"batch C: {len(rows)} cases, {len(wrong)} faults")

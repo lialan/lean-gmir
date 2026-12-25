@@ -84,7 +84,7 @@ def build():
     add("c02_exchanged", trunc.replace("%v", "%r"), halves.format("l", "h"), REFUTED, "<2 x i16>")
     # `wide - 1` differs from `wide` in the low bits, and the sum has a carry out of them.
     carry = "%m = G_ADD %x, #{}\n%r:_(<2 x i16>) = G_BUILD_VECTOR_TRUNC %m(i32), %y(i32)"
-    both("c02_overflow_is_lost", carry.format(65536), trunc.replace("%v", "%r"), VALID, VALID, "<2 x i16>")
+    both("c02_overflow_is_lost", carry.format(65536), trunc.replace("%v", "%r"), PROVED, PROVED, "<2 x i16>")
     high = carry.replace("G_ADD", "G_OR").format(0xffff0000)
     both("c02_high_bits_are_lost", high, trunc.replace("%v", "%r"), PROVED, PROVED, "<2 x i16>")
     add("c02_overflow_stays", carry.format(65535), trunc.replace("%v", "%r"), REFUTED, "<2 x i16>")

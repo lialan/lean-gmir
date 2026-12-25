@@ -797,6 +797,7 @@ EXCEPTIONS = {
     ("tests/test_summary.py", "Table.test_read_after_write_on_alias", "efca29e92953c79cd6f6e9fd"): "memory summary regression witness",
     ("tests/test_symbolic_float.py", "FloatSearch.test_search_hook", "45bd88a6d549f9988a098981"): "kernel check of an FP solver model",
     ("tests/test_synthesis.py", "ScalarSearch.setUpClass", "76f0dd036095067fe21bfcef"): "pinned registry fixture",
+    ("tests/test_preisel_vectors.py", "Production.test_counterexamples", "e00fd3e883c750375e19a7d3"): "interpret only the unmodified registers in the strictly replayed function counterexample",
     ("tests/test_vector.py", "Choices.check_trace", "2ebf6acaba9cc1b34cf92ab7"): "explicit vector choice semantics",
     ("tests/test_vector.py", "Choices.test_each_iteration_reads_a_new_undefined_value", "d0e09ba791217724aa478e90"): "explicit vector choice semantics",
     ("tests/test_vector_flow.py", "Scalar.test_a_scalar_change_reaches_the_vector.results", "5305fbebfe6a2ea805f9d6f8"): "lane operation declaration and semantics",
