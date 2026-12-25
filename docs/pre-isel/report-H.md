@@ -47,7 +47,11 @@ PY
   `archive` is the earlier corpus5 status where available. `expected` is the frozen
   obligation when specified. `postG` and `postClose` are the measured verdicts.
   `contract` compares the two nonempty hashes or says `unpaired` when either is missing.
-  All other result fields describe post-Close. A dash denotes no field.
+  `postGScope` and `postGReplay` give the earlier evidence level and replay outcome.
+  `filters` lists the frozen scope memberships. `observationSides` counts endpoints
+  with a nonempty printed observation list after Close, including ordered effects.
+  It cannot establish a valid contract. All unqualified result fields describe
+  post-Close. A dash denotes no field.
   `opcodeDuty` compares each core and companion result with the frozen sign
   and scope. P and R require an accepted strict replay of the function.
   B requires the stated refusal reason and null scope. A replayed ValueSlice
@@ -71,10 +75,14 @@ PY
   intrinsics. `type` includes exact scalar, pointer and vector spellings.
   `shape` distinguishes presence of vector types. These are overlapping
   views of the frozen classifications, with no format inference or causal attribution.
-  `phase27` and `phase28` are additional whole-registry summaries.
-* Under `all`, separate rows show unchanged, invalid and noncomparable populations.
+  `phase27` and `phase28` select the two existing workload registries.
+* Each key reports unchanged, invalid and noncomparable inputs separately when
+  present. Add these three sets to `unfiltered` to account for every input
+  of that key. A structural invalid can produce a verdict of UNSUPPORTED.
   `common` and `new` select the same IDs in both runs by whether both runs decided
-  them or only post-Close did. These sets have no independent coverage target.
+  them or only post-Close did. These two sets overlap the changed rows and
+  have no independent coverage target. Membership in `common` compares
+  decisions by input identity and makes no claim of contract identity.
   The [benchmark](benchmark.py) records per-process GNU time wall milliseconds
   and peak RSS in KiB. `verify` covers diff, `replay` includes all replay attempts
   and `claimReplay` takes only strict replays of function claims. Rejections on
@@ -235,7 +243,9 @@ assert Counter(r["undecidedCause"] for r in observed if r["verdict"] == "UNKNOWN
     "proof search exhausted": 103, "sequential block relation open": 93, "proof budget": 85}
 for scope in ("unfiltered", *ledger["targetPercent"]):
     part = [r for r in observed if scope == "unfiltered" or scope in r["scopes"]]
-    counts = dict(undecided=len(part), unknown=sum(r["verdict"] == "UNKNOWN" for r in part))
+    unknown = [r for r in part if r["verdict"] == "UNKNOWN"]
+    counts = dict(undecided=len(part), unknown=len(unknown),
+                  unknownCauses=Counter(r["undecidedCause"] for r in unknown))
     assert counts == record["postClosePrimaryUndecidedWithBothObservationLists"][scope]
 
 for scope, percent in ledger["targetPercent"].items():
@@ -298,6 +308,12 @@ assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["cases"]) == batch["obse
 assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["companions"]) == batch["observed"]["companionsMatched"]
 assert [k for k in duties if duties[k] == "FAIL" and not pairs[k]["refusal"]] == batch["missingDecisions"]
 assert [k for k in duties if duties[k] == "FAIL" and pairs[k]["refusal"]] == batch["boundaryScopeMismatches"]
+misses = [r for r in after if r["population"] in ("opcode-cases", "opcode-companions")
+          and duties[r["origin"]] == "FAIL"]
+assert all((r["verdict"], r["scope"], r["replay"]) == ("UNSUPPORTED", "ValueSlice", "ACCEPTED")
+           for r in misses)
+assert Counter(r["expected"] for r in misses) == batch["observed"]["missesByExpectedVerdict"]
+assert Counter(r["refusal"] for r in misses if r["refusal"]) == batch["observed"]["missesByRefusal"]
 assert sum(all(duties[f"{k}-{s}"] == "PASS" for s in "PRB") for k in core) == batch["observed"]["completeTriplets"]
 assert real == batch["realPassProofs"] and len({x["opcode"] for x in cases}) == 16
 
@@ -307,7 +323,8 @@ groups = defaultdict(list)
 with (out / "functions-H.tsv").open("w") as stream:
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
     writer.writerow(["K", "id", "group", "archive", "expected", "postG", "postClose", "scope",
-                     "contract", "replay", "cause", "firstBlocker", "opcodeDuty"])
+                     "contract", "replay", "cause", "firstBlocker", "opcodeDuty",
+                     "filters", "observationSides", "postGScope", "postGReplay"])
     for k, (x, y) in enumerate(zip(before, after, strict=True)):
         pop = y["population"]
         archived = history[y["origin"], y["function"]] if pop == "history" else "-"
@@ -317,7 +334,9 @@ with (out / "functions-H.tsv").open("w") as stream:
         writer.writerow([k, y["id"], y["group"], archived, y.get("expected") or "-", x["verdict"],
                          y["verdict"], y["scope"] or "-", contract, y["replay"],
                          y.get("undecidedCause", "-"), reason,
-                         duties[y["origin"]] if pop in ("opcode-cases", "opcode-companions") else "-"])
+                         duties[y["origin"]] if pop in ("opcode-cases", "opcode-companions") else "-",
+                         ",".join(y["scopes"]) or "-", sum(bool(y[s]["observations"]) for s in p.SIDES),
+                         x["scope"] or "-", x["replay"]])
         populations = [pop]
         if pop in ledger["primary"]:
             populations.append("gfx1250")
@@ -333,8 +352,6 @@ with (out / "functions-H.tsv").open("w") as stream:
             keys["target opcode"] = targets
         for name in populations:
             for axis, values in keys.items():
-                if name in workloads and axis != "all":
-                    continue
                 for key in values or {"(none)"}:
                     groups[name, axis, key].append(k)
 
@@ -355,12 +372,11 @@ with (out / "metrics-H.tsv").open("w") as stream:
     for key, indices in sorted(groups.items()):
         changed = [i for i in indices if after[i]["group"] == "changed"]
         sets = {"unfiltered": changed, **{s: [i for i in changed if s in after[i]["scopes"]] for s in p.SCOPES}}
-        if key[1] == "all":
-            sets.update({s: [i for i in indices if after[i]["group"] == s] for s in p.GROUPS if s != "changed"})
-            sets["new"] = [i for i in changed if before[i]["verdict"] not in b.DECISIONS
-                           and after[i]["verdict"] in b.DECISIONS]
-            sets["common"] = [i for i in changed if before[i]["verdict"] in b.DECISIONS
-                              and after[i]["verdict"] in b.DECISIONS]
+        sets.update({s: [i for i in indices if after[i]["group"] == s] for s in p.GROUPS if s != "changed"})
+        assert len(changed) + sum(len(sets[s]) for s in p.GROUPS if s != "changed") == len(indices)
+        decisions = [i for i in changed if after[i]["verdict"] in b.DECISIONS]
+        sets["new"] = [i for i in decisions if before[i]["verdict"] not in b.DECISIONS]
+        sets["common"] = [i for i in decisions if before[i]["verdict"] in b.DECISIONS]
         for label, rows in zip(("G", "Close"), tables):
             total = sum(rows[i]["verdict"] in b.DECISIONS for i in changed)
             for subset, members in sets.items():

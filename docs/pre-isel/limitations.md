@@ -143,19 +143,22 @@ The following counts use the two nonempty observation lists in the post-Close
 table. A printed observation alone cannot establish a valid contract or make a
 transformation provable. All examples below report UNKNOWN.
 
-| Filter | Undecided with both lists | Of those, UNKNOWN | Example with a remaining proof obligation |
-| --- | ---: | ---: | --- |
-| Unfiltered | 2,058 | 281 | K=83 exceeds the DAG or poison budget. |
-| Integer | 790 | 145 | K=496 replaces exact signed division by exact unsigned division after masking both operands. |
-| Fixed vector | 754 | 140 | K=498 changes the division on two elements and returns both results. |
-| Exact FP | 410 | 44 | K=162 folds a shift and byte conversion into UBYTE1. |
-| Ordinary memory and pointer | 573 | 96 | K=136 loads two bytes and rebuilds the extended elements. The sequential block relation remains open. |
+| Filter | Undecided with both lists | UNKNOWN | Open Lean goal | Open memory relation | Budget | Example with a remaining proof obligation |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Unfiltered | 2,058 | 281 | 103 | 93 | 85 | K=83 exceeds the DAG or poison budget. |
+| Integer | 790 | 145 | 82 | 0 | 63 | K=496 replaces exact signed division by exact unsigned division after masking both operands. |
+| Fixed vector | 754 | 140 | 27 | 49 | 64 | K=498 changes the division on two elements and returns both results. |
+| Exact FP | 410 | 44 | 21 | 5 | 18 | K=162 folds a shift and byte conversion into UBYTE1. |
+| Ordinary memory and pointer | 573 | 96 | 0 | 93 | 3 | K=136 loads two bytes and rebuilds the extended elements. The sequential block relation remains open. |
 
 Of the 2,058 rows, 1,517 report UNSUPPORTED, including 124 with the diagnostic
 `no observable output`. The other outcomes are 281 UNKNOWN, 221 NO_GMIR_CHANGE,
 15 INVALID_INPUT and 12 each of REGIONS_PROVED and REGIONS_REFUTED.
-The 281 UNKNOWNs split into 103 open Lean goals, 93 open sequential memory
-relations and 85 resource limits (62 verifier, 15 DAG or poison, eight Lean).
+The last three numeric columns partition UNKNOWN by the first reported cause.
+Of the 85 resource limits, 62 concern the verifier, 15 the DAG or poison
+budget and eight Lean. Use `group=changed`, the `llvm/` and `kernels/` IDs,
+`observationSides=2` and `postClose=UNKNOWN` in [functions-H.tsv](functions-H.tsv)
+to locate each obligation by `filters` and `cause`.
 The remaining 739 undecided primary rows have two empty observation lists.
 Of those, 720 have one block on each side.
 
@@ -234,8 +237,22 @@ The three successful companions cannot replace missing core results.
 
 All 26 B rows report UNSUPPORTED with the corresponding diagnostic. Eighteen
 match the frozen null scope and have no evidence to replay.
-G4-B, G6-B, G8-B, H1-B, I1-B, I2-B, J1-B and J2-B report ValueSlice.
-These eight fail the scope comparison despite accepted replay of local evidence.
+Eight report ValueSlice despite the required null scope. The first blocker
+identifies which refusal the product issued.
+
+| Refusal | IDs | K |
+| --- | --- | --- |
+| Target mismatch | G4-B, G6-B, G8-B | 6117, 6123, 6129 |
+| Unsupported input shape | H1-B | 6132 |
+| Missing extension proof for both operands | I1-B, I2-B | 6138, 6141 |
+| Unmodeled opcode | J1-B | 6144 |
+| Unsupported output shape | J2-B | 6147 |
+
+All 31 failed duties have the same measured outcome of UNSUPPORTED with
+accepted ValueSlice replay. These eight miss the refusal scope. The other
+23 require a function decision, including 13 proofs counting `wide-P` and
+10 refutations. Filter the function table by `opcodeDuty=FAIL` and `expected`
+to reproduce the split.
 The [matrix reader](../../tests/test_gfx1250.py) checks target, operand, shape,
 flag, extension and opcode diagnostics. No B earns decision credit.
 The 14 core proofs and 16 core refutations leave 12 positives and 10 negatives

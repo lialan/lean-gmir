@@ -157,6 +157,8 @@ NO_COMPARABLE_GMIR and tool errors are zero throughout this table.
 
 [Full results by pass, family, target opcode, shape and type](metrics-H.tsv) pair both runs
 and give each nonempty filter beside the unfiltered denominator and numerator.
+For each key the table also separates unchanged, invalid and noncomparable
+inputs from changes, and reports costs for common and newly decided changes.
 The [method](report-H.md) defines key membership, missing values and timing.
 The following are per-command wall times in milliseconds and maximum RSS in KiB.
 Sums span parallel workers. The median averages the middle pair and p95 uses nearest rank.
@@ -175,11 +177,21 @@ Sums span parallel workers. The median averages the middle pair and p95 uses nea
 | Post-Close replay, all claims only | 1,613 | 5,958,940 | 3,020 | 5,060 | 11,352,840 |
 | Post-Close verify, newly decided rows | 66 | 535,610 | 4,960 | 9,490 | 1,678,264 |
 
+The 66 new proofs come from three groups. Each row below compares the same
+inputs across runs. The last column counts strict replay of the new claims.
+All times are sums in milliseconds.
+
+| Population and pass | Post-G result | Post-Close proofs | Post-G verify | Post-Close verify | Post-Close replay |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Primary Legalizer | UNSUPPORTED | 60 | 29,030 | 500,760 | 185,000 |
+| Primary PreLegalizerCombiner | UNKNOWN | 3 | 461,910 | 16,400 | 8,920 |
+| History PreLegalizerCombiner | UNKNOWN | 3 | 276,640 | 18,450 | 9,810 |
+
 The 4,525 accepted replays comprise 1,613 function decisions, 1,398 rows
 with ValueSlice scope and 1,514 rows with no reported scope.
 All 1,718 rejected replays concern nonclaims.
 Across populations 60 UNSUPPORTED and 6 UNKNOWN became PROVED.
-The six comprise three shift-chain changes each in LLVM and history.
+The six former UNKNOWNs are shift-chain changes in LLVM and history.
 Two UNSUPPORTED became UNKNOWN. No other verdict changed.
 All 1,547 common decisions keep the same direction and printed assumptions,
 including the 18 retained outcomes (7 P, 11 R). Their contract hashes all differ.

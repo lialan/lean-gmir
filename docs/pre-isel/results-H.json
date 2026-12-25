@@ -1192,11 +1192,31 @@
     }
   },
   "postClosePrimaryUndecidedWithBothObservationLists": {
-    "unfiltered": {"undecided": 2058, "unknown": 281},
-    "integer": {"undecided": 790, "unknown": 145},
-    "fixed-vector": {"undecided": 754, "unknown": 140},
-    "exact-fp": {"undecided": 410, "unknown": 44},
-    "ordinary-memory-pointer": {"undecided": 573, "unknown": 96}
+    "unfiltered": {
+      "undecided": 2058,
+      "unknown": 281,
+      "unknownCauses": {"proof search exhausted": 103, "sequential block relation open": 93, "proof budget": 85}
+    },
+    "integer": {
+      "undecided": 790,
+      "unknown": 145,
+      "unknownCauses": {"proof search exhausted": 82, "proof budget": 63}
+    },
+    "fixed-vector": {
+      "undecided": 754,
+      "unknown": 140,
+      "unknownCauses": {"proof search exhausted": 27, "sequential block relation open": 49, "proof budget": 64}
+    },
+    "exact-fp": {
+      "undecided": 410,
+      "unknown": 44,
+      "unknownCauses": {"proof search exhausted": 21, "sequential block relation open": 5, "proof budget": 18}
+    },
+    "ordinary-memory-pointer": {
+      "undecided": 573,
+      "unknown": 96,
+      "unknownCauses": {"sequential block relation open": 93, "proof budget": 3}
+    }
   },
   "expandedOpcodeBatch": {
     "state": "FAIL",
@@ -1222,7 +1242,9 @@
       "realCoreProofs": 12,
       "realCompanionProofs": 3,
       "coreMatched": 48,
-      "companionsMatched": 3
+      "companionsMatched": 3,
+      "missesByExpectedVerdict": {"PROVED": 13, "REFUTED": 10, "UNSUPPORTED": 8},
+      "missesByRefusal": {"target": 3, "input LLT": 1, "extension proof": 2, "opcode": 1, "output LLT": 1}
     },
     "missingDecisions": [
       "G1-R",
@@ -1339,8 +1361,8 @@
     "unpublishedRepair": "51713299854"
   },
   "derivedSHA256": {
-    "functions-H.tsv": "294b0ff24fc07a4eaf6f23568d38d525df41005bc80209d2d3e07b5c2bb34ac8",
-    "metrics-H.tsv": "9106aae9f10e34e018b00d111766a6475dcef3d525ba4cab99810e16e3721e40"
+    "functions-H.tsv": "b932f9583b0dca70788aa2536ddca9c63a5f4773d28d03d3c8b8a63e1106c99e",
+    "metrics-H.tsv": "b2520e20cf467b166dbf90b89b5ca687018ab5c75c29ec053212c01ee508e4d3"
   },
   "schema": "PreISelBenchmark/v1",
   "stageBase": "faded12fe4f2ccd8439f9463619d4c1fb6f3ca89",
