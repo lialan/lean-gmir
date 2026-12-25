@@ -458,7 +458,7 @@ def diff(args):
     machine = getattr(args, "semantic_profile", "auto") in profiles.SELECTED
     names = left.keys() | right.keys()
     selected = all(has_selected(left.get(n), right.get(n)) for n in names)
-    require(same_target((base, head), (a, b)) or machine or selected, "incompatible targets")
+    require(same_target((base, head), (a, b)) or (not args.diff_only and (machine or selected)), "incompatible targets")
     a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
     require(left and right, "expected LLVM MIR dumps")
     directory = output_dir(args)
@@ -512,14 +512,16 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
                 function = read_functions(text).get(name)
                 if function:
                     flags = flags_of(function)
-                    selected |= batch.requested == "auto" and flags["selected"] is True
+                    selected |= all(type(x) is bool for x in flags.values()) and (
+                        flags["failedISel"] or not flags["isSSA"] or
+                        flags["selected"] and flags["legalized"] and flags["regBankSelected"])
                     profiles.representation(flags)
                     reason = "missing body or incompatible pipeline stage"
             except ValueError as exc:
                 reason = f"{side}: {exc}"
                 break
         status = "UNSUPPORTED" if batch.requested in profiles.SELECTED or selected else "NO_COMPARABLE_GMIR"
-        results[key] = dict(status=status, base=bool(left), head=bool(right), reason=reason)
+        results[key] = dict(status=status, base=bool(left), head=bool(right), reason=reason, requestedProfile=batch.requested)
         return
     if diff_only:
         if selected or batch.requested in profiles.SELECTED:
@@ -545,7 +547,9 @@ def finish(batch, report, cache):
     """Prove every queued goal in one batch and add the totals."""
     from verdict import equivalence
     batch.finish()
-    cache.update(((policy, text), row) for policy, group in batch.answers.items() for text, row in group.items())
+    # The direction count is by rewrite text, independently of cache partitions.
+    for group in batch.answers.values():
+        cache.update(group)
     groups = [report["functions"]] if "functions" in report else [
         run[key] for run in report["runs"] for key in ("functions", "validation") if key in run]
     rows = []

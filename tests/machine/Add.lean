@@ -67,6 +67,22 @@ theorem extraClobber : ¬ Refines abi inst clobber := by
   have bad := ((block_iff _ _ _ _ _ _).mp h _ legal).1.control
   exact Bool.false_ne_true (congrArg Control.scc bad)
 
+def overwriteMemory (s : State) : State :=
+  { inst.run s with memory := { s.memory with bytes := fun _ _ => 1 } }
+
+theorem memoryClobber : ¬ Refines abi inst overwriteMemory := by
+  intro h
+  have same := ((block_iff _ _ _ _ _ _).mp h _ legal).2
+  exact (by decide : (1#8) ≠ 0) (congrArg (fun m : Memory => m.bytes 0 0) same)
+
+def overwriteRegister (s : State) : State :=
+  { inst.run s with vgpr := fun r l => if r = 3 then 1 else (inst.run s).vgpr r l }
+
+theorem registerClobber : ¬ Refines abi inst overwriteRegister := by
+  intro h
+  have bad := ((block_iff _ _ _ _ _ _).mp h _ legal).1.regs 3 0
+  exact (by decide : (0#32) ≠ 1) bad
+
 /-- The second real add reads v1 instead of v0. The visible result becomes two. -/
 def wrongChain (s : State) := Add.run ⟨2, 4, 1⟩ (Add.run ⟨4, 0, 1⟩ s)
 
@@ -78,6 +94,8 @@ theorem wrongOutput : ¬ Preserves 3 4 (chain inst 3) wrongChain := by
 open Lean in
 run_cmd do
   for name in [``Add.active, ``Add.inactive, ``Add.frame, ``gAdd_expr, ``coverage, ``targetCoverage, ``inhabitedEntry,
+      ``Selected.step, ``Selected.renameResult, ``Selected.renameSwap, ``Selected.lowerSwap,
+      ``Selected.lowerFlags, ``Selected.lowerFlagsSwap, ``memoryClobber, ``registerClobber,
       ``Selected.source_eq, ``Selected.lower, ``Selected.wrongLowering, ``Selected.preserve, ``Selected.wrong,
       ``captured, ``renamed, ``wrongOperand, ``changedInactive, ``extraClobber, ``wrongOutput] do
     let axioms ← collectAxioms name

@@ -3,9 +3,8 @@
   "planSHA256": "62ad3a1ab9be45a7cc6c61b1eeb2c92a46b77e6842b5886a6ae75c38c6c206d2",
   "idScheme": "210-L followed by the original plan line number",
   "states": {
-    "pending": "No evidence recorded here",
-    "prepared": "Partial evidence only. Product acceptance remains open.",
-    "checked": "The stated row was checked."
+    "checked": "Evidence recorded by the owner before D. Current integration CI pending.",
+    "integrated": "Code and checks connected to the matrix. CI pending."
   },
   "rows": [
     {
@@ -22,32 +21,50 @@
       "id": "210-L16",
       "owner": "B",
       "subject": "Unified entry",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "docs/phase210/entry-contract.md",
+        "docs/phase210/withdrawn.md",
+        "tests/test_entry_contract.py"
+      ],
+      "expected": "One entry domain for proof, refutation, composition and replay"
     },
     {
       "id": "210-L17",
       "owner": "C",
       "subject": "Packed stores and strict replay",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "docs/phase210/packing.md",
+        "tests/test_store_packing.py#Production.test_gfx1250",
+        "tests/test_store_packing.py#Production.test_control_verdicts"
+      ],
+      "expected": "Prove three real stores and refute wrong packs"
     },
     {
       "id": "210-L18",
       "owner": "E",
       "subject": "Region contracts",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "docs/phase210/edges.md",
+        "tests/test_edge_contract.py",
+        "tests/RegionEdgeContract.lean"
+      ],
+      "expected": "Transfer justified premises across regions, PHIs and loops"
     },
     {
       "id": "210-L19",
       "owner": "F",
       "subject": "Machine interface and cross-layer refinement",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "docs/phase210/machine.md",
         "tests/machine/IsaBridge.lean#lowering",
-        "tests/test_machine_add.py"
+        "tests/test_machine_add.py",
+        "integration/regions.py#Case",
+        "integration/region_replay.py#replay_directory",
+        "tests/test_selected.py"
       ],
       "expected": "One real instruction with mapping, EXEC and side effects"
     },
@@ -55,8 +72,14 @@
       "id": "210-L20",
       "owner": "D",
       "subject": "Release acceptance",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/matrix.py",
+        ".github/workflows/ci.yml",
+        "tests/test_profile_acceptance.py",
+        "tests/no_fuzzing.py"
+      ],
+      "expected": "Regression, certificate isolation, timings and formal discovery"
     },
     {
       "id": "210-L43",
@@ -128,10 +151,13 @@
       "id": "210-L56",
       "owner": "F",
       "subject": "GMIR to Machine",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Bridge/GMIRToMachine.lean#add_refines",
-        "tests/machine/Add.lean#captured"
+        "tests/machine/Add.lean#captured",
+        "GMIR/Machine/Selected.lean#lower",
+        "integration/gisel.py#queue_pair",
+        "tests/test_selected.py#test_lowering"
       ],
       "expected": "GMIR to Machine via ABI and register mapping"
     },
@@ -139,10 +165,12 @@
       "id": "210-L57",
       "owner": "F",
       "subject": "Machine to Machine",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Machine/Renaming.lean#rename",
-        "tests/machine/Add.lean#wrongOutput"
+        "tests/machine/Add.lean#wrongOutput",
+        "GMIR/Machine/Selected.lean#Preserved",
+        "tests/test_selected.py#test_rename_and_wrong_output"
       ],
       "expected": "Machine to Machine with observable state and effects"
     },
@@ -152,28 +180,31 @@
       "subject": "Register representations",
       "state": "checked",
       "evidence": [
-        "GMIR/Machine/State.lean",
-        "GMIR/Bridge/RegisterMapping.lean",
         "region-core/python/region_core/profiles.py#representation",
         "tests/test_semantic_profiles.py#Profiles.test_invalid_stages"
       ],
-      "expected": "Representation-specific registers and aliases"
+      "expected": "Representation-specific registers and aliases",
+      "scope": "GMIR column. Selected SSA add and unchanged frame only in F. Post-RA is outside the importer."
     },
     {
       "id": "210-L66",
       "owner": "B",
       "subject": "Physical inputs",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "region-core/python/region_core/profiles.py",
+        "tests/test_semantic_profiles.py"
+      ],
+      "expected": "Ordinary physical live-ins fixed until definition"
     },
     {
       "id": "210-L67",
       "owner": "B",
       "subject": "Poison and undef",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
-        "GMIR/Bridge/RegisterMapping.lean#Concretizes",
-        "GMIR/Bridge/GMIRToMachine.lean#Domain"
+        "tests/test_symbolic.py",
+        "tests/test_choice_production.py"
       ],
       "expected": "Distinguish poison and undef from ISA bits"
     },
@@ -181,10 +212,13 @@
       "id": "210-L68",
       "owner": "F",
       "subject": "Integer operations and shifts",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Bridge/GMIRToMachine.lean#gAdd_expr",
-        "GMIR/Machine/Arithmetic.lean#Add.active"
+        "GMIR/Machine/Arithmetic.lean#Add.active",
+        "GMIR/Machine/Selected.lean#step",
+        "integration/families/_selected.py#decode",
+        "tests/test_selected.py#test_unsupported"
       ],
       "expected": "Instruction-specific integers and shifts"
     },
@@ -192,12 +226,14 @@
       "id": "210-L69",
       "owner": "C",
       "subject": "Vector memory",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
-        "GMIR/Bridge/MemoryMapping.lean",
-        "GMIR/Bridge/GMIRToMachine.lean#Exit"
+        "GMIR/PackedStore.lean#Bytes.permits",
+        "GMIR/PackedStore.lean#refines",
+        "tests/RegionPacking.lean"
       ],
-      "expected": "Prove mapping of memory bytes, spaces and permissions"
+      "expected": "Prove mapping of memory bytes, spaces and permissions",
+      "scope": "GMIR column. Selected SSA add and unchanged frame only in F. Post-RA is outside the importer."
     },
     {
       "id": "210-L70",
@@ -205,21 +241,23 @@
       "subject": "Floating point environment",
       "state": "checked",
       "evidence": [
-        "GMIR/Machine/State.lean#fpMode",
-        "tests/machine/IsaBridge.lean#agrees",
         "region-core/python/region_core/profiles.py#resolve",
         "GMIR/FPProgram.lean"
       ],
-      "expected": "Flags, FP mode, rounding and denormals"
+      "expected": "Flags, FP mode, rounding and denormals",
+      "scope": "GMIR column. Selected SSA add and unchanged frame only in F. Post-RA is outside the importer."
     },
     {
       "id": "210-L71",
       "owner": "F",
       "subject": "EXEC, VCC and SCC",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Machine/Arithmetic.lean#Add.frame",
-        "tests/machine/IsaBridge.lean#agrees"
+        "tests/machine/IsaBridge.lean#agrees",
+        "GMIR/Machine/Selected.lean#Code.run",
+        "tests/test_selected.py#test_clobber",
+        "tests/test_selected.py#test_decoder_gaps"
       ],
       "expected": "Model supported implicit uses and definitions of EXEC, VCC and SCC"
     },
@@ -227,11 +265,13 @@
       "id": "210-L79",
       "owner": "F",
       "subject": "BehaviorRefines",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Machine/Observation.lean#block_iff",
         "GMIR/Bridge/GMIRToMachine.lean#Refines",
-        "region-core/lean/RegionCore/Behavior.lean#BehaviorRefines"
+        "region-core/lean/RegionCore/Behavior.lean#BehaviorRefines",
+        "GMIR/Machine/Selected.lean#Lowering",
+        "GMIR/Machine/Selected.lean#Preserved"
       ],
       "expected": "Keep the behavior relation"
     },
@@ -239,11 +279,10 @@
       "id": "210-L80",
       "owner": "B",
       "subject": "Program.RefinesOn and Total",
-      "state": "prepared",
+      "state": "checked",
       "evidence": [
-        "GMIR/Program.lean#Program.RefinesOn",
-        "GMIR/Program.lean#Program.Total",
-        "tests/test_refinement.py"
+        "GMIR/EntryContract.lean",
+        "GMIR/Total.lean"
       ],
       "expected": "Keep Program.RefinesOn and source termination for total"
     },
@@ -251,9 +290,10 @@
       "id": "210-L81",
       "owner": "B",
       "subject": "ChoiceProgram.RefinesOn",
-      "state": "prepared",
+      "state": "checked",
       "evidence": [
-        "GMIR/Choice.lean#ChoiceProgram.RefinesOn"
+        "GMIR/Choice.lean",
+        "GMIR/EntryContract.lean"
       ],
       "expected": "Keep quantified shared choices"
     },
@@ -261,22 +301,36 @@
       "id": "210-L82",
       "owner": "B",
       "subject": "MemoryProgram entry",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "GMIR/MemoryProgram.lean",
+        "GMIR/MemoryRefute.lean"
+      ],
+      "expected": "Register predicate inside the memory claim"
     },
     {
       "id": "210-L83",
       "owner": "B",
       "subject": "FPProgram entry",
-      "state": "pending",
-      "evidence": []
+      "state": "checked",
+      "evidence": [
+        "GMIR/FPProgram.lean",
+        "GMIR/FPRefute.lean",
+        "GMIR/FPMemory.lean"
+      ],
+      "expected": "Entry predicate inside the FP environment and refutation"
     },
     {
       "id": "210-L84",
       "owner": "F",
       "subject": "Selected MIR adapter",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "integration/families/_selected.py#project",
+        "region-core/schema/BoundaryBlock.v1.json",
+        "tests/test_selected.py#test_lowering"
+      ],
+      "expected": "Retain GMIR checks and add a separate target importer"
     },
     {
       "id": "210-L85",
@@ -297,14 +351,21 @@
       "evidence": [
         "region-core/python/region_core/contract.py#interface",
         "region-core/schema/ComparisonContract.v2.json"
-      ]
+      ],
+      "expected": "Origin-based inputs and admissibility"
     },
     {
       "id": "210-L87",
       "owner": "F",
       "subject": "Target compatibility",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "integration/families/_selected.py#prepare",
+        "region-core/python/region_core/profiles.py#resolve",
+        "tests/test_selected.py#test_resealed_gmir",
+        "tests/test_selected.py#test_resealed_domain"
+      ],
+      "expected": "Same-level compatibility and registered cross-level mapping"
     },
     {
       "id": "210-L88",
@@ -366,92 +427,160 @@
       "id": "210-L159",
       "owner": "B",
       "subject": "Physical live-ins",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "region-core/python/region_core/contract.py",
+        "tests/test_entry_contract.py"
+      ],
+      "expected": "Shared arbitrary fixed physical bits"
     },
     {
       "id": "210-L160",
       "owner": "B",
       "subject": "COPY from physical",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/RegionEntryContract.lean",
+        "tests/test_entry_contract.py"
+      ],
+      "expected": "Defined physical COPY without assuming dereferenceability"
     },
     {
       "id": "210-L161",
       "owner": "B",
       "subject": "COPY from virtual",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "GMIR/Scalar.lean",
+        "tests/test_symbolic.py"
+      ],
+      "expected": "Virtual COPY propagates the origin"
     },
     {
       "id": "210-L162",
       "owner": "B",
       "subject": "Implicit definitions and explicit undef",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/choice_cases.py",
+        "tests/test_choice_production.py"
+      ],
+      "expected": "Choice for implicit definitions and undef uses"
     },
     {
       "id": "210-L163",
       "owner": "B",
       "subject": "Dynamic freeze sharing",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_symbolic.py",
+        "tests/context_choice_cases.py"
+      ],
+      "expected": "Freeze per execution with shared result"
     },
     {
       "id": "210-L164",
       "owner": "B",
       "subject": "Region and PHI boundaries",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_symbolic.py",
+        "tests/test_joins.py",
+        "tests/test_vector_flow.py"
+      ],
+      "expected": "Prove region, PHI and loop facts or retain possible poison"
     },
     {
       "id": "210-L165",
       "owner": "B",
       "subject": "Aliased storage",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "region-core/python/region_core/storage.py",
+        "tests/test_entry_contract.py"
+      ],
+      "expected": "Consistent storage for aliases or refusal"
     },
     {
       "id": "210-L171",
       "owner": "B",
       "subject": "Bindings from both snapshots",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "region-core/python/region_core/contract.py",
+        "region-core/schema/ComparisonContract.v2.json",
+        "tests/test_entry_contract.py"
+      ],
+      "expected": "Derive two-sided entry conditions independently of total"
     },
     {
       "id": "210-L172",
       "owner": "B",
       "subject": "Entry and restriction of full-domain proofs",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "region-core/lean/RegionCore/EntryContract.lean",
+        "GMIR/EntryContract.lean",
+        "integration/region_program.py",
+        "integration/regions.py"
+      ],
+      "expected": "Apply the domain in all program interpreters"
     },
     {
       "id": "210-L173",
       "owner": "B",
       "subject": "Memory, FP and choice quantifiers",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "GMIR/EntryContract.lean",
+        "GMIR/MemoryProgram.lean",
+        "GMIR/FPMemory.lean",
+        "tests/test_range_facts.py"
+      ],
+      "expected": "Conjoin register and memory premises"
     },
     {
       "id": "210-L174",
       "owner": "B",
       "subject": "Witness admissibility",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "integration/region_program.py",
+        "integration/region_memory.py",
+        "GMIR/FPRefute.lean",
+        "GMIR/FPMemoryRefute.lean",
+        "tests/RegionEntryContract.lean"
+      ],
+      "expected": "Check witnesses under the same domain"
     },
     {
       "id": "210-L175",
       "owner": "B",
       "subject": "Symbolic and fallback agreement",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "integration/symbolic_program.py",
+        "integration/symbolic_memory.py",
+        "integration/region_memory_search.py",
+        "integration/symbolic_float.py",
+        "integration/symbolic_float_memory.py",
+        "integration/region_cycle.py",
+        "tests/test_entry_contract.py"
+      ],
+      "expected": "Use the domain in symbolic search and candidate validation"
     },
     {
       "id": "210-L176",
       "owner": "B",
       "subject": "Internal poison",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_fields.py",
+        "tests/test_symbolic.py",
+        "tests/vector_cases.py",
+        "docs/phase210/withdrawn.md"
+      ],
+      "expected": "Retain internal poison from flags"
     },
     {
       "id": "210-L190",
@@ -511,19 +640,26 @@
       "evidence": [
         "GMIR/Packing.lean#extract_pack",
         "tests/packing/Store.lean"
-      ]
+      ],
+      "expected": "General packing theorem for all inputs"
     },
     {
       "id": "210-L210",
       "owner": "C",
       "subject": "Store semantics and composition",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Packing.lean#store_runs",
         "GMIR/Packing.lean#footprints",
         "GMIR/Packing.lean#whole_iff",
-        "tests/packing/Store.lean"
-      ]
+        "tests/packing/Store.lean",
+        "GMIR/PackedStore.lean#refines",
+        "integration/families/_packing.py",
+        "integration/region_memory.py#render",
+        "integration/region_memory_search.py#compose",
+        "tests/test_store_packing.py#Production.test_two_bytes"
+      ],
+      "expected": "Memory composition with address, size, endian, permission, alignment, bounds and frame proofs"
     },
     {
       "id": "210-L211",
@@ -534,162 +670,219 @@
         "tests/test_store_packing.py",
         "tests/gmir/fixtures/memory/packing/real.before.mir",
         "tests/gmir/fixtures/memory/packing/real.after.mir"
-      ]
+      ],
+      "expected": "Real gfx1250 captures with original alignment"
     },
     {
       "id": "210-L212",
       "owner": "C",
       "subject": "Reject old witnesses and update workloads with certificates",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
-        "docs/phase210/packing.md#previous-refutations"
-      ]
+        "docs/phase210/packing.md#previous-refutations",
+        "docs/phase28/workloads.py#packed_proof",
+        "docs/phase26/coverage.json",
+        "docs/phase28/acceptance.md",
+        "tests/gmir/fixtures/memory/packing/withdrawn.json",
+        "tests/test_store_packing.py#Production.withdrawn",
+        "tests/test_store_packing.py#Production.check_reader"
+      ],
+      "expected": "Explain old witnesses and update expectations together with three certificates"
     },
     {
       "id": "210-L216",
       "owner": "C",
       "subject": "Real align 1",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/real.before.mir",
         "tests/gmir/fixtures/memory/packing/real.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_gfx1250"
       ],
       "expected": "PROVED",
       "packingCases": [
         "test_store_global_v4s8_align1"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "All physical elements are defined. Preserve alignment 1."
     },
     {
       "id": "210-L217",
       "owner": "C",
       "subject": "Real align 2",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/real.before.mir",
         "tests/gmir/fixtures/memory/packing/real.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_gfx1250"
       ],
       "expected": "PROVED",
       "packingCases": [
         "test_store_global_v4s8_align2"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "All physical elements are defined. Preserve alignment 2."
     },
     {
       "id": "210-L218",
       "owner": "C",
       "subject": "Real align 4",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/real.before.mir",
         "tests/gmir/fixtures/memory/packing/real.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_gfx1250"
       ],
       "expected": "PROVED",
       "packingCases": [
         "test_store_global_v4s8_align4"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "All physical elements are defined. Natural alignment 4."
     },
     {
       "id": "210-L219",
       "owner": "C",
       "subject": "Shift 9, swap elements 0 and 1, mask 254",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/controls.before.mir",
         "tests/gmir/fixtures/memory/packing/controls.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_control_verdicts",
+        "tests/test_store_packing.py#Production.witness"
       ],
       "expected": "REFUTED",
       "packingCases": [
         "shift9",
         "swap01",
         "mask254"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "Replace missing-lane witnesses with legal inputs distinguishing shift 9, exchanged lanes and mask 254.",
+      "prior": "Five negative controls used incomplete physical entries. Require new legal refutations. Per-lane freeze requires a proof."
     },
     {
       "id": "210-L220",
       "owner": "C",
       "subject": "Internal nsw overflow",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/controls.before.mir",
         "tests/gmir/fixtures/memory/packing/controls.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_control_verdicts",
+        "tests/test_store_packing.py#Production.witness"
       ],
       "expected": "REFUTED",
       "packingCases": [
         "strict_nsw"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "Replace the missing-lane witness. Signed 0x7fffffff + 1 poisons only element 1 before packing.",
+      "prior": "Five negative controls used incomplete physical entries. Require new legal refutations. Per-lane freeze requires a proof."
     },
     {
       "id": "210-L221",
       "owner": "C",
       "subject": "Freeze each lane",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/controls.before.mir",
         "tests/gmir/fixtures/memory/packing/controls.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_control_verdicts"
       ],
       "expected": "PROVED",
       "packingCases": [
         "freeze_lanes"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "Every target freeze choice preserves all defined source bytes, including when the sum overflows.",
+      "prior": "Five negative controls used incomplete physical entries. Require new legal refutations. Per-lane freeze requires a proof."
     },
     {
       "id": "210-L222",
       "owner": "C",
       "subject": "Freeze packed word",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/gmir/fixtures/memory/packing/controls.before.mir",
         "tests/gmir/fixtures/memory/packing/controls.after.mir",
-        "tests/test_store_packing.py"
+        "tests/test_store_packing.py#Production.test_control_verdicts",
+        "tests/test_store_packing.py#Production.witness"
       ],
       "expected": "REFUTED",
       "packingCases": [
         "freeze_word"
-      ]
+      ],
+      "scope": "Function, new_refines_old, gmir-entry-v2, no-other-agent, strict replay",
+      "reason": "Replace the missing-lane witness. A choice for the whole poisoned word changes a defined byte.",
+      "prior": "Five negative controls used incomplete physical entries. Require new legal refutations. Per-lane freeze requires a proof."
     },
     {
       "id": "210-L240",
       "owner": "E",
       "subject": "Semantic alignment",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "integration/region_edges.py",
+        "integration/region_program.py",
+        "integration/region_memory.py",
+        "GMIR/Bridge/Edge.lean"
+      ],
+      "expected": "Propose register, exit, memory and mask correspondences"
     },
     {
       "id": "210-L241",
       "owner": "E",
       "subject": "Edge and loop obligations",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "GMIR/EdgeContract.lean",
+        "integration/region_edges.py",
+        "region-core/python/region_core/graph/loopdoc.py",
+        "tests/test_region_lean_binding.py"
+      ],
+      "expected": "Prove guarded edges, PHIs and loop obligations"
     },
     {
       "id": "210-L242",
       "owner": "E",
       "subject": "Premise-sensitive reuse",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "integration/regions.py",
+        "region-core/python/region_core/store/__init__.py",
+        "integration/region_chunks.py",
+        "tests/test_region_chunks.py",
+        "tests/test_edge_contract.py"
+      ],
+      "expected": "Reuse only with equal premises or a transfer proof"
     },
     {
       "id": "210-L243",
       "owner": "E",
       "subject": "CFG and EXEC regressions",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_edge_contract.py",
+        "tests/RegionEdgeContract.lean",
+        "tests/test_region_compose.py",
+        "tests/test_stores.py"
+      ],
+      "expected": "Single block, diamond, loop, PHI, partial EXEC and missing edge proof"
     },
     {
       "id": "210-L268",
       "owner": "F",
       "subject": "VGPR mapping",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Bridge/RegisterMapping.lean",
         "GMIR/Bridge/GMIRToMachine.lean#coverage",
         "GMIR/Bridge/GMIRToMachine.lean#targetCoverage",
-        "tests/machine/Add.lean#abi"
+        "tests/machine/Add.lean#abi",
+        "integration/families/_selected.py#decode",
+        "GMIR/Machine/Selected.lean#mapping",
+        "tests/test_selected.py#test_rename_and_wrong_output"
       ],
       "expected": "Map inputs and logical outputs independently of temporary names"
     },
@@ -697,12 +890,14 @@
       "id": "210-L269",
       "owner": "F",
       "subject": "All EXEC masks and effects",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "GMIR/Machine/Arithmetic.lean",
         "GMIR/Bridge/MemoryMapping.lean",
         "tests/machine/IsaBridge.lean#everyMask",
-        "tests/machine/IsaBridge.lean#agrees"
+        "tests/machine/IsaBridge.lean#agrees",
+        "GMIR/Machine/Selected.lean#source_eq",
+        "tests/test_selected.py#test_inactive"
       ],
       "expected": "Prove active and inactive add behavior and other observable effects"
     },
@@ -710,12 +905,18 @@
       "id": "210-L270",
       "owner": "F",
       "subject": "Wrong mapping, clobber and gaps",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/machine/Add.lean#wrongOperand",
         "tests/machine/Add.lean#changedInactive",
         "tests/machine/Add.lean#extraClobber",
-        "GMIR/Machine/SemanticProfile.lean#resolve"
+        "GMIR/Machine/SemanticProfile.lean#resolve",
+        "integration/symbolic_selected.py#query",
+        "GMIR/Machine/Selected.lean#wrongLowering",
+        "tests/test_selected.py#test_operand",
+        "tests/test_selected.py#test_inactive",
+        "tests/test_selected.py#test_clobber",
+        "tests/test_selected.py#test_decoder_gaps"
       ],
       "expected": "Refute wrong operands, inactive writes and clobbers or refuse missing semantics"
     },
@@ -723,10 +924,12 @@
       "id": "210-L271",
       "owner": "F",
       "subject": "Machine renaming and output bug",
-      "state": "prepared",
+      "state": "integrated",
       "evidence": [
         "tests/machine/Add.lean#renamed",
-        "tests/machine/Add.lean#wrongOutput"
+        "tests/machine/Add.lean#wrongOutput",
+        "GMIR/Machine/Selected.lean#wrong",
+        "tests/test_selected.py#test_rename_and_wrong_output"
       ],
       "expected": "Prove temporary renaming and refute observable output error on machine code"
     },
@@ -734,92 +937,156 @@
       "id": "210-L277",
       "owner": "D",
       "subject": "Profile and entry tampering",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_semantic_profiles.py",
+        "tests/test_entry_contract.py",
+        "tests/test_readings.py",
+        "tests/test_region_convert.py",
+        "tests/test_placement.py"
+      ],
+      "expected": "Reject altered profile, version, origin or domain"
     },
     {
       "id": "210-L278",
       "owner": "D",
       "subject": "ISA and observation tampering",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_selected.py",
+        "tests/test_semantic_profiles.py"
+      ],
+      "expected": "Reject altered ISA, wave size, ABI, exit or observation"
     },
     {
       "id": "210-L279",
       "owner": "D",
       "subject": "Resealed cross-profile misuse",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_selected.py#Production.test_resealed_gmir"
+      ],
+      "expected": "Reject resealed substitution across representations"
     },
     {
       "id": "210-L280",
       "owner": "D",
       "subject": "Inconclusive solver",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_cut.py",
+        "tests/test_selected.py"
+      ],
+      "expected": "UNKNOWN without a Lean proof or valid witness"
     },
     {
       "id": "210-L281",
       "owner": "D",
       "subject": "Timeout and rejected witness",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_cut.py#Cut.test_rejected_candidate_leaves_the_proof_open",
+        "tests/test_cut.py#Cut.test_diagram_exhaustion_does_not_close_the_search"
+      ],
+      "expected": "Continue after timeout or rejected candidate"
     },
     {
       "id": "210-L282",
       "owner": "D",
       "subject": "Unsupported semantics",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_semantic_profiles.py",
+        "tests/test_selected.py",
+        "tests/test_memory_contract.py"
+      ],
+      "expected": "UNSUPPORTED with the missing semantics or effect"
     },
     {
       "id": "210-L283",
       "owner": "D",
       "subject": "Legal refutation and strict replay",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_entry_contract.py",
+        "tests/test_store_packing.py",
+        "tests/test_selected.py"
+      ],
+      "expected": "REFUTED with a replayed admissible function witness"
     },
     {
       "id": "210-L321",
       "owner": "D",
       "subject": "Three store archives",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_profile_acceptance.py",
+        "docs/phase28/workloads.py",
+        "tests/test_store_packing.py"
+      ],
+      "expected": "Three real gfx1250 stores proved at function scope with strict replay"
     },
     {
       "id": "210-L322",
       "owner": "D",
       "subject": "Per-function transitions",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_profile_acceptance.py",
+        "docs/phase210/withdrawn.md",
+        "docs/phase210/baseline.json"
+      ],
+      "expected": "Account for every prior verdict and proposition change"
     },
     {
       "id": "210-L323",
       "owner": "D",
       "subject": "Positive, negative, tamper and history checks",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_profile_acceptance.py",
+        "tests/test_cut.py",
+        "tests/test_region_loop_mutants.py",
+        "tests/test_region_convert.py"
+      ],
+      "expected": "Positive, negative, tamper, cache and formal discovery checks"
     },
     {
       "id": "210-L324",
       "owner": "D",
       "subject": "Entry, cache and replay coverage",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_memory_contract.py",
+        "tests/test_memory_acceptance.py",
+        "tests/test_region_replay.py",
+        "tests/test_semantic_profiles.py"
+      ],
+      "expected": "Memory and strict replay entry coverage"
     },
     {
       "id": "210-L325",
       "owner": "D",
       "subject": "Comparable performance",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "tests/test_profile_acceptance.py#compare_time",
+        "docs/phase210/acceptance.md"
+      ],
+      "expected": "Compare timings under identical conditions"
     },
     {
       "id": "210-L326",
       "owner": "D",
       "subject": "Design, CLI and acceptance records",
-      "state": "pending",
-      "evidence": []
+      "state": "integrated",
+      "evidence": [
+        "docs/phase210/profiles.md",
+        "docs/reference.md",
+        "docs/phase210/acceptance.md"
+      ],
+      "expected": "Document supported profiles, CLI, acceptance and limits"
     }
-  ]
+  ],
+  "validation": "CI pending"
 }

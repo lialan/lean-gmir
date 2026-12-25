@@ -261,7 +261,7 @@ def judge(out):
                         path = where / "out/evidence" / Path(x["evidence"]).name
                         n = path.name.split("-", 1)[1]
                         answers[n] = x["claim"]["status"]
-                        if n in PACKED_STORES and (answers[n] != "PROVED" or not packed_proof(
+                        if name == "legalize-store" and n in PACKED_STORES and (answers[n] != "PROVED" or not packed_proof(
                                 path, found[n], x, PACKED_STORES[n])):
                             bad.append(f"{name}/{n}: missing matching packed store proof")
             for n, status in claimed.items():

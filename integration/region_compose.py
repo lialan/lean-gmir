@@ -878,16 +878,18 @@ class Composer:
                 self.edge(phis, facts, True)
             if told[0] == "brcond":
                 a, c = told[1], tnew[1]
-                if not ((a, c) in facts[3] if self.exchanged(b) else self.related(facts, 1, a, c)):
+                if not ((a, c) in facts[3] if self.exchanged(b) else
+                        self.related(facts, 1, a, c) or told[2] == told[4] and (a, c) in facts[3]):
                     fail("need-stronger-fact", f"the condition of block {b} has no relation")
             blocks.append(dict(steps=steps))
-        return dict(schema="Composition/v1", revision=6, conclusion=CONCLUSION,
-                    edgeProofs=region_edges.obligations(self.old, self.new),
+        doc = dict(schema="Composition/v1", revision=6, conclusion=CONCLUSION,
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
                     gamma=[rel(g) for g in gamma], blocks=blocks,
                     **(dict(blockOrder=self.block_order) if self.block_order else {}),
                     **(dict(schedule=self.schedule) if self.schedule else {}))
+        doc["edgeProofs"] = region_edges.obligations(self.old, self.new, doc)
+        return doc
 
 
 def block_of(graph):

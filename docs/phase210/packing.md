@@ -1,7 +1,7 @@
 # Phase 2.10.3 byte packing
 
 Stage C builds on trunk `46559b6a3a8346329d2f376d517ccc43d2e6aedf` with Lean 4.37.0.
-The [C ledger](ledger-C.json) uses the original plan line numbers.
+The [C ledger](ledger.json) uses the original plan line numbers.
 The table records the expectations set before the run. **CI pending.**
 The focused development diagnostic on the six controls produced one function
 proof and five function refutations before the general prefix extension.
@@ -162,3 +162,17 @@ done
 The family registers both matrix jobs. The Python tests also run
 `lake env lean tests/packing/Store.lean` to audit theorems and check
 nonempty successful executions at addresses 1, 2 and 4.
+
+## Integration checks
+
+The old refutations of `shift9`, `swap01`, `mask254`, `strict_nsw` and
+`freeze_word` omitted physical lanes. Each is withdrawn for that reason.
+Each needs its own new, fully defined entry and a replayed kernel
+refutation. `freeze_lanes` requires a separate universal proof.
+
+The rule compares each source truncation with the corresponding operand
+of the target mask before proposing a proof. It checks either operand order
+for AND and OR in Lean. The function theorem parameterizes address space
+and pointer width, checks the actual expanded effects, and requires both
+pure tails to finish. It covers one store per side, one block, no other
+observations and the stated sequential memory assumptions.

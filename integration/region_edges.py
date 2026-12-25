@@ -12,7 +12,7 @@ from region_core.graph import cfg
 from region_joins import edges
 
 
-def obligations(old, new):
+def obligations(old, new, proof=None):
     """Enumerate all aligned transfers, including distinct outcomes to one block."""
     from region_program import echo_inst
 
@@ -33,6 +33,10 @@ def obligations(old, new):
         left, right = edges(before), edges(after)
         require(before[0] == after[0], "composition.edgeProofs terminator")
         swap = len(left) == 2 and left[0][0] != left[1][0] and left[0][0] == right[1][0]
+        if proof and len(left) == 2 and before[2] == before[4] == after[2] == after[4]:
+            steps = proof["blocks"][b]["steps"]
+            post = steps[-1]["to"] if steps else proof["gamma"][b]
+            swap = [before[1], after[1]] in proof["relations"][post].get("flips", [])
         block = []
         for slot, (target, phis, guard) in enumerate(left):
             other = 1 - slot if swap else slot
@@ -47,7 +51,7 @@ def obligations(old, new):
 
 def check(doc, sides):
     """Require exact coverage, including the empty outgoing list at a return."""
-    expected = obligations(sides["old"], sides["new"])
+    expected = obligations(sides["old"], sides["new"], doc if "names" in doc else None)
     require(canonical(doc.get("edgeProofs")) == canonical(expected), "composition.edgeProofs")
 
 

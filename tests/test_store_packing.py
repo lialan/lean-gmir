@@ -15,6 +15,7 @@ import region_memory
 import region_replay
 import test_memory
 from docs.phase28 import workloads
+from families import _packing
 from region_core import proofplan, schema
 from region_core.canon import RegionError, canonical
 from test_region_replay import edit, reseal
@@ -23,7 +24,6 @@ from test_regions import gmir
 FIXTURES = fx.ROOT / "tests/gmir/fixtures/memory/packing"
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 SOURCE = "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir"
-LLC_SHA = "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f"
 REAL = {f"test_store_global_v4s8_align{a}": "PROVED" for a in (1, 2, 4)}
 CONTROLS = {
     "shift9": ("REFUTED", dict(second=9)),
@@ -84,14 +84,15 @@ class Stores(unittest.TestCase):
         subprocess.run(["lake", "env", "lean", "tests/packing/Store.lean"], cwd=fx.ROOT, check=True)
 
     def test_real_captures(self):
-        # CI has the compiler and the checked-in documents, without a full LLVM tree.
         for side, sha in (("before", "b8efb33bea8fe9b9ef99b1cebe69754d90023b38fbd1c800a5b4b009efb9503f"),
                           ("after", "674b9dbb1e8841565252391366e7826d1ab215ae4f3703d330605f826534e17e")):
             self.assertEqual(hashlib.sha256((FIXTURES / f"real.{side}.mir").read_bytes()).hexdigest(), sha)
-        if not os.environ.get("LLVM_SRC"):
-            return
-        with open(fx.LLC, "rb") as f:
-            self.assertEqual(hashlib.file_digest(f, "sha256").hexdigest(), LLC_SHA)
+        if not os.environ.get("LLVM_SRC") or not fx.LLC:
+            if os.getenv("GMIR_LONG") or os.getenv("GITHUB_ACTIONS"):
+                self.fail("requires LLVM_SRC and LLC")
+            self.skipTest("capture regeneration needs LLVM_SRC and LLC")
+        header = Path(fx.LLC).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
+        self.assertIn(PIN, header.read_text())
         for side, run_pass in (("before", "none"), ("after", "legalizer")):
             expected = capture(fx.LLC, os.environ["LLVM_SRC"], run_pass)
             self.assertEqual((FIXTURES / f"real.{side}.mir").read_bytes(), expected.encode())
@@ -134,8 +135,7 @@ class Stores(unittest.TestCase):
     def test_expected_results(self):
         rows = json.loads((fx.ROOT / "docs/phase210/ledger.json").read_text())["rows"]
         self.assertEqual(len(rows), len({r["id"] for r in rows}))
-        ledger = fx.ROOT / "docs/phase210/ledger-C.json"
-        owned = json.loads(ledger.read_text())["rows"] if ledger.exists() else [x for x in rows if x["owner"] == "C"]
+        owned = [x for x in rows if x["owner"] == "C"]
         self.assertCountEqual([x["id"] for x in owned], [f"210-L{n}" for n in (17, 69, 210, 212, *range(216, 223))])
         pairs = [(name, row["expected"]) for row in owned for name in row.get("packingCases", [])]
         self.assertCountEqual(pairs, [*REAL.items(), *((name, want) for name, (want, _) in CONTROLS.items())])
@@ -161,19 +161,27 @@ class Production(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / f"{side}.mir" for side in ("old", "new")]
             for path, code in zip(paths, (before, after)):
-                text = fx.module({"two": ["%0:_(p1) = COPY $vgpr6_vgpr7",
-                                         "%1:_(i32) = COPY $vgpr9", "%2:_(i16) = G_TRUNC %1(i32)",
-                                         "%3:_(i32) = COPY $vgpr8", "%4:_(i16) = G_TRUNC %3(i32)", *code]})
+                body = ["%0:_(p1) = COPY $vgpr6_vgpr7",
+                        "%1:_(i32) = COPY $vgpr9", "%2:_(i16) = G_TRUNC %1(i32)",
+                        "%3:_(i32) = COPY $vgpr8", "%4:_(i16) = G_TRUNC %3(i32)", *code]
+                lds = [line.replace("p1)", "p3)").replace("addrspace 1", "addrspace 3")
+                       .replace("$vgpr6_vgpr7", "$vgpr6").replace("G_AND %5, %7", "G_AND %7, %5")
+                       .replace("G_OR %8, %11", "G_OR %11, %8") for line in body]
+                text = fx.module({"two": body, "lds": [*lds, "%13:_(i32) = G_CONSTANT i32 7"]})
                 self.assertIsNone(legal_mir.errors(fx.LLC, text))
                 path.write_text(text)
             out = Path(tmp) / "out"
             run = gmir("diff", *paths, "--forward", "--output", out)
             self.assertEqual(run.returncode, 0, run.stderr)
-            row = json.loads((out / "report.json").read_bytes())["functions"]["two"]
-            self.assertEqual((row["scope"], row["status"]), ("Function", "PROVED"), row.get("function"))
-            answer, = region_replay.strict(out)["manifests"]
-            self.assertEqual(answer["status"], "ACCEPTED")
-            self.assertEqual(answer["function"]["theorem"], workloads.PACKED_THEOREM)
+            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            self.assertEqual(set(rows), {"two", "lds"})
+            for row in rows.values():
+                self.assertEqual((row["scope"], row["status"]), ("Function", "PROVED"), row.get("function"))
+            answers = region_replay.strict(out)["manifests"]
+            self.assertEqual(len(answers), 2)
+            for answer in answers:
+                self.assertEqual(answer["status"], "ACCEPTED")
+                self.assertEqual(answer["function"]["theorem"], workloads.PACKED_THEOREM)
 
     def check_group(self, group, expected):
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,6 +201,10 @@ class Production(unittest.TestCase):
                     row, answer = rows[name], answers[name]
                     folder, = out.glob(f"evidence/*-{name}")
                     request = json.loads((folder / "contract.json").read_bytes())
+                    if name == "swap01":
+                        graphs = {s: json.loads((folder / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+                        sides, _ = region_memory.programs(graphs, request)
+                        self.assertIsNone(_packing.plan(sides, request))
                     slots = request["entry"]["inputs"]
                     self.assertEqual(len(slots), 5)
                     self.assertTrue(all(x["origin"] == "physicalLiveIn" for x in slots))

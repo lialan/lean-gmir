@@ -202,6 +202,8 @@ class Chunks(ChunkRun):
                           facts["transport"]["invalidated"])
 
         victim, other = chunks[:2]
+        victim.with_suffix(".premises").unlink()
+        mismatch(run())
         victim.with_suffix(".premises").write_bytes(b"{}")
         mismatch(run())
         saved = {x: victim.with_suffix(x).read_bytes() for x in (".olean", ".sha256")}

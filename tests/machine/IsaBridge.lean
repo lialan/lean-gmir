@@ -35,12 +35,14 @@ theorem decoded (b : BitVec 64) :
     (srcIs_reg (by decide))
 
 /-- The actual ALU issue agrees with the local transition on the entire projection. -/
-theorem agrees (s : Wave) (ready : Ready s) (mem : Memory) :
-    ∃ t, (aluMachine WaveConfig.gfx1250Full).step s.pc code s = .next t ∧
-      project mem t = Add.run ⟨2, 0, 1⟩ (project mem s) := by
-  obtain ⟨plain, step⟩ := (decoded s.pc).2 s ready (by simp)
+theorem agrees (s : Wave) (ready : Ready s) (mem : Memory) (a : Add)
+    (words : Array (BitVec 32))
+    (ok : InstOk s.pc words 0 1 (wBinary a.dst.val addNc (.vgpr a.lhs.val) (.vgpr a.rhs.val))) :
+    ∃ t, (aluMachine WaveConfig.gfx1250Full).step s.pc words s = .next t ∧
+      project mem t = Add.run a (project mem s) := by
+  obtain ⟨plain, step⟩ := ok.2 s ready (by simp)
   refine ⟨_, step, ?_⟩
-  let ws := wBinary 2 addNc (.vgpr 0) (.vgpr 1) s
+  let ws := wBinary a.dst.val addNc (.vgpr a.lhs.val) (.vgpr a.rhs.val) s
   have keep (x : Cell) (lo : x ≠ .pcLo) (hi : x ≠ .pcHi) (nv : ∀ r l, x ≠ .vgpr r l) :
       (issuePost s ws 1).readCell x = s.readCell x := by
     rw [readCell_issuePost_eq s ws 1 lo hi]
@@ -56,9 +58,9 @@ theorem agrees (s : Wave) (ready : Ready s) (mem : Memory) :
   funext r l
   rw [readCell_issuePost_eq _ _ _ (by simp) (by simp)]
   unfold wBinary
-  rw [cellAfter_vWrites_range _ _ _ _ _ (by decide)]
+  rw [cellAfter_vWrites_range _ _ _ _ _ (by have := a.dst.isLt; omega)]
   simp only [srcV, addNc_eq, Control.active, BitVec.getLsbD_setWidth, l.isLt, true_and,
-    decide_true, Bool.true_and, Fin.ext_iff, eq_comm (a := 2) (b := r.val)]
+    decide_true, Bool.true_and, Fin.ext_iff, eq_comm (a := a.dst.val) (b := r.val)]
   <;> rfl
 
 /-- The ISA side admits every Wave32 mask, including the empty mask. -/
@@ -87,14 +89,14 @@ theorem lowering (m : RegisterMapping) (src : Source) (s : Wave) (ready : Ready 
     (mem : Memory) (entry : Entry m (src, project mem s)) :
     ∃ t, (aluMachine WaveConfig.gfx1250Full).step s.pc code s = .next t ∧
       Exit m ⟨2, 0, 1⟩ (gAdd m ⟨2, 0, 1⟩ src) (project mem t, mem) := by
-  obtain ⟨t, step, post⟩ := agrees s ready mem
+  obtain ⟨t, step, post⟩ := agrees s ready mem ⟨2, 0, 1⟩ code (decoded s.pc)
   refine ⟨t, step, ?_⟩
   rw [post]
   exact add_related m _ entry.2
 
 open Lean in
 run_cmd do
-  for name in [``everyMask, ``lowering] do
+  for name in [``agrees, ``everyMask, ``lowering] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do

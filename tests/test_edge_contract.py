@@ -11,7 +11,9 @@ import legal_mir
 import memory_cases
 import proof
 import region_edges
+import region_memory
 import region_program
+import test_memory
 import region_replay
 import regions
 import test_region_chunks as chunks
@@ -48,10 +50,50 @@ def examples():
         overflow=(cut(""), cut("nsw "), "REFUTED"),
         boundary=([*common, "%5:_(i32) = G_CONSTANT i32 0", *suffix],
                   [*common, "%5:_(i32) = G_XOR %2, %2", *suffix], "REFUTED"),
-        dead_arm=(unreachable(False), unreachable(True), None))
+        dead_arm=(unreachable(False), unreachable(True), "PROVED"))
 
 
 class Edge(unittest.TestCase):
+    def test_same_destination_with_inverted_guard(self):
+        from types import SimpleNamespace
+
+        def branch(guard):
+            return SimpleNamespace(blocks=[([], ("brcond", guard, 1, [], 1, [])), ([], ("ret", "", []))])
+
+        doc = dict(blocks=[dict(steps=[])], gamma=[0], relations=[dict(flips=[[3, 4]])])
+        rows = region_edges.obligations(branch(3), branch(4), doc)
+        self.assertEqual([x["targetSlot"] for x in rows[0]], [1, 0])
+
+    @fx.real_library_check
+    def test_real_cuts_and_unconnected_region_certificate(self):
+        from test_region_repairs import case_of, Evidence
+        from test_regions import chain
+
+        texts = [fx.module({"f": [*lines, RETURN]}) for lines in chain(2, lambda _: 15)]
+        for text in texts:
+            self.assertIsNone(legal_mir.errors(fx.LLC, text))
+        sizes = []
+        for wide in (False, True):
+            case = case_of(texts)
+            if wide:
+                shared = tuple(next(k for k, x in enumerate(g.instrs) if x["opKey"] == "G_XOR")
+                               for g in (case.old, case.new))
+                case.planner.retry([shared], case.planner.plan)
+                case.assemble()
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Evidence().save(case, Path(tmp))
+                answer, = region_replay.strict(path)["manifests"]
+                self.assertEqual(answer["function"]["status"], "PROVED")
+                self.assertEqual(answer["function"]["theorem"], region_program.RESTRICTED)
+                sizes.append(len(json.loads((path / "regions.json").read_bytes())["regions"]))
+                instances = json.loads((path / "instances.json").read_bytes())["instances"]
+                self.assertTrue(any(r["status"] == "PROVED" for r in instances))
+                edit(path, "composition.json", lambda d: d["blocks"][0]["steps"].clear())
+                reseal(path)
+                with self.assertRaises(proof.Rejected):
+                    region_replay.strict(path)
+        self.assertGreater(sizes[0], sizes[1])
+
     @fx.real_library_check
     def test_same_statement_at_every_cut(self):
         """Use one shared step per block, then cut after each instruction, including the flagged add."""
@@ -100,10 +142,6 @@ class Edge(unittest.TestCase):
                 with self.subTest(name=name):
                     row = rows[name]
                     folder, = out.glob(f"evidence/*-{name}")
-                    if want is None:
-                        self.assertNotEqual(row["status"], "REFUTED")
-                        self.assertFalse((folder / "refutation.json").exists())
-                        continue
                     self.assertEqual((row["status"], row["scope"]), (want, "Function"), row.get("function"))
                     fun = row["function"]
                     self.assertIn("GMIR.EntryContract.Holds", fun["theorem"])
@@ -124,6 +162,23 @@ class Edge(unittest.TestCase):
                                   for block in edges for e in block for role, header in e["duties"]}
                         self.assertEqual(duties, {(0, 1, "init", 1), (latch, 1, "backedge", 1), (1, exit_block, "exit", 1)})
                         self.assertEqual([e["guard"][-1] for e in edges[1]], [True, False])
+                    if name == "stores":
+                        forged = shutil.copytree(folder, folder.with_name("forged-memory"))
+                        edit(forged, file, lambda d: d["edgeProofs"][1].pop())
+                        test_memory.Forged.seal(forged)
+                        with self.assertRaisesRegex(proof.Rejected, "edgeProofs"):
+                            region_replay.strict(forged)
+                        graphs = {s: json.loads((folder / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+                        doc, contract, records = (json.loads((folder / f).read_bytes())
+                                                  for f in (file, "contract.json", "instances.json"))
+                        jobs = {x["certificate"]: ((folder / x["certificate"]).read_bytes(),
+                                                   (folder / x["rewrite"]).read_bytes())
+                                for x in records["instances"] if x["certificate"]}
+                        source, *_ = region_memory.render(doc, graphs, contract, jobs)
+                        removed = next(line for line in source.splitlines() if line.startswith("theorem edge_blk_"))
+                        result, _ = region_program.run_lean(source.replace(removed, ""), None)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(removed.split()[1], result.stdout)
                     if name == "loop":
                         self.assertEqual(fun["transport"]["scheme"], "olean-chunks")
                         self.assertEqual(fun["theorem"], region_program.RESTRICTED)

@@ -149,8 +149,10 @@ class Contract(unittest.TestCase):
     def test_a_row_names_the_assumptions_of_the_memory_claim(self):
         for name, row in self.rows.items():
             with self.subTest(name):
-                self.assertEqual(row["assumptions"], [] if name in PURE else [
-                    "memory-interference:no-other-agent", "memory-bytes:defined-or-poison"])
+                expected = [] if name in PURE else ["memory-interference:no-other-agent", "memory-bytes:defined-or-poison"]
+                if any(x["origin"] == "physicalLiveIn" for x in row["entry"]["inputs"]):
+                    expected.append("entry:gmir-entry-v2")
+                self.assertEqual(row["assumptions"], expected)
 
     def test_an_event_has_the_order_the_volatile_flag_and_the_fence(self):
         want = dict(after_a_load=("memory-effect", False, [], False), volatile_load=("memory-effect", True, [], False),

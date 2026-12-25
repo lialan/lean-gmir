@@ -102,6 +102,7 @@ jobs:
       - uses: ./.github/actions/prepare
       - name: Split the matrix
         run: |
+          echo "GMIR_TEST_PROFILE_LLC=$GMIR_LLC" >> "$GITHUB_ENV"
           test -x "$GMIR_LLC"
           test -x "$GMIR_TEST_FLOAT_LLC"
           mkdir -p .build/phase29-ci/claims
@@ -112,7 +113,7 @@ jobs:
           test -s .build/part.jobs
       - name: Prepare the source objects cited by the floating-point inventory
         run: |
-          if grep -q 'test_float_inventory.Freeze\.' .build/part.jobs; then
+          if grep -Eq 'test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History' .build/part.jobs; then
             llvm="$RUNNER_TEMP/llvm-sources"
             arith="$RUNNER_TEMP/arith-sources"
             git init -q "$llvm"
@@ -122,14 +123,39 @@ jobs:
             done
             git init -q "$arith"
             git -C "$arith" fetch -q --depth=1 https://github.com/lialan/lean-rj-arith 30ccaa4bfec9b91752ea7ec1a473c90ba8d68914
+            echo "LLVM_SRC=$llvm" >> "$GITHUB_ENV"
             echo "GMIR_LLVM_CHECKOUT=$llvm" >> "$GITHUB_ENV"
             echo "GMIR_ARITH_CHECKOUT=$arith" >> "$GITHUB_ENV"
+          fi
+      - name: Build isolated ISA bridge dependencies
+        run: |
+          if grep -q 'test_machine_add.Snapshots.test_isa' .build/part.jobs; then
+            root="$RUNNER_TEMP/bridge"
+            mkdir -p "$root"
+            for pin in lean-rj-arith:30ccaa4bfec9b91752ea7ec1a473c90ba8d68914 lean-rj-isa:df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5; do
+              repo="${pin%:*}"
+              git init -q "$root/$repo"
+              git -C "$root/$repo" fetch -q --depth=1 "https://github.com/lialan/$repo" "${pin#*:}"
+              git -C "$root/$repo" checkout -q --detach FETCH_HEAD
+            done
+            echo "GMIR_TEST_RJ_ROOT=$root" >> "$GITHUB_ENV"
+            cd "$root/lean-rj-isa"
+            echo '{"version":"1.3.0","packages":[{"name":"«lean-rj-arith»","type":"path","dir":"../lean-rj-arith","inherited":false,"configFile":"lakefile.toml"}]}' > "$root/paths.json"
+            lake --packages="$root/paths.json" build RjIsa.Logic.Cdna5.Auto.Tactic
           fi
       - name: Run one part of the matrix
         env:
           PYTHONPATH: tests:region-core/tests
           GMIR_PHASE29_EVIDENCE: ${{ github.workspace }}/.build/phase29-ci/claims
         run: python3 -B -S tests/run_groups.py .build/part.jobs --logs .build/ci-logs --jobs 4 --serial=-heavy$ --timeout 10800
+      - name: Archive directed comparisons and raw certificates
+        if: always() && hashFiles('.build/phase20/ci/**/*.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase210-${{ matrix.shard }}
+          path: .build/phase20/ci/
+          include-hidden-files: true
+          retention-days: 14
       - name: Skipped tests
         if: always()
         run: grep -hE '\.\.\. skipped' .build/ci-logs/*.log | sort -u || true

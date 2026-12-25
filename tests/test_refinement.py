@@ -270,7 +270,8 @@ class Refinement(unittest.TestCase):
                     if ends:
                         self.assertEqual(view["ends"], dict(old=ends[0], new=ends[1]))
                         self.assertEqual(view["assumptions"],
-                                         ["source-divergence-is-defined"] if ends[0] == "diverges" else [])
+                                         (["entry:gmir-entry-v2"] if row["admissible"]["and"] else []) +
+                                         (["source-divergence-is-defined"] if ends[0] == "diverges" else []))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
 
     def observations(self, name):

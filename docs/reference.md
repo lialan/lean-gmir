@@ -56,6 +56,25 @@ It preserved all 2,224 earlier successes and proved 50 more. The remaining
 92 mappings are unresolved. This update covers those two populations only.
 The compiler measurements and full research index above remain at b155276.
 
+## Directed MIR comparisons
+
+```sh
+gmir diff before.mir after.mir --semantic-profile auto --forward --output result
+gmir diff generic.mir selected.mir --semantic-profile gmir-to-machine --forward --output lower
+gmir diff selected.mir renamed.mir --semantic-profile machine --output rename
+gmir replay --strict --evidence lower
+```
+
+`auto` resolves the two stage descriptions. Use `gmir-v1` to require GMIR
+on both sides. Selected comparisons are forward only. The selected importer
+supports the [gfx1250 Wave32 register add](phase210/machine.md) with a COPY
+boundary. Post-RA input, assembly, unsupported effects and incomplete mappings
+have no selected proof. A supported pair without a certificate stays `UNKNOWN`.
+A refutation requires a legal entry and a checked violation. Strict replay
+recovers the [comparison contract](phase210/profiles.md) from both captures.
+The report gives the profile, entry assumptions, observations, direction,
+claim scope and certificate binding. A v1 comparison needs fresh verification.
+
 ## Verify a rewrite
 
 Build once from this checkout. The standalone commands require the pinned Lean

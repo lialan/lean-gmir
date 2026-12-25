@@ -541,9 +541,17 @@ def admissible(contract):
     return sorted((width(inputs[k]["type"]), location(inputs[k]["location"])) for k in slots)
 
 
+def check_entry(lines, contract):
+    if contract is not None:
+        rows = [x["definedInputs"] for x in lines if x.keys() == {"definedInputs"}]
+        if len(rows) != 1 or canonical(rows[0]) != canonical(admissible(contract)):
+            raise Rejected("Lean read a different entry contract")
+
+
 def lean_entry(contract, witness=None):
     pairs = lean_list(f"({w}, {i})" for w, i in admissible(contract))
-    lines = [f"def inputs : EntryContract := ⟨{pairs}⟩"]
+    lines = [f"def inputs : EntryContract := ⟨{pairs}⟩",
+             'open Lean in #eval IO.println (Json.mkObj [("definedInputs", toJson inputs.defined)]).compress']
     if witness is not None:
         lines.append(f"theorem legal : EntryContract.Holds inputs (entryRegs {witness}) := "
                      f"EntryContract.of_entryRegs inputs (xs := {witness}) (by decide +kernel)")
@@ -1018,6 +1026,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         require(type(term) is dict and term.keys() == {"inputs", "facts"} and type(term["facts"]) is list
                 and len(term["facts"]) == count, "composition.termination")
         require(term["inputs"] == [list(x) for x in ins], "composition.termination.inputs")
+        out.extend(lean_entry(contract))
         given = lean_list(f"({w}, {i})" for w, i in ins)
         out.append(f"def T : Nat → TermFacts := {region_reads.by_block(map(lean_facts, term['facts']), '{}')}")
         out.append(f"theorem total : old.Total new (DefinedOn {given}) := "
@@ -1249,7 +1258,7 @@ def refuted(statement):
 def check_refutation(graphs, inputs, ends, contract, *, timeout=None):
     """Let the kernel confirm that one entry state separates the two functions."""
     source, sides, theorem = render_refutation(graphs, inputs, ends, contract)
-    return audited(source, sides, timeout, theorem, "Lean did not confirm the counterexample: ")
+    return audited(source, sides, timeout, theorem, "Lean did not confirm the counterexample: ", contract)
 
 
 class Rejected(Exception):
@@ -1279,7 +1288,7 @@ def run_lean(source, timeout):
 def check(doc, graphs, certificates, *, timeout=600, contract=None):
     """Render, run Lean and compare the echo. Return the checked facts."""
     source, sides, theorem = render(doc, graphs, certificates, contract=contract)
-    return audited(source, sides, timeout, theorem, "Lean rejected the composition: ")
+    return audited(source, sides, timeout, theorem, "Lean rejected the composition: ", contract)
 
 
 def check_compiled(doc, graphs, certificates, *, timeout=600, contract=None):
@@ -1289,6 +1298,7 @@ def check_compiled(doc, graphs, certificates, *, timeout=600, contract=None):
     if run.returncode:
         raise Rejected("the compiled checker rejected the composition: " + brief(run.stdout))
     lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+    check_entry(lines, contract)
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     axioms = [x for x in lines if x.keys() == {"compiled"}]
     if len(echo) != 1 or len(axioms) != 1 or any(
@@ -1303,16 +1313,17 @@ def brief(output):
     return "\n".join(errors)[:800] + "\n" + output[:800]
 
 
-def audited(source, sides, timeout, theorem, message):
+def audited(source, sides, timeout, theorem, message, contract=None):
     run, elapsed = run_lean(source, timeout)
     if run.returncode:
         raise Rejected(message + brief(run.stdout))
-    return accepted(run.stdout, source, sides, theorem, elapsed)
+    return accepted(run.stdout, source, sides, theorem, elapsed, contract)
 
 
-def accepted(output, source, sides, theorem, elapsed):
+def accepted(output, source, sides, theorem, elapsed, contract=None):
     """Compare the program echo and the axiom report of a Lean run. Return the checked facts."""
     lines = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
+    check_entry(lines, contract)
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     audit = [x for x in lines if x.keys() == {"composed"}]
     if len(echo) != 1 or len(audit) != 1:

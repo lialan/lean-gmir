@@ -32,6 +32,7 @@
         "origin": {
          "enum": [
           "physicalLiveIn",
+          "incomingFrame",
           "virtualLiveIn",
           "synthetic"
          ]

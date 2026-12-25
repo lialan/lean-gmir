@@ -63,11 +63,29 @@ class Names(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(code, 0, error)
                 rows, where = self.found[name]
+                if any(x["origin"] == "physicalLiveIn" for x in rows[name]["entry"]["inputs"]):
+                    claim = [*claim, "entry:gmir-entry-v2"]
                 self.assertEqual((rows[name]["status"], rows[name]["assumptions"]), (verdict, claim))
                 self.assertEqual(rows[name]["function"]["assumptions"], claim)
                 again, = answer["manifests"]
                 self.assertEqual((again["function"]["status"], again["function"]["assumptions"]), (verdict, claim))
                 self.assertEqual(loads((where[name] / "contract.json").read_bytes()).get("placement"), stated)
+
+    def test_resealed_placed_inputs(self):
+        from test_entry_contract import reject_inputs
+        import legal_mir
+        name = "frame_offsets"
+        sides = []
+        for lines in object_cases.build()[name][:2]:
+            lines[-1:-1] = ["%90:_(i32) = COPY $vgpr9", "$vgpr9 = COPY %90(i32)"]
+            lines[-1] += ", implicit $vgpr9"
+            text = object_cases.module({name: lines})
+            self.assertIsNone(legal_mir.errors(fx.LLC, text))
+            sides.append(text)
+        rows, paths = diff(self.root, "placed-input", sides)
+        self.assertEqual(rows[name]["status"], "REFUTED")
+        self.assertEqual(replay(self.root / "placed-input")[0], 0)
+        reject_inputs(self, paths[name])
 
     def test_other_names_are_rejected(self):
         """The digests of each forged directory are correct. Strict replay makes the names again from the MIR."""
@@ -164,12 +182,12 @@ class Pressure(unittest.TestCase):
             for (count, first), (row, made, (code, answer, error)) in zip(jobs, each(run, jobs)):
                 with self.subTest(count=count, first=first):
                     self.assertEqual(code, 0, error)
-                    self.assertEqual((made["placement"], row["assumptions"]), ([FRAME], [FRAME]))
+                    self.assertEqual((made["placement"], row["assumptions"]), ([FRAME], [FRAME, "entry:gmir-entry-v2"]))
                     self.assertIn(row["status"], ("UNKNOWN", "PROVED"))
                     claim, = answer["manifests"]
                     self.assertEqual(bool(claim.get("function")), row["status"] == "PROVED")
                     if row["status"] == "PROVED":
-                        self.assertEqual(claim["function"]["assumptions"], [FRAME])
+                        self.assertEqual(claim["function"]["assumptions"], [FRAME, "entry:gmir-entry-v2"])
 
 
 if __name__ == "__main__":

@@ -18,11 +18,15 @@ from test_region_repairs import case_of
 from test_region_replay import edit, rebuild, reseal
 from test_regions import RETURN, gmir
 
-LLC = os.environ.get("GMIR_PROFILE_LLC", fx.LLC)
+LLC = os.environ.get("GMIR_TEST_PROFILE_LLC", fx.LLC)
 
 
 def setUpModule():
     fx.real_library_checks()
+    if os.getenv("GMIR_LONG") or os.getenv("GITHUB_ACTIONS"):
+        header = Path(LLC).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
+        if not os.environ.get("GMIR_TEST_PROFILE_LLC") or "37a1706d0eac1774701a0a44d9fb4fa542f56fde" not in header.read_text():
+            raise AssertionError("GMIR_TEST_PROFILE_LLC must be the pinned LLVM build")
 
 
 def read(path):
@@ -95,6 +99,24 @@ class Profiles(unittest.TestCase):
         with self.assertRaisesRegex(proof.Rejected, "contract.target"):
             region_replay.strict(forged)
 
+        changes = {
+            "version": lambda d: d["source"]["semantics"].update(version="unreviewed"),
+            "origin": lambda d: d["entry"]["inputs"][0].update(origin="virtualLiveIn"),
+            "admissible": lambda d: d["admissible"]["and"].clear(),
+            "machines": lambda d: d["machines"]["old"].update(abi="other"),
+            "exit": lambda d: d["observations"][0].update(exit=99),
+        }
+        for key in ("semanticProfile", "entryPolicy", "registerMapping", "observationPolicy", "memoryModel"):
+            changes[key] = lambda d, k=key: d.update({k: "unreviewed"})
+        for key, change in changes.items():
+            with self.subTest(field=key):
+                path = shutil.copytree(original.parent, original.parent.parent / key)
+                edit(path, "contract.json", change)
+                rebuild(path)
+                self.assertNotEqual(digest(contract), read(path / "manifest.json")["contractHash"])
+                with self.assertRaises(proof.Rejected):
+                    region_replay.strict(path)
+
         legacy = shutil.copytree(original.parent, original.parent.parent / "legacy")
 
         def downgrade(doc):
@@ -146,6 +168,20 @@ class Profiles(unittest.TestCase):
             _, row, _ = self.compare(name, "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
             self.assertEqual(row["status"], "NO_COMPARABLE_GMIR")
             self.assertIn(name, row["reason"])
+        for name, changed in (
+            ("failed", after.replace("failedISel:      false", "failedISel:      true")),
+            ("nonssa", after.replace("isSSA:           true", "isSSA:           false")),
+            ("selected", after.replace("legalized:       false", "legalized:       true")
+                              .replace("regBankSelected: false", "regBankSelected: true")
+                              .replace("selected:        false", "selected:        true")),
+        ):
+            right.write_text(changed)
+            _, row, report = self.compare(name, "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
+            self.assertEqual(row["status"], "UNSUPPORTED")
+            self.assertTrue(row["reason"])
+            self.assertEqual(report["summary"]["discovered"], 1)
+            self.assertEqual(report["summary"]["unsupported"], 1)
+            self.assertEqual(report["summary"]["attempted"], 0)
         with self.assertRaisesRegex(RegionError, "expected two representations"):
             profiles.resolve([], False, "machine")
 
@@ -172,6 +208,8 @@ class Profiles(unittest.TestCase):
                          self.claim(out, changed, "REFUTED")["semanticProfile"])
 
     def test_cache_dependencies(self):
+        import region_memory
+        self.assertEqual(profiles.MEMORY, region_memory.PROFILE[1:])
         contract = case_of(pair()).contract
         for field in ("source", "admissible", "observations", "machines", "registerMapping", "memoryModel"):
             changed = copy.deepcopy(contract)

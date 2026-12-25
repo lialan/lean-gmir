@@ -1,7 +1,7 @@
 # Phase 2.10.5 · Register add on one gfx1250 wave
 
 Stage F integrates the Machine proofs at trunk
-`46559b6a3a8346329d2f376d517ccc43d2e6aedf`. The [ledger](ledger-F.json)
+`46559b6a3a8346329d2f376d517ccc43d2e6aedf`. The [ledger](ledger.json)
 records the scope and the [production tests](../../tests/test_selected.py)
 give the expected results. CI pending.
 
@@ -24,7 +24,7 @@ COPYs. Temporary IDs are local to each snapshot. The machine may also
 write one returned cell using a tied `V_WRITELANE_B32` or assign SCC with
 `S_CMP_EQ_U32` before returning. Only inline scalar constants and a Wave32
 lane index are supported. There are no operand expansions. Unknown effects,
-memory instructions, flags, ambiguous mappings, undef operands, virtual
+memory instructions, unsupported flags, ambiguous mappings, undef operands, virtual
 live-ins and any other instruction form yield `UNSUPPORTED` with the gap.
 
 Both snapshots must specify little-endian amdgcn-amd-amdhsa and gfx1250.
@@ -57,7 +57,14 @@ PC offsets of a later layout follows.
 `BoundaryBlock/v1` records every line and both COPY maps. Its resolved
 code lists destination, lhs and rhs, optionally followed by the two
 comparison constants or the write register, constant and lane.
-The search uses equality after COPY resolution or an exact bit-vector
+Revision 2 binds the result temporary, its return COPY and source flags.
+The rename theorem relates distinct SSA definitions and their uses. Operand
+exchange is justified by add commutativity. The GMIR source may carry
+`nsw`, `nuw` or both. A defined flagged result equals the machine sum,
+while an overflowing result permits the machine bits. A flagged source
+without an applicable theorem returns `UNKNOWN`. An incoming destination
+that supplies only inactive cells has origin `incomingFrame`.
+The search uses these theorems or an exact bit-vector
 separation constraint. A missing proof or an unconfirmed model leaves
 `UNKNOWN`. The kernel checks the positive function proposition or its
 negation at a legal witness. Strict replay reconstructs both blocks and
@@ -86,7 +93,9 @@ The expected correspondence is
 
 The plan's `v_add_u32` denotes the no-carry form. There is no implicit definition.
 The ABI for this instruction is explicit in [Add.lean](../../tests/machine/Add.lean).
-The LLVM capture tests the correspondence to that ABI. The independent ISA check covers the emitted e32 word. The selected
+The LLVM capture tests the correspondence to that ABI. The root GMIR library imports the machine bridge. The isolated ISA test
+proves agreement for every register triple given the decoded instruction
+predicate, and proves that predicate for the emitted e32 word. The selected
 function theorem uses the registered semantics for the unclamped SSA form.
 It does not verify the allocator or the compiler.
 

@@ -719,6 +719,10 @@ class Production(Verdicts, unittest.TestCase):
     def test_29c07(self):
         self.item("29C07")
 
+    def test_resealed_fp_inputs(self):
+        from test_entry_contract import reject_inputs
+        reject_inputs(self, self.evidence("twice_bf16"))
+
     def test_each_refutation_has_a_state(self):
         """The refutation of two roundings excludes each execution of the source."""
         for name in ("round_twice_f16", "round_once_bf16", "twice_bf16"):

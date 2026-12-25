@@ -154,6 +154,7 @@ class Case:
         self.plan = None
         self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
         self.unchanged = False
+        self.requested = requested
         self.selected = selected or requested in profiles.SELECTED
         try:
             self.prepare(requested)
@@ -241,7 +242,7 @@ class Case:
         self.rows, self.joined = [], set()
         if not self.planner:
             return
-        self.answers = answers.setdefault(self.contract["entryPolicy"], {})
+        self.answers = answers.setdefault(profile_key(self.contract), {})
         failures = self.planner.closed.failures
         records = []
         with self.clock("binding_ms"):
@@ -958,7 +959,7 @@ class Case:
             scope="Function" if self.composed or self.refuted else "ValueSlice" if self.rows else None,
             coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows))
         if not self.planner:
-            return dict(item, gaps=[dict(name=self.reason)])
+            return dict(item, requestedProfile=self.requested, gaps=[dict(name=reason or self.reason)])
         sizes = [len(g.instrs) for g in (self.old, self.new)]
         keys = {r["statementKey"] for r in self.rows if r["id"] in self.texts_of}
         done = {r["statementKey"] for r in self.rows if r["id"] in self.texts_of and
@@ -1017,6 +1018,13 @@ class Case:
             for row in self.attempts:
                 out.write(canonical(schema.check(row, "AttemptLog/v2")) + b"\n")
         return digest(record)
+
+
+def profile_key(request):
+    """Share a universal local statement only inside the same comparison semantics."""
+    return request["entryPolicy"], digest({k: request[k] for k in (
+        "semanticProfile", "source", "target", "machines", "registerMapping", "memoryModel",
+        "observationPolicy", "executionScope", "conclusion", "direction")})
 
 
 def local_premises(text, policy, domains):
@@ -1102,7 +1110,7 @@ class Batch:
         """Prove the statements that have no answer yet. `kind` names the row of the counts in `rewrites`."""
         groups = {}
         for case, text in requests:
-            groups.setdefault(case.contract["entryPolicy"], []).append((case, text))
+            groups.setdefault(profile_key(case.contract), []).append((case, text))
         fresh = set()
         for policy, group in groups.items():
             fresh.update(self.prove_group(group, kind, self.answers.setdefault(policy, {})))
@@ -1177,7 +1185,7 @@ class Batch:
         groups = {}
         for case, *_ in self.cases:
             if case.planner:
-                groups.setdefault(case.contract["entryPolicy"], []).append(case)
+                groups.setdefault(profile_key(case.contract), []).append(case)
         if self.leaves or not groups:
             groups[None] = []
         local, submitted = [], set()
@@ -1200,7 +1208,7 @@ class Batch:
         with self.clock("cache_ms"):
             # The same universal statement can be checked once for several instances.
             # A cache hit must match every requesting contract, including its premises.
-            premises = {t: local_premises(t, policy, domains[t]) for t in owners}
+            premises = {t: local_premises(t, policy[0], domains[t]) for t in owners}
             keys = {t: digest(dict(statement=case.key(rid), premises=premises[t]))
                     for t, (case, rid) in owners.items()}
             for text in sorted(owners, key=lambda t: (keys[t], t)):
@@ -1216,7 +1224,7 @@ class Batch:
                 rows = verify_batch(self.directory, texts, {}, known=known,
                                     submitted=submitted, equiv=self.equiv, explain=self.explain,
                                     reverse_diagnostics=self.reverse_diagnostics,
-                                    regions=not leaves) if texts else []
+                                    regions=not self.leaves) if texts else []
             self.answers[policy] = dict(zip(texts, rows, strict=True))
             for text, answer in self.answers[policy].items():
                 if answer.get("certificate"):
@@ -1297,7 +1305,8 @@ class Batch:
         """Report fields that describe the whole command."""
         rows = list(rows)
         changed = [r for r in rows if r["status"] not in ("NO_GMIR_CHANGE", "NO_COMPARABLE_GMIR")]
-        good = sum((bool(r.get("regions")) or r.get("scope") == "Function")
+        good = sum((bool(r.get("regions")) or r.get("scope") == "Function" and
+                    r.get("semanticProfile") in ("machine-v1", "gmir-to-machine-v1"))
                    and r["status"] not in ("UNSUPPORTED", "INVALID_INPUT") for r in changed)
         regions = [x for r in rows for x in r.get("regions") or ()]
         # A stored library check of a test run is not a check. Other runs do not have this field.

@@ -43,7 +43,7 @@ from region_cycle import Transfer, read
 from region_compose import literal, reads as operands
 from region_float import is_fp
 from region_core import evidence
-from region_core.canon import digest, expand
+from region_core.canon import RegionError, digest, expand
 from region_core.contract import REFINES
 from region_core.exec import POISON
 from region_plan import constant_result
@@ -955,7 +955,10 @@ def search(graphs, request, records=(), contexts=(), sides=None):
                 raise failed
             try:
                 doc = planner.document(carry, rooted)
-                doc["edgeProofs"] = region_edges.obligations(planner.old, planner.new)
+                try:
+                    doc["edgeProofs"] = region_edges.obligations(planner.old, planner.new)
+                except RegionError as exc:
+                    raise Failure(str(exc)) from exc
                 return doc
             except Failure as exc:
                 failed = exc

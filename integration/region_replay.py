@@ -21,7 +21,7 @@ import region_program
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
-from region_core import contract, evidence, profiles, schema
+from region_core import contract, evidence, profiles, schema, storage
 from region_core.contract import observes_memory
 from region_core.graph.model import Graph, content_digest
 from worker import HEADER, evaluate_for, run_tree
@@ -49,6 +49,27 @@ def raw_record(function, graph):
     return describe
 
 
+def entry_origins(function, graph, arch):
+    """Check physical reads against the entry block, including tuples split across declarations."""
+    entry = function["blocks"][0]
+    live = entry.get("liveins", ())
+    properties = function["properties"]
+    tracked = ("TracksLiveness" in properties if isinstance(properties, list)
+               else properties.get("tracksRegLiveness") == "true")
+    # Older untracked dumps omit live-in lists. Their read-before-write set defines the interface.
+    check = "liveins" in entry or tracked
+    declared = {unit for reg in live for unit in storage.units(reg) or ()}
+    result = {}
+    for loc in graph.locations:
+        result[loc] = contract.origin(loc)
+        if check and result[loc] == "physicalLiveIn" and (arch or "").startswith(("amdgcn", "amdgpu", "r600")):
+            reg, _ = storage.view(loc)
+            units = storage.units(reg)
+            if reg not in live and not (units and units <= declared):
+                result[loc] = None
+    return result
+
+
 def project(text, name, side, compiler=None, other=None, revision=None):
     """Parse one snapshot and build the profile and the graph of one function.
 
@@ -66,7 +87,9 @@ def project(text, name, side, compiler=None, other=None, revision=None):
     for family in families.FAMILIES:
         if family.project:
             graph = family.project(graph, source)
-    return function, profile, Graph(derived(graph, keys))
+    projected = Graph(derived(graph, keys))
+    projected.entry_origins = entry_origins(function, projected, architecture(text))
+    return function, profile, projected
 
 
 def semantic_profile(old, new):
@@ -384,7 +407,7 @@ def prepare_statement(directory, manifest):
 
 def check(directory):
     manifest = evidence.read(directory, "manifest.json", "EvidenceManifest/v1")
-    if manifest["protocols"].get("graph.new.json") == _selected.BLOCK + "#1":
+    if manifest["protocols"].get("graph.new.json") == f"{_selected.BLOCK}#{schema.load(_selected.BLOCK)[0]}":
         _, finish = _selected.prepare_evidence(Path(directory), Adapter())
         return finish([])
     return core.check(directory, Adapter())
@@ -414,7 +437,7 @@ def replay_directory(directory):
             elif manifest.get("contractHash") is None:
                 check_unbound(path, manifest)
                 row.update(status="NO_EVIDENCE", reason="no region evidence was produced")
-            elif manifest["protocols"].get("graph.new.json") == _selected.BLOCK + "#1":
+            elif manifest["protocols"].get("graph.new.json") == f"{_selected.BLOCK}#{schema.load(_selected.BLOCK)[0]}":
                 work.append((row, *_selected.prepare_evidence(path, adapter)))
             else:
                 work.append((row, *core.prepare(path, adapter)))

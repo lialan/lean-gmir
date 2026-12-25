@@ -1,0 +1,18 @@
+{
+  "trunk": "5edee96e850e054964a4fd222a1f4f6e7f57a612",
+  "product": {
+    "AMDGCN.lean": "d9e558251802087588c930cf2046f9e55a3e465f",
+    "GMIR.lean": "75c9e1a2069b8ec3be6afff691f05b3d3afaf412",
+    "GMIR": "e1d517cd0dfd41273dcf9577989d83de1f3e991a",
+    "Main.lean": "8721255e60ea734eb1070892100966c9ab169776",
+    "MainCore.lean": "cfc52a412667b62878930ed602549d4f12c88bb0",
+    "integration": "f36a75d5b10ddb6324b405ae95ab50125a766d8c",
+    "lake-manifest.json": "b6b58a22d2441d17c17449d0e40487ca2f1e188a",
+    "lakefile.toml": "f22773ede4575c3bb29eb10658e5abfb0acac423",
+    "lean-toolchain": "27eb7cb9b55fe3ff08f63f01d77c471703db8820",
+    "tests/Registry.lean": "05dae927d28f067f740ec9e0fe7506f745e16928",
+    "tests/Trust.lean": "c2d4a0645ed53be52cc89cf1c75ba7e205bd5e85",
+    "region-core": "fffe2113b6e68b073e922e315a78712e2d90c009"
+  },
+  "corpus": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486"
+}

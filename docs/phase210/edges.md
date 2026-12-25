@@ -81,7 +81,7 @@ PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest test_edge_contra
 | Single block, diamond with PHI, counting loop, sequential store loop | PROVED with strict replay |
 | Swapped predecessor values | REFUTED |
 | Introducing signed overflow, or replacing zero by XOR of a possibly poison value with itself | REFUTED at the defined input `0x7fffffff`. Adding 1 with nsw gives poison in bb.1 even after AND with 255. |
-| Different masks on an unreachable arm | No function refutation |
+| Different masks on an unreachable arm | Function proof |
 | Missing latch proof or another predecessor's PHI | Reject composition or replay even after resealing |
 | Whole blocks and instruction cuts | Same program digests and same restricted function proposition |
 | Different given count, contract domain, policy or module premises | Cache miss |
@@ -100,3 +100,10 @@ The compatible Lean 4.37.0 references are lean-rj-arith
 `df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5`. E reuses the existing arithmetic,
 memory and ISA semantics without a package dependency. No corpus counts or
 inventory rows change. CI pending.
+
+For an exit duty, `blocks` lists predecessors that leave the loop.
+The successor and the true or false slot belong to the transfer. An inverted
+guard can exchange slots even with one common destination. An unconnected
+local certificate supplies no transfer. The chunk `.premises` file names the
+domain, source and import keys already hashed into the cache key. It detects
+missing or altered records. It adds no new premise to a theorem.

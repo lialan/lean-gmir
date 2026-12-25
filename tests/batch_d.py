@@ -126,7 +126,18 @@ def report(root, identity, jobs, baseline):
                       statistics.pvariance(times) if len(times) > 1 else "N/A", "peak KiB", max(r["peakKB"] for r in group))
 
 
-def compare_batch(previous, current):
+def restricted(theorem):
+    """Translate only the old directed proposition, preserving its program kind, polarity and operands."""
+    for name in ("Refines", "RefinesInRange", "RefutedInRange"):
+        for space in ("Composition", "Refutation"):
+            operands = f" {space}.old {space}.new"
+            ending = f".{name}" + operands
+            if theorem.endswith(ending):
+                return theorem.removesuffix(ending) + f".{name}On{operands} (GMIR.EntryContract.Holds {space}.inputs)"
+    return theorem
+
+
+def compare_batch(previous, current, *, migration=False, logs=True):
     """A solver can give a different certified model of the same failed refinement."""
     previous, current = (dict(d, cases={n: dict(x) for n, x in d["cases"].items()}) for d in (previous, current))
     for name, old in previous["cases"].items():
@@ -142,14 +153,16 @@ def compare_batch(previous, current):
                     row["lanes"] = row["lanes"]["wrong"]
                 if ".RefutedInRange " in row["theorem"] or ".RefutedInRangeOn " in row["theorem"]:
                     row["theorem"] = row["theorem"].partition(" (GMIR.entryRegs ")[0]
-    return batch_results.faults(previous, current, True)
+        if migration and old.get("theorem") and old.get("scope") == "Function":
+            old["theorem"] = restricted(old["theorem"])
+    return batch_results.faults(previous, current, logs)
 
 
 def close(root):
     doc = load(form_index.INVENTORY)
     for b in form_evidence.BATCHES:
         record = load(root / f"batch-{b}.json")
-        if wrong := compare_batch(load(Path(f"docs/phase27/batch-{b}.json")), record):
+        if wrong := compare_batch(load(Path(f"docs/phase27/batch-{b}.json")), record, migration=True):
             sys.exit("\n".join(wrong))
         if not all(x["state"] == "PASS" for x in record["ledger"].values()):
             sys.exit(f"batch {b} has an unconfirmed test or theorem")

@@ -17,7 +17,7 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | --- | --- | --- |
 | `integration/region_memory_search.compose` | a, f | After the ordinary search fails, apply the vector-to-word theorem to the reconstructed programs. |
 | `integration/families/_packing.plan` | f | Check store shapes, sizes, alignment, address space, return and access expansion. |
-| `_packing.lane_proofs` and its `resolve`, `binary`, `literal` helpers | a, f | Follow def-use, width, mask and shift constants. Only a required entry slot or a freeze supplies defined bits. |
+| `_packing.operands`, `_packing.lane_proofs` and its `resolve`, `binary`, `literal` helpers | a, f | Follow def-use, width, mask and shift constants. Only a required entry slot or a freeze supplies defined bits. |
 | `_packing.document`, `_packing.render` | a, f | Rebuild a single complete step. Lean checks both instruction prefixes, each target choice and all observable bytes. |
 
 The existing exact symbolic memory solver finds refutation candidates.

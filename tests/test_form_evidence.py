@@ -107,7 +107,7 @@ class Changed(unittest.TestCase):
     def test_the_refutation_may_change_its_input_but_must_keep_its_claim(self):
         import batch_d
         theorem = "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs [(32, 0, 1)])"
-        row = dict(status="REFUTED", theorem=theorem, inputs={"$vgpr0": 1}, direction="new_refines_old")
+        row = dict(scope="Function", status="REFUTED", theorem=theorem, inputs={"$vgpr0": 1}, direction="new_refines_old")
         old = dict(ledger={"27B01": dict(state="PASS")}, cases={"f": row})
         new = copy.deepcopy(old)
         new["cases"]["f"].update(inputs={"$vgpr0": 2}, theorem=theorem.replace(", 1)", ", 2)"))
@@ -116,6 +116,12 @@ class Changed(unittest.TestCase):
             changed = copy.deepcopy(new)
             changed["cases"]["f"][field] = value
             self.assertTrue(batch_d.compare_batch(old, changed))
+        migrated = copy.deepcopy(new)
+        migrated["cases"]["f"]["theorem"] = ("GMIR.Program.RefutedInRangeOn Refutation.old Refutation.new "
+                                               "(GMIR.EntryContract.Holds Refutation.inputs) (GMIR.entryRegs [(32, 0, 2)])")
+        self.assertFalse(batch_d.compare_batch(old, migrated, migration=True))
+        migrated["cases"]["f"]["theorem"] = migrated["cases"]["f"]["theorem"].replace("Refutation.inputs", "other")
+        self.assertTrue(batch_d.compare_batch(old, migrated, migration=True))
         new["ledger"]["27B01"]["state"] = "NOT RUN"
         self.assertTrue(batch_d.compare_batch(old, new))
         del new["cases"]["f"]

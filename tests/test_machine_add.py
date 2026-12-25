@@ -12,7 +12,6 @@ ARGS = ["-mcpu=gfx1250", "-global-isel", "-global-isel-abort=1", "-verify-machin
 RETURN = "SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2"
 
 
-@unittest.skipUnless(LLC, "set LLC to the Phase 2.8 compiler")
 class Snapshots(unittest.TestCase):
     def capture(self, stop, expected):
         mir = subprocess.check_output([LLC, *ARGS, "-stop-after=" + stop, INPUT, "-o", "-"], text=True)
@@ -24,7 +23,12 @@ class Snapshots(unittest.TestCase):
         self.assertRegex(lines[0], r"^bb\.\d+ \(%ir-block.0\):$")
         self.assertEqual(lines[1:], ["liveins: $vgpr0, $vgpr1", *expected, RETURN, "..."])
 
+    def test_isa(self):
+        from machine.isa import Isa
+        Isa("test_gfx1250").test_gfx1250()
+
     def test_add(self):
+        self.assertTrue(LLC, "requires the pinned LLC")
         self.capture("legalizer", [
             "%0:_(i32) = COPY $vgpr0",
             "%1:_(i32) = COPY $vgpr1",

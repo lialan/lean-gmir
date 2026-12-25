@@ -12,7 +12,7 @@ PINS = {
 
 class Isa(unittest.TestCase):
     def test_gfx1250(self):
-        root = Path(os.environ.get("RJ_ROOT", Path.home() / "lean-migration-4.37.0"))
+        root = Path(os.environ.get("GMIR_TEST_RJ_ROOT") or os.environ["RJ_ROOT"])
         paths = [Path(".lake/build/lib/lean").resolve()]
         for name, pin in PINS.items():
             repo = root / name

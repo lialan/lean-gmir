@@ -176,18 +176,23 @@ Each input is in a lasting test, and strict replay accepts each claim.
 ### Legalizer workloads
 
 [workloads.py](workloads.py) runs LLVM's `Legalizer` on the 17 files of the inventory that had no capture, compares each function
-and reads the results. The files have 701 functions. The table gives the Phase 2.10 C
-expectation with the same inventory and only the three packing changes applied. CI pending.
+and reads the results. The files have 701 functions. Phase 2.10 measurements are CI pending.
+The [comparison job](../../tests/test_profile_acceptance.py) writes measured counts by workload
+to `history/workloads.json` alongside all function transitions. The frozen registry gives the
+expected outcomes. None of its counts is a timing or measurement of the new product.
+
+The historical Phase 2.8 run had 81 proofs and three refutations. Strict replay matched all 84 claims.
+The historical record reader uses these Phase 2.8 counts.
 
 | Result | Functions |
 | --- | --- |
-| `PROVED` | 84 |
+| `PROVED` | 81 |
+| `REFUTED` | 3 |
 | `NO_GMIR_CHANGE` | 260 |
 | `NO_COMPARABLE_GMIR` | 32 |
 | `UNSUPPORTED` | 265 |
 | `UNKNOWN` | 60 |
 
-The historical Phase 2.8 run had 81 proofs and three refutations. Strict replay matched all 84 claims.
 Of the 409 comparable changes, 62 used only mandatory forms. All 62 were proved. The other 347 included
 19 more proofs and the three refutations. There were no local-only results or tool failures.
 

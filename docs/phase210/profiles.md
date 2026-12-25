@@ -3,7 +3,7 @@
 The stage base is `4153147ce438120a1e90705fca010c16c93646a9`.
 The [ledger](ledger.json) uses the line numbers of the 2026-12-24 assignment.
 Each data row and checkbox has one owner. Checks for A cover the GMIR pair
-below and await the driver's review and gate. [Stage F](machine.md)
+below. See the [final acceptance procedure](acceptance.md). [Stage F](machine.md)
 adds the directed `gmir-to-machine` and `machine` profiles for selected SSA MIR. The [packing cases](packing.md)
 retain their expected verdicts for C.
 
@@ -59,9 +59,27 @@ Strict replay derives the profiles, graphs and contract again from the raw
 pair, checks the files and replays the evidence independently of these caches.
 It refuses a v1 comparison contract. Regenerate from the original snapshots.
 
+## Entry and evidence binding
+
+The AMDGPU adapter derives physical origins from the entry block live-ins
+and checks register units for tuple views. The two programs share one
+defined value until the next definition. A dependent claim names
+`entry:gmir-entry-v2`. This rule adds no facts about virtual live-ins,
+region inputs, implicit definitions, undef operands or overflow.
+Lean prints the ordered width and location pairs of the entry predicate
+alongside the programs. The checker compares them with the raw derivation.
+Replay checks both bindings before reporting a function verdict.
+
+In-memory answers separate the semantic versions and stage flags of both
+sides, machines, direction, conclusion, entry, execution, observations,
+register mapping and memory policy. A disk lookup also retains the precise
+requesting domains. Selected claims use a dedicated theorem and no generic
+local answer. The extra disk restrictions may cost hits across functions.
+The paired cold and warm study records the cost.
+
 ## Focused reproduction
 
-Use Lean 4.37.0 and set `GMIR_PROFILE_LLC` to the AMDGPU-enabled llc at
+Use Lean 4.37.0 and set `GMIR_TEST_PROFILE_LLC` to the AMDGPU-enabled llc at
 `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The tests use `LLC` when the
 override is absent. No new package is required.
 

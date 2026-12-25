@@ -56,7 +56,10 @@ class Production(unittest.TestCase):
         self.assertTrue(report["forwardOnly"])
         self.assertNotIn("reverse", row)
         self.assertEqual(row["status"], expected, row.get("reason"))
-        if expected == "UNSUPPORTED":
+        if expected in ("UNSUPPORTED", "UNKNOWN"):
+            with self.assertRaisesRegex(proof.Rejected, "no region evidence below"):
+                region_replay.strict(out)
+            self.assertEqual(row["requestedProfile"], profile)
             self.assertTrue(row["reason"])
             return row
         self.assertEqual(row["scope"], "Function")
@@ -72,6 +75,30 @@ class Production(unittest.TestCase):
             self.assertEqual(replay[key], row[key])
         return path, row
 
+    def test_capture_routes(self):
+        import gisel
+
+        before = self.root / "banked.mir"
+        before.write_text(subprocess.check_output([fx.LLC, *ARGS, "-stop-before=instruction-select",
+                                                   INPUT, "-o", "-"], text=True))
+        command = "llc -mcpu=gfx1250 -run-pass=instruction-select %s"
+        saved = fx.offline(self.root / "saved", dict(base=dict(before=self.generic, after=self.selected)))
+        for args in (("pass", before, "--llc", fx.LLC, "--run", command), ("offline", saved)):
+            out = self.root / args[0]
+            run = gmir(*args, "--output", out)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            manifest, = region_replay.strict(out)["manifests"]
+            self.assertEqual(manifest["function"]["status"], "PROVED")
+            self.assertEqual(manifest["semanticProfile"], "gmir-to-machine-v1")
+        dump = subprocess.run([fx.LLC, *ARGS, "-print-after=instruction-select", INPUT, "-o", os.devnull],
+                              text=True, capture_output=True, check=True).stderr
+        self.assertEqual(gisel.dump_functions(dump)["sum"][1], gisel.SELECTED_STAGE)
+        after = self.root / "selected.mir"
+        after.write_text(self.selected.replace("amdgcn-amd-amdhsa", "amdgcn-amd-amdpal"))
+        run = gmir("diff", before, after, "--diff-only", "--output", self.root / "diff")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("incompatible targets", run.stderr + run.stdout)
+
     def test_inactive(self):
         after = self.selected.replace(RETURN, "$vgpr2 = V_WRITELANE_B32 0, 7, $vgpr2\n    " + RETURN)
         _, row = self.compare("inactive", self.generic, after, "gmir-to-machine", "REFUTED")
@@ -79,6 +106,8 @@ class Production(unittest.TestCase):
         self.assertEqual((inputs["register"], inputs["lane"]), (2, 7))
         self.assertFalse(inputs["$exec"] & (1 << 7))
         self.assertNotEqual(inputs["$vgpr2"], 0)
+        self.assertEqual(row["entry"]["inputs"][-1]["origin"], "incomingFrame")
+        self.assertIn("incoming frame", row["assumptions"][1])
 
     def test_lowering(self):
         path, row = self.compare("lower", self.generic, self.selected, "gmir-to-machine", "PROVED")
@@ -94,6 +123,17 @@ class Production(unittest.TestCase):
             self.assertEqual(block["code"], [2, 0, 1])
         _, auto = self.compare("auto", self.generic, self.selected, "auto", "PROVED")
         self.assertEqual(auto["contractHash"], row["contractHash"])
+
+    def test_commutation_and_flags(self):
+        swapped = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %1, %0,")
+        self.compare("swap", self.selected, swapped, "machine", "PROVED")
+        self.compare("cross", self.generic, swapped, "auto", "PROVED")
+        for flags in ("nsw", "nuw", "nuw nsw"):
+            before = self.generic.replace(" = G_ADD ", f" = {flags} G_ADD ")
+            _, row = self.compare(flags, before, swapped, "auto", "PROVED")
+            self.assertIn("FlaggedLowering", row["function"]["theorem"])
+        wrong = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
+        self.compare("open", before, wrong, "auto", "UNKNOWN")
 
     def test_operand(self):
         after = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
@@ -118,6 +158,8 @@ class Production(unittest.TestCase):
         path, row = self.compare("rename", self.selected, renamed, "machine", "PROVED")
         self.assertEqual(row["semanticProfile"], "machine-v1")
         self.assertEqual(read(path / "graph.new.json")["outputs"]["$vgpr2"], "%0")
+        programs = read(path / "function.json")["programs"]
+        self.assertNotEqual(programs["old"], programs["new"])
         wrong = renamed.replace("V_ADD_U32_e64 %10, %1,", "V_ADD_U32_e64 %1, %1,")
         _, bad = self.compare("wrong", self.selected, wrong, "machine", "REFUTED")
         self.assertIn("¬ GMIR.Machine.Selected.Preserved", bad["function"]["theorem"])
@@ -170,6 +212,31 @@ class Production(unittest.TestCase):
         self.assertEqual(read(path / "manifest.json")["functionHash"], digest(forged))
         with self.assertRaisesRegex(proof.Rejected, "different selected certificate"):
             region_replay.strict(path)
+
+    def test_machine_profiles(self):
+        import shutil
+
+        original, _ = self.compare("original", self.generic, self.selected, "auto", "PROVED")
+        for field, value in (("waveSize", 64), ("isaRevision", "gfx1200"), ("abi", "alternate"),
+                             ("observationRule", dict(read(original / "profile.new.json")["observationRule"], outputs="none"))):
+            with self.subTest(field=field):
+                path = shutil.copytree(original, original.with_name(field))
+                edit(path, "profile.new.json", lambda d: d.update({field: value}))
+                profile = digest(read(path / "profile.new.json"))
+                edit(path, "graph.new.json", lambda d: d.update(profileRef=profile))
+                graph = digest(read(path / "graph.new.json"))
+                def update(doc):
+                    doc["profiles"]["new"] = profile
+                    doc["graphs"]["new"] = graph
+                    if field in doc["machines"]["new"]:
+                        doc["machines"]["new"][field] = value
+                edit(path, "contract.json", update)
+                request = read(path / "contract.json")
+                edit(path, "function.json", lambda d: d.update(contractHash=digest(request), graphs=request["graphs"],
+                                                              composition=digest(request["graphs"])))
+                reseal(path)
+                with self.assertRaises((ValueError, proof.Rejected)):
+                    region_replay.strict(path)
 
     def test_resealed_domain(self):
         path, _ = self.compare("lower", self.generic, self.selected, "gmir-to-machine", "PROVED")

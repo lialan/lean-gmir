@@ -1,5 +1,6 @@
 import GMIR.Bridge.GMIRToMachine
 import GMIR.Machine.Renaming
+import GMIR.Flags
 import Lean.Data.Json
 
 /-! A single selected SSA block at the physical COPY boundary. The importer resolves
@@ -20,11 +21,15 @@ inductive Suffix where
 structure Code where
   op : Add
   suffix : Suffix
+  result : Nat
+  copy : Nat
 
 /-- PC already names the continuation after the mapped add. The suffix belongs to
 the same block, with no further exit or branch. This is not a byte layout of MIR. -/
 def Code.run (p : Code) (s : State) : State :=
-  let t := p.op.run s
+  -- The SSA definition writes the sum to a temporary. Only its output COPY
+  -- makes the result visible. The importer rejects any unbound COPY.
+  let t := if p.copy = p.result then p.op.run s else s
   match p.suffix with
   | .done => t
   | .writeLane dst value lane =>
@@ -79,9 +84,95 @@ def Lowering (a : Add) (b : Code) : Prop :=
 def Preserved (a b : Code) : Prop :=
   RegionCore.BehaviorRefines (block a.run).nondet (block b.run).nondet id id (fun _ => True) Eq
 
-theorem lower (a : Add) : Lowering a ⟨a, .done⟩ := by
+def AddSwap (a : Add) : Add := ⟨a.dst, a.rhs, a.lhs⟩
+
+theorem commuted (a : Add) : (AddSwap a).run = a.run := by
+  funext s
+  simp [AddSwap, Add.run, BitVec.add_comm]
+
+theorem copied (a : Add) (n : Nat) : (Code.mk a .done n n).run = a.run := by
+  funext s
+  simp [Code.run]
+
+theorem lower (a : Add) (n : Nat) : Lowering a ⟨a, .done, n, n⟩ := by
   rw [Lowering, source_eq]
+  rw [copied]
   exact add_refines mapping a
+
+theorem lowerSwap (a : Add) (n : Nat) : Lowering a ⟨AddSwap a, .done, n, n⟩ := by
+  rw [Lowering, copied, commuted, source_eq]
+  exact add_refines mapping a
+
+theorem renameResult (a : Add) (k : Suffix) (i j : Nat) :
+    Preserved ⟨a, k, i, i⟩ ⟨a, k, j, j⟩ := by
+  apply (block_iff _ _ _ _ _ _).mpr
+  intro s _
+  cases k <;> simp [Code.run] <;> rfl
+
+theorem renameSwap (a : Add) (k : Suffix) (i j : Nat) :
+    Preserved ⟨a, k, i, i⟩ ⟨AddSwap a, k, j, j⟩ := by
+  apply (block_iff _ _ _ _ _ _).mpr
+  intro s _
+  cases k <;> simp [Code.run, commuted] <;> rfl
+
+inductive OverflowFlags where
+  | nsw | nuw | both
+
+def flagged (a : Add) (flags : OverflowFlags) (s : Source) : Source :=
+  let x : Expr 32 := .input (mapping.input a.lhs)
+  let y : Expr 32 := .input (mapping.input a.rhs)
+  let expr := match flags with
+    | .nsw => Flags.addNSW x y
+    | .nuw => Flags.addNUW x y
+    | .both => Flags.addBoth x y
+  { s with
+    regs := fun l => (s.regs l).set 32 mapping.result
+      (if s.control.active l then expr.eval (s.regs l).env else s.regs l 32 (mapping.input a.dst))
+    control := s.control.fallThrough }
+
+def FlaggedLowering (f : OverflowFlags) (a : Add) (b : Code) : Prop :=
+  RegionCore.BehaviorRefines (block (flagged a f)).nondet (block (observe b.run)).nondet
+    Prod.fst Prod.snd (Entry mapping) (Exit mapping a)
+
+private theorem guarded {x : Value 32} {y : Word} (c : Value 1) (h : Concretizes x y) :
+    Concretizes (requireBit c x) y := by
+  cases c with
+  | poison => trivial
+  | val b =>
+    by_cases h1 : b = 1#1
+    · simpa [requireBit, choose, h1] using h
+    · simp [requireBit, choose, h1, Concretizes]
+
+/-- A failed no-wrap check permits every result for that active lane only. -/
+theorem lowerFlags (f : OverflowFlags) (a : Add) (n : Nat) :
+    FlaggedLowering f a ⟨a, .done, n, n⟩ := by
+  rw [FlaggedLowering, copied]
+  apply (block_iff _ _ _ _ _ _).mpr
+  rintro ⟨s, t⟩ ⟨_, h⟩
+  have good := add_related mapping a h
+  change Exit mapping a (flagged a f s) (observe a.run t)
+  refine ⟨⟨?_, h.memory, congrArg Control.fallThrough h.control⟩, rfl⟩
+  intro r l
+  have cell := good.1.regs r l
+  by_cases hr : r = a.dst
+  · subst r
+    simp only [RegisterMapping.exit, ↓reduceIte, flagged, gAdd, Regs.set_same] at cell ⊢
+    by_cases active : s.control.active l = true <;> simp only [active, ↓reduceIte] at cell ⊢
+    · cases f
+      · exact guarded _ cell
+      · exact guarded _ cell
+      · exact guarded _ (guarded _ cell)
+    · exact cell
+  · simp only [RegisterMapping.exit, hr, ↓reduceIte, flagged, gAdd] at cell ⊢
+    rw [Regs.set_other _ _ _ _ _ _ (fun eq => mapping.fresh r eq.2)] at cell ⊢
+    exact cell
+
+theorem lowerFlagsSwap (f : OverflowFlags) (a : Add) (n : Nat) :
+    FlaggedLowering f a ⟨AddSwap a, .done, n, n⟩ := by
+  have h := lowerFlags f a n
+  rw [FlaggedLowering, copied] at h
+  rw [FlaggedLowering, copied, commuted]
+  exact h
 
 theorem preserve (a : Code) : Preserved a a :=
   (block_iff _ _ _ _ _ _).mpr fun _ _ => rfl
@@ -122,7 +213,7 @@ theorem wrong (a b : Code) (w : Witness) (h : Separates a b w) : ¬ Preserved a 
 
 /-- The source observation has no poison at any physical location. Hence a
 difference in a concrete cell really separates the two related executions. -/
-theorem wrongLowering (a : Add) (b : Code) (w : Witness) (h : Separates ⟨a, .done⟩ b w) :
+theorem wrongLowering (a : Add) (b : Code) (w : Witness) (h : Separates ⟨a, .done, 0, 0⟩ b w) :
     ¬ Lowering a b := by
   rw [Lowering, source_eq]
   intro ok
@@ -144,11 +235,11 @@ theorem wrongLowering (a : Add) (b : Code) (w : Witness) (h : Separates ⟨a, .d
       exact Eq.trans (Eq.symm orig) cell
   have ctrl : (a.run w.state).control = (b.run w.state).control :=
     good.1.control.symm.trans bad.1.control
-  simp [Separates, Witness.read, show (Code.mk a .done).run w.state = a.run w.state from rfl,
+  simp [Separates, Witness.read, show (Code.mk a .done 0 0).run w.state = a.run w.state by simp [Code.run],
     same, ctrl] at h
 
 def Code.json (p : Code) : Lean.Json :=
-  Lean.toJson ([p.op.dst.val, p.op.lhs.val, p.op.rhs.val] ++ match p.suffix with
+  Lean.toJson ([p.result, p.copy, p.op.dst.val, p.op.lhs.val, p.op.rhs.val] ++ match p.suffix with
     | .done => []
     | .writeLane r x l => [r.val, x.toNat, l.val]
     | .compare x y => [x.toNat, y.toNat])

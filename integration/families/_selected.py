@@ -5,6 +5,7 @@ import re
 BLOCK = "BoundaryBlock/v1"
 ASSUMPTIONS = [
     "ordinary physical live-ins have arbitrary defined bits shared until redefinition",
+    "incoming frame cells have shared defined bits preserved on inactive hardware lanes",
     "one ready gfx1250 Wave32, bank zero, full allocation, EXEC covered by the VGPR write mask",
     "no external writes or observations of intermediate states",
 ]
@@ -61,6 +62,13 @@ def decode(lines, selected):
                 require(reg in live and m[1] not in inputs, "invalid entry COPY mapping: " + line)
                 inputs[m[1]] = reg
                 continue
+            flags = []
+            if not selected:
+                m = re.fullmatch(SSA + ty + r" = ((?:(?:nsw|nuw) )+)G_ADD (.+)", line)
+                if m:
+                    flags = m[2].split()
+                    require(len(flags) == len(set(flags)), "duplicate overflow flag")
+                    line = line.replace(" = " + m[2], " = ", 1)
             m = re.fullmatch(SSA + ty + r" = (\w+) (.+)", line)
             require(m and m[2] in ADD and (m[2] != "G_ADD") == selected,
                     "unregistered opcode or operands for stage: " + line)
@@ -78,7 +86,8 @@ def decode(lines, selected):
             tail = suffix(line, outputs)
     destinations = [r for r, v in outputs.items() if v == result]
     require(len(destinations) == 1 and len(outputs) == len(returns), "missing or ambiguous result mapping")
-    return dict(code=[destinations[0], inputs[lhs], inputs[rhs], *tail], inputs=inputs,
+    return dict(result=int(result[1:]), copy=int(outputs[destinations[0]][1:]), flags=flags,
+                code=[destinations[0], inputs[lhs], inputs[rhs], *tail], inputs=inputs,
                 outputs={f"$vgpr{r}": v for r, v in outputs.items()}, returns=returns,
                 instrs=[dict(text=line) for line in lines])
 
@@ -160,7 +169,8 @@ def prepare(texts, name, capture, requested):
     require(old["returns"] == new["returns"], "incompatible SI_RETURN locations")
     # The complete physical frame includes incoming inactive output cells.
     regs = sorted(set(old["returns"]) | set(old["inputs"].values()) | set(new["inputs"].values()))
-    inputs = [dict(slot=i, type="i32", origin="physicalLiveIn", location=f"$vgpr{r}",
+    reads = set(old["inputs"].values()) | set(new["inputs"].values())
+    inputs = [dict(slot=i, type="i32", origin="physicalLiveIn" if r in reads else "incomingFrame", location=f"$vgpr{r}",
                    **{s: f"entry/$vgpr{r}" for s in graphs}) for i, r in enumerate(regs)]
     observations = [dict(exit=0, slot=i, type="i32", **{s: dict(type="i32", loc=f"$vgpr{r}") for s in graphs})
                     for i, r in enumerate(old["returns"])]
@@ -178,14 +188,16 @@ def prepare(texts, name, capture, requested):
 @dataclass
 class Program:
     code: list
+    result: int
+    copy: int
 
     def echo(self):
-        return self.code
+        return [self.result, self.copy, *self.code]
 
     def lean(self):
         dst, lhs, rhs, *tail = self.code
         effect = {0: ".done", 2: ".compare", 3: ".writeLane"}[len(tail)]
-        return f"⟨⟨{dst}, {lhs}, {rhs}⟩, {effect}" + "".join(f" {x}" for x in tail) + "⟩"
+        return f"⟨⟨{dst}, {lhs}, {rhs}⟩, {effect}" + "".join(f" {x}" for x in tail) + f", {self.result}, {self.copy}⟩"
 
 
 def registers(request):
@@ -212,11 +224,24 @@ def check(files, inputs=None):
     from region_core.canon import digest
     request = files["contract.json"]
     cross = request["source"]["representation"]["kind"] == "gmir"
-    sides = {s: Program(files[f"graph.{s}.json"]["code"]) for s in ("old", "new")}
+    graphs = {s: files[f"graph.{s}.json"] for s in ("old", "new")}
+    sides = {s: Program(g["code"], g["result"], g["copy"]) for s, g in graphs.items()}
+    flags = graphs["old"]["flags"]
+    if flags and inputs is not None:
+        raise rp.Rejected("flagged source requires a flag-aware refutation")
     prop = "Lowering Composition.old.op Composition.new" if cross else "Preserved Composition.old Composition.new"
+    flag = "both" if len(flags) == 2 else flags[0] if flags else ""
+    if flags:
+        prop = f"FlaggedLowering .{flag} Composition.old.op Composition.new"
     claim = "GMIR.Machine.Selected." + prop
     if inputs is None:
-        proof = "lower old.op" if cross else "preserve old"
+        swap = sides["old"].code != sides["new"].code
+        if cross:
+            lemma = ("lowerFlags" if flags else "lower") + ("Swap" if swap else "")
+            proof = lemma + (f" .{flag}" if flags else "") + " old.op new.result"
+        else:
+            lemma = "renameSwap" if swap else "renameResult"
+            proof = lemma + " old.op old.suffix old.result new.result"
     else:
         prop, claim = "¬ " + prop, "¬ " + claim
         lemma = "wrongLowering old.op" if cross else "wrong old"
@@ -243,8 +268,11 @@ def decide(files, budget):
     from symbolic_bits import Limit
     codes = [files[f"graph.{s}.json"]["code"] for s in ("old", "new")]
     proof.check_library("")
-    if codes[0] == codes[1]:
+    dst, lhs, rhs, *tail = codes[0]
+    if codes[1] in (codes[0], [dst, rhs, lhs, *tail]):
         return check(files)
+    if files["graph.old.json"]["flags"]:
+        raise region_program.Rejected("no applicable theorem for this flagged source")
     try:
         inputs = symbolic_selected.query(codes, registers(files["contract.json"]), budget)
     except Limit as exc:

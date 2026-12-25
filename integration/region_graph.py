@@ -26,6 +26,7 @@ from family import Source  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read these names here.
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
 from region_core import profiles, schema  # noqa: E402
+from region_core.canon import RegionError
 from region_core.graph.model import Graph  # noqa: E402
 from region_core.storage import ALIAS, overlapping  # noqa: E402
 from target import Unknown, byte_order, describe  # noqa: E402
@@ -752,9 +753,16 @@ def flags_of(function):
                 selected="Selected" in names, failedISel="FailedISel" in names)
 
 
+def representation(function, *, selected=False):
+    try:
+        return profiles.representation(flags_of(function), selected=selected)
+    except RegionError as exc:
+        raise Unsupported(str(exc)) from exc
+
+
 def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, source=None):
     """`source` is a `family.Source`. Without it no pointer and no operation that depends on the byte order has a meaning."""
-    profiles.representation(flags_of(function))
+    representation(function)
     graph = Builder(function, side, raw_digest, profile_ref, arch).build()
     keys = {ins["id"]: ins["opKey"].split(" ")[0] for ins in graph["instrs"]}       # A hook can change the graph in place.
     for family in families.FAMILIES:
@@ -860,7 +868,7 @@ def build_profile(function, snapshot_text, name, compiler, *, selected=False):
     profile. An IR function without target attributes states that no CPU was
     selected.
     """
-    representation = profiles.representation(flags_of(function), selected=selected)
+    stage = representation(function, selected=selected)
     target, problem = embedded_target(snapshot_text)
     if target is None:
         raise Unsupported("target-unknown: " + problem)
@@ -887,7 +895,7 @@ def build_profile(function, snapshot_text, name, compiler, *, selected=False):
     return schema.check(dict(
         schema="TargetProfile/v1", revision=schema.load("TargetProfile/v1")[0],
         targetId=f"{target['triple']}/{attributes.get('target-cpu', 'unspecified')}", isaRevision=na, waveSize=wave, features=features,
-        representation=representation, abi="abstract-physical-copies",
+        representation=stage, abi="abstract-physical-copies",
         entry="physical copies at entry", observations="observationRule",
         semantics=dict(profile=HEADER["profile"], llvm=HEADER["llvm"], protocol=HEADER["protocol"]), decoder=na,
         effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],

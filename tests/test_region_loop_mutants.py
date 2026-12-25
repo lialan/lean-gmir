@@ -211,7 +211,7 @@ class LoopMutants(unittest.TestCase):
                 self.assertEqual(row["conclusion"], CONCLUSIONS[mode])
                 function = row["function"]
                 self.assertEqual((function["ends"], function["axioms"], function["assumptions"]),
-                                 (dict(old="returns", new="diverges"), AXIOMS, []))
+                                 (dict(old="returns", new="diverges"), AXIOMS, ["entry:gmir-entry-v2"]))
                 self.assertNotEqual(function["inputs"]["$sgpr0"], 0)
                 self.assertEqual(row["regionCounts"], {"REGION_PROVED": 2, "REGION_REFUTED": 1})
                 end = json.loads((evidence / "refutation.json").read_bytes())["ends"]["new"]

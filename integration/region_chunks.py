@@ -44,7 +44,7 @@ SIZE = 1 << 19  # bytes of step text in a chunk module, about. GMIR_CHUNK_BYTES 
 STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : (?:InstsSim|EachSim) (R\w+) (\S+) (\S+) (R\w+) :=")
 BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( jump_\d+)$")
 OPTIONS = f"open GMIR\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n{region_program.SEQUENTIAL}\n"
-TAIL = ("def inputs ", "theorem restricted ", "def G ", "def oldBlock_", "def newBlock_", "def old ", "def new ", "def newAligned ", "def numbers ", "def written ",
+TAIL = ("open Lean in #eval ", "def inputs ", "theorem restricted ", "def G ", "def oldBlock_", "def newBlock_", "def old ", "def new ", "def newAligned ", "def numbers ", "def written ",
         "theorem edge_", "theorem jump_", "theorem blk_", "theorem reads", "theorem topAligned ", "theorem top ", "def T ", "theorem total ", "theorem range_old ", "theorem range_new ", "theorem inRange ")
 LOCAL = "attribute [local irreducible] BlockSim InstsSim Program.Refines\n"
 EACH = LOCAL[:-1] + " EachBlock EachSim Program.RefinesInEach\n"
@@ -257,6 +257,8 @@ def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, 
                     rows[name] = dict(reused=True)
                     return
                 reason = "cache-mismatch"
+            elif any(p.exists() for p in entry.values()):
+                reason = "cache-mismatch"
             elif (cache / (own + ".text")).exists():
                 reason = "import-changed"
         left = deadline - time.monotonic()
@@ -292,7 +294,7 @@ def check_cached(doc, graphs, certificates, cache, *, timeout=600, contract=None
     with tempfile.TemporaryDirectory() as tmp:
         rows, output = build(modules, Path(tmp), Path(cache), timeout=timeout, jobs=jobs,
                              domain=profiles.cache_domain(contract) if contract is not None else "")
-    facts = region_program.accepted(output, source, sides, theorem, round(1000 * (time.monotonic() - start)))
+    facts = region_program.accepted(output, source, sides, theorem, round(1000 * (time.monotonic() - start)), contract)
     if facts["axioms"] != sorted(region_program.AXIOMS):
         raise Rejected("unexpected axiom")
     built = [n for n in modules if not rows[n]["reused"]]

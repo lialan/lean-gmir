@@ -109,6 +109,31 @@ theorem appendByte {xs : List (Value 8)} {b : Value 8} {w : Nat} {v y : Value w}
     have far : ¬ i - n < 8 := by unfold n; omega
     simp [result, high i (by omega), BitVec.getLsbD_shiftLeft, mask_bit, far]
 
+def mask {w : Nat} (rev : Bool) (v : Value w) :=
+  let m := Value.val (BitVec.ofNat w 255)
+  if rev then Op.and.eval m v else Op.and.eval v m
+
+def join {w : Nat} (rev : Bool) (x y : Value w) :=
+  if rev then Op.or.eval y x else Op.or.eval x y
+
+theorem mask_eq {w : Nat} (r : Bool) (v : Value w) :
+    mask r v = Op.and.eval v (.val (BitVec.ofNat w 255)) := by
+  cases r <;> cases v <;> simp [mask, Op.eval, band, strict, BitVec.and_comm] <;> rfl
+
+theorem startByte {b : Value 8} {w : Nat} {v : Value w} (rev : Bool)
+    (h : Lane b v) (room : 8 ≤ w) : Prefix [b] (mask rev v) := by
+  rw [mask_eq]
+  exact firstByte h room
+
+theorem nextByte {xs : List (Value 8)} {b : Value 8} {w : Nat} {v y : Value w}
+    (r s : Bool) (p : Prefix xs v) (h : Lane b y) (room : 8 * xs.length + 8 ≤ w) :
+    Prefix (xs ++ [b]) (join s v (shift (· <<< ·)
+      (mask r y) (.val (BitVec.ofNat w (8 * xs.length))))) := by
+  have eq (a b : Value w) : join s a b = Op.or.eval a b := by
+    cases s <;> cases a <;> cases b <;> simp [join, Op.eval, bor, strict, BitVec.or_comm] <;> rfl
+  rw [eq, mask_eq]
+  exact appendByte p h room
+
 private def four (a b c d : Value 32) (i : Fin 4) : Value 32 :=
   [a, b, c, d][i.val]
 
@@ -151,21 +176,23 @@ theorem Bytes.permits {xs : List (Value 8)} {w : Nat} {v : Value w}
         MemoryState.store_other _ _ _ inside]
     exact .refl _
 
-def global (addr reg align origin size : Nat) : MemoryEffect :=
-  { kind := .store, place := .space 1, aw := 64, addr, reg, align, origin, size, w := 8 * size }
+def global (space aw addr reg align origin size : Nat) : MemoryEffect :=
+  { kind := .store, place := .space space, aw, addr, reg, align, origin, size, w := 8 * size }
 
 /-- The list of lane registers fixes the size of both effects. Preserve the
     address, original alignment, range check, permissions and MIR origins. -/
 theorem refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContract}
-    (op np : List ChoiceInst) (tag : String) (addr dest reg align src dst : Nat)
+    (op np ot nt : List ChoiceInst) (tag : String) (space aw addr dest reg align src dst : Nat)
     (l : List (Nat × Nat)) (c : Option Nat) (stores : List MemoryInst)
-    (expand : ({ global addr reg align src l.length with lanes := l.length } : MemoryEffect).vector
+    (expand : ({ global space aw addr reg align src l.length with lanes := l.length } : MemoryEffect).vector
       1 l c = some stores)
-    (left : old.blocks = [⟨op.map .pure ++ stores, .ret tag []⟩])
-    (right : new.blocks = [⟨np.map .pure ++ [.access (global dest reg align dst l.length)], .ret tag []⟩])
+    (left : old.blocks = [⟨op.map .pure ++ (stores ++ ot.map .pure), .ret tag []⟩])
+    (right : new.blocks = [⟨np.map .pure ++ ([.access (global space aw dest reg align dst l.length)] ++ nt.map .pure), .ret tag []⟩])
+    (oldtail : ∀ z, ∃ v, runWith ot [] z = some v)
+    (newtail : ∀ z ns, ∃ v, runWith nt ns z = some v)
     (values : ∀ z, EntryContract.Holds D z → ∀ ns,
       ∃ s t, runWith op [] z = some s ∧ runWith np ns z = some t ∧
-        t 64 dest = s 64 addr ∧ Bytes (l.map fun p => s 8 p.2) (t (8 * l.length) reg)) :
+        t aw dest = s aw addr ∧ Bytes (l.map fun p => s 8 p.2) (t (8 * l.length) reg)) :
     old.RefinesOn C new (EntryContract.Holds D) := by
   refine TargetSim.behaviorRefines (Ms := old.machine) (Mt := new.machine) (R := MemoryObsRefines C)
     (is := MemoryProgram.init) (it := MemoryProgram.init) (A := fun z => EntryContract.Holds D z.1 ∧ C.Entry z.2)
@@ -173,25 +200,27 @@ theorem refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContrac
       rank := fun _ _ => 0, log := fun _ => rfl, answer := ?_ } fun z h => ⟨z, h.1, rfl, rfl⟩
   rintro _ _ ⟨⟨z, m⟩, h, rfl, rfl⟩
   let start := MemoryProgram.init (z, m)
-  let e := { global addr reg align src l.length with lanes := l.length }
-  let f := global dest reg align dst l.length
+  let e := { global space aw addr reg align src l.length with lanes := l.length }
+  let f := global space aw dest reg align dst l.length
   obtain ⟨s, _, hs, _⟩ := values z h []
   have before : MemoryRuns (op.map .pure) ⟨z, m⟩ (some ⟨s, m⟩) :=
     memoryRuns_pure.2 ⟨some s, runs_iff.2 ⟨[], hs⟩, rfl⟩
   have run := MemoryEffect.vector_store_runs expand rfl ⟨s, m⟩ (fun _ h => (h rfl).elim)
-  have step : ∀ r, MemoryRuns stores ⟨s, m⟩ r → old.StepTo start ((Jump.ret tag []).close r) :=
+  have step : ∀ r, MemoryRuns (stores ++ ot.map .pure) ⟨s, m⟩ r → old.StepTo start ((Jump.ret tag []).close r) :=
     fun r hr => .inr ⟨⟨_, .ret tag []⟩, r, by rw [left]; rfl, before.append hr, rfl⟩
   cases good : e.whole ⟨s, m⟩ with
   | none =>
     rw [good] at run
-    exact .inl ⟨start, ⟨0, .refl _⟩, step none ((run _).2 rfl), rfl⟩
+    exact .inl ⟨start, ⟨0, .refl _⟩, step none (((run _).2 rfl).append_none _), rfl⟩
   | some a =>
     rw [good] at run
     obtain ⟨u, hu, _⟩ := run
     let xs := l.map fun p => s 8 p.2
-    let out := m.storeLanes 0 a 1 false xs
+    let st := (Place.space space).store
+    let out := m.storeLanes st a 1 false xs
+    obtain ⟨v, hv⟩ := oldtail u
     have source : old.StepTo start (.done ⟨⟨tag, []⟩, out⟩) :=
-      step (some ⟨u, out⟩) ((hu _).2 rfl)
+      step (some ⟨v, out⟩) (((hu _).2 rfl).append (memoryRuns_pure.2 ⟨some v, runs_iff.2 ⟨[], hv⟩, rfl⟩))
     have target : ∀ r, new.StepTo start r →
         ∃ mem, r = .done ⟨⟨tag, []⟩, mem⟩ ∧ C.policy.Permits out mem := by
       intro r hr
@@ -199,7 +228,7 @@ theorem refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContrac
         reduceCtorEq, false_and, false_or, Option.some.injEq] at hr
       obtain ⟨_, result, rfl, runs, rfl⟩ := hr
       have computed : ∀ v, MemoryRuns (np.map .pure) ⟨z, m⟩ v →
-          ∃ t, v = some ⟨t, m⟩ ∧ t 64 dest = s 64 addr ∧ Bytes xs (t (8 * l.length) reg) := by
+          ∃ t, v = some ⟨t, m⟩ ∧ t aw dest = s aw addr ∧ Bytes xs (t (8 * l.length) reg) := by
         intro v hv
         obtain ⟨w, hw, rfl⟩ := memoryRuns_pure.1 hv
         obtain ⟨ns, hns⟩ := runs_iff.1 hw
@@ -214,13 +243,11 @@ theorem refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContrac
         contradiction
       obtain ⟨t, eq, same, bytes⟩ := computed _ hy
       cases eq
-      obtain ⟨_, last⟩ := last.single
-      change f.run ⟨t, m⟩ = result at last
       have cell : f.cell t = e.cell s := by
         simp only [MemoryEffect.cell, f, e, global, same]
-        cases s 64 addr <;> rfl
+        cases s aw addr <;> rfl
       have written : f.run ⟨t, m⟩ =
-          some ⟨t, m.store 0 a l.length false (t (8 * l.length) reg)⟩ := by
+          some ⟨t, m.store st a l.length false (t (8 * l.length) reg)⟩ := by
         unfold MemoryEffect.whole at good
         unfold MemoryEffect.run
         rw [cell]
@@ -228,11 +255,25 @@ theorem refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContrac
         | none => rw [hc] at good; contradiction
         | some b =>
           rw [hc] at good
-          by_cases ok : m.allows 2 1 b l.length = true <;>
+          by_cases ok : m.allows 2 space b l.length = true <;>
             simp [e, f, global, MemoryEffect.level, Place.view, Place.store, ok] at good ⊢
           exact good ▸ rfl
-      rw [← last, written]
-      have permits := bytes.permits C.policy m 0 a
+      rcases last.append_split with ⟨bad, _⟩ | ⟨w, store, tail⟩
+      · obtain ⟨_, bad⟩ := bad.single
+        change f.run ⟨t, m⟩ = none at bad
+        rw [written] at bad
+        contradiction
+      obtain ⟨_, store⟩ := store.single
+      change f.run ⟨t, m⟩ = some w at store
+      rw [written] at store
+      cases store
+      obtain ⟨res, suffixRuns, hres⟩ := memoryRuns_pure.1 tail
+      obtain ⟨ns, hns⟩ := runs_iff.1 suffixRuns
+      obtain ⟨_, ok⟩ := newtail t ns
+      rw [ok] at hns
+      subst res
+      rw [hres]
+      have permits := bytes.permits C.policy m st a
       rw [show xs.length = l.length by simp [xs]] at permits
       exact ⟨_, rfl, permits⟩
     refine .inr ⟨fun bad => ?_, fun o ho => ?_, fun _ hn => ?_⟩

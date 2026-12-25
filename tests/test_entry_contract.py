@@ -44,6 +44,19 @@ def snapshots():
         "void @noundef_input()", "void @noundef_input(ptr addrspace(3) %p, i32 noundef %x)") for k in (0, 1)]
 
 
+def reject_inputs(test, folder):
+    """Omission and explicit poison both contradict the same physical entry."""
+    request = json.loads((folder / "contract.json").read_bytes())
+    name = next(x["location"] for x in request["entry"]["inputs"] if x["origin"] == "physicalLiveIn")
+    for change in (lambda d: d["inputs"].pop(name), lambda d: d["inputs"].update({name: "poison"})):
+        with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+            forged = shutil.copytree(folder, Path(tmp) / folder.name)
+            edit(forged, "refutation.json", change)
+            reseal(forged)
+            with test.assertRaises(proof.Rejected):
+                region_replay.strict(forged)
+
+
 class Entry(unittest.TestCase):
     def test_domains(self):
         self.assertEqual(contract.origin("%v"), "virtualLiveIn")
@@ -56,6 +69,15 @@ class Entry(unittest.TestCase):
         request = case_of(snapshots(), "noundef_input").contract
         self.assertEqual(request["entry"]["inputs"][1]["old"], None)
         self.assertEqual(len(region_program.admissible(request)), 2)
+
+    def test_live_in_declarations(self):
+        from types import SimpleNamespace
+        graph = SimpleNamespace(locations=["$vgpr0"])
+        for block, props, expected in (({}, {}, "physicalLiveIn"), ({}, ["TracksLiveness"], None),
+                                       ({"liveins": ["$vgpr1"]}, {}, None),
+                                       ({"liveins": ["$vgpr0"]}, {"tracksRegLiveness": "true"}, "physicalLiveIn")):
+            function = dict(blocks=[block], properties=props)
+            self.assertEqual(region_replay.entry_origins(function, graph, "amdgcn")["$vgpr0"], expected)
 
     def test_repeated_physical_use(self):
         from test_symbolic import pair, symbolic, BUDGET
@@ -74,6 +96,8 @@ class Entry(unittest.TestCase):
     def test_batch_separates_policies_for_the_same_text(self):
         left, right = (case_of(snapshots(), "overflow") for _ in range(2))
         left.contract["entryPolicy"] = "gmir-entry-v1"
+        self.assertNotEqual(regions.profile_key(right.contract),
+                            regions.profile_key(dict(right.contract, semanticProfile=profiles.profile_name(True))))
         left.cache_domain = profiles.cache_domain(left.contract)
         text = "inputs %x:_(i32)\n%r:_(i32) = G_ADD %x, %x\nret %r\n=>\nret %x\n"
         with tempfile.TemporaryDirectory() as tmp, patch("verify.verify_batch", side_effect=[
@@ -82,8 +106,8 @@ class Entry(unittest.TestCase):
             batch.prove_texts([(left, text), (right, text), (left, text)], "context")
             batch.prove_texts([(right, text)], "context")
             self.assertEqual(verify.call_count, 2)
-            self.assertEqual(batch.answers["gmir-entry-v1"][text]["status"], "UNKNOWN")
-            self.assertEqual(batch.answers["gmir-entry-v2"][text]["status"], "PROVED")
+            self.assertEqual(batch.answers[regions.profile_key(left.contract)][text]["status"], "UNKNOWN")
+            self.assertEqual(batch.answers[regions.profile_key(right.contract)][text]["status"], "PROVED")
 
     @fx.real_library_check
     def test_function_boundary(self):

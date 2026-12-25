@@ -82,7 +82,7 @@ from region_core.contract import REFINES
 from region_core.storage import clashing
 from region_float import floating, is_fp
 from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
-                            lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
+                            check_entry, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
 from target import byte_order
 
 ACCESS = re.compile(
@@ -1104,6 +1104,10 @@ def render(doc, graphs, request, certificates=None):
     # With an operation that has a range, the claim holds in each reading of a poison operand.
     name, kind = "RefinesInRange" if ranges else "Refines", program_type(sides)
     claim = statement(memory, name, kind)
+    require(isinstance(doc.get("blocks"), list) and all(
+        isinstance(block, dict) and isinstance(block.get("steps"), list) and
+        all(isinstance(step, dict) and step.get("rule") for step in block["steps"]) for block in doc["blocks"]),
+        "memory composition steps")
     if any(step["rule"] == "packBytes" for block in doc["blocks"] for step in block["steps"]):
         from families.loads import packing
         require(not ranges, "packed store with partial operations")
@@ -1111,6 +1115,7 @@ def render(doc, graphs, request, certificates=None):
         out = ["namespace Memory", *lean_programs(sides, memory), *lean_entry(request),
                *packing.render(doc, graphs, sides, request), "end Memory"]
     else:
+        require(not (ranges and sides["old"].FLOATS), "FP memory composition with partial operations")
         head, out = proof_lines(doc, sides, memory, "Memory", certificates, bool(ranges), ranges)
         out += ["namespace Memory", *lean_entry(request),
                 f"theorem restricted : old.{name}On contract new (EntryContract.Holds inputs) := {kind}.{name}.restrict top",
@@ -1638,13 +1643,14 @@ def render_refutation(graphs, inputs, ends, witness, request):
     return "\n".join(out) + "\n", sides, memory, claim
 
 
-def checked(rendered, message, timeout):
+def checked(rendered, message, timeout, request=None):
     """Run Lean. Compare the printed programs, the printed contract and the axioms."""
     text, sides, memory, theorem = rendered
     run, elapsed = run_lean(text, timeout)
     if run.returncode:
         raise Rejected(message + brief(run.stdout))
     lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+    check_entry(lines, request)
     echo = [x for x in lines if x.keys() == {"old", "new", "contract", "stated"}]
     audit = [x for x in lines if x.keys() == {"composed"}]
     if len(echo) != 1 or len(audit) != 1:
@@ -1665,7 +1671,7 @@ def checked(rendered, message, timeout):
 
 def check(doc, graphs, request, certificates=None, *, timeout=LEAN_LIMIT):
     """The answer has the summary of the memory effects that Lean computes. A document with a summary must have this one."""
-    found = checked(render(doc, graphs, request, certificates), "Lean rejected the memory composition: ", timeout)
+    found = checked(render(doc, graphs, request, certificates), "Lean rejected the memory composition: ", timeout, request)
     if "summary" not in found or canonical(doc.get("summary", found["summary"])) != canonical(found["summary"]):
         raise Rejected("Lean computes a different summary of the memory effects")
     return found
@@ -1673,4 +1679,4 @@ def check(doc, graphs, request, certificates=None, *, timeout=LEAN_LIMIT):
 
 def check_refutation(graphs, inputs, ends, witness, request, *, timeout=LEAN_LIMIT):
     return checked(render_refutation(graphs, inputs, ends, witness, request),
-                   "Lean did not confirm the counterexample: ", timeout)
+                   "Lean did not confirm the counterexample: ", timeout, request)

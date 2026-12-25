@@ -167,7 +167,10 @@ def interface(old, new, *, conclusion=REFINES, memory=None, placement=None):
         if any(used):
             for g in (old, new):
                 require(g.locations.get(loc, ty) == ty, "entry input type " + loc)
-            inputs.append(dict(slot=len(inputs), location=loc, type=ty, origin=origin(loc),
+            origins = {g.entry_origins[loc] if hasattr(g, "entry_origins") else origin(loc)
+                       for g, reads in zip((old, new), used) if reads}
+            require(None not in origins and len(origins) == 1, "missing or conflicting live-in declaration: " + loc)
+            inputs.append(dict(slot=len(inputs), location=loc, type=ty, origin=origins.pop(),
                                old="entry/" + loc if used[0] else None, new="entry/" + loc if used[1] else None))
     require(len(old.exits) == len(new.exits), "observation exits")
     observations = []
@@ -234,6 +237,8 @@ def assumptions(contract, ends=None):
     named += [COPIED] if memory.get("copied") else []
     named += [CONSTANT] if memory.get("constantRead") else []
     named += [x for x in contract.get("placement", ()) if ends or x != RELOCATION]
+    if any(x["origin"] == "physicalLiveIn" for x in contract.get("entry", {}).get("inputs", [])):
+        named.append("entry:" + contract["entryPolicy"])
     return named + (["source-divergence-is-defined"] if ends and ends["old"]["kind"] == "diverges" else [])
 
 
