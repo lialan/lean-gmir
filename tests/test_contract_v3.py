@@ -193,7 +193,7 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 path, = out.glob("evidence/*-min32")
                 row, = region_replay.strict(path)["manifests"]
-                self.assertIsNone(row["function"])
+                self.assertEqual(row["function"]["status"], "PROVED")
                 model, = row[side]["semanticExtensions"]
                 self.assertEqual(model["id"], NAME)
 

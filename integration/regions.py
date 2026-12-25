@@ -360,9 +360,14 @@ class Case:
         return all(r["status"] == "REGION_PROVED" for r in self.rows) and \
             set(self.blocking()) <= {region_choice.REASON}
 
+    def missing_extension_contract(self):
+        return (self.old.extensions != self.contract["source"]["semanticExtensions"]
+                or self.new.extensions != self.contract["target"]["semanticExtensions"]
+                or profiles.combine((self.old.extensions, self.new.extensions)) != self.contract["semanticExtensions"])
+
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
-        if self.planner and (self.contract["semanticExtensions"] or self.old.extensions or self.new.extensions):
+        if self.planner and self.missing_extension_contract():
             return None
         if self.planner and contract.observes_memory(self.contract):
             return self.propose_memory_context()
@@ -451,8 +456,7 @@ class Case:
             return  # The dump format may have changed. Strict replay rejects each function claim here.
         if not self.planner:
             return
-        if self.contract["semanticExtensions"] or self.old.extensions or self.new.extensions:
-            # A checked local expansion does not authorize a function claim.
+        if self.missing_extension_contract():
             return
         if contract.observes_memory(self.contract):
             if not self.unchanged:
@@ -910,9 +914,7 @@ class Case:
         if blocked:
             # An instruction that depends on the FP environment has a name in the report, also on one side only.
             return "UNSUPPORTED", float_env.reported(blocked) or blocked[0]
-        if self.contract["semanticExtensions"]:
-            return "UNSUPPORTED", "missing-extension-composition"
-        if self.old.extensions or self.new.extensions:
+        if self.missing_extension_contract():
             return "UNSUPPORTED", "missing-extension-contract"
         if not states:
             return "UNKNOWN", "no changed region"

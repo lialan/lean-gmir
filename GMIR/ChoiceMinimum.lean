@@ -1,0 +1,65 @@
+import GMIR.Choice
+import GMIR.VectorLanes
+
+namespace GMIR.ChoiceProgram
+open RegionCore
+
+/-- Both executions must return, and the joint observation must disagree. -/
+def separateReturns : Step Config Obs → Step Config Obs → Prop
+  | .done a, .done b => ¬ a.refinesB b = true
+  | _, _ => False
+
+/-- A symbolic proof about every list of source coins avoids enumerating a wide
+    pick. The target coins and entry are fixed by a single solver model. -/
+theorem not_refinesOn_of_returns {p q : ChoiceProgram} {z : Regs} {A : Regs → Prop}
+    {coins : List (List Nat)} (legal : A z)
+    (bad : ∀ ns, separateReturns (p.next ns (Program.init z)) (q.follow coins (Program.init z))) :
+    ¬ p.RefinesOn q A := by
+  have all : ∀ r, p.StepTo (Program.init z) r → separateReturns r (q.follow coins (Program.init z)) := by
+    rintro r (⟨e, rfl⟩ | ⟨b, m, e, run, rfl⟩)
+    · simpa only [next, e] using bad []
+    · obtain ⟨ns, rfl⟩ := runs_iff.mp run
+      simpa only [next, e] using bad ns
+  cases ht : q.follow coins (Program.init z) with
+  | next _ | undef =>
+    have h := bad []
+    rw [ht] at h
+    cases e : p.next [] (Program.init z) <;> simp [e, separateReturns] at h
+  | done o =>
+    rw [ht] at all
+    refine not_refinesOn_of_allDone (n := 1) (t := .ret [] o) legal ?_ (follow_done ht)
+    refine ⟨all .undef, fun a h rel => all (.done a) h (Obs.refinesB_of rel.2),
+      fun d h => False.elim (all (.next d) h)⟩
+
+end GMIR.ChoiceProgram
+
+namespace GMIR
+
+/-- Exact transfer for the bit kept by the abstract signed minimum. -/
+theorem smin_sign {w : Nat} (x y : BitVec w) :
+    (if x.slt y then x else y).msb = (x.msb || y.msb) := by
+  simp only [BitVec.msb_eq_toInt, smin_toInt]
+  apply Bool.eq_iff_iff.mpr
+  simp only [Bool.or_eq_true, decide_eq_true_eq]
+  omega
+
+theorem equal_signed_bits {w : Nat} (x y : BitVec w) :
+    (Value.val x).refinesB (.val y) = true ↔ x.toInt = y.toInt := by
+  simp only [Value.refinesB, beq_iff_eq, BitVec.toInt_inj]
+
+/-- Reduce both actual programs at the candidate entry, leaving every
+    source pick symbolic. Signed minima and widening then use integer order. -/
+macro "separateMinima" : tactic => `(tactic| (
+  intro ns
+  simp (config := { maxSteps := 200000 }) only [ChoiceProgram.next, ChoiceProgram.follow,
+    Program.init, List.getElem?_cons_zero, Jump.after, Jump.exec, runWith, ChoiceInst.run,
+    Inst.exec, Expr.traps, Expr.eval, Regs.env, Regs.set, Nat.reduceEqDiff, Nat.reduceBEq,
+    ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, entryRegs, List.find?, List.headD, List.tail,
+    Bool.and_self, Bool.false_and, Bool.and_false, List.map_cons, List.map_nil, freeze,
+    Op.eval, strict, resizeVal, ChoiceProgram.separateReturns, Obs.refinesB, seenAllB,
+    Seen.refinesB, Bool.and_eq_true, equal_signed_bits]
+  all_goals simp (disch := decide) only [BitVec.toInt_signExtend_of_le, smin_toInt]
+  all_goals simp +ground
+  all_goals omega))
+
+end GMIR

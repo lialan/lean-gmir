@@ -1,8 +1,9 @@
-"""Phase 2.11 D. The checked application and the sites of its original operands."""
+"""Phase 2.11 D and F. The checked application and the sites of its original operands."""
 from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,17 +13,23 @@ import region_fixtures as fx
 import families
 import region_memory
 import region_program
+import regions
 from mir import Unsupported
 from region_replay import project
 from test_amdgpu_gmir import AFTER, BEFORE, OP
 from test_choice_production import run_texts
+from test_region_alignment import extract
+from test_region_replay import edit, reseal
 from test_region_report import replay
 from test_region_repairs import case_of
 from test_smin3 import TARGET
 
+FROZEN = {row["id"]: row for row in json.loads((fx.ROOT / "docs/phase211/cases.json").read_bytes())["cases"]
+          if row["section"] == 8}
+
 
 def body(width, case, target):
-    """F08–F13 in the notation of the freeze. Return every result in an i32 VGPR."""
+    """F02–F15 in the notation of the freeze. Return every result in an i32 VGPR."""
     ty = f"i{width}"
     lines = []
     for i, name in enumerate("abc"):
@@ -30,7 +37,13 @@ def body(width, case, target):
             lines.extend([f"%{name}32:_(i32) = COPY $vgpr{i}", f"%{name} = G_TRUNC %{name}32(i32)"])
         else:
             lines.append(f"%{name} = COPY $vgpr{i}")
-    if case != 10:
+    if case in (7, 15):
+        flag = "nsw " if case == 7 or target else ""
+        suffix = "32" if width == 16 else ""
+        lines.append(f"%sum{suffix}:_(i32) = {flag}G_ADD %a{suffix}(i32), %b{suffix}")
+        if width == 16:
+            lines.append("%sum = G_TRUNC %sum32(i32)")
+    if case in (8, 9, 11, 12, 13):
         lines.append(f"%u:vgpr_{width}({ty}) = IMPLICIT_DEF")
     if case in (9, 13):
         lines.append("%f = G_FREEZE %u")
@@ -38,10 +51,13 @@ def body(width, case, target):
         lines.append("%g = G_FREEZE %u")
 
     def minimum(out, first):
-        if target:
-            lines.append(f"%{out} = {OP} %{first}, %b, %c")
+        if case == 14 or target != (case == 2):
+            args = {3: "cab", 5: "aba", 14: "bca"}.get(case) if target else None
+            operands = ", ".join("%" + x for x in (args or [first, "b", "c"]))
+            lines.append(f"%{out} = {OP} {operands}")
         else:
-            lines.extend([f"%t{out} = G_SMIN %{first}, %b", f"%{out} = G_SMIN %t{out}, %c"])
+            op = "G_UMIN" if case == 6 else "G_SMIN"
+            lines.extend([f"%t{out} = {op} %{first}, %b", f"%{out} = {op} %t{out}, %c"])
 
     if case in (11, 12):
         bound = "b" if case == 11 else "c"
@@ -51,13 +67,18 @@ def body(width, case, target):
         minimum("r", "u")
         minimum("s", "u")
         outputs = "rs"
-    elif case == 10:
-        minimum("r", "a")
+    elif case in (4, 10):
+        if case == 4:
+            lines.append("%sum = G_ADD %a, %b")
+        minimum("r", "sum" if case == 4 else "a")
         lines.append("%s = G_XOR %r, %a")
-        outputs = "rs"
-    else:
+        outputs = "s" if case == 4 else "rs"
+    elif case in (9, 13):
         minimum("r", "g" if case == 13 and target else "f")
         outputs = "fr"
+    else:
+        minimum("r", "sum" if case in (7, 15) else "a")
+        outputs = "r"
     for k, name in enumerate(outputs):
         if width == 16:
             lines.append(f"%out{k}:_(i32) = G_SEXT %{name}(i16)")
@@ -84,7 +105,10 @@ def refusals():
 
 def snapshots():
     for target in (False, True):
-        pairs = {f"bind{case}_{w}": body(w, case, target) for w in (16, 32) for case in range(8, 14)}
+        pairs = {f"bind{case}_{w}": body(w, case, target) for w in (16, 32) for case in range(2, 16)}
+        for alias, original in (("delta", "bind3_16"), ("epsilon", "bind5_32")):
+            text = "\n".join(pairs[original])
+            pairs[alias] = fx.renumber(text, fx.permutation(text))
         pairs["same_smin3"] = body(32, 10, True)
         controls = {f"generic{int(wrong)}_{w}": control(w, wrong, target) for w in (16, 32) for wrong in (True, False)}
         for op, _, ty, lines in refusals():
@@ -132,6 +156,64 @@ class Production(unittest.TestCase):
             subprocess.run([fx.LLC, *TARGET, "-run-pass=none", "-verify-machineinstrs",
                             self.root / (side + ".mir"), "-o", os.devnull], check=True)
 
+    def claim(self, name, expected):
+        row, again = self.rows[name], self.again[name]
+        want = expected["expected"]
+        basis = {"PROVED": "function-theorem", "REFUTED": "function-refutation"}[want]
+        self.assertEqual((row["status"], row["scope"], row["basis"], row["function"]["status"]),
+                         (want, expected["scope"], basis, want))
+        self.assertEqual((again["status"], again["claim"]["status"], again["claim"]["basis"], again["function"]["status"]),
+                         (expected["strictReplay"], want, basis, want))
+        model, = row["semanticExtensions"]
+        self.assertEqual(model["operations"], [OP])
+        self.assertEqual(again["semanticExtensions"], [model])
+        if want == "REFUTED":
+            path, = self.root.glob(f"out/evidence/*-{name}")
+            ref = json.loads((path / "refutation.json").read_bytes())
+            self.assertTrue(ref["inputs"])
+            self.assertEqual(row["function"]["inputs"], ref["inputs"])
+            attempts = [json.loads(line) for line in (path / "attempts.jsonl").read_bytes().splitlines()]
+            self.assertIn(("refute", "symbolic", ref["theorem"]),
+                          [(a["strategy"], a["source"], a["detail"]) for a in attempts])
+            if expected["id"].startswith(("F12-", "F13-")):
+                self.assertTrue(ref["ends"]["old"]["every"])
+                self.assertTrue(ref["ends"]["new"]["coins"])
+
+    def test_function_claims(self):
+        """F02–F15, F17. Exclude renamed copies and the separate real captures from the counts."""
+        for w in (16, 32):
+            verdicts = []
+            for case in range(2, 16):
+                name = f"bind{case}_{w}"
+                with self.subTest(name=name):
+                    self.claim(name, FROZEN[f"F{case:02}-s{w}"])
+                    count = 2 if case in (8, 9, 10, 13) else 1
+                    self.assertEqual(len(self.rows[name]["observations"]), count)
+                    verdicts.append(self.rows[name]["status"])
+            for verdict, minimum in FROZEN["F17"]["minimum"].items():
+                self.assertGreaterEqual(verdicts.count(verdict), minimum)
+
+    def test_renamed(self):
+        for name, case in (("delta", "F03-s16"), ("epsilon", "F05-s32")):
+            with self.subTest(name=name):
+                self.claim(name, FROZEN[case])
+
+    def test_allowed_execution_is_rejected(self):
+        """Equal target picks restore the shared freeze. Check the resealed evidence in Lean."""
+        def share(ref):
+            row, = ref["ends"]["new"]["coins"]
+            row[:] = [row[0]] * len(row)
+
+        source, = self.root.glob("out/evidence/*-bind13_16")
+        with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+            path = Path(tmp)
+            shutil.copytree(source, path, dirs_exist_ok=True)
+            edit(path, "refutation.json", share)
+            reseal(path)
+            code, _, error = replay(path)
+            self.assertEqual(code, 1, error)
+            self.assertIn("Lean did not confirm the counterexample", error)
+
     def test_shared_pick_controls(self):
         """Function checks and strict replay of generic code under ComparisonContract/v3."""
         for w in (16, 32):
@@ -177,7 +259,7 @@ class Production(unittest.TestCase):
                 name = f"bind{case}_{w}"
                 with self.subTest(name=name):
                     path, = self.root.glob(f"out/evidence/*-{name}")
-                    self.assertIsNone(self.rows[name]["function"])
+                    self.assertEqual(self.rows[name]["function"]["status"], FROZEN[f"F{case:02}-s{w}"]["expected"])
                     self.assertEqual(self.again[name]["status"], "ACCEPTED")
                     graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
                     for side, program in region_program.programs(graphs).items():
@@ -218,6 +300,45 @@ class Production(unittest.TestCase):
 
 
 class Boundaries(unittest.TestCase):
+    def refused(self, number, row, diagnostic):
+        self.assertEqual(row["status"], FROZEN[f"F-B{number:02}"]["expected"])
+        self.assertIn(diagnostic, row["reason"])
+        self.assertIsNone(row["function"])
+
+    def test_refusals(self):
+        """Invalid importer controls. No LLVM pass produces these malformed profiles or instructions."""
+        for number, old, new, reason in (
+                (1, "amdgcn-amd-amdhsa", "x86_64-unknown-linux", "architecture mismatch"),
+                (2, "gfx1250", "gfx900", "required target capability unavailable"),
+                (3, "+wavefrontsize32", "+wavefrontsize64", "required target capability unavailable"),
+                (6, OP, "nsw " + OP, "flag"),
+                (7, OP + " %0, %1, %2", OP + " %0, %1, %2, implicit $vgpr0", "effect"),
+                (8, '"target-cpu"="gfx1250"', "", "no applicable target"),
+                (8, '"target-features"="+wavefrontsize32"', "", "no applicable target"),
+                (9, "selected:        false", "selected:        true", "selected MIR")):
+            with self.subTest(number=number, change=old):
+                case = case_of([BEFORE, AFTER.replace(old, new)], "min32")
+                self.assertIsNone(case.planner)
+                case.settle({})
+                self.refused(number, case.report(), reason)
+        _, row = extract([BEFORE, AFTER.replace(OP, "G_AMDGPU_UNREGISTERED")])
+        self.refused(4, row, "unmodeled-target-opcode")
+        wide = fx.module({"f": ["%0:_(i32) = COPY $vgpr0", "%1:_(i64) = G_SEXT %0(i32)",
+                                f"%2:_(i64) = {OP} %1, %1, %1", "%3:_(i32) = G_TRUNC %2(i64)",
+                                "$vgpr0 = COPY %3(i32)", "S_ENDPGM 0, implicit $vgpr0"]})
+        case = case_of([wide.replace(OP + " %1, %1, %1", "G_SMIN %1, %1"), wide])
+        case.settle({})
+        self.refused(5, case.report(), "shape")
+
+    def test_capture_refusals(self):
+        base = case_of([BEFORE, AFTER], "min32")
+        for number, compiler, reason in ((10, None, "compiler identity"), (11, {"commit": "0" * 40}, "compiler revision")):
+            with self.subTest(number=number):
+                capture = dict(base.capture, source="same-run", captureCompiler=compiler)
+                case = regions.Case(base.texts, base.name, capture, base.comparison, base.budget, regions.Clock())
+                case.settle({})
+                self.refused(number, case.report(), reason)
+
     def test_compiler(self):
         with self.assertRaisesRegex(Unsupported, "compiler revision"):
             project(AFTER, "min16", "new", revision="0" * 40)

@@ -76,6 +76,7 @@ import GMIR.WordFolds
 import GMIR.SpecialFolds
 import GMIR.Refute
 import GMIR.Choice
+import GMIR.ChoiceMinimum
 import GMIR.Total
 import GMIR.EntryContract
 import GMIR.Reading

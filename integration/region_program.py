@@ -1145,6 +1145,7 @@ def render_refutation(graphs, inputs, ends, contract):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.
+        from families.choices import minimum_proof, wide_minimum
         from region_choice import lean_choice_ends
         if contract["conclusion"] == TOTAL:
             raise Unsupported("nondeterministic-value: total correctness")
@@ -1212,7 +1213,10 @@ def render_refutation(graphs, inputs, ends, contract):
             statement = f"¬ GMIR.ChoiceProgram.RefinesOn Refutation.old Refutation.new {domain}"
             args = f"(fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)"
             proof = f"ChoiceProgram.not_refinesOn_of_refutes (z := entryRegs {lean_list(entry)}) {args}"
-            if wide_anyext(sides["old"]):
+            if wide_minimum(sides["old"], sides["new"]):
+                require(fuel == 1, "single-block source fuel")
+                proof = minimum_proof(coins)
+            elif wide_anyext(sides["old"]):
                 # An inactive extension can leave a small choice product that patterns cannot separate.
                 symbolic = f"ChoiceProgram.not_refinesOn_of_symbolic (p := old) (q := new) (z := {lean_list(entry)}) {args}"
                 proof = f"by\n  first\n  | exact {symbolic}\n  | exact {proof}"

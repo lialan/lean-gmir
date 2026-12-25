@@ -1,4 +1,4 @@
-"""Phase 2.11 A. Real, bank-selected GMIR at the function verifier boundary."""
+"""Phase 2.11 A and F. Real, bank-selected GMIR at the function verifier boundary."""
 import hashlib
 import json
 import os
@@ -9,6 +9,7 @@ import unittest
 
 import region_fixtures as fx
 import region_graph
+from test_region_report import replay
 from test_regions import gmir
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/phase211-smin3"
@@ -33,14 +34,19 @@ class Baseline(unittest.TestCase):
                 self.assertEqual(run.count(f":vgpr(i{width}) = G_AMDGPU_SMIN3 ".encode()), int(side == "after"))
             self.assertEqual(run.count(b"SI_RETURN implicit $vgpr0"), 2)
 
+    @fx.real_library_check
     def test_function_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "result"
             run = gmir("diff", FIXTURE / "before.mir", FIXTURE / "after.mir", "--forward", "--output", out)
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads((out / "report.json").read_bytes())
-            self.assertEqual(report["counts"], {"UNSUPPORTED": 2})
-            self.assertEqual(report["summary"]["attempted"], 0)
+            self.assertEqual(report["counts"], {"PROVED": 2})
+            self.assertEqual(report["summary"]["attempted"], 2)
+            code, answer, error = replay(out)
+            self.assertEqual(code, 0, error)
+            self.assertEqual(answer["status"], "ACCEPTED")
+            checked = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in answer["manifests"]}
             after = (FIXTURE / "after.mir").read_text()
             originals = region_graph.read_functions(after)
             types = {"min16": "i16", "min32": "i32"}
@@ -70,10 +76,13 @@ class Baseline(unittest.TestCase):
                     self.assertEqual((machine["targetId"], machine["waveSize"], machine["modelPin"]),
                                      ("amdgcn-amd-amdhsa/gfx1250", 32, PIN))
                     self.assertEqual(observation[side], dict(loc="$vgpr0", type="i32"))
-                self.assertIsNone(row["function"])
+                self.assertEqual(row["function"]["status"], "PROVED")
+                again = checked[name]
+                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                                 ("ACCEPTED", "PROVED", "PROVED"))
                 path, = out.glob(f"evidence/*-{name}/graph.new.json")
                 manifest = json.loads(path.with_name("manifest.json").read_bytes())
-                self.assertIsNone(manifest["functionHash"])
+                self.assertTrue(manifest["functionHash"])
                 self.assertIsNone(manifest["refutationHash"])
                 graph = json.loads(path.read_bytes())
                 first, last = (inst for inst in graph["instrs"] if inst["opKey"] == "G_SMIN")
@@ -114,8 +123,8 @@ class Baseline(unittest.TestCase):
                 self.assertEqual(op["reads"], [*inner["reads"], outer["reads"][1]])
                 self.assertEqual(first["reads"], inner["reads"])
                 self.assertEqual(last["reads"][1], outer["reads"][1])
-                self.assertEqual((row["status"], row["reason"], row["scope"], row["basis"]),
-                                 ("UNSUPPORTED", "missing-extension-composition", "ValueSlice", "regions"))
+                self.assertEqual((row["status"], row.get("reason"), row["scope"], row["basis"]),
+                                 ("PROVED", None, "Function", "function-theorem"))
 
     def test_frozen_inventory(self):
         frozen = (fx.ROOT / "docs/phase211/cases.json").read_bytes()

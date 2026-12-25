@@ -5,6 +5,53 @@ integration/region_choice.py places the sites and has the sources for these rule
 from family import POISON, Choice, Family, Site
 
 
+def wide_minimum(source, target):
+    """The straight-line signed-order fragment with a non-enumerable source pick."""
+    from region_program import SOURCE_BITS, is_site
+
+    for program in (source, target):
+        if len(program.blocks) != 1 or program.blocks[0][1][0] != "ret":
+            return False
+        for inst in program.blocks[0][0]:
+            if is_site(inst):
+                if inst[0] not in ("pick", "freeze"):
+                    return False
+            elif inst[2][0] == "op" and inst[2][1] not in ("G_SMIN", "G_TRUNC", "G_SEXT"):
+                return False
+    body = source.blocks[0][0]
+    return (any(i[0] == "pick" and i[1] > SOURCE_BITS for i in body)
+            and any(not is_site(i) and i[2][:2] == ("op", "G_SMIN") for i in body))
+
+
+def minimum_transfer(inputs, required):
+    """Keep the sign of each signed minimum. Quantify away all less significant bits."""
+    from region_cycle import Transfer
+
+    class Signs(Transfer):
+        def enumeration(self, inst, regs, guard, used):
+            # The kernel proves separation for symbolic source picks.
+            return used
+
+        def operation(self, w, name, args):
+            if name != "G_SMIN":
+                return super().operation(w, name, args)
+            (left, a), (right, b) = args
+            low = self.fresh(w - 1)[1]
+            # Arbitrary even on the target side. A separation must hold for
+            # every completion, including the actual low bits of both minima.
+            self.universal.update(self.support(low))
+            return self.both(left, right), (*low, self.either(a[-1], b[-1]))
+
+    return Signs(inputs, required)
+
+
+def minimum_proof(coins):
+    return f"""by
+  apply ChoiceProgram.not_refinesOn_of_returns (coins := {coins}) legal
+  unfold old new
+  separateMinima"""
+
+
 def freeze(w, dst, atom):
     return ("freeze", w, dst, atom[1]) if atom[2] == w else None
 
@@ -57,5 +104,5 @@ FAMILY = Family(
     ),
     tests=("test_region_choice", "test_choice_production", "test_shared_choices", "tests/RegionChoice.lean"),
     document="docs/families/choices.md",
-    lemmas=("GMIR/Choice.lean", "GMIR/ChoiceMove.lean", "GMIR/ChoiceRegion.lean"),
+    lemmas=("GMIR/Choice.lean", "GMIR/ChoiceMinimum.lean", "GMIR/ChoiceMove.lean", "GMIR/ChoiceRegion.lean"),
 )

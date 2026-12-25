@@ -459,7 +459,10 @@ class Reading(Transfer):
 
 
 def refute_choices(source, target, inputs, required=()):
-    found = Transfer(inputs, required).solve(source, target)
+    from families.choices import minimum_transfer, wide_minimum
+
+    solver = minimum_transfer if wide_minimum(source, target) else Transfer
+    found = solver(inputs, required).solve(source, target)
     if found:
         given, fuel, coins, kind, _ = found
         return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=kind, coins=coins))

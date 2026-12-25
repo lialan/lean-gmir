@@ -11,6 +11,14 @@ structure and **g** a complete split checked in Lean. Deleted code and explicit
 evaluation make no proposals. Paths beginning with `core/` are relative to
 `region-core/python/region_core/`.
 
+## Phase 2.11 F
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `integration/families/choices.wide_minimum` | f | Recognize a single returning block per side with a wide source pick and signed minimum. |
+| `integration/region_cycle.refute_choices`, `families/choices.minimum_transfer`, `Signs.enumeration`, `Signs.operation` | b, c, d | Solve for one shared entry and target execution against every source pick. Keep the exact sign of each signed minimum by `GMIR.smin_sign` and universally quantify the remaining bits on both sides. |
+| `integration/families/choices.minimum_proof`, `region_program.render_refutation`, `separateMinima` | a, b, c | Reduce the exact joint return in Lean. Integer order and `omega` discharge the separation premise of `ChoiceProgram.not_refinesOn_of_returns` for all source coins. |
+
 ## gfx1250 opcode batch
 
 | Function | Source | Constraint or check |
