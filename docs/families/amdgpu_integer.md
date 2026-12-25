@@ -31,8 +31,9 @@ See `llvm/lib/Target/AMDGPU/SIInstructions.td` lines 4746–4759, 4854–4915,
 The table lists the forms under consideration, in operand and result order.
 MachineVerifier checks LLVM legality separately. Some legal instructions
 fall outside these shapes. The importer treats such inputs as unsupported.
-Scalar iN and sN denote the same bits here. Explicit FP formats, flags,
-implicit reads or writes, memory annotations and extra operands have no rule.
+Scalar iN and sN denote the same bits here. UBYTE also accepts an explicit
+f32 result with an i32 input. Other explicit FP formats in this table,
+flags, implicit reads or writes, memory annotations and extra operands have no rule.
 
 | Names | Input LLTs → result LLTs | Producer and limit |
 | --- | --- | --- |
@@ -43,7 +44,7 @@ implicit reads or writes, memory annotations and extra operands have no rule.
 | G_AMDGPU_CVT_PK_I16_I32 | s32, s32 → <2 x s16> | AMDGPUPreLegalizerCombiner.cpp:164. Opaque. One LLVM vector result, independent of hardware EXEC lanes. |
 | G_AMDGPU_S_MUL_U64_U32, G_AMDGPU_S_MUL_I64_I32 | s64, s64 → s64 | AMDGPUPostLegalizerCombiner.cpp:380 and AMDGPURegisterBankInfo.cpp:2599. Opaque. Both extension facts need proof from MIR. |
 | G_AMDGPU_MAD_U64_U32 | s32, s32, s64 → s64, s1 | AMDGPULegalizerInfo.cpp:4679. Opaque. Keep both results including carry. Signed MAD is undeclared. |
-| G_AMDGPU_CVT_F32_UBYTE0, G_AMDGPU_CVT_F32_UBYTE1, G_AMDGPU_CVT_F32_UBYTE2, G_AMDGPU_CVT_F32_UBYTE3 | s32 → s32 | Checked [byte conversions](amdgpu_ubyte.md). |
+| G_AMDGPU_CVT_F32_UBYTE0, G_AMDGPU_CVT_F32_UBYTE1, G_AMDGPU_CVT_F32_UBYTE2, G_AMDGPU_CVT_F32_UBYTE3 | s32 → s32 or i32 → f32 | Checked [byte conversions](amdgpu_ubyte.md). |
 
 `TargetOperation.accepts` checks the shape before vector lowering.
 A missing Lean value leaves an opaque instruction with a blocking effect.

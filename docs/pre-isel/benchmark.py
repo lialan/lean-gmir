@@ -8,6 +8,7 @@ import sys
 import preisel as bench
 from preisel import HERE, ROOT, SIDES, sha
 import families
+import diagnosis
 from region_core import schema
 
 sys.path.insert(0, str(ROOT / "tests"))
@@ -210,6 +211,8 @@ def exact_fp_cause(row):
     status, why = row["verdict"], str(row["firstBlocker"]).lower()
     if status in ("TOOL_ERROR", "REGIONS_PROVED", "REGIONS_REFUTED", "NO_COMPARABLE_GMIR", "NO_GMIR_CHANGE"):
         return "composition"
+    if "no precision contract" in why:
+        return "semantics"
     if any(tag in why for tag in ("fp-format", "inconsistent type", "without a format", "fp-bitcast", "register-view")):
         return "format"
     if any(tag in why for tag in ("fp-environment", "fp-strict", "fp-rounding", "fp-flags", "denormal", "strictfp")):
@@ -280,6 +283,11 @@ def merge(folder):
             if result["id"] != row["id"]:
                 raise ValueError(f"wrong row {key}")
             row.update(result)
+            if reason := diagnosis.cause(row):
+                row["undecidedCause"] = reason
+            for side in SIDES:
+                if row[side]:
+                    row[side] = diagnosis.ordered_accesses(row[side])
             if cause := exact_fp_cause(row):
                 row["exactFPCause"] = cause
             if row["verdict"] in DECISIONS and row.get("expected") not in (None, row["verdict"]):

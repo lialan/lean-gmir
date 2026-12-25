@@ -20,6 +20,17 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `integration/region_memory_search.Memory.loaded` | a, f | Order the component registers before the whole-vector check using the lane count from `MemoryProgram.lanes`. Lean checks `MemRel.implies` and reconstructs each byte with `MemRel.gather`. |
 | `integration/region_weave_search.expression` | a, d | Propagate bit origins and all strict operands of merges, unmerges and extractions in the existing memory planner. |
 | `GMIR.Weave.slice`, `prepend`, `Expr.weave`, `Pieces.weave` | a, d | Reconstruct the bit map in Lean. `Of.slice`, `Of.prepend` and the mutual soundness proof cover source and target definedness. |
+## Pre-ISel verification Close
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `_amdgpu_float.lane_site`, `element`, `region_float_lanes.accepts`, `emit` | f | Exact typed vector signature and ordered lane projection. Each output reads the same index of the input. |
+| `_expansion.checked`, `_amdgpu_float.application`, `obligation` | f, a | Recount sites from MIR and check each emitted site with `AMDGPUFloat.checked` during generation and strict replay. |
+| `region_pointer.lower` | f, a | Require integral address layout and scalar field type ties. Reuse the checked fields operations without changing the operands. |
+| `region_vector_ops.accepts`, `emit`, `field` | f, a | Divide the literal bit offset by the lane width exactly. Only complete elements enter the existing subvector projection and insertion rules. |
+| `diagnosis.ordered_accesses`, `cause`, `costs`, `reconcile`, `benchmark.exact_fp_cause` | f | Classify frozen instructions and existing CI evidence after collection. These reports never propose a proof or a witness. |
+| `test_dfp.Evidence.test_mandatory_controls.live` | f | Follow output copy dependencies backwards to associate named transformations with their expected verdicts. |
+
 ## Pre-ISel verification G
 
 | Function | Source | Constraint or check |

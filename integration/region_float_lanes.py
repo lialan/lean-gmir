@@ -50,6 +50,9 @@ def real(ins):
 
 def accepts(ins):
     """The operation belongs to this file, and its import found no other gap than an opcode or a type."""
+    from families import _amdgpu_float
+    if _amdgpu_float.lane_site(ins):
+        return True
     op, unknowns = ins["opKey"].partition(" ")[0], (ins["effects"] or {}).get("unknowns")
     # The reader marks an operation of CHOICES as a choice, and a G_BITCAST of a scalar floating-point register with two gaps.
     allowed = [["unmodeled-opcode"], ["unmodeled-type"], *([[rv.NONDETERMINISTIC]] if op in CHOICES else []),
@@ -86,7 +89,10 @@ def emit(ins, known, out):
 
     def invalid(text):
         raise Invalid(f"{op} {text}: {rv.typed(ins)}")
-    if len(ins["defs"]) != 1 or len(types) != 1 + OPERANDS.get(op, 3):
+    from families import _amdgpu_float
+    site = _amdgpu_float.lane_site(ins)
+    count = site.operands if site else OPERANDS.get(op, 3)
+    if len(ins["defs"]) != 1 or len(types) != 1 + count:
         invalid("operand list")
     shapes = [rv.shape(t) for t in types]
     # A scalar condition selects one of the two vectors.

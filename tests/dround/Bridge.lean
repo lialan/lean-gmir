@@ -34,6 +34,15 @@ theorem signalingFirst :
     FPIntegral.median .gfx1250 true .single 0x7f800001 0 0x3f800000 =
       (Fp.Minmax3.medianNum.select true 0x7f800001 0 0x3f800000).toNat := by decide +kernel
 
+theorem selectionFormats :
+    let guest := GuestFp.ofFlags fpIeeeMode
+    FPIntegral.median .gfx1250 true .half 0 0x3c00 0x4000 =
+      (Fp.minmax3LaneF16 .medianNum guest 0 0 0x3c00 0x4000).toNat ∧
+    FPIntegral.saturate .gfx1250 .half 0x4000 =
+      (selectionOutput .f16 0x4000 aluClamp guest).toNat ∧
+    FPIntegral.saturate .gfx1250 .double 0x4000000000000000 =
+      (selectionOutput .f64 0x4000000000000000 aluClamp guest).toNat := by decide +kernel
+
 theorem dx10NaN :
     FPIntegral.saturate .gfx1250 .single 0xffc00005 =
       (clampF32Bits 0xffc00005 false).toNat := by decide +kernel

@@ -54,6 +54,7 @@ COMPARED = """
     test_composition
     test_control
     test_deferred_27
+    test_dfp
     test_divisions
     test_edge_contract
     test_entry_contract

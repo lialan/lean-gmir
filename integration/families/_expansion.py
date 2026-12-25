@@ -94,13 +94,26 @@ def checked(graph, function, extensions, compiler, source=None):
     """Release the graph only after checking every original application, also in strict replay."""
     import families
     import float_env
+    import region_vector
     import proof
     from mir import Unsupported
     from region_core.canon import digest
     from region_program import numbering
 
     models = {key: model for model in extensions for key in model["operations"]}
-    original = {k: key for k, item in enumerate(function["body"]) if (key := families.original_opcode(item)) in models}
+    # Count applications from the original MIR, independently of the emitted lane sites.
+    original = {}
+    for line, item in enumerate(function["body"]):
+        key = families.original_opcode(item)
+        if key not in models:
+            continue
+        slots = [None]
+        if families.target_operation(key).fp_site:
+            dest, = item["defs"]
+            if shape := region_vector.shape(function["registers"][dest]["type"]):
+                slots = range(shape[0])
+        for slot in slots:
+            original[line, "" if slot is None else f":{slot}"] = key
     if not original:
         raise Unsupported("missing original target operation during expansion")
     made, applications = {}, []
@@ -109,7 +122,9 @@ def checked(graph, function, extensions, compiler, source=None):
         if key not in models:
             made[ins["id"]] = [ins]
             continue
-        if original.pop(ins["origin"]["line"], None) != key:
+        line = ins["origin"]["line"]
+        suffix = ins["id"].removeprefix(region_vector.owner(ins["id"]))
+        if original.pop((line, suffix), None) != key:
             raise Unsupported(f"{key}: missing original target instruction")
         op = families.target_operation(key)
         binding = digest(dict(extension=models[key], profile=graph["profileRef"], compiler=compiler,

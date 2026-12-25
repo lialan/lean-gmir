@@ -11,6 +11,15 @@ its function has no verdict. [region_vector_ops.py](../../integration/region_vec
 nine reductions and the bit conversions. A new scalar operation gets its vector form when its opcode is in a set of that file,
 with the shape rule of MachineVerifier.
 
+For integer vectors, `G_EXTRACT` and `G_INSERT` use a bit offset.
+At the LLVM pin, `LegalizerHelper.cpp` lines 9986–10110 select a run
+of whole elements by dividing this offset by the element width.
+`region_vector_ops.field` requires a little-endian layout, an exact
+division, an in-range smaller part and equal element widths. It copies
+the selected lanes in order and preserves each untouched lane on insertion.
+The scalar case is a single lane. See `VectorOp.lower_sound` and
+`subvector_insert` in `GMIR/Vector.lean`.
+
 The hook `pair` refuses two functions that read a register at the entry with different shapes, or that observe a register
 with different shapes, or that return virtual registers of different shapes. The strategy `indexed` proves
 a statement with a variable index. It runs after the case split.

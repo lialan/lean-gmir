@@ -33,14 +33,17 @@ Fixed vectors use the existing elementwise split.
 
 `amdgpu-gmir-v1` checks gfx1250, wave32 and the profile of the original
 function under ComparisonContract/v3. FMED3 accepts three f16 or three
-f32 values. CLAMP accepts one f16, f32 or f64 value. The vector form
-`<2 x f16>` stays unsupported (F25-023). The result has the operand
+f32 values. CLAMP accepts one f16, f32 or f64 value. Close also checks `<2 x f16>`
+CLAMP as two ordered applications with the same mode (F25-023). The result has the operand
 format. SIModeRegisterDefaults.cpp lines 18–29, its header and
 SIMachineFunctionInfo.h specify the defaults, including omitted true
 machine fields. The supported pair has IEEE and DX10 clamp enabled.
 Other settings, positive-zero target flushing and ambiguous modes retain
 an unresolved effect. The Phase 2.11 D07 and D08 refusal controls now use
 DX10 disabled since this stage supplies the default mode model.
+For D07 and D08 use `Modes.test_no_fallback` in `tests/test_dround.py`
+and the production refusals in `tests/test_smin3_expansion.py`.
+The original Phase 2.11 index describes its frozen revision.
 The standalone target application theorem binds the opcode, ordered
 reads, destination, modes and instruction before the projected graph is
 released. Generation and strict replay both check it. Repeated operands
@@ -77,7 +80,7 @@ The reference libraries stay outside the production dependencies.
 ## Reproduction
 
 [The CI module](../../tests/test_dround.py) checks the actual pass output,
-MachineVerifier on both sides, function claims, strict replay and tampering.
+MachineVerifier on both sides with `GMIR_LLC` at `37a1706d`, function claims, strict replay and tampering.
 The prelegalizer folds +2.5 to +3 for ceil and ties away, and to +2 for
 the other five operations. Each opposite result must refute. The register
 bank combiner forms FMED3 and CLAMP from ordered max/min chains. Reversing

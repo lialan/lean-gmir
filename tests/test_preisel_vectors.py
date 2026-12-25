@@ -68,6 +68,17 @@ def masked_shift(width, extension, mask):
 
 def cases():
     rows = {f"legalize_v{n}": (*legalization(n), "PROVED") for n in (2, 3, 4, 8, 16)}
+    full, pair = "<4 x i32>", "<2 x i32>"
+    base = [f"%x{k} = COPY $vgpr{k}" for k in range(4)]
+    vector = f"%a:_({full}) = G_BUILD_VECTOR %x0(i32), %x1(i32), %x2(i32), %x3(i32)"
+    piece = f"%b:_({pair}) = G_BUILD_VECTOR %x2(i32), %x1(i32)"
+    extract = body([*base, vector, f"%r:_({pair}) = G_EXTRACT %a({full}), 32"], pair)
+    insert = body([*base, vector, piece, f"%r:_({full}) = G_INSERT %a, %b({pair}), 32"], full)
+    ordered, swapped = "%x1(i32), %x2(i32)", "%x2(i32), %x1(i32)"
+    for name, low, mid, want in (("ordered", ordered, swapped, "PROVED"), ("swapped", swapped, ordered, "REFUTED")):
+        rows["extract_" + name] = extract, body([*base, f"%r:_({pair}) = G_BUILD_VECTOR {low}"], pair), want
+        rebuild = f"%r:_({full}) = G_BUILD_VECTOR %x0(i32), {mid}, %x3(i32)"
+        rows["insert_" + name] = insert, body([*base, rebuild], full), want
     rows["shift_from_zext"] = (*masked_shift(16, "G_ZEXT", 0x3fff), "PROVED")
     rows["shift_from_anyext"] = (*masked_shift(32, "G_ANYEXT", 0x3fffffff), "PROVED")
     ty = "<16 x i32>"
@@ -76,6 +87,8 @@ def cases():
     plain = body([*prefix, f"%r:_({ty}) = COPY %a({ty})"], ty)
     packed = [f"%p:_(i512) = G_BITCAST %a({ty})", f"%r:_({ty}) = G_BITCAST %p(i512)"]
     rows["wide_container"] = body(prefix + packed, ty), plain, "PROVED"
+    exchanged = prefix[-1].replace("%x0(i32), %x1(i32)", "%x1(i32), %x0(i32)")
+    rows["wide_container_swap"] = body([*prefix[:-1], exchanged, *packed], ty), plain, "REFUTED"
     parts = ", ".join(f"%y{k}:_(i32)" for k in range(16))
     rebuild = ", ".join(f"%y{k}(i32)" for k in range(16))
     for name, order, want in (("wide_merge", range(16), "PROVED"), ("wide_swap", [1, 0, *range(2, 16)], "REFUTED")):
@@ -168,6 +181,13 @@ class Production(unittest.TestCase):
         pack, = [expr for w, _, expr in body if w == 512 and region_program.opcode(expr) == "G_MERGE_VALUES"]
         self.assertEqual(len(pack[3]), 16)
         self.assertEqual(len(term[2]), 16)
+
+    def test_unaligned_field(self):
+        for name, op in (("extract_ordered", "G_EXTRACT"), ("insert_ordered", "G_INSERT")):
+            text = fx.module({name: self.cases[name][0]}).replace(", 32\n", ", 1\n")
+            graph = region_replay.project(text, name, "old")[2]
+            field, = (i for i in graph.instrs if i["opKey"].startswith(op + ":1 "))
+            self.assertIn("unmodeled-type", field["effects"]["unknowns"])
 
     def test_unpinned_over_limit(self):
         """No region certificate checks G_ABDU when the local node budget is exhausted."""

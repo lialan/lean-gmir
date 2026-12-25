@@ -1,0 +1,297 @@
+{
+  "stage": "Close",
+  "base": "424567868142e66a115a61c2613276e139d0a288",
+  "state": "BLOCKED",
+  "coverage": "CI pending",
+  "measurement": {
+    "run": "51797979425-1",
+    "revision": "d51f03aa62f0bcc9ec8349a75866403fa717583d",
+    "sha256": {
+      "functions.jsonl": "53c61ea04524958eeac7204fb3911d352781eae2814a4de1771c05ecf6561e28",
+      "summary.json": "86f47f04119698fe3ed6ae66079ea0a5a61ee8a5d968b2e5edb99204989a7f85"
+    },
+    "product": {
+      "checkerFilesSHA256": "ba5a5d2fb9d3c5ea44a8c4154a7c1a584775cd0dbedb5e51087ef59fd4866781",
+      "searchSHA256": "13357b894f61329aeea1553366d6ca0c26bd6ba1e28201a6c3b823b3b2bcd8d3"
+    },
+    "tools": {
+      "llc": {
+        "sha256": "fece651dbcce224071c25700b7eebf63a0afbea6795f4354d8f894bfd253d201",
+        "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+        "version": "24.0.0git"
+      },
+      "llvm-as": {
+        "sha256": "57f004b3ac5b029288fc550f862d12d3c0dac4b2f8780e2cda180a3ac7287a78",
+        "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+        "version": "24.0.0git"
+      },
+      "llvm-dis": {
+        "sha256": "0e21fd4052e44bd44a56639274c9d08a1fc5396645cdc3f07647a60ea88a4b9d",
+        "vcsHeaderSHA256": "8fe296896e2f5c61e69aabd784faad650072a57b38046267d0c33b5bedd4b07a",
+        "version": "24.0.0git"
+      }
+    },
+    "workflow": "FAIL",
+    "benchmark": "PASS",
+    "populations": {
+      "gfx1250": {
+        "changed": {
+          "INVALID_INPUT": 17,
+          "NO_GMIR_CHANGE": 221,
+          "PROVED": 1218,
+          "REFUTED": 20,
+          "REGIONS_PROVED": 12,
+          "REGIONS_REFUTED": 12,
+          "UNKNOWN": 282,
+          "UNSUPPORTED": 2316
+        },
+        "unfiltered": {
+          "decisions": 1238,
+          "denominator": 4098,
+          "rate": 0.3020985846754514
+        }
+      },
+      "history": {
+        "changed": {
+          "PROVED": 241,
+          "REFUTED": 14,
+          "REGIONS_REFUTED": 1,
+          "UNKNOWN": 20,
+          "UNSUPPORTED": 240
+        },
+        "unfiltered": {
+          "decisions": 255,
+          "denominator": 516,
+          "rate": 0.4941860465116279
+        }
+      },
+      "kernels": {
+        "changed": {
+          "UNSUPPORTED": 12
+        },
+        "unfiltered": {
+          "decisions": 0,
+          "denominator": 12,
+          "rate": 0.0
+        }
+      },
+      "llvm": {
+        "changed": {
+          "INVALID_INPUT": 17,
+          "NO_GMIR_CHANGE": 221,
+          "PROVED": 1218,
+          "REFUTED": 20,
+          "REGIONS_PROVED": 12,
+          "REGIONS_REFUTED": 12,
+          "UNKNOWN": 282,
+          "UNSUPPORTED": 2304
+        },
+        "unfiltered": {
+          "decisions": 1238,
+          "denominator": 4086,
+          "rate": 0.30298580518844836
+        }
+      },
+      "opcode-cases": {
+        "changed": {
+          "PROVED": 14,
+          "REFUTED": 16,
+          "UNSUPPORTED": 42
+        },
+        "unfiltered": {
+          "decisions": 30,
+          "denominator": 72,
+          "rate": 0.4166666666666667
+        }
+      },
+      "opcode-companions": {
+        "changed": {
+          "PROVED": 3,
+          "UNSUPPORTED": 1
+        },
+        "unfiltered": {
+          "decisions": 3,
+          "denominator": 4,
+          "rate": 0.75
+        }
+      },
+      "opcode-misses": {
+        "changed": {
+          "UNKNOWN": 2
+        },
+        "unfiltered": {
+          "decisions": 0,
+          "denominator": 2,
+          "rate": 0.0
+        }
+      },
+      "opcode-upstream": {
+        "changed": {
+          "PROVED": 20,
+          "REFUTED": 1,
+          "UNKNOWN": 11,
+          "UNSUPPORTED": 29
+        },
+        "unfiltered": {
+          "decisions": 21,
+          "denominator": 61,
+          "rate": 0.3442622950819672
+        }
+      }
+    },
+    "targets": {
+      "integer": {
+        "decisions": 859,
+        "denominator": 2171,
+        "rate": 0.39567019806540765,
+        "percent": 98,
+        "minimumDecisions": 2128,
+        "state": "FAIL",
+        "emptySingleBlock": 451,
+        "withoutIntrinsicsOrPhysicalWrites": 416
+      },
+      "fixed-vector": {
+        "decisions": 504,
+        "denominator": 1419,
+        "rate": 0.35517970401691334,
+        "percent": 95,
+        "minimumDecisions": 1349,
+        "state": "FAIL",
+        "emptySingleBlock": 111,
+        "withoutIntrinsicsOrPhysicalWrites": 106
+      },
+      "exact-fp": {
+        "decisions": 116,
+        "denominator": 643,
+        "rate": 0.18040435458786935,
+        "percent": 90,
+        "minimumDecisions": 579,
+        "state": "FAIL",
+        "emptySingleBlock": 117,
+        "withoutIntrinsicsOrPhysicalWrites": 78
+      },
+      "ordinary-memory-pointer": {
+        "decisions": 274,
+        "denominator": 954,
+        "rate": 0.28721174004192873,
+        "percent": 90,
+        "minimumDecisions": 859,
+        "state": "FAIL",
+        "emptySingleBlock": 96,
+        "withoutIntrinsicsOrPhysicalWrites": 88
+      }
+    },
+    "retained": 18,
+    "retainedRegressions": {},
+    "packageC": {
+      "combinations": [
+        "C1",
+        "C2",
+        "C3",
+        "C4",
+        "D0",
+        "D1",
+        "D2",
+        "D3",
+        "E1",
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "core": {
+        "PROVED": 12,
+        "REFUTED": 12,
+        "UNSUPPORTED": 12
+      },
+      "failures": {},
+      "missing": [],
+      "state": "PASS"
+    },
+    "replayed": {
+      "PROVED": 1496,
+      "REFUTED": 51
+    },
+    "undecided": {
+      "kernels": 12,
+      "llvm": 2848,
+      "history": 261,
+      "opcode-cases": 42,
+      "opcode-companions": 1,
+      "opcode-misses": 2,
+      "opcode-upstream": 40
+    },
+    "derivedSHA256": {
+      "undecided-Close.tsv": "8f9d25d722d1dc476c960e12dfdb0347361092da458133729fc4950467db5c50",
+      "costs-Close.tsv": "52d4155db550895549f5a26f913a8e902eb756853a9ec0b20835f41053f08735"
+    }
+  },
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "readOnlyReferences": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "inventorySHA256": {
+    "coverage.json": "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75",
+    "functions.json.xz": "a0b36b942940d3b1c81670147c7ce476669b0b59dd7320ff33d0743d5013f710",
+    "captures.json.xz": "892d848fa40bee0bd4765329dcd0c31635bd2680b4c60dba5dc5092573acf8c9",
+    "history.json.xz": "acc1e1772a25e72bd78ed8f99801849cdbb4074744d06751b942c65177187bdf"
+  },
+  "limitations": "limitations-Close.md",
+  "stages": {
+    "A": {
+      "results": "coverage.json",
+      "limitations": "limitations.md",
+      "acceptance": "acceptance.md"
+    },
+    "Bint": {
+      "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+      "results": "results-Bint.json",
+      "limitations": "limitations-Bint.md"
+    },
+    "Bvec": {
+      "base": "aab9a3a7fbe83222c4af11b7f5a030a176a5a42f",
+      "results": "results-Bvec.json",
+      "limitations": "limitations-Bvec.md"
+    },
+    "C": {
+      "base": "d94d38b64e4772d14f96950e543afc2d7e8399ce",
+      "results": "results-C.json",
+      "limitations": "limitations-C.md"
+    },
+    "Dfp": {
+      "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+      "results": "results-Dfp.json",
+      "limitations": "limitations-Dfp.md"
+    },
+    "Dround": {
+      "base": "e4f8cd382a6113d7e6a56b71f1af26f9ed783127",
+      "results": "results-Dround.json",
+      "limitations": "limitations-Dround.md"
+    },
+    "E": {
+      "base": "ac1f3b39502bcf491fcd8046c313b309c5101e0a",
+      "results": "results-E.json",
+      "limitations": "limitations-E.md"
+    },
+    "F": {
+      "base": "330094569fac9f75dd711cad7766af228db028f7",
+      "results": "results-F.json",
+      "limitations": "limitations-F.md"
+    },
+    "G": {
+      "base": "2cfd5f77b0db9204cad91df81a10f5a162608f3f",
+      "results": "results-G.json",
+      "limitations": "limitations-G.md"
+    }
+  },
+  "checks": {
+    "matrix": "NOT RUN",
+    "CI2": "NOT RUN",
+    "strictReplay": "NOT RUN",
+    "sourceAudit": "NOT RUN",
+    "coldAndWarm": "NOT RUN",
+    "proofReuse": "NOT RUN",
+    "H": "BLOCKED"
+  }
+}

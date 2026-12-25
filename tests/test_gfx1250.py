@@ -23,6 +23,12 @@ PASSES = {"legalizer", "amdgpu-prelegalizer-combiner", "amdgpu-postlegalizer-com
 
 @fx.real_library_check
 class Freeze(unittest.TestCase):
+    def check_target(self, recipe, data):
+        self.assertEqual(capture.representation(data), recipe["representation"])
+        triple, cpu, features = [arg.split("=", 1)[1] for arg in recipe["target"]]
+        self.assertIn(f'target triple = "{triple}"', data.decode())
+        self.assertIn(f'"target-cpu"="{cpu}" "target-features"="{features}"', data.decode())
+
     def snapshots(self, ledger, source, llc):
         archive = capture.DOCS / "snapshots.tar.xz"
         self.assertEqual(capture.sha(archive.read_bytes()), ledger["archiveSHA256"])
@@ -37,10 +43,7 @@ class Freeze(unittest.TestCase):
             self.assertEqual(recipe["repeatSHA256"], recipe["sha256"], name)
             self.assertEqual(recipe["machineVerifier"], [0, 0], name)
             self.assertEqual(capture.sha(Path(recipe["input"]).read_bytes()), recipe["inputSHA256"])
-            self.assertEqual(capture.representation(data), recipe["representation"])
-            triple, cpu, features = [arg.split("=", 1)[1] for arg in recipe["target"]]
-            self.assertIn(f'target triple = "{triple}"', data.decode())
-            self.assertIn(f'"target-cpu"="{cpu}" "target-features"="{features}"', data.decode())
+            self.check_target(recipe, data)
             capture.verify(llc, recipe["target"], data)
             bodies[name] = capture.bodies(data)
         return bodies
@@ -154,12 +157,23 @@ class Freeze(unittest.TestCase):
                     and ledger["snapshots"][pair["after"]]["runPass"] != "none"):
                 for name in (pair["before"], pair["after"]):
                     live = capture.capture(llc, ledger["snapshots"][name])
+                    self.check_target(ledger["snapshots"][name], live)
                     self.assertEqual(capture.bodies(live), bodies[name], name)
         jobs = {row["id"]: dict(command=[word.format(**row) for word in ledger["compare"]]) for row in pairs}
         (source / "jobs.json").write_text(json.dumps(jobs, indent=2) + "\n")
         commands = verdicts.plan(jobs, source, True)
         outputs.mkdir()
         verdicts.capture_commands(fx.ROOT, commands, outputs, 1, dict(os.environ, GMIR_COMPOSERS="1"))
+        # Use actual signed-off input identities and strict replay, changing only the expectation.
+        from test_preisel import benchmark, preisel
+        _, frozen = preisel.load()
+        for key, opposite in (("C1-P", "REFUTED"), ("C1-R", "PROVED")):
+            pair, = (r for r in pairs if r["id"] == key)
+            row, = (r for r in frozen if r["population"] == "opcode-cases" and r["origin"] == key)
+            inputs = [(source / (pair[side] + ".mir")).read_bytes() for side in preisel.SIDES]
+            self.assertEqual(list(map(capture.sha, inputs)), row["inputSHA256"])
+            actual = benchmark.result_of(dict(row, expected=opposite), outputs / key, inputs)
+            self.assertEqual((actual["verdict"], actual["replay"]), (row["expected"], "ACCEPTED"))
         args = argparse.Namespace(inputs=source, outputs=outputs, out=work / "read",
                                   only="", replay=True, checkout=fx.ROOT)
         self.assertFalse(verdicts.read(args))

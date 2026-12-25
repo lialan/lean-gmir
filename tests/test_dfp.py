@@ -1,5 +1,7 @@
 """Pre-ISel verification of exact FP transformations and format evidence."""
 import json
+import os
+from pathlib import Path
 import re
 import sys
 import unittest
@@ -9,6 +11,7 @@ import convert_cases
 import float_arith_cases
 import float_cases
 import float_memory_cases
+import float_vector_cases
 import float_verdicts
 import float_wide_cases
 import mode_cases
@@ -40,6 +43,14 @@ def signs(split, both=True):
     else:
         start.append("%5:_(<2 x f16>) = G_FNEG %0")
     return [*start, "$vgpr0 = COPY %5(<2 x f16>)", "S_ENDPGM 0, implicit $vgpr0"]
+
+
+def subvector(order=None):
+    start = ["%0:_(<4 x bf16>) = COPY $vgpr0_vgpr1"]
+    if order:
+        start += ["%1:_(<2 x bf16>), %2:_(<2 x bf16>) = G_UNMERGE_VALUES %0(<4 x bf16>)",
+                  f"%3:_(<4 x bf16>) = G_CONCAT_VECTORS %{order[0]}(<2 x bf16>), %{order[1]}(<2 x bf16>)"]
+    return [*start, f"$vgpr0_vgpr1 = COPY %{3 if order else 0}(<4 x bf16>)", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
 
 
 def parts(ty, exchange):
@@ -165,6 +176,8 @@ def twin_with_guarded_store(old):
 
 SAME = ["%0:_(i32) = COPY $vgpr0", "$vgpr0 = COPY %0(i32)", "S_ENDPGM 0, implicit $vgpr0"]
 CASES = {
+    "join_halves": ((), subvector((1, 2)), subvector(), PROVED),
+    "exchange_halves": ((), subvector((2, 1)), subvector(), REFUTED),
     "canonical_lane": ((), lane("f16", True), lane("f16", False), PROVED),
     "canonical_bfloat": ((), lane("bf16", True), lane("bf16", False), PROVED),
     "canonical_flush": ((), lane("f16", True), lane("f16", False), PROVED),
@@ -197,8 +210,15 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
 
     @staticmethod
     def texts(cases):
-        return [mode_cases.moded({n: (row[k], "preservesign" if n == "canonical_flush" else None)
-                                  for n, row in cases.items()}) for k in (1, 2)]
+        texts = [mode_cases.moded({n: (row[k], "preservesign" if n == "canonical_flush" else None)
+                                 for n, row in cases.items()}) for k in (1, 2)]
+        llc = os.environ["GMIR_LLC"]
+        header = Path(llc).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
+        if f'#define LLVM_REVISION R"({preisel.capture.PIN})"' not in header.read_text().splitlines():
+            raise AssertionError("wrong Pre-ISel compiler")
+        for text in texts:
+            preisel.capture.verify(llc, preisel.TARGET, text.encode())
+        return texts
 
     def test_verdicts(self):
         self.assertIsNotNone(float_verdicts.compiler())
@@ -265,6 +285,21 @@ class Evidence(unittest.TestCase):
                 self.assertEqual([i["defs"] for i in parts], [["bf16"], ["bf16"]])
                 self.assertEqual([i["reads"][0]["def"] for i in parts], [a["id"] + "#0" for a in adds])
 
+        name = "test_fadd_v4bf16"
+        for side, role in (("before", "old"), ("after", "new")):
+            text = preisel.split(record[side]["text"])[name]
+            graph = region_float.declared(region_graph.graph_of(text, name, role).doc)
+            adds = [i for i in graph["instrs"] if i["opKey"] == "G_FADD"]
+            self.assertEqual([i["defs"] for i in adds], [["bf16"]] * 4)
+            for k, ins in enumerate(adds):
+                for operand in ins["reads"]:
+                    self.assertTrue(operand["def"].endswith(("~" if side == "before" else ":") + f"{k}#0"), ins)
+            if side == "after":
+                origins = {i["id"] + "#0" for i in adds}
+                joined = [i for i in graph["instrs"] if i["opKey"] == "COPY" and i["reads"]
+                          and i["reads"][0].get("def") in origins]
+                self.assertEqual([i["reads"][0]["def"] for i in joined], [a["id"] + "#0" for a in adds])
+
     def test_copy_phi_bitcast(self):
         for ty in ("f16", "bf16"):
             body = float_cases.BRANCH.format(code="%2:_(f16) = COPY %1(f16)", result="%2").replace("f16", ty)
@@ -283,15 +318,31 @@ class Evidence(unittest.TestCase):
         """The production suites run these pairs with MachineVerifier and strict replay."""
         required = set(json.loads((fx.ROOT / "docs/phase29/forms.json").read_text())["opcodes"]) - {
             "G_FDIV", "G_FSQRT", "G_FCONSTANT", "G_FPEXTLOAD", "G_FPTRUNCSTORE"}
-        seen = {PROVED: set(), REFUTED: set()}
-        for table in (float_cases.build(), float_arith_cases.build(), float_wide_cases.build(), convert_cases.build()):
-            for _, old, new, want in table.values():
+        def live(body):
+            # Follow only SSA definitions that reach a physical output copy.
+            used, ops = set(), set()
+            for line in reversed(body.splitlines() if isinstance(body, str) else body):
+                lhs, eq, rhs = line.partition(" = ")
+                if eq and (lhs.strip().startswith("$") or used.intersection(re.findall(r"%\w+", lhs))):
+                    used.update(re.findall(r"%\w+", rhs))
+                    ops.update(re.findall(r"\bG_\w+", rhs))
+            return ops
+
+        seen = {PROVED: {}, REFUTED: {}}
+        for table in (float_cases.build(), float_arith_cases.build(), float_wide_cases.build(),
+                      convert_cases.build(), mode_cases.build()):
+            for name, (*_, old, new, want) in table.items():
                 if want in seen:
-                    for body in (old, new):
-                        text = body if isinstance(body, str) else "\n".join(body)
-                        seen[want].update(re.findall(r"\bG_\w+", text))
+                    for op in live(old) ^ live(new):
+                        seen[want].setdefault(op, set()).add(name)
         for want, ops in seen.items():
-            self.assertFalse(required - ops, (want, required - ops))
+            self.assertFalse(required - ops.keys(), (want, required - ops.keys()))
+        self.assertIn("canonicalize_flush", seen[PROVED]["G_FCANONICALIZE"])
+        for name, op, expected in (("mul_one_v2f16", "G_FMUL", True), ("mul_one_lane_two", "G_FMUL", False),
+                                   ("add_zero_v4f32", "G_FADD", True), ("add_zero_lane_two", "G_FADD", False)):
+            old, new, want = float_vector_cases.CHOICES[name]
+            self.assertEqual(want, expected)
+            self.assertIn(op, live(old) ^ live(new))
 
     def test_diagnosis_preserves_the_blocker(self):
         for verdict, blocker, cause in (
@@ -299,6 +350,7 @@ class Evidence(unittest.TestCase):
                 ("UNSUPPORTED", "fp-environment: ieee", "environment"),
                 ("UNSUPPORTED", "fp-boundary: G_FREM (exact)", "semantics"),
                 ("UNKNOWN", "need-stronger-fact", "proof search"),
+                ("UNSUPPORTED", "nondeterministic-value: no precision contract for afn", "semantics"),
                 ("REGIONS_PROVED", "no function composition", "composition"),
                 ("PROVED", None, None), ("REFUTED", None, None)):
             row = dict(group="changed", scopes=["exact-fp"], verdict=verdict, firstBlocker=blocker)

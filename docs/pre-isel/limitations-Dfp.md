@@ -76,4 +76,5 @@ address space. Volatile, atomic, barrier and unknown effects remain refused.
 
 For the focused CI job run `python3.13 -B -m unittest test_dfp` with the
 matrix environment and `tests`, `integration` and `region-core/python`
-on PYTHONPATH. The MachineVerifier uses the pinned CI compiler.
+on PYTHONPATH. Close verifies both sides with `GMIR_LLC` at `37a1706d` and
+retains the separate Phase 2.9 compiler check at `57ec09d1`.

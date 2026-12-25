@@ -69,6 +69,35 @@ def lanes(split):
     return [*lines, "$vgpr0 = COPY %5(<2 x f16>)", EXIT]
 
 
+def packed_clamp(reverse=False, *, apply=False):
+    a, b = ("BC00", "4000") if apply else ("3C00", "0000") if reverse else ("0000", "3C00")
+    return [f"%0:_(f16) = G_FCONSTANT half f0x{a}", f"%1:_(f16) = G_FCONSTANT half f0x{b}",
+            "%2:_(<2 x f16>) = G_BUILD_VECTOR %0(f16), %1(f16)",
+            *(["%3:_(<2 x f16>) = G_AMDGPU_CLAMP %2"] if apply else []),
+            f"$vgpr0 = COPY %{3 if apply else 2}(<2 x f16>)", EXIT]
+
+
+def half_selection(op):
+    args = [f"%{k}:_(f16) = G_FCONSTANT half f0x{v}" for k, v in enumerate(("0000", "3C00", "4000"))]
+    if op == MED:
+        args.append("%3:_(f16) = G_AMDGPU_FMED3 %0, %1, %2")
+    elif op == CLAMP:
+        args.append("%3:_(f16) = G_AMDGPU_CLAMP %2")
+    return [*args, f"%4:_(i32) = G_ZEXT %{3 if op in (MED, CLAMP) else op}(f16)", "$vgpr0 = COPY %4(i32)", EXIT]
+
+
+def double_clamp(bits, apply=False):
+    return [f"%0:_(f64) = G_FCONSTANT double f0x{bits:016X}",
+            *(["%1:_(f64) = G_AMDGPU_CLAMP %0"] if apply else []),
+            f"$vgpr0_vgpr1 = COPY %{int(apply)}(f64)", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
+
+
+def mixed(body):
+    return [*body[:-2], "%4:_(i32) = G_CONSTANT i32 -1", "%5:_(i32) = G_CONSTANT i32 1",
+            "%6:_(i32) = G_CONSTANT i32 2", "%7:_(i32) = G_AMDGPU_SMED3 %4, %5, %6",
+            body[-2], "$vgpr1 = COPY %7(i32)", EXIT + ", implicit $vgpr1"]
+
+
 def controls():
     cases = {}
     for op, want in TIES.items():
@@ -78,7 +107,18 @@ def controls():
     # max(min(qNaN,1),0) is 1. A DX10 clamp of that NaN is +0.
     maximum = result(const(0, 0x7FC00005), const(1, ONE), const(2, 0),
                      "%3:_(f32) = G_FMINNUM_IEEE %0, %1", "%4:_(f32) = G_FMAXNUM_IEEE %3, %2", reg=4)
+    for name, op in (("half_median", MED), ("half_clamp", CLAMP)):
+        cases[name] = (), half_selection(op), half_selection(1), PROVED
+        cases[name + "_wrong"] = (), half_selection(op), half_selection(0), REFUTED
+    wide = double_clamp(0x4000000000000000, True)
     cases.update(
+        double_clamped=((), wide, double_clamp(0x3FF0000000000000), PROVED),
+        double_wrong=((), wide, double_clamp(0), REFUTED),
+        packed_half=((), packed_clamp(apply=True), packed_clamp(), PROVED),
+        packed_reversed=((), packed_clamp(apply=True), packed_clamp(True), REFUTED),
+        packed_dynamic=((), packed_clamp(apply=True), packed_clamp(), "target-model: " + CLAMP + ": fp-environment"),
+        mixed_medians=((), mixed(literal(HALF)), mixed(med3(HALF, 0, TWO)), PROVED),
+        mixed_dynamic=((), mixed(literal(HALF)), mixed(med3(HALF, 0, TWO)), "target-model: " + MED + ": fp-environment"),
         negative_zero=((), unary("G_FCEIL", 0xBE800000), literal(0x80000000), PROVED),
         positive_zero=((), unary("G_INTRINSIC_TRUNC", HALF), literal(0), PROVED),
         negative_infinity=((), unary("G_FFLOOR", 0xFF800000), literal(0xFF800000), PROVED),
@@ -147,6 +187,14 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 else:
                     self.refused(name)
 
+    def test_target_sites(self):
+        self.assertEqual(self.rows["mixed_medians"]["semanticExtensions"][0]["operations"], [MED, "G_AMDGPU_SMED3"])
+        for name in ("packed_half", "packed_reversed"):
+            graph = json.loads((self.evidence(name) / "graph.old.json").read_bytes())
+            sites = [i for i in graph["instrs"] if i["opKey"].startswith(CLAMP)]
+            self.assertEqual([i["id"].split(":")[-1] for i in sites], ["0", "1"])
+            self.assertEqual([i["reads"][0]["def"].split(":")[-1] for i in sites], ["0#0", "1#0"])
+
     def test_shared_operand_binding(self):
         for name, file, sides in (("shared_pick", "function.json", ("old", "new")),
                                   ("wrong_shared_pick", "refutation.json", ("new",))):
@@ -202,6 +250,20 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
 class Replay(float_verdicts.Forged, unittest.TestCase):
     cases = Production.cases
 
+    def test_duplicate_first_lane(self):
+        raw = _amdgpu_float.application
+        first = []
+
+        def duplicate(*args):
+            (row,), modes = raw(*args)
+            if not first:
+                first.extend(row["reads"])
+            return [dict(row, reads=first)], modes
+
+        text = fx.module({"packed": packed_clamp(apply=True)})
+        with patch.object(_amdgpu_float, "application", duplicate), self.assertRaisesRegex(Unsupported, "rejected target expansion"):
+            region_replay.project(text, "packed", "old")
+
     def test_changed_result(self):
         def wrong(doc):
             self.step(doc, "newFold")["result"] = TWO
@@ -221,6 +283,9 @@ class Replay(float_verdicts.Forged, unittest.TestCase):
 
 class Modes(unittest.TestCase):
     def test_no_fallback(self):
+        untyped = fx.module({"packed": lanes(False)}).replace("G_FCEIL", CLAMP).replace("f16", "s16")
+        with self.assertRaisesRegex(Unsupported, "operand shape"):
+            region_replay.project(untyped, "packed", "old")
         for op, body in ((MED, med3(HALF, 0, TWO)), (CLAMP, unary(CLAMP, HALF))):
             self.assertNotIn(op, families.OPERATIONS)
             text = fx.module({"mode": body})

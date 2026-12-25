@@ -78,6 +78,10 @@ def accepts(ins):
     """The operation belongs to this file, and its import found no other gap than the vector types."""
     op = ins["opKey"].partition(" ")[0].partition(":")[0]
     unknowns = (ins["effects"] or {}).get("unknowns")
+    if op in ("G_EXTRACT", "G_INSERT"):
+        return (unknowns == ["unmodeled-type"] and not ins["writes"] and not ins["flags"]
+                and not any(v for k, v in ins["effects"].items() if k != "unknowns")
+                and bool(re.fullmatch(r"G_(EXTRACT|INSERT):[0-9]+", ins["opKey"])))
     if op in LANEWISE - {"G_ANYEXT"} | SCALAR_ONLY:
         return unknowns == ["unmodeled-type"]
     if op == "G_ANYEXT":
@@ -118,6 +122,8 @@ def emit(ins, known, out):
     Raise `Invalid` for a form that MachineVerifier rejects, and `Unsupported` for a form without a rule here.
     """
     op = ins["opKey"].partition(":")[0]
+    if op in ("G_EXTRACT", "G_INSERT"):
+        return field(ins, known, out, op == "G_INSERT")
     if op in ("G_UBFX", "G_SBFX") and len(ins["defs"]) == 1 and len(ins["reads"]) == 3 and rv.scalar(ins["defs"][0]) and \
             ins["reads"][0]["type"] == ins["defs"][0]:
         if ins["reads"][1]["type"] != ins["reads"][2]["type"]:      # GenericOpcodes.td: both are `type1`.
@@ -132,6 +138,32 @@ def emit(ins, known, out):
     if len(ins["reads"]) != 1 or not ins["defs"] or len(ins["defs"]) > 1 and op != "G_UNMERGE_VALUES":
         raise Invalid(f"{op} operand list: {rv.typed(ins)}")
     return (reduction if op in REDUCTIONS else unmerge if op == "G_UNMERGE_VALUES" else bitcast)(op, ins, known, out)
+
+
+def field(ins, known, out, insert):
+    """LegalizerHelper.cpp:9986-10110. Project only complete, equal-width integer elements."""
+    if known.little is not True or len(ins["defs"]) != 1 or len(ins["reads"]) != 1 + insert:
+        raise Unsupported("operand-type")
+    to, source = ins["defs"][0], ins["reads"][0]
+    if not rv.shape(source["type"]) or insert and to != source["type"]:
+        raise Unsupported("operand-type")
+    n, width = rv.shape(source["type"])
+    part = ins["reads"][1]["type"] if insert else to
+    size, bits = rv.shape(part) or (1, rv.scalar(part))
+    start, rem = divmod(int(ins["opKey"].split(":")[1]), width)
+    if rem or bits != width or size >= n or start + size > n:
+        raise Unsupported("unaligned or unsupported vector field")
+    lanes = known.lanes(source)
+    if insert:
+        value = ins["reads"][1]
+        lanes = [*lanes[:start], *(known.lanes(value) if size > 1 else [value]), *lanes[start + size:]]
+    else:
+        lanes = lanes[start:start + size]
+    if rv.shape(to):
+        for k, read in enumerate(lanes):
+            out.lane(k, "COPY", f"i{width}", read)
+    else:
+        out.add(ins["id"], "COPY", to, lanes)
 
 
 def lanewise(op, ins, known, out):

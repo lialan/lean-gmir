@@ -72,6 +72,23 @@ def cases():
     return pairs
 
 
+def address_parts():
+    # Pinned legalize-insert.mir, test_insert_p0_s32_offset0.
+    start = ["%0:_(p0) = COPY $vgpr0_vgpr1"]
+    split = "%1:_(i32), %2:_(i32) = G_UNMERGE_VALUES %0(p0)"
+    end = ["$vgpr4 = COPY %3(i32)", "S_ENDPGM 0, implicit $vgpr4"]
+    extract = [*start, "%3:_(i32) = G_EXTRACT %0(p0), 0", *end]
+    insert = [*start, "%3:_(i32) = COPY $vgpr2"]
+    result = ["$vgpr0_vgpr1 = COPY %4(p0)", "S_ENDPGM 0, implicit $vgpr0_vgpr1"]
+    replace = [*insert, "%4:_(p0) = G_INSERT %0, %3(i32), 0", *result]
+    return {
+        "address_low": (extract, [*start, split, "%3:_(i32) = COPY %1(i32)", *end], PROVED),
+        "address_high": (extract, [*start, split, "%3:_(i32) = COPY %2(i32)", *end], REFUTED),
+        "address_update": (replace, [*insert, split, "%4:_(p0) = G_MERGE_VALUES %3(i32), %2(i32)", *result], PROVED),
+        "address_swapped": (replace, [*insert, split, "%4:_(p0) = G_MERGE_VALUES %2(i32), %3(i32)", *result], REFUTED),
+    }
+
+
 def masks():
     def mask(space, width, source, conversion=None):
         reg, ty = ("$vgpr0_vgpr1", "i64") if space == 1 else ("$vgpr0", "i32")
@@ -114,7 +131,7 @@ class Production(unittest.TestCase):
 
     def test_functions(self):
         memory = cases()
-        pairs = memory | masks()
+        pairs = memory | masks() | address_parts()
         texts = [fx.module({name: pair[side] for name, pair in pairs.items()}) for side in (0, 1)]
         self.assertTrue(fx.LLC)
         for text in texts:
@@ -164,6 +181,14 @@ class Production(unittest.TestCase):
             text = fx.module({name: pairs[name][0]})
             effect, = region_memory.effects(region_graph.graph_of(text, name, "old").doc).values()
             self.assertEqual((effect["size"], effect["align"]), (size, align))
+
+    def test_nonintegral_address_fields(self):
+        for name, (before, after, _) in address_parts().items():
+            for body in (before, after):
+                text = fx.module({name: body}).replace(fx.LAYOUT, fx.LAYOUT + "-ni:1").replace("(p0)", "(p1)")
+                doc = region_graph.graph_of(text, name, "old").doc
+                self.assertTrue(any((i["effects"] or {}).get("unknowns") for i in doc["instrs"]
+                                    if i["opKey"].startswith(("G_INSERT", "G_EXTRACT", "G_UNMERGE_VALUES"))))
 
     def test_descriptor_mask_has_no_integer_lowering(self):
         self.assertEqual(region_pointer.meaning("G_PTRMASK", [], ["p8"], ["p8", "i48"], region_pointer.SPACES),

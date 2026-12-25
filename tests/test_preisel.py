@@ -1,5 +1,6 @@
 """Pre-ISel verification input freeze and accounting controls. CI measures the product separately."""
 from collections import Counter
+import csv
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import region_fixtures as fx
 
 sys.path.insert(0, str(fx.ROOT / "docs/pre-isel"))
 import benchmark
+import diagnosis
 import preisel
 from docs.phase27 import workloads as integer
 from docs.phase28 import workloads as memory
@@ -219,6 +221,14 @@ class Inventory(unittest.TestCase):
         check({"mfma.i32": 12, "smfmac.i32": 2}, ["integer", "fixed-vector"], [])
         check({"ds.gws.init": 4, "ds.gws.sema.v": 2, "ds.ordered.add": 4, "ds.ordered.swap": 4},
               [], ["ordered effect"])
+        for name in ("ds.ordered.add", "ds.ordered.swap"):
+            for row in by_id[name]:
+                for side in preisel.SIDES:
+                    measured = diagnosis.ordered_accesses(row[side])
+                    self.assertIn(2, measured["addressSpaces"])
+                    effect, = measured["observations"]
+                    self.assertIn(f"llvm.amdgcn.{name} ordered read/write AS2 M0 ", effect)
+                    self.assertEqual(row[side]["observations"], [])
         check({"exp": 2, "exp.compr": 2, "exp.row": 2}, [], ["export to inaccessible memory"])
         check({"exp2": 5}, [], ["approximate math"])
         check({"kill": 4, "live.mask": 1, "wqm.demote": 4, "s.get.waveid.in.workgroup": 1, "s.getreg": 1,
@@ -228,6 +238,43 @@ class Inventory(unittest.TestCase):
         for row in by_id["lds.direct.load"]:
             for side in preisel.SIDES:
                 self.assertEqual(row[side]["addressSpaces"], [3])
+
+    def test_post_g_diagnosis(self):
+        record = json.loads((preisel.HERE / "results-Close.json").read_bytes())["measurement"]
+        for name, expected in record["derivedSHA256"].items():
+            self.assertEqual(preisel.sha((preisel.HERE / name).read_bytes()), expected)
+        totals, primary, seen = Counter(), Counter(), set()
+        with (preisel.HERE / "undecided-Close.tsv").open() as stream:
+            for result in csv.DictReader(stream, delimiter="\t"):
+                row = self.rows[int(result["row"])]
+                self.assertEqual((row["id"], row["group"]), (result["id"], "changed"))
+                self.assertNotIn(row["id"], seen)
+                seen.add(row["id"])
+                self.assertNotIn(result["verdict"], benchmark.DECISIONS)
+                self.assertTrue(result["firstBlocker"] and result["cause"])
+                self.assertEqual(diagnosis.cause(dict(row, **result)), result["cause"])
+                totals[row["population"]] += 1
+                if row["population"] in ("llvm", "kernels"):
+                    primary[result["verdict"]] += 1
+        self.assertEqual(primary, dict(UNSUPPORTED=2316, UNKNOWN=282, NO_GMIR_CHANGE=221, INVALID_INPUT=17,
+                                       REGIONS_PROVED=12, REGIONS_REFUTED=12))
+        self.assertEqual(totals, record["undecided"])
+        self.assertTrue(seen.isdisjoint(self.ledger["retained"]))
+        empty = Counter()
+        pure = Counter()
+        for row in self.rows:
+            if row["population"] not in ("llvm", "kernels") or row["group"] != "changed":
+                continue
+            sides = [row[k] for k in preisel.SIDES]
+            if all(len(s["blocks"]) == 1 and not s["observations"] for s in sides):
+                self.assertIn(row["id"], seen)
+                empty.update(row["scopes"])
+                if all(not i["opcode"].startswith("G_INTRINSIC") and not i["memory"]
+                       and not any(t.startswith("$") for t in i["outputs"]) for s in sides for i in s["instructions"]):
+                    pure.update(row["scopes"])
+        for scope, counts in record["targets"].items():
+            self.assertEqual(empty[scope], counts["emptySingleBlock"])
+            self.assertEqual(pure[scope], counts["withoutIntrinsicsOrPhysicalWrites"])
 
     def test_rate(self):
         common = dict(population="llvm", scopes=["integer"], group="changed", scope="Function", replay="ACCEPTED")

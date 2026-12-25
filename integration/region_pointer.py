@@ -803,6 +803,16 @@ def lower(doc, machine):
                     result and defs != [result]:
                 raise Invalid(f"{op} operand types {', '.join([*defs, *reads])} at {ins['id']}")
             done = op, []
+        elif (supported and gap == ["unmodeled-type"] and not ins["flags"] and not ins["writes"]
+              and (op == "G_UNMERGE_VALUES" or re.fullmatch(r"G_(?:EXTRACT|INSERT):[0-9]+", op))):
+            # GenericOpcode.md:200-238. Integral pointers are scalar address
+            # bits here. Check the original type ties before erasing spaces,
+            # then apply the same width and offset rules as the fields family.
+            from region_graph import check_operands, integer
+            if (len(set(defs)) == 1 and (not op.startswith("G_INSERT:") or defs == reads[:1])
+                    and all(integer(plain(t)) for t in (*defs, *reads))):
+                check_operands(op, list(map(plain, defs)), list(map(plain, reads)))
+                done = op, []
         elif op == "G_MERGE_VALUES" and gap == ["unmodeled-type"] and supported and not ins["flags"] and len(defs) == 1 \
                 and all(bits(t) for t in reads):
             # An address from integer parts, as the legalizer writes it.
