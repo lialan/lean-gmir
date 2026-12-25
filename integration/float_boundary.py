@@ -37,8 +37,7 @@ CLASSES = {
     "memory": [
         *names("G_ATOMICRMW_", "FADD FSUB FMAX FMIN FMAXIMUM FMINIMUM FMAXIMUMNUM FMINIMUMNUM"), "G_FPEXTLOAD", "G_FPTRUNCSTORE"],
     "target": [
-        *names("G_AMDGPU_", "FMAX3 FMIN3 FMAXIMUM3 FMINIMUM3 FMAX_LEGACY FMIN_LEGACY CVT_F32_UBYTE0 CVT_F32_UBYTE1 "
-                            "CVT_F32_UBYTE2 CVT_F32_UBYTE3"),
+        *names("G_AMDGPU_", "FMAX3 FMIN3 FMAXIMUM3 FMINIMUM3 FMAX_LEGACY FMIN_LEGACY"),
         *names("llvm.amdgcn.", "div.scale div.fmas div.fixup trig.preop fract frexp.mant frexp.exp class fmul.legacy fma.legacy")],
 }
 CLASS = {name: kind for kind, found in CLASSES.items() for name in found}

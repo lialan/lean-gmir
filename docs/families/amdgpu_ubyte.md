@@ -1,11 +1,14 @@
 # AMDGPU byte conversions before selection
 
-The [shared extension](amdgpu_integer.md) owns all four declarations from
-`_amdgpu_ubyte.py`. At LLVM `37a1706d0eac1774701a0a44d9fb4fa542f56fde`,
-see `llvm/lib/Target/AMDGPU/SIInstructions.td` and
-`AMDGPUPostLegalizerCombiner.cpp:281`. The printed forms in the
-[frozen cases](../gfx1250/cases.json) take one s32 register and produce
-one s32 register for the binary32 payload.
+The [shared extension](amdgpu_integer.md) owns the four declarations in
+[`_amdgpu_ubyte.py`](../../integration/families/_amdgpu_ubyte.py).
+At LLVM `37a1706d0eac1774701a0a44d9fb4fa542f56fde`,
+`llvm/lib/Target/AMDGPU/SIInstructions.td` line 4854 gives a single
+same-type register operand and result. The [frozen cases](../gfx1250/cases.json)
+use s32 for both. The family accepts s32 or its i32 bit representation
+on amdgcn gfx1250 Wave32 before selection. It refuses explicit FP types,
+vectors, wider scalars, flags, implicit operands and effects. Supplied text
+is interpreted at that pin under the shared target and provenance checks.
 
 | Opcode | Source bits |
 | --- | --- |
@@ -14,14 +17,55 @@ one s32 register for the binary32 payload.
 | G_AMDGPU_CVT_F32_UBYTE2 | 23–16 |
 | G_AMDGPU_CVT_F32_UBYTE3 | 31–24 |
 
-The name selects the byte. No immediate or other selector is registered.
-The common target, stage, compiler, LLT and effect checks apply before
-projection. A vector or wider scalar, an extra implicit operand and nnan
-are outside the model. All four operations remain opaque, including on
-poison and undefined operands. There is no conversion to G_UITOFP or
-choice-consuming expansion in this stage. A second use of a future
-expansion's input would have to share the original read.
+## Checked interpretation
 
-[Byte boundary tests](../../tests/test_amdgpu_ubyte.py) read the frozen
-D0–D3 outputs and check the refusal in diff and strict replay. UBYTE4
-is a separate reader control. LLVM rejects that spelling before verification.
+For selector `k` the [Lean model](../../GMIR/AMDGPUUByte.lean) selects
+`(x >>> (8*k)) & 255` in register bit order and uses the existing
+`fromInteger 32`. The result is the binary32 bit pattern. `byte_bound`
+bounds the unsigned integer. For every integer in that range `exact_byte`
+proves finiteness, a clear sign bit and equality to the integer in units
+of 2^-149. `positive_zero` proves the all-zero encoding. `unselected`
+quantifies over two arbitrary 32-bit words agreeing only on the selected
+eight bits. Poison propagates even if the selected byte would be unused.
+
+The production graph contains G_LSHR, G_AND and G_UITOFP. Generation and
+strict replay instantiate `ubyte_steps` on each original instruction.
+The obligation binds the opcode, widths, input, both literals, two fresh
+temporaries and destination. It proves execution and preservation of other
+locations. The original instruction owns all three steps. Only the shift
+reads its input. Each independent use of an undefined register selects
+once, and a G_FREEZE result remains shared. `anyext_byte` requires the
+selected byte to be inside the retained bits. The local proof can discard
+a masked choice only at a disjoint demand with a defined choice. Other
+uses of the extended word keep their own obligations.
+
+The same steps enter local proofs, function composition and symbolic
+refutation. The proof strategy simplifies redundant shifts and masks
+without changing the graph. Replay reconstructs the steps from original
+MIR. Parsing, target description, register mapping and attribution remain
+trusted. The claim is sequential with no memory access.
+
+## Sources and checks
+
+In `AMDGPUPostLegalizerCombiner.cpp` lines 218–257, known zero upper bits
+allow an unsigned conversion to introduce UBYTE0. A subsequent G_FPTRUNC
+retains its separate format and mode checks. An s16 result alone gives
+`fp-format-unknown`. Lines 281–324 fold shifts into the selector.
+D0-P and D3-P are captured conversions. The shift1-P through shift3-P
+companions are captured folds. D1-P and D2-P are directed comparisons.
+The original D1-fold and D2-fold misses remain BLOCKED because the pass
+emitted G_UBFX and UBYTE0.
+
+[UByteBridge.lean](../../tests/machine/UByteBridge.lean) checks every
+byte encoding against lean-rj-arith `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914`
+in the Lean kernel. It checks the unmodified arithmetic kernel on active
+lanes and the four VOP1 bindings in lean-rj-isa
+`df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5`. These read-only checks use
+Lean 4.37.0 outside the product dependency graph. Routing and scheduling
+are outside the GMIR claim.
+
+The [CI comparisons](../../tests/test_gfx1250.py) enforce D0–D3 P/R/B and
+the real folds. [Family tests](../../tests/test_amdgpu_ubyte.py) cover
+wrong sign extension, mask, shift direction, poison, choices, two blocks,
+truncation formats, invalid expansion and resealed evidence. See the
+[stage record](../gfx1250/results-Ubyte.json) for commands and CI status.

@@ -27,3 +27,4 @@ class Isa(unittest.TestCase):
         subprocess.run(["lean", "tests/machine/ScanBridge.lean"], env=env, check=True)
         subprocess.run(["lean", "tests/dround/Bridge.lean"], env=env, check=True)
         subprocess.run(["lean", "tests/machine/Med3Bridge.lean"], env=env, check=True)
+        subprocess.run(["lean", "tests/machine/UByteBridge.lean"], env=env, check=True)

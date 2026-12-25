@@ -836,3 +836,14 @@ regressions replace sampling.
 The existing symbolic solver and Lean checker handle refutations on the
 expanded graph. All-input arithmetic proofs and named regressions replace
 sampling. The test checks the reported witness without searching for one.
+## gfx1250 opcode batch Ubyte
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families._expansion.instructions`, `obligation` | f, a | Instantiate each declared shift and mask as result-width literals. Check the complete generic instruction list and unsigned binary32 conversion against `ubyte_steps`. |
+| `families._amdgpu_ubyte.candidate`, `theorem` | f, a | Identify shift, mask and conversion nodes. Simplify the actual rule using checked shift, mask and guarded choice equalities. |
+| `region_plan.Logic.from_integer`, `symbolic_ops.operation` | b, c | Existing exact symbolic integer conversion and separation constraint on the same expanded graph. The checker and Lean confirm witnesses. |
+| `UByteBridge.encodings`, `lane`, `kernel`, `bindings` | g, a | Complete kernel decision over Fin 256, a general lane theorem and definitional checks of the ISA bindings. |
+
+Universal bit and poison proofs, the finite encoding proof and named MIR
+regressions replace sampling. No host floating point is involved.

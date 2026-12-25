@@ -33,7 +33,7 @@ implicit reads or writes, memory annotations and extra operands have no rule.
 | G_AMDGPU_CVT_PK_I16_I32 | s32, s32 → <2 x s16> | AMDGPUPreLegalizerCombiner.cpp:164. Opaque. One LLVM vector result, independent of hardware EXEC lanes. |
 | G_AMDGPU_S_MUL_U64_U32, G_AMDGPU_S_MUL_I64_I32 | s64, s64 → s64 | AMDGPUPostLegalizerCombiner.cpp:380 and AMDGPURegisterBankInfo.cpp:2599. Opaque. Both extension facts need proof from MIR. |
 | G_AMDGPU_MAD_U64_U32 | s32, s32, s64 → s64, s1 | AMDGPULegalizerInfo.cpp:4679. Opaque. Keep both results including carry. Signed MAD is undeclared. |
-| G_AMDGPU_CVT_F32_UBYTE0, G_AMDGPU_CVT_F32_UBYTE1, G_AMDGPU_CVT_F32_UBYTE2, G_AMDGPU_CVT_F32_UBYTE3 | s32 → s32 | [Byte conversions](amdgpu_ubyte.md). Opaque. |
+| G_AMDGPU_CVT_F32_UBYTE0, G_AMDGPU_CVT_F32_UBYTE1, G_AMDGPU_CVT_F32_UBYTE2, G_AMDGPU_CVT_F32_UBYTE3 | s32 → s32 | Checked [byte conversions](amdgpu_ubyte.md). |
 
 `TargetOperation.accepts` checks the shape before vector lowering.
 A missing Lean value leaves an opaque instruction with a blocking effect.
@@ -68,6 +68,9 @@ advertised by llc.
 
 Bare diff supplies text and leaves compiler identity null. SMIN3, the
 two medians and both scans permit supplied statements at the model pin. This
+Bare diff supplies text and leaves compiler identity null. SMIN3, the two
+scans and the four byte conversions permit supplied statements interpreted
+at the model pin. This
 makes no assertion about which compiler produced the text. Other declarations
 default to requiring compiler provenance.
 The [v3 contract](../phase211/checked-expansion.md) records the installed

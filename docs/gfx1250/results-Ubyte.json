@@ -1,0 +1,184 @@
+{
+  "stage": "Ubyte",
+  "stageBase": "ea974d63d1ede9b26899160d10e1c577104fc327",
+  "state": "NOT RUN",
+  "reason": "CI pending",
+  "casesSHA256": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
+  "inventory": {
+    "generic": 283,
+    "target": 16,
+    "combinations": 26,
+    "coreCases": 78,
+    "upstreamFunctions": 89
+  },
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "lean": "4.37.0",
+  "references": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "extension": "amdgpu-gmir-v1",
+  "contract": "ComparisonContract/v3",
+  "entry": "gmir-entry-v2",
+  "profile": "gmir-v1",
+  "direction": "new_refines_old",
+  "newCheckedOperations": [
+    "G_AMDGPU_CVT_F32_UBYTE0",
+    "G_AMDGPU_CVT_F32_UBYTE1",
+    "G_AMDGPU_CVT_F32_UBYTE2",
+    "G_AMDGPU_CVT_F32_UBYTE3"
+  ],
+  "cases": [
+    {
+      "id": "D0-P",
+      "before": "D0",
+      "after": "D0.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D0-R",
+      "before": "D0",
+      "after": "D0-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D0-B",
+      "before": "D0",
+      "after": "D0-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "implicit operand",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D1-P",
+      "before": "D1",
+      "after": "D1-P",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D1-R",
+      "before": "D1",
+      "after": "D1-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D1-B",
+      "before": "D1",
+      "after": "D1-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "LLT",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D2-P",
+      "before": "D2",
+      "after": "D2-P",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D2-R",
+      "before": "D2",
+      "after": "D2-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D2-B",
+      "before": "D2",
+      "after": "D2-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "LLT",
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D3-P",
+      "before": "D3",
+      "after": "D3.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D3-R",
+      "before": "D3",
+      "after": "D3-R",
+      "expected": "REFUTED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "D3-B",
+      "before": "D3",
+      "after": "D3-B",
+      "expected": "UNSUPPORTED",
+      "refusal": "flags",
+      "state": "NOT RUN"
+    }
+  ],
+  "companions": [
+    {
+      "id": "shift1-P",
+      "before": "shift1",
+      "after": "shift1.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "shift2-P",
+      "before": "shift2",
+      "after": "shift2.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    },
+    {
+      "id": "shift3-P",
+      "before": "shift3",
+      "after": "shift3.pass",
+      "expected": "PROVED",
+      "refusal": null,
+      "state": "NOT RUN"
+    }
+  ],
+  "misses": [
+    {
+      "id": "D1-fold",
+      "before": "D1",
+      "after": "D1.pass",
+      "state": "BLOCKED",
+      "reason": "matchCvtF32UByteN needs a shift at the converted value. Masked shift becomes G_UBFX, then UBYTE0."
+    },
+    {
+      "id": "D2-fold",
+      "before": "D2",
+      "after": "D2.pass",
+      "state": "BLOCKED",
+      "reason": "matchCvtF32UByteN needs a shift at the converted value. Masked shift becomes G_UBFX, then UBYTE0."
+    }
+  ],
+  "source": "docs/gfx1250/cases.json and snapshots.tar.xz. D0-P, D3-P and shift1-P through shift3-P are actual postlegalizer combiner outputs. D1-P and D2-P are directed. B preserves the frozen refusal. P and R require Function scope and accepted strict replay.",
+  "evidence": "CI pending. gfx1250-A-<shard> contains raw/<id>/out, raw/<id>.replay, read/verdicts.json and results-A.json with the CI revision, run and dependency digests.",
+  "additional": [
+    "tests/test_amdgpu_ubyte.py",
+    "GMIR/AMDGPUUByte.lean",
+    "tests/machine/UByteBridge.lean"
+  ],
+  "reproduction": [
+    "lake build",
+    "python3.13 -B tests/no_fuzzing.py",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S tests/matrix.py jobs",
+    "PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_gfx1250 test_amdgpu_ubyte test_machine_add.Snapshots.test_isa"
+  ]
+}

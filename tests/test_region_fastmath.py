@@ -326,8 +326,6 @@ OPERANDS = {
     **dict.fromkeys(("G_STRICT_FMA", "G_AMDGPU_FMAX3", "G_AMDGPU_FMIN3", "G_AMDGPU_FMAXIMUM3",
                      "G_AMDGPU_FMINIMUM3", "llvm.amdgcn.div.fixup", "llvm.amdgcn.fma.legacy"), "fff"),
     **dict.fromkeys(("G_FPOWI", "G_FLDEXP", "G_STRICT_FLDEXP", "llvm.amdgcn.trig.preop", "llvm.amdgcn.class"), "fi"),
-    **dict.fromkeys(("G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE1", "G_AMDGPU_CVT_F32_UBYTE2",
-                     "G_AMDGPU_CVT_F32_UBYTE3"), "i"),
     "G_STRICT_FCMP": "ff", "G_STRICT_FCMPS": "ff", "G_INTRINSIC_FPTRUNC_ROUND": "f0", "llvm.amdgcn.div.scale": "ff0",
     "llvm.amdgcn.div.fmas": "fffb"}
 RESULTS = {

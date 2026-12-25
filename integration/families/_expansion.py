@@ -29,9 +29,16 @@ def instructions(ins, op, binding, source=None):
     rows = []
     for k, (key, slots) in enumerate(op.steps):
         decl, _ = families.split(key)
-        if not (families.modeled(key) and families.exact(key) and decl.lean and decl.stable
+        # The target theorem fixes binary32 for this derived step. Original MIR
+        # conversions still go through the floating-point family and its format checks.
+        binary32 = key == "G_UITOFP" and ins["defs"] == ["i32"]
+        if not ((families.modeled(key) or binary32) and families.exact(key) and decl.lean and decl.stable
                 and not (decl.copy or decl.name in DIVISIONS or decl.outs or decl.rounding or decl.literals)):
             raise Unsupported(f"{op.name}: no pure generic step for {key}")
+        for i in slots:
+            if type(i) is str and i.isdecimal():
+                ty = ins["defs"][0]
+                literals[i] = dict(type=ty, imm=hexbits(int(i), ty))
         operands = [reads[i] if type(i) is int else literals[i] for i in slots]
         defs = ["i1"] if decl.name == "G_ICMP" else ins["defs"]
         check_operands(key, defs, [r["type"] for r in operands])

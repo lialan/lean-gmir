@@ -106,6 +106,8 @@ class Freeze(unittest.TestCase):
                     self.assertNotIn(row["opcode"], bodies[a][name])
                     actual.add(row["opcode"])
                     stages.add(row["stage"])
+        self.assertCountEqual([r["id"] for r in ledger["companions"] if r["id"].startswith("shift")],
+                              [f"shift{k}-P" for k in range(1, 4)])
         self.assertEqual(stages, PASSES)
         self.assertEqual(len(actual), 16)
         self.assertEqual(actual, {row["opcode"] for row in ledger["cases"]})
@@ -190,7 +192,7 @@ class Freeze(unittest.TestCase):
                     if pair["refusal"] or any(op is None or not op.lean for op in ops):
                         self.assertEqual(status, "UNSUPPORTED", key)
                         self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"), key)
-                    if key.startswith(("C", "E")):
+                    if key.startswith(("C", "D", "E")):
                         self.assertEqual(status, pair["expected"], key)
                         if not pair["refusal"]:
                             self.assertEqual(row["function"]["status"], status, key)
@@ -205,6 +207,10 @@ class Freeze(unittest.TestCase):
                                 x = inputs["$vgpr0_vgpr1"]
                                 self.assertEqual(x & 0xffffffff, 0, key)
                                 self.assertNotEqual(x >> 32, 0, key)
+                            elif key.startswith("D"):
+                                k, x = int(key[1]), inputs["$vgpr0"]
+                                self.assertEqual(ops[0].name, f"G_AMDGPU_CVT_F32_UBYTE{k ^ 1}")
+                                self.assertNotEqual(x >> (8 * k) & 255, x >> (8 * (k ^ 1)) & 255, key)
                             elif key == "E1-R":
                                 x = inputs["$vgpr0"] & 0xffff
                                 signed = x - 65536 if x >= 32768 else x
@@ -225,6 +231,13 @@ class Freeze(unittest.TestCase):
                             "implicit operand": "operand or effect", "flags": "flag",
                             "extension proof": "extension proof", "opcode": "unmodeled-target-opcode"}[refusal]
                         self.assertIn(expected, reason, key)
+                if key.startswith("shift") and pair in ledger["companions"]:
+                    k = int(key[5])
+                    self.assertIn(f"G_CONSTANT i32 {8 * k}\n", bodies[pair["before"]][name])
+                    self.assertIn("G_AMDGPU_CVT_F32_UBYTE0 %shift", bodies[pair["before"]][name])
+                    self.assertEqual(pair["opcode"], f"G_AMDGPU_CVT_F32_UBYTE{k}")
+                    self.assertEqual((status, row["function"]["status"]), ("PROVED", "PROVED"), key)
+                    self.assertEqual(verdicts.finished(outputs / (key + ".replay")).returncode, 0, key)
                 if status in ("PROVED", "REFUTED"):
                     if "expected" in pair:
                         self.assertEqual(status, pair["expected"], key)

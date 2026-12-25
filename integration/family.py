@@ -218,8 +218,9 @@ class TargetOperation:
     `lean` names a value on already chosen operands. It cannot authorize an application
     to an instruction. Each expansion step names a generic operation and its operand
     indices in the original reads followed by earlier results. A typed unary recipe
-    can also read input-width zero or result-width all ones. The last step writes
-    the original result. The theorem checks this sequence against the declared value.
+    can also read input-width zero, result-width all ones or a decimal result-width literal.
+    The last step writes the original result. The theorem checks this sequence
+    against the declared value.
     """
     name: str
     operands: int
@@ -346,7 +347,8 @@ def check(family, name):
             for k, (key, indices) in enumerate(op.steps):
                 want(type(key) is str and type(indices) is tuple and
                      all((type(i) is int and 0 <= i < op.operands + k) or
-                         (op.signatures and i in ("zero", "ones")) for i in indices), "invalid expansion step")
+                         (op.signatures and type(i) is str and (i in ("zero", "ones") or
+                          re.fullmatch(r"0|[1-9][0-9]*", i))) for i in indices), "invalid expansion step")
             continue
         want(op.diagram is None or callable(op.diagram), "invalid diagram transfer")
         want(callable(op.types), "types is missing")

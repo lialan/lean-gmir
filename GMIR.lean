@@ -9,6 +9,7 @@ import GMIR.AMDGPUState
 import GMIR.AMDGPUGMIR
 import GMIR.AMDGPUMed3
 import GMIR.AMDGPUScan
+import GMIR.AMDGPUUByte
 import GMIR.Machine.Selected
 import GMIR.Bridge.Edge
 import GMIR.Machine.Selected
