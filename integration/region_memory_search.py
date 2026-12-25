@@ -359,6 +359,13 @@ class Planner:
         """The old registers that `b` stands for."""
         return [a for v, a, c in sorted(pairs) if (v, c) == (w, b)] + ([b] if b >= self.kill else [])
 
+    def new_partners(self, pairs, w, a):
+        """The new registers related to old register `a`, including implicit identity."""
+        mates = {b for v, x, b in pairs if (v, x) == (w, a)}
+        if a >= self.kill:
+            mates.add(a)
+        return sorted(mates)
+
     @staticmethod
     def write(pairs, old=(), new=(), outs=()):
         return frozenset(p for p in pairs if (p[0], p[1]) not in old and (p[0], p[2]) not in new) | frozenset(outs)

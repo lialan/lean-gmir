@@ -34,10 +34,9 @@ def recanon(planner, emit, found, mem, a, old):
         first = old((b, k))
         if kind != "result" or shape(first) != shape(a) or target(first) != operand:
             continue
-        for w, src, y in sorted(found):
-            if (w, src) == operand:
-                yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), mem.forget(x, old),
-                           fp=dict(rule="recanon", operand=first[-1], mate=y))
+        for y in planner.new_partners(found, *operand):
+            yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), mem.forget(x, old),
+                       fp=dict(rule="recanon", operand=first[-1], mate=y))
 
 
 def steps(planner, emit, found, mem, a, c, at, old):
@@ -68,7 +67,7 @@ def steps(planner, emit, found, mem, a, c, at, old):
                 rule, name, (w, e) = "twin", "first", target(first)
             else:
                 continue
-            for y in dict.fromkeys(planner.partner(found, w, e)):
+            for y in planner.new_partners(found, w, e):
                 yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), kept, fp={"rule": rule, name: e, "mate": y})
         if extends(a):
             yield emit("fp", 1, 0, planner.write(found, [x]), noted("via"), fp=dict(rule="extend"))

@@ -70,6 +70,11 @@ def memory(twice, *, split=False):
     return [*body, "S_ENDPGM 0"]
 
 
+def canonical_store(*code, value="%2"):
+    return ["%0:_(p1) = COPY $vgpr2_vgpr3", "%1:_(f32) = COPY $vgpr0", "%2:_(f32) = G_FCANONICALIZE %1",
+            *code, float_memory_cases.store(value, "f32", "f32", at="%0"), "S_ENDPGM 0"]
+
+
 SAME = ["%0:_(i32) = COPY $vgpr0", "$vgpr0 = COPY %0(i32)", "S_ENDPGM 0, implicit $vgpr0"]
 CASES = {
     "canonical_lane": ((), lane("f16", True), lane("f16", False), PROVED),
@@ -77,6 +82,9 @@ CASES = {
     "canonical_flush": ((), lane("f16", True), lane("f16", False), PROVED),
     "canonical_access": ((), memory(True), memory(False), PROVED),
     "canonical_across_edge": ((), memory(True, split=True), memory(False, split=True), PROVED),
+    "round_trip_store": ((), canonical_store("%3:_(f64) = G_FPEXT %2(f32)", "%4:_(f32) = G_FPTRUNC %3(f64)", value="%4"),
+                         canonical_store(), PROVED),
+    "twin_store": ((), canonical_store("%3:_(f32) = G_FCANONICALIZE %1", value="%3"), canonical_store(), PROVED),
     "scalarize_neg": ((), signs(False), signs(True), PROVED),
     "miss_second_sign": ((), signs(False), signs(True, False), REFUTED),
     "packed": ((), parts("bf16", False), SAME, PROVED),
@@ -116,11 +124,16 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                     self.assertEqual(row["function"]["inputs"], again["function"]["inputs"])
         for name in ("canonical_lane", "canonical_bfloat", "canonical_flush"):
             self.assertIn("recanon", self.steps(name))
-        for name, outgoing in (("canonical_access", [0]), ("canonical_across_edge", [1, 0])):
+        for name, outgoing, rules in (("canonical_access", [0], ("recanon",)),
+                                      ("canonical_across_edge", [1, 0], ("recanon",)),
+                                      ("round_trip_store", [0], ("site", "extend", "truncate")),
+                                      ("twin_store", [0], ("site", "twin"))):
             self.assertIn("memory-interference:no-other-agent", self.rows[name]["assumptions"])
             doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
             self.assertEqual([len(edges) for edges in doc["edgeProofs"]], outgoing)
-            self.assertIn("recanon", [s["fp"]["rule"] for s in doc["blocks"][0]["steps"] if "fp" in s])
+            steps = [s["fp"]["rule"] for s in doc["blocks"][0]["steps"] if "fp" in s]
+            for rule in rules:
+                self.assertIn(rule, steps, name)
 
 
 @fx.real_library_check

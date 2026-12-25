@@ -411,6 +411,12 @@ class Corpus(unittest.TestCase):
         cold, warm = runs["cold"], runs["warm"]
         self.assertGreater(cold["misses"], 0)
         self.assertGreater(warm["hits"], 0)
+        # Check emitted region certificates even if the cache failed to save them.
+        for name in mixed:
+            output = root / "after/mixed/cold/out" / name / "out"
+            if any(output.rglob("*.gmir")):
+                self.assertGreater(cold["jobs"][name]["misses"], 0, name)
+                self.assertGreater(warm["jobs"][name]["hits"], 0, name)
         self.assertEqual(cold["functions"], warm["functions"])
         self.assertEqual(cold["budgets"], warm["budgets"])
 
