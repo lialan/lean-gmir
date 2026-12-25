@@ -389,6 +389,24 @@ all 78 core duties and four companions against the frozen cases. The
 rows match verdict, scope and diagnostic or accepted function replay.
 The three successful companions cannot replace missing core results.
 
+Both runs meet the same **51 of 82** duties. The table groups cases by their
+assigned pass, including directed comparisons. P includes the four companions.
+B counts only refusals at the required scope. These fractions measure
+acceptance duties separately from function decision coverage.
+
+| Pass | P met | R met | B met | All met |
+| --- | ---: | ---: | ---: | ---: |
+| amdgpu-prelegalizer-combiner | 0/2 | 0/2 | 1/2 | 1/6 |
+| legalizer | 4/7 | 4/6 | 4/6 | 12/19 |
+| amdgpu-postlegalizer-combiner | 7/9 | 4/6 | 4/6 | 15/21 |
+| amdgpu-regbank-combiner | 6/12 | 8/12 | 9/12 | 23/36 |
+| **Total** | **17/30** | **16/26** | **18/26** | **51/82** |
+
+Of the 64 accepted replays in each run, 33 establish function decisions
+and 31 replay slices. All 64 reported contract hashes changed between runs.
+The other 18 rows have no contract hash and rejected replay, as expected
+for these null-scope refusals.
+
 | Addendum IDs | K for P, R and B in order | Post-Close observations |
 | --- | --- | --- |
 | G1, G2 | 6106–6111 | Both SMIN3 positives prove. UMIN3 mutants lack an enabled model. |

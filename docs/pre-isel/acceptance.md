@@ -124,7 +124,7 @@ All 63 additional primary decisions are proofs. Filter gains overlap.
 
 | Population | Post-G unfiltered | Post-Close unfiltered | Integer | Fixed vector | Exact FP | Ordinary memory and pointer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| LLVM | 1,238/4,086 | 1,301/4,086 | 911/2,171 | 554/1,407 | 108/639 | 285/942 |
+| LLVM | 1,238/4,086 | 1,301/4,086 | 911/2,171 | 554/1,407 | 116/639 | 285/942 |
 | Kernels | 0/12 | 0/12 | — | 0/12 | 0/4 | 0/12 |
 | History | 255/516 | 258/516 | 203/234 | 53/124 | 12/165 | 45/109 |
 | Opcode cases | 30/72 | 30/72 | 22/60 | 0/9 | 8/12 | — |
@@ -133,6 +133,10 @@ All 63 additional primary decisions are proofs. Filter gains overlap.
 | Upstream | 21/61 | 21/61 | 11/47 | 7/10 | 10/14 | — |
 | Phase 2.7 Legalizer | 369/820 | 421/820 | 408/768 | 210/404 | 3/4 | 10/46 |
 | Phase 2.8 memory | 153/403 | 153/403 | — | 70/248 | — | 153/392 |
+
+The four filter columns show post-Close decisions. Both runs have 108 proofs
+and eight refutations on the 639 LLVM exact FP changes. The four additional
+kernel changes in that filter remain undecided, giving 116/643 overall.
 
 The last two rows are views of existing LLVM Legalizer inputs from the
 [56-file](../phase27/workloads.py) and [17-file](../phase28/workloads.py) registries.

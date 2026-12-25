@@ -102,6 +102,8 @@ Set `ARTIFACTS` to the parent of the unpacked `pre-isel-51797979425-1` and
 `functions.jsonl`. The following reads those CI results without starting the product.
 It verifies both pairs of hashes, rebuilds the expected ordered-access metadata,
 checks frozen fields, replay outcomes and the full opcode list, then reproduces the aggregates.
+It checks the population fractions in [acceptance](acceptance.md#decisions-and-thresholds)
+and the [opcode duties by pass](limitations.md#expanded-opcode-obligations) against both runs.
 It also checks the two load transitions against the Phase 2.11 job names and the
 configured peak memory limit. The job log supplies the failure, without the ratios.
 For independent proof replay use the [raw CI inputs](limitations.md#reproduce-a-row).
@@ -415,9 +417,18 @@ assert len(pairs) == len(cases) == 82 and len(b.OPCODES["cases"]) == 78
 core = {x["id"][:-2] for x in b.OPCODES["cases"]}
 assert len(core) == 26 and {f"{k}-{s}" for k in core for s in "PRB"} == {x["id"] for x in b.OPCODES["cases"]}
 duties, real = {}, defaultdict(list)
-for r in after:
+by_pass = defaultdict(Counter)
+for old, r in zip(before, after, strict=True):
     if r["population"] not in ("opcode-cases", "opcode-companions"):
         continue
+    assert all(old[field] == r[field] for field in (
+        "id", "inputSHA256", "command", "verdict", "scope", "exit", "direction",
+        "firstBlocker", "assumptions", "replay", "replayExit"))
+    if r["scope"] is None:
+        assert old["contractHash"] is r["contractHash"] is None and r["replay"] == "REPLAY_REJECTED"
+    else:
+        assert old["contractHash"] and r["contractHash"] and old["contractHash"] != r["contractHash"]
+        assert r["replay"] == "ACCEPTED"
     name = r["origin"]
     pair = pairs[name]
     assert name not in duties and (r["function"], r["stage"]) == (pair["function"], pair["stage"])
@@ -436,9 +447,17 @@ for r in after:
         assert r["assumptions"] == ["entry:gmir-entry-v2"] and r["contractHash"]
     match = r["verdict"] == pair["expected"] and r["scope"] == pair["scope"]
     duties[name] = "PASS" if match else "FAIL"
+    by_pass[r["stage"]][pair["expected"], match] += 1
     if match and r["verdict"] == "PROVED" and r["command"] == ["none", r["stage"]]:
         real[pair["opcode"]].append(name)
 assert duties.keys() == pairs.keys()
+for stage, counts in by_pass.items():
+    columns = []
+    for sign in ("PROVED", "REFUTED", "UNSUPPORTED"):
+        met = counts[sign, True]
+        columns.append(f"{met}/{met + counts[sign, False]}")
+    columns.append(f"{sum(n for (_, ok), n in counts.items() if ok)}/{counts.total()}")
+    assert "| " + " | ".join([stage, *columns]) + " |" in (p.HERE / "limitations.md").read_text()
 batch = record["expandedOpcodeBatch"]
 addendum = {x["opcode"] for x in b.OPCODES["cases"] if x["id"][0] in "GHIJ"}
 primary = batch["primaryChangesWithAddendumOpcodes"]
@@ -558,6 +577,20 @@ with (out / "metrics-H.tsv").open("w") as stream:
                                  *(counts[s] for s in statuses), sum(r["replayExit"] != 0 for r in part),
                                  *cost(part, "verify"), *cost(part, "replay"), *cost(claims, "replay"),
                                  "CI pending", "CI pending", "CI pending"])
+
+# Count both signs in each printed population fraction, including the two workload views.
+with (out / "metrics-H.tsv").open() as stream:
+    totals = {(r["population"], r["run"], r["set"]): r for r in csv.DictReader(stream, delimiter="\t")
+              if r["by"] == "all"}
+acceptance = (p.HERE / "acceptance.md").read_text().splitlines()
+for pop, title in {"llvm": "LLVM", "kernels": "Kernels", "history": "History", "opcode-cases": "Opcode cases",
+                   "opcode-companions": "Companions", "opcode-misses": "Misses", "opcode-upstream": "Upstream",
+                   "phase27": "Phase 2.7 Legalizer", "phase28": "Phase 2.8 memory"}.items():
+    cells = [title]
+    for run, subset in [("G", "unfiltered"), ("Close", "unfiltered"), *(("Close", s) for s in p.SCOPES)]:
+        r = totals.get((pop, run, subset))
+        cells.append(f'{int(r["PROVED"]) + int(r["REFUTED"]):,}/{int(r["n"]):,}' if r else "—")
+    assert "| " + " | ".join(cells) + " |" in acceptance, pop
 PY
 cmp docs/pre-isel/metrics-H.tsv "$out/metrics-H.tsv"
 cmp docs/pre-isel/functions-H.tsv "$out/functions-H.tsv"
