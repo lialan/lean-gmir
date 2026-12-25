@@ -105,7 +105,10 @@ Its baseline method checks the frozen ledger, input and snapshot digests,
 MachineVerifier and output paths. It runs the same forward, kernel-only,
 uncached diff on each of 92 pairs and strict replay on the corresponding
 output. The existing verdict reader binds each claim to its inputs, index,
-manifest, evidence and replay. It retains genuine no-answer outcomes. The
+manifest, evidence and replay. For each function claim the test also checks
+the contract digest, machine, wave size and both pipeline stages. For the
+core and companion cases it compares both sides' ordered physical outputs
+to the frozen return registers. It retains genuine no-answer outcomes. The
 baseline records what the product can decide today. A wrong function claim
 fails the test. Expected support and the exact B diagnostics are obligations
 of the owning families.

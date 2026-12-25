@@ -109,6 +109,25 @@ class Freeze(unittest.TestCase):
         self.assertEqual(actual, {row["opcode"] for row in ledger["cases"]})
         return pairs
 
+    def check_claim(self, ledger, pair, row, evidence):
+        """Bind a replayed function claim to the frozen machine and output boundary."""
+        contract = json.loads((evidence / "contract.json").read_bytes())
+        self.assertEqual(digest(contract), row["contractHash"])
+        self.assertEqual(row["scope"], "Function")
+        self.assertEqual(contract["schema"], ledger["contract"]["schema"])
+        for field, expected in (("direction", "direction"), ("semanticProfile", "profile"), ("entryPolicy", "entry")):
+            self.assertEqual(row[field], contract[field])
+            self.assertEqual(contract[field], ledger["contract"][expected])
+        for side, part, snapshot in (("old", "source", "before"), ("new", "target", "after")):
+            machine = contract["machines"][side]
+            self.assertEqual(machine["targetId"], "amdgcn-amd-amdhsa/gfx1250")
+            self.assertEqual(machine["waveSize"], 32)
+            self.assertEqual(machine["modelPin"], ledger["llvm"])
+            recipe = ledger["snapshots"][pair[snapshot]]
+            self.assertEqual(contract[part]["representation"]["stage"], recipe["representation"])
+            if "observations" in pair:
+                self.assertEqual([obs[side]["loc"] for obs in contract["observations"]], pair["observations"])
+
     def test_baseline(self):
         raw = (capture.DOCS / "cases.json").read_bytes()
         self.assertEqual(capture.sha(raw), FROZEN)
@@ -144,7 +163,10 @@ class Freeze(unittest.TestCase):
             self.assertEqual(result["code"], 0, key)
             functions = result["answer"]["functions"]
             self.assertCountEqual(list(functions), pair["functions"] if "functions" in pair else [pair["function"]])
-            clock, = map(json.loads, (outputs / key / "out/timing.jsonl").read_text().splitlines())
+            out = outputs / key / "out"
+            index = json.loads((out / "run.json").read_bytes())
+            evidence = {item["function"]: out / item["path"] for item in index["manifests"]}
+            clock, = map(json.loads, (out / "timing.jsonl").read_text().splitlines())
             self.assertGreaterEqual(clock["verify_wall_ms"], 0)
             self.assertGreater(clock["peak_rss_bytes"], 0)
             summary = {}
@@ -158,12 +180,9 @@ class Freeze(unittest.TestCase):
                 if status in ("UNSUPPORTED", "UNKNOWN", "INVALID_INPUT"):
                     self.assertTrue(reason, key)
                 if status in ("PROVED", "REFUTED"):
-                    self.assertEqual(row["scope"], "Function")
-                    self.assertEqual(row["direction"], "new_refines_old")
-                    self.assertEqual(row["semanticProfile"], "gmir-v1")
-                    self.assertEqual(row["entryPolicy"], "gmir-entry-v2")
                     if "expected" in pair:
                         self.assertEqual(status, pair["expected"], key)
+                    self.check_claim(ledger, pair, row, evidence[name])
                 summary[name] = dict(status=status, reason=reason, scope=row.get("scope"),
                                      gaps=row.get("gaps"), diagnostics=row.get("diagnostics"))
             results["comparisons"][key] = dict(functions=summary, timing=clock,
