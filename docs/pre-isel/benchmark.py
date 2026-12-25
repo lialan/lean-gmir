@@ -70,7 +70,7 @@ def validate_claim(row, result, where):
     claim = result.get("function") or {}
     if (row["group"] in ("invalid", "noncomparable") or "ordered effect" in row["exclusions"]
             or result["scope"] != "Function" or claim["status"] != status or not claim["theorem"]
-            or result["direction"] != "new_refines_old" or row.get("expected") not in (None, status)):
+            or result["direction"] != "new_refines_old"):
         raise ValueError("unexpected function claim")
     entry, = verdicts.load(where / "out/run.json")["manifests"]
     contract = verdicts.load(where / "out" / entry["path"] / "contract.json")
@@ -168,6 +168,7 @@ def summarize(rows, denominators):
             if len(counted) != expected[key]:
                 raise ValueError("denominator changed")
             n = sum(r["verdict"] in DECISIONS and r["scope"] == "Function" and r["replay"] == "ACCEPTED"
+                    and not r.get("expectationError")
                     for r in counted)
             table[key] = dict(decisions=n, denominator=len(counted), rate=n / len(counted) if counted else None)
         summary[pop] = table
@@ -190,19 +191,24 @@ def merge(folder):
             if result["id"] != row["id"]:
                 raise ValueError(f"wrong row {key}")
             row.update(result)
+            if row["verdict"] in DECISIONS and row.get("expected") not in (None, row["verdict"]):
+                row["expectationError"] = f'expected {row["expected"]}, got {row["verdict"]}'
     with (folder / "functions.jsonl").open("w") as stream:
         for row in rows:
             print(json.dumps(row, separators=(",", ":")), file=stream)
     retained = ledger["retained"]
-    regressions = {r["id"]: dict(expected=retained[r["id"]], actual=r["verdict"], reason=r["firstBlocker"])
+    regressions = {r["id"]: dict(expected=retained[r["id"]], actual=r["verdict"],
+                                 reason=r.get("expectationError") or r["firstBlocker"])
                    for r in rows if r["id"] in retained and (r["verdict"] != retained[r["id"]]
                    or r.get("scope") != "Function" or r.get("replay") != "ACCEPTED")}
     save(folder / "summary.json", dict(identity=identity, stageBase=ledger["stageBase"],
                                        populations=summarize(rows, ledger["denominators"]),
                                        retainedRegressions=regressions))
     errors = [r["id"] for r in rows if r["verdict"] == "TOOL_ERROR"]
-    if errors or regressions:
+    conflicts = [r["id"] for r in rows if r.get("expectationError")]
+    if errors or conflicts or regressions:
         raise SystemExit(f"{len(errors)} tool or evidence failures: {errors[:10]}, "
+                         f"{len(conflicts)} conflicting decisions: {conflicts[:10]}, "
                          f"{len(regressions)} retained regressions: {list(regressions)}")
 
 

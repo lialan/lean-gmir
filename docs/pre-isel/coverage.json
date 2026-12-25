@@ -44,7 +44,7 @@
   "files": {
     "docs/pre-isel/captures.json.xz": "892d848fa40bee0bd4765329dcd0c31635bd2680b4c60dba5dc5092573acf8c9",
     "docs/pre-isel/history.json.xz": "acc1e1772a25e72bd78ed8f99801849cdbb4074744d06751b942c65177187bdf",
-    "docs/pre-isel/functions.json.xz": "2279130bad255f87f29481c9d50dd4b8c8964d7f5d617c0363a6b59194ec17eb",
+    "docs/pre-isel/functions.json.xz": "a0b36b942940d3b1c81670147c7ce476669b0b59dd7320ff33d0743d5013f710",
     "docs/pre-isel/kernels.ll": "00586851f6d417b8c0c23a5fdcc47bd077732c9859eb8f878a451f5b9ffa758c",
     "tests/gmir/fixtures/corpus5.tar.xz": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486",
     "docs/gfx1250/cases.json": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
@@ -62,10 +62,10 @@
         "noncomparable": 58
       },
       "unfiltered": 4098,
-      "integer": 2279,
+      "integer": 2171,
       "fixed-vector": 1419,
-      "exact-fp": 570,
-      "ordinary-memory-pointer": 952
+      "exact-fp": 643,
+      "ordinary-memory-pointer": 954
     },
     "history": {
       "total": 771,
@@ -104,10 +104,10 @@
         "noncomparable": 58
       },
       "unfiltered": 4086,
-      "integer": 2279,
+      "integer": 2171,
       "fixed-vector": 1407,
-      "exact-fp": 566,
-      "ordinary-memory-pointer": 940
+      "exact-fp": 639,
+      "ordinary-memory-pointer": 942
     },
     "opcode-cases": {
       "total": 78,

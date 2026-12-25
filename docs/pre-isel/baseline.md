@@ -105,3 +105,5 @@ The collector requires disjoint complete parts with the same product and tools.
 It writes the table before failing on a tool or evidence error or loss of
 a retained decision. The `retainedRegressions` section in summary.json lists
 each affected ID, expected and actual outcome and first blocker.
+An independently replayed decision contrary to a frozen expectation keeps
+its actual verdict and records a separate `expectationError`. It fails CI.

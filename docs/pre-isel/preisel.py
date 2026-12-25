@@ -32,6 +32,26 @@ SIDES = ("before", "after")
 GROUPS = ("changed", "unchanged", "invalid", "noncomparable")
 SCOPES = ("integer", "fixed-vector", "exact-fp", "ordinary-memory-pointer")
 
+# Signature and effect classes from the pinned IntrinsicsAMDGPU.td. Untyped
+# LLTs can hide both FP inputs (class) and FP results (interp.mov).
+FP_INTRINSICS = {
+    "class", "cvt.pkrtz", "div.fixup", "div.fmas", "div.scale", "fma.legacy", "fmed3", "fmul.legacy",
+    "interp.mov", "interp.p1", "interp.p1.f16", "interp.p2", "interp.p2.f16", "lds.param.load",
+}
+APPROXIMATE = {"cos", "exp2", "fdiv.fast", "log", "rcp", "rcp.legacy", "rsq", "rsq.clamp", "sin", "sqrt"}
+EXPORTS = {"exp", "exp.compr", "exp.row"}
+HARDWARE_EFFECTS = {
+    "kill", "live.mask", "wqm.demote", "s.get.waveid.in.workgroup", "s.getreg",
+    "s.memrealtime", "s.memtime", "s.sendmsg", "s.sendmsghalt",
+}
+
+
+def intrinsic_id(arguments):
+    for arg in arguments:
+        if match := re.fullmatch(r"intrinsic\(@llvm\.amdgcn\.([\w.]+)\)", arg):
+            return match[1]
+    return None
+
 
 def packed(path, doc):
     path.write_bytes(lzma.compress(json.dumps(doc, separators=(",", ":"), sort_keys=True).encode()))
@@ -227,7 +247,11 @@ def facts(text, name):
         if mem:
             spaces.update(int(x) for x in re.findall(r"addrspace (\d+)", mem))
             types.update(re.findall(r"\(" + analysis.DUMP_TYPE + r"\)", mem))
-        if op.startswith(("S_ENDPGM", "SI_RETURN", "S_SETPC", "RETURN")) or mem:
+        intrinsic = intrinsic_id(item["arguments"])
+        if intrinsic == "lds.direct.load":
+            spaces.add(3)  # The LDS address is packed in M0, with no printed pointer LLT.
+        if (op.startswith(("S_ENDPGM", "SI_RETURN", "S_SETPC", "RETURN")) or mem
+                or intrinsic in EXPORTS or intrinsic == "lds.direct.load"):
             exits.append(item["text"])
         inputs, outputs = [], []
         for operand in item["operands"]:
@@ -279,23 +303,30 @@ def scope(sides):
     ops = {i["opcode"] for s in present for i in s["instructions"]}
     spaces = {n for s in present for n in s["addressSpaces"]}
     types = {t for s in present for t in s["scalarTypes"] + s["vectorTypes"]}
+    ids = [{name for i in s["instructions"] if (name := intrinsic_id(i["arguments"]))} for s in present]
+    intrinsics = set().union(*ids)
     effects = " ".join(i["memory"] + " " + " ".join(i["arguments"]) for s in present for i in s["instructions"])
     exclusions = []
     if any(re.search(r"vscale|\b(?:ppcf128|f80|f128)\b", t) for t in types):
         exclusions.append("scalable or extended format")
-    if any("ATOMIC" in op or op == "G_FENCE" for op in ops) or re.search(
-            r"\b(volatile|atomic|monotonic|acquire|release|acq_rel|seq_cst|unordered)\b|barrier", effects):
+    if (any("ATOMIC" in op or op == "G_FENCE" for op in ops)
+            or any(name.startswith(("ds.gws.", "ds.ordered.")) for name in intrinsics)
+            or re.search(r"\b(volatile|atomic|monotonic|acquire|release|acq_rel|seq_cst|unordered)\b|barrier", effects)):
         exclusions.append("ordered effect")
+    if intrinsics & EXPORTS:
+        exclusions.append("export to inaccessible memory")
+    if intrinsics & HARDWARE_EFFECTS:
+        exclusions.append("hardware state or message effect")
     if spaces - {0, 1, 3, 4, 5} or any("BUFFER" in op or "IMAGE_" in op for op in ops) or ".buffer." in effects:
         exclusions.append("resource or other address space")
     # Classify the source task. An integer division lowered through reciprocal
     # estimates remains an integer obligation, including the whole lowering.
     original = present[0]["instructions"] if present else []
     source_ops = {i["opcode"] for i in original}
-    intrinsics = " ".join(a for i in original for a in i["arguments"] if a.startswith("intrinsic("))
-    if any(re.match(r"G_F(?:SIN|COS|TAN|A(?:COS|SIN|TAN)|EXP|LOG|POW)", op)
-           or op.startswith(("G_AMDGPU_RSQ", "G_AMDGPU_RCP")) for op in source_ops) or re.search(
-               r"@llvm\.(?:amdgcn\.)?(?:rsq|rcp|sin|cos|exp|log|pow|fdiv\.fast|sqrt)", intrinsics):
+    source_ids = ids[0] if ids else set()
+    if source_ids & APPROXIMATE or any(
+            re.match(r"G_F(?:SIN|COS|TAN|A(?:COS|SIN|TAN)|EXP|LOG|POW)", op)
+            or op.startswith(("G_AMDGPU_RSQ", "G_AMDGPU_RCP")) for op in source_ops):
         exclusions.append("approximate math")
     if exclusions:
         return [], exclusions
@@ -305,7 +336,8 @@ def scope(sides):
                        "G_INTRINSIC_TRUNC", "G_AMDGPU_FMED", "G_AMDGPU_FMIN", "G_AMDGPU_FMAX",
                        "G_AMDGPU_CLAMP", "G_AMDGPU_CVT_F", "G_VECREDUCE_F"))
         and op not in {"G_FREEZE", "G_FRAME_INDEX", "G_FSHL", "G_FSHR", "G_FENCE"} for op in source_ops
-    ) or bool(re.search(r"@llvm\.amdgcn\.(?:fma|fmul|fmed)", intrinsics))
+    ) or bool(source_ids & FP_INTRINSICS) or any(
+        name.startswith(("mfma.f32.", "mfma.f64.", "smfmac.f32.")) for name in source_ids)
     memory = bool(spaces) or any(i["memory"] for s in present for i in s["instructions"])
     classes = []
     if not fp and not memory and ops:

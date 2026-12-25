@@ -17,7 +17,7 @@ import preisel
 from docs.phase27 import workloads as integer
 from docs.phase28 import workloads as memory
 
-FROZEN = "696bb67d0392d9543b56b670b66163e935fbff140496cb623cefb99bc139611c"
+FROZEN = "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75"
 
 
 @fx.real_library_check
@@ -140,6 +140,42 @@ class Inventory(unittest.TestCase):
         bug = rows["history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_2"]
         self.assertEqual((bug["group"], bug["expected"]), ("changed", "REFUTED"))
 
+    def test_intrinsic_scopes(self):
+        # Read IDs from the frozen source operands independently of the scope classifier.
+        by_id = {}
+        for row in self.rows:
+            if row["population"] != "llvm":
+                continue
+            for inst in row["before"]["instructions"]:
+                for arg in inst["arguments"]:
+                    if arg.startswith("intrinsic(@llvm.amdgcn."):
+                        name = arg.removeprefix("intrinsic(@llvm.amdgcn.").removesuffix(")")
+                        if name.startswith(("mfma.", "smfmac.")):
+                            name = ".".join(name.split(".")[:2])
+                        by_id.setdefault(name, []).append(row)
+
+        def check(counts, scopes, exclusions):
+            for name, count in counts.items():
+                self.assertEqual(len(by_id[name]), count, name)
+                for row in by_id[name]:
+                    self.assertEqual((row["scopes"], row["exclusions"]), (scopes, exclusions), row["id"])
+
+        check({"class": 4, "div.fmas": 4, "div.scale": 4, "interp.mov": 2, "interp.p1": 4, "interp.p2": 2,
+               "interp.p1.f16": 2, "interp.p2.f16": 2, "lds.param.load": 2}, ["exact-fp"], [])
+        check({"cvt.pkrtz": 4, "mfma.f32": 37, "mfma.f64": 2, "smfmac.f32": 4}, ["fixed-vector", "exact-fp"], [])
+        check({"mfma.i32": 12, "smfmac.i32": 2}, ["integer", "fixed-vector"], [])
+        check({"ds.gws.init": 4, "ds.gws.sema.v": 2, "ds.ordered.add": 4, "ds.ordered.swap": 4},
+              [], ["ordered effect"])
+        check({"exp": 2, "exp.compr": 2, "exp.row": 2}, [], ["export to inaccessible memory"])
+        check({"exp2": 5}, [], ["approximate math"])
+        check({"kill": 4, "live.mask": 1, "wqm.demote": 4, "s.get.waveid.in.workgroup": 1, "s.getreg": 1,
+               "s.memrealtime": 1, "s.memtime": 1, "s.sendmsg": 4, "s.sendmsghalt": 2},
+              [], ["hardware state or message effect"])
+        check({"lds.direct.load": 2}, ["ordinary-memory-pointer"], [])
+        for row in by_id["lds.direct.load"]:
+            for side in preisel.SIDES:
+                self.assertEqual(row[side]["addressSpaces"], [3])
+
     def test_rate(self):
         common = dict(population="llvm", scopes=["integer"], group="changed", scope="Function", replay="ACCEPTED")
         rows = [dict(common, verdict="PROVED"), dict(common, verdict="REFUTED"),
@@ -152,6 +188,8 @@ class Inventory(unittest.TestCase):
 
     def test_retained_claim_lost(self):
         lost = {"llvm/legalize-store/legalizer/test_store_global_v4s8_align1": "UNKNOWN",
+                "llvm/legalize-store/legalizer/test_store_global_v4s8_align2": "REFUTED",
+                "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_1": "PROVED",
                 "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_2": "UNSUPPORTED"}
         rows = [r.copy() for r in self.rows if r["id"] in lost]
         ledger = dict(self.ledger, denominators=preisel.denominators(rows),
@@ -159,13 +197,22 @@ class Inventory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(preisel, "load", return_value=(ledger, rows)):
             folder = Path(tmp)
             for part in range(benchmark.SHARDS):
-                results = {k: dict(id=r["id"], verdict=lost[r["id"]], firstBlocker="missing proof")
-                           for k, r in benchmark.partition(rows, part).items()}
+                results = {}
+                for k, row in benchmark.partition(rows, part).items():
+                    status = lost[row["id"]]
+                    blocker = None if status in benchmark.DECISIONS else "missing proof"
+                    results[k] = dict(id=row["id"], verdict=status, firstBlocker=blocker,
+                                      scope="Function", replay="ACCEPTED")
                 benchmark.save(folder / f"part-{part}.json", dict(identity=ledger["product"], results=results))
-            with self.assertRaisesRegex(SystemExit, "2 retained regressions"):
+            with self.assertRaisesRegex(SystemExit, "2 conflicting decisions.*4 retained regressions"):
                 benchmark.merge(folder)
             summary = json.loads((folder / "summary.json").read_bytes())
             self.assertEqual({k: r["actual"] for k, r in summary["retainedRegressions"].items()}, lost)
+            for row in map(json.loads, (folder / "functions.jsonl").read_text().splitlines()):
+                self.assertEqual(row["verdict"], lost[row["id"]])
+                if row["verdict"] in benchmark.DECISIONS:
+                    self.assertEqual(row["expectationError"], f'expected {row["expected"]}, got {row["verdict"]}')
+                    self.assertEqual(summary["populations"][row["population"]]["unfiltered"]["decisions"], 0)
 
     def test_evidence_required(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -744,5 +744,6 @@ The independent checks are general signed integer, poison and repeated-choice th
 | --- | --- | --- |
 | `preisel.pass_list`, `requests`, `freeze`, `collect`, `compiler`, `machine` | f | Read the pinned pass boundaries and record both compiler outputs and verifier diagnostics on the original source. |
 | `preisel.historical`, `archives`, `split`, `pairs` | f | Bind supplied bytes to the existing ledgers and enumerate all named MachineFunctions. |
+| `preisel.intrinsic_id`, `Inventory.test_intrinsic_scopes` | f | Read complete MIR intrinsic IDs. Check the frozen scopes and exclusions against the signatures and effects in pinned IntrinsicsAMDGPU.td. |
 | `preisel.output_copies`, `facts`, `group`, `scope`, `inventory`, `denominators`, `load` | f | Index printed operands, effects, control flow, representations and identities independently of proof success. |
 | `benchmark.partition`, `produce`, `result_of`, `validate_claim`, `read`, `summarize`, `merge` | f | Submit every frozen pair once to the unified pipeline, bind the recorded evidence to strict replay and count the decisions. Expectations never guide discovery. |

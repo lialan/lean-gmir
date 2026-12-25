@@ -41,16 +41,36 @@ instructions. No row selection depends on what the prover can decide.
 | integer | Nonempty computation without a source FP operation or format, memory operand or pointer. Includes integer vector code and integer legalization using FP intermediates. |
 | fixed-vector | A fixed vector type on either side. Includes vector/scalar casts, split and merged forms, FP and ordinary memory vectors, even above 128 bits. |
 | exact-fp | Source FP types, operations, conversions or identified FP intrinsics in the exact task set. Includes cases with unresolved format, rounding, denormal, IEEE or fast-math obligations. |
-| ordinary-memory-pointer | Machine memory operands or pointer types, including pointer-only transformations. Address spaces 0 flat, 1 global, 3 LDS, 4 constant and 5 scratch. |
+| ordinary-memory-pointer | Machine memory operands, pointer types or a direct LDS load through M0. Includes pointer-only transformations. Address spaces 0 flat, 1 global, 3 LDS, 4 constant and 5 scratch. |
 
 The common exclusions in `scope` cover scalable or extended formats, ordered
-effects, resource operations and other address spaces, and source approximate
+effects, exports, hardware state and message effects, resource operations
+and other address spaces, and source approximate
 math including transcendental and reciprocal estimates. The exact patterns are
 in the generator and the reasons are stored per row. Exclusions stay in the
 unfiltered set. Practical widths include i1, i8, i16, i32, i64, f16, bf16, f32,
 f64 and fixed v2, v3, v4, v8 and v16. Preserve other integer widths and wide
 packed vectors. A classification never supplies a missing type premise such as
 f16 versus bf16 for an untyped s16.
+
+### Intrinsic classifications corrected during Stage A
+
+The source of these rules is `llvm/include/llvm/IR/IntrinsicsAMDGPU.td`
+at the [pinned revision](baseline.md). Read the intrinsic ID before relying
+on a printed `s32`. Check effects on both sides. Classify FP math on the
+source side so a lowering through an estimate retains its original task.
+
+| Pinned lines | Change from the provisional inventory |
+| --- | --- |
+| 439–454, 547–549, 571–573, 2454–2498, 2508–2515 | Move 30 rows from integer to exact FP. The signatures of class, cvt.pkrtz, division helpers, interpolation including mov, and lds.param.load have FP inputs or results. |
+| 3753–3790, 3823–3836 | Move 43 FP MFMA and SMFMAC rows from integer to exact FP by accumulator type. The 14 i32 rows remain integer. All 57 retain the vector obligation. Convergence and lane behavior remain proof obligations. |
+| 2500–2506 | Move two lds.direct.load rows from integer to ordinary memory. M0 packs an LDS address and flags. The overloaded result type alone gives no FP format. |
+| 644–675, 2737–2766 | Exclude 14 DS ordered and global wave synchronization rows from integer. The ID carries the ordering or synchronization effect even without a printed memory operand. |
+| 281–286, 2367–2369, 2425–2429, 2571–2573, 2815–2827, 2978–2980, 3098–3101 | Exclude 19 integer-looking rows that read or change hardware state, query time or send messages. These include kill, live.mask and wqm.demote. Ordinary control flow and convergent value operations retain their original obligations. |
+| 477–484, 2314–2353 | Correct the reason for six exclusions. exp, exp.row and exp.compr write inaccessible memory. Only exp2 in this family denotes exponential math. |
+
+All 6,243 IDs, snapshot hashes, groups and expected verdicts remain unchanged.
+The 4,098 unfiltered primary changes include every exclusion.
 
 ## Claim boundary
 

@@ -7,8 +7,8 @@ failures and BLOCKED for a recorded prerequisite.
 
 | Population | Total | Changed, unfiltered | Unchanged | Invalid | Noncomparable | Integer | Fixed vector | Exact FP | Ordinary memory and pointer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| gfx1250 primary | 5299 | 4098 | 1137 | 6 | 58 | 2279 | 1419 | 570 | 952 |
-| ↳ LLVM | 5284 | 4086 | 1134 | 6 | 58 | 2279 | 1407 | 566 | 940 |
+| gfx1250 primary | 5299 | 4098 | 1137 | 6 | 58 | 2171 | 1419 | 643 | 954 |
+| ↳ LLVM | 5284 | 4086 | 1134 | 6 | 58 | 2171 | 1407 | 639 | 942 |
 | ↳ Kernels | 15 | 12 | 3 | 0 | 0 | 0 | 12 | 4 | 12 |
 | History | 771 | 516 | 254 | 0 | 1 | 234 | 124 | 165 | 109 |
 | Opcode cases | 78 | 72 | 0 | 0 | 6 | 60 | 9 | 12 | 0 |
@@ -21,7 +21,8 @@ the frozen changed denominator in each column. Always publish the unfiltered
 rate alongside the filtered rates. A zero denominator has no rate. Count each
 row once per applicable column. Keep UNKNOWN, UNSUPPORTED, INVALID_INPUT,
 NO_GMIR_CHANGE, NO_COMPARABLE_GMIR, local results and failures visible.
-A refusal can meet a boundary duty but contributes no decision.
+A refusal can meet a boundary duty but contributes no decision. A decision
+that contradicts a frozen expectation fails CI and earns no coverage credit.
 
 | Stage | State | Required evidence |
 | --- | --- | --- |
