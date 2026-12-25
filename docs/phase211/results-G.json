@@ -122,12 +122,19 @@
     {
       "id": "G17",
       "state": "NOT RUN",
-      "gate": "test_phase211.Corpus.test_historical_pairs"
+      "gate": "test_phase211.Corpus.test_historical_pairs",
+      "tests": [
+        "test_phase211.Comparisons.test_public_sources"
+      ]
     },
     {
       "id": "G18",
       "state": "NOT RUN",
-      "gate": "test_phase211.Legalizer.test_workloads"
+      "gate": "test_phase211.Legalizer.test_workloads",
+      "tests": [
+        "test_phase211.Comparisons.test_public_sources",
+        "test_phase211.Comparisons.test_claim_changes"
+      ]
     },
     {
       "id": "G19",
@@ -163,6 +170,7 @@
       "state": "NOT RUN",
       "gate": "test / paired cold and warm reports",
       "tests": [
+        "test_phase211.Comparisons.test_sustained_increase",
         "test_phase211.Corpus.test_historical_pairs",
         "test_phase211.Legalizer.test_workloads"
       ]

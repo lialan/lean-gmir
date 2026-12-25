@@ -125,12 +125,12 @@ def compare(old, new, explanations):
             if was == now:
                 continue
             key = f"{job}/{name}/{DIRECTION}/{was}/{now}"
-            row = dict(key=key, before=a, after=b)
-            changes.append(row)
+            note = explanations.get(key, {})
+            changes.append(dict(key=key, before=a, after=b, review=note))
+            if not note.get("reason", "").strip():
+                issues.append("unexplained verdict change " + key)
             if was in workloads.CLAIMS or now in workloads.CLAIMS:
-                note = explanations.get(key, {})
-                row["review"] = note
-                if (was in workloads.CLAIMS and now in workloads.CLAIMS or not note.get("reason", "").strip()
+                if (was in workloads.CLAIMS and now in workloads.CLAIMS
                         or not note.get("regression", "").startswith("test_")):
                     issues.append("unreviewed or contradictory claim " + key)
     issues.extend("new rejection " + k for k in new["rejected"].keys() - old["rejected"].keys())
@@ -144,6 +144,20 @@ def compare(old, new, explanations):
     return dict(changes=changes, cost=cost, stagesMs={k: new[k] - old[k] for k in STAGES}, issues=issues)
 
 
+def review_costs(suite, base, cold, warm, notes):
+    """Require a bounded disposition for increases seen with both cache states."""
+    for field, cost in warm["cost"].items():
+        prior = cold["cost"][field]
+        if "largestIncreases" not in cost or "largestIncreases" not in prior:
+            continue
+        key = f"{suite}/{base}/{field}"
+        note = notes.get(key, {})
+        cost["review"] = prior["review"] = note
+        if (not note.get("reason", "").strip() or not note.get("disposition", "").strip()
+                or any(c["growth"] is None or c["growth"] > note.get("maxGrowth", 0) for c in (prior, cost))):
+            warm["issues"].append("unreviewed sustained increase " + key)
+
+
 def markdown(suite, summaries, comparisons):
     columns = (*RESULTS, "replayFailures", "verifyMs", "replayMs", "verifyPeakKiB", "replayPeakKiB", "cacheHitRate")
     lines = [f"### Phase 2.11 {suite}", "", "| Product | " + " | ".join(columns) + " |",
@@ -155,12 +169,17 @@ def markdown(suite, summaries, comparisons):
         lines.extend(["", f"#### {name} to after", ""])
         lines.append(f"{len(diff['changes'])} verdict changes. {len(diff['issues'])} issues.")
         for change in diff["changes"]:
-            if "review" in change:
-                note = change["review"]
-                lines.append(f"- `{change['key']}` {note.get('reason', 'Review required')} {note.get('regression', '')}")
+            note = change["review"]
+            lines.append(f"- `{change['key']}` {note.get('reason', 'Review required')} {note.get('regression', '')}")
+            for side in ("before", "after"):
+                if reason := change[side].get("reason"):
+                    lines.append(f"  - {side} `{reason}`")
         for field, cost in diff["cost"].items():
             if "largestIncreases" in cost:
                 lines.append(f"- Investigate {field} (+{cost['delta']}). Largest increases {cost['largestIncreases']}")
+                if review := cost.get("review"):
+                    lines.append(f"  - {review['reason']} {review['disposition']}")
+        lines.extend(f"- {issue}" for issue in diff["issues"])
         lines.append(f"- Timing deltas in ms `{diff['stagesMs']}`")
     return "\n".join(lines) + "\n"
 
@@ -180,7 +199,8 @@ def run_history(suite, prepare):
                                          attempt=os.environ.get("GITHUB_RUN_ATTEMPT")))
     products = {name: BUILD / name for name in BASES}
     for name, checkout in products.items():
-        profile_baseline.baseline(checkout, pins[name])
+        profile_baseline.restore(checkout, pins[name])
+        profile_baseline.build(checkout, pins[name])
         if load(checkout / "identity.json") != pins[name]:
             raise ValueError("different baseline " + name)
     products["after"] = fx.ROOT
@@ -206,10 +226,12 @@ def run_history(suite, prepare):
                 if repeat["changes"] or repeat["issues"]:
                     problems.append(tag + ": warm verdict changed")
         for base in BASES:
-            diff = compare(reports[base], reports["after"], notes[base])
-            comparisons[f"{base}-{mode}"] = diff
-            save(root / f"{base}-{mode}.json", diff)
-            problems.extend(diff["issues"])
+            comparisons[f"{base}-{mode}"] = compare(reports[base], reports["after"], notes[base])
+    for base in BASES:
+        review_costs(suite, base, comparisons[base + "-cold"], comparisons[base + "-warm"], notes["performance"])
+    for name, diff in comparisons.items():
+        save(root / f"{name}.json", diff)
+        problems.extend(diff["issues"])
     save(root / "summary.json", summaries)
     (root / "report.md").write_text(markdown(suite, summaries, comparisons))
     if problems:
@@ -219,6 +241,18 @@ def run_history(suite, prepare):
 
 @fx.real_library_check
 class Comparisons(unittest.TestCase):
+    def test_public_sources(self):
+        pins = load(DOCS / "baseline.json")
+        for name in BASES:
+            with self.subTest(product=name), tempfile.TemporaryDirectory() as tmp:
+                pin = pins[name]
+                profile_baseline.restore(Path(tmp) / "product", pin)
+                # The public exports differ in a blob at phase start and also a tree at G.
+                path = "integration" if name == "before" else "GMIR.lean"
+                pin["product"][path] = "0" * 40
+                with self.assertRaisesRegex(ValueError, f":{path} expected"):
+                    profile_baseline.restore(Path(tmp) / "wrong", pin)
+
     def test_rejected_input_and_unbound_claim(self):
         """Named reader controls. An invalid file has no index. A claim must have one."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,8 +292,31 @@ class Comparisons(unittest.TestCase):
         note = dict(reason="The old entry witness omits an input.", regression="test_contract_v3.Contracts.test_endpoints")
         self.assertFalse(compare(claim, unknown, {key: note})["issues"])
         self.assertTrue(compare(claim, other, {key.replace("UNKNOWN", "PROVED"): note})["issues"])
+        refused = result("UNSUPPORTED")
+        self.assertTrue(compare(unknown, refused, {})["issues"])
+        key = f"pair/f/{DIRECTION}/UNKNOWN/UNSUPPORTED"
+        reason = "The target mode has no model."
+        change = compare(unknown, refused, {key: dict(reason=reason)})
+        self.assertFalse(change["issues"])
+        self.assertIn(reason, markdown("legalizer", {}, {"before-cold": change}))
         unknown["functions"]["pair"].clear()
         self.assertTrue(compare(claim, unknown, {})["issues"])
+
+    def test_sustained_increase(self):
+        def issues(notes):
+            old = dict(functions={}, rejected={}, jobs={}, budgets={}, verifyMs=100, replayMs=100,
+                       verifyPeakKiB=100, replayPeakKiB=100, **dict.fromkeys(STAGES, 0))
+            cold = compare(old, dict(old, verifyMs=110), {})
+            warm = compare(old, dict(old, verifyMs=106), {})
+            review_costs("corpus", "before", cold, warm, notes)
+            return warm["issues"]
+
+        key = "corpus/before/verifyMs"
+        note = dict(reason="Additional model checks.", disposition="Retain the checks.", maxGrowth=.10)
+        self.assertTrue(issues({}))
+        self.assertTrue(issues({key: dict(note, disposition="")}))
+        self.assertTrue(issues({key: dict(note, maxGrowth=.09)}))
+        self.assertFalse(issues({key: note}))
 
 
 @fx.real_library_check

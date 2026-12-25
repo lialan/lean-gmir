@@ -44,10 +44,17 @@ def tables(jobs):
             gate = row.get("gate") or row.get("test") or row["document"]
             needed.update(re.findall(r"\btest_\w+(?:\.\w+){0,2}", json.dumps(row)))
             details.append(f"| {c['id']} | {c['case']} | {c['expected']} | {row['state']} | `{gate}` |")
-    for notes in load("changes.json").values():
-        for key, note in notes.items():
-            if not note["reason"].strip() or (jobs is not None and note["regression"] not in jobs):
-                raise ValueError(f"{key} needs a semantic explanation and a matrix test")
+    changes = load("changes.json")
+    for base in ("phaseStart", "before"):
+        for key, note in changes[base].items():
+            if not note["reason"].strip():
+                raise ValueError(f"{key} needs an explanation")
+            if {"PROVED", "REFUTED"}.intersection(key.rsplit("/", 2)[-2:]):
+                if jobs is not None and note.get("regression") not in jobs:
+                    raise ValueError(f"{key} needs a matrix test")
+    for key, note in changes["performance"].items():
+        if not note["reason"].strip() or not note["disposition"].strip() or not 0 < note["maxGrowth"] < float("inf"):
+            raise ValueError(f"{key} needs a reason, disposition and growth limit")
     if jobs is not None:
         missing = sorted(n for n in needed if not any(t == n or t.startswith(n + ".") for t in jobs))
         if missing:

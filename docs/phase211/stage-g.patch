@@ -1,0 +1,38 @@
+--- a/GMIR.lean
++++ b/GMIR.lean
+@@ -10,5 +10,4 @@
+ import GMIR.Machine.Selected
+ import GMIR.Bridge.Edge
+-import GMIR.Machine.Selected
+ import GMIR.FPRefine
+ import GMIR.FloatScale
+--- a/integration/regions.py
++++ b/integration/regions.py
+@@ -360,13 +360,6 @@
+             set(self.blocking()) <= {region_choice.REASON}
+ 
+-    def missing_extension_contract(self):
+-        return (self.old.extensions != self.contract["source"]["semanticExtensions"]
+-                or self.new.extensions != self.contract["target"]["semanticExtensions"]
+-                or profiles.combine((self.old.extensions, self.new.extensions)) != self.contract["semanticExtensions"])
+-
+     def propose_context(self):
+         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
+-        if self.planner and self.missing_extension_contract():
+-            return None
+         if self.planner and contract.observes_memory(self.contract):
+             return self.propose_memory_context()
+@@ -455,6 +448,4 @@
+             return  # The dump format may have changed. Strict replay rejects each function claim here.
+         if not self.planner:
+-            return
+-        if self.missing_extension_contract():
+             return
+         if contract.observes_memory(self.contract):
+@@ -914,6 +905,4 @@
+             # An instruction that depends on the FP environment has a name in the report, also on one side only.
+             return "UNSUPPORTED", float_env.reported(blocked) or blocked[0]
+-        if self.missing_extension_contract():
+-            return "UNSUPPORTED", "missing-extension-contract"
+         if not states:
+             return "UNKNOWN", "no changed region"

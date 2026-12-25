@@ -1,0 +1,10 @@
+--- a/GMIR.lean
++++ b/GMIR.lean
+@@ -7,6 +7,6 @@
+ import GMIR.BitTest
+ import GMIR.AMDGPUState
++import GMIR.Machine.Selected
+ import GMIR.Bridge.Edge
+-import GMIR.Machine.Selected
+ import GMIR.FPRefine
+ import GMIR.FloatScale

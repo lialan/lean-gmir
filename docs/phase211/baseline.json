@@ -14,7 +14,9 @@
       "tests/Registry.lean": "05dae927d28f067f740ec9e0fe7506f745e16928",
       "tests/Trust.lean": "c2d4a0645ed53be52cc89cf1c75ba7e205bd5e85",
       "region-core": "1de2c5841d54db6f3b9668b19204e49eed931ce1"
-    }
+    },
+    "public": "726d4e21f749c873a2d8c9c9437778ea27ddde5f",
+    "patch": "docs/phase211/stage-g.patch"
   },
   "phaseStart": {
     "trunk": "94e40790e6559ec59116a99195c927a2c3d48e32",
@@ -31,7 +33,9 @@
       "tests/Registry.lean": "05dae927d28f067f740ec9e0fe7506f745e16928",
       "tests/Trust.lean": "c2d4a0645ed53be52cc89cf1c75ba7e205bd5e85",
       "region-core": "df84afdce7ebe68fec752d2ad9b25fa236446236"
-    }
+    },
+    "public": "00e56e118392194b1c4e01525ac53d20c7db067a",
+    "patch": "docs/phase211/phase-start.patch"
   },
   "corpus": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486"
 }
