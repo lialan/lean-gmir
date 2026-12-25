@@ -1,7 +1,6 @@
 """Phase 2.10 D. Preserve the complete before/after inputs and read only finished captures."""
 import argparse
 from collections import Counter
-import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,9 @@ import unittest
 
 import legal_mir
 import region_fixtures as fx
+import profile_baseline
 import region_capture
+import region_pointer
 import verdicts
 from docs.phase28 import workloads
 from slots import limit
@@ -34,21 +35,6 @@ def save(path, doc):
     path.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
 
 
-def baseline(root, identity):
-    """The private trunk SHA need not be reachable on main. Its exact product trees are."""
-    for name, oid in identity["product"].items():
-        dest = root / name
-        if "." in name:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
-        else:
-            archive = subprocess.check_output(["git", "archive", "--format=tar", oid])
-            with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-                files.extractall(dest, filter="data")
-    subprocess.run(["lake", "build"], cwd=root, check=True)
-    shutil.copy2(ROOT / ".lake/build/bin/leanchecker", root / ".lake/build/bin/leanchecker")
-
-
 def capture(checkout, source, dest, cache, jobs, timed=False):
     env = dict(os.environ, GMIR_COMPOSERS="1", GMIR_CACHE=str(cache / "local"),
                GMIR_CHUNK_CACHE=str(cache / "chunks"))
@@ -61,10 +47,7 @@ def capture(checkout, source, dest, cache, jobs, timed=False):
     verdicts.capture_commands(checkout, commands, dest, 1 if timed else limit(), env)
 
 
-def inputs(root, identity):
-    import float_verdicts
-    import test_region_convert
-
+def workload_inputs(root):
     # Use the same source path for both products. Only the captured files are read thereafter.
     llvm = root / "llvm"
     for row in workloads.registry():
@@ -78,8 +61,13 @@ def inputs(root, identity):
     for name, command in load(root / "commands.json").items():
         if "after" not in command:
             jobs[name] = dict(command=command["argv"][1:-2])
+    return jobs
+
+
+def corpus_inputs(root):
+    jobs = {}
     corpus = FIXTURES / "corpus5.tar.xz"
-    if workloads.sha(corpus.read_bytes()) != identity["corpus"]:
+    if workloads.sha(corpus.read_bytes()) != load(DOCS / "baseline.json")["corpus"]:
         raise ValueError("changed historical corpus")
     with tarfile.open(corpus) as archive:
         archive.extractall(root / "historical", filter="data")
@@ -88,6 +76,14 @@ def inputs(root, identity):
         raise ValueError("incomplete corpus")
     for path in pairs:
         jobs["history-" + path.parent.name] = dict(command=["diff", str(path), str(path.with_name("after.mir")), "--forward"])
+
+    return jobs
+
+
+def control_inputs(root):
+    import float_verdicts
+    import test_region_convert
+    jobs = {}
 
     def pair(name, texts, verify=None):
         paths = [root / f"{name}.{s}.mir" for s in ("before", "after")]
@@ -115,7 +111,6 @@ def inputs(root, identity):
 
     pair("loop", [fx.saved("count-mask")[s] for s in ("before", "after")], verify)
     pair("controls", [(FIXTURES / "memory/packing" / f"controls.{s}.mir").read_text() for s in ("before", "after")], verify)
-    save(root / "jobs.json", jobs)
     return jobs
 
 
@@ -124,7 +119,21 @@ def read_run(checkout, source, where):
                               only="", replay=True, checkout=checkout)
     if verdicts.read(args):
         raise ValueError("incomplete comparison or unbound evidence")
-    return load(args.out / "verdicts.json")
+    result = load(args.out / "verdicts.json")
+    for name, row in result.items():
+        if not row["answer"].get("functions"):
+            row["stderr"] = (args.outputs / name / "stderr").read_text(errors="replace").strip()
+    return result
+
+
+def rejection(job, row):
+    if row["answer"].get("functions"):
+        return None
+    message = row.get("stderr", "").strip()
+    if (not job.startswith("history-") or row["code"] not in (1, 2) or not message or
+            "Traceback (most recent call last)" in message or verdicts.stated(row["answer"])):
+        raise ValueError(f"{job}: unexplained empty function table")
+    return dict(code=row["code"], reason=message)
 
 
 def transitions(old, new):
@@ -133,31 +142,43 @@ def transitions(old, new):
         raise ValueError("different jobs")
     rows = []
     for job in old:
-        a, b = (answer[job]["answer"]["functions"] for answer in (old, new))
-        if not a or a.keys() != b.keys():
+        left, right = old[job], new[job]
+        a, b = (row["answer"].get("functions", {}) for row in (left, right))
+        rejected = {tag: error for tag, row in (("old", left), ("new", right))
+                    if (error := rejection(job, row))}
+        if not rejected and a.keys() != b.keys():
             raise ValueError("different functions: " + job)
-        for name, before in a.items():
-            after = b[name]
+        for name in sorted(a.keys() | b.keys()) or [None]:
+            before = a.get(name, dict(status="REJECTED"))
+            after = b.get(name, dict(status="REJECTED"))
             was, now = before["status"], after["status"]
             x, y = (row.get("function") or {} for row in (before, after))
-            slots = [v["location"] for v in (after.get("entry") or {}).get("inputs", []) if v.get("origin") == "physicalLiveIn"]
-            missing = sorted(set(slots) - x["inputs"].keys()) if was == "REFUTED" else []
+            physical = {v["location"] for v in (after.get("entry") or {}).get("inputs", [])
+                        if v.get("origin") == "physicalLiveIn"}
+            # Aperture-independent refutations quantify over the hardware parameters.
+            fixed = {k for k in physical if k.startswith(region_pointer.FIXED)}
+            slots = physical - fixed
+            missing = sorted(slots - x["inputs"].keys()) if was == "REFUTED" else []
             reason = after.get("reason") or y.get("reason")
-            if missing:
+            if rejected:
+                reason = " | ".join(f"{side}: {r['reason']}" for side, r in rejected.items())
+            elif missing:
                 reason = "Withdrawn physical poison witness. Missing defined bits for " + ", ".join(missing)
-            elif was in workloads.CLAIMS and was != now:
+            elif was in workloads.CLAIMS and was != now and not (isinstance(reason, str) and reason.strip()):
                 raise ValueError(f"{job}/{name}: lost {was} to {now}")
             elif was != now and not reason:
                 reason = y.get("theorem") or now
             if now in workloads.CLAIMS:
                 if after.get("scope") != "Function" or not y.get("theorem") or y["status"] != now:
                     raise ValueError(f"{job}/{name}: missing function evidence")
-                if now == "REFUTED" and not set(slots) <= y["inputs"].keys():
+                if now == "REFUTED" and fixed.intersection(y["inputs"]):
+                    raise ValueError(f"{job}/{name}: selected aperture")
+                if now == "REFUTED" and not slots <= y["inputs"].keys():
                     raise ValueError(f"{job}/{name}: missing physical input")
             elif missing and now != "UNKNOWN":
                 raise ValueError(f"{job}/{name}: withdrawal without a new certificate")
             rows.append(dict(job=job, function=name, old=was, new=now, oldTheorem=x.get("theorem"),
-                             newTheorem=y.get("theorem"), reason=reason, missing=missing,
+                             newTheorem=y.get("theorem"), reason=reason, missing=missing, rejected=rejected, fixed=sorted(fixed),
                              oldScope=before.get("scope"), newScope=after.get("scope"),
                              oldDirection=before.get("direction"), newDirection=after.get("direction"),
                              oldEntryPolicy=before.get("entryPolicy"), newEntryPolicy=after.get("entryPolicy"),
@@ -232,42 +253,67 @@ class Ledger(unittest.TestCase):
                 self.assertTrue((ROOT / item.split("#")[0]).is_file(), item)
 
 
-@fx.real_library_check
-class History(unittest.TestCase):
-    def test_directed_comparisons(self):
-        root = CI / "history"
-        identity = load(DOCS / "baseline.json")
-        source = root / "inputs"
-        jobs = inputs(source, identity)
-        save(root / "environment.json", dict(identity, machine=platform.uname()._asdict(),
-                                             cpu=Path("/proc/cpuinfo").read_text().split("\n\n")[0],
-                                             toolchain=(ROOT / "lean-toolchain").read_text(), llvm=PIN,
-                                             current=os.getenv("GITHUB_SHA"), jobs=limit(), performanceJobs=1,
-                                             threads=os.environ["LEAN_NUM_THREADS"], composers=1))
-        perf = root / "performance"
-        perf.mkdir()
-        measured = {k: jobs[k] for k in ("parent", "fix", "fp", "loop", "controls")}
-        save(perf / "jobs.json", measured)
-        answers, stats = {}, {}
-        with tempfile.TemporaryDirectory() as tmp:
-            past = Path(tmp)
-            baseline(past, identity)
-            for tag, checkout in (("before", past), ("after", ROOT)):
-                here = root / tag
-                capture(checkout, source, here / "out", past / ("cache-" + tag), jobs)
-                answers[tag] = read_run(checkout, source, here)
-                shutil.copyfile(source / "index.json", here / "index.json")
+class Comparisons(unittest.TestCase):
+    def test_loss_and_rejection(self):
+        def record(**row):
+            return {"history-pair": dict(code=0, answer=dict(functions=dict(f=row)))}
+        old = record(status="PROVED", function=dict(status="PROVED", theorem="old"))
+        lost = record(status="UNKNOWN", function=dict(reason="missing memory premise"))
+        self.assertEqual(transitions(old, lost)[0]["reason"], "missing memory premise")
+        with self.assertRaisesRegex(ValueError, "lost PROVED"):
+            transitions(old, record(status="UNKNOWN"))
+        rejected = {"history-pair": dict(code=2, answer={}, stderr="incompatible targets")}
+        for left, right in ((old, rejected), (rejected, lost), (rejected, rejected)):
+            row, = transitions(left, right)
+            self.assertIn("incompatible targets", row["reason"])
+            self.assertIn("REJECTED", (row["old"], row["new"]))
+        with self.assertRaisesRegex(ValueError, "missing function evidence"):
+            transitions(rejected, record(status="PROVED"))
+        with self.assertRaisesRegex(ValueError, "empty function table"):
+            transitions(old, {"history-pair": dict(code=0, answer={})})
+
+
+def compare(root, make_inputs, timed=False):
+    identity = load(DOCS / "baseline.json")
+    past = profile_baseline.BASE
+    if load(past / "identity.json") != identity:
+        raise ValueError("different baseline product")
+    source = root / "inputs"
+    source.mkdir(parents=True)
+    jobs = make_inputs(source)
+    save(source / "jobs.json", jobs)
+    save(root / "environment.json", dict(identity, machine=platform.uname()._asdict(),
+                                         cpu=Path("/proc/cpuinfo").read_text().split("\n\n")[0],
+                                         toolchain=(ROOT / "lean-toolchain").read_text(), llvm=PIN,
+                                         current=os.getenv("GITHUB_SHA"), jobs=limit(), performanceJobs=1,
+                                         threads=os.environ["LEAN_NUM_THREADS"], composers=1))
+    answers, stats = {}, {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for tag, checkout in (("before", past), ("after", ROOT)):
+            here = root / tag
+            capture(checkout, source, here / "out", Path(tmp) / ("cache-" + tag), jobs)
+            answers[tag] = read_run(checkout, source, here)
+            if timed:
                 stats[tag] = {}
                 for state in ("cold", "warm"):
-                    dest = perf / tag / state
-                    capture(checkout, perf, dest / "out", past / ("perf-" + tag), measured, timed=True)
-                    repeat = read_run(checkout, perf, dest)
-                    self.assertFalse(any(r["old"] != r["new"] for r in transitions(
-                        {k: answers[tag][k] for k in measured}, repeat)))
-                    stats[tag][state] = profile(dest, measured)
-        save(root / "performance.json", {k: compare_time(stats["before"][k], stats["after"][k]) for k in ("cold", "warm")})
-        rows = transitions(answers["before"], answers["after"])
-        save(root / "functions.json", rows)
+                    dest = root / "performance" / tag / state
+                    capture(checkout, source, dest / "out", Path(tmp) / ("perf-" + tag), jobs, timed=True)
+                    repeat = read_run(checkout, source, dest)
+                    if any(r["old"] != r["new"] for r in transitions(answers[tag], repeat)):
+                        raise ValueError("timed verdict changed")
+                    stats[tag][state] = profile(dest, jobs)
+    rows = transitions(answers["before"], answers["after"])
+    save(root / "functions.json", rows)
+    if timed:
+        save(root / "performance.json", {k: compare_time(stats["before"][k], stats["after"][k])
+                                         for k in ("cold", "warm")})
+    return rows
+
+
+@fx.real_library_check
+class Timing(unittest.TestCase):
+    def test_controls_and_cost(self):
+        rows = compare(CI / "timing", control_inputs, timed=True)
         changed = {(r["job"], r["function"]): r["new"] for r in rows}
         self.assertEqual(changed["parent", "ushlsat_and_2"], "REFUTED")
         self.assertEqual(changed["parent", "shl_and_positive_control"], "PROVED")
@@ -275,6 +321,23 @@ class History(unittest.TestCase):
         self.assertEqual(changed["loop", "count_mask"], "PROVED")
         self.assertEqual(changed["fp", "twice_bf16"], "REFUTED")
         self.assertEqual(changed["fp", "trip_f32_f64"], "PROVED")
+
+
+@fx.real_library_check
+class Corpus(unittest.TestCase):
+    def test_historical_pairs(self):
+        rows = compare(CI / "corpus", corpus_inputs)
+        self.assertEqual(len({r["job"] for r in rows}), 81)
+
+
+@fx.real_library_check
+class History(unittest.TestCase):
+    def test_directed_comparisons(self):
+        root = CI / "history"
+        compare(root, workload_inputs)
+        source = root / "inputs"
+        for tag in ("before", "after"):
+            shutil.copyfile(source / "index.json", root / tag / "index.json")
         shutil.copytree(source / "captures", root / "after/captures")
         counts, errors = workloads.judge(root / "after")
         save(root / "workloads.json", counts)

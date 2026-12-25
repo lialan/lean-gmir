@@ -11,7 +11,7 @@ import unittest
 import region_fixtures as fx
 import float_verdicts
 import legal_mir
-from test_float_inventory import DOCS, compiler
+from test_float_inventory import DOCS, compiler, need
 
 
 @fx.real_library_check
@@ -26,8 +26,8 @@ class Production(unittest.TestCase):
             for side in ("before", "after"):
                 self.assertRegex(frozen["files"][f"{tag}.{side}.mir"], r"^[0-9a-f]{64}$")
         # The inventory checks a rebuilt compiler against the complete frozen captures.
-        self.assertEqual(compiler(), os.environ["GMIR_TEST_FLOAT_LLC"])
-        llc = os.environ["GMIR_LLC"]
+        self.assertEqual(compiler(), need(os.environ.get("GMIR_TEST_FLOAT_LLC"), "GMIR_TEST_FLOAT_LLC"))
+        llc = need(os.environ.get("GMIR_LLC"), "GMIR_LLC")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pairs = [*capture.targets(root, amd_only=True), *capture.demonstrations()]

@@ -27,11 +27,9 @@ import proof
 import region_convert as rc
 import region_float
 import region_program
-import region_replay
 from float_format import FORMATS, cast_value
 from region_choice import refines
 from explicit_semantics import behaviors
-from region_core import contract
 from region_program import location
 from slots import each, slot
 from test_flags import AXIOMS
@@ -78,9 +76,9 @@ def body(lines):
 
 def entry(name):
     """The input registers of a pair and their widths, from the comparison contract, as `gmir diff` gives them to the search."""
-    parts = [region_replay.project(fx.module({name: CASES[name][1 + k]}, legalized=False), name, side) for k, side in enumerate(("old", "new"))]
-    (_, a, old), (_, b, new) = parts
-    found = contract.build(old, new, [a, b], region_replay.semantic_profile(old, new))
+    from test_symbolic import pair as project_pair
+
+    _, found = project_pair([fx.module({name: body}) for body in CASES[name][1:3]], name)
     return [(x["location"], region_program.width(x["type"])) for x in found["entry"]["inputs"]]
 
 

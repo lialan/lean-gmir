@@ -5,8 +5,6 @@ from unittest.mock import patch
 import region_fixtures as fx
 import region_program as rp
 import region_float_search
-from region_core import contract
-from region_replay import project, semantic_profile
 import symbolic_float
 
 
@@ -24,13 +22,10 @@ class FloatSearch(unittest.TestCase):
 
     def test_shared_result(self):
         from test_region_float import CASES
+        from test_symbolic import pair as project_pair
         _, left, right, *_ = CASES["split"]
         for expected, bodies in (("candidate", (left, right)), ("none", (right, left))):
-            rows = [project(fx.module({"f": body}), "f", side)
-                    for side, body in zip(("old", "new"), bodies)]
-            graphs = [row[2] for row in rows]
-            rules = contract.build(*graphs, [r[1] for r in rows], semantic_profile(*graphs))
-            pair = dict(old=graphs[0].doc, new=graphs[1].doc)
+            pair, rules = project_pair([fx.module({"f": body}) for body in bodies])
             result = symbolic_float.refute(pair, rules, budget=50000)
             self.assertEqual(result["status"], expected, result)
             if expected == "candidate":

@@ -49,10 +49,20 @@ def raw_record(function, graph):
     return describe
 
 
+# SIRegisterInfo::getReservedRegs at the model pin. Do not assume that any
+# numbered SGPR or VGPR is reserved from its spelling alone. Constant null
+# and status-derived sources cannot be treated as arbitrary register bits.
+RESERVED = re.compile(
+    r"\$(?:sp_reg|fp_reg|mode|m0|(?:exec|flat_scr|xnack_mask|tba|tma)(?:_lo|_hi)?|"
+    r"src_(?:(?:shared|private)_(?:base|limit)|flat_scratch_base)(?:_lo|_hi)?|"
+    r"ttmp(?:[0-9]|1[0-5])(?:_ttmp(?:[0-9]|1[0-5]))*)"
+)
+
+
 def entry_origins(function, graph, arch):
     """Check physical reads against the entry block, including tuples split across declarations."""
     entry = function["blocks"][0]
-    live = entry.get("liveins", ())
+    live = {re.sub(r":0x[0-9a-fA-F]+$", "", name) for name in entry.get("liveins", ())}
     properties = function["properties"]
     tracked = ("TracksLiveness" in properties if isinstance(properties, list)
                else properties.get("tracksRegLiveness") == "true")
@@ -65,7 +75,7 @@ def entry_origins(function, graph, arch):
         if check and result[loc] == "physicalLiveIn" and (arch or "").startswith(("amdgcn", "amdgpu", "r600")):
             reg, _ = storage.view(loc)
             units = storage.units(reg)
-            if reg not in live and not (units and units <= declared):
+            if reg not in live and not (units and units <= declared) and not RESERVED.fullmatch(reg):
                 result[loc] = None
     return result
 

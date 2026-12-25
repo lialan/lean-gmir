@@ -192,6 +192,11 @@ class Production(test_flags.Pairs):
                            for x, v in given.items() if (d := region_pointer.described(x))}
                 # An aperture is no input of the witness. The difference exists for each aperture.
                 self.assertNotIn("$src_shared_base", given)
+                if name in ("flat_local_flat", "flat_local_flat_back"):
+                    row = self.rows[name]
+                    aperture, = [x for x in row["entry"]["inputs"] if x["location"] == "$src_shared_base"]
+                    self.assertEqual(aperture["origin"], "physicalLiveIn")
+                    self.assertIn(dict(defined=aperture["slot"]), row["admissible"]["and"])
                 state = {"$vgpr2": 0, "$src_shared_base": 1 << 32, **given}
                 self.assertTrue(differs(source, target, (state, objects)), given)
                 # The addresses of the witness are possible.
@@ -302,7 +307,7 @@ class Local(Production, unittest.TestCase):
         adapter, end = region_replay.Adapter(), dict(kind="returns", fuel=9)
         adapter.audited = True  # The library check is not the subject.
         contract = dict(entry=dict(inputs=[dict(location=x, type="i64") for x in ("$src_shared_base", WIDE)]),
-                        conclusion="behavioral_refinement", admissible={"and": [dict(defined=1)]})
+                        conclusion="behavioral_refinement", admissible={"and": [dict(defined=0), dict(defined=1)]})
         for name in ("flat_local_flat", "flat_local_flat_back"):
             graphs = {s: region_graph.graph_of(object_cases.module({"f": x}), "f", s).doc
                       for s, x in zip(("old", "new"), self.cases[name])}

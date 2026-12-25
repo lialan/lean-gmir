@@ -97,7 +97,7 @@ ARCHITECTURES = ("amdgcn", "amdgpu")
 # State of the machine that the hardware fixes. A proof covers each value. A refutation cannot select one: its entry
 # state omits the register, and the kernel shows the difference for each value.
 APERTURE = "$src_shared_base"
-FIXED = (APERTURE, "$src_private_base", "$src_flat_scratch_base")
+FIXED = (APERTURE, "$src_private_base", "$src_flat_scratch_base", "$src_shared_limit", "$src_private_limit")
 POINTER = re.compile(r"p(0|[1-9][0-9]*)")
 OPERATIONS = ("G_PTR_ADD", "G_PTRMASK", "G_PTRTOINT", "G_INTTOPTR", "G_ADDRSPACE_CAST", "G_BITCAST")
 # These operations read a pointer as its address, or pass it on.
@@ -400,7 +400,7 @@ def layout_constraints(c, entry, graphs):
     fixed_inputs = fixed(graphs)
     for name, (_, (word, poison)) in entry.items():
         if name in fixed_inputs:
-            conditions.append(poison)  # The theorem must cover all aperture values.
+            conditions.append(poison)  # Only the lower bound for universal separation can omit hardware bits.
         if obj := described(name):
             cls, _, size, align, _ = obj
             w = len(word)

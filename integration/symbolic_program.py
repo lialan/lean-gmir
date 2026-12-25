@@ -313,10 +313,16 @@ def propose(graphs, contract, budget, path, use_bound=True):
         raise Unsupported("admissibility or choice conclusion")
     c = Circuit()
     entry = initial(c, contract)
+    # Compute the lower bound used by refutesAbove, separately from the
+    # admissible entry. A separation must survive every aperture completion.
+    fixed = region_pointer.fixed(graphs)
+    for name in fixed & entry.keys():
+        key, _ = entry[name]
+        entry[name] = key, missing(key[0])
     whole = region_partial.joined_lanes(sides["new"], graphs["new"])
     old = Execution(c, sides["old"], graphs["old"], entry, unroll=path is None)
     new = Execution(c, sides["new"], graphs["new"], entry, unroll=path is None, whole=whole)
-    above = bool(region_pointer.fixed(graphs))
+    above = bool(fixed)
     goal = universal(c, difference(c, old, new, above=above), old.variables)
     goal = c.both(goal, region_pointer.layout_constraints(c, entry, graphs))
     # A particular source path can realize the local witness. All source
@@ -333,7 +339,7 @@ def propose(graphs, contract, budget, path, use_bound=True):
         if region_partial.needs_check(*sides.values()):
             return dict(status="none", reason=region_partial.REASON + "solver found no model under the operand range constraints")
         return dict(status="none", reason="unsatisfiable separation constraint")
-    inputs = registers(entry, model)
+    inputs = registers({k: v for k, v in entry.items() if k not in fixed}, model)
     kind = "undefined" if new.ub in model else "returns"
     ends = dict(old=dict(kind="returns", fuel=old.fuel), new=dict(kind=kind, fuel=new.fuel))
     if choices:

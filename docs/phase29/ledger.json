@@ -2415,7 +2415,7 @@
     },
     "other_target": {
      "kind": "G I",
-     "expected": "One case of another target. The user limited regression to AMDGPU, so no verdict is sufficient",
+     "expected": "AArch64 archive only. Retain frozen capture hashes without a run or verdict under the AMDGPU-only regression scope.",
      "status": "NOT RUN",
      "evidence": [
       "docs/phase29/capture.py",

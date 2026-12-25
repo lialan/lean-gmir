@@ -1173,8 +1173,13 @@ def render_refutation(graphs, inputs, ends, contract):
         except LookupError as exc:
             raise Unsupported(region_partial.REASON + str(exc)) from exc
     start = f"(entryRegs {lean_list(entry)})"
+    # Only fixed hardware parameters may be filled here. The universal
+    # theorem below proves independence before we instantiate a legal state.
+    extra = [f"({width(types[k])}, {location(k)}, 0)"
+             for k in sorted(region_pointer.fixed(graphs) & types.keys())] if placed else []
+    complete = lean_list(entry + extra)
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES,
-           "namespace Refutation", *lean_entry(contract, lean_list(entry))]
+           "namespace Refutation", *lean_entry(contract, complete)]
     domain = "(GMIR.EntryContract.Holds Refutation.inputs)"
     if choices:
         kind = "FPProgram" if floats else "ChoiceProgram"
@@ -1239,7 +1244,8 @@ def render_refutation(graphs, inputs, ends, contract):
         out.append(f"theorem each (t : Regs) (h : (entryRegs {lean_list(entry)}).Above t) : ¬ old.RefinesOn new (· = t) := "
                    f"Program.refutesAbove_sound (n := {ends['old']['fuel']}) (m := {ends['new']['fuel']}) (by decide +kernel) h rfl")
         out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := "
-                   f"fun h => each {start} (.refl _) (fun _ eq => h _ (eq.symm ▸ legal))")
+                   f"fun h => each (entryRegs {complete}) (entryRegs_append_above {lean_list(entry)} {lean_list(extra)}) "
+                   "(fun _ eq => h _ (eq.symm ▸ legal))")
     else:
         out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := "
                    f"Program.not_refinesOn_of_refutes {given_ends} legal (by decide +kernel)")

@@ -303,7 +303,9 @@ def changes(saved, out):
                                 or not packed_difference(folder, before["function"], prior["function"])):
                             raise ValueError(f"{part['name']}/{name}: unrecognized previous refutation")
                 elif before["status"] in CLAIMS:
-                    raise ValueError(f"{part['name']}/{name}: lost {before['status']}")
+                    explanation = reason or (after.get("function") or {}).get("reason")
+                    if after["status"] in CLAIMS or not isinstance(explanation, str) or not explanation.strip():
+                        raise ValueError(f"{part['name']}/{name}: lost {before['status']}")
                 yield dict(test=part["name"], case=name, old=before["status"], new=after["status"],
                            reason=reason, functionReason=(after.get("function") or {}).get("reason"))
 

@@ -115,6 +115,7 @@ CONSUMER = {"test_" + m for m in (
 # These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
 # module that a family declares needs no entry.
 WHOLE = {("test_" + m, c) for m, c in (
+    ("profile_acceptance", "Timing"), ("profile_acceptance", "Corpus"),
     ("profile_acceptance", "History"), ("profile_acceptance", "Batches"),
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),

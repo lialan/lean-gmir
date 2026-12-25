@@ -57,7 +57,11 @@ PC offsets of a later layout follows.
 `BoundaryBlock/v1` records every line and both COPY maps. Its resolved
 code lists destination, lhs and rhs, optionally followed by the two
 comparison constants or the write register, constant and lane.
-Revision 2 binds the result temporary, its return COPY and source flags.
+Revision 2 binds the result temporary, its return COPY and both flag sets.
+The flagged source executes the GMIR instruction. `flaggedSource_eq` relates
+that execution to the expression used by `lowerFlags`. For a selected add
+retaining flags, `retainFlags` additionally requires the same flags and
+resolved operands. This case supports GMIR to selected SSA only.
 The rename theorem relates distinct SSA definitions and their uses. Operand
 exchange is justified by add commutativity. The GMIR source may carry
 `nsw`, `nuw` or both. A defined flagged result equals the machine sum,
@@ -94,8 +98,10 @@ The expected correspondence is
 The plan's `v_add_u32` denotes the no-carry form. There is no implicit definition.
 The ABI for this instruction is explicit in [Add.lean](../../tests/machine/Add.lean).
 The LLVM capture tests the correspondence to that ABI. The root GMIR library imports the machine bridge. The isolated ISA test
-proves `issueAgrees` for every register triple given the decoded instruction
-predicate, and proves that predicate for the emitted e32 word. The selected
+proves `decoded` and `lowering` for every e32 VGPR register triple,
+including aliases. The class table, instruction length, operand slots,
+selector validation and absence of DPP are checked before `issueAgrees`.
+`captured` specializes the encoding to the emitted word. The selected
 function theorem uses the registered semantics for the unclamped SSA form.
 It does not verify the allocator or the compiler.
 

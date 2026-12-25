@@ -592,10 +592,32 @@ class Schedule(Folder):
     The tools are the real ones, in a small project: run_groups.py with `--slots` for the ordinary groups, without it for
     the groups that start several processes, and measure.py for the corpus. Each job writes which jobs run with it.
     """
-    JOB = ("import os, time, uuid\nfrom pathlib import Path\nTOP = Path(__file__).resolve().parents[1]\n"
-           "def job(kind):\n    mine = TOP / 'running' / f'{kind}-{uuid.uuid4()}'\n    mine.touch()\n    time.sleep(0.3)\n"
-           "    names = sorted(p.name.split('-')[0] for p in (TOP / 'running').iterdir())\n"
-           "    (TOP / 'seen' / mine.name).write_text(' '.join(names))\n    mine.unlink()\n")
+    JOB = """import fcntl, time, uuid
+from pathlib import Path
+TOP = Path(__file__).resolve().parents[1]
+
+def job(kind):
+    mine = TOP / 'running' / f'{kind}-{uuid.uuid4()}'
+    deadline = time.monotonic() + 30
+    with (TOP / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        mine.touch()
+        names = sorted(p.name.split('-')[0] for p in mine.parent.iterdir())
+        (TOP / 'seen' / mine.name).write_text(' '.join(names))
+        if len(names) >= 4:
+            (TOP / 'full').touch()
+        # Keep the first worker of each parallel tool until both overlap.
+        wait = kind in ('corpus', 'heavy') and names.count(kind) == 1
+        if {'corpus', 'heavy'} <= set(names):
+            (TOP / 'mixed').touch()
+    while not (TOP / 'full').exists() or (wait and not (TOP / 'mixed').exists()):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'four slots or concurrent corpus and heavy jobs missing: {list(mine.parent.iterdir())}')
+        time.sleep(0.02)
+    with (TOP / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        mine.unlink()
+"""
     TEST = "import unittest\nfrom job import job\nfrom slots import each\nclass T(unittest.TestCase):\n    def test_x(self):\n        {}\n"
 
     def test_the_gate_has_one_limit(self):

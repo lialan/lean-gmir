@@ -10,7 +10,10 @@ or guarantees about selected code.
 The reader projects each raw snapshot. [The interface](../../region-core/python/region_core/contract.py)
 collects the union of entry uses, including uses in guards, merges and returns.
 Each slot records its location, type, origin and the sides that use it. A
-physical input read only by the target still needs a value. The contract,
+physical input read only by the target still needs a value. A lane mask on a declaration
+does not rename its register. The adapter checks storage units and recognized AMDGPU
+reservations such as `$sp_reg`. A missing declaration for an ordinary register in an
+explicit list gives no claim. The contract,
 the two endpoint semantics, the report and strict replay name the policy.
 Replay rebuilds the interface and compares the entire contract. It refuses
 the old comparison schema and the stage A policy `gmir-entry-v1`. The latter
@@ -26,7 +29,8 @@ policy and statement. Persistent cache keys bind the profile and premises.
 | G_FREEZE | Keeps a defined operand. An execution fixes its choice for all uses of the result. |
 | Region, PHI or backedge | Only predecessor facts, the incoming edge and proved invariants justify definedness. |
 | Pair, alias or subregister | Identical views share one slot. Lanes of the same shape partition a word. Overlapping storage through distinct views or unsupported mappings blocks a function claim via the [storage checks](../../region-core/python/region_core/storage.py). |
-| Object and aperture symbols | Placement rules apply independently. A witness cannot choose an object's address. |
+| Hardware aperture | Real `$src_*` registers are physical. A witness cannot select their bits. The pure-program checker proves the difference for every completion of a partial input, then checks a defined completion against the entry contract. |
+| Object symbol | Only the `$object.` namespace is synthetic. Placement and alignment rules apply independently. |
 
 [The Lean contract](../../GMIR/EntryContract.lean) takes the width and register
 ID of each required location. The all-zero file proves nonemptiness for any

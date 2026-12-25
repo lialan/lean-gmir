@@ -74,6 +74,25 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+  baseline:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: ./.github/actions/prepare
+        with: {tests: 'false'}
+      - uses: actions/cache@v4
+        with:
+          path: .build/phase20/baseline/.lake
+          key: phase210-baseline-${{ runner.os }}-${{ hashFiles('docs/phase210/baseline.json', 'lean-toolchain') }}
+      - name: Reconstruct pinned sources and check the incremental build
+        run: |
+          python3.13 -B tests/profile_baseline.py
+          tar -C .build/phase20 -cf - baseline | zstd -q -T0 -o baseline.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: {name: baseline, path: baseline.tar.zst, retention-days: 2, compression-level: 0}
+
   gate:
     needs: [llvm, lean]
     runs-on: ubuntu-22.04
@@ -86,7 +105,7 @@ jobs:
         run: python3.13 -B tests/no_fuzzing.py
 
   test:
-    needs: [llvm, lean]
+    needs: [llvm, lean, baseline]
     runs-on: ubuntu-22.04
     timeout-minutes: 300
     strategy:
@@ -111,6 +130,15 @@ jobs:
           # Heavy groups first, so that each part has the same number of them.
           { grep -- '-heavy ' .build/ci.jobs; grep -v -- '-heavy ' .build/ci.jobs; } | awk 'NR % 16 == ${{ matrix.shard }}' > .build/part.jobs
           test -s .build/part.jobs
+          if grep -Eq 'test_profile_acceptance\.(History|Corpus|Timing)\.' .build/part.jobs; then
+            echo "baseline=true" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@v4
+        if: env.baseline == 'true'
+        with: {name: baseline, path: .build/phase20}
+      - name: Restore the historical checker
+        if: env.baseline == 'true'
+        run: zstd -dc .build/phase20/baseline.tar.zst | tar -C .build/phase20 -xf -
       - name: Prepare the source objects cited by the floating-point inventory
         run: |
           if grep -Eq 'test_float_inventory.Freeze\.|test_store_packing.Stores.test_real_captures|test_profile_acceptance.History' .build/part.jobs; then

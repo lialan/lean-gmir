@@ -347,13 +347,9 @@ class Symbolic(unittest.TestCase):
 
 
 def pair(lines):
-    from region_core.contract import build
-    from region_replay import project, semantic_profile
+    from test_symbolic import pair as project_pair
 
-    rows = [project(fx.module({"example": body}), "example", side) for side, body in zip(("old", "new"), lines)]
-    graphs = [r[2] for r in rows]
-    request = build(*graphs, [r[1] for r in rows], semantic_profile(*graphs))
-    return dict(old=graphs[0].doc, new=graphs[1].doc), request
+    return project_pair([fx.module({"example": body}) for body in lines], "example")
 
 
 class Kernel(unittest.TestCase):

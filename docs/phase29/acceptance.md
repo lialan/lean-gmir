@@ -24,9 +24,11 @@ are incomplete. No later phase or publication is authorized by this record.
 The published P0 tree already contains floating-point work. The review therefore starts at the freeze as well as
 comparing the published tree and the preceding release with the stage base.
 The three comparisons include parallel work. The nine stage commits below identify the phase changes.
-For each stage S, the driver archive is `../../f29-S/src/.build/phase29/` relative to this checkout.
-Use `S.files`, `S.review.md`, `check-S.sh` and `S.gate.log` there for the file list, review, command lines and output.
-The merge gates for B and Ccore have their own logs. A draft present in the tree alone supplies no acceptance evidence.
+For each GitHub run, download `phase29-<run_id>-<run_attempt>` from the workflow.
+Use `logs/jobs-<shard>`, the group logs, `claims/`, `measurements/` and the generated `ledger.json`
+to identify the candidate, tests and results. A draft in the tree alone supplies no acceptance evidence.
+`29D11.other_target` is archive only. The AArch64 pair has frozen identities and no execution claim.
+
 
 | Package | Accepted trunk changes | IDs | Subcases | Evidence and scope |
 | --- | --- | ---: | ---: | --- |
@@ -269,8 +271,8 @@ The contract and proof of the original pair retain the declared object sizes.
 Normally the additional kernel check requires all source executions to return with the
 incomplete tail removed. For identical stated accesses with a returning target, the
 checker can instead require a second refutation with the same witness and complete
-aligned blocks. The layout check reserves disjoint padding within the private address
-limit. Lean checks the stated accesses, divisibility of the frame sizes and both refutations.
+aligned blocks. The Python layout check rejects overlapping padding and ranges beyond the private address
+limit before generating the additional obligation. Lean does not check that layout filter. Lean checks the stated accesses, divisibility of the frame sizes and both refutations.
 The original check prevents either execution from relying on the extra bytes.
 
 ## Findings and trust

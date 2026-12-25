@@ -62,17 +62,12 @@ def decode(lines, selected):
                 require(reg in live and m[1] not in inputs, "invalid entry COPY mapping: " + line)
                 inputs[m[1]] = reg
                 continue
-            flags = []
-            if not selected:
-                m = re.fullmatch(SSA + ty + r" = ((?:(?:nsw|nuw) )+)G_ADD (.+)", line)
-                if m:
-                    flags = m[2].split()
-                    require(len(flags) == len(set(flags)), "duplicate overflow flag")
-                    line = line.replace(" = " + m[2], " = ", 1)
-            m = re.fullmatch(SSA + ty + r" = (\w+) (.+)", line)
-            require(m and m[2] in ADD and (m[2] != "G_ADD") == selected,
+            m = re.fullmatch(SSA + ty + r" = ((?:(?:nsw|nuw) )*)(\w+) (.+)", line)
+            require(m and m[3] in ADD and (m[3] != "G_ADD") == selected,
                     "unregistered opcode or operands for stage: " + line)
-            args = re.fullmatch(ADD[m[2]], m[3])
+            flags = m[2].split()
+            require(len(flags) == len(set(flags)), "duplicate overflow flag")
+            args = re.fullmatch(ADD[m[3]], m[4])
             require(args, "unsupported operands or implicit effects: " + line)
             result, lhs, rhs = m[1], *args.groups()
             require(result not in inputs and lhs in inputs and rhs in inputs, "missing SSA mapping: " + line)
@@ -166,6 +161,10 @@ def prepare(texts, name, capture, requested):
     require(compat["status"] == "same", "target mismatch: " + ", ".join(compat["differs"] + compat["gaps"]))
     compat["statements"] = "target-specific"
     old, new = graphs.values()
+    if new["flags"] or old["flags"] and resolved["source"]["representation"]["kind"] == "selected-mir":
+        require(resolved["source"]["representation"]["kind"] == "gmir" and
+                set(old["flags"]) == set(new["flags"]) and old["code"] == new["code"],
+                "selected overflow flags require the same GMIR flags and operand mapping")
     require(old["returns"] == new["returns"], "incompatible SI_RETURN locations")
     # The complete physical frame includes incoming inactive output cells.
     regs = sorted(set(old["returns"]) | set(old["inputs"].values()) | set(new["inputs"].values()))
@@ -231,12 +230,18 @@ def check(files, inputs=None):
         raise rp.Rejected("flagged source requires a flag-aware refutation")
     prop = "Lowering Composition.old.op Composition.new" if cross else "Preserved Composition.old Composition.new"
     flag = "both" if len(flags) == 2 else flags[0] if flags else ""
-    if flags:
+    retained = graphs["new"]["flags"]
+    if retained:
+        target = "both" if len(retained) == 2 else retained[0]
+        prop = f"RetainedFlaggedLowering .{flag} .{target} Composition.old.op Composition.new"
+    elif flags:
         prop = f"FlaggedLowering .{flag} Composition.old.op Composition.new"
     claim = "GMIR.Machine.Selected." + prop
     if inputs is None:
         swap = sides["old"].code != sides["new"].code
-        if cross:
+        if retained:
+            proof = f"retainFlags .{flag} old.op new.result"
+        elif cross:
             lemma = ("lowerFlags" if flags else "lower") + ("Swap" if swap else "")
             proof = lemma + (f" .{flag}" if flags else "") + " old.op new.result"
         else:

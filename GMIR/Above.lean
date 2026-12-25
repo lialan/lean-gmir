@@ -5,7 +5,8 @@ A counterexample that does not select each register.
 
 A refutation shows one entry state. Some registers have a value that the hardware fixes and that no capture states,
 for example the aperture of local memory. A counterexample with a selected value of such a register can be a
-state that the machine never has. So the entry state leaves the register as poison. If both programs return, the
+state that the machine never has. So a lower bound leaves the register as poison. Only a defined completion is a
+legal physical entry. If both programs return, the
 target returns defined values only and the observations are different, then the same difference exists for each value of
 the register (`Program.refutesAbove_sound`). The reason is that each operation is monotone: a result that does not
 need the poison stays the same.
@@ -29,6 +30,16 @@ def Program.mono (p : Program) : Bool := p.blocks.all fun b => b.insts.all Inst.
 def Regs.Above (s t : Regs) : Prop := ∀ w i, Refines (s w i) (t w i)
 
 theorem Regs.Above.refl (s : Regs) : s.Above s := fun _ _ => .refl _
+
+/-- Supplying the hardware parameters preserves every value of the partial witness. -/
+theorem entryRegs_append_above (xs ys : List (Nat × Nat × Nat)) :
+    (entryRegs xs).Above (entryRegs (xs ++ ys)) := by
+  intro w i
+  unfold entryRegs
+  rw [List.find?_append]
+  cases xs.find? (fun x => x.1 == w && x.2.1 == i) with
+  | none => exact trivial
+  | some x => exact Refines.refl _
 
 theorem Regs.Above.env {s t : Regs} (h : s.Above t) : EnvRefines (fun _ _ => true) s.env t.env :=
   fun w i _ => h w i

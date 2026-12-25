@@ -145,7 +145,7 @@ def memory_gaps(contract):
 
 def origin(location):
     """Only ordinary physical locations (including projected lanes) have frozen entry bits."""
-    if location.startswith(("$object.", "$src_")):
+    if location.startswith("$object."):
         return "synthetic"
     if location.startswith("$"):
         return "physicalLiveIn"

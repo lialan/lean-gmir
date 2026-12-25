@@ -37,12 +37,19 @@ def unreachable(new):
             for s in diamonds(1, new)]
 
 
+def inverted(pred):
+    return ["bb.0:", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = G_CONSTANT i32 0",
+            f"%2:_(i1) = G_ICMP intpred({pred}), %0(i32), %1", "G_BRCOND %2(i1), %bb.1", "G_BR %bb.1",
+            "bb.1:", "$vgpr0 = COPY %0(i32)", RETURN]
+
+
 def examples():
     common = cut("nsw ")[:-2]
     suffix = ["$vgpr0 = COPY %5(i32)", RETURN]
     return dict(
         single=([*fx.block("%r = G_ADD %x, %x", "%r", entry=1), RETURN],
                 [*fx.block("%r = G_SHL %x, #1", "%r", entry=1), RETURN], "PROVED"),
+        inverted=(inverted("eq"), inverted("ne"), "PROVED"),
         diamond=(diamonds(1, False), diamonds(1, True), "PROVED"),
         loop=(spin(False, True), spin(True, True), "PROVED"),
         stores=memory_cases.build()["loop"],
@@ -153,6 +160,9 @@ class Edge(unittest.TestCase):
                     edges = json.loads((folder / file).read_bytes())["edgeProofs"]
                     if name == "single":
                         self.assertEqual(edges, [[]])
+                    if name == "inverted":
+                        self.assertEqual([e["targetSlot"] for e in edges[0]], [1, 0])
+                        self.reject(folder, lambda d: d["edgeProofs"][0][0].update(targetSlot=0))
                     if name == "diamond":
                         self.assertNotEqual(edges[1][0]["oldPhi"], edges[2][0]["oldPhi"])
                         self.reject(folder, lambda d: d["edgeProofs"][1][0].update(oldPhi=edges[2][0]["oldPhi"]))

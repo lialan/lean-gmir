@@ -23,9 +23,9 @@ def units(reg, fp=True):
         return frozenset(["x" + m[1]])
     if m := re.fullmatch(r"[bhsdqz](\d+)", name):
         return frozenset(["z" + m[1]]) if fp else None
-    if re.fullmatch(r"(scc|vcc|vcc_lo|vcc_hi|exec|exec_lo|exec_hi|m0|mode)", name):
+    if re.fullmatch(r"(sp_reg|fp_reg|scc|vcc|vcc_lo|vcc_hi|exec|exec_lo|exec_hi|m0|mode)", name):
         return frozenset(["m0"] if name == "m0" else [name.partition("_")[0]])
-    if m := re.fullmatch(r"(src_(?:shared|private)_base)(_lo|_hi)?", name):
+    if m := re.fullmatch(r"(src_(?:(?:shared|private)_(?:base|limit)|flat_scratch_base))(_lo|_hi)?", name):
         # AMDGPU aperture registers (SIRegisterInfo.td). They are read-only.
         return frozenset([m[1]])
     if name.startswith("object."):

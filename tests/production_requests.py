@@ -152,7 +152,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_b batch_c batch_d batch_results bench_library_cache bench_regions bench_wordsym byte_model complete_domain explicit_semantics no_fuzzing float_captures float_pairs float_reference float_verdicts form_evidence form_index form_probes legal_mir legal_pairs library_isolation live_repo matrix pr_capture production_requests region_fixtures reverse_requests run_groups slots support symbolic_encoding symbolic_float_cases symbolic_float_encoding verdicts".split())
+TOOLS = set("batch_a batch_b batch_c batch_d batch_results bench_library_cache bench_regions bench_wordsym byte_model complete_domain explicit_semantics no_fuzzing float_captures float_pairs float_reference float_verdicts form_evidence form_index form_probes legal_mir legal_pairs library_isolation live_repo matrix pr_capture production_requests profile_baseline region_fixtures release27_and release27_demo reverse_requests run_groups slots support symbolic_encoding symbolic_float_cases symbolic_float_encoding verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}
 WRITTEN = {"--output": "{out}", "--certificate": "{out}.gmir"}

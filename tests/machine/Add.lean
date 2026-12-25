@@ -95,6 +95,7 @@ open Lean in
 run_cmd do
   for name in [``Add.active, ``Add.inactive, ``Add.frame, ``gAdd_expr, ``coverage, ``targetCoverage, ``inhabitedEntry,
       ``Selected.sourceStep, ``Selected.renameResult, ``Selected.renameSwap, ``Selected.lowerSwap,
+      ``Selected.flaggedStep, ``Selected.flaggedSource_eq, ``Selected.retainFlags,
       ``Selected.lowerFlags, ``Selected.lowerFlagsSwap, ``memoryClobber, ``registerClobber,
       ``Selected.source_eq, ``Selected.lower, ``Selected.wrongLowering, ``Selected.preserve, ``Selected.wrong,
       ``captured, ``renamed, ``wrongOperand, ``changedInactive, ``extraClobber, ``wrongOutput] do

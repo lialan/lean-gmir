@@ -9,6 +9,7 @@ from unittest.mock import patch
 import region_fixtures as fx
 import choice_cases
 import float_memory_cases
+import gisel
 import legal_mir
 import proof
 import region_program
@@ -61,6 +62,8 @@ class Entry(unittest.TestCase):
     def test_domains(self):
         self.assertEqual(contract.origin("%v"), "virtualLiveIn")
         self.assertEqual(contract.origin("$object.0"), "synthetic")
+        self.assertEqual(contract.origin("$src_shared_base"), "physicalLiveIn")
+        self.assertEqual(contract.origin("$src_private_base_lo"), "physicalLiveIn")
         self.assertEqual(contract.origin("$vgpr1_hi16"), "physicalLiveIn")
         self.assertEqual(contract.origin("$vgpr0_vgpr1[1:2xi32]"), "physicalLiveIn")
         self.assertTrue(storage.shared_inputs({"$vgpr0_vgpr1"}, {"$vgpr1"}))
@@ -72,12 +75,36 @@ class Entry(unittest.TestCase):
 
     def test_live_in_declarations(self):
         from types import SimpleNamespace
+        graph = SimpleNamespace(locations=["$sp_reg", "$src_shared_base", "$vgpr0", "$vgpr1"])
+        function = dict(blocks=[dict(liveins=["$vgpr0:0x1"])], properties=["TracksLiveness"])
+        self.assertEqual(region_replay.entry_origins(function, graph, "amdgcn"),
+                         {"$sp_reg": "physicalLiveIn", "$src_shared_base": "physicalLiveIn",
+                          "$vgpr0": "physicalLiveIn", "$vgpr1": None})
         graph = SimpleNamespace(locations=["$vgpr0"])
         for block, props, expected in (({}, {}, "physicalLiveIn"), ({}, ["TracksLiveness"], None),
                                        ({"liveins": ["$vgpr1"]}, {}, None),
                                        ({"liveins": ["$vgpr0"]}, {"tracksRegLiveness": "true"}, "physicalLiveIn")):
             function = dict(blocks=[block], properties=props)
             self.assertEqual(region_replay.entry_origins(function, graph, "amdgcn")["$vgpr0"], expected)
+
+    def test_undeclared_read(self):
+        # LLVM permits incomplete live-ins with tracking off. An explicit
+        # entry list still cannot supply the missing physical declaration.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("old.mir", "new.mir")]
+            for path, op in zip(paths, ("G_ADD", "G_SUB"), strict=True):
+                lines = ["liveins: $vgpr0", "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                         f"%2:_(i32) = {op} %0, %1", "$vgpr0 = COPY %2(i32)", RETURN]
+                text = fx.module({"f": lines}, inputs=False).replace("body:", "tracksRegLiveness: false\nbody:")
+                self.assertIsNone(legal_mir.errors(fx.LLC, text))
+                path.write_text(text)
+            out = root / "out"
+            run = gmir("diff", *paths, "--forward", "--output", out)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            row = json.loads((out / "report.json").read_bytes())["functions"]["f"]
+            self.assertEqual(row["status"], "UNSUPPORTED")
+            self.assertIn("missing or conflicting live-in declaration: $vgpr1", row["gaps"][0]["name"])
 
     def test_repeated_physical_use(self):
         from test_symbolic import pair, symbolic, BUDGET
@@ -106,6 +133,7 @@ class Entry(unittest.TestCase):
             batch.prove_texts([(left, text), (right, text), (left, text)], "context")
             batch.prove_texts([(right, text)], "context")
             self.assertEqual(verify.call_count, 2)
+            self.assertEqual(set(gisel.directions(batch)), {text})
             self.assertEqual(batch.answers[regions.profile_key(left.contract)][text]["status"], "UNKNOWN")
             self.assertEqual(batch.answers[regions.profile_key(right.contract)][text]["status"], "PROVED")
 

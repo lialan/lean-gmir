@@ -1,9 +1,9 @@
 # Phase 2.10 acceptance
 
-**Release decision at `b75e91491d372d02c764a08359be61226512d390` — BLOCK.**
-Ten findings still require changes outside this documentation stage.
-**CI pending.** No matrix, strict replay campaign, historical comparison or performance result is inferred from an earlier review or a build.
-See the [Chinese summary](summary.zh-CN.md), [CLI](../reference.md#directed-mir-comparisons) and [release blockers](#release-blockers).
+**Release decision — CI pending.** The stage base is `b75e91491d372d02c764a08359be61226512d390`.
+The Release changes account for all twelve Phase 2.10 entries in the supplied findings snapshot.
+No matrix, strict replay campaign, historical comparison or performance result is inferred from an earlier review or a build.
+See the [Chinese summary](summary.zh-CN.md), [CLI](../reference.md#directed-mir-comparisons) and [resolutions](#resolved-deferred-findings).
 
 ## Audit boundary
 
@@ -27,7 +27,7 @@ The 27 `checked` and 58 `integrated` states describe earlier work. Neither state
 D started at `6f1170f002f2f1355b6d59e023e335e020602462`.
 D's historical comparison uses `5edee96e850e054964a4fd222a1f4f6e7f57a612`, the parent of the first phase change.
 The [object list](baseline.json) identifies that comparison product independently of branch names.
-CI extracts those objects in a temporary directory, builds with the same toolchain and checks the earlier claims with that product's own strict replay.
+CI reconstructs the pinned sources with [profile_baseline.py](../../tests/profile_baseline.py), caches the incremental Lake build by identity and toolchain, and checks the earlier claims with that product's own strict replay.
 A missing object fails the comparison.
 
 ## Expected evidence
@@ -55,28 +55,11 @@ A local certificate, an unreachable witness or a withdrawn refutation cannot set
 
 The selected decoder accepts the register forms of `V_ADD_U32_e32` and zero-clamp `V_ADD_U32_e64` with COPYs and `SI_RETURN`.
 It models at most one restricted `V_WRITELANE_B32` or `S_CMP_EQ_U32` suffix.
-It refuses selected subtraction, carry forms, flagged selected adds, unsupported modifiers, selected FP and memory operations, missing mappings and unknown implicit effects.
+For lowering, the selected add may retain the source no-wrap flags when the register mapping agrees.
+It refuses selected subtraction, carry forms, unmatched flags, flagged selected-to-selected comparisons, unsupported modifiers, selected FP and memory operations, missing mappings and unknown implicit effects.
 Volatile, atomic, fence, barrier and unknown memory effects cannot support function claims.
 Phase 3 targets full instruction selection. Phase 4 targets assembly import, post-RA physical dataflow, aliases and larger machine comparisons.
 Neither phase is part of this release.
-
-## Release blockers
-
-The supplied findings snapshot (SHA-256 `ebe3b797f0536400ff951211dfcc7f817118ea8a54a7f1d8cd32d1ef0df4311e`) lists F20-061 through F20-072 as open.
-The [resolution record](#resolved-deferred-findings) accounts for two of those entries. The other ten remain open even if CI succeeds.
-
-| ID | Evidence at the Release base | Required follow-up |
-| --- | --- | --- |
-| F20-061 | [History](../../tests/test_profile_acceptance.py#L237-L284) builds the baseline and runs correctness and timing in one group under a 10,800 s limit. | Cache the matching baseline build in CI and separate the timing group. |
-| F20-062 | [transitions](../../tests/test_profile_acceptance.py#L143-L151) raises on a lost claim with no missing physical slot before writing the comparison. | Retain the reason and function row, distinguish justified withdrawals and fail unexplained losses. |
-| F20-063 | [FlaggedLowering](../../GMIR/Machine/Selected.lean#L121-L137) uses a direct transformer. | Prove correspondence to the flagged GMIR program step as for the unflagged add. |
-| F20-064 | [decoded](../../tests/machine/IsaBridge.lean#L28-L45) covers `0x4a040300`. Other fields require `InstOk` as a premise. | Discharge decode for all supported register fields. |
-| F20-065 | [entry_origins](../../integration/region_replay.py#L52-L70) can refuse reserved registers and masked live-ins. | Check target reservations and normalize masked declarations with their coverage. |
-| F20-066 | The [missing declaration](../../tests/test_entry_contract.py#L73-L80) and [inverted guard with equal destinations](../../tests/test_edge_contract.py#L57-L66) checks construct objects directly. | Exercise the raw MIR paths and distinguish malformed-input rejection from legal production comparisons. |
-| F20-068 | [Live PR](../../integration/live_pr.py#L394) sums group sizes. [MIR reporting](../../integration/gisel.py#L548-L555) merges by text. | Count distinct direction texts consistently while preserving cache isolation. |
-| F20-069 | [decode](../../integration/families/_selected.py#L66-L76) accepts overflow flags only on GMIR. LLVM at the pin changes the descriptor in place in `AMDGPUInstructionSelector.cpp` lines 448–454. | Prove and check the selected form retaining matching flags. |
-| F20-070 | [origin](../../region-core/python/region_core/contract.py#L146-L151) classifies real `$src_*` names as synthetic. Pinned `SIRegisterInfo.td` lines 267–269 declare aperture registers. [Placement](../../integration/region_pointer.py#L396-L435) separately constrains aperture witnesses. | Separate synthetic locations from hardware names and reconcile the defined entry rule with placement in generation and replay. Do not accept evidence that relies on poison for a physical register. |
-| F20-072 | [transitions](../../tests/test_profile_acceptance.py#L128-L138) stops on an empty function table. | Preserve the rejected job, exit status and diagnostic without dropping any case or treating a rejection as a claim. |
 
 ## Reproduction in the CI environment
 
@@ -86,8 +69,9 @@ With the workflow's compiler, source and bridge paths and an empty output direct
 
 ```bash
 export PYTHONPATH=tests:region-core/tests
+python3.13 -B tests/profile_baseline.py
 python3.13 -B -S -m unittest -v test_profile_acceptance
-.lake/build/bin/gmir replay --strict --evidence .build/phase20/ci/history/after/out/parent/out
+.lake/build/bin/gmir replay --strict --evidence .build/phase20/ci/timing/after/out/parent/out
 ```
 
 The frozen comparison covers 17 Legalizer workloads with 701 function rows and 81 historical AMDGPU pairs.
@@ -96,25 +80,39 @@ These are input counts. These populations include rows without function claims a
 
 Download the `phase210-<shard>` artifacts. Their paths below are relative to `.build/phase20/ci/`. A failed job can still upload partial output.
 
-* `history/inputs` retains the commands and bytes of each side. Its index binds the target, compiler and snapshots of each registered Legalizer workload. It includes the three gfx1250 stores at alignments 1, 2 and 4. Each must have a [packing proof](packing.md) with full function scope and matching strict replay. The other inputs include all 81 archived AMDGPU pairs, both historical shift captures, FP conversion, memory controls and the count-mask loop.
-* `history/{before,after}/out/<job>` holds stdout, stderr, exit status and the product directory. The latter includes the report, snapshots and per-function evidence. Look under `out/evidence` for capture, profiles, contract, proof or refutation and certificates. The sibling `<job>.replay` records the independent check. The reader checks claim identity before comparing the two products.
-* `history/functions.json` pairs every function by job and name and records status, proposition, contract hashes and reasons. `workload-changes.json` records changed Legalizer rows, with the old missing physical slots for withdrawn store witnesses. `workloads.json` gives observed counts. Preserve the frozen inventory even when a function receives no verdict.
+* `history/inputs` retains the commands and bytes of each side. Its index binds the target, compiler and snapshots of each registered Legalizer workload. It includes the three gfx1250 stores at alignments 1, 2 and 4. Each must have a [packing proof](packing.md) with full function scope and matching strict replay. `corpus/inputs` contains the 81 archived AMDGPU pairs. `timing/inputs` contains both historical shift captures, FP conversion, memory controls and the count-mask loop.
+* In each of `history/`, `corpus/` and `timing/`, `{before,after}/out/<job>` holds stdout, stderr, exit status and the product directory. The latter includes the report, snapshots and per-function evidence. Look under `out/evidence` for capture, profiles, contract, proof or refutation and certificates. The sibling `<job>.replay` records the independent check. The reader checks claim identity before comparing the two products.
+* Each `functions.json` records job rejections with exit code and stderr and pairs every function by job and name and records status, proposition, contract hashes and reasons. `history/workload-changes.json` records changed Legalizer rows. The missing physical slots appear in `history/functions.json`. `history/workloads.json` gives observed counts. Preserve the frozen inventory even when a function receives no verdict.
 * `batch-{a,b,c}` holds the Phase 2.7 inputs, captures and comparisons against the saved case tables. The migration maps the old directed statement to its entry-restricted counterpart and permits a different checked witness. It checks the case identities, direction, scope, status, theorem, and the recorded wrong vector lanes. The matrix checks the independent tests and theorems. The [historical witness inventory](withdrawn.md) explains the previous assignments.
 
 A generic physical input supplies arbitrary defined bits shared until the next definition. An omitted assignment formerly meant poison. Withdrawal of such an assignment requires a fresh proof or a fresh legal refutation to make a claim. An unresolved withdrawal is UNKNOWN. The parent `ushlsat_and_2` must be REFUTED, the fixed pair NO_GMIR_CHANGE and the ordinary shift control PROVED. The FP pair expects a refutation for `twice_bf16` and a proof for `trip_f32_f64`. The loop must be PROVED. Memory claims assume one sequential execution context with no other agent changing bytes read or observing intermediate states. Global and LDS locations need no privacy assumption.
 
 ## Timing
 
-The same runner measures both builds on identical files for the parent, fix, FP, loop and memory controls. The wider corpus supplies correctness comparisons. The timed runs use one job and one composer, the same Lean thread count, separate initially empty proof and chunk caches, then the same inputs with their own warm caches. The content-based library check applies to both builds. `history/environment.json` records machine and dependency identities. Per-function budgets must match. The timed repeat must preserve the corresponding function statuses.
+The same runner measures both builds on identical files for the parent, fix, FP, loop and memory controls. The wider corpus supplies correctness comparisons. The timed runs use one job and one composer, the same Lean thread count, separate initially empty proof and chunk caches, then the same inputs with their own warm caches. The content-based library check applies to both builds. `timing/environment.json` records machine and dependency identities. Per-function budgets must match. The timed repeat must preserve the corresponding function statuses.
 
-Read `history/performance.json` for each cold and warm comparison. Times are milliseconds. Total is elapsed diff plus strict replay. Proof search and composition include Lean time. Elaboration and library time are nested counters and must not be added again. Hit rate is hits divided by hits plus misses, or null for no requests. Above 5% total growth, the report identifies the largest stage and job, all job deltas, changes in Lean and library work, and additional misses. Retain entry and profile isolation even if it reduces reuse. Inspect the corresponding timing files if startup or runtime noise dominates. No measured regression or speedup is asserted before CI.
+Read `timing/performance.json` for each cold and warm comparison. Times are milliseconds. Total is elapsed diff plus strict replay. Proof search and composition include Lean time. Elaboration and library time are nested counters and must not be added again. Hit rate is hits divided by hits plus misses, or null for no requests. Above 5% total growth, the report identifies the largest stage and job, all job deltas, changes in Lean and library work, and additional misses. Retain entry and profile isolation even if it reduces reuse. Inspect the corresponding timing files if startup or runtime noise dominates. No measured regression or speedup is asserted before CI.
 
 ## Resolved deferred findings
 
-Release reconciled two records still marked open in the input snapshot. The collector owns the list.
+The collector snapshot (SHA-256 `ebe3b797f0536400ff951211dfcc7f817118ea8a54a7f1d8cd32d1ef0df4311e`) has twelve OPEN headings. The collector owns the snapshot. The ledger reconciles all twelve against this patch and D. Runtime checks remain CI pending.
 
-- **F20-067** was already fixed in D. The [selected inventory](../zero-fuzzing.md#phase-210-f) names the six lowering, commutation, flag and rename rules used by [check and decide](../../integration/families/_selected.py#L220-L285), as well as both negations and the flagged-source restriction.
-- **F20-071** is fixed in Release. The [entry inventory](../zero-fuzzing.md#phase-210-b) now records the structural source (f) of `region_replay.entry_origins`, its use by both snapshot projections and the corresponding checks in `interface` and `check_entry`. This documents the source of the rule without changing its classification behavior.
+| ID | Resolution and evidence |
+| --- | --- |
+| F20-070 | [Physical origins](../../region-core/python/region_core/contract.py#L146) exclude only the synthetic object namespace. The [universal separation theorem](../../GMIR/Above.lean) covers all completions of the partial witness. [Rendering](../../integration/region_program.py#L1175) fills only hardware parameters for the legal entry proof. [Aperture regressions](../../tests/test_objects.py#L300) reject a chosen value and a difference that depends on it. |
+| F20-065 | [Entry reconstruction](../../integration/region_replay.py#L52) recognizes target reservations including the stack pointer and strips declaration lane masks before storage comparison. [Entry tests](../../tests/test_entry_contract.py) retain the rejection of absent ordinary declarations. |
+| F20-069 | [Selected decoding](../../integration/families/_selected.py) requires matching flags and operand mapping for retained annotations. [Pinned captures](../../tests/test_selected.py#L138) cover all three flag sets, mismatch and resealed evidence. [retainFlags](../../GMIR/Machine/Selected.lean#L211) binds both guards and the concrete lowering. |
+| F20-063 | [flaggedStep and flaggedSource_eq](../../GMIR/Machine/Selected.lean#L142) connect the actual flagged GMIR program to the transformer used in both lowering proofs. |
+| F20-062 | [transitions](../../tests/test_profile_acceptance.py#L139) records the function or report reason for a lost verdict. An unexplained loss fails. The [workload reader](../phase28/workloads.py#L279) preserves the special checks on the three packed stores. |
+| F20-072 | [Comparisons](../../tests/test_profile_acceptance.py#L251) checks one-sided and two-sided rejection, missing diagnostics and absent claim evidence. Strict capture validation precedes comparison. |
+| F20-061 | The [workflow](../../.github/workflows/ci.yml#L77) supplies one baseline build. The [matrix](../../tests/matrix.py#L117) schedules History, Corpus and Timing separately. Each retains both products and their raw outputs. |
+| F20-064 | [decoded](../../tests/machine/IsaBridge.lean) proves the locked class, checked operands and binary body for all e32 VGPR fields. The lowering theorem needs no external decode premise. |
+| F20-066 | [Entry](../../tests/test_entry_contract.py) checks incomplete declarations on untracked legal MIR. [Edge](../../tests/test_edge_contract.py) checks both guard slots on equal targets in a production proof and rejects tampering. |
+| F20-068 | [directions](../../integration/gisel.py#L546) deduplicates by rewrite text for both MIR and [live PR reporting](../../integration/live_pr.py#L394). The entry test still requires two separate proof computations for different policies. |
+| F20-067 | D recorded the rename, commutation and flag theorems in the [selected inventory](../zero-fuzzing.md#phase-210-f). Release adds the retained-flag theorem. |
+| F20-071 | The [entry inventory](../zero-fuzzing.md#phase-210-b) explains the structural derivation of origins for both projections and the universal aperture check. |
+
+Two earlier CI failures have focused repairs. The [search fixture](../../tests/test_region_search.py) and other direct callers share [the projection helper](../../tests/test_symbolic.py#L34), including the memory and placement components of the product contract. The [scheduler regression](../../tests/test_phase26_fixes.py#L588) waits for four occupied slots and overlap of the two parallel tools, with bounded diagnostics. It still checks the observed maximum.
 
 D recorded the following resolutions. Runtime outcomes are CI pending.
 

@@ -28,9 +28,10 @@
         "docs/phase210/withdrawn.md",
         "tests/test_entry_contract.py",
         "integration/region_replay.py#entry_origins",
-        "GMIR/EntryContract.lean#EntryContract.nonempty"
+        "GMIR/EntryContract.lean#EntryContract.nonempty",
+        "region-core/python/region_core/contract.py#origin"
       ],
-      "audit": "Generation and replay share project and interface. The physical origin exception in F20-070 affects both.",
+      "audit": "Generation and replay share project and interface. Only the object namespace is synthetic. Apertures are physical.",
       "expected": "One entry domain for proof, refutation, composition and replay"
     },
     {
@@ -70,9 +71,10 @@
         "tests/test_machine_add.py",
         "integration/regions.py#Case",
         "integration/region_replay.py#replay_directory",
-        "tests/test_selected.py"
+        "tests/test_selected.py",
+        "tests/test_selected.py#Production.test_retained_flags"
       ],
-      "audit": "Production.test_lowering uses instruction-select output. The separate ISA check uses the final e32 word.",
+      "audit": "Pinned captures cover plain and flagged selected adds. The separate ISA check specializes the general e32 encoding to the emitted word.",
       "expected": "One real instruction with mapping, EXEC and side effects"
     },
     {
@@ -86,9 +88,10 @@
         "tests/test_profile_acceptance.py",
         "tests/no_fuzzing.py",
         "docs/phase210/acceptance.md",
-        "docs/zero-fuzzing.md"
+        "docs/zero-fuzzing.md",
+        "tests/profile_baseline.py#baseline"
       ],
-      "audit": "The matrix includes History and Batches. Open Phase 2.10 findings block Release independently of CI.",
+      "audit": "CI builds the comparison product once. The matrix separates History, Corpus, Timing and Batches. All current-phase findings have a disposition.",
       "expected": "Regression, certificate isolation, timings and formal discovery"
     },
     {
@@ -173,9 +176,12 @@
         "tests/machine/Add.lean#captured",
         "GMIR/Machine/Selected.lean#lower",
         "integration/gisel.py#queue_pair",
-        "tests/test_selected.py#test_lowering"
+        "tests/test_selected.py#test_lowering",
+        "GMIR/Machine/Selected.lean#flaggedStep",
+        "GMIR/Machine/Selected.lean#flaggedSource_eq",
+        "GMIR/Machine/Selected.lean#retainFlags"
       ],
-      "audit": "Entry relates every admissible source to a concrete frame. Lowering uses the logical return of an unflagged i32 add.",
+      "audit": "Entry relates every admissible source to a concrete frame. The two source-step theorems cover unflagged and flagged i32 adds.",
       "expected": "GMIR to Machine via ABI and register mapping"
     },
     {
@@ -216,9 +222,11 @@
         "region-core/python/region_core/profiles.py",
         "tests/test_semantic_profiles.py",
         "region-core/python/region_core/contract.py#origin",
-        "tests/test_entry_contract.py#Entry.test_repeated_physical_use"
+        "tests/test_entry_contract.py#Entry.test_repeated_physical_use",
+        "GMIR/Above.lean#entryRegs_append_above",
+        "tests/test_objects.py#Local.test_a_counterexample_cannot_use_the_aperture"
       ],
-      "audit": "A physical entry supplies shared defined bits until redefinition. The current prefix test misses real aperture names.",
+      "audit": "Shared defined bits persist until redefinition, including physical aperture registers. A separation independent of aperture bits holds at a legal completion.",
       "expected": "Ordinary physical live-ins fixed until definition"
     },
     {
@@ -392,9 +400,11 @@
       "evidence": [
         "region-core/python/region_core/contract.py#interface",
         "region-core/schema/ComparisonContract.v2.json",
-        "integration/region_replay.py#entry_origins"
+        "integration/region_replay.py#entry_origins",
+        "tests/test_entry_contract.py#Entry.test_undeclared_read",
+        "tests/test_entry_contract.py#Entry.test_live_in_declarations"
       ],
-      "audit": "entry_origins uses the entry declarations and storage views. interface rejects missing or conflicting used origins.",
+      "audit": "entry_origins checks masked declarations and target reservations. An undeclared ordinary read in a partial entry list has no verdict.",
       "expected": "Origin-based inputs and admissibility"
     },
     {
@@ -483,7 +493,7 @@
         "region-core/python/region_core/contract.py",
         "tests/test_entry_contract.py"
       ],
-      "audit": "The two reads in Entry.test_repeated_physical_use share one admissible slot. See F20-070 for the aperture exception.",
+      "audit": "Entry.test_repeated_physical_use shares one admissible slot across both reads. The aperture regression disallows a selected hardware value.",
       "expected": "Shared arbitrary fixed physical bits"
     },
     {
@@ -925,9 +935,10 @@
         "integration/region_edges.py",
         "region-core/python/region_core/graph/loopdoc.py",
         "tests/test_region_lean_binding.py",
-        "tests/test_edge_contract.py#Edge.test_functions"
+        "tests/test_edge_contract.py#Edge.test_functions",
+        "tests/test_edge_contract.py#inverted"
       ],
-      "audit": "Each edge binds branch outcome, predecessor and simultaneous PHI inputs. Loop duties distinguish init, backedge and exit.",
+      "audit": "Each edge binds branch outcome, predecessor and simultaneous PHI inputs. Inverting a guard with equal destinations exchanges the two slots. Loop duties distinguish init, backedge and exit.",
       "expected": "Prove guarded edges, PHIs and loop obligations"
     },
     {
@@ -988,9 +999,11 @@
         "tests/machine/IsaBridge.lean#issueAgrees",
         "GMIR/Machine/Selected.lean#source_eq",
         "tests/test_selected.py#test_inactive",
-        "tests/machine/IsaBridge.lean#decoded"
+        "tests/machine/IsaBridge.lean#decoded",
+        "tests/machine/IsaBridge.lean#lowering",
+        "tests/machine/IsaBridge.lean#captured"
       ],
-      "audit": "Active lanes add and inactive lanes preserve the destination. issueAgrees assumes InstOk, discharged for one emitted word.",
+      "audit": "Active lanes add and inactive lanes preserve the destination. decoded establishes InstOk for every e32 VGPR triple. lowering applies issueAgrees to that result.",
       "expected": "Prove active and inactive add behavior and other observable effects"
     },
     {
@@ -1138,9 +1151,11 @@
         "tests/test_profile_acceptance.py",
         "docs/phase210/withdrawn.md",
         "docs/phase210/baseline.json",
-        "tests/batch_d.py#compare_batch"
+        "tests/batch_d.py#compare_batch",
+        "tests/test_profile_acceptance.py#transitions",
+        "tests/test_profile_acceptance.py#Comparisons.test_loss_and_rejection"
       ],
-      "audit": "History compares jobs by function name. Batches compares saved cases. Lost claims and empty tables can interrupt the record.",
+      "audit": "Compare aligned function rows. Retain rejected jobs with diagnostics, require named reasons for losses and validate new claims with strict replay. Batches compares saved cases.",
       "expected": "Account for every prior verdict and proposition change"
     },
     {
@@ -1168,9 +1183,11 @@
         "tests/test_memory_contract.py",
         "tests/test_memory_acceptance.py",
         "tests/test_region_replay.py",
-        "tests/test_semantic_profiles.py"
+        "tests/test_semantic_profiles.py",
+        "integration/gisel.py#directions",
+        "tests/test_entry_contract.py#Entry.test_batch_separates_policies_for_the_same_text"
       ],
-      "audit": "Contract, Replay, Entries and Cache tests cover entry premises and isolation. A local region result cannot replace function replay.",
+      "audit": "Contract, Replay, Entries and Cache tests cover entry premises and isolation. A local region result cannot replace function replay. Both reporting paths count unique rewrite texts across cache partitions.",
       "expected": "Memory and strict replay entry coverage"
     },
     {
@@ -1180,7 +1197,8 @@
       "state": "integrated",
       "evidence": [
         "tests/test_profile_acceptance.py#compare_time",
-        "docs/phase210/acceptance.md"
+        "docs/phase210/acceptance.md",
+        "tests/test_profile_acceptance.py#Timing.test_controls_and_cost"
       ],
       "audit": "The five paired jobs separate cold and warm runs. The comparison checks budgets and records growth above five percent.",
       "expected": "Compare timings under identical conditions"
@@ -1204,8 +1222,8 @@
   "validation": "CI pending",
   "release": {
     "base": "b75e91491d372d02c764a08359be61226512d390",
-    "decision": "BLOCK",
-    "audit": "Static review of the plan and evidence at the Release base. Owner states describe implementation. Runtime results are CI pending.",
+    "decision": "CI pending",
+    "audit": "Release base plus the repairs in the acceptance record. Owner states describe implementation. Runtime results are CI pending.",
     "tableRows": 57,
     "checkboxes": 28,
     "findingsSHA256": "ebe3b797f0536400ff951211dfcc7f817118ea8a54a7f1d8cd32d1ef0df4311e",
@@ -1213,9 +1231,6 @@
       "F20-067"
     ],
     "resolvedInRelease": [
-      "F20-071"
-    ],
-    "outstanding": [
       "F20-061",
       "F20-062",
       "F20-063",
@@ -1225,7 +1240,9 @@
       "F20-068",
       "F20-069",
       "F20-070",
+      "F20-071",
       "F20-072"
-    ]
+    ],
+    "outstanding": []
   }
 }

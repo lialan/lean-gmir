@@ -118,20 +118,51 @@ theorem renameSwap (a : Add) (k : Suffix) (i j : Nat) :
 inductive OverflowFlags where
   | nsw | nuw | both
 
-def flagged (a : Add) (flags : OverflowFlags) (s : Source) : Source :=
+def flaggedExpr (a : Add) (flags : OverflowFlags) : Expr 32 :=
   let x : Expr 32 := .input (mapping.input a.lhs)
   let y : Expr 32 := .input (mapping.input a.rhs)
-  let expr := match flags with
+  match flags with
     | .nsw => Flags.addNSW x y
     | .nuw => Flags.addNUW x y
     | .both => Flags.addBoth x y
+
+def flaggedInstruction (a : Add) (f : OverflowFlags) : Inst :=
+  ⟨32, mapping.result, flaggedExpr a f⟩
+
+def flaggedProgram (a : Add) (f : OverflowFlags) (rs : List Reg) : Program :=
+  ⟨[⟨[flaggedInstruction a f], .ret "SI_RETURN" (outputs a rs)⟩], by rfl⟩
+
+def flagged (a : Add) (flags : OverflowFlags) (s : Source) : Source :=
+  let expr := flaggedExpr a flags
   { s with
     regs := fun l => (s.regs l).set 32 mapping.result
       (if s.control.active l then expr.eval (s.regs l).env else s.regs l 32 (mapping.input a.dst))
     control := s.control.fallThrough }
 
+theorem flaggedStep (a : Add) (f : OverflowFlags) (rs : List Reg) (s : Source) (l : Lane)
+    (active : s.control.active l = true) :
+    (flaggedProgram a f rs).step (Program.init (s.regs l)) =
+      (Jump.ret "SI_RETURN" (outputs a rs)).exec ((flagged a f s).regs l) := by
+  simp only [flagged, active, ↓reduceIte]
+  cases f <;> rfl
+
+def flaggedSource (a : Add) (f : OverflowFlags) (s : Source) : Source :=
+  { s with
+    regs := fun l =>
+      if s.control.active l then
+        (execInsts [flaggedInstruction a f] (s.regs l)).get (by cases f <;> rfl)
+      else (s.regs l).set 32 mapping.result (s.regs l 32 (mapping.input a.dst))
+    control := s.control.fallThrough }
+
+theorem flaggedSource_eq (a : Add) (f : OverflowFlags) : flaggedSource a f = flagged a f := by
+  funext s
+  unfold flaggedSource flagged
+  congr 1
+  funext l
+  cases h : s.control.active l <;> cases f <;> rfl
+
 def FlaggedLowering (f : OverflowFlags) (a : Add) (b : Code) : Prop :=
-  RegionCore.BehaviorRefines (block (flagged a f)).nondet (block (observe b.run)).nondet
+  RegionCore.BehaviorRefines (block (flaggedSource a f)).nondet (block (observe b.run)).nondet
     Prod.fst Prod.snd (Entry mapping) (Exit mapping a)
 
 private theorem guarded {x : Value 32} {y : Word} (c : Value 1) (h : Concretizes x y) :
@@ -146,7 +177,7 @@ private theorem guarded {x : Value 32} {y : Word} (c : Value 1) (h : Concretizes
 /-- A failed no-wrap check permits every result for that active lane only. -/
 theorem lowerFlags (f : OverflowFlags) (a : Add) (n : Nat) :
     FlaggedLowering f a ⟨a, .done, n, n⟩ := by
-  rw [FlaggedLowering, copied]
+  rw [FlaggedLowering, flaggedSource_eq, copied]
   apply (block_iff _ _ _ _ _ _).mpr
   rintro ⟨s, t⟩ ⟨_, h⟩
   have good := add_related mapping a h
@@ -173,6 +204,16 @@ theorem lowerFlagsSwap (f : OverflowFlags) (a : Add) (n : Nat) :
   rw [FlaggedLowering, copied] at h
   rw [FlaggedLowering, copied, commuted]
   exact h
+
+/-- A selected no-wrap annotation must guard exactly the source computation.
+The selected SSA result has the same poison condition, and the concrete ALU
+sum realizes an allowed result even where the guard fails. -/
+def RetainedFlaggedLowering (f g : OverflowFlags) (a : Add) (b : Code) : Prop :=
+  f = g ∧ flaggedInstruction a f = flaggedInstruction b.op g ∧ FlaggedLowering f a b
+
+theorem retainFlags (f : OverflowFlags) (a : Add) (n : Nat) :
+    RetainedFlaggedLowering f f a ⟨a, .done, n, n⟩ :=
+  ⟨rfl, rfl, lowerFlags f a n⟩
 
 theorem preserve (a : Code) : Preserved a a :=
   (block_iff _ _ _ _ _ _).mpr fun _ _ => rfl

@@ -11,8 +11,6 @@ import region_fixtures as fx
 import region_program as rp
 import symbolic_float
 from mode_cases import moded
-from region_core.contract import build
-from region_replay import project, semantic_profile
 from symbolic_bits import Limit, Unsupported
 
 TABLES = ("test_region_float", "test_region_convert", "test_float_modes",
@@ -45,10 +43,9 @@ def pair(test, name, row):
         texts = [moded({name: (body, attr)}) for body in (a, b)]
     else:
         texts = [fx.module({name: body}) for body in row[1:3]]
-    rows = [project(text, name, side) for text, side in zip(texts, ("old", "new"))]
-    graphs = [r[2] for r in rows]
-    contract = build(*graphs, [r[1] for r in rows], semantic_profile(*graphs))
-    return dict(old=graphs[0].doc, new=graphs[1].doc), contract
+    from test_symbolic import pair as project_pair
+
+    return project_pair(texts, name)
 
 
 def timeout(*_):

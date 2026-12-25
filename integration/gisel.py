@@ -543,13 +543,16 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
               selected=selected)
 
 
+def directions(batch):
+    """Count rewrite texts once even when the proof cache partitions them by profile."""
+    return {text: answer for group in batch.answers.values() for text, answer in group.items()}
+
+
 def finish(batch, report, cache):
     """Prove every queued goal in one batch and add the totals."""
     from verdict import equivalence
     batch.finish()
-    # The direction count is by rewrite text, independently of cache partitions.
-    for group in batch.answers.values():
-        cache.update(group)
+    cache.update(directions(batch))
     groups = [report["functions"]] if "functions" in report else [
         run[key] for run in report["runs"] for key in ("functions", "validation") if key in run]
     rows = []

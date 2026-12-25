@@ -723,7 +723,7 @@ It invokes `bash "$KIT/regression.sh" .build/phase27/D-regression` (up to 16 job
 limits of 10,800 and 14,400 seconds). The capture limit is 10,800 seconds. Only the supplied scheduler
 and library checker can reuse matching records. The historical comparison needs the adjacent D archive.
 The driver checks `samples-Release.sh` in preflight. The two entry comparisons use
-`Release-demo.py` and `Release-and.py` in the local driver directory `.build/phase27/`.
+[the batch reader](../../tests/release27_demo.py) and [the contextual reader](../../tests/release27_and.py).
 The [context example](#reproduce-the-contextual-example) above needs only repository files and LLVM. No network or tracker access is needed.
 These are the repository commands for individual reproductions from the repository root. Use an empty output directory.
 The earlier phase measurements require the original `c7b6d980` records. Their hashes are checked before comparison.
@@ -766,10 +766,17 @@ for set in historical amdgpu-legalizer aarch64; do
   python3 -B docs/phase27/workloads.py account "$src" "$d/read" > "$root/$set.json"
 done
 python3 -B -S tests/batch_d.py close "$root"
-python3 -B -S .build/phase27/Release-demo.py prepare "$root"
+python3 -B -S tests/release27_demo.py prepare "$root"
 python3 -B -S tests/verdicts.py commands "$root/demo/in" "$root/demo/commands.json" --replay
 python3 -B "$KIT/segments.py" capture Release-reproduction-demo "$root/demo/commands.json" --output "$root/demo/out" --slots --input "$root/demo/in"
-python3 -B -S .build/phase27/Release-demo.py compare "$root"
+python3 -B -S tests/release27_demo.py compare "$root"
+mkdir -p "$root/and/in"
+cp /home/nod/gmir/p2-work/corpus5/combine-redundant-and/{before,after}.mir "$root/and/in/"
+python3 -B -S tests/release27_and.py prepare "$root"
+"$LLC" -run-pass=none -verify-machineinstrs "$root/and/in/wrong.mir" -o /dev/null
+python3 -B -S tests/verdicts.py commands "$root/and/in" "$root/and/commands.json" --replay
+python3 -B "$KIT/segments.py" capture Release-reproduction-and "$root/and/commands.json" --output "$root/and/out" --slots --input "$root/and/in"
+python3 -B -S tests/release27_and.py compare "$root"
 python3 -B docs/phase26/report.py corpus "$prior/d/corpus/g0" "$root/historical/read" --check --inputs /home/nod/gmir/p2-work/corpus5
 python3 -B -S tests/batch_d.py prepare "$root/perf"
 python3 -B "$KIT/segments.py" capture Release-reproduction-perf "$root/perf/commands.json" --output "$root/perf/out" --jobs 1 --slots --input "$root/perf/in"

@@ -135,6 +135,23 @@ class Production(unittest.TestCase):
         wrong = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
         self.compare("open", before, wrong, "auto", "UNKNOWN")
 
+    def test_retained_flags(self):
+        for flags in ("nsw", "nuw", "nuw nsw"):
+            ir = self.root / "flags.ll"
+            ir.write_text(INPUT.read_text().replace("add i32", f"add {flags} i32"))
+            before, after = [subprocess.check_output([fx.LLC, *ARGS, "-stop-after=" + stage, ir, "-o", "-"],
+                                                     text=True) for stage in ("legalizer", "instruction-select")]
+            path, row = self.compare(flags, before, after, "auto", "PROVED")
+            for side in ("old", "new"):
+                self.assertCountEqual(read(path / f"graph.{side}.json")["flags"], flags.split())
+            self.assertIn("RetainedFlaggedLowering", row["function"]["theorem"])
+            self.compare(flags + "-added", re.sub(r"(?:(?:nuw|nsw) )+G_ADD ", "G_ADD ", before),
+                         after, "auto", "UNSUPPORTED")
+            edit(path, "graph.new.json", lambda d: d.update(flags=[]))
+            reseal(path)
+            with self.assertRaises((ValueError, proof.Rejected)):
+                region_replay.strict(path)
+
     def test_operand(self):
         after = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %0, %0,")
         path, row = self.compare("operand", self.generic, after, "gmir-to-machine", "REFUTED")
