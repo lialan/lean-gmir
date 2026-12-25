@@ -180,7 +180,7 @@ class Case:
         with clock("parse_ms"):
             for side, text, other in zip(("old", "new"), self.texts, self.texts[::-1], strict=True):
                 function, profile, graph = project(text, self.name, side, other=lambda text=other: text,
-                                                   revision=revision(self.capture))
+                                                   revision=revision(self.capture), capture=self.capture)
                 self.functions.append(function)
                 self.profiles.append(profile)
                 self.files.update({f"profile.{side}.json": profile, f"graph.{side}.json": graph.doc})
@@ -362,7 +362,7 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
-        if self.planner and self.contract["semanticExtensions"]:
+        if self.planner and (self.contract["semanticExtensions"] or self.old.extensions or self.new.extensions):
             return None
         if self.planner and contract.observes_memory(self.contract):
             return self.propose_memory_context()
@@ -451,8 +451,8 @@ class Case:
             return  # The dump format may have changed. Strict replay rejects each function claim here.
         if not self.planner:
             return
-        if self.contract["semanticExtensions"]:
-            # No checked application of a target value model to a GMIR function yet.
+        if self.contract["semanticExtensions"] or self.old.extensions or self.new.extensions:
+            # A checked local expansion does not authorize a function claim.
             return
         if contract.observes_memory(self.contract):
             if not self.unchanged:
@@ -907,6 +907,8 @@ class Case:
         if blocked := self.blocking():
             # An instruction that depends on the FP environment has a name in the report, also on one side only.
             return "UNSUPPORTED", float_env.reported(blocked) or blocked[0]
+        if self.old.extensions or self.new.extensions:
+            return "UNSUPPORTED", "missing-extension-contract"
         if not states:
             return "UNKNOWN", "no changed region"
         return "REGIONS_PROVED", None

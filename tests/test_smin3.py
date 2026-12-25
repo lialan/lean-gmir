@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
+import region_graph
 from test_regions import gmir
 
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/phase211-smin3"
@@ -39,7 +40,8 @@ class Baseline(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads((out / "report.json").read_bytes())
             self.assertEqual(report["counts"], {"UNSUPPORTED": 2})
-            self.assertEqual(report["summary"]["attempted"], 0)
+            after = (FIXTURE / "after.mir").read_text()
+            originals = region_graph.read_functions(after)
             types = {"min16": "i16", "min32": "i32"}
             self.assertEqual(set(report["functions"]), set(types))
             for name, row in report["functions"].items():
@@ -66,15 +68,14 @@ class Baseline(unittest.TestCase):
                                      ("amdgcn-amd-amdhsa/gfx1250", 32, PIN))
                     self.assertEqual(observation[side], dict(loc="$vgpr0", type="i32"))
                 self.assertIsNone(row["function"])
-                gap, = row["gaps"]
-                self.assertEqual((gap["name"], gap["blocks"]), ("missing-semantic-justification", "function"))
-                self.assertIsNone(gap["old"])
                 path, = out.glob(f"evidence/*-{name}/graph.new.json")
                 manifest = json.loads(path.with_name("manifest.json").read_bytes())
                 self.assertIsNone(manifest["functionHash"])
                 self.assertIsNone(manifest["refutationHash"])
                 graph = json.loads(path.read_bytes())
-                op, = (inst for inst in graph["instrs"] if inst["id"] == gap["new"])
+                first, last = (inst for inst in graph["instrs"] if inst["opKey"] == "G_SMIN")
+                raw = region_graph.graph_of(after, name, "new")
+                op, = (inst for inst in raw.instrs if inst["id"] == last["id"])
                 self.assertEqual(op["opKey"], "G_AMDGPU_SMIN3")
                 self.assertEqual(op["semanticOrigin"], dict(instruction=op["id"], opcode=op["opKey"], model=model))
                 region, = json.loads(path.with_name("regions.json").read_bytes())["regions"]
@@ -86,14 +87,25 @@ class Baseline(unittest.TestCase):
                     self.assertEqual(node["semanticExtensions"], required)
                 self.assertEqual(op["defs"], [types[name]])
                 self.assertEqual([read["type"] for read in op["reads"]], [types[name]] * 3)
-                self.assertEqual(op["effects"]["unknowns"], [gap["name"]])
+                self.assertEqual(op["effects"]["unknowns"], ["missing-semantic-justification"])
+                self.assertEqual(first["origin"], last["origin"])
+                self.assertEqual(originals[name]["body"][first["origin"]["line"]]["opcode"], "G_AMDGPU_SMIN3")
+                self.assertTrue(first["id"].startswith(last["id"] + ".G_AMDGPU_SMIN3."))
+                for inst in (first, last):
+                    self.assertEqual(inst["semanticOrigin"], op["semanticOrigin"])
+                    self.assertEqual(inst["defs"], [types[name]])
+                    self.assertEqual([read["type"] for read in inst["reads"]], [types[name]] * 2)
+                    self.assertIsNone(inst["effects"])
+                self.assertEqual(last["reads"][0]["def"], first["id"] + "#0")
                 old = json.loads(path.with_name("graph.old.json").read_bytes())
                 inner, outer = (inst for inst in old["instrs"] if inst["opKey"] == "G_SMIN")
                 self.assertEqual(outer["reads"][0], {"def": inner["id"] + "#0", "type": types[name]})
                 # The two captures have identical input copies and truncations before the fold.
                 self.assertEqual(op["reads"], [*inner["reads"], outer["reads"][1]])
+                self.assertEqual(first["reads"], inner["reads"])
+                self.assertEqual(last["reads"][1], outer["reads"][1])
                 self.assertEqual((row["status"], row["reason"], row["scope"], row["basis"]),
-                                 ("UNSUPPORTED", "missing-semantic-justification", "ValueSlice", "regions"))
+                                 ("UNSUPPORTED", "missing-extension-contract", "ValueSlice", "regions"))
 
     def test_frozen_inventory(self):
         frozen = (fx.ROOT / "docs/phase211/cases.json").read_bytes()

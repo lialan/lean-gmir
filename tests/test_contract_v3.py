@@ -97,10 +97,10 @@ class Contracts(unittest.TestCase):
     def test_provenance(self):
         """C12. A graph hook can replace one original node by several, including generic nodes."""
         case = case_of([BEFORE, AFTER], "min32")
-        g = case.new
+        g = region_graph.graph_of(AFTER, "min32", "new", case.profiles[1])
         i, = (i for i, ins in enumerate(g.instrs) if ins["opKey"] == OP)
         self.assertEqual(side_record(g, g.doc["profileRef"], {0}, set())["semanticExtensions"], [])
-        self.assertEqual(side_record(g, g.doc["profileRef"], {0}, {i})["semanticExtensions"], g.extensions)
+        self.assertEqual(side_record(g, g.doc["profileRef"], {0}, {i})["semanticExtensions"], case.new.extensions)
         doc = deepcopy(g.doc)
         owners = region_graph.opcodes(doc)
         ins = doc["instrs"][i]
@@ -123,7 +123,7 @@ class Contracts(unittest.TestCase):
             del node["semanticOrigin"]
         region_graph.derived(projected, projected_owners)
         self.assertEqual(region_graph.opcodes(projected), owners)
-        self.assertEqual(profiles.dependencies(projected["instrs"]), g.extensions)
+        self.assertEqual(profiles.dependencies(projected["instrs"]), case.new.extensions)
         del doc["instrs"][i:i+2], doc["blocks"][0]["instrs"][i:i+2]
         with self.assertRaisesRegex(Unsupported, "missing semantic dependency"):
             region_graph.derived(doc, owners)

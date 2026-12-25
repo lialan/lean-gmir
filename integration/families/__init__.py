@@ -20,6 +20,7 @@ import sys
 import family as protocol
 from family import Invalid
 
+
 def home(root):
     """The directory `root`/families. It and its __init__.py must be real files of the repository, not links."""
     directory = root / "families"
@@ -92,6 +93,8 @@ def collect(families):
 
 
 FOUND, HELPERS = names(HERE)
+from ._expansion import checked as checked_expansion
+
 FAMILIES = tuple(map(load, FOUND))
 for helper in HELPERS:
     if f"{__name__}.{helper}" not in sys.modules:

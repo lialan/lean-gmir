@@ -76,3 +76,8 @@ With the CI environment, reproduce the focused checks from the root with
 lake build
 PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_amdgpu_gmir test_smin3 test_families test_semantic_profiles
 ```
+
+## Stage D
+
+[Checked expansion](checked-expansion.md) now discharges the instruction-level blocker for the registered signed minimum.
+The raw reader still blocks it. The function contract and the generic opcode inventory are unchanged.

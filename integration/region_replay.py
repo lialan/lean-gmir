@@ -80,7 +80,7 @@ def entry_origins(function, graph, arch):
     return result
 
 
-def project(text, name, side, compiler=None, other=None, revision=None):
+def project(text, name, side, compiler=None, other=None, revision=None, capture=None):
     """Parse one snapshot and build the profile and the graph of one function.
 
     Generation and strict replay start here, so both read a floating-point bit operation in one way.
@@ -92,12 +92,26 @@ def project(text, name, side, compiler=None, other=None, revision=None):
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
     extensions = resolve_extensions(function, profile)
+    if extensions:
+        # Supplied text is interpreted at the model pin. A compiler-produced
+        # snapshot must additionally identify the compiler that wrote it.
+        pin = profile["modelPin"]
+        if capture is not None:
+            if capture["modelPin"] != pin or contract.capture_gaps(capture) or capture["pairCheck"]["status"] == "fail":
+                raise Unsupported("untrusted target capture")
+            compiler = capture["captureCompiler"]
+            if capture["source"] != "supplied" and compiler is None:
+                raise Unsupported("missing target compiler identity")
+        if revision not in (None, pin) or (compiler is not None and compiler.get("commit") != pin):
+            raise Unsupported("unsupported target compiler revision")
     source = Source(text, name, side, other, revision)
     graph = build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), source)
     keys = opcodes(graph)       # A hook can change the graph in place.
     for family in families.FAMILIES:
         if family.project:
             graph = family.project(graph, source)
+    if extensions:
+        graph = families.checked_expansion(graph, function, extensions, compiler or revision)
     projected = Graph(derived(graph, keys))
     projected.available_extensions = families.available_extensions()
     projected.extensions = extensions
@@ -212,9 +226,13 @@ class Adapter:
             function, profile, graph = project(
                 text, ident["function"], side,
                 other=lambda: self.text(directory, capture, ident, "new" if side == "old" else "old"),
-                revision=revision(capture))
-        except ValueError as exc:
+                revision=revision(capture), capture=capture)
+        except (ValueError, region_program.Unsupported) as exc:
             raise BindingError(f"graph.{side}.json: {exc}") from exc
+        if graph.extensions:
+            # The v2 contract cannot bind a target interpretation to a function claim.
+            manifest = evidence.read(directory, "manifest.json", "EvidenceManifest/v1")
+            demand(not manifest["functionHash"] and not manifest["refutationHash"], "missing-extension-contract")
         return profile, graph, raw_record(function, graph)
 
     def function_check(self, composition, graphs, jobs, contract):

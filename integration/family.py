@@ -210,7 +210,9 @@ class TargetOperation:
     """One scalar integer result and equally typed register reads. No generic decoder entry.
 
     `lean` names a value on already chosen operands. It cannot authorize an application
-    to an instruction. That also needs a checked binding of the original reads and effects.
+    to an instruction. Each expansion step names a generic operation and its operand
+    indices in the original reads followed by earlier results. The last step writes
+    the original result. The theorem checks this sequence against the declared value.
     """
     name: str
     operands: int
@@ -219,6 +221,8 @@ class TargetOperation:
     effects: tuple = ("read-operands", "write-result")
     implicit: tuple = ()
     counterexample: bool = False
+    steps: tuple = ()
+    theorem: str = ""
 
 
 @dataclass(frozen=True)
@@ -309,7 +313,11 @@ def check(family, name):
                  and tuple(sorted(set(op.widths))) == op.widths, "invalid scalar widths")
             want(type(op.lean) is str and op.lean, "Lean value is missing")
             want(op.effects == ("read-operands", "write-result") and op.implicit == (), "unsupported effects")
-            want(op.counterexample is False, "no checked counterexample binding")
+            want(op.counterexample is bool(op.steps), "counterexample support requires a checked expansion")
+            want(type(op.steps) is tuple and bool(op.steps) == bool(op.theorem), "missing expansion or theorem")
+            for k, (key, indices) in enumerate(op.steps):
+                want(type(key) is str and type(indices) is tuple and
+                     all(type(i) is int and 0 <= i < op.operands + k for i in indices), "invalid expansion step")
             continue
         want(callable(op.types), "types is missing")
         want(op.copy or callable(op.run), "run is missing")

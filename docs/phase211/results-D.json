@@ -1,0 +1,29 @@
+{
+  "phase": "2.11",
+  "stage": "D",
+  "base": "2a9bd91c975d5d2a76cd3a60d68cdedf6fc8cf17",
+  "reference": "e75b06c68ef09ecc7bbc88ac3f641b5fe5d5294d",
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "ci": "CI pending",
+  "baselineCounts": "CI pending",
+  "baselineFailures": "CI pending",
+  "results": [
+    {"id": "D01-s16", "state": "NOT RUN", "test": "test_smin3.Baseline.test_function_limit", "theorem": "GMIR.AMDGPUGMIR.smin3_steps"},
+    {"id": "D01-s32", "state": "NOT RUN", "test": "test_smin3.Baseline.test_function_limit", "theorem": "GMIR.AMDGPUGMIR.smin3_steps"},
+    {"id": "D02", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_compiler", "production": "test_smin3.Baseline.test_function_limit"},
+    {"id": "D03", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_no_generic_interpretation"},
+    {"id": "D04", "state": "NOT RUN", "test": "test_amdgpu_gmir.Requirements.test_no_generic_interpretation"},
+    {"id": "D05", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_wrong_rule"},
+    {"id": "D06", "state": "NOT RUN", "test": "test_smin3_expansion.Production.test_choice_binding", "controls": "test_smin3_expansion.Production.test_shared_pick_controls", "mir": "test_smin3_expansion.Production.test_mir"},
+    {"id": "D07", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D08", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D09", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D10", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D11", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D12", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D13", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"},
+    {"id": "D14", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_retained_effects"},
+    {"id": "D15", "state": "NOT RUN", "document": "docs/phase211/checked-expansion.md#trusted-mir-import-boundary"},
+    {"id": "D16", "state": "NOT RUN", "test": "test_smin3_expansion.Boundaries.test_missing_models"}
+  ]
+}

@@ -56,9 +56,13 @@ class Requirements(unittest.TestCase):
         self.assertFalse(families.exact(OP))
         self.assertNotIn(OP, families.listed())
         self.assertNotIn(OP, families.OPERATIONS)
-        graph = project(AFTER, "min32", "new")[2]
+        graph = region_graph.graph_of(AFTER, "min32", "new")
         with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-effect"):
             region_program.Program(graph.doc)
+        registered = replace(families.target_operation(OP), steps=(), theorem="", counterexample=False)
+        with patch.dict(families.TABLES["operations"], {OP: registered}), self.assertRaisesRegex(
+                Unsupported, "missing-semantic-justification"):
+            project(AFTER, "min32", "new")
         for raw, reason in (("nsw " + OP + " %0, %1, %2", "flag"),
                             (OP + " %0, %1, %2, implicit $vgpr0", "effect"),
                             (OP + " %0, %1, %2, implicit-def $scc", "effect"),
@@ -153,12 +157,15 @@ class Registry(unittest.TestCase):
         op, = model.operations
         self.assertIs(families.target_operation(OP), op)
         self.assertEqual((op.operands, op.widths, op.lean), (3, (16, 32), "GMIR.AMDGPUGMIR.smin3"))
-        self.assertEqual((op.effects, op.implicit, op.counterexample), (("read-operands", "write-result"), (), False))
+        self.assertEqual((op.effects, op.implicit, op.counterexample), (("read-operands", "write-result"), (), True))
+        self.assertEqual(op.theorem, "GMIR.AMDGPUGMIR.smin3_steps")
+        self.assertEqual(op.steps, (("G_SMIN", (0, 1)), ("G_SMIN", (3, 2))))
         files = {path: sha256((fx.ROOT / path).read_bytes())
-                 for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/Region.lean", "GMIR/Scalar.lean")}
+                 for path in ("GMIR/AMDGPUGMIR.lean", "GMIR/PureExpansion.lean", "GMIR/Program.lean",
+                              "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean")}
         self.assertEqual(families.model_digest(NAME),
                          digest(dict(extension=asdict(ext), llvm=PIN, files=files, operations={OP: asdict(op)})))
         with self.assertRaisesRegex(family.Invalid, "Lean value is missing"):
             family.check(replace(model, operations=(replace(op, lean=""),)), model.name)
         with self.assertRaisesRegex(family.Invalid, "counterexample"):
-            family.check(replace(model, operations=(replace(op, counterexample=True),)), model.name)
+            family.check(replace(model, operations=(replace(op, steps=(), theorem=""),)), model.name)
