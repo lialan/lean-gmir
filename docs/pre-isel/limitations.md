@@ -72,6 +72,34 @@ and replay, including `memory-interference:no-other-agent` for each access.
 A successful replay of a slice cannot decide the function.
 [Offline reproduction](report-H.md) needs only the two merged artifacts and this repository.
 
+If the raw CI artifact has expired, recover the exact input pair from the
+repository. Set K to any index in the function table, for example 6107 for
+G1-R or 6151 for the wide multiply. This recovers inputs only. Certificates,
+replay logs and full contracts still require the corresponding CI artifacts.
+
+```bash
+K=6107
+PYTHONPATH=docs/pre-isel python3.13 -B -S - "$K" <<'PY'
+from itertools import islice
+from pathlib import Path
+import sys
+import preisel as p
+
+k = int(sys.argv[1])
+row = p.load()[1][k]
+doc = p.unpack(p.HERE / "captures.json.xz")
+meta, name, texts = next(islice(p.pairs(doc), k, None))
+assert row["id"] == "/".join((meta["population"], meta["origin"], meta["stage"], name))
+assert [p.sha(t.encode()) for t in texts] == row["inputSHA256"]
+out = Path(".build/phase25/H/inputs")
+out.mkdir(parents=True, exist_ok=True)
+for side, data in zip(p.SIDES, texts, strict=True):
+    path = out / f"{k}.{side}.mir"
+    path.write_bytes(data.encode())
+    print(path, p.sha(path.read_bytes()))
+PY
+```
+
 ## What still prevents release
 
 The primary 2,797 undecided changes include 2,254 UNSUPPORTED, 281 UNKNOWN,
@@ -123,7 +151,15 @@ transformation provable. All examples below report UNKNOWN.
 | Exact FP | 410 | 44 | K=162 folds a shift and byte conversion into UBYTE1. |
 | Ordinary memory and pointer | 573 | 96 | K=136 loads two bytes and rebuilds the extended elements. The sequential block relation remains open. |
 
-These counts overlap and leave the frozen denominators unchanged. To inspect
+Of the 2,058 rows, 1,517 report UNSUPPORTED, including 124 with the diagnostic
+`no observable output`. The other outcomes are 281 UNKNOWN, 221 NO_GMIR_CHANGE,
+15 INVALID_INPUT and 12 each of REGIONS_PROVED and REGIONS_REFUTED.
+The 281 UNKNOWNs split into 103 open Lean goals, 93 open sequential memory
+relations and 85 resource limits (62 verifier, 15 DAG or poison, eight Lean).
+The remaining 739 undecided primary rows have two empty observation lists.
+Of those, 720 have one block on each side.
+
+The filter counts overlap and leave the frozen denominators unchanged. To inspect
 each example, use the [row recipe](#reproduce-a-row) with the given K and
 compare `.before.observations`, `.after.observations` and the two instruction lists.
 
@@ -204,6 +240,12 @@ The [matrix reader](../../tests/test_gfx1250.py) checks target, operand, shape,
 flag, extension and opcode diagnostics. No B earns decision credit.
 The 14 core proofs and 16 core refutations leave 12 positives and 10 negatives
 undecided. The [release ledger](results-H.json) lists each missing ID.
+The six decisions beyond the original core are G1-P, G2-P, G3-R, G4-R,
+G5-R and G6-R. All six use SMIN3. The [CI reader](benchmark.py#L92)
+checks the general function contract and replay for them. Its extra checks
+of the exact target theorem, extension dependencies, live-ins and observation
+locations apply only to the original 39 obligations. The merged rows alone
+cannot establish those extra checks for the addendum.
 Only 12 triplets are complete. Of 21 real core positives, 12 prove.
 With the three proved real companions, nine of 16 opcodes have a measured
 real pass proof. None of the added prelegalizer positives proves.
@@ -243,10 +285,18 @@ becoming UNKNOWN (`memory: block 0 has no proof with these rules`).
 
 Phase 2.11 groups functions in [capture order](../phase28/workloads.py#L127).
 Match by source and function. A matching name does not imply identical MIR.
-In both Pre-ISel pairs a 24-byte load aligned to 32 bytes and an insert into
-an undefined vector become a 32-byte load. Alignment alone does not justify
-reading the extra eight bytes. The replayed scope is ValueSlice in both cases.
-Neither transition resolves the regression or supplies a proof.
+Both Pre-ISel runs use the same before and after hashes for each load.
+In each pair the source loads 24 bytes at alignment 32 and inserts the
+three elements into an undefined four-element vector. The target loads 32 bytes.
+[LLVM's pinned `shouldWidenLoad`](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp#L588-L603)
+uses the guarantee that the source load is dereferenceable through its
+alignment, subject to the target's access checks. In the
+[sequential model](../phase28/memory.md#L90-L100), the source read extent
+constrains admissible counterexamples. The [forward Lean proof](limitations-E.md#L53-L59)
+still quantifies over the full permission model and needs evidence that
+bytes 24 through 31 are readable. Both runs replayed only ValueSlice evidence.
+The post-Close UNKNOWN leaves the function proof open and gives no evidence
+of an illegal LLVM transformation.
 The separate repair `51713299854` remains unpublished. Its open MIR identity
 and evidence findings preclude a correctness sign-off. Do not substitute a repair
 candidate, a different baseline or a cached profile run for release evidence.

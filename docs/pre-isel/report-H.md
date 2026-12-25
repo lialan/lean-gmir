@@ -134,6 +134,8 @@ for label in ("postG", "postClose"):
                 if expected[side] != src[side]:
                     changes.append((k, side))
         assert all(r[key] == value for key, value in expected.items()), k
+        assert r["evidence"] == f"{k % b.SHARDS}/raw/{k}"
+        assert (r["replay"], r["replayExit"]) in (("ACCEPTED", 0), ("REPLAY_REJECTED", 1))
         assert not r.get("expectationError") and r["verdict"] != "TOOL_ERROR"
         if r["verdict"] in b.DECISIONS:
             assert (r["scope"], r["direction"], r["exit"]) == ("Function", "new_refines_old", 0)
@@ -146,11 +148,17 @@ for label in ("postG", "postClose"):
         assert ledger["retained"].get(r["id"], r["verdict"]) == r["verdict"]
     assert b.summarize(rows, ledger["denominators"]) == summary["populations"] == run["populations"]
     assert summary["stageBase"] == ledger["stageBase"] and not summary["identity"]["baseline"]
+    assert Counter(r["verdict"] for r in rows) == run["allRows"]
+    assert Counter(r["replay"] for r in rows) == run["replay"]
+    assert len(ledger["retained"]) == run["retained"]
     assert Counter(r["verdict"] for r in rows if r["verdict"] in b.DECISIONS) == run["strictReplay"]
-    assert b.package_c(rows) == summary["packageC"] and summary["packageC"]["state"] == "PASS"
+    assert b.package_c(rows) == summary["packageC"] == run["originalPackageC"]
+    assert summary["packageC"]["state"] == "PASS"
     tables.append(rows)
 assert changes == [(k, side) for k in range(3920, 3928) for side in p.SIDES]
 before, after = tables
+assert Counter(r["scope"] for r in after if r["replay"] == "ACCEPTED") == {
+    "Function": 1613, "ValueSlice": 1398, None: 1514}
 
 # Compare actual products separately from the Stage A baseline flag.
 assert p.product() == record["baselines"]["trunk"]["product"] == record["baseProduct"]
@@ -176,8 +184,12 @@ assert len(loads) == len(reg["unexplained"]) == 2
 captures = p.unpack(p.HERE / "captures.json.xz")["records"]
 for item in reg["unexplained"]:
     r = loads.pop(item["K"])
+    old = before[item["K"]]
     assert r["function"] == item["function"] and r["direction"] == reg["direction"]
-    assert r["stage"] == "legalizer" and r["scope"] == "ValueSlice"
+    assert r["stage"] == "legalizer" and old["inputSHA256"] == r["inputSHA256"]
+    assert all(x["scope"] == "ValueSlice" and x["replay"] == "ACCEPTED" for x in (old, r))
+    assert old["firstBlocker"] == "unmodeled-multi-result"
+    assert r["firstBlocker"] == "memory: block 0 has no proof with these rules"
     capture, = [c for c in captures if (c["path"], c["stage"]) == (r["source"], r["stage"])]
     for side in p.SIDES:
         names = list(memory.functions(capture[side]["text"])[1])
@@ -210,8 +222,17 @@ for label, rows in zip(("postG", "postClose"), tables):
                         both=overlap, withoutIntrinsicsMemoryOrPhysicalWrites=restricted)
     assert observations == record["measurement"][label]["observations"]
 
-observed = [r for r in after if r["population"] in ledger["primary"] and r["group"] == "changed"
-            and r["verdict"] not in b.DECISIONS and all(r[s]["observations"] for s in p.SIDES)]
+undecided = [r for r in after if r["population"] in ledger["primary"] and r["group"] == "changed"
+             and r["verdict"] not in b.DECISIONS]
+assert Counter(sum(bool(r[s]["observations"]) for s in p.SIDES) for r in undecided) == {0: 739, 2: 2058}
+observed = [r for r in undecided if all(r[s]["observations"] for s in p.SIDES)]
+assert Counter(r["verdict"] for r in observed) == {
+    "UNSUPPORTED": 1517, "UNKNOWN": 281, "NO_GMIR_CHANGE": 221,
+    "INVALID_INPUT": 15, "REGIONS_PROVED": 12, "REGIONS_REFUTED": 12}
+assert Counter(r["verdict"] for r in observed if r["firstBlocker"] == "no observable output") == {
+    "UNSUPPORTED": 124}
+assert Counter(r["undecidedCause"] for r in observed if r["verdict"] == "UNKNOWN") == {
+    "proof search exhausted": 103, "sequential block relation open": 93, "proof budget": 85}
 for scope in ("unfiltered", *ledger["targetPercent"]):
     part = [r for r in observed if scope == "unfiltered" or scope in r["scopes"]]
     counts = dict(undecided=len(part), unknown=sum(r["verdict"] == "UNKNOWN" for r in part))
@@ -266,6 +287,13 @@ assert Counter(r["verdict"] for r in core_rows) == batch["observed"]["coreVerdic
 assert len(boundaries) == batch["observed"]["boundaryUnsupported"] == batch["required"]["boundaries"]
 assert Counter(r["scope"] for r in boundaries) == {
     None: batch["observed"]["boundaryNullScope"], "ValueSlice": batch["observed"]["boundaryValueSlice"]}
+assert all(r["replay"] == ("REPLAY_REJECTED" if r["scope"] is None else "ACCEPTED") for r in boundaries)
+extra = [r for r in core_rows if r["verdict"] in b.DECISIONS
+         and (r["population"], r["origin"]) not in b.PACKAGE_C]
+assert {r["origin"] for r in extra} == {"G1-P", "G2-P", "G3-R", "G4-R", "G5-R", "G6-R"}
+for r in extra:
+    assert {i["opcode"] for s in p.SIDES for i in r[s]["instructions"]
+            if i["opcode"].startswith("G_AMDGPU_")} == {"G_AMDGPU_SMIN3"}
 assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["cases"]) == batch["observed"]["coreMatched"]
 assert sum(duties[x["id"]] == "PASS" for x in b.OPCODES["companions"]) == batch["observed"]["companionsMatched"]
 assert [k for k in duties if duties[k] == "FAIL" and not pairs[k]["refusal"]] == batch["missingDecisions"]

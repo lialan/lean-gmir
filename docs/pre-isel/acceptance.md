@@ -175,7 +175,8 @@ Sums span parallel workers. The median averages the middle pair and p95 uses nea
 | Post-Close replay, all claims only | 1,613 | 5,958,940 | 3,020 | 5,060 | 11,352,840 |
 | Post-Close verify, newly decided rows | 66 | 535,610 | 4,960 | 9,490 | 1,678,264 |
 
-Of 4,525 accepted replays, 2,912 have no function decision.
+The 4,525 accepted replays comprise 1,613 function decisions, 1,398 rows
+with ValueSlice scope and 1,514 rows with no reported scope.
 All 1,718 rejected replays concern nonclaims.
 Across populations 60 UNSUPPORTED and 6 UNKNOWN became PROVED.
 The six comprise three shift-chain changes each in LLVM and history.
@@ -204,7 +205,8 @@ No benchmark row reported a timeout or OOM. Internal proof limits remain visible
 | [E](limitations-E.md) | FAIL | Memory threshold missed. K=3210–3212 preserve all three packed-store proofs with strict replay and explicit interference. CI pending for complete cross-region proofs, address, extension, byte, alignment, packing and mask mutants, object and alias obligations and effect refusal controls. |
 | [F](results-F.json) | BLOCKED | The benchmark cannot confirm the named multi-region, branch, simultaneous PHI and loop pairs, predecessor, initialization, preservation, exit, cache, rejection and complete replay controls. |
 | [G](results-G.json) | BLOCKED | [Assumptions](limitations-G.md) documented. CI pending for real folds and both signs for workitem X and static LDS size, unknown ID, EXEC, lane and convergence controls. |
-| [Close](limitations-Close.md), H | BLOCKED | Close supplied the diagnostic and repairs. H acceptance FAIL prevents release. No waiver for unsupported or structurally unobservable rows. |
+| [Close](limitations-Close.md) | BLOCKED | The measured parent includes the Close changes. The local trunk lacks a matching CI measurement. |
+| H | FAIL | All four thresholds and the expanded opcode check fail. The workflow has an unresolved regression. The [remaining evidence](#evidence-still-required) is required for release. |
 
 Detailed stage obligations and earlier evidence remain in the [stage index](results-Close.json).
 No earlier NOT RUN or CI pending field counts as a successful execution.
