@@ -68,11 +68,13 @@ def saturate (m : AMDGPUFPMode) (f : FPFormat) (x : Nat) : Nat :=
   if f.isNaN x then if m.dx10 then 0 else f.nan (f.sign x) 1 (f.payload x)
   else f.pick false (f.pick true x 0) f.oneBits
 
-def value (op : FPIntegral) (number : Bool) (i o : Flush) (f : FPFormat) (a b c : Nat) : Option Nat :=
+/-- Selection returns an input after input flushing. The output denormal mode is
+part of the instruction identity, but only arithmetic can flush a computed result. -/
+def value (op : FPIntegral) (number : Bool) (i _o : Flush) (f : FPFormat) (a b c : Nat) : Option Nat :=
   let x := i.input f a
   match op with
-  | med3 m => some (o.input f (median m number f x (i.input f b) (i.input f c)))
-  | clamp m => some (o.input f (saturate m f x))
+  | med3 m => some (median m number f x (i.input f b) (i.input f c))
+  | clamp m => some (saturate m f x)
   | ceil => integral 2 f x | floor => integral 3 f x | trunc => integral 0 f x
   | round => integral 4 f x | roundeven | rint | nearbyint => integral 1 f x
 

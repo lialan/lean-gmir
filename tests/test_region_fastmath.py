@@ -178,7 +178,7 @@ class Meaning(unittest.TestCase):
         return (*xs, *(0,) * (4 - len(xs)))
 
     def test_arithmetic(self):
-        self.check(("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FSQRT"))
+        self.check(("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FSQRT", *float_flags.ROUNDING))
 
     def test_fused(self):
         self.check(("G_FMA",))

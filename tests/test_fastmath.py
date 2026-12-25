@@ -288,9 +288,10 @@ class Import(unittest.TestCase):
 
     def test_a_value_flag_reads_the_original_value(self):
         """Each rewrite flag on each operation with an original value, in the types of old and new MIR, with and without a known form."""
+        keys = (*float_flags.SHADOWED, "G_FMINNUM")
         count = 0
         for flag in float_flags.REWRITE:
-            for key in (*float_flags.SHADOWED, "G_FMINNUM"):
+            for key in keys:
                 source = dict(G_SITOFP="i32", G_UITOFP="i32", G_FPEXT="f16", G_FPTRUNC="f64").get(key, "f32")
                 size = 3 if key == "G_FMA" else 2 if key in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", "G_FCOPYSIGN", "G_FMINNUM") else 1
                 names = "abc"[:size]
@@ -303,10 +304,14 @@ class Import(unittest.TestCase):
                         if lines != code and source == "f16":
                             continue        # `s16` names no format.
                         with self.subTest(key, flag=flag, value=value):
+                            if flag not in float_flags.LEGAL[key]:
+                                self.assertIn(f"fp-flags: {flag} on {key}", unknowns(lines))
+                                continue
                             self.assertEqual(unknowns(lines), set())
                             self.assertEqual(self.guards(lines), 2 if more else 1)
                             count += 1
-        self.assertEqual(count, 4 * 2 * (2 * 14 - 1))
+        self.assertEqual(count, sum(2 * (1 if key == "G_FPEXT" else 2) for key in keys
+                                    for flag in float_flags.REWRITE if flag in float_flags.LEGAL[key]))
         # A refused instruction keeps its operands and blocks each verdict.
         self.assertGreater(sum(self.guards(c[side]) for c in CASES.values() for side in (1, 2) if not unknowns(c[side])), 40)
 

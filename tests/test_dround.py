@@ -1,4 +1,6 @@
 """Pre-ISel verification of integral rounding and AMDGPU floating-point selection."""
+import json
+import os
 from pathlib import Path
 import subprocess
 import unittest
@@ -9,10 +11,14 @@ import families
 import float_verdicts
 import float_wide
 import mode_cases
+import region_program
 import region_replay
+from docs.gfx1250.capture import PIN, verify
 from families import _amdgpu_float
 from float_verdicts import PROVED, REFUTED
 from mir import Unsupported
+from region_core.canon import digest
+from test_smin3 import TARGET
 
 # Independent expected results of the prelegalizer on +2.5.
 TIES = {"G_FCEIL": 3, "G_FFLOOR": 2, "G_FRINT": 2, "G_FNEARBYINT": 2,
@@ -88,6 +94,10 @@ def controls():
         clamp_order=((), maximum, unary(CLAMP, 0x7FC00005), REFUTED),
         clamp_negative_zero=((), unary(CLAMP, 0x80000000), literal(0), PROVED),
         median_zero=((), med3(0x80000000, ONE, 0), literal(0x80000000), REFUTED),
+        median_output_only=((), literal(0), med3(1, 0, ONE), REFUTED),
+        clamp_output_only=((), literal(0), unary(CLAMP, 1), REFUTED),
+        median_input_only=((), literal(0), med3(1, 0, ONE), PROVED),
+        clamp_input_only=((), literal(0), unary(CLAMP, 1), PROVED),
         shared_pick=((), shared(False), shared(True), PROVED),
         wrong_shared_pick=((), literal(0), shared(False), REFUTED),
         median_dynamic=((), literal(HALF), med3(HALF, 0, TWO), "target-model: " + MED + ": fp-environment"),
@@ -116,8 +126,15 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
     @staticmethod
     def texts(cases):
         def mode(name):
+            if name.endswith("_output_only"):
+                return "float: preservesign|ieee"
+            if name.endswith("_input_only"):
+                return "float: ieee|preservesign"
             return "dynamic" if name.endswith("_dynamic") else "preservesign" if name == "flushed" else None
-        return [mode_cases.moded({n: (row[k], mode(n)) for n, row in cases.items()}) for k in (1, 2)]
+        texts = [mode_cases.moded({n: (row[k], mode(n)) for n, row in cases.items()}) for k in (1, 2)]
+        for text in texts:
+            verify(os.environ["GMIR_LLC"], TARGET, text.encode())
+        return texts
 
     def test_controls(self):
         self.assertIsNotNone(float_verdicts.compiler())
@@ -130,17 +147,36 @@ class Production(float_verdicts.Verdicts, unittest.TestCase):
                 else:
                     self.refused(name)
 
+    def test_shared_operand_binding(self):
+        for name, file, sides in (("shared_pick", "function.json", ("old", "new")),
+                                  ("wrong_shared_pick", "refutation.json", ("new",))):
+            path = self.evidence(name)
+            graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+            programs = region_program.programs(graphs)
+            record = json.loads((path / file).read_bytes())
+            self.assertEqual(record["programs"], {s: digest(p.echo()) for s, p in programs.items()})
+            self.assertIn("composition" if name == "shared_pick" else "refutation", self.replays[name]["rechecked"])
+            for side in sides:
+                (insts, _), = programs[side].blocks
+                pick, = (i for i in insts if i[0] == "pick")
+                median, = (i for i in insts if i[0] == "wideIn")
+                self.assertEqual(median[3], float_wide.TARGET[MED])
+                self.assertEqual(median[-3:], (pick[2],) * 3)
+
     def test_pass_changes(self):
-        llc = float_verdicts.compiler()
-        self.assertIsNotNone(llc)
+        llc = os.environ["GMIR_LLC"]
+        header = Path(llc).resolve().parents[1] / "include/llvm/Support/VCSRevision.h"
+        self.assertIn(f'#define LLVM_REVISION R"({PIN})"', header.read_text().splitlines())
         for stage, ops in (("amdgpu-prelegalizer-combiner", {op.lower(): op for op in TIES}),
                            ("amdgpu-regbank-combiner", {"median": MED, "clamped": CLAMP})):
             def capture(run):
-                return subprocess.check_output([llc, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32",
-                                                "-verify-machineinstrs", "-run-pass=" + run,
+                return subprocess.check_output([llc, *TARGET, "-verify-machineinstrs", "-run-pass=" + run,
                                                 f"tests/dround/{stage}.mir", "-o", "-"], text=True, cwd=fx.ROOT)
             pair = [capture("none"), capture(stage)]
-            rows, again = float_verdicts.run_legal(self.root / stage, pair, __name__)
+            for text in pair:
+                self.assertFalse(float_verdicts.undeclared(text))
+                verify(llc, TARGET, text.encode())
+            rows, again = float_verdicts.run_texts(self.root / stage, pair)
             replays = {Path(x["evidence"]).name.split("-", 1)[1]: x for x in again}
             self.assertEqual(rows.keys(), ops.keys())
             self.assertEqual(replays.keys(), ops.keys())

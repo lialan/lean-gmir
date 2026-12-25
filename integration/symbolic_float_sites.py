@@ -155,7 +155,7 @@ def wide(c, inst, xs, coin):
             yield 1, nan(c, f, args[0]), integral(c, op, f, args[0])
         else:
             for r in selection(c, op, f, *args):
-                yield 1, -1, flush(c, modes[1], f, r)
+                yield 1, -1, r
         return
     if modes and op in float_wide.COUNT:
         i, o = modes

@@ -33,8 +33,9 @@ Fixed vectors use the existing elementwise split.
 
 `amdgpu-gmir-v1` checks gfx1250, wave32 and the profile of the original
 function under ComparisonContract/v3. FMED3 accepts three f16 or three
-f32 values. CLAMP accepts one f16, f32 or f64 value. The result has the
-operand format. SIModeRegisterDefaults.cpp lines 18–29, its header and
+f32 values. CLAMP accepts one f16, f32 or f64 value. The vector form
+`<2 x f16>` stays unsupported (F25-023). The result has the operand
+format. SIModeRegisterDefaults.cpp lines 18–29, its header and
 SIMachineFunctionInfo.h specify the defaults, including omitted true
 machine fields. The supported pair has IEEE and DX10 clamp enabled.
 Other settings, positive-zero target flushing and ambiguous modes retain
@@ -45,8 +46,14 @@ reads, destination, modes and instruction before the projected graph is
 released. Generation and strict replay both check it. Repeated operands
 share their choice at the single instruction.
 
-The two selectors apply input and result denormal modes. DX10 clamp maps
-a NaN or negative zero to positive zero. For ordered numbers the median
+Both selectors flush operands according to the input mode. Selection keeps
+the chosen bits even when the output mode flushes arithmetic results.
+See SIISelLowering.cpp lines 16440–16448 and 17131–17132 and the lane
+checks below. For `denormal_fpenv(float: preservesign|ieee)`, both
+`FMED3(0x00000001, +0, 1.0)` and `CLAMP(0x00000001)` preserve the least
+positive f32 subnormal. Replacing a constant +0 with either operation
+must refute. The reverse mode pair flushes the operand and gives +0.
+DX10 clamp maps a NaN or negative zero to positive zero. For ordered numbers the median
 orders negative zero below positive zero. `median_ordered` and
 `clamp_ordered` state the hypotheses for the min/max reductions.
 AMDGPURegBankCombiner.cpp lines 245–386 describe operand order and the
@@ -62,6 +69,8 @@ lean-rj-isa `df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5` and
 lean-rj-arith `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914`.
 It checks MODE bits 9 and 8 for every wave state and named regressions
 against roundIntegralBits, both Minmax3 selections and clampF32Bits.
+The two mixed denormal modes use the full f32 lane operations
+`Fp.minmax3LaneF32` and `Fp.looseLane` with a clamped maximum.
 These independent checks and the general theorems replace sample runs.
 The reference libraries stay outside the production dependencies.
 
@@ -78,7 +87,7 @@ the original inputs and transformed outputs with the pinned compiler, run
 ```sh
 for pass in amdgpu-prelegalizer-combiner amdgpu-regbank-combiner; do
   for run in none "$pass"; do
-    "$GMIR_TEST_FLOAT_LLC" -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 \
+    "$GMIR_LLC" -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 \
       -mattr=+wavefrontsize32 -verify-machineinstrs -run-pass="$run" \
       "tests/dround/$pass.mir" -o "$pass-$run.mir"
   done

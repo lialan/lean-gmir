@@ -15,16 +15,16 @@ def Selection.opcode : Selection → String
 def Selection.op (m : AMDGPUFPMode) : Selection → FPIntegral
   | .med3 => .med3 m | .clamp => .clamp m
 
-def Selection.result (sel : Selection) (env : FPEnv) (i o : Flush) (f : FPFormat) (x y z : Nat) : Nat :=
+def Selection.result (sel : Selection) (env : FPEnv) (i : Flush) (f : FPFormat) (x y z : Nat) : Nat :=
   let a := i.input f x
-  o.input f (match sel with
-    | .med3 => FPIntegral.median .gfx1250 env.med3Number f a (i.input f y) (i.input f z)
-    | .clamp => FPIntegral.saturate .gfx1250 f a)
+  match sel with
+  | .med3 => FPIntegral.median .gfx1250 env.med3Number f a (i.input f y) (i.input f z)
+  | .clamp => FPIntegral.saturate .gfx1250 f a
 
 def Application (opcode : String) (sel : Selection) (i o : Flush) (f : FPFormat) (d a b c : Nat) (inst : FPInst) : Prop :=
   opcode = sel.opcode ∧ inst = .wide (.integral i o (sel.op .gfx1250) f) d a b c ∧
   ∀ env, (inst.compile env).Writes f.width d (fun s _ =>
-    siteValue₃ f.width (fun x y z _ => sel.result env i o f x y z) 0
+    siteValue₃ f.width (fun x y z _ => sel.result env i f x y z) 0
       (s f.width a) (s f.width b) (s f.width c))
 
 theorem checked (sel : Selection) (i o : Flush) (f : FPFormat) (d a b c : Nat) :

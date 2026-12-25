@@ -28,7 +28,8 @@
     "productionAndStrictReplay": "NOT RUN",
     "mandatoryControls": "NOT RUN",
     "tampering": "NOT RUN",
-    "bridge": "PASS",
+    "bridge": "NOT RUN",
+    "mixedModeLaneProofs": "PASS",
     "llvmFixtureGeneration": "PASS"
   },
   "benchmark": "NOT RUN",

@@ -7,7 +7,7 @@ import RjArith.Amdgpu.Modifiers
 /-! Isolated dependency check. No external package enters GMIR or a replay proof. -/
 
 namespace DroundBridge
-open GMIR RjIsa RjArith.Amdgpu
+open GMIR RjIsa RjArith RjArith.Amdgpu
 
 theorem modeBits {c : WaveConfig} (s : WaveState c) :
     AMDGPUFPMode.decode s.mode = ⟨s.ieeeMode, s.dx10Clamp⟩ := rfl
@@ -37,5 +37,23 @@ theorem signalingFirst :
 theorem dx10NaN :
     FPIntegral.saturate .gfx1250 .single 0xffc00005 =
       (clampF32Bits 0xffc00005 false).toNat := by decide +kernel
+
+/-- Selection reads the least subnormal unchanged under output-only flushing.
+CLAMP uses the clamped maximum of two copies of its input. -/
+theorem outputOnly :
+    let guest := GuestFp.ofFlags (fpIeeeMode ||| fpFlushOutputDenormals)
+    FPIntegral.value (.med3 .gfx1250) false .ieee .preserveSign .single 1 0 0x3f800000 =
+      some (Fp.minmax3LaneF32 .medianLegacy guest 0 1 0 0x3f800000).toNat ∧
+    FPIntegral.value (.med3 .gfx1250) true .ieee .preserveSign .single 1 0 0x3f800000 =
+      some (Fp.minmax3LaneF32 .medianNum guest 0 1 0 0x3f800000).toNat ∧
+    FPIntegral.value (.clamp .gfx1250) false .ieee .preserveSign .single 1 1 1 =
+      some (Fp.looseLane .maxNum guest aluClamp 1 1).toNat := by decide +kernel
+
+theorem inputOnly :
+    let guest := GuestFp.ofFlags (fpIeeeMode ||| fpFlushInputDenormals)
+    FPIntegral.value (.med3 .gfx1250) true .preserveSign .ieee .single 1 0 0x3f800000 =
+      some (Fp.minmax3LaneF32 .medianNum guest 0 1 0 0x3f800000).toNat ∧
+    FPIntegral.value (.clamp .gfx1250) false .preserveSign .ieee .single 1 1 1 =
+      some (Fp.looseLane .maxNum guest aluClamp 1 1).toNat := by decide +kernel
 
 end DroundBridge

@@ -44,7 +44,7 @@ def integral_lean(op):
 
 def integral(op, f, xs, modes, number=False):
     """FPIntegral.value. Work in exact rational magnitudes including ties below one."""
-    given, out = modes
+    given, _ = modes
     x = flushed(given, f, xs[0])
     if op in ROUNDING.values():
         if f.is_nan(x):
@@ -58,7 +58,7 @@ def integral(op, f, xs, modes, number=False):
             up = 2*r > 1 or 2*r == 1 and (op == "round" or q % 2 == 1)
         return rounded(f, Fraction(q + up), f.sign(x))
     if op == "clamp_true_true":
-        return 0 if f.is_nan(x) else flushed(out, f, pick(f, False, pick(f, True, x, 0), f.bias << f.frac))
+        return 0 if f.is_nan(x) else pick(f, False, pick(f, True, x, 0), f.bias << f.frac)
 
     def minimum(a, b):
         if not number:
@@ -71,8 +71,7 @@ def integral(op, f, xs, modes, number=False):
         return a if f.is_nan(b) else pick(f, False, a, b)
 
     y, z = (flushed(given, f, v) for v in xs[1:])
-    v = minimum(minimum(x, y), z) if any(map(f.is_nan, xs)) else pick(f, True, minimum(x, y), minimum(pick(f, True, x, y), z))
-    return flushed(out, f, v)
+    return minimum(minimum(x, y), z) if any(map(f.is_nan, xs)) else pick(f, True, minimum(x, y), minimum(pick(f, True, x, y), z))
 
 
 def fused(f, x, y, z):
