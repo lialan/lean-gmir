@@ -58,7 +58,7 @@ def capture(checkout, source, dest, cache, jobs, timed=False):
         for name, command in commands.items():
             command["argv"] = ["/usr/bin/time", "-q", "-f", "%e", "-o", str(dest / (name + ".seconds")),
                                *command["argv"]]
-    verdicts.execute(checkout, commands, dest, 1 if timed else limit(), env)
+    verdicts.capture_commands(checkout, commands, dest, 1 if timed else limit(), env)
 
 
 def inputs(root, identity):

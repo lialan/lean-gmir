@@ -216,7 +216,7 @@
       "evidence": [
         "GMIR/Bridge/GMIRToMachine.lean#gAdd_expr",
         "GMIR/Machine/Arithmetic.lean#Add.active",
-        "GMIR/Machine/Selected.lean#step",
+        "GMIR/Machine/Selected.lean#sourceStep",
         "integration/families/_selected.py#decode",
         "tests/test_selected.py#test_unsupported"
       ],
@@ -254,7 +254,7 @@
       "state": "integrated",
       "evidence": [
         "GMIR/Machine/Arithmetic.lean#Add.frame",
-        "tests/machine/IsaBridge.lean#agrees",
+        "tests/machine/IsaBridge.lean#issueAgrees",
         "GMIR/Machine/Selected.lean#Code.run",
         "tests/test_selected.py#test_clobber",
         "tests/test_selected.py#test_decoder_gaps"
@@ -895,7 +895,7 @@
         "GMIR/Machine/Arithmetic.lean",
         "GMIR/Bridge/MemoryMapping.lean",
         "tests/machine/IsaBridge.lean#everyMask",
-        "tests/machine/IsaBridge.lean#agrees",
+        "tests/machine/IsaBridge.lean#issueAgrees",
         "GMIR/Machine/Selected.lean#source_eq",
         "tests/test_selected.py#test_inactive"
       ],

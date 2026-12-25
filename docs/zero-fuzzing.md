@@ -659,7 +659,7 @@ finite indices. A separate last index represents poison when requested.
 | --- | --- |
 | `gisel.has_selected`, `profiles.representation`, `profiles.resolve` | (f) Read the mandatory stage flags on both sides. The requested direction must match. |
 | `families._selected.physical`, `suffix`, `decode`, `project`, `prepare`, `registers` | (f) Derive the physical mapping and frame from unique definitions, COPYs, live-ins, return operands, target and entire instruction forms. |
-| `families._selected.decide`, `check`, `witness`, `prepare_evidence` | (a, f) Apply `Selected.lower` or `preserve` to identical resolved operations. A separating model must instantiate `wrongLowering` or `wrong` for these exact operations. Replay reconstructs the claim and runs only the checker. |
+| `families._selected.decide`, `check`, `witness`, `prepare_evidence` | (a, f) Compare resolved operands, flags and suffixes. GMIR lowering uses `Selected.lower`, `lowerSwap`, `lowerFlags` or `lowerFlagsSwap`. Selected SSA renaming uses `renameResult` or `renameSwap`. A separating model must instantiate `wrongLowering` or `wrong` for these exact operations. Flagged sources have no refutation rule. Replay reconstructs the claim and runs only the checker. |
 | `symbolic_selected.query`, its local `execute` | (b, c) Solve for the observed work-item, EXEC bit, SCC and shared register words on the two symbolic executions. No operation reads another work-item. Extend the model to a concrete wave, then check the separation and admissibility in Lean. No verdict follows from UNSAT or a rejected model. |
 
 ## Phase 2.10 E

@@ -36,7 +36,7 @@ revision is refused.
 
 [Selected.lean](../../GMIR/Machine/Selected.lean) executes the normalized
 GMIR instruction using `execInsts` on active work-items. The theorem
-`step` identifies the `Program.step` return for every output list.
+`sourceStep` identifies the `Program.step` return for every output list.
 The bridge uses a fresh result and one shared input per whole physical
 register. The incoming destination is part of the frame even when the
 block reads it only through inactive preservation. A machine pair starts
@@ -94,7 +94,7 @@ The expected correspondence is
 The plan's `v_add_u32` denotes the no-carry form. There is no implicit definition.
 The ABI for this instruction is explicit in [Add.lean](../../tests/machine/Add.lean).
 The LLVM capture tests the correspondence to that ABI. The root GMIR library imports the machine bridge. The isolated ISA test
-proves agreement for every register triple given the decoded instruction
+proves `issueAgrees` for every register triple given the decoded instruction
 predicate, and proves that predicate for the emitted e32 word. The selected
 function theorem uses the registered semantics for the unclamped SSA form.
 It does not verify the allocator or the compiler.

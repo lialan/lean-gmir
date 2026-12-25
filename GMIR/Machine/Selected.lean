@@ -56,7 +56,7 @@ def program (a : Add) (rs : List Reg) : Program :=
 
 /-- Exact return of the imported scalar program on every executing work-item,
 for any ordered list of physical outputs. Nonexecuting items stay at entry. -/
-theorem step (a : Add) (rs : List Reg) (s : Source) (l : Lane)
+theorem sourceStep (a : Add) (rs : List Reg) (s : Source) (l : Lane)
     (active : s.control.active l = true) :
     (program a rs).step (Program.init (s.regs l)) =
       (Jump.ret "SI_RETURN" (outputs a rs)).exec ((gAdd mapping a s).regs l) := by

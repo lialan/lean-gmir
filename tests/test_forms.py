@@ -416,7 +416,8 @@ class Reader(unittest.TestCase):
             form_probes.make_inputs(cls.given)
             jobs = json.loads((cls.given / "jobs.json").read_text())
             cls.outputs.mkdir()
-            verdicts.execute(fx.ROOT, verdicts.plan(jobs, cls.given, True), cls.outputs, 1 if held() is not None else 4, dict(os.environ))
+            verdicts.capture_commands(fx.ROOT, verdicts.plan(jobs, cls.given, True), cls.outputs,
+                                      1 if held() is not None else 4, dict(os.environ))
         rows = {n: dict(code=1 if PROBES[n].illegal else 0, errors=[PROBES[n].illegal] if PROBES[n].illegal else [], log="")
                 for n in cls.NAMES if PROBES[n].body}
         (cls.top / "verifier.json").write_text(json.dumps(dict(compiler={}, probes=rows)))

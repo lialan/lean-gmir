@@ -94,7 +94,7 @@ theorem wrongOutput : ¬ Preserves 3 4 (chain inst 3) wrongChain := by
 open Lean in
 run_cmd do
   for name in [``Add.active, ``Add.inactive, ``Add.frame, ``gAdd_expr, ``coverage, ``targetCoverage, ``inhabitedEntry,
-      ``Selected.step, ``Selected.renameResult, ``Selected.renameSwap, ``Selected.lowerSwap,
+      ``Selected.sourceStep, ``Selected.renameResult, ``Selected.renameSwap, ``Selected.lowerSwap,
       ``Selected.lowerFlags, ``Selected.lowerFlagsSwap, ``memoryClobber, ``registerClobber,
       ``Selected.source_eq, ``Selected.lower, ``Selected.wrongLowering, ``Selected.preserve, ``Selected.wrong,
       ``captured, ``renamed, ``wrongOperand, ``changedInactive, ``extraClobber, ``wrongOutput] do

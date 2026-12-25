@@ -50,4 +50,4 @@ The following identifies the implementation or scope evidence for review. Runtim
 | F20-038, F20-039 | The memory reader validates steps before dispatch. The workload reader limits name-specific expectations to legalize-store. |
 | F20-044, F20-045, F20-046, F20-048, F20-058, F20-059 | [Edge checks](edges.md) cover equal destinations, deleted memory transfers, dead arms, predecessor duties, terminator mismatch and two cuts of the same production pair. |
 | F20-049 | RegionEdgeContract checks partial EXEC transfer in Lean. The selected production tests check the full Wave32 add, including inactive writes. No production multi-block ISA importer is claimed. |
-| F20-050, F20-051, F20-053, F20-056 | Selected code binds the SSA result and its consuming copy. Return-only cells belong to the incoming frame. Theorems cover renaming, commutation and flagged source refinement. The axiom audit includes step. |
+| F20-050, F20-051, F20-053, F20-056 | Selected code binds the SSA result and its consuming copy. Return-only cells belong to the incoming frame. Theorems cover renaming, commutation and flagged source refinement. The axiom audit includes `Selected.sourceStep`. |

@@ -611,7 +611,6 @@ EXCEPTIONS = {
     ("tests/test_fold_regions.py", "FoldRegions.test_wrong_constant", "83e9f3ef5b669a6946b232ab"): "fixed regression for wrong constant",
     ("tests/test_fold_regions.py", "FoldRegions.test_carry_input", "12f3a55b728b3aff981457c6"): "fixed regression for carry input",
     ("tests/test_fold_regions.py", "FoldRegions.test_carry_input", "bcaf12ec6ef01768fa7f7d0b"): "fixed regression for carry input",
-    ("tests/test_forms.py", "Reader.setUpClass", "0327eeb030d41f1a0459dcd5"): "operation form verdict and replay checks",
     ("tests/test_free.py", "Values.test_constant_memory_needs_the_rule_of_the_contract", "b4043f351fabd7b080af649f"): "memory permissions and free byte witness validation",
     ("tests/test_free.py", "Values.test_constant_memory_needs_the_rule_of_the_contract", "0a801fd7f009660b44f91a0f"): "memory permissions and free byte witness validation",
     ("tests/test_free.py", "Values.test_constant_memory_needs_the_rule_of_the_contract", "d85a43eb05f83931d6f1543b"): "memory permissions and free byte witness validation",
@@ -889,7 +888,7 @@ EXCEPTIONS = {
     ("tests/verdicts.py", "read", "0a5d22edf55d1de19f02f8a4"): "replay of the recorded certificate",
     ("tests/verdicts.py", "read", "a048bf5fab33850c2ca2868e"): "replay of the recorded certificate",
     ("tests/verdicts.py", "read", "5ff26c2fc08a154e43a3b32a"): "replay of the recorded certificate",
-    ("tests/verdicts.py", "record", "b47d77cc49a07a699e0e1d90"): "test command and replay dispatch",
+    ("tests/verdicts.py", "record", "80a7849f69e082c3c5a7453a"): "args.replay selects strict replay of fixed product commands, with no search",
     ("tests/verdicts.py", "main", "ce12d964e9e947d0f964840f"): "test command and replay dispatch",
 }
 

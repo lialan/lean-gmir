@@ -35,7 +35,7 @@ theorem decoded (b : BitVec 64) :
     (srcIs_reg (by decide))
 
 /-- The actual ALU issue agrees with the local transition on the entire projection. -/
-theorem agrees (s : Wave) (ready : Ready s) (mem : Memory) (a : Add)
+theorem issueAgrees (s : Wave) (ready : Ready s) (mem : Memory) (a : Add)
     (words : Array (BitVec 32))
     (ok : InstOk s.pc words 0 1 (wBinary a.dst.val addNc (.vgpr a.lhs.val) (.vgpr a.rhs.val))) :
     ∃ t, (aluMachine WaveConfig.gfx1250Full).step s.pc words s = .next t ∧
@@ -89,14 +89,14 @@ theorem lowering (m : RegisterMapping) (src : Source) (s : Wave) (ready : Ready 
     (mem : Memory) (entry : Entry m (src, project mem s)) :
     ∃ t, (aluMachine WaveConfig.gfx1250Full).step s.pc code s = .next t ∧
       Exit m ⟨2, 0, 1⟩ (gAdd m ⟨2, 0, 1⟩ src) (project mem t, mem) := by
-  obtain ⟨t, step, post⟩ := agrees s ready mem ⟨2, 0, 1⟩ code (decoded s.pc)
+  obtain ⟨t, step, post⟩ := issueAgrees s ready mem ⟨2, 0, 1⟩ code (decoded s.pc)
   refine ⟨t, step, ?_⟩
   rw [post]
   exact add_related m _ entry.2
 
 open Lean in
 run_cmd do
-  for name in [``agrees, ``everyMask, ``lowering] do
+  for name in [``issueAgrees, ``everyMask, ``lowering] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do

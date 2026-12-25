@@ -584,7 +584,7 @@ def commands(args):
     return not found
 
 
-def execute(checkout, found, out, jobs, env):
+def capture_commands(checkout, found, out, jobs, env):
     """Run the commands of `plan`. Keep the output of each one, also if it fails."""
     def one(name):
         where = out / name
@@ -685,7 +685,7 @@ def record(args):
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     if args.library_cache:
         env |= {"GMIR_TEST_LIBRARY_CACHE": str(args.library_cache.resolve()), "GMIR_TEST_LIBRARY_CACHE_REPLAY": "1"}
-    execute(checkout, plan(selected(args), args.inputs.resolve(), args.replay), args.outputs, args.jobs, env)
+    capture_commands(checkout, plan(selected(args), args.inputs.resolve(), args.replay), args.outputs, args.jobs, env)
     return read(args)
 
 
