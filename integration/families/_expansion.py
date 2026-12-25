@@ -88,7 +88,7 @@ def checked(graph, function, extensions, compiler):
     # Strict replay audits the library even when there are no certificates.
     # No proof cache or search participates in this prerequisite.
     try:
-        proof.elaborate([obligation(*app, names) for app in applications], replaying=True)
+        audits = proof.elaborate([obligation(*app, names) for app in applications], replaying=True)
     except proof.Rejected as exc:
         raise Unsupported(f"rejected target expansion: {exc}") from exc
-    return dict(graph, instrs=instrs, blocks=blocks)
+    return dict(graph, instrs=instrs, blocks=blocks), {a for audit in audits for a in audit}

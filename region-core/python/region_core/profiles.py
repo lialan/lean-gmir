@@ -146,6 +146,10 @@ def cache_domain(contract):
     A local statement supplies its own program and hypotheses. Graph positions
     and the choice of proof strategy belong to the enclosing instance.
     """
+    # A target expansion also binds its original instruction and checked lowering.
+    # These are in the graph, even when the resulting generic statement is identical.
+    if contract.get("semanticExtensions"):
+        return digest(contract)
     return digest({k: v for k, v in contract.items() if k not in ("graphs", "fragment")})
 
 

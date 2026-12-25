@@ -9,6 +9,7 @@ import unittest
 
 import region_fixtures as fx
 import region_graph
+import region_replay
 from test_region_report import replay
 from test_regions import gmir
 
@@ -43,6 +44,8 @@ class Baseline(unittest.TestCase):
             report = json.loads((out / "report.json").read_bytes())
             self.assertEqual(report["counts"], {"PROVED": 2})
             self.assertEqual(report["summary"]["attempted"], 2)
+            manifests = region_replay.strict(out)["manifests"]
+            self.assertEqual([r["function"]["status"] for r in manifests], ["PROVED", "PROVED"])
             code, answer, error = replay(out)
             self.assertEqual(code, 0, error)
             self.assertEqual(answer["status"], "ACCEPTED")

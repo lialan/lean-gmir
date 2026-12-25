@@ -45,7 +45,7 @@ FAMILY = Family(
                                 steps=(("G_SMIN", (0, 1)), ("G_SMIN", (3, 2))),
                                 theorem="GMIR.AMDGPUGMIR.smin3_steps", counterexample=True),),
     project=project,
-    tests=("test_amdgpu_gmir", "test_contract_v3", "test_smin3_expansion"),
+    tests=("test_amdgpu_gmir", "test_contract_v3", "test_smin3_expansion", "test_extension_reuse"),
     document="docs/phase211/semantic-extensions.md",
     lemmas=("GMIR/AMDGPUGMIR.lean", "GMIR/PureExpansion.lean", "GMIR/Program.lean",
             "GMIR/Region.lean", "GMIR/Scalar.lean", "GMIR/VectorLanes.lean"),

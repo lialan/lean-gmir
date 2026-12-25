@@ -225,9 +225,8 @@ def store(path, data):
     os.replace(out.name, path)
 
 
-def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, domain=""):
-    """Compile the modules in `directory`, in waves of the import graph. Reuse an entry of `cache`
-    only as the module docstring says. Return one row per module and the output of FnTop."""
+def module_keys(modules, domain):
+    """Bind the complete import closure to the checker and application domain."""
     salt = sha(proof.checker_digest(), domain)
     keys, depth, premises = {}, {}, {}
     for name, text in modules.items():
@@ -237,6 +236,13 @@ def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, 
         keys[name] = own, sha(own, *imports.values())
         premises[name] = canonical(dict(domain=domain, source=own, imports=imports))
         depth[name] = 1 + max((depth[d] for d in deps), default=0)
+    return keys, depth, premises
+
+
+def build(modules, directory, cache, *, timeout, jobs=4, runner=compile_module, domain=""):
+    """Compile the modules in `directory`, in waves of the import graph. Reuse an entry of `cache`
+    only as the module docstring says. Return one row per module and the output of FnTop."""
+    keys, depth, premises = module_keys(modules, domain)
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout

@@ -110,6 +110,10 @@ def snapshots():
             text = "\n".join(pairs[original])
             pairs[alias] = fx.renumber(text, fx.permutation(text))
         pairs["same_smin3"] = body(32, 10, True)
+        # A deterministic source makes the wrong repeated-operand fold refutable
+        # without enumerating source choices.
+        pairs["wrong_shared"] = body(32, 11, True) if target else [
+            *fx.block("%r = G_CONSTANT i32 0", "%r", entry=3), "S_ENDPGM 0, implicit $vgpr0"]
         controls = {f"generic{int(wrong)}_{w}": control(w, wrong, target) for w in (16, 32) for wrong in (True, False)}
         for op, _, ty, lines in refusals():
             inputs = [f"%{k}:_({ty}) = COPY $vgpr{k}" for k in range(3)]
@@ -214,6 +218,13 @@ class Production(unittest.TestCase):
             self.assertEqual(code, 1, error)
             self.assertIn("Lean did not confirm the counterexample", error)
 
+    def test_repeated_operand(self):
+        for name, want in (("bind11_32", "PROVED"), ("wrong_shared", "REFUTED")):
+            row, again = self.rows[name], self.again[name]
+            self.assertEqual((row["status"], row["scope"]), (want, "Function"))
+            self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                             ("ACCEPTED", want, want))
+
     def test_shared_pick_controls(self):
         """Function checks and strict replay of generic code under ComparisonContract/v3."""
         for w in (16, 32):
@@ -251,6 +262,11 @@ class Production(unittest.TestCase):
         code, answer, error = replay(path)
         self.assertEqual(code, 0, error)
         self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
+        row, = answer["manifests"]
+        self.assertIn("library", row["rechecked"])
+        self.assertIn("semanticExtensions", row["rechecked"])
+        self.assertNotIn("certificates", row["rechecked"])
+        self.assertIn("propext", row["trusted"][-1])
 
     def test_choice_binding(self):
         """D06. Inspect the exact choice program of each checked graph, including both occurrences of u."""
@@ -259,8 +275,12 @@ class Production(unittest.TestCase):
                 name = f"bind{case}_{w}"
                 with self.subTest(name=name):
                     path, = self.root.glob(f"out/evidence/*-{name}")
-                    self.assertEqual(self.rows[name]["function"]["status"], FROZEN[f"F{case:02}-s{w}"]["expected"])
-                    self.assertEqual(self.again[name]["status"], "ACCEPTED")
+                    row, again = self.rows[name], self.again[name]
+                    self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
+                    self.assertEqual(row["function"]["status"], FROZEN[f"F{case:02}-s{w}"]["expected"])
+                    want = "PROVED" if case <= 11 else "REFUTED"
+                    self.assertEqual((row["status"], row["scope"], again["function"]["status"]),
+                                     (want, "Function", want))
                     graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
                     for side, program in region_program.programs(graphs).items():
                         self.binding(program, w, case, side == "new")

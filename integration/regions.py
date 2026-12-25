@@ -193,7 +193,6 @@ class Case:
                                            memory=region_memory.contract(old.doc, new.doc, self.profiles),
                                            placement=region_pointer.placement(old, new))
             self.files["contract.json"] = self.contract
-            self.cache_domain = profiles.cache_domain(self.contract)
         with clock("seeds_ms"):
             trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
             self.files["seeds.json"] = locate_changes(old, new, digest(self.contract),
@@ -1036,9 +1035,7 @@ class Case:
 
 def profile_key(request):
     """Share a universal local statement only inside the same comparison semantics."""
-    return request["entryPolicy"], digest({k: request[k] for k in (
-        "semanticProfile", "source", "target", "machines", "registerMapping", "memoryModel",
-        "observationPolicy", "executionScope", "conclusion", "direction")})
+    return request["entryPolicy"], profiles.cache_domain(request), proof.checker_digest()
 
 
 def local_premises(text, policy, domains):
@@ -1140,50 +1137,63 @@ class Batch:
 
     def prove_texts(self, requests, kind):
         """Prove the statements that have no answer yet. `kind` names the row of the counts in `rewrites`."""
-        groups = {}
-        for case, text in requests:
-            groups.setdefault(profile_key(case.contract), []).append((case, text))
-        fresh = set()
-        for policy, group in groups.items():
-            fresh.update(self.prove_group(group, kind, self.answers.setdefault(policy, {})))
-        return fresh
-
-    def prove_group(self, requests, kind, answers):
-        from verify import verify_batch
-        domains = {}
-        for case, text in requests:
-            domains.setdefault(text, set()).add(case.cache_domain)
-        texts, submitted = [t for t in domains if t not in answers], set()
-        if texts:
-            directory = self.proof_dir(requests[0][0])
-            # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
-            policy = requests[0][0].contract["entryPolicy"]
-            premises = {t: local_premises(t, policy, domains[t]) for t in texts}
-            keys = {t: digest(dict(premises=premises[t], checkerDeps=proof.checker_digest())) for t in texts}
-            try:
-                with self.clock("cache_ms"):
-                    hits = {t: self.store.get(keys[t], dict(rewrite=t), premises=premises[t])
-                            for t in sorted(texts, key=keys.get)}
-                known = {t: hit["certificate"] for t, hit in hits.items() if hit}
-                with self.clock("prove_ms"):
-                    rows = verify_batch(directory, texts, {}, known=known, submitted=submitted, regions=True)
-                for text, answer in zip(texts, rows, strict=True):
-                    if answer.get("certificate"):
-                        data = (directory / answer["certificate"]).read_bytes()
-                        answer["certificateSHA256"] = sha256(data)
-                        if text not in known:
-                            self.store.put(keys[text], dict(rewrite=text), answer["status"], json.loads(data),
-                                           premises=premises[text])
-                    answers[text] = answer
-            finally:
-                self.store.release()
+        fresh, submitted = self.prove_requests((case, None, text) for case, text in requests)
         if requests:
             # A later alignment round can ask again, so the counts of one kind are sums. `distinct` counts a text once.
             asked, sent = self.later.setdefault(kind, ([], set()))
             asked.extend(t for _, t in requests)
             sent |= submitted
             self.rewrites[kind] = rewrite_stats(asked, sent)
-        return set(texts)
+        return fresh
+
+    def prove_requests(self, requests):
+        """Batch kernel work across contracts, keeping each application in its own domain."""
+        from verify import verify_batch
+        groups, policies = {}, {}
+        for case, rid, text in requests:
+            if case not in policies:
+                policies[case] = profile_key(case.contract)
+            policy = policies[case]
+            if text in self.answers.setdefault(policy, {}):
+                continue
+            group = groups.setdefault(policy[0], {})
+            group.setdefault((policy, text), (case, rid))
+
+        fresh, submitted = set(), set()
+        for group in groups.values():
+            keys, premises, dags, known, directories = {}, {}, {}, {}, {}
+            for item, (case, rid) in group.items():
+                policy, text = item
+                fresh.add(text)
+                directories[item] = self.proof_dir(case)
+                premises[item] = local_premises(text, policy[0], [policy[1]])
+                dags[item] = case.statements[rid]["dag"] if rid is not None else dict(rewrite=text)
+                identity = dict(statement=case.key(rid)) if rid is not None else dict(checkerDeps=policy[2])
+                keys[item] = digest(dict(identity, premises=premises[item]))
+            try:
+                with self.clock("cache_ms"):
+                    for item in sorted(group, key=keys.get):
+                        hit = self.store.get(keys[item], dags[item], premises=premises[item])
+                        text = item[1]
+                        if hit and hit["certificate"]["body"]["rewrite"] == text:
+                            known[directories[item], text] = hit["certificate"]
+                with self.clock("prove_ms"):
+                    rows = verify_batch(next(iter(directories.values())), [t for _, t in group], {},
+                                        directories=list(directories.values()), known=known, submitted=submitted,
+                                        explain=self.explain, regions=True)
+                for item, answer in zip(group, rows, strict=True):
+                    policy, text = item
+                    directory = directories[item]
+                    if answer.get("certificate"):
+                        data = (directory / answer["certificate"]).read_bytes()
+                        answer["certificateSHA256"] = sha256(data)
+                        if (directory, text) not in known:
+                            self.store.put(keys[item], dags[item], answer["status"], json.loads(data),
+                                           premises=premises[item])
+                    self.answers[policy][text] = answer
+            finally:
+                self.store.release()
+        return fresh, submitted
 
     def realign(self):
         """Give each function whose composition failed its next plans, within `maxAlignments`."""
@@ -1215,62 +1225,26 @@ class Batch:
     def prove(self):
         if (self.equiv or self.reverse_diagnostics) and self.cases:
             raise ValueError("function equivalence requires two directed contracts")
-        groups = {}
+        from verify import verify_batch
+        requests = []
         for case, *_ in self.cases:
             if case.planner:
-                groups.setdefault(profile_key(case.contract), []).append(case)
-        if self.leaves or not groups:
-            groups[None] = []
-        local, submitted = [], set()
-        for policy, cases in groups.items():
-            group, sent = self.prove_local(cases, self.leaves if policy is None else (), policy)
-            local.extend(group)
-            submitted.update(sent)
+                self.proof_dir(case)
+                requests.extend((case, rid, text) for rid, text in case.goals())
+        _, submitted = self.prove_requests(requests)
+        local = [text for _, _, text in requests]
+        if self.leaves:
+            local.extend(text for text, *_ in self.leaves)
+            texts = list(dict.fromkeys(text for text, *_ in self.leaves))
+            with self.clock("prove_ms"):
+                rows = verify_batch(self.directory, texts, {}, submitted=submitted, equiv=self.equiv,
+                                    explain=self.explain, reverse_diagnostics=self.reverse_diagnostics)
+            self.answers[None] = dict(zip(texts, rows, strict=True))
+            for answer in rows:
+                if answer.get("certificate"):
+                    answer["certificateSHA256"] = sha256((self.directory / answer["certificate"]).read_bytes())
         self.rewrites = {name: rewrite_stats(group, submitted) for name, group in
                          (("local", local), ("distinct", list(dict.fromkeys(local))))}
-
-    def prove_local(self, cases, leaves, policy):
-        from verify import verify_batch
-        directory = self.proof_dir(cases[0] if cases else None)
-        owners, domains, local = {}, {}, []
-        for case in cases:
-            for rid, text in case.goals():
-                local.append(text)
-                owners.setdefault(text, (case, rid))
-                domains.setdefault(text, set()).add(case.cache_domain)
-        known = {}
-        with self.clock("cache_ms"):
-            # The same universal statement can be checked once for several instances.
-            # A cache hit must match every requesting contract, including its premises.
-            premises = {t: local_premises(t, policy[0], domains[t]) for t in owners}
-            keys = {t: digest(dict(statement=case.key(rid), premises=premises[t]))
-                    for t, (case, rid) in owners.items()}
-            for text in sorted(owners, key=lambda t: (keys[t], t)):
-                case, rid = owners[text]
-                hit = self.store.get(keys[text], case.statements[rid]["dag"], premises=premises[text])
-                if hit and hit["certificate"]["body"]["rewrite"] == text:
-                    known[text] = hit["certificate"]
-        local.extend(text for text, *_ in leaves)
-        try:
-            with self.clock("prove_ms"):
-                texts = list(dict.fromkeys(local))
-                submitted = set()
-                rows = verify_batch(directory, texts, {}, known=known,
-                                    submitted=submitted, equiv=self.equiv, explain=self.explain,
-                                    reverse_diagnostics=self.reverse_diagnostics,
-                                    regions=not self.leaves) if texts else []
-            self.answers[policy] = dict(zip(texts, rows, strict=True))
-            for text, answer in self.answers[policy].items():
-                if answer.get("certificate"):
-                    data = (directory / answer["certificate"]).read_bytes()
-                    answer["certificateSHA256"] = sha256(data)
-                    if text in owners and text not in known:
-                        case, rid = owners[text]
-                        self.store.put(keys[text], case.statements[rid]["dag"], answer["status"], json.loads(data),
-                                       premises=premises[text])
-        finally:
-            self.store.release()
-        return local, submitted
 
     def finish(self):
         """Fill every report row. Return the manifest index."""

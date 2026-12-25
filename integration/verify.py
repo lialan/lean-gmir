@@ -20,22 +20,27 @@ def require_complete(text):
 
 
 def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=False,
-                 explain=False, reverse_diagnostics=False, regions=False):
+                 explain=False, reverse_diagnostics=False, regions=False, directories=None):
     """Prove and replay each distinct rewrite.
 
     Known certificates skip search only. Every result is replayed. `regions` says that the texts are statements of
     regions. Only there does a function claim show the range that the line `partial results` leaves open.
     """
-    pending, keys, reused = {}, [], {}
-    for text in texts:
-        key = hashlib.sha256(text.encode()).hexdigest()
+    pending, keys, reused, paths = {}, [], {}, {}
+    # Identical bytes in different application domains have separate jobs and certificates.
+    for i, text in enumerate(texts):
+        folder = directory if directories is None else directories[i]
+        stem = hashlib.sha256(text.encode()).hexdigest()
+        path = folder / (stem + ".mir")
+        key = stem if directories is None else path
         keys.append(key)
         if key in cache:
             continue
-        path = directory/(key+".mir")
+        paths[key] = path
         path.write_bytes(text.encode())
-        if known and text in known:
-            reused[key] = known[text]
+        lookup = text if directories is None else (folder, text)
+        if known and lookup in known:
+            reused[key] = known[lookup]
         item = cache[key] = dict(rewrite=path.name)
         try:
             if not regions:
@@ -75,10 +80,10 @@ def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=F
             _, names, dag, _ = pending[key]
             cache[key].update(unknown(traces[key]), **assumptions(names, dag))
         else:
-            jobs.append((package, directory/(key+".mir"), directory/(key+".gmir")))
+            jobs.append((package, paths[key], paths[key].with_suffix(".gmir")))
     if jobs:
         for (_, path, cert), answer in zip(jobs, checked_results(jobs, fresh=not reused), strict=True):
-            record_answer(cache[path.stem], answer, path.stem, cert)
+            record_answer(cache[path.stem if directories is None else path], answer, path.stem, cert)
 
     return [cache[key] for key in keys]
 

@@ -123,7 +123,8 @@ def prepare(directory, adapter):
         demand(again[side]["semanticExtensions"] == contract[side]["semanticExtensions"],
                "contract." + side + ".semanticExtensions", "missing semantic dependency or unexpected declaration")
     for k in again:
-        demand(again[k] == contract[k], "contract." + k)
+        demand(digest(again[k]) == digest(contract[k]), "contract." + k)
+    contract = again
     demand(plan["contractHash"] == digest(contract), "alignment.contractHash")
     demand(local_id({k: v for k, v in plan.items() if k != "id"}) == plan["id"], "alignment.id")
     # Step 3: bind every instance.
@@ -283,7 +284,8 @@ def prepare(directory, adapter):
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
-                      contract, function, refutation)
+                      contract, function, refutation,
+                      {a for graph in graphs for a in getattr(graph, "expansion_axioms", ())})
     return list(jobs.values()), finish
 
 
@@ -293,10 +295,12 @@ def check(directory, adapter):
     return finish(adapter.replay(jobs) if jobs else [])
 
 
-def report(regions, records, jobs, gaps, results, stale, contract, function=None, refutation=None):
-    # The adapter rechecks the library before its first certificate or function theorem, and only then.
-    proofs = [*(["certificates"] if jobs else []), *(["library"] if jobs or function or refutation else [])]
+def report(regions, records, jobs, gaps, results, stale, contract, function=None, refutation=None, expansion_axioms=()):
+    expanded = contract["semanticExtensions"]
+    proofs = [*(["certificates"] if jobs else []), *(["semanticExtensions"] if expanded else []),
+              *(["library"] if jobs or function or refutation or expanded else [])]
     axioms = {a for r in results.values() for a in r["axioms"]} | set((function or refutation or {}).get("axioms", ()))
+    axioms.update(expansion_axioms)
     # Each claim about memory names its execution scope and its interference assumption.
     scope = {k: v for k, v in contract.items() if k == "memory"}
     return dict(

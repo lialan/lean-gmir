@@ -104,6 +104,7 @@ def project(text, name, side, compiler=None, other=None, revision=None, capture=
                 raise Unsupported("missing target compiler identity")
         if revision not in (None, pin) or (compiler is not None and compiler.get("commit") != pin):
             raise Unsupported("unsupported target compiler revision")
+        profile["captureCompiler"] = compiler
     source = Source(text, name, side, other, revision)
     graph = build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), source)
     keys = opcodes(graph)       # A hook can change the graph in place.
@@ -111,10 +112,11 @@ def project(text, name, side, compiler=None, other=None, revision=None, capture=
         if family.project:
             graph = family.project(graph, source)
     if extensions:
-        graph = families.checked_expansion(graph, function, extensions, compiler or revision)
+        graph, axioms = families.checked_expansion(graph, function, extensions, compiler or revision)
     projected = Graph(derived(graph, keys))
     projected.available_extensions = families.available_extensions()
     projected.extensions = extensions
+    projected.expansion_axioms = axioms if extensions else set()
     projected.entry_origins = entry_origins(function, projected, architecture(text))
     return function, profile, projected
 
@@ -302,7 +304,8 @@ def find(directory):
 
 def function_key(request, graphs):
     """Keep semantic inputs, excluding the original dump and its source locations."""
-    return digest(dict(request, graphs={side: content_digest(g) for side, g in graphs.items()}))
+    return digest(dict(request, checkerDeps=proof.checker_digest(),
+                       graphs={side: content_digest(g) for side, g in graphs.items()}))
 
 
 def check_unbound(path, manifest):
