@@ -606,7 +606,7 @@ EXCEPTIONS = {
     ("tests/test_float_vectors.py", "Model.test_a_poison_lane_decides_the_register_form", "c27e9bc225cf08821b5ab848"): "compare the two specified sets of observations",
     ("tests/test_float_vectors.py", "Model.test_a_poison_lane_decides_the_register_form", "50f7ea4412811af3d650809f"): "compare the two specified sets of observations",
     ("tests/test_float_vectors.py", "Import.test_pairs", "6be30deb03e7eb1e4d86fea0"): "compare the two specified sets of observations",
-    ("tests/test_float_vectors.py", "Import.test_pairs", "24b30e6ac4b2df9ff670be0f"): "vector fixture compared with the reference model",
+    ("tests/test_float_vectors.py", "Import.test_pairs", "28441d4c9aaca7d2fd65be4b"): "vector fixture compared with the reference model",
     ("tests/test_fold_regions.py", "FoldRegions.test_wrong_constant", "83e9f3ef5b669a6946b232ab"): "fixed regression for wrong constant",
     ("tests/test_fold_regions.py", "FoldRegions.test_carry_input", "12f3a55b728b3aff981457c6"): "fixed regression for carry input",
     ("tests/test_fold_regions.py", "FoldRegions.test_carry_input", "bcaf12ec6ef01768fa7f7d0b"): "fixed regression for carry input",

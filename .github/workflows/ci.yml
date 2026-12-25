@@ -168,7 +168,8 @@ jobs:
             git init -q "$llvm"
             revisions=(37a1706d0eac1774701a0a44d9fb4fa542f56fde 57ec09d1ec11c77d7bc14fa10a38539094a93e78)
             if grep -q 'test_forms\.Pinned\.' .build/part.jobs; then
-              revisions+=("$(python3 -c 'import json; print(json.load(open("docs/phase26/coverage.json"))["upstream"]["revision"])')")
+              forms_revision=$(python3 -c 'import json; print(json.load(open("docs/phase26/coverage.json"))["upstream"]["revision"])')
+              revisions+=("$forms_revision")
             fi
             for revision in "${revisions[@]}"; do
               git -C "$llvm" fetch -q --depth=1 https://github.com/lialan/llvm-project "$revision" ||

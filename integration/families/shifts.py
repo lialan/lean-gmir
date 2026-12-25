@@ -63,8 +63,9 @@ theorem verified : rewrite.Valid := by
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
   rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
   all_goals
-    simp only [Expr.eval, Pieces.eval]
-    -- Match the scaling lambda before ite_true simplifies its signed branch.
+    -- Even simp only rewrites (true = true) to True inside the signed
+    -- scaling lambda. Keep the original guard until ShiftFolds.step matches.
+    simp only [Expr.eval, Pieces.eval, -eq_self]
     try simp (disch := decide +kernel) only [↓ShiftFolds.step, chain, signedCap, selfFunnel,
       BitVec.reduceToNat, Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
     try exact Refines.refl _
