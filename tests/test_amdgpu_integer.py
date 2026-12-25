@@ -39,8 +39,8 @@ class Declarations(unittest.TestCase):
         self.assertEqual(len(names), 16)
         fp = {"G_AMDGPU_CLAMP", "G_AMDGPU_FMED3"}
         self.assertCountEqual([op.name for op in owner.operations], names | fp)
-        self.assertTrue(names.isdisjoint(families.OPERATIONS))
-        self.assertTrue(names.isdisjoint(families.listed()))
+        self.assertTrue((names | fp).isdisjoint(families.OPERATIONS))
+        self.assertTrue((names | fp).isdisjoint(families.listed()))
         self.assertEqual(families.available_extensions(), [families.dependency(NAME, CHECKED | fp)])
         for row in CASES:
             for index, ins in enumerate(row["operations"]):

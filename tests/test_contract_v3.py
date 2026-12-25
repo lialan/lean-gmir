@@ -31,6 +31,10 @@ class Contracts(unittest.TestCase):
         """C01-C05, C13. test_smin3 checks both captures with MachineVerifier."""
         models = [dict(id=NAME, version=1, modelDigest=families.model_digest(NAME),
                        operations=[OP], requiredCapabilities=["execute", "parse", "prove-local"])]
+        installed = ["G_AMDGPU_CLAMP", "G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE1",
+                     "G_AMDGPU_CVT_F32_UBYTE2", "G_AMDGPU_CVT_F32_UBYTE3", "G_AMDGPU_FFBH_U32",
+                     "G_AMDGPU_FFBL_B32", "G_AMDGPU_FMED3", "G_AMDGPU_SMED3", OP, "G_AMDGPU_UMED3"]
+        self.assertEqual(families.available_extensions(), [dict(models[0], operations=installed)])
         for source, left in ((BEFORE, []), (AFTER, models)):
             for target, right in ((BEFORE, []), (AFTER, models)):
                 case = case_of([source, target], "min16")
@@ -41,8 +45,7 @@ class Contracts(unittest.TestCase):
                 doc = schema.check(case.contract, "ComparisonContract/v3")
                 self.assertEqual(doc, explicit.contract)
                 self.assertEqual(doc["availableExtensions"], families.available_extensions())
-                self.assertEqual(doc["availableExtensions"], [dict(models[0], operations=[
-                    "G_AMDGPU_CLAMP", "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32", "G_AMDGPU_FMED3", OP])])
+                self.assertEqual(doc["availableExtensions"], [dict(models[0], operations=installed)])
                 self.assertEqual(doc["semanticExtensions"], left or right)
                 label = "target-specific" if left or right else "target-independent"
                 self.assertEqual(doc["targetCompatibility"], dict(status="same", differs=[], gaps=[], statements=label))
