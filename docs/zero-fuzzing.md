@@ -54,7 +54,7 @@ evaluation make no proposals. Paths beginning with `core/` are relative to
 | `region_float.declared`, `region_float.imported` | f | Explicit definition LLTs, homogeneous parts and checked field widths. No format search. |
 | `region_float_lanes.accepts`, `reinterprets`, `bitcast` | f, a | Use the operand and result shapes and the checked vector bit regrouping rules. |
 | `region_float_lanes.literals` | b, f | Forward only an earlier exact literal through a same-width representation change in the block. |
-| `region_float_search.FloatComposer.values`, `old_unit`, `region_float_memory_search.steps` | a, f | Match the previous definition and the full canonicalization site. `FPSim.recanon` checks the surviving fact and relation. |
+| `region_float_search.FloatComposer.values`, `old_unit`, `region_float_memory_search.recanon` | a, f | Match the previous definition and the full canonicalization site. `FPSim.recanon` checks the surviving fact and relation. |
 | `region_float_search.FloatComposer.exacts`, `number_of` | a, b, g | Compute unary constants under `FPOp.exact`. `FPOp.values_all` covers all mode readings and choice residues. |
 | `region_float.new_fold`, `recanon` | a | Reconstruct `FPSim.newConstant` and `FPSim.recanon` with their operand and frame obligations. |
 | `docs/pre-isel/benchmark.exact_fp_cause` | f | Classify the first recorded obstacle after checking evidence. No proposals or verdicts. |

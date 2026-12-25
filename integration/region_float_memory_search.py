@@ -25,6 +25,21 @@ def extends(inst):
         return False
 
 
+def recanon(planner, emit, found, mem, a, old):
+    """Reuse a canonical result while its new-side mate is still live."""
+    if a is None or a[0] not in ("canon", "canonIn") or not mem.free(target(a)):
+        return
+    x, operand = target(a), reads(a)[0]
+    for b, k, kind in mem.sites:
+        first = old((b, k))
+        if kind != "result" or shape(first) != shape(a) or target(first) != operand:
+            continue
+        for w, src, y in sorted(found):
+            if (w, src) == operand:
+                yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), mem.forget(x, old),
+                           fp=dict(rule="recanon", operand=first[-1], mate=y))
+
+
 def steps(planner, emit, found, mem, a, c, at, old):
     """The steps with a site. `a` and `c` are the next instructions of both sides, and `at` is the position of `a`.
 
@@ -42,18 +57,13 @@ def steps(planner, emit, found, mem, a, c, at, old):
             yield emit("fp", 1, 1, planner.write(found, [x], [y], [(*x, y[1])]), noted("result") if rule == "site" else kept,
                        fp=dict(rule=rule))
             # The search continues with the other steps only if this one gives no proof: an operation can have a later partner.
+        if fc:
+            # Prefer pairing two sites to consuming only the old one.
+            yield from recanon(planner, emit, found, mem, a, old)
         for b, k, kind in mem.sites:
             first = old((b, k))
             if kind == "via" and target(first) == operands[0] and is_conversion(a) and floats.folds(first, a):
                 rule, name, (w, e) = "truncate", "operand", reads(first)[0]
-            elif kind == "result" and a[0] in ("canon", "canonIn") and shape(first) == shape(a) and target(first) == operands[0]:
-                # The first result is an old register. Its mate is on the new side.
-                for w, src, y in sorted(found):
-                    if (w, src) != target(first):
-                        continue
-                    yield emit("fp", 1, 0, planner.write(found, [x], (), [(*x, y)]), kept,
-                               fp=dict(rule="recanon", operand=first[-1], mate=y))
-                continue
             elif kind == "result" and shape(first) == shape(a) and reads(first) == operands:
                 rule, name, (w, e) = "twin", "first", target(first)
             else:

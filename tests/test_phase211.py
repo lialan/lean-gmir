@@ -29,6 +29,7 @@ def corpus_inputs(root):
     by rewrite text. A common rewrite in two groups collides on creation.
     """
     jobs = history.corpus_inputs(root)
+    mixed = {}
     for name, job in list(jobs.items()):
         sides = [workloads.functions(text.decode()) for text in verdicts.sources(job, root)]
         (_, old), (_, new) = sides
@@ -37,6 +38,7 @@ def corpus_inputs(root):
         memory = {n for n in old if ":: (" in old[n] or ":: (" in new[n]}
         if not memory or memory == old.keys():
             continue
+        mixed[name] = job
         for part, names in ((name, old.keys() - memory), (name + "-memory", memory)):
             paths = []
             for side, (header, docs) in zip(("before", "after"), sides):
@@ -44,6 +46,7 @@ def corpus_inputs(root):
                 path.write_text(header + "".join(doc for n, doc in docs.items() if n in names))
                 paths.append(str(path))
             jobs[part] = dict(command=["diff", *paths, "--forward"])
+    save(root / "mixed.json", mixed)
     return jobs
 
 
@@ -383,6 +386,33 @@ class Corpus(unittest.TestCase):
         self.assertEqual(len(jobs), 87)  # Six mixed files each supply two disjoint partitions.
         for row in load(root / "summary.json").values():
             self.assertEqual(sum(row["counts"].values()), 771)
+
+        # Exercise both contracts in one invocation on the current product.
+        # Keep these repeats out of the historical totals and timing deltas.
+        source = root / "inputs"
+        mixed = load(source / "mixed.json")
+        self.assertEqual(len(mixed), 6)
+        runs = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in ("cold", "warm"):
+                folder = root / "after/mixed" / mode
+                capture(fx.ROOT, source, mixed, folder / "out", Path(tmp))
+                runs[mode] = read(source, mixed, folder / "out")
+                save(folder / "results.json", runs[mode])
+        for mode, result in runs.items():
+            self.assertEqual(result["errors"], {}, mode)
+            self.assertEqual(result["replayErrors"], {}, mode)
+            self.assertEqual(result["rejected"], {}, mode)
+            split = load(root / "after" / mode / "results.json")["functions"]
+            for name, rows in result["functions"].items():
+                parts = split[name] | split[name + "-memory"]
+                self.assertEqual({k: v["status"] for k, v in rows.items()},
+                                 {k: v["status"] for k, v in parts.items()}, (mode, name))
+        cold, warm = runs["cold"], runs["warm"]
+        self.assertGreater(cold["misses"], 0)
+        self.assertGreater(warm["hits"], 0)
+        self.assertEqual(cold["functions"], warm["functions"])
+        self.assertEqual(cold["budgets"], warm["budgets"])
 
 
 @fx.real_library_check

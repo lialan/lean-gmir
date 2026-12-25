@@ -490,11 +490,10 @@ class Planner:
                 if mem.free(x):
                     yield step("oldOnly", 1, 0, self.write(found, [x]), mem.after(a, (b, i), old))
                 return
-            # A target bitcast can copy the first canonical result. Try the
-            # source site while that result is still live, before sums commits
-            # to the copy and prunes its operand from the relation.
-            if self.old.FLOATS:
-                yield from float_sites.steps(self, step, found, mem, a, c, (b, i), old)
+            # A target copy can prune the mate needed by recanon. Leave
+            # unmatched sites until after copies that can pair their inputs.
+            if self.old.FLOATS and (c is None or not is_fp(c)):
+                yield from float_sites.recanon(self, step, found, mem, a, old)
             if c is not None and not is_site(c) and c[1] < LOCATIONS and (test := bulk.tested(c)):
                 for x in self.partner(found, 1, test[2]):
                     if alias.truth(mem, x) is True:
@@ -531,6 +530,8 @@ class Planner:
                 if more:
                     yield step("dead", 0, 0, found | {more}, mem, value=free.DEPTH, outs=[list(more)])
                 yield from both(step, found, mem, a, c, i)
+            if self.old.FLOATS:
+                yield from float_sites.steps(self, step, found, mem, a, c, (b, i), old)
             more = free.entering(mem, old, edges, lambda *x: self.related(found, *x)) if a is None and c is None else ()
             if more:
                 yield step("dead", 0, 0, found | set(more), mem, value=free.DEPTH, outs=[list(o) for o in more])
