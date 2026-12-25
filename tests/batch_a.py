@@ -232,7 +232,8 @@ def read_cases(args, expected):
         status = row["answer"].get("status")
         # integration/cli.py: a report has exit code 0 if its own status is no rejection.
         if row["code"] != (verdict.EXIT[status] if status in ("INVALID_INPUT", "UNSUPPORTED", "PATCH_CONFLICT") else 0):
-            wrong.append(f"{job}: exit code {row['code']} for the status {status}")
+            stderr = (args.outputs / job / "stderr").read_text(errors="replace").strip()
+            wrong.append(f"{job}: exit code {row['code']} for the status {status}\n{stderr[-2000:]}")
     if places.keys() != expected.keys():
         wrong.append(f"the inputs are for other cases: {sorted(places.keys() ^ expected.keys())}")
     for case in sorted(places.keys() & expected.keys()):

@@ -7,7 +7,7 @@ import resource
 import subprocess
 
 from mir import Invalid, Unsupported
-from region_graph import build_graph, flags_of, read_functions
+from region_graph import build_graph, flags_of, read_functions, verification_flags
 from region_core import contract, schema
 from region_core.graph.model import content_digest
 from worker import HEADER
@@ -102,7 +102,8 @@ def program(function):
 
 def same_function(yaml_text, frame_text, name):
     left, right = read_functions(yaml_text).get(name), read_functions(frame_text).get(name)
-    return left is not None and right is not None and program(left) == program(right)
+    return (left is not None and right is not None and verification_flags(left) == verification_flags(right)
+            and program(left) == program(right))
 
 
 def pair_check(before, after, log, name, *, first=None, last=None, passes=None, occurrence=0):

@@ -97,6 +97,7 @@ class Production(unittest.TestCase):
             manifest, = region_replay.strict(out)["manifests"]
             self.assertEqual(manifest["function"]["status"], "PROVED")
             self.assertEqual(manifest["semanticProfile"], "gmir-to-machine-v1")
+        self.check_pass_properties(self.root / "pass")
         dump = subprocess.run([fx.LLC, *ARGS, "-print-after=instruction-select", INPUT, "-o", os.devnull],
                               text=True, capture_output=True, check=True).stderr
         self.assertEqual(gisel.dump_functions(dump)["sum"][1], gisel.SELECTED_STAGE)
@@ -108,6 +109,34 @@ class Production(unittest.TestCase):
         run = gmir("diff", before, after, "--diff-only", "--output", self.root / "diff")
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("incompatible targets", run.stderr + run.stdout)
+
+    def check_pass_properties(self, out):
+        import region_capture
+
+        path, = (out / "evidence").iterdir()
+        capture = read(path / "capture.json")
+        yaml = region_capture.fetch(path, capture["snapshots"]["base.after"]["sha256"])
+        log = region_capture.fetch(path, capture["pairing"]["log"])
+        pair, = region_capture.instances(region_capture.frames(log))
+        after = pair["after"]
+        self.assertTrue(region_capture.same_function(yaml, after, "sum"))
+        for prop, key in (("FailsVerification", "failsVerification"), ("NoVRegs", "noVRegs")):
+            with self.subTest(prop=prop):
+                invalid = re.sub(rf"^{key}: +false$", f"{key}: true", yaml, flags=re.M)
+                self.assertFalse(region_capture.same_function(invalid, after, "sum"))
+                with self.assertRaisesRegex(ValueError, "unsupported stage"):
+                    _selected.project(invalid, "sum", "new", None)
+                changed, count = re.subn(r"^# Machine code for function sum: .+$", lambda m: m[0] + ", " + prop,
+                                         after, flags=re.M)
+                self.assertEqual(count, 1)
+                self.assertFalse(region_capture.same_function(yaml, changed, "sum"))
+                sha = region_capture.store(out, log.replace(after, changed).encode())
+                edit(path, "capture.json", lambda d: d["pairing"].update(log=sha))
+                reseal(path)
+                manifest = digest(read(path / "manifest.json"))
+                edit(out, "run.json", lambda d: d["manifests"][0].update(sha256=manifest))
+                with self.assertRaisesRegex(proof.Rejected, r"capture\.pairCheck"):
+                    region_replay.strict(out)
 
     def test_inactive(self):
         after = self.selected.replace(RETURN, "$vgpr2 = V_WRITELANE_B32 0, 7, $vgpr2\n    " + RETURN)

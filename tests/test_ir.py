@@ -39,17 +39,26 @@ body: |
 
 class Translation(unittest.TestCase):
     def test_stride(self):
+        self.check_stride(IR, DUMP, [(12, "PROVED"), (16, "REFUTED")])
+
+    def test_decimal_width_stride(self):
+        layout = "e-i064:64"
+        source = f'target datalayout = "{layout}"\n' + IR.replace("i32,", "{i8, i64},").replace("i64 3", "i64 1")
+        self.check_stride(source, DUMP.replace("e-i64:64", layout), [(12, "REFUTED"), (16, "PROVED")])
+
+    def check_stride(self, ir_text, mir_text, cases):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             source, dump = d/"test.ll", d/"test.mir"
-            source.write_text(IR)
-            for offset, expected in [(12, "PROVED"), (16, "REFUTED")]:
-                dump.write_text(DUMP.replace("i64 12", f"i64 {offset}"))
+            source.write_text(ir_text)
+            for offset, expected in cases:
+                dump.write_text(mir_text.replace("i64 12", f"i64 {offset}"))
                 result = subprocess.check_output([gisel.BIN, "validate", source, dump,
                                                   "--output", d/expected])
                 self.assertEqual(json.loads(result)["counts"], {expected: 1})
                 item = json.loads((d/expected/"report.json").read_text())["functions"]["addresses"]
                 for key in ("forward", "reverse"):
+                    self.assertEqual(item[key]["status"], expected)
                     self.assertEqual(item[key]["replay"], "ACCEPTED")
 
     def test_vector_index_width(self):
@@ -72,6 +81,11 @@ RET_ReallyLR implicit $w0"""
         source = IR.replace("i32,", "{i8, [3 x i64]},").replace("i64 3", "i64 1, i32 1, i64 -1")
         definition = ir.definitions(source)["addresses"]
         self.assertIn("i64 32", ir.reference(definition, signature, target))
+        override = dict(target, layout="e-i64:32-i0064:064:128")
+        self.assertIn("i64 32", ir.reference(definition, signature, override))
+        for layout in ("e-i064:64:32", "e-i064:256", "e-a0:128"):
+            with self.subTest(layout=layout), self.assertRaises(gisel.Unsupported):
+                ir.reference(definition, signature, dict(target, layout=layout))
         for mutation in [source.replace("i32 1", "i32 2"), source.replace("i64 -1", "i64 %oops"),
                          source.replace("i64 1", "i64 undef"), source.replace("ptr> %p)", "ptr> %p, i32 %x)")]:
             with self.assertRaises(gisel.Unsupported):

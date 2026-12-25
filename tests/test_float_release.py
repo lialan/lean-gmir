@@ -90,6 +90,9 @@ class Production(unittest.TestCase):
             performance.measure(root, small, out / "perf")
             new = out / "corpus"
             measure.corpus(SimpleNamespace(checkout=fx.ROOT, out=new, corpus=corpus, only=None, jobs=4, replay=True))
+            for name in frozen["pairs"]:
+                if not (new / name / "report.json").is_file():
+                    print(name, (new / f"{name}.log").read_text(errors="replace")[-2000:], flush=True)
             failed = report.corpus(SimpleNamespace(old=old, new=new, inputs=corpus, check=True, csv=out / "changes.csv"))
             totals = {k: results.denominators(corpus, report.load(p)[1]) for k, p in (("before", old), ("after", new))}
             (out / "denominators.json").write_text(json.dumps(totals, indent=2))

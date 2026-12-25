@@ -90,7 +90,7 @@ def decode(lines, selected):
 def project(text, name, side, compiler):
     from region_core import schema
     from region_core.canon import require, digest, sha256
-    from region_graph import build_profile, flags_of, read_functions
+    from region_graph import build_profile, flags_of, read_functions, verification_flags
     from target import byte_order
 
     function = read_functions(text).get(name)
@@ -120,7 +120,8 @@ def project(text, name, side, compiler):
     require(sep and re.fullmatch(r" *\|\n(?: +[^\n]*\n|\n)+\.\.\.\s*", body), "unsupported MIR body")
     for key, v in flags.items():
         require(re.findall(rf"^{key}: +(.+?) *$", head, re.M) == [str(v).lower()], "ambiguous stage " + key)
-    require(not re.search(r"^(?:noVRegs|failsVerification|  (?:isWholeWaveFunction|hasInitWholeWave)): +true", head, re.M),
+    require(not any(verification_flags(function)) and
+            not re.search(r"^  (?:isWholeWaveFunction|hasInitWholeWave): +true", head, re.M),
             "unsupported stage or whole-wave mode")
     lines = [s.strip() for s in body.splitlines()[1:] if s.strip() and s.strip() != "..."]
     decoded = decode(lines, selected)

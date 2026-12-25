@@ -764,6 +764,14 @@ def flags_of(function):
                 selected="Selected" in names, failedISel="FailedISel" in names)
 
 
+def verification_flags(function):
+    """Read the selected adapter's rejection flags separately from the five stage fields."""
+    props = function.get("properties", ())
+    if isinstance(props, dict):
+        return props.get("failsVerification", "false") != "false", props.get("noVRegs", "false") != "false"
+    return "FailsVerification" in props, "NoVRegs" in props
+
+
 def representation(function, *, selected=False):
     try:
         return profiles.representation(flags_of(function), selected=selected)

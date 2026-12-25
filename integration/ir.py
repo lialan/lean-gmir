@@ -106,11 +106,21 @@ def reference(definition, signature, target):
     for part in target["layout"].split("-"):
         if part.startswith(("p:", "p0:")):
             check(re.fullmatch(r"p0?:64:64(?::64(?::64)?)?", part), "unsupported p0 layout")
-        if part.startswith("a:"):
+        if part.startswith("a"):
+            # LLVM also accepts a legacy zero size before the first colon.
             check(part.startswith("a:0:"), "unsupported aggregate alignment")
-        if m := re.fullmatch(r"(i8|i16|i32|i64):(\d+)(?::\d+)?", part):
-            check(int(m[2]) in (8,16,32,64,128), "unsupported integer alignment")
-            alignments[m[1]] = int(m[2])//8
+        if part.startswith("i"):
+            # DataLayout indexes primitive specs by decimal bit width, including leading zeros.
+            m = re.fullmatch(r"i0*([0-9]{1,8}):0*([0-9]{1,5})(?::0*([0-9]{1,5}))?", part)
+            check(m, "invalid integer layout")
+            width, abi_bits, pref_bits = int(m[1]), int(m[2]), int(m[3] or m[2])
+            check(0 < width < (1 << 24), "invalid integer width")
+            check(all(8 <= n < (1 << 16) and n & (n - 1) == 0 for n in (abi_bits, pref_bits))
+                  and pref_bits >= abi_bits and (width != 8 or abi_bits == 8), "invalid integer alignment")
+            ty = f"i{width}"
+            if ty in alignments:
+                check(abi_bits in (8, 16, 32, 64, 128), "unsupported integer alignment")
+                alignments[ty] = abi_bits // 8
 
     ret, args, lines = definition
     check(re.fullmatch(TY, ret) and lines, "unsupported return type")
