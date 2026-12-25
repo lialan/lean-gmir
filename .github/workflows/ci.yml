@@ -1,9 +1,9 @@
-# The complete test matrix on GitHub-hosted machines. Pull requests from forks get no secret and no write access.
+# Run the complete test matrix on GitHub-hosted machines.
+# Pushes to main start it automatically. Manual runs are also available.
 name: Lean GMIR
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
