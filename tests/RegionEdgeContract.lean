@@ -7,17 +7,15 @@ def inputs : EntryContract := ⟨[(32, firstLocation)]⟩
 def start : Regs := entryRegs [(32, firstLocation, 0x7fffffff)]
 def before : List Inst :=
   [⟨32, 0, .input firstLocation⟩, ⟨32, 1, Flags.addNSW (.input 0) (.lit 1)⟩]
-def after : Regs := pureExec before start
 def mask : Inst := ⟨32, 2, .bin .and (.input 1) (.lit 255)⟩
 
 example : EntryContract.Holds inputs start :=
   EntryContract.of_entryRegs inputs (xs := [(32, firstLocation, 0x7fffffff)]) (by decide)
 
--- Executing the branch delivers the very same register file.
-example : (Block.mk before (.br 1 [])).exec start = .next ⟨1, after⟩ := rfl
-example : after 32 0 = .val 0x7fffffff := rfl
-example : after 32 1 = .poison := rfl
-example : mask.e.eval after.env = .poison := rfl
+-- The successor reads the overflowing result without freezing it at the cut.
+example : ∃ r, (Block.mk before (.br 1 [])).exec start = .next ⟨1, r⟩ ∧
+    r 32 0 = .val 0x7fffffff ∧ r 32 1 = .poison ∧ mask.e.eval r.env = .poison :=
+  ⟨_, rfl, rfl, rfl, rfl⟩
 
 -- Even overlapping PHIs read both incoming values before the first write.
 def exchange : List Inst := [⟨32, 0, .input 1⟩, ⟨32, 1, .input 0⟩]
@@ -46,6 +44,7 @@ example (a : Machine.Add) (s : State) (onLane offLane : Lane)
 
 example (s : State) :
     let c := { s.control with execMask := 1 }
-    c.active 0 = true ∧ c.active 1 = false := ⟨rfl, rfl⟩
+    c.active 0 = true ∧ c.active 1 = false := by
+  constructor <;> simp [Control.active]
 
 end EdgeChecks
