@@ -1,0 +1,208 @@
+"""CI collection, immutable evidence reading and reconciliation of Pre-ISel verification."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import sys
+
+import preisel as bench
+from preisel import HERE, ROOT, SIDES, sha
+from region_core import schema
+
+sys.path.insert(0, str(ROOT / "tests"))
+import verdicts
+
+DECISIONS = ("PROVED", "REFUTED")
+OPTIONS = ["--forward", "--semantic-profile", "gmir-v1", "--kernel-only", "--no-cache"]
+SHARDS = 16
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+
+
+def partition(rows, part):
+    if not 0 <= part < SHARDS:
+        raise ValueError("invalid partition")
+    return {str(k): rows[k] for k in range(part, len(rows), SHARDS)}
+
+
+def produce(folder, part):
+    """One process per function. Neither costs nor answers are apportioned across a module."""
+    ledger, rows = bench.load()
+    subset = partition(rows, part)
+    toolchain = bench.capture.toolchain(os.environ["GMIR_LLC"], os.environ["GMIR_IR_TOOLS"])
+    raw, inputs = folder / "raw", folder / "inputs"
+    raw.mkdir(parents=True)
+    inputs.mkdir()
+    current = bench.product()
+    save(folder / "identity.json", dict(revision=os.environ.get("GITHUB_SHA"), run=os.environ.get("GITHUB_RUN_ID"),
+                                       product=current, baseline=current == ledger["product"], tools=toolchain))
+    jobs = {}
+    captures = bench.unpack(HERE / "captures.json.xz")
+    for k, (meta, name, texts) in enumerate(bench.pairs(captures)):
+        key = str(k)
+        if key not in subset:
+            continue
+        row = subset[key]
+        if (meta["source"] != row["source"] or name != row["function"] or meta["stage"] != row["stage"]
+                or [sha(t.encode()) if t else None for t in texts] != row["inputSHA256"]):
+            raise ValueError("unbound inputs for " + row["id"])
+        paths = [f"{key}.{side}.mir" for side in SIDES]
+        for path, text in zip(paths, texts, strict=True):
+            (inputs / path).write_text(text)
+        jobs[key] = dict(command=["diff", *paths, *OPTIONS])
+    if jobs.keys() != subset.keys():
+        raise ValueError("missing inputs")
+    save(inputs / "jobs.json", jobs)
+    commands = verdicts.plan(jobs, inputs, True)
+    for name, command in commands.items():
+        command["argv"] = ["/usr/bin/time", "-q", "-f", "%e %M", "-o", str(raw / (name + ".cost")), *command["argv"]]
+    env = dict(os.environ, GMIR_COMPOSERS="1")
+    for key in ("GMIR_TEST_LIBRARY_CACHE", "GMIR_TEST_LIBRARY_CACHE_REPLAY", "GMIR_CACHE", "GMIR_CHUNK_CACHE"):
+        env.pop(key, None)
+    verdicts.capture_commands(ROOT, commands, raw, 2, env)
+
+
+def validate_claim(row, result, where):
+    """Additional contract checks after verdicts.faults binds the two files, report and replay."""
+    status = result["status"]
+    claim = result.get("function") or {}
+    if (row["group"] in ("invalid", "noncomparable") or "ordered effect" in row["exclusions"]
+            or result["scope"] != "Function" or claim["status"] != status or not claim["theorem"]
+            or result["direction"] != "new_refines_old" or row.get("expected") not in (None, status)):
+        raise ValueError("unexpected function claim")
+    entry, = verdicts.load(where / "out/run.json")["manifests"]
+    contract = verdicts.load(where / "out" / entry["path"] / "contract.json")
+    schema.check(contract, "ComparisonContract/v3")
+    if (verdicts.digest(contract) != result["contractHash"] or contract["direction"] != result["direction"]
+            or contract["semanticProfile"] not in ("gmir-v1", "gmir-v1+sequential-memory-v3")
+            or contract["entryPolicy"] != "gmir-entry-v2" or contract["executionScope"] != "single-wave"):
+        raise ValueError("unexpected comparison contract")
+    for key, side, endpoint in (("old", "before", "source"), ("new", "after", "target")):
+        machine = contract["machines"][key]
+        if contract[endpoint]["representation"]["stage"] != row[side]["representation"]:
+            raise ValueError("unexpected representation")
+        if row["population"] != "history" and (machine["targetId"] != "amdgcn-amd-amdhsa/gfx1250"
+                or machine["waveSize"] != 32 or machine["modelPin"] != bench.capture.PIN):
+            raise ValueError("unexpected target")
+    if contract.get("memory", {}).get("accesses", "none") != "none" and (
+            contract["memory"]["interference"] != "no-other-agent"
+            or "memory-interference:no-other-agent" not in result["assumptions"]):
+        raise ValueError("missing sequential interference assumption")
+
+
+def result_of(row, where, inputs):
+    done = verdicts.finished(where)
+    replay = verdicts.finished(where.with_name(where.name + ".replay"))
+    answer = verdicts.answered("diff", done, where, [])
+    faults = verdicts.faults("diff", where, answer, replay, inputs)
+    if faults:
+        raise ValueError(", ".join(faults))
+    replayed = verdicts.last(replay)
+    if replay.returncode and (replay.returncode != 1 or replayed.get("diagnostic") != "REPLAY_REJECTED"):
+        raise ValueError("unexpected replay failure")
+    if done.returncode:
+        if (done.returncode not in (2, 3) or answer.get("status") != {2: "INVALID_INPUT", 3: "UNSUPPORTED"}[done.returncode]
+                or not answer.get("reason") or answer.get("functions")):
+            raise ValueError(f"diff exit {done.returncode}: " + (done.stderr or done.stdout)[:500])
+        if replayed.get("diagnostic") != "REPLAY_REJECTED" or not replay.returncode:
+            raise ValueError("accepted replay of rejected input")
+        result = answer
+    else:
+        if set(answer["functions"]) != {row["function"]}:
+            raise ValueError("wrong function table")
+        result = answer["functions"][row["function"]]
+    status = result["status"]
+    if status in DECISIONS:
+        validate_claim(row, result, where)
+    elif status not in ("UNKNOWN", "UNSUPPORTED", "INVALID_INPUT", "NO_COMPARABLE_GMIR",
+                        "NO_GMIR_CHANGE", "REGIONS_PROVED", "REGIONS_REFUTED"):
+        raise ValueError("unexpected verdict " + status)
+    reason = result.get("reason") or (result.get("function") or {}).get("reason")
+    if not reason and result.get("gaps"):
+        reason = result["gaps"][0]["name"]
+    if not reason and status not in DECISIONS:
+        reason = {"NO_GMIR_CHANGE": "no GMIR change", "NO_COMPARABLE_GMIR": "no comparable GMIR",
+                  "REGIONS_PROVED": "no function composition", "REGIONS_REFUTED": "no reachable function witness"}.get(status)
+        if not reason:
+            raise ValueError("missing blocking reason")
+    return dict(verdict=status, scope=result.get("scope"), firstBlocker=None if status in DECISIONS else reason,
+                diagnostic=reason or result.get("basis"), assumptions=result.get("assumptions", []),
+                contractHash=result.get("contractHash"), direction=result.get("direction"),
+                replay=replayed.get("status") or replayed.get("diagnostic"), replayReason=replayed.get("reason"),
+                replayExit=replay.returncode, exit=done.returncode)
+
+
+def read(folder, part):
+    _, rows = bench.load()
+    raw, inputs = folder / "raw", folder / "inputs"
+    output = {}
+    for key, row in partition(rows, part).items():
+        measured = dict(id=row["id"], evidence=f"{part}/raw/{key}")
+        try:
+            for suffix, prefix in (("", "verify"), (".replay", "replay")):
+                elapsed, peak = (raw / (key + suffix + ".cost")).read_text().split()
+                measured[prefix + "Ms"] = round(float(elapsed) * 1000)
+                measured[prefix + "PeakKiB"] = int(peak)
+                if measured[prefix + "Ms"] < 0 or int(peak) <= 0:
+                    raise ValueError("invalid resource measurement")
+            texts = [(inputs / f"{key}.{s}.mir").read_bytes() for s in SIDES]
+            if [sha(t) if t else None for t in texts] != row["inputSHA256"]:
+                raise ValueError("input changed")
+            measured.update(result_of(row, raw / key, texts))
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            measured.update(verdict="TOOL_ERROR", firstBlocker=str(exc), diagnostic=type(exc).__name__)
+        output[key] = measured
+    save(folder / f"part-{part}.json", dict(identity=verdicts.load(folder / "identity.json"), results=output))
+
+
+def summarize(rows, denominators):
+    summary = {}
+    for pop, expected in denominators.items():
+        members = [r for r in rows if r["population"] in (("llvm", "kernels") if pop == "gfx1250" else (pop,))]
+        changed = [r for r in members if r["group"] == "changed"]
+        table = dict(groups={g: Counter(r["verdict"] for r in members if r["group"] == g) for g in bench.GROUPS})
+        for key in ("unfiltered", *bench.SCOPES):
+            counted = [r for r in changed if key == "unfiltered" or key in r["scopes"]]
+            if len(counted) != expected[key]:
+                raise ValueError("denominator changed")
+            n = sum(r["verdict"] in DECISIONS and r["scope"] == "Function" and r["replay"] == "ACCEPTED"
+                    for r in counted)
+            table[key] = dict(decisions=n, denominator=len(counted), rate=n / len(counted) if counted else None)
+        summary[pop] = table
+    return summary
+
+
+def merge(folder):
+    ledger, rows = bench.load()
+    identity = None
+    for part in range(SHARDS):
+        data = verdicts.load(folder / f"part-{part}.json")
+        if not data or not data["identity"] or identity and identity != data["identity"]:
+            raise ValueError(f"missing partition or inconsistent product {part}")
+        identity = data["identity"]
+        subset = partition(rows, part)
+        if subset.keys() != data["results"].keys():
+            raise ValueError(f"incomplete partition {part}")
+        for key, row in subset.items():
+            result = data["results"][key]
+            if result["id"] != row["id"]:
+                raise ValueError(f"wrong row {key}")
+            row.update(result)
+    with (folder / "functions.jsonl").open("w") as stream:
+        for row in rows:
+            print(json.dumps(row, separators=(",", ":")), file=stream)
+    save(folder / "summary.json", dict(identity=identity, stageBase=ledger["stageBase"],
+                                       populations=summarize(rows, ledger["denominators"])))
+    errors = [r["id"] for r in rows if r["verdict"] == "TOOL_ERROR"]
+    if errors:
+        raise SystemExit(f"{len(errors)} tool or evidence failures: {errors[:10]}")
+
+
+if __name__ == "__main__":
+    action, directory, *args = sys.argv[1:]
+    if action == "merge":
+        merge(Path(directory))
+    else:
+        {"produce": produce, "read": read}[action](Path(directory).resolve(), int(args[0]))

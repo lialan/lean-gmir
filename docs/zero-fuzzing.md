@@ -737,3 +737,12 @@ The new tests use named MIR regressions and Lean proofs for parallel PHIs, overf
 | `families._expansion.instructions`, `obligation` | f, a | Follow the ordered read and temporary indices. The kernel checks the actual generic code against the target value on the original reads. |
 
 The independent checks are general signed integer, poison and repeated-choice theorems and named MIR regressions.
+
+## Pre-ISel verification
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `preisel.requests`, `freeze`, `collect`, `compiler`, `machine` | f | Read the pinned pass boundaries and record both compiler outputs and verifier diagnostics on the original source. |
+| `preisel.historical`, `archives`, `split`, `pairs` | f | Bind supplied bytes to the existing ledgers and enumerate all named MachineFunctions. |
+| `preisel.facts`, `group`, `scope`, `inventory`, `denominators`, `load` | f | Index printed operands, effects, control flow, representations and identities independently of proof success. |
+| `benchmark.partition`, `produce`, `result_of`, `validate_claim`, `read`, `summarize`, `merge` | f | Submit every frozen pair once to the unified pipeline, bind the recorded evidence to strict replay and count the decisions. Expectations never guide discovery. |

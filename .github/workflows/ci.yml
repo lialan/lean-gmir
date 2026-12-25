@@ -278,3 +278,64 @@ jobs:
           name: phase29-${{ github.run_id }}-${{ github.run_attempt }}
           path: .build/phase29-ci/
           if-no-files-found: error
+
+  pre-isel:
+    needs: [llvm, lean]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    env:
+      PART: ${{ matrix.part }}
+      GMIR_TEST_JOBS: 2
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/prepare
+      - name: Measure each complete function and independently replay its evidence
+        run: python3.13 -B -S docs/pre-isel/benchmark.py produce .build/pre-isel "$PART"
+      - name: Bind results to the frozen inputs and replay reports
+        run: python3.13 -B -S docs/pre-isel/benchmark.py read .build/pre-isel "$PART"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pre-isel-part-${{ matrix.part }}
+          path: .build/pre-isel/part-*.json
+          if-no-files-found: error
+          retention-days: 2
+      - name: Preserve raw benchmark output
+        if: always()
+        run: tar --zstd -cf raw.tar.zst -C .build/pre-isel inputs raw identity.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pre-isel-raw-${{ matrix.part }}
+          path: raw.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  pre-isel-table:
+    needs: pre-isel
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pre-isel-part-*
+          path: table
+          merge-multiple: true
+      - run: python3.13 -B -S docs/pre-isel/benchmark.py merge table
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pre-isel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            table/functions.jsonl
+            table/summary.json
+          if-no-files-found: error
+          retention-days: 90

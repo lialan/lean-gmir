@@ -1,0 +1,219 @@
+{
+  "schema": "PreISelBenchmark/v1",
+  "stageBase": "faded12fe4f2ccd8439f9463619d4c1fb6f3ca89",
+  "assignmentSHA256": "aa5eed90235e6573fa23310bbc0fdfa6f81d76af5980ab31b4f35123e1709222",
+  "product": {
+    "checkerFilesSHA256": "4200ec81da08fdc1a6a6a3b5f569f0da4be65a24547bd87a5ec1745b047ad77c",
+    "searchSHA256": "25cbbd0311ff84d39228ac9e82da90417055eaa6ec11ea13973f4fe1a1d4bb43"
+  },
+  "llvm": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+  "compiler": {
+    "llc": {
+      "sha256": "988688efbab861d2fed090698b3e62400f46588fd431d6565ec256272959839a",
+      "vcsHeaderSHA256": "fcc56e20097fbef06e4cf7d1f588b318b37a69c9fe0021385dd70d1825e4051d",
+      "version": "24.0.0git"
+    },
+    "llvm-as": {
+      "sha256": "f84eeadb5330b0675a955fec084267471a5cb946c4f1c5b956a9015ccd36a1ff",
+      "vcsHeaderSHA256": "af00575d044f1da9fe0a23f11d3c456d4e589bf57996d1333b558bfdee69e212",
+      "version": "24.0.0git"
+    },
+    "llvm-dis": {
+      "sha256": "0de465190b9eb3e7ef964ebdd05a87a864e1d9bb154f8d1ace752be72765a64d",
+      "vcsHeaderSHA256": "af00575d044f1da9fe0a23f11d3c456d4e589bf57996d1333b558bfdee69e212",
+      "version": "24.0.0git"
+    }
+  },
+  "lean": "4.37.0",
+  "references": {
+    "lean-rj-arith": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+    "lean-rj-isa": "df48e50f28ea5918a2f0ab9ca2ba85c1d7ee62c5"
+  },
+  "target": [
+    "-mtriple=amdgcn-amd-amdhsa",
+    "-mcpu=gfx1250",
+    "-mattr=+wavefrontsize32"
+  ],
+  "contract": {
+    "schema": "ComparisonContract/v3",
+    "profile": "gmir-v1",
+    "direction": "new_refines_old",
+    "entry": "gmir-entry-v2",
+    "memory": "no-other-agent"
+  },
+  "files": {
+    "docs/pre-isel/captures.json.xz": "90948c65c47f37e819281281657806786a1d6511fd567131aaa52f61eada0fc9",
+    "docs/pre-isel/history.json.xz": "acc1e1772a25e72bd78ed8f99801849cdbb4074744d06751b942c65177187bdf",
+    "docs/pre-isel/functions.json.xz": "a4c4b0c438cf3cc4544748c2cf9df744975a0244960cf9d7f9c30ad739217034",
+    "docs/pre-isel/kernels.ll": "00586851f6d417b8c0c23a5fdcc47bd077732c9859eb8f878a451f5b9ffa758c",
+    "tests/gmir/fixtures/corpus5.tar.xz": "83a1744d20120b9aa6d622bb8260c3d12c8bb06b3119c58b62b7725142e12486",
+    "docs/gfx1250/cases.json": "1e4cc977e42b6f81ab9079aae85b5ad3ca64f18518f8d34e79593f1d8f4d783f",
+    "docs/gfx1250/snapshots.tar.xz": "262722ebfeaca88986f70fd68117c4d7317d0af5edefb090444eb387e5d5c950",
+    "docs/gfx1250/adaptations.patch": "a46dfea33dd0835f48757b589fb8d702e2b8c00891a65a37ed433cad5adc00ca"
+  },
+  "functions": 5216,
+  "denominators": {
+    "gfx1250": {
+      "total": 4272,
+      "groups": {
+        "changed": 3071,
+        "unchanged": 1137,
+        "invalid": 6,
+        "noncomparable": 58
+      },
+      "unfiltered": 3071,
+      "integer": 1640,
+      "fixed-vector": 1192,
+      "exact-fp": 499,
+      "ordinary-memory-pointer": 755
+    },
+    "history": {
+      "total": 771,
+      "groups": {
+        "changed": 516,
+        "unchanged": 254,
+        "invalid": 0,
+        "noncomparable": 1
+      },
+      "unfiltered": 516,
+      "integer": 234,
+      "fixed-vector": 124,
+      "exact-fp": 165,
+      "ordinary-memory-pointer": 109
+    },
+    "kernels": {
+      "total": 15,
+      "groups": {
+        "changed": 12,
+        "unchanged": 3,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 12,
+      "integer": 0,
+      "fixed-vector": 12,
+      "exact-fp": 4,
+      "ordinary-memory-pointer": 12
+    },
+    "llvm": {
+      "total": 4257,
+      "groups": {
+        "changed": 3059,
+        "unchanged": 1134,
+        "invalid": 6,
+        "noncomparable": 58
+      },
+      "unfiltered": 3059,
+      "integer": 1640,
+      "fixed-vector": 1180,
+      "exact-fp": 495,
+      "ordinary-memory-pointer": 743
+    },
+    "opcode-cases": {
+      "total": 78,
+      "groups": {
+        "changed": 72,
+        "unchanged": 0,
+        "invalid": 0,
+        "noncomparable": 6
+      },
+      "unfiltered": 72,
+      "integer": 60,
+      "fixed-vector": 9,
+      "exact-fp": 12,
+      "ordinary-memory-pointer": 0
+    },
+    "opcode-companions": {
+      "total": 4,
+      "groups": {
+        "changed": 4,
+        "unchanged": 0,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 4,
+      "integer": 1,
+      "fixed-vector": 0,
+      "exact-fp": 3,
+      "ordinary-memory-pointer": 0
+    },
+    "opcode-misses": {
+      "total": 2,
+      "groups": {
+        "changed": 2,
+        "unchanged": 0,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 2,
+      "integer": 0,
+      "fixed-vector": 0,
+      "exact-fp": 2,
+      "ordinary-memory-pointer": 0
+    },
+    "opcode-upstream": {
+      "total": 89,
+      "groups": {
+        "changed": 61,
+        "unchanged": 28,
+        "invalid": 0,
+        "noncomparable": 0
+      },
+      "unfiltered": 61,
+      "integer": 47,
+      "fixed-vector": 10,
+      "exact-fp": 14,
+      "ordinary-memory-pointer": 0
+    }
+  },
+  "primary": [
+    "llvm",
+    "kernels"
+  ],
+  "targetPercent": {
+    "integer": 98,
+    "fixed-vector": 95,
+    "exact-fp": 90,
+    "ordinary-memory-pointer": 90
+  },
+  "retained": {
+    "llvm/legalize-store/legalizer/test_store_global_v4s8_align1": "PROVED",
+    "llvm/legalize-store/legalizer/test_store_global_v4s8_align2": "PROVED",
+    "llvm/legalize-store/legalizer/test_store_global_v4s8_align4": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/shl_and_positive_control": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_1": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_2": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_and_3": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_or_1": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_or_2": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_or_3": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/sshlsat_xor": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_1": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_2": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_and_3": "REFUTED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_or_1": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_or_2": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_or_3": "PROVED",
+    "history/combine-shift-of-shifted-logic-shlsat/amdgpu-prelegalizer-combiner/ushlsat_xor": "REFUTED"
+  },
+  "expectedClassifications": "docs/pre-isel/functions.json.xz",
+  "opcodeExpectations": "docs/gfx1250/cases.json",
+  "measurement": "CI pending",
+  "stages": {
+    "A": "NOT RUN",
+    "Bint": "NOT RUN",
+    "Bvec": "NOT RUN",
+    "21-B": "NOT RUN",
+    "21-C": "NOT RUN",
+    "21-Ubyte": "NOT RUN",
+    "21-Med3": "NOT RUN",
+    "C": "NOT RUN",
+    "Dfp": "NOT RUN",
+    "Dround": "NOT RUN",
+    "E": "NOT RUN",
+    "F": "NOT RUN",
+    "G": "NOT RUN",
+    "Close": "NOT RUN",
+    "H": "NOT RUN"
+  }
+}

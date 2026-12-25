@@ -62,7 +62,10 @@ class Inventory(unittest.TestCase):
     def test_there_is_one_inventory(self):
         self.assertEqual(len(self.rows), len(self.doc["opcodes"]))
         others = [p for p in (ROOT / "docs").rglob("*coverage*.json") if p != INVENTORY]
-        self.assertEqual(others, [])
+        self.assertEqual(others, [ROOT / "docs/pre-isel/coverage.json"])
+        benchmark = json.loads(others[0].read_bytes())
+        self.assertEqual(benchmark["schema"], "PreISelBenchmark/v1")
+        self.assertNotIn("opcodes", benchmark)
 
     def test_each_entry_has_each_field(self):
         for name, row in self.rows.items():
