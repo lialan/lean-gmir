@@ -1,5 +1,5 @@
 """Instance records: the link from one certificate to one place in the code."""
-from . import schema, statement
+from . import profiles, schema, statement
 from .canon import digest
 from .evidence import region_hash
 
@@ -15,6 +15,7 @@ def record(region, dag, contract, *, checker_deps, search_deps, raw, rewrite, st
            failure=None):
     row = dict(
         statementKey=statement.statement_key(dag, contract["direction"], contract["conclusion"], checker_deps),
+        semanticExtensions=profiles.local_extensions(region),
         contractHash=region["contractHash"], graphs=region["control"]["graphs"], regionId=region["id"],
         regionHash=region_hash(region), dag=dag, inputs=region["entry"]["inputs"],
         outputs=region["exits"][0]["outputs"], frame=region["frame"],

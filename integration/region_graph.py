@@ -799,8 +799,7 @@ def resolve_extensions(function, profile):
                 not set(ext.features).issubset(profile.get("features", ())) or
                 not set(ext.capabilities).issubset(profile.get("capabilities", ()))):
             raise Unsupported(f"{name}: required target capability unavailable")
-        result.append(dict(id=name, version=ext.version, modelDigest=families.model_digest(name),
-                           requiredCapabilities=list(ext.capabilities), operations=sorted(operations)))
+        result.append(families.dependency(name, operations))
     return result
 
 
@@ -818,13 +817,14 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, so
 def opcodes(graph):
     """The argument `keys` of `derived` for the hooks `project`: MIR instruction -> an opcode of its parts after the hooks `lower`.
 
-    It is COPY or phi only if each part is one. `derived` already examined the COPYs that the hooks `lower` made.
+    Retain the original target opcode even when every part now uses a generic opcode.
+    Otherwise it is COPY or phi only if each part is one.
     """
     keys = {}
     for ins in graph["instrs"]:
         name, key = region_vector.owner(ins["id"]), ins["opKey"].split(" ")[0]
         if keys.get(name, "COPY") in ("COPY", "phi"):
-            keys[name] = key
+            keys[name] = ins.get("semanticOrigin", {}).get("opcode", key)
     return keys
 
 
@@ -842,6 +842,24 @@ def derived(graph, keys):
         runs = [name for name, _ in itertools.groupby(map(region_vector.owner, block["instrs"]))]
         if len(set(runs)) != len(runs) or any(x not in keys or x.partition("/")[0] != block["id"] for x in runs):
             raise Unsupported("a family instruction without its MIR instruction in " + block["id"])
+    # Reattach from the pre-hook owner map. Hooks can replace nodes, drop their
+    # printed origins or emit multiple nodes for one original instruction.
+    targets = {name: op for name, op in keys.items() if families.target_family(op)}
+    if targets:
+        seen = set()
+        for ins in graph["instrs"]:
+            name = region_vector.owner(ins["id"])
+            if name not in targets:
+                continue
+            seen.add(name)
+            op = targets[name]
+            if families.target_operation(op):
+                model = families.dependency(families.target_family(op).extension.name, [op])
+                ins["semanticOrigin"] = dict(instruction=name, opcode=op, model=model)
+            elif ins["opKey"].split(" ")[0] != op or not ins["effects"]:
+                raise Unsupported("unmodeled-target-opcode: " + op)
+        if targets.keys() != seen:
+            raise Unsupported("missing semantic dependency: lost target instruction")
     copies = [ins for ins in graph["instrs"] if ins["opKey"] == "COPY" and ins["reads"]
               and keys[region_vector.owner(ins["id"])] not in ("COPY", "phi")]
     if not copies:

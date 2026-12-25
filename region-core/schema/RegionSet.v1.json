@@ -304,7 +304,7 @@
     "profile": "str",
     "revision": {
      "enum": [
-      2
+      3
      ]
     },
     "schema": {
@@ -332,6 +332,9 @@
      "list": {
       "list": "int"
      }
+    },
+    "semanticExtensions": {
+     "list": "SemanticExtension"
     }
    }
   },
@@ -356,8 +359,21 @@
     "port": "str",
     "slot": "int"
    }
+  },
+  "SemanticExtension": {
+   "object": {
+    "id": "str",
+    "version": "int",
+    "modelDigest": "str",
+    "requiredCapabilities": {
+     "list": "str"
+    },
+    "operations": {
+     "list": "str"
+    }
+   }
   }
  },
- "revision": 2,
+ "revision": 3,
  "schema": "RegionSet/v1"
 }

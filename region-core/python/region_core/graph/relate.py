@@ -307,6 +307,8 @@ class Correspondence:
             fields = ("opKey", "flags", "valueIdentity", "defs", "effects")
             for f in fields:
                 require(x[f] == y[f], f"contextBlocks[] {f} at {x['id']} and {y['id']}")
+            require(x.get("semanticOrigin", {}).get("model") == y.get("semanticOrigin", {}).get("model"),
+                    "contextBlocks[] semanticOrigin")
             # A resolved operand can be a literal on one side and a place that
             # holds this literal on the other. `demands` compares the values.
             resolved = x["opKey"] != "const" and self.old.operands[a] is not None and self.new.operands[b] is not None

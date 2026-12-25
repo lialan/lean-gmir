@@ -63,11 +63,16 @@ class Profiles(unittest.TestCase):
     def claim(self, out, row, expected):
         self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row.get("reason"))
         path, = out.glob("evidence/*/contract.json")
-        contract = schema.check(read(path), "ComparisonContract/v2")
+        contract = schema.check(read(path), "ComparisonContract/v3")
         replay, = region_replay.strict(out)["manifests"]
         self.assertEqual(replay["function"]["status"], expected)
         self.assertEqual(read(path.parent / "manifest.json")["contractHash"], digest(contract))
+        self.assertEqual(contract["semanticExtensions"], [])
+        self.assertEqual(contract["targetCompatibility"]["statements"], "target-independent")
+        for record in read(path.parent / "instances.json")["instances"]:
+            self.assertEqual(record["semanticExtensions"], [])
         for key in ("source", "target", "semanticProfile", "entryPolicy", "memoryModel", "machines",
+                    "availableExtensions", "semanticExtensions",
                     "targetCompatibility", "fragment", "registerMapping", "observationPolicy",
                     "direction", "conclusion", "relation", "executionScope", "contractHash",
                     "profiles", "entry", "admissible", "observations", "events"):
@@ -92,7 +97,7 @@ class Profiles(unittest.TestCase):
         # Another reviewed representation is legal in isolation. The raw snapshot still says legalized.
         self.assertTrue(contract["target"]["representation"]["stage"]["legalized"])
         edit(forged, "contract.json", lambda d: d["target"]["representation"]["stage"].update(legalized=False))
-        changed = schema.check(read(forged / "contract.json"), "ComparisonContract/v2")
+        changed = schema.check(read(forged / "contract.json"), "ComparisonContract/v3")
         rebuild(forged)
         self.assertNotEqual(digest(changed), digest(contract))
         self.assertEqual(read(forged / "manifest.json")["contractHash"], digest(changed))
@@ -124,6 +129,7 @@ class Profiles(unittest.TestCase):
             doc.update(schema="ComparisonContract/v1", revision=revision, target=doc["targetCompatibility"],
                        semanticProfile="gmir-pure-int-v1")
             for key in ("source", "machines", "entryPolicy", "executionScope", "fragment", "memoryModel",
+                        "availableExtensions", "semanticExtensions",
                         "observationPolicy", "registerMapping", "relation", "targetCompatibility"):
                 del doc[key]
             for item in doc["entry"]["inputs"]:
@@ -135,6 +141,19 @@ class Profiles(unittest.TestCase):
         reseal(legacy)
         with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v1"):
             region_replay.strict(legacy)
+
+        def version_two(doc):
+            doc.update(schema="ComparisonContract/v2", revision=schema.load("ComparisonContract/v2")[0])
+            del doc["availableExtensions"], doc["semanticExtensions"]
+            for side in ("source", "target"):
+                del doc[side]["semanticExtensions"]
+            schema.check(doc, "ComparisonContract/v2")
+
+        old = shutil.copytree(original.parent, original.parent.parent / "version-two")
+        edit(old, "contract.json", version_two)
+        reseal(old, checker="0" * 64)
+        with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v2.*regenerate.*original MIR"):
+            region_replay.strict(old)
 
     def test_refutation_and_budget(self):
         texts = pair()
@@ -155,7 +174,7 @@ class Profiles(unittest.TestCase):
             self.assertEqual(contract[key], other[key])
         for key in ("entryPolicy", "semanticProfile", "registerMapping", "memoryModel", "observationPolicy"):
             with self.assertRaisesRegex(RegionError, key):
-                schema.check(dict(contract, **{key: "unreviewed"}), "ComparisonContract/v2")
+                schema.check(dict(contract, **{key: "unreviewed"}), "ComparisonContract/v3")
 
     def test_invalid_stages(self):
         before, after = pair()

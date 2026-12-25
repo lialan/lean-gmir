@@ -3,7 +3,7 @@
 Equal keys are candidates only. A key holds the operation, types, flags,
 result slot and ordered operand identities. Commuted operands differ.
 """
-from ..canon import intervals
+from ..canon import canonical, intervals
 from .. import schema
 from ..graph.relate import inert
 
@@ -28,7 +28,8 @@ class Interner:
 
 def operation(graph, i):
     ins = graph.instrs[i]
-    return ins["opKey"], tuple(ins["flags"]), tuple(ins["defs"]), tuple(r["type"] for r in ins["reads"])
+    key = ins["opKey"], tuple(ins["flags"]), tuple(ins["defs"]), tuple(r["type"] for r in ins["reads"])
+    return (*key, canonical(ins["semanticOrigin"]["model"])) if "semanticOrigin" in ins else key
 
 
 class Classes:

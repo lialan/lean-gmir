@@ -11,6 +11,7 @@ import unittest
 import region_fixtures as fx
 import dependencies
 import verdicts
+from region_core import schema
 from worker import digest
 from docs.gfx1250 import capture
 
@@ -114,7 +115,8 @@ class Freeze(unittest.TestCase):
         contract = json.loads((evidence / "contract.json").read_bytes())
         self.assertEqual(digest(contract), row["contractHash"])
         self.assertEqual(row["scope"], "Function")
-        self.assertEqual(contract["schema"], ledger["contract"]["schema"])
+        self.assertEqual(ledger["contract"]["schema"], "ComparisonContract/v2")
+        schema.check(contract, "ComparisonContract/v3")
         for field, expected in (("direction", "direction"), ("semanticProfile", "profile"), ("entryPolicy", "entry")):
             self.assertEqual(row[field], contract[field])
             self.assertEqual(contract[field], ledger["contract"][expected])

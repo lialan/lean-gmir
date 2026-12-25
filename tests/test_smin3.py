@@ -50,7 +50,13 @@ class Baseline(unittest.TestCase):
                     self.assertEqual(rep["stage"], dict(isSSA=True, legalized=True, regBankSelected=True,
                                                         selected=False, failedISel=False))
                 self.assertEqual(row["targetCompatibility"]["status"], "same")
-                self.assertEqual(row["targetCompatibility"]["statements"], "target-independent")
+                self.assertEqual(row["targetCompatibility"]["statements"], "target-specific")
+                required = row["semanticExtensions"]
+                model, = required
+                self.assertEqual(model["id"], "amdgpu-gmir-v1")
+                self.assertEqual(row["source"]["semanticExtensions"], [])
+                self.assertEqual(row["target"]["semanticExtensions"], required)
+                self.assertEqual(row["regions"][0]["semanticExtensions"], required)
                 self.assertEqual(row["profiles"]["old"], row["profiles"]["new"])
                 self.assertEqual((row["captureSource"], row["pairCheck"]), ("supplied", "not-run"))
                 observation, = row["observations"]
@@ -70,6 +76,14 @@ class Baseline(unittest.TestCase):
                 graph = json.loads(path.read_bytes())
                 op, = (inst for inst in graph["instrs"] if inst["id"] == gap["new"])
                 self.assertEqual(op["opKey"], "G_AMDGPU_SMIN3")
+                self.assertEqual(op["semanticOrigin"], dict(instruction=op["id"], opcode=op["opKey"], model=model))
+                region, = json.loads(path.with_name("regions.json").read_bytes())["regions"]
+                self.assertEqual(region["source"]["semanticExtensions"], [])
+                self.assertEqual(region["target"]["semanticExtensions"], required)
+                plan = json.loads(path.with_name("proof-plan.json").read_bytes())
+                for kind in ("apply", "root"):
+                    node, = (n for n in plan["nodes"] if n["kind"] == kind)
+                    self.assertEqual(node["semanticExtensions"], required)
                 self.assertEqual(op["defs"], [types[name]])
                 self.assertEqual([read["type"] for read in op["reads"]], [types[name]] * 3)
                 self.assertEqual(op["effects"]["unknowns"], [gap["name"]])

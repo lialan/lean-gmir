@@ -3,7 +3,7 @@
 This module performs no search. It imports no aligner, discovery, planner,
 closure or extraction code. Every failure names the field it rejects.
 """
-from .. import statement
+from .. import profiles, statement
 from ..canon import RegionError, canonical, expand
 from ..contract import target_gaps
 from ..effects import function_gaps, region_effects
@@ -103,6 +103,9 @@ def check_function(old, new, contract, plan, coverage, regions):
         own = r["exits"][0]["outputs"]
         nodes = [set(expand(r[k]["coveredIds"], len(g.instrs))) | set(expand(r[k]["readOnlyIds"], len(g.instrs)))
                  for g, k in zip(graphs, ("source", "target"))]
+        for side, g, ids in zip(("source", "target"), graphs, nodes):
+            demand(r[side]["semanticExtensions"] == profiles.dependencies(g.instrs[i] for i in ids),
+                   "regions[]." + side + ".semanticExtensions")
         gaps, constraints = region_effects(graphs, nodes, [(old.lookup[o["old"]], new.lookup[o["new"]]) for o in own])
         demand(r["constraints"] == constraints, "regions[].constraints")
         demand([g for g in r["gaps"] if g["name"] != "verifier-limit"] == gaps, "regions[].gaps")
@@ -204,6 +207,10 @@ def check_binding(old, new, contract, relation, region, instance, syntax, *, lim
     for s in (0, 1):
         demand(not covered[s] & copies[s], "readOnlyIds")
         demand(covered[s] | copies[s] <= graphs[s].reach_instr, "coveredIds reachability")
+        demand(records[s]["semanticExtensions"] == profiles.dependencies(
+            graphs[s].instrs[i] for i in covered[s] | copies[s]), "regions[].semanticExtensions")
+    if instance is not None:
+        demand(instance["semanticExtensions"] == profiles.local_extensions(region), "instances[].semanticExtensions")
     for i in copies[0]:
         demand(any(a == i and b in copies[1] for a, b in relation.pairs_at(i)), "readOnlyIds", old.instrs[i]["id"])
     for j in copies[1]:
@@ -297,6 +304,8 @@ def congruent(g, v, w):
         if kind != "instr" or other != "instr" or k != m or g.is_phi[i] or g.is_phi[j]:
             return False
         x, y = g.instrs[i], g.instrs[j]
+        if x.get("semanticOrigin", {}).get("model") != y.get("semanticOrigin", {}).get("model"):
+            return False
         if any(a["valueIdentity"] != "structural" or a["effects"] and (a["effects"]["events"] or a["effects"]["unknowns"])
                for a in (x, y)) or any(x[f] != y[f] for f in ("opKey", "flags", "defs")):
             return False

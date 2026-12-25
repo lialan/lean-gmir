@@ -259,7 +259,7 @@ class Case:
                 dag = self.statements[r["id"]]["dag"]
                 ops = [sum(b - a for a, b in r[s]["coveredIds"]) for s in ("source", "target")]
                 row = dict(id=r["id"], scope="ValueSlice", statementKey=self.key(r["id"]), instanceKey=None, oldOps=ops[0],
-                           newOps=ops[1], reason=None)
+                           newOps=ops[1], reason=None, semanticExtensions=profiles.local_extensions(r))
                 self.rows.append(row)
                 skip = self.skipped.get(r["id"])
                 if r["id"] in failures:
@@ -362,6 +362,8 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
+        if self.planner and self.contract["semanticExtensions"]:
+            return None
         if self.planner and contract.observes_memory(self.contract):
             return self.propose_memory_context()
         if (transport() != "kernel-chunks" or not self.planner or contract.observes_memory(self.contract)
@@ -449,7 +451,7 @@ class Case:
             return  # The dump format may have changed. Strict replay rejects each function claim here.
         if not self.planner:
             return
-        if self.old.extensions or self.new.extensions:
+        if self.contract["semanticExtensions"]:
             # No checked application of a target value model to a GMIR function yet.
             return
         if contract.observes_memory(self.contract):

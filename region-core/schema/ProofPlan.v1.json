@@ -49,6 +49,9 @@
         "checked",
         "unresolved"
        ]
+      },
+      "semanticExtensions": {
+       "list": "SemanticExtension"
       }
      }
     }
@@ -58,7 +61,21 @@
    }
   }
  },
- "defs": {},
- "revision": 5,
+ "defs": {
+  "SemanticExtension": {
+   "object": {
+    "id": "str",
+    "version": "int",
+    "modelDigest": "str",
+    "requiredCapabilities": {
+     "list": "str"
+    },
+    "operations": {
+     "list": "str"
+    }
+   }
+  }
+ },
+ "revision": 6,
  "schema": "ProofPlan/v1"
 }

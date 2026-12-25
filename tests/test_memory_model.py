@@ -77,7 +77,20 @@ class Model(ModelPairs, unittest.TestCase):
             memory, graphs = made["memory"], {s: self.read(name, f"graph.{s}.json") for s in ("old", "new")}
             self.assertEqual({k: memory[k] for k in region_memory.MODEL}, region_memory.MODEL)
             self.assertEqual(memory["interference"], self.rows[name]["memory"]["interference"])
-            self.assertTrue(made["semanticProfile"].endswith("+sequential-memory-v3"), made["semanticProfile"])
+            schema.check(made, "ComparisonContract/v3")
+            self.assertEqual(made["semanticProfile"], "gmir-v1+sequential-memory-v3")
+            self.assertEqual(made["entryPolicy"], "gmir-entry-v2")
+            self.assertEqual(made["memoryModel"], "sequential-memory-v3")
+            self.assertEqual(memory["interference"], "no-other-agent")
+            self.assertEqual(made["executionScope"], "single-wave")
+            self.assertEqual(made["direction"], "new_refines_old")
+            self.assertEqual(made["registerMapping"], "shared-location-and-type")
+            self.assertEqual(made["observationPolicy"], "ordered-exits-and-events-v1")
+            for side in ("source", "target"):
+                semantics = made[side]["semantics"]
+                self.assertEqual(semantics["values"], "bits-or-poison")
+                self.assertEqual(semantics["registers"], "shared-defined-physical-entry")
+                self.assertEqual(semantics["undef"], "instruction-choice")
             profiles[name] = {r["profile"] for r in self.read(name, "regions.json")["regions"]}
             self.assertLessEqual(profiles[name], {made["semanticProfile"]}, name)
             self.assertEqual(manifest["memoryModel"], digest(memory))
@@ -101,22 +114,22 @@ class Model(ModelPairs, unittest.TestCase):
 
     def test_the_schema_has_no_other_model(self):
         made = self.read("forward_apart", "contract.json")
-        schema.check(made, "ComparisonContract/v2")
+        schema.check(made, "ComparisonContract/v3")
         for key, value in OTHER.items():
             # The contract of a big-endian target names its byte order, and no claim is possible (test_memory_contract.py).
             with self.assertRaises(RegionError, msg=key):
-                schema.check(dict(made, memory=dict(made["memory"], **{key: "other" if key == "layout" else value})), "ComparisonContract/v2")
+                schema.check(dict(made, memory=dict(made["memory"], **{key: "other" if key == "layout" else value})), "ComparisonContract/v3")
             less = dict(made, memory={k: v for k, v in made["memory"].items() if k != key})
             if key == "observed":
                 # A pair with an effect without a model has no observation, and no claim.
-                schema.check(less, "ComparisonContract/v2")
+                schema.check(less, "ComparisonContract/v3")
                 self.assertEqual(contract.memory_gaps(less), ["memory-semantics"])
                 continue
             with self.assertRaises(RegionError, msg=key):
-                schema.check(less, "ComparisonContract/v2")
+                schema.check(less, "ComparisonContract/v3")
         # Evidence of the revision before this model has no complete identity.
         with self.assertRaises(RegionError):
-            schema.check(dict(made, revision=made["revision"] - 1), "ComparisonContract/v2")
+            schema.check(dict(made, revision=made["revision"] - 1), "ComparisonContract/v3")
 
     # 28D13
 
@@ -144,7 +157,7 @@ class Model(ModelPairs, unittest.TestCase):
                 if not checked:
                     # As if the schema permitted each value. Then the contract that replay derives is the barrier.
                     real = schema.check
-                    stack.enter_context(patch.object(schema, "check", lambda d, n: d if n == "ComparisonContract/v2" else real(d, n)))
+                    stack.enter_context(patch.object(schema, "check", lambda d, n: d if n == "ComparisonContract/v3" else real(d, n)))
                 rebuild(path)
                 self.refuse(path, reason, name, *what)
 

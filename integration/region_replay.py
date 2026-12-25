@@ -99,6 +99,7 @@ def project(text, name, side, compiler=None, other=None, revision=None):
         if family.project:
             graph = family.project(graph, source)
     projected = Graph(derived(graph, keys))
+    projected.available_extensions = families.available_extensions()
     projected.extensions = extensions
     projected.entry_origins = entry_origins(function, projected, architecture(text))
     return function, profile, projected
@@ -218,6 +219,7 @@ class Adapter:
 
     def function_check(self, composition, graphs, jobs, contract):
         """Render the function-level theorem again and let Lean check it."""
+        demand(not contract["semanticExtensions"], "function.json: missing-semantic-justification")
         self.audit()
         try:
             if observes_memory(contract):
@@ -240,6 +242,7 @@ class Adapter:
     def recorded_refutation(self, graphs, record, contract, manifest):
         """Bind the replay entry to the manifest verified by region_core.check.prepare."""
         demand(digest(record) == manifest["refutationHash"], "manifest.refutationHash")
+        demand(not contract["semanticExtensions"], "refutation.json: missing-semantic-justification")
         inputs = record["inputs"]
         return evaluate_for("replay-witness", inputs, lambda: self.refutation_check(
             graphs, inputs, record["ends"], contract, record.get("memory")))

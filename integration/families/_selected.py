@@ -137,6 +137,7 @@ def project(text, name, side, compiler):
 
 def prepare(texts, name, capture, requested):
     """Rebuild both sides from scratch, including the common input and observation domain."""
+    from families import available_extensions
     from region_core import contract, profiles, schema
     from region_core.canon import require, digest
     from worker import HEADER
@@ -155,11 +156,11 @@ def prepare(texts, name, capture, requested):
             raise ValueError(f"{side}: {exc}") from exc
         files[f"profile.{side}.json"] = machines[side] = profile
         files[f"graph.{side}.json"] = graphs[side] = block
-    resolved = profiles.resolve([p["representation"] for p in machines.values()], False, requested)
+    resolved = profiles.resolve([p["representation"] for p in machines.values()], False, requested,
+                                available=available_extensions())
     require(resolved["target"]["representation"]["kind"] == "selected-mir", "expected selected MIR target")
-    compat = contract.target(list(machines.values()))
+    compat = contract.target(list(machines.values()), resolved)
     require(compat["status"] == "same", "target mismatch: " + ", ".join(compat["differs"] + compat["gaps"]))
-    compat["statements"] = "target-specific"
     old, new = graphs.values()
     if new["flags"] or old["flags"] and resolved["source"]["representation"]["kind"] == "selected-mir":
         require(resolved["source"]["representation"]["kind"] == "gmir" and
@@ -173,14 +174,14 @@ def prepare(texts, name, capture, requested):
                    **{s: f"entry/$vgpr{r}" for s in graphs}) for i, r in enumerate(regs)]
     observations = [dict(exit=0, slot=i, type="i32", **{s: dict(type="i32", loc=f"$vgpr{r}") for s in graphs})
                     for i, r in enumerate(old["returns"])]
-    request = schema.stamp("ComparisonContract/v2", **resolved, direction=contract.DIRECTION, conclusion=contract.REFINES,
+    request = schema.stamp("ComparisonContract/v3", **resolved, direction=contract.DIRECTION, conclusion=contract.REFINES,
                            fragment=dict(kind="expression", memory=False), targetCompatibility=compat,
                            machines={s: {k: p[k] for k in ("targetId", "waveSize", "abi", "modelPin", "observationRule")}
                                      for s, p in machines.items()},
                            entry=dict(inputs=inputs), admissible={"and": [dict(defined=x["slot"]) for x in inputs]},
                            observations=observations, events=[], profiles={s: digest(p) for s, p in machines.items()},
                            graphs={s: digest(g) for s, g in graphs.items()})
-    files["contract.json"] = schema.check(request, "ComparisonContract/v2")
+    files["contract.json"] = schema.check(request, "ComparisonContract/v3")
     return files
 
 
@@ -304,13 +305,15 @@ def prepare_evidence(path, adapter):
     from region_core.canon import canonical, digest
 
     manifest = evidence.read(path, "manifest.json", "EvidenceManifest/v1")
+    recorded = evidence.read(path, "contract.json", "ComparisonContract/v3")
     capture = evidence.read(path, "capture.json", "Capture/v1")
     ident = manifest["identity"]
     adapter.check_capture(path, capture, ident)
     texts = [adapter.text(path, capture, ident, s) for s in ("old", "new")]
     files = {"capture.json": capture, **prepare(texts, ident["function"], capture, "auto")}
     for name, doc in files.items():
-        demand(canonical(evidence.read(path, name, doc["schema"])) == canonical(doc), name, "differs from snapshot")
+        saved = recorded if name == "contract.json" else evidence.read(path, name, doc["schema"])
+        demand(canonical(saved) == canonical(doc), name, "differs from snapshot")
     request = files["contract.json"]
     refuted = manifest["refutationHash"] is not None
     name, protocol = ("refutation.json", "FunctionRefutation/v1") if refuted else ("function.json", "FunctionProof/v1")

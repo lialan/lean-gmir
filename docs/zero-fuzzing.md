@@ -710,3 +710,11 @@ The new tests use named MIR regressions and Lean proofs for parallel PHIs, overf
 | --- | --- | --- |
 | `families.collect`, `extension`, `target_family`, `target_operation` | f | Match original opcodes by exact membership in the closed family declarations. Reject duplicate owners and namespaces. A prefix alone supplies no meaning. |
 | `region_graph.resolve_extensions`, `Builder.operation` | f | Read the original instruction names, operand types and properties. Validate the machine and stage before projection. Generation and replay retain a blocking effect until there is a checked binding. |
+
+## Phase 2.11 C
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `families.available_extensions`, `families.dependency` | f | Enumerate the reviewed declarations and their versioned model identities. |
+| `region_graph.opcodes`, `derived` | f | Retain the original owner and opcode through both hook passes. Refuse a lost target instruction. |
+| `profiles.base`, `resolve`, `statements`, `combine`, `dependencies`, `local_extensions` | f | Resolve validated representations and take canonical unions of declared operations from the original endpoints, covered nodes, read-only nodes and context. Check the same bindings on replay. |

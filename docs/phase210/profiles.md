@@ -21,7 +21,8 @@ Standalone rewrite commands retain their existing statement protocol.
 
 [Target GMIR extensions](../phase211/semantic-extensions.md) are dependencies of the base semantics.
 The four profile requests stay unchanged.
-ComparisonContract/v2 cannot bind these extensions, so registration gives no function verdict.
+[ComparisonContract/v3](../phase211/migration.md) binds these dependencies separately for each endpoint.
+Regenerate v2 evidence from the original MIR. Registration alone gives no function verdict.
 
 | Record | How to read the evidence |
 | --- | --- |

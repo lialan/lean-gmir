@@ -67,8 +67,14 @@ class Production(unittest.TestCase):
         replay, = region_replay.strict(out)["manifests"]
         self.assertEqual(replay["function"], row["function"])
         path, = (out / "evidence").iterdir()
-        contract = schema.check(read(path / "contract.json"), "ComparisonContract/v2")
+        contract = schema.check(read(path / "contract.json"), "ComparisonContract/v3")
         self.assertEqual(row["contractHash"], digest(contract))
+        self.assertEqual(contract["targetCompatibility"]["statements"], "target-specific")
+        self.assertEqual(contract["semanticExtensions"], [])
+        for key in ("source", "target"):
+            self.assertEqual(contract[key]["semanticExtensions"], [])
+        for key in ("availableExtensions", "semanticExtensions", "targetCompatibility"):
+            self.assertEqual((row[key], replay[key]), (contract[key], contract[key]))
         self.assertEqual(row["machines"]["new"]["waveSize"], 32)
         self.assertIn("arbitrary defined bits", row["assumptions"][0])
         for key in ("source", "target", "direction", "contractHash", "entry", "admissible", "observations"):
@@ -123,6 +129,18 @@ class Production(unittest.TestCase):
             self.assertEqual(block["code"], [2, 0, 1])
         _, auto = self.compare("auto", self.generic, self.selected, "auto", "PROVED")
         self.assertEqual(auto["contractHash"], row["contractHash"])
+
+        def old_contract(doc):
+            doc.update(schema="ComparisonContract/v2", revision=schema.load("ComparisonContract/v2")[0])
+            del doc["availableExtensions"], doc["semanticExtensions"]
+            for side in ("source", "target"):
+                del doc[side]["semanticExtensions"]
+            schema.check(doc, "ComparisonContract/v2")
+
+        edit(path, "contract.json", old_contract)
+        reseal(path)
+        with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v2.*regenerate.*original MIR"):
+            region_replay.strict(path)
 
     def test_commutation_and_flags(self):
         swapped = self.selected.replace("V_ADD_U32_e64 %0, %1,", "V_ADD_U32_e64 %1, %0,")

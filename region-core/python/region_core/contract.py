@@ -15,8 +15,8 @@ TOTAL = "total_on_admissible_inputs"
 MACHINE = ("targetId", "isaRevision", "waveSize", "features", "abi", "model", "semantics", "modelPin")
 
 
-def target(profiles):
-    """Compare the machines of both sides. A local statement needs neither.
+def target(profiles, resolved=None):
+    """Compare machines independently of which operations use their models.
 
     `different` blocks each claim about the instance on a machine. `open`
     means that a profile leaves something out or contradicts itself.
@@ -30,7 +30,7 @@ def target(profiles):
                 if old.get("provenance", {}).get(k) != new.get("provenance", {}).get(k)]
     gaps = sorted({x for p in profiles for x in p.get("gaps", ())})
     return dict(status="different" if differs else "open" if gaps else "same", differs=differs, gaps=gaps,
-                statements="target-independent")
+                statements=semantics.statements(resolved) if resolved else "target-independent")
 
 
 def register_overlap(contract):
@@ -197,17 +197,27 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
     fields = interface(old, new, conclusion=conclusion, memory=memory, placement=placement)
     for profile in profiles:
         schema.check(profile, "TargetProfile/v1")
-    resolved = semantics.resolve([p["representation"] for p in profiles], memory is not None, requested)
+    extensions = []
+    available = old.available_extensions
+    for graph, profile in zip((old, new), profiles, strict=True):
+        require(graph.available_extensions == available, "contract: conflicting model inventories")
+        required = semantics.dependencies(graph.instrs)
+        require(required == graph.extensions, "contract: missing semantic dependency in graph")
+        require(all(set(x["requiredCapabilities"]) <= set(profile["capabilities"]) for x in required),
+                "contract: missing semantic dependency in target profile")
+        extensions.append(required)
+    resolved = semantics.resolve([p["representation"] for p in profiles], memory is not None, requested,
+                                 available=available, extensions=extensions)
     require(semantic_profile == resolved["semanticProfile"], "contract.semanticProfile: unreviewed model")
     kind = "loop" if old.loops or new.loops or old.irreducible or new.irreducible else (
         "acyclic-cfg" if len(old.blocks) > 1 or len(new.blocks) > 1 else "expression")
     # Full target documents include the ABI, layout, opcode table, model versions and provenance.
     machines = {k: {f: p[f] for f in ("targetId", "waveSize", "abi", "modelPin", "observationRule")}
                 for k, p in zip(("old", "new"), profiles)}
-    return schema.stamp("ComparisonContract/v2", **fields, **resolved, machines=machines,
+    return schema.stamp("ComparisonContract/v3", **fields, **resolved, machines=machines,
                         fragment=dict(kind=kind, memory=memory is not None),
                         profiles=dict(old=digest(profiles[0]), new=digest(profiles[1])),
-                        targetCompatibility=target(profiles))
+                        targetCompatibility=target(profiles, resolved))
 
 
 # Only a refutation needs this one: it shows one place of a symbol, and a linker must be able to select it.

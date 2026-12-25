@@ -1,6 +1,7 @@
 """Recover data dependencies from matched values after region closure."""
 from graphlib import CycleError, TopologicalSorter
 
+from .. import profiles
 from ..canon import local_id, require
 from .relate import Correspondence, pairs_of
 
@@ -30,7 +31,10 @@ def interfaces(graphs, blocks, regions, steps):
     for k, block in enumerate(context):
         require(block["id"] == local_id(dict(oldNodes=block["oldNodes"], newNodes=block["newNodes"],
                                               map=block["map"], side="context")), "contextBlocks[].id")
-        for pair in pairs_of([block], old, new):
+        members = pairs_of([block], old, new)
+        block["semanticExtensions"] = profiles.dependencies(
+            g.instrs[i] for pair in members for g, i in zip(graphs, pair))
+        for pair in members:
             require(pair not in owner, "contextBlocks[] duplicate pair")
             owner[pair] = k
             pairs.append(pair)

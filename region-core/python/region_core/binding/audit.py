@@ -28,6 +28,8 @@ def erased(x, literals):
     def read(r, names=("def", "loc", "imm")):
         return None if r is None else {k: v for k, v in r.items() if k not in names}
     body = {k: v for k, v in x.items() if k not in ("id", "origin")}
+    if "semanticOrigin" in body:
+        body["semanticOrigin"] = {k: v for k, v in body["semanticOrigin"].items() if k != "instruction"}
     reads = [read(r, ("def", "loc") if literals else ("def", "loc", "imm")) for r in x["reads"]]
     return dict(body, reads=reads, writes=[dict(w, value=read(w["value"]), guard=read(w["guard"])) for w in x["writes"]])
 

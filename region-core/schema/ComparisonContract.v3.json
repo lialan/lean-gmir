@@ -1,0 +1,385 @@
+{
+ "body": {
+  "object": {
+   "admissible": {
+    "object": {
+     "and": {
+      "list": {
+       "object": {
+        "defined": "int"
+       }
+      }
+     }
+    }
+   },
+   "conclusion": {
+    "enum": [
+     "behavioral_refinement",
+     "total_on_admissible_inputs"
+    ]
+   },
+   "direction": {
+    "enum": [
+     "new_refines_old"
+    ]
+   },
+   "entry": {
+    "object": {
+     "inputs": {
+      "list": {
+       "object": {
+        "location": "str",
+        "origin": {
+         "enum": [
+          "physicalLiveIn",
+          "incomingFrame",
+          "virtualLiveIn",
+          "synthetic"
+         ]
+        },
+        "new": {
+         "nullable": "str"
+        },
+        "old": {
+         "nullable": "str"
+        },
+        "slot": "int",
+        "type": "str"
+       }
+      }
+     }
+    }
+   },
+   "events": {
+    "list": "any"
+   },
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "observations": {
+    "list": {
+     "object": {
+      "exit": "int",
+      "new": {
+       "object": {
+        "type": "str"
+       },
+       "optional": {
+        "bits": {
+         "list": "int"
+        },
+        "def": "str",
+        "imm": "str",
+        "lanes": {
+         "nullable": "int"
+        },
+        "loc": "str"
+       }
+      },
+      "old": {
+       "object": {
+        "type": "str"
+       },
+       "optional": {
+        "bits": {
+         "list": "int"
+        },
+        "def": "str",
+        "imm": "str",
+        "lanes": {
+         "nullable": "int"
+        },
+        "loc": "str"
+       }
+      },
+      "slot": "int",
+      "type": "str"
+     }
+    }
+   },
+   "profiles": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "semanticProfile": "str",
+   "targetCompatibility": {
+    "object": {
+     "differs": {
+      "list": "str"
+     },
+     "gaps": {
+      "list": "str"
+     },
+     "statements": {
+      "enum": [
+       "target-independent",
+       "target-specific"
+      ]
+     },
+     "status": {
+      "enum": [
+       "same",
+       "open",
+       "different"
+      ]
+     }
+    }
+   },
+   "source": "Endpoint",
+   "target": "Endpoint",
+   "machines": {
+    "object": {
+     "old": "Machine",
+     "new": "Machine"
+    }
+   },
+   "entryPolicy": "str",
+   "memoryModel": "str",
+   "relation": "str",
+   "executionScope": "str",
+   "registerMapping": "str",
+   "observationPolicy": "str",
+   "fragment": "ProofFragment",
+   "availableExtensions": {
+    "list": "SemanticExtension"
+   },
+   "semanticExtensions": {
+    "list": "SemanticExtension"
+   }
+  },
+  "optional": {
+   "memory": {
+    "object": {
+     "accesses": {
+      "enum": [
+       "none",
+       "unmodeled",
+       "modeled"
+      ]
+     },
+     "alias": {
+      "enum": [
+       "unknown-without-proof"
+      ]
+     },
+     "bytes": {
+      "enum": [
+       "defined-or-poison"
+      ]
+     },
+     "interference": {
+      "enum": [
+       "no-other-agent"
+      ]
+     },
+     "layout": {
+      "enum": [
+       "little-endian",
+       "big-endian",
+       "unknown"
+      ]
+     },
+     "model": {
+      "enum": [
+       "sequential"
+      ]
+     },
+     "modelVersion": {
+      "enum": [
+       3
+      ]
+     },
+     "observation": {
+      "enum": [
+       "returns-and-final-memory"
+      ]
+     },
+     "scope": {
+      "enum": [
+       "one-execution-context"
+      ]
+     },
+     "validity": {
+      "enum": [
+       "checked-at-each-access"
+      ]
+     },
+     "addressSpaces": {
+      "list": {
+       "object": {
+        "index": "int",
+        "mayAlias": {
+         "list": "int"
+        },
+        "null": "str",
+        "pointer": "int",
+        "space": "int"
+       }
+      }
+     },
+     "stores": {
+      "enum": [
+       "spaces 0, 1 and 4 are one memory with equal addresses; 3 and 5 are each their own; a frame object is its own"
+      ]
+     },
+     "constants": {
+      "enum": [
+       "a byte that space 4 can read is not writable through space 0 or 1 while the function runs"
+      ]
+     },
+     "aliases": {
+      "enum": [
+       "ranges can overlap unless their addresses show the opposite; only a frame object without an escape is separate"
+      ]
+     },
+     "objects": {
+      "enum": [
+       "both sides start with equal permissions; an access without a permission or with a wrong alignment is undefined"
+      ]
+     },
+     "copies": {
+      "enum": [
+       "a copy with a partly undefined source makes its complete destination undefined; no claim depends on equal ranges of an inline copy"
+      ]
+     }
+    },
+    "optional": {
+     "readExtent": {
+      "enum": [
+       "source-load-readable-through-alignment"
+      ]
+     },
+     "copied": {
+      "enum": [
+       true
+      ]
+     },
+     "constantRead": {
+      "enum": [
+       true
+      ]
+     },
+     "observed": {
+      "enum": [
+       "each byte of each address space at a return"
+      ]
+     },
+     "spaces": {
+      "list": "int"
+     },
+     "premises": {
+      "list": "str"
+     },
+     "frames": {
+      "list": {
+       "object": {
+        "object": "str",
+        "size": "int",
+        "observed": "bool"
+       }
+      }
+     },
+     "pointers": {
+      "list": "int"
+     }
+    }
+   },
+   "placement": {
+    "list": {
+     "enum": [
+      "frame-index-has-one-address",
+      "symbol-has-one-address",
+      "symbol-can-have-each-aligned-address"
+     ]
+    }
+   }
+  }
+ },
+ "defs": {
+  "Representation": {
+   "object": {
+    "kind": "str",
+    "registerBanks": "str",
+    "stage": {
+     "object": {
+      "isSSA": "bool",
+      "legalized": "bool",
+      "regBankSelected": "bool",
+      "selected": "bool",
+      "failedISel": "bool"
+     }
+    }
+   }
+  },
+  "SemanticProfile": {
+   "object": {
+    "version": "str",
+    "values": "str",
+    "registers": "str",
+    "undef": "str",
+    "floatingPoint": "str",
+    "memory": "str",
+    "implicitState": "str"
+   }
+  },
+  "Endpoint": {
+   "object": {
+    "representation": "Representation",
+    "semantics": "SemanticProfile",
+    "semanticExtensions": {
+     "list": "SemanticExtension"
+    }
+   }
+  },
+  "Machine": {
+   "object": {
+    "targetId": "str",
+    "waveSize": "any",
+    "abi": "str",
+    "modelPin": "str",
+    "observationRule": {
+     "object": {
+      "inputs": "str",
+      "outputs": "str",
+      "terminators": {
+       "list": "str"
+      },
+      "version": "int"
+     }
+    }
+   }
+  },
+  "ProofFragment": {
+   "object": {
+    "kind": {
+     "enum": [
+      "expression",
+      "acyclic-cfg",
+      "loop"
+     ]
+    },
+    "memory": "bool"
+   }
+  },
+  "SemanticExtension": {
+   "object": {
+    "id": "str",
+    "version": "int",
+    "modelDigest": "str",
+    "requiredCapabilities": {
+     "list": "str"
+    },
+    "operations": {
+     "list": "str"
+    }
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "ComparisonContract/v3"
+}

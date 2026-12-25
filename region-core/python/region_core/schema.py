@@ -101,13 +101,15 @@ def check(doc, name):
     """Accept one listed (schema, revision) pair with a complete closed body."""
     if type(doc) is not dict:
         fail("", "expected an object")
+    if name == "ComparisonContract/v3" and doc.get("schema") == "ComparisonContract/v2":
+        fail("schema", "ComparisonContract/v2 evidence is obsolete, regenerate from the original MIR for ComparisonContract/v3")
     if doc.get("schema") != name:
         fail("schema", f"expected {name}, found {doc.get('schema')!r}")
     revision, body = load(name)
     if doc.get("revision") != revision:
         fail("revision", f"expected {revision}, found {doc.get('revision')!r}")
     body(doc, "")
-    if name == "ComparisonContract/v2":
+    if name in ("ComparisonContract/v2", "ComparisonContract/v3"):
         profiles.check(doc)
     return doc
 

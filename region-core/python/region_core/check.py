@@ -16,7 +16,7 @@ from .relations import duties_of, offered, port_cuts, required
 
 KINDS = {
     "capture.json": "Capture/v1", "profile.old.json": "TargetProfile/v1", "profile.new.json": "TargetProfile/v1",
-    "graph.old.json": "FlowGraph/v1", "graph.new.json": "FlowGraph/v1", "contract.json": "ComparisonContract/v2",
+    "contract.json": "ComparisonContract/v3", "graph.old.json": "FlowGraph/v1", "graph.new.json": "FlowGraph/v1",
     "alignment.json": "AlignmentPlan/v1", "regions.json": "RegionSet/v1", "coverage.json": "Coverage/v1",
     "relations.json": "RelationSet/v1", "proof-plan.json": "ProofPlan/v1", "instances.json": "InstanceRecords/v1"}
 # Present only when Lean checked the theorem about the whole function.
@@ -119,6 +119,9 @@ def prepare(directory, adapter):
                             placement=adapter.placement(old, new))
     # An optional part that only one of the two contracts has is a difference too.
     demand(set(again) == set(contract), "contract", "other parts: " + ", ".join(sorted(set(again) ^ set(contract))))
+    for side in ("source", "target"):
+        demand(again[side]["semanticExtensions"] == contract[side]["semanticExtensions"],
+               "contract." + side + ".semanticExtensions", "missing semantic dependency or unexpected declaration")
     for k in again:
         demand(again[k] == contract[k], "contract." + k)
     demand(plan["contractHash"] == digest(contract), "alignment.contractHash")

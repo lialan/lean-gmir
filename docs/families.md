@@ -9,7 +9,7 @@ modules read the declarations. They have no list of operations.
 
 | Subject | Field | Reader |
 | --- | --- | --- |
-| [Pre-ISel target models](phase211/semantic-extensions.md) | `Family.extension`, `TargetOperation` in `Family.operations` | `families.collect`, `region_graph.resolve_extensions`, `region_replay.project` |
+| [Pre-ISel target models](phase211/semantic-extensions.md) and [contract binding](phase211/migration.md) | `Family.extension`, `TargetOperation` in `Family.operations` | `families.collect`, `region_graph.resolve_extensions`, `region_replay.project` |
 | Operand and type rules | `Operation.operands`, `types`, `limits`, `gap`, `declared`, `formats`, `variadic`, `literals`, `derived` | `region_graph.py`, `region_program.py` |
 | Immediate | `Operation.immediate` | `region_graph.py`, `mir.py` |
 | Results | `Operation.outs`, and one `lean` text for each result | `region_program.py` |

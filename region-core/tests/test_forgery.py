@@ -46,7 +46,7 @@ def forge(texts, blocks, routes, pairs, edit=lambda plan, done: None):
     relation = relate(old, new, doc, done.coverage)
     for r in done.regions:
         row = dict(inputs=r["entry"]["inputs"], outputs=r["exits"][0]["outputs"], frame=r["frame"],
-                   dag=done.statements[r["id"]]["dag"])
+                   dag=done.statements[r["id"]]["dag"], semanticExtensions=[])
         check_binding(old, new, made, relation, r, row, Syntax)
     return done.coverage["status"], gaps
 

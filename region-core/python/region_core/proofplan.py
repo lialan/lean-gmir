@@ -1,13 +1,14 @@
 """Share local statements while keeping every application and premise explicit."""
 from graphlib import CycleError, TopologicalSorter
 
-from . import evidence, schema
+from . import evidence, profiles, schema
 from .canon import digest, local_id, require
 
 
 def node(kind, *, statement=None, instance=None, needs=(), requires=(), ensures=(), effects=None, covered=None,
-         status="unresolved"):
+         status="unresolved", extensions=()):
     row = dict(kind=kind, statementKey=statement, instanceKey=instance, dependencies=sorted(needs),
+               semanticExtensions=list(extensions),
                requires=list(requires), ensures=list(ensures), effectSummary=effects, coveredIds=covered, status=status)
     row["id"] = local_id(row)
     return row
@@ -33,17 +34,23 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     """
     used = evidence.planned(composition) if theorem is not None else {}
     given = evidence.contextual(composition) if theorem is not None else {}
+    # A contextual or planned application can read definitions outside a region.
+    # Use the enclosing domain for those applications and the root. A template
+    # itself states only the generic proposition.
+    whole_domain = contract.get("semanticExtensions", [])
     alone = theorem is not None and evidence.alone(composition)
     by_region = {x["regionId"]: x for x in instances}
     nodes, templates, specs, where = [], {}, {}, {}
     for x in instances:
         key = x["statementKey"]
         templates[key] = templates.get(key, False) or x["status"] == "PROVED"
-    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances} | of_edges(given)
+    edges_used = of_edges(given)
+    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances} | edges_used
     idle = templates.keys() - needed if given else set()
     templates.update((key, True) for key in given.values())
     for key, proved in sorted(templates.items(), key=lambda x: (x[0] not in idle, x[0])):
-        row = node("local", statement=key, status="checked" if proved else "unresolved")
+        row = node("local", statement=key, status="checked" if proved else "unresolved",
+                   extensions=whole_domain if key in edges_used else ())
         nodes.append(row)
         templates[key] = row["id"]
 
@@ -58,10 +65,12 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
         x = by_region.get(r["id"])
         add(("apply", r["id"]), "apply", [p["id"] for p in r["entry"]["inputs"]],
             [o["id"] for o in r["exits"][0]["outputs"]], statement=x and x["statementKey"],
+            extensions=whole_domain if r["id"] in given else profiles.local_extensions(r),
             instance=x and x["instanceKey"], effects=r["effects"], covered=dict(region=r["id"],
                 old=r["source"]["coveredIds"], new=r["target"]["coveredIds"]))
     for b in coverage["contextBlocks"]:
-        add(("context", b["id"]), "context", b["inPorts"], b["outPorts"], covered=b["id"])
+        add(("context", b["id"]), "context", b["inPorts"], b["outPorts"], covered=b["id"],
+            extensions=b["semanticExtensions"])
     for s in coverage["sources"]:
         add(("source", s["id"]), "source", [s["via"]] if s["via"] else [], [s["id"]], covered=s)
 
@@ -97,17 +106,18 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     aside = len(nodes) if alone else len(idle)   # The nodes before this one are no premise of the theorem.
     if alone:
         for name, places in used.items():
-            nodes.append(node("planned", statement=name.removesuffix(".gmir"), covered=places))
-        nodes.append(node("composition", needs={x["id"] for x in nodes[aside:]}, covered=digest(composition)))
+            nodes.append(node("planned", statement=name.removesuffix(".gmir"), covered=places, extensions=whole_domain))
+        nodes.append(node("composition", needs={x["id"] for x in nodes[aside:]}, covered=digest(composition),
+                          extensions=whole_domain))
     loops = {}
     for x in relations["obligations"]:
         loops.setdefault(x["loop"], []).append(x)
     whole = nodes[-1]["id"] if alone else None
     for loop, rows in sorted(loops.items()):
         nodes.append(node("loop", needs={whole} if alone else {ids["apply", r] for x in rows for r in x["regions"]},
-                          requires=[x["id"] for x in rows], covered=loop))
+                          requires=[x["id"] for x in rows], covered=loop, extensions=whole_domain))
     nodes.append(node("root", needs={x["id"] for x in nodes[aside:]}, ensures=[
-        local_id(o) for o in contract["observations"]], covered=coverage["status"]))
+        local_id(o) for o in contract["observations"]], covered=coverage["status"], extensions=whole_domain))
     users = {x["id"]: [] for x in nodes}
     for x in nodes:
         for dep in x["dependencies"]:

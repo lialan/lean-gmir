@@ -111,7 +111,8 @@ class Verdict:
         self.good, self.bad = [], []
         for r in self.regions:
             dag = done.statements[r["id"]]["dag"]
-            row = dict(inputs=r["entry"]["inputs"], outputs=r["exits"][0]["outputs"], frame=r["frame"], dag=dag)
+            row = dict(inputs=r["entry"]["inputs"], outputs=r["exits"][0]["outputs"], frame=r["frame"], dag=dag,
+                       semanticExtensions=[])
             binding.check_binding(old, new, self.contract, relation, r, row, Syntax)
             (self.bad if different_outputs(dag) else self.good).append(r)
         self.status = self.coverage["status"]

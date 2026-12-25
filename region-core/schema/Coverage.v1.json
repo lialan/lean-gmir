@@ -11,6 +11,7 @@
        "list": "str"
       },
       "map": "any",
+      "semanticExtensions": {"list": "SemanticExtension"},
       "newNodes": {
        "list": {
         "list": "int"
@@ -112,6 +113,19 @@
   }
  },
  "defs": {
+  "SemanticExtension": {
+   "object": {
+    "id": "str",
+    "version": "int",
+    "modelDigest": "str",
+    "requiredCapabilities": {
+     "list": "str"
+    },
+    "operations": {
+     "list": "str"
+    }
+   }
+  },
   "gap": {
    "object": {
     "blocks": "str",
@@ -133,6 +147,6 @@
    }
   }
  },
- "revision": 3,
+ "revision": 4,
  "schema": "Coverage/v1"
 }

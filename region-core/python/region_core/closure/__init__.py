@@ -5,7 +5,7 @@ region cannot close it reports a gap and the planner decides what to do.
 """
 from dataclasses import dataclass, field
 
-from .. import schema, statement
+from .. import profiles, schema, statement
 from ..canon import digest, distinct, intervals, local_id
 from ..contract import target_gaps
 from ..effects import function_gaps, region_effects
@@ -160,6 +160,7 @@ def definition_path(graphs, names, r, others, budget=16):
 
 def side_record(g, profile_digest, covered, copies):
     return dict(graph=g.digest, profile=profile_digest, raw=g.doc["rawDigest"],
+                semanticExtensions=profiles.dependencies(g.instrs[i] for i in covered | copies),
                 coveredIds=intervals(covered), readOnlyIds=intervals(copies))
 
 

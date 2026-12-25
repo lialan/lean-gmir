@@ -18,7 +18,7 @@ FAMILY = Family(
     ),
     # SIInstructions.td and AMDGPURegBankCombiner.cpp. gfx1250 has hasMin3Max3_16.
     operations=(TargetOperation("G_AMDGPU_SMIN3", 3, (16, 32), "GMIR.AMDGPUGMIR.smin3"),),
-    tests=("test_amdgpu_gmir",),
+    tests=("test_amdgpu_gmir", "test_contract_v3"),
     document="docs/phase211/semantic-extensions.md",
     lemmas=("GMIR/AMDGPUGMIR.lean", "GMIR/Region.lean", "GMIR/Scalar.lean"),
 )

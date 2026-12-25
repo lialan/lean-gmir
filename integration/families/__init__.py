@@ -135,6 +135,18 @@ def model_digest(name):
                        operations={op.name: asdict(op) for op in family.operations}))
 
 
+def dependency(name, operations):
+    family = extension(name)
+    return dict(id=name, version=family.extension.version, modelDigest=model_digest(name),
+                requiredCapabilities=sorted(family.extension.capabilities), operations=sorted(operations))
+
+
+def available_extensions():
+    """Installed models, independent of the target or the operations used by a function."""
+    return [dependency(name, (op.name for op in family.operations))
+            for name, family in sorted(TABLES["extensions"].items())]
+
+
 def split(key):
     """The declaration and the immediate of an operation key without flags and slot. (None, "") for an unknown one."""
     name, _, extra = key.partition(":")
