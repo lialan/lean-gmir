@@ -167,7 +167,11 @@ def compare_outputs(report, run, path, text, bodies, compare):
     if any(flag.lstrip("-").partition("=")[0] in gisel.MIR_CONTROLS for flag in flags):
         return
     # Only execute the exact allowlisted pipelines. Expectation parsing is broader.
-    if stage not in {"-" + s.lstrip("-") for s in gisel.llc_tokens(command)}:
+    tokens = gisel.llc_tokens(command)
+    key, value = stage.split("=", 1)
+    if not any("-" + t.lstrip("-") == stage or
+               ("-" + t.lstrip("-") == key and tokens[i+1:i+2] == [value])
+               for i, t in enumerate(tokens)):
         return
     if arch not in ("aarch64", "arm64") or stage.split("=")[1] not in {
             "aarch64-postlegalizer-combiner", "aarch64-prelegalizer-combiner"}:
@@ -175,30 +179,58 @@ def compare_outputs(report, run, path, text, bodies, compare):
     if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
            a.partition("=")[2] not in gisel.RUN_RULES.get(stage.partition("=")[2], ()) for a in flags):
         return
-    pair = live_ir.builds(report, "AArch64", path.parent,
-                         assertions=bool(re.search(r"(?m)^# REQUIRES:.*\basserts\b", text)))
-    outputs = {}
+    requirements = re.findall(r"^[ \t]*#[ \t]*REQUIRES:(.*)",
+                              gisel.yaml_breaks(text.removeprefix("\ufeff")), re.M)
+    assertions = any(part.strip() == "asserts" for line in requirements for part in line.split(","))
+    pair = live_ir.builds(report, "AArch64", path.parent, assertions=assertions)
+    embedded = gisel.target_fields(text, indicators=True)["layout"]
+    outputs, errors = {}, []
     for side, tool in pair.items():
         dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{side}.mir')
-        info, outputs[side] = gisel.compile_side(tool["path"], compiler_flags(flags, tool), path, stage,
-                                                 dest, isolated=not tool.get("trustedLocal"))
+        args = compiler_flags(flags, tool)
+        try:
+            info, outputs[side] = gisel.compile_side(tool["path"], args, path, stage, dest,
+                                                      isolated=not tool.get("trustedLocal"))
+        except (ValueError, subprocess.SubprocessError) as exc:
+            info, outputs[side] = dict(error=str(exc)), {}
         run[side] = info
-        require("error" not in info, side + ": " + info.get("error", ""))
+        if "error" in info:
+            errors.append(side + ": " + info["error"])
+            continue
         require(info["triple"].partition("-")[0] in ("arm64", "aarch64"), "unexpected MIR target")
-    require(run["main"]["layout"] == run["patchedTree"]["layout"] and
-            run["main"]["triple"] == run["patchedTree"]["triple"], "inconsistent MIR targets")
+        require(gisel.byte_order(info["layout"]) is True, "expected little-endian AArch64")
+        gisel.check_p0_layout(info["layout"])
+        require(not embedded or embedded == info["layout"], "inconsistent fixture and compiler layouts")
+    if errors:
+        run.update(status="TOOL_ERROR", stage="MIR comparison", reason="; ".join(errors))
+    else:
+        require(run["main"]["layout"] == run["patchedTree"]["layout"] and
+                run["main"]["triple"] == run["patchedTree"]["triple"], "inconsistent MIR targets")
+
+    def checked(left, right):
+        try:
+            return compare(left, right)
+        except ValueError as exc:
+            return dict(status="UNSUPPORTED", reason=str(exc))
+
     for name, before in bodies.items():
         old, new = (outputs[k].get(name) for k in ("main", "patchedTree"))
-        row = run["functions"][name]
-        if not old or not new:
-            row["compilerComparison"] = dict(status="UNSUPPORTED", reason="missing MIR output")
-            continue
-        row["compilerComparison"] = dict(
-            changed=old != new, inputToOld=compare(before, old), inputToNew=compare(before, new),
-            oldToNew=compare(old, new))
+        comparison = {}
+        run["functions"][name]["compilerComparison"] = comparison
+        for side, key in (("main", "inputToOld"), ("patchedTree", "inputToNew")):
+            if "error" in run[side]:
+                continue  # Count the compiler failure once at RUN scope.
+            body = outputs[side].get(name)
+            if body:
+                comparison[key] = checked(before, body)
+            else:
+                why = "unsupported MIR stage" if name in outputs[side] else "missing MIR output"
+                comparison[key] = dict(status="UNSUPPORTED", reason=f"{side}: {why} for {name}")
+        if old and new:
+            comparison.update(changed=old != new, oldToNew=checked(old, new))
         for key, body in (("oldDiagnostic", old), ("newDiagnostic", new)):
-            if reason := invalid_field(body):
-                row["compilerComparison"][key] = reason
+            if body and (reason := invalid_field(body)):
+                comparison[key] = reason
 
 
 def diagnostic_test(report, run, path):

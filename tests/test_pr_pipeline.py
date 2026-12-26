@@ -561,3 +561,126 @@ class Metadata(unittest.TestCase):
                 patch.object(live_pr, "apply_patch", return_value=[]):
             report = live_pr.inspect("7", None, None, "main")
         self.assertIn(item["previous_filename"], report["files"])
+
+
+class Replay(unittest.TestCase):
+    command = "llc -mtriple=aarch64 -run-pass=aarch64-prelegalizer-combiner %s | FileCheck %s"
+    body = ["bb.0:", "RET_ReallyLR"]
+    target = dict(triple="aarch64", layout="e")
+    pair = dict(main=dict(path="old"), patchedTree=dict(path="new"))
+
+    def replay(self, command=None, source="", old=None, new=None, check=None):
+        run = dict(command=command or self.command, triple="aarch64", functions={"f": {}})
+        ok = self.target, {"f": self.body}
+        results = [old or ok, new or ok]
+        def compare(a, b):
+            return dict(status="NO_GMIR_CHANGE" if a == b else "PENDING")
+        with patch.object(live_ir, "builds", return_value=self.pair) as builds, \
+                patch.object(gisel, "compile_side", side_effect=results) as compile_side:
+            live_checks.compare_outputs(dict(pr=5, runs=[]), run, Path("input.mir"), source,
+                                        {"f": self.body}, check or compare)
+        self.calls = compile_side.call_args_list
+        self.build = builds
+        return run
+
+    def test_p420_legacy_separated_pass(self):
+        self.replay(self.command.replace("-run-pass=", "-run-pass "))
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("-run-pass=aarch64-prelegalizer-combiner", self.calls[0].args[1])
+
+    def test_p421_new_pm_separated_pass(self):
+        self.replay(self.command.replace("-run-pass=", "--passes "))
+        self.assertEqual(len(self.calls), 2)
+        self.assertIn("-passes=aarch64-prelegalizer-combiner", self.calls[0].args[1])
+        self.replay(self.command.replace("-run-pass=aarch64-prelegalizer-combiner",
+            "-passes='require<libcall-lowering-info>,function(machine-function(aarch64-prelegalizer-combiner))'"))
+        self.assertFalse(self.calls)
+
+    def test_p422_assertion_spacing(self):
+        for directive in ("  # REQUIRES: asserts", "#REQUIRES: asserts", "#\tREQUIRES: asserts"):
+            self.replay(source=directive)
+            self.assertTrue(self.build.call_args.kwargs["assertions"])
+
+    def test_p423_assertion_negation(self):
+        self.replay(source="# REQUIRES: !asserts")
+        self.assertFalse(self.build.call_args.kwargs["assertions"])
+
+    def test_p424_assertion_bom(self):
+        self.replay(source="\ufeff# REQUIRES: asserts")
+        self.assertTrue(self.build.call_args.kwargs["assertions"])
+
+    def test_p425_feature_substring(self):
+        self.replay(source="# REQUIRES: tool-asserts-mode")
+        self.assertFalse(self.build.call_args.kwargs["assertions"])
+
+    def test_p426_missing_main_function(self):
+        data = self.replay(old=(self.target, {}))["functions"]["f"]["compilerComparison"]
+        self.assertEqual(data["inputToNew"]["status"], "NO_GMIR_CHANGE")
+        self.assertNotIn("oldToNew", data)
+
+    def test_p427_missing_patch_function(self):
+        data = self.replay(new=(self.target, {}))["functions"]["f"]["compilerComparison"]
+        self.assertEqual(data["inputToOld"]["status"], "NO_GMIR_CHANGE")
+        self.assertEqual(data["inputToNew"]["status"], "UNSUPPORTED")
+
+    def test_p428_unusable_stage(self):
+        data = self.replay(new=(self.target, {"f": None}))["functions"]["f"]["compilerComparison"]
+        self.assertIn("stage", data["inputToNew"]["reason"])
+
+    def test_p429_unavailable_old_compiler(self):
+        row = self.replay(old=(dict(error="timeout", status="TOOL_ERROR"), {}))
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        self.assertEqual(row["functions"]["f"]["compilerComparison"]["inputToNew"]["status"], "NO_GMIR_CHANGE")
+
+    def test_p430_malformed_old_output(self):
+        row = self.replay(old=ValueError("bad dump"))
+        self.assertEqual(row["functions"]["f"]["compilerComparison"]["inputToNew"]["status"], "NO_GMIR_CHANGE")
+        self.assertIn("bad dump", row["main"]["error"])
+
+    def test_p431_collect_both_errors(self):
+        row = self.replay(old=(dict(error="A failure"), {}), new=(dict(error="B failure"), {}))
+        self.assertIn("A failure", row["reason"])
+        self.assertIn("B failure", row["reason"])
+
+    def test_p432_conflicting_byte_order(self):
+        dump = dict(self.target, layout="E"), {"f": self.body}
+        with self.assertRaises(ValueError):
+            self.replay(old=dump, new=dump)
+
+    def test_p433_conflicting_pointer_width(self):
+        dump = dict(self.target, layout="e-p:32:32"), {"f": self.body}
+        with self.assertRaises(ValueError):
+            self.replay(old=dump, new=dump)
+
+    def test_p434_embedded_layout_disagreement(self):
+        text = '--- |\n  target datalayout = "e-i64:64"\n...\n'
+        with self.assertRaises(ValueError):
+            self.replay(source=text)
+
+    def test_p435_bad_old_comparison(self):
+        def compare(a, b):
+            if b != self.body:
+                raise ValueError("unsupported old data")
+            return dict(status="NO_GMIR_CHANGE")
+        row = self.replay(old=(self.target, {"f": ["bad"]}), check=compare)
+        c = row["functions"]["f"]["compilerComparison"]
+        self.assertEqual(c["inputToNew"]["status"], "NO_GMIR_CHANGE")
+        self.assertEqual(c["inputToOld"]["status"], "UNSUPPORTED")
+
+    def test_p436_header_replay(self):
+        from tests.test_pr_infra import MirSyntax
+        text = MirSyntax.source.replace("run-pass=legalizer", "run-pass=aarch64-prelegalizer-combiner")
+        report = dict(files=["llvm/include/llvm/CodeGen/GlobalISel/CombinerHelper.h"])
+        with patch.object(live_checks, "compare_outputs") as compare:
+            list(live_pr.analyze(FILE, text, None, {}, report=report, path=Path("f.mir")))
+        compare.assert_called_once()
+
+    def test_p437_unreported_gap(self):
+        fn = dict(status="NO_GMIR_CHANGE", compilerComparison=dict(status="UNSUPPORTED", reason="missing"))
+        rows = live_pr.collect(dict(runs=[dict(functions={"f": fn})]))
+        self.assertEqual(gisel.summary(rows, "test")["unsupported"], 1)
+
+    def test_p438_unchanged_extremum(self):
+        body = ["bb.0:", "%3:_(f32) = G_FMAXIMUM %1, %2", "RET_ReallyLR"]
+        row = live_pr.local_comparison(body, body, None, {}, "e", "aarch64")
+        self.assertEqual(row["status"], "NO_GMIR_CHANGE")

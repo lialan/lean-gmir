@@ -598,6 +598,8 @@ def unsupported_checks(source, docs, prefix):
 
 
 def local_comparison(left, right, directory, cache, layout, triple):
+    if left and left == right:
+        return dict(status="NO_GMIR_CHANGE")
     if (triple.partition("-")[0] in ("arm64", "aarch64") and
             any(" = G_FMAXIMUM " in s or " = G_FMINIMUM " in s for s in left + right)):
         try:
@@ -700,7 +702,8 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                         if row["status"] == "PENDING":
                             row["status"] = "SLICE_PENDING"
             result["functions"][name] = row
-        if (report is not None and bodies and any(p.startswith("llvm/lib/") for p in report["files"])
+        if (report is not None and bodies
+                and any(p.startswith(("llvm/lib/", "llvm/include/llvm/")) for p in report["files"])
                 and any(row["status"] == "NO_GMIR_CHANGE" for row in result["functions"].values())):
             result["triple"] = triple
             try:
@@ -914,6 +917,8 @@ def collect(report):
             cases.append((source, fn))
             if "inputToNew" in fn.get("compilerComparison", {}):
                 cases.append(("MIR input vs patched llc", fn["compilerComparison"]["inputToNew"]))
+            elif "status" in fn.get("compilerComparison", {}):
+                cases.append(("MIR input vs patched llc", fn["compilerComparison"]))
             cases.extend((fn[key]["source"], fn[key])
                          for key in ("reference", "mainStore", "patchedTreeStore") if key in fn)
     by_source = {}
