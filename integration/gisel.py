@@ -18,20 +18,49 @@ from verdict import summary
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
 # files, arbitrary pass pipelines, redirections or output paths from a PR.
-OPTIONS = set("""
-global-isel global-isel-abort mtriple mcpu mattr target-abi O0 O1 O2 O3
-verify-machineinstrs denormal-fp-math denormal-fp-math-f32 frame-pointer
-enable-cse-in-ir-translator enable-machine-outliner enable-misched
-amdgpu-enable-delay-alu amdgpu-codegenprepare-idiv-expansion
-amdgpu-bypass-slow-div amdgpu-codegenprepare-disable-idiv-expansion
-amdgpu-codegenprepare-disable-fdiv-expansion amdgpu-enable-vopd
-amdgpu-global-isel-new-legality amdgpu-enable-lower-module-lds
-amdgpu-codegenprepare-mul24 amdgpu-load-store-vectorizer
-amdgpu-lower-module-lds-strategy disable-promote-alloca-to-vector
-disable-promote-alloca-to-lds aarch64-neon-syntax aarch64-enable-gisel-sve
-lower-interleaved-accesses aarch64-use-featcpa-codegen aarch64-min-jump-table-entries
-aarch64-enable-atomic-cfg-tidy aarch64-enable-sink-fold
-""".split())
+TARGET_OPTIONS = {"mtriple", "mcpu", "mattr", "target-abi"}
+DENORMAL = {"ieee", "dynamic", "preserve-sign", "positive-zero"}
+CODEGEN_VALUES = {
+    "global-isel-abort": {"0", "1", "2"},
+    "frame-pointer": {"all", "non-leaf", "non-leaf-no-reserve", "none", "reserved"},
+    "denormal-fp-math": DENORMAL,
+    "denormal-fp-math-f32": DENORMAL,
+    "enable-machine-outliner": {None, "always", "never", "optimistic-pgo", "conservative-pgo"},
+    "amdgpu-lower-module-lds-strategy": {"table", "module", "kernel", "hybrid"},
+    "aarch64-neon-syntax": {"apple", "generic"},
+}
+
+
+def decimal_value(value, bits):
+    return value and re.fullmatch("[0-9]{1,19}", value) and int(value) < 2**bits
+
+
+def codegen_option(key, value, it):
+    if key in TARGET_OPTIONS:
+        value = value or next(it, "")
+        if key == "mattr":
+            features = [f for f in value.split(",") if f]
+            valid = features and all(re.fullmatch(r"[+-]?[a-zA-Z0-9_][a-zA-Z0-9_.-]*", f)
+                                     and f != "help" for f in features)
+        else:
+            valid = re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", value) and value != "help"
+    elif key in CODEGEN_VALUES:
+        choices = CODEGEN_VALUES[key]
+        if value is None and None not in choices:
+            value = next(it, "")
+        valid = value in choices
+    elif key == "aarch64-min-jump-table-entries":
+        value = value or next(it, "")
+        valid = decimal_value(value, 32)
+    elif key == "global-isel":
+        require(value in (None, "true", "1"), "disabled GlobalISel")
+        valid = True
+    elif key in ("O0", "O1", "O2", "O3"):
+        valid = value is None
+    else:
+        raise ValueError("unsupported option " + key)
+    require(valid, "invalid " + key)
+    return "-" + key + ("=" + value if value else "")
 
 
 def github(endpoint, raw=False):
@@ -167,7 +196,17 @@ CHECK_RULES = {
 # Target and pipeline controls exercised by the LLVM GlobalISel tests.
 # Preserve the exact option at the compiler boundary. Never forward paths,
 # pipeline fragments or arbitrary strings via these controls.
+BOOLEAN = (None, "true", "false", "0", "1")
 BOOL_CONTROLS = frozenset("""
+verify-machineinstrs enable-cse-in-ir-translator enable-misched
+amdgpu-enable-delay-alu amdgpu-codegenprepare-idiv-expansion
+amdgpu-bypass-slow-div amdgpu-codegenprepare-disable-idiv-expansion
+amdgpu-codegenprepare-disable-fdiv-expansion amdgpu-enable-vopd
+amdgpu-global-isel-new-legality amdgpu-enable-lower-module-lds
+amdgpu-codegenprepare-mul24 amdgpu-load-store-vectorizer
+disable-promote-alloca-to-vector disable-promote-alloca-to-lds aarch64-enable-gisel-sve
+lower-interleaved-accesses aarch64-use-featcpa-codegen
+aarch64-enable-atomic-cfg-tidy aarch64-enable-sink-fold
 enable-new-pm force-legal-indexing debugify-and-strip-all-safe show-mc-encoding enable-cse-in-legalizer
 use-constant-int-for-fixed-length-splat use-constant-int-for-scalable-splat
 enable-arm-gisel-bigendian emulated-tls disable-expand-reductions cgp-delete-phis
@@ -196,11 +235,11 @@ CONTROL_VALUES = {
 
 def control_option(key, value, seen):
     if key in BOOL_CONTROLS:
-        valid = value in (None, "true", "false", "0", "1")
+        valid = value in BOOLEAN
     elif key in CONTROL_VALUES:
         valid = value in CONTROL_VALUES[key]
     elif key in ("amdgpu-assume-dynamic-stack-object-size", "stress-regalloc"):
-        valid = value and re.fullmatch("[0-9]{1,10}", value) and int(value) < 2**32
+        valid = decimal_value(value, 32)
     else:
         return False
     group = "regbankselect" if key.startswith("regbankselect-") else key
@@ -316,7 +355,10 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             continue
         if key in ("stop-before", "stop-after", "simplify-mir"):
             require(not mir, "unexpected cut on MIR input")
-            if key != "simplify-mir":
+            if key == "simplify-mir":
+                require(value in BOOLEAN and not simple, "invalid simplify-mir")
+                simple = True
+            else:
                 value = value or next(it, "")
                 require((key == "stop-after" and "after-" + value in PRE_LEGALIZER | POST_LEGALIZER)
                         or (key, value) in {
@@ -355,16 +397,11 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             out.append(arg)
             continue
         if not mir and key in ("amdgpu-memcpy-loop-unroll", "mem-intrinsic-expand-size"):
-            require(value and value.isdecimal(), "expected integer for " + key)
+            bits = 32 if key == "amdgpu-memcpy-loop-unroll" else 63
+            require(decimal_value(value, bits), "expected integer for " + key)
             out.append(arg)
             continue
-        require(key in OPTIONS, "unsupported option " + key)
-        if value is None and key in ("mtriple", "mcpu", "mattr", "target-abi"):
-            value = next(it, "")
-            require(re.fullmatch(r"[\w.,+-]+", value), "invalid " + key)
-        if key == "global-isel":
-            require(value in (None, "true", "1"), "disabled GlobalISel")
-        out.append("-" + key + ("=" + value if value else ""))
+        out.append(codegen_option(key, value, it))
     if mir:
         passes = [a for a in out if a.startswith(("-run-pass=", "-passes="))]
         arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]

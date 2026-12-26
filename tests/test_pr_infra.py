@@ -1206,3 +1206,80 @@ class LitPipelines(unittest.TestCase):
     def test_p235_x86_fixup(self):
         for op in ("bw-insts", "leas"):
             self.wrapped("x86_64", f"require<profile-summary>,function(machine-function(x86-fixup-{op}))")
+
+
+class FlagTypes(unittest.TestCase):
+    """Malformed CodeGen RUNs cannot serve as a source of FileCheck obligations."""
+    def check(self, key, good, bad):
+        cmd = "llc -global-isel %s -" + key
+        gisel.options(cmd + ("=" + good if good else ""))
+        with self.assertRaises(ValueError):
+            gisel.options(cmd + "=" + bad)
+        if key in ("global-isel-abort", "frame-pointer", "denormal-fp-math", "aarch64-neon-syntax",
+                   "aarch64-min-jump-table-entries", "amdgpu-lower-module-lds-strategy",
+                   "mtriple", "mcpu", "target-abi", "mattr"):
+            self.assertEqual(gisel.options(cmd + " " + good), gisel.options(cmd + "=" + good))
+            with self.assertRaises(ValueError):
+                gisel.options(cmd + " " + bad)
+
+    def test_p236_abort_mode(self):
+        self.check("global-isel-abort", "2", "3")
+
+    def test_p237_machine_verifier(self):
+        self.check("verify-machineinstrs", "true", "unknown")
+
+    def test_p238_frame_pointer(self):
+        self.check("frame-pointer", "non-leaf", "pseudo")
+
+    def test_p239_denormal_mode(self):
+        self.check("denormal-fp-math", "preserve-sign", "ieee,ieee")
+        self.check("denormal-fp-math-f32", "dynamic", "invalid")
+
+    def test_p240_outliner(self):
+        self.check("enable-machine-outliner", "never", "sometimes")
+
+    def test_p241_lds_lowering(self):
+        self.check("amdgpu-lower-module-lds-strategy", "hybrid", "invalid")
+
+    def test_p242_neon_syntax(self):
+        self.check("aarch64-neon-syntax", "apple", "unknown")
+
+    def test_p243_jump_table_size(self):
+        self.check("aarch64-min-jump-table-entries", "4", "4294967296")
+
+    def test_p244_memcpy_unroll(self):
+        self.check("amdgpu-memcpy-loop-unroll", "16", "4294967296")
+
+    def test_p245_memory_expansion(self):
+        self.check("mem-intrinsic-expand-size", "4294967296", "9223372036854775808")
+
+    def test_p246_optimization_level(self):
+        self.check("O2", "", "1")
+
+    def test_p247_triple_token(self):
+        self.check("mtriple", "amdgpu9.0a-amd-amdhsa", "-verify-machineinstrs")
+
+    def test_p248_cpu_query(self):
+        self.check("mcpu", "gfx1100", "help")
+
+    def test_p249_abi_token(self):
+        self.check("target-abi", "lp64d", "-verify-machineinstrs")
+
+    def test_p250_feature_list(self):
+        self.check("mattr", "+neon,-sve", "++neon")
+        self.check("mattr", "+real-true16,", "help")
+
+    def test_p251_simplified_snapshot(self):
+        self.check("simplify-mir", "true", "unknown")
+
+    def test_p252_scheduler(self):
+        self.check("enable-misched", "false", "other")
+
+    def test_p253_translator_cse(self):
+        self.check("enable-cse-in-ir-translator", "1", "2")
+
+    def test_p254_interleaving(self):
+        self.check("lower-interleaved-accesses", "0", "99")
+
+    def test_p255_amd_integer_division(self):
+        self.check("amdgpu-codegenprepare-idiv-expansion", "1", "2")
