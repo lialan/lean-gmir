@@ -673,3 +673,82 @@ class CompilerDiagnostics(unittest.TestCase):
         info = self.compile(subprocess.CompletedProcess([], 0, b"\xff", b""))
         self.assertEqual(info["status"], "TOOL_ERROR")
         self.assertIn("sha256", info)
+
+
+class YamlMapping(unittest.TestCase):
+    def accepted(self, text):
+        self.assertEqual(analyze(text)[0]["functions"], analyze(MIR)[0]["functions"])
+
+    def blocked(self, text):
+        row, = analyze(text)
+        self.assertFalse(any("obligation" in f for f in row["functions"].values()))
+        self.assertTrue(row.get("status") == "UNSUPPORTED" or
+                        any(f.get("status") == "UNSUPPORTED" for f in row["functions"].values()))
+
+    def test_p131_separated_mapping_colon(self):
+        self.blocked(MIR.replace("body:", "isSSA : false\nbody:"))
+        self.accepted(MIR.replace("name: identity\nbody:", "name : identity\nbody :"))
+
+    def test_p132_quoted_key(self):
+        self.blocked(MIR.replace("body:", "'failedISel': true\nbody:"))
+        self.accepted(MIR.replace("body:", '"body":'))
+
+    def test_p133_escape_in_property_name(self):
+        self.blocked(MIR.replace("body:", '"\\x69sSSA": false\nbody:'))
+        self.accepted(MIR.replace("body:", '"bo\\u0064y":'))
+
+    def test_p134_yaml_booleans(self):
+        for yes, no in (("True", "False"), ("Y", "N"), ("yes", "no"), ("ON", "OFF"), ("TRUE", "FALSE")):
+            self.accepted(MIR.replace("body:", f"isSSA: {yes}\nselected: {no}\nbody:"))
+            self.blocked(MIR.replace("body:", f"regBankSelected: {yes}\nbody:"))
+        for invalid in ("0", "1", "t", "tRuE", "Null"):
+            self.blocked(MIR.replace("body:", f"isSSA: {invalid}\nbody:"))
+
+    def test_p135_quoted_property_value(self):
+        self.accepted(MIR.replace("body:", "isSSA: 'true' # ok\nselected: \"false\"\nbody:"))
+        self.blocked(MIR.replace("body:", "isSSA: 'false'\nbody:"))
+
+    def test_p136_yaml_tag(self):
+        self.accepted(MIR.replace("body: |", "isSSA: !!bool true\nbody: !!str |"))
+        self.blocked(MIR.replace("body:", "!!str isSSA: false\nbody:"))
+
+    def test_p137_next_line_name(self):
+        self.accepted(MIR.replace("name: identity", "name: # note\n  identity", 1))
+
+    def test_p138_mapping_indentation(self):
+        cmd, body = MIR.split("---\n", 1)
+        text = cmd + "---\n" + "".join("  " + s for s in body.splitlines(True)[:-1]) + "...\n"
+        self.accepted(text)
+        self.blocked(text.replace("  body:", "  isSSA: false\n  body:"))
+        self.blocked(text.replace("  body: |", "  body: |3"))
+
+    def test_p139_explicit_key(self):
+        self.accepted(MIR.replace("name: identity", "? name\n: identity", 1))
+        self.blocked(MIR.replace("body:", "? selected\n: true\nbody:"))
+
+    def test_p140_escape_in_machine_name(self):
+        self.accepted(MIR.replace("name: identity", 'name: "ident\\x69ty"', 1))
+        self.blocked(MIR.replace("name: identity", 'name: "ident\\nity"', 1))
+
+    def test_p141_anchor_on_scalar(self):
+        self.accepted(MIR.replace("name: identity", "name: &fn identity", 1))
+        self.blocked(MIR.replace("body:", "isSSA: *fn\nbody:"))
+
+    def test_p142_next_line_property(self):
+        self.accepted(MIR.replace("body:", "selected:\n  false\nbody:"))
+        self.blocked(MIR.replace("body:", "selected:\n  true\nbody:"))
+
+    def test_p143_normalized_duplicate_key(self):
+        self.blocked(MIR.replace("body:", 'selected: false\n"selected": false\nbody:'))
+        self.blocked(MIR.replace("body:", "'name': second\nbody:"))
+
+    def test_p144_bom_mir_selection(self):
+        self.accepted("\ufeff" + MIR)
+        self.assertEqual(list(gisel.functions("\ufeff" + MIR.split("\n", 1)[1], "dump")), ["identity"])
+
+    def test_p145_indented_after_end(self):
+        self.blocked(MIR + "  name: ignored\n  body: |\n    bb.0:\n")
+
+    def test_p146_dedented_key_after_body(self):
+        self.blocked(MIR.replace("...", "'failedISel': true\n..."))
+        self.accepted(MIR.replace("...", "'failedISel': false\n..."))

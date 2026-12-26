@@ -71,7 +71,7 @@ def literal_indent(header):
 
 def modules(text, *, indicators=False):
     """Read embedded literal blocks. Only PR extraction opts into YAML indicators."""
-    found, lines, k = [], yaml_breaks(text).split("\n"), 0
+    found, lines, k = [], yaml_breaks(text.removeprefix("\ufeff")).split("\n"), 0
     while k < len(lines):
         line = lines[k]
         k += 1
@@ -304,6 +304,7 @@ def same_target(texts, reports):
 def target_fields(text, *, indicators=False):
     """Read the last decoded value of each target field in the IR module header."""
     # A document marker inside an IR string or comment does not start MIR.
+    text = text.removeprefix("\ufeff")
     if YAML_START.match(text):
         embedded = set(modules(text, indicators=indicators))
         if len(embedded) > 1:

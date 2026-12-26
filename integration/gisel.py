@@ -117,6 +117,7 @@ def expected_failure(command):
 
 
 def runs(text, mir=False, *, filecheck=False):
+    text = text.removeprefix("\ufeff")
     commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", yaml_breaks(text), re.M))
     if mir:
         key = r"(?:run-pass|passes)" if filecheck else "run-pass"
@@ -414,73 +415,128 @@ class MIRDocument:
     body: list | None = None
 
 
-def mir_name(raw):
-    """Read LLVM's single-quoted scalar before interpreting a YAML comment."""
-    if quoted := re.fullmatch(r"'((?:[^']|'')+)'[ \t]*(?:[ \t]#.*)?", raw):
-        value = quoted[1].replace("''", "'")
-        require(value.isprintable(), "ambiguous MIR name")
-        return value
-    value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
-    if quoted := re.fullmatch(r'"([\w.$-]+)"', value):
-        return quoted[1]
-    require(value and not value.startswith(("#", "'", '"')), "ambiguous MIR name")
+def yaml_scalar(raw):
+    """Decode a single scalar, keeping a quoted # distinct from a comment."""
+    raw = re.sub(r"^(?:!!(?:bool|str)|&[\w.-]+)[ \t]+", "", raw)
+    if raw.startswith("'"):
+        match = re.fullmatch(r"'((?:[^']|'')*)'(?:[ \t]+(?:#.*)?)?", raw)
+        require(match, "ambiguous YAML scalar")
+        value = match[1].replace("''", "'")
+    elif raw.startswith('"'):
+        match = re.fullmatch(r'"((?:[^"\\]|\\.)*)"(?:[ \t]+(?:#.*)?)?', raw)
+        require(match, "ambiguous YAML scalar")
+
+        def decode(escape):
+            token = escape[1]
+            if token in ('"', "\\", "/"):
+                return token
+            require(re.fullmatch(r"x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}", token),
+                    "unsupported YAML escape")
+            number = int(token[1:], 16)
+            require(number <= 0x10ffff, "invalid YAML code point")
+            return chr(number)
+        value = re.sub(r"\\(x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)", decode, match[1])
+    else:
+        value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
+        require(value and value[0] not in "#!*&|>{[", "ambiguous YAML scalar")
+    require(value and value.isprintable(), "invalid YAML scalar")
     return value
 
 
+MIR_KEYS = {"name", "body", "isSSA", "failedISel", "selected", "legalized", "regBankSelected"}
+MAPPING = re.compile(r"""((?:!!str[ \t]+)?(?:[\w.-]+|'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"))[ \t]*:[ \t]*(.*)""")
+YAML_BOOL = {form: canonical for canonical, spellings in (
+    ("true", ("true", "yes", "y", "on")), ("false", ("false", "no", "n", "off")))
+    for word in spellings for form in (word, word.upper(), word.capitalize())}
+
+
 def mir_documents(rows):
-    """Scan the restricted MIR YAML stream, keeping embedded IR out of function bodies."""
-    doc = MIRDocument(0)  # The first mapping can have an implicit start.
+    """Scan top-level MIR mappings while retaining original body coordinates."""
+    doc = MIRDocument(0)
     seen = set()
-    in_body = False
-    indent = None
-    for pos, line in rows:
+    in_body = embedded = False
+    indent = column = pending = explicit = None
+    for index, (pos, line) in enumerate(rows):
+        if not index:
+            line = line.removeprefix("\ufeff")
         if line.startswith(("---", "...")):
             marker = DOCUMENT.fullmatch(line)
             require(marker and not (marker[1] == "..." and marker[2]), "invalid MIR document marker")
+            require(not pending and not explicit, "incomplete MIR property")
             if doc is not None:
                 require(doc.body is None or doc.name, "missing MachineFunction name")
                 if doc.name:
                     yield doc
-            doc = MIRDocument(pos) if marker[1] == "---" and not marker[2] else None
+            embedded = bool(marker[2])
+            doc = MIRDocument(pos) if marker[1] == "---" and not embedded else None
             in_body = False
-            indent = None
+            indent = column = None
             continue
         if doc is None:
-            require(not line.startswith(("name:", "body:")), "missing MIR document marker")
+            require(embedded or not line.strip() or line.lstrip().startswith("#"), "missing MIR document marker")
+            if embedded:
+                require(not line.startswith(("name:", "body:")), "missing MIR document marker")
             continue
         doc.rows.append((pos, line))
-        if not line.strip():
+        content = line.lstrip(" ")
+        spaces = len(line) - len(content)
+        if not content.strip():
             continue
-        if in_body:
-            if line.startswith(" "):
-                spaces = len(line) - len(line.lstrip(" "))
-                if indent is None:
-                    indent = spaces
-                require(spaces >= indent, "invalid MIR body indentation")
-                doc.body.append((pos, line))
+        if in_body and spaces > column:
+            if indent is None:
+                indent = spaces
+            require(spaces >= indent, "invalid MIR body indentation")
+            doc.body.append((pos, line))
+            continue
+        if content.startswith("#"):
+            continue
+        if column is None:
+            column = spaces
+        require(spaces >= column and not content.startswith("\t"), "invalid MIR mapping indentation")
+        if pending:
+            require(spaces > column, "missing MIR property value")
+            key, raw, pending = pending, content, None
+        elif spaces > column:
+            continue  # nested metadata
+        else:
+            if explicit:
+                require(content.startswith(":"), "missing explicit MIR value")
+                key, raw, explicit = explicit, content[1:].lstrip(), None
+            elif content.startswith("? "):
+                explicit = yaml_scalar(content[2:].lstrip())
+                in_body = False
                 continue
-            require(line.startswith("#") or re.match(r"\w+:", line), "invalid MIR body indentation")
+            else:
+                match = MAPPING.fullmatch(content)
+                require(not in_body or (match and not content.startswith("bb.")),
+                        "invalid MIR body indentation")
+                if not match:
+                    continue
+                key, raw = yaml_scalar(match[1]), match[2]
             in_body = False
-        m = re.fullmatch(r"(name|body|isSSA|failedISel|selected|legalized|regBankSelected):[ \t]*(.*)", line)
-        if not m:
-            continue
-        key, raw = m.groups()
-        value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
+            if key not in MIR_KEYS:
+                continue
+            if not raw or raw.startswith("#"):
+                pending = key
+                continue
         if key == "name":
-            value = mir_name(raw)
+            value = yaml_scalar(raw)
             require(doc.name is None and value not in seen, "duplicate MachineFunction")
             doc.name = value
             seen.add(value)
         elif key == "body":
-            # Chomping affects trailing newlines only. An explicit indentation
-            # digit sets the minimum even if the first line is indented further.
+            value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
+            value = re.sub(r"^!!str[ \t]+", "", value)
             require(doc.body is None and LITERAL.fullmatch(value), "expected a single literal MIR body")
-            indent = literal_indent(value)
+            digit = literal_indent(value)
+            indent = column + digit if digit else None
             doc.body = []
             in_body = True
         else:
-            require(key not in doc.flags and value in ("true", "false"), "invalid MIR flag " + key)
-            doc.flags[key] = value
+            value = yaml_scalar(raw)
+            require(key not in doc.flags and value in YAML_BOOL, "invalid MIR flag " + key)
+            doc.flags[key] = YAML_BOOL[value]
+    require(not pending and not explicit, "incomplete MIR property")
     if doc is not None:
         require(doc.body is None or doc.name, "missing MachineFunction name")
         if doc.name:
