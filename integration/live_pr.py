@@ -363,14 +363,14 @@ def pipeline(run, text=""):
         abi = [arg for arg in args if arg.startswith("-target-abi=")]
         require(len(abi) <= 1 and not any("ilp32" in t.lower() for t in (command, fields["triple"], *abi)),
                 "unsupported AArch64 ABI")
-    layout = {"aarch64_be": "E", "aarch64": "e", "arm64": "e",
-              "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch, "")
+    layout = {"arm64eb": "E", "aarch64_be": "E", "aarch64": "e", "arm64": "e",
+              "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch or embedded, "")
     if fields["layout"]:
         order = gisel.byte_order(fields["layout"])
         if (arch or embedded) in aliases:
             require(order is True, "conflicting target byte order")
             gisel.check_p0_layout(fields["layout"])
-        elif (arch or embedded) == "aarch64_be":
+        elif (arch or embedded) in ("aarch64_be", "arm64eb"):
             require(order is False, "conflicting target byte order")
         elif layout:
             require(gisel.byte_order(layout) == order, "conflicting target byte order")

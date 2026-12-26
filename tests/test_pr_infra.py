@@ -338,3 +338,120 @@ class CompilerRuns(unittest.TestCase):
 
     def test_p079_vgpr_indexing(self):
         self.control("amdgpu8.03", "-amdgpu-vgpr-index-mode", "instruction-select")
+
+
+class Expectations(unittest.TestCase):
+    def rule(self, stage, name):
+        option = stage.replace("-", "") + "-only-enable-rule"
+        run = f'llc -mtriple=aarch64 -run-pass={stage} --{option}="{name}" %s | FileCheck %s'
+        self.assertEqual(live_pr.pipeline(run), ("CHECK", "aarch64", "e", False))
+        self.assertEqual(live_pr.pipeline(run.replace("-run-pass", "-passes")), live_pr.pipeline(run))
+        for bad in (run.replace("aarch64 ", "riscv64 "), run.replace(name, name + ",other"),
+                    run.replace("run-pass=" + stage, "run-pass=legalizer")):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(run, mir=True)
+
+    def test_p080_binop_zero(self):
+        self.rule("aarch64-prelegalizer-combiner", "binop_left_to_zero")
+
+    def test_p081_constant_comparison(self):
+        self.rule("aarch64-prelegalizer-combiner", "icmp_to_true_false_known_bits")
+
+    def test_p082_load_or(self):
+        self.rule("aarch64-prelegalizer-combiner", "load_or_combine")
+
+    def test_p083_add_overflow(self):
+        self.rule("aarch64-prelegalizer-combiner", "match_addos_saddo,match_addos_uaddo")
+
+    def test_p084_multiply_overflow(self):
+        for n in (0, 2):
+            self.rule("aarch64-prelegalizer-combiner", f"mulo_by_{n}_umulo,mulo_by_{n}_smulo")
+
+    def test_p085_branch_inversion(self):
+        self.rule("aarch64-prelegalizer-combiner", "opt_brcond_by_inverting_cond")
+
+    def test_p086_overlapping_and(self):
+        for stage in ("pre", "post"):
+            self.rule(f"aarch64-{stage}legalizer-combiner", "overlapping_and")
+
+    def test_p087_compare_extensions(self):
+        self.rule("aarch64-postlegalizer-combiner", "mutate_anyext_to_zext_icmp,mutate_anyext_to_zext_fcmp")
+
+    def test_p088_shuffle_lowering(self):
+        self.rule("aarch64-postlegalizer-lowering", "shuf_to_ins")
+
+    def test_p089_pass_manager(self):
+        flags = gisel.options("llc -mtriple=x86_64-linux-gnu -enable-new-pm -global-isel < %s")
+        self.assertIn("-enable-new-pm", flags)
+
+    def test_p090_lit_stderr(self):
+        for sink in ("2>%t", "2> %t.err", "2> %t"):
+            self.assertEqual(analyze(MIR.replace("-o -", "-o - " + sink))[0]["functions"],
+                             analyze(MIR)[0]["functions"])
+        for bad in ("2> arbitrary", "2> %t/dir", "2> %t 2>&1", "2>"):
+            self.assertEqual(analyze(MIR.replace("-o -", "-o - " + bad))[0]["status"], "UNSUPPORTED")
+
+    def test_p091_lit_output(self):
+        self.assertEqual(gisel.options("llc -global-isel %s -o %t.out 2> %t.err"), ["-global-isel"])
+        with self.assertRaises(ValueError):
+            live_pr.pipeline("llc -run-pass=legalizer %s -o %t.out | FileCheck %s")
+
+    def test_p092_missed_remarks(self):
+        for value in ("gisel", "gisel.*", "gisel*"):
+            flag = "-pass-remarks-missed=" + value
+            self.assertIn(flag, gisel.options("llc -global-isel %s " + flag))
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel %s -pass-remarks-missed=.*")
+
+    def test_p093_amd_instruction_select_remarks(self):
+        cmd = ("llc -mtriple=amdgpu8.03 -run-pass=instruction-select -global-isel-abort=2 "
+               "-disable-gisel-legality-check %s -o - | FileCheck %s")
+        self.assertTrue(live_pr.pipeline(cmd)[3])
+        for bad in (cmd.replace("amdgpu8.03", "aarch64"), cmd.replace("instruction-select", "legalizer")):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(cmd, mir=True)
+
+    def boundary(self, triple, stage, legalized):
+        command = f"llc -mtriple={triple} -global-isel -stop-after={stage} < %s"
+        flags = gisel.options(command)
+        cut, = gisel.cuts(flags, "")
+        self.assertEqual(cut, "after-" + stage)
+        for state in ("true", "false"):
+            doc = MIR.replace("body:", f"failedISel: false\nselected: false\nregBankSelected: false\nlegalized: {state}\nbody:")
+            self.assertEqual(bool(gisel.functions(doc, cut)["identity"]), state == legalized)
+
+    def test_p094_prelegalizer_cut(self):
+        for triple, stage in (("aarch64", "aarch64"), ("riscv64", "riscv")):
+            self.boundary(triple, stage + "-prelegalizer-combiner", "false")
+
+    def test_p095_postlegalizer_cut(self):
+        self.boundary("arm64-apple-ios", "aarch64-postlegalizer-combiner", "true")
+        self.assertIn("-force-legal-indexing", gisel.options("llc -global-isel -force-legal-indexing %s"))
+
+    def test_p096_localizer_cut(self):
+        self.boundary("aarch64-linux-gnu", "localizer", "false")
+
+    def test_p097_arm64eb(self):
+        run = "llc -mtriple=arm64eb -run-pass=aarch64-prelegalizer-combiner %s | FileCheck %s"
+        self.assertEqual(live_pr.pipeline(run)[2], "E")
+        with self.assertRaises(ValueError):
+            live_pr.pipeline(run, 'target datalayout = "e"')
+
+    def test_p098_embedded_layout(self):
+        run = "llc -run-pass=legalizer %s | FileCheck %s"
+        for triple, layout in (("aarch64", "e"), ("aarch64_be", "E"), ("riscv32", "e-p:32:32")):
+            self.assertEqual(live_pr.pipeline(run, f'target triple = "{triple}"')[2], layout)
+
+    def test_p099_duplicate_triple(self):
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel -mtriple=aarch64 -mtriple=amdgcn %s")
+
+    def test_p100_invalid_stdin(self):
+        for redirection in ("%s <", "< < %s", "< -verify-machineinstrs %s"):
+            with self.assertRaises(ValueError):
+                gisel.options(f"llc -global-isel {redirection}")
+        self.assertEqual(gisel.options("llc -global-isel <%s"), ["-global-isel"])

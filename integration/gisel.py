@@ -123,6 +123,7 @@ def runs(text, mir=False, *, filecheck=False):
 # Keys bind the target-specific option to its exact pass. Additional rules
 # from AArch64Combine.td are for reading concrete FileCheck expectations only.
 COMBINERS = {
+    "aarch64postlegalizerlowering-only-enable-rule": "aarch64-postlegalizer-lowering",
     "aarch64postlegalizercombiner-only-enable-rule": "aarch64-postlegalizer-combiner",
     "amdgpupostlegalizercombiner-only-enable-rule": "amdgpu-postlegalizer-combiner",
     "aarch64prelegalizercombiner-only-enable-rule": "aarch64-prelegalizer-combiner",
@@ -132,11 +133,19 @@ RUN_RULES = {
     "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits"},
 }
 CHECK_RULES = {
+    "aarch64-postlegalizer-lowering": {"shuf_to_ins"},
     "aarch64-prelegalizer-combiner": {
         "and_or_disjoint_mask", "icmp_to_lhs_known_bits", "reassoc_ptradd",
         "load_and_mask", "copy_prop", "not_cmp_fold", "sext_inreg_of_load",
+        "binop_left_to_zero", "icmp_to_true_false_known_bits", "load_or_combine",
+        "opt_brcond_by_inverting_cond", "overlapping_and",
+        "match_addos_saddo,match_addos_uaddo", "mulo_by_0_umulo,mulo_by_0_smulo",
+        "mulo_by_2_umulo,mulo_by_2_smulo",
     },
-    "aarch64-postlegalizer-combiner": {"ptr_add_immed_chain", "rotate_out_of_range"},
+    "aarch64-postlegalizer-combiner": {
+        "ptr_add_immed_chain", "rotate_out_of_range", "overlapping_and",
+        "mutate_anyext_to_zext_icmp,mutate_anyext_to_zext_fcmp",
+    },
 }
 
 
@@ -144,7 +153,7 @@ CHECK_RULES = {
 # Preserve the exact option at the compiler boundary. Never forward paths,
 # pipeline fragments or arbitrary strings via these controls.
 BOOL_CONTROLS = frozenset("""
-debugify-and-strip-all-safe show-mc-encoding enable-cse-in-legalizer
+enable-new-pm force-legal-indexing debugify-and-strip-all-safe show-mc-encoding enable-cse-in-legalizer
 use-constant-int-for-fixed-length-splat use-constant-int-for-scalable-splat
 enable-arm-gisel-bigendian emulated-tls disable-expand-reductions cgp-delete-phis
 aarch64-postlegalizer-consecutive-memops amdgpu-dpp-combine amdgpu-mfma-vgpr-form
@@ -177,18 +186,33 @@ def control_option(key, value, seen):
     return True
 
 
+# After these cuts the MIR must still be generic and unbanked.
+PRE_LEGALIZER = {"after-localizer", "after-aarch64-prelegalizer-combiner",
+                 "after-riscv-prelegalizer-combiner"}
+POST_LEGALIZER = {"after-aarch64-postlegalizer-combiner"}
+
+
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
     tokens = llc_tokens(line)
     require(tokens and tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out, rules = [], []
     controls = set()
-    output = language = simple = False
+    output = language = simple = stderr = False
     it = iter(tokens[1:])
     for arg in it:
         # Some lit commands merge stderr into the FileCheck stream. Keep
         # diagnostics separate from the MIR we parse.
-        if arg in ("<", "%s", "2>&1"):
+        if arg == "<":
+            require(next(it, None) == "%s", "expected stdin from %s")
+            continue
+        if arg == "%s":
+            continue
+        if arg.startswith("2>"):
+            # Recognize lit temporary sinks without opening any files.
+            sink = arg[2:] or next(it, "")
+            require(not stderr and (arg == "2>&1" or sink in ("%t", "%t.err")), "unsupported stderr destination")
+            stderr = True
             continue
         if expectation and (stream := re.fullmatch(r"--?([ox])(?:=(.*))?", arg)):
             value = stream[2] if stream[2] is not None else next(it, None)
@@ -200,7 +224,10 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                 language = True
             continue
         if not expectation and arg == "-o":
-            require(next(it, None) in ("-", "/dev/null"), "unsupported output")
+            sink = next(it, None)
+            require(not output and (sink in ("-", "/dev/null") or (not mir and sink == "%t.out")),
+                    "unsupported output")
+            output = True
             continue
         match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
         require(match, "unsupported RUN argument " + arg)
@@ -216,7 +243,8 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(not mir, "unexpected cut on MIR input")
             if key != "simplify-mir":
                 value = value or next(it, "")
-                require((key, value) in {
+                require((key == "stop-after" and "after-" + value in PRE_LEGALIZER | POST_LEGALIZER)
+                        or (key, value) in {
                     ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
                     ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
                     ("stop-before", "amdgpu-reg-bank-select")}, "unsupported pass boundary " + value)
@@ -233,6 +261,10 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                     "expected one allow-ginsert-as-artifact=0")
             out.append("-allow-ginsert-as-artifact=0")
             continue
+        if expectation and key == "disable-gisel-legality-check":
+            require(value is None and "-disable-gisel-legality-check" not in out, "invalid legality flag")
+            out.append("-disable-gisel-legality-check")
+            continue
         if expectation and key == "verify-each":
             require(value is None and "-verify-each" not in out, "expected one bare verify-each")
             out.append("-verify-each")
@@ -244,7 +276,7 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             rules.append((stage, value))
             out.append(arg)
             continue
-        if key == "pass-remarks-missed" and value == "gisel*":
+        if key == "pass-remarks-missed" and value in ("gisel*", "gisel", "gisel.*"):
             out.append(arg)
             continue
         if not mir and key in ("amdgpu-memcpy-loop-unroll", "mem-intrinsic-expand-size"):
@@ -268,6 +300,8 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         if "-allow-ginsert-as-artifact=0" in out:
             require(stage == "legalizer" and is_amdgpu(arch),
                     "expected AMDGPU legalizer for allow-ginsert-as-artifact")
+        if "-disable-gisel-legality-check" in out:
+            require(stage == "instruction-select" and is_amdgpu(arch), "expected AMDGPU instruction selection")
         if "-verify-each" in out:
             require(passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
                 "amdgpu-postlegalizer-combiner", "amdgpu-global-isel-divergence-lowering",
@@ -278,9 +312,11 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             # Existing compiler calls can infer the demanded-bits target from
             # their input. Expectation extraction must resolve it here.
             if expectation or arches or rules[0][1] != "simplify_demanded_bits":
-                require(is_amdgpu(arch) if stage.startswith("amdgpu-") else arch in ("aarch64", "arm64"),
+                big_load = rules[0][1] == "load_or_combine" and arch in ("arm64eb", "aarch64_be")
+                require(is_amdgpu(arch) if stage.startswith("amdgpu-") else arch in ("aarch64", "arm64") or big_load,
                         "expected matching combiner target")
     else:
+        require(sum(x.startswith("-mtriple=") for x in out) <= 1, "conflicting target triples")
         require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
     return out
 
@@ -317,7 +353,8 @@ def cuts(args, text, hints=()):
         if flag.startswith("-stop-before="):
             return [flag.split("=")[1]]
         if flag.startswith("-stop-after="):
-            return ["ir-translator" if flag.endswith("ir-translator") else "after-legalizer"]
+            stage = flag.partition("=")[2]
+            return [stage if stage == "ir-translator" else "after-" + stage]
     if passes := [a for a in args if a.startswith("-run-pass=")]:
         return passes
     triple = ir_triple(args, text)
@@ -449,8 +486,9 @@ def machine_functions(docs, cut, *, forward=False, banked=False):
         if forward:
             result[doc.name] = staged(lines, dict(properties=flags), cut)
         else:
+            early = cut in ("ir-translator", "legalizer") or cut in PRE_LEGALIZER
             expected = dict(failedISel="false", selected="false", regBankSelected="false",
-                            legalized="false" if cut in ("ir-translator", "legalizer") else "true")
+                            legalized="false" if early else "true")
             if cut == "dump" or cut.startswith("-run-pass="):
                 # MIR fixtures need not set legalized before invoking a combiner.
                 expected.pop("legalized")
