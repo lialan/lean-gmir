@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
+import mir
 from region_fixtures import check_slice
 from slices import project
 
@@ -61,6 +62,84 @@ RET_ReallyLR"""
 
 def dump(body):
     return "---\nname: f\nbody: |\n  " + body.replace("\n", "\n  ") + "\n...\n"
+
+
+class FrontendSlices(unittest.TestCase):
+    @staticmethod
+    def compare(left, right):
+        return gisel.compare(["bb.0:", *left], ["bb.0:", *right], None, {}, False, "e",
+                             fixture=True, forward=True)
+
+    def test_integer_output_spelling(self):
+        start = ["%x:_(s64) = COPY $vgpr0_vgpr1"]
+        left = start + ["%hi:_(s32) = G_EXTRACT %x, 32", "$vgpr0 = COPY %hi(s32)"]
+        right = start + ["%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %x(s64)", "$vgpr0 = COPY %b(i32)"]
+        for a, b in ((left, right), (right, left)):
+            row = self.compare(a, b)
+            self.assertEqual(row["status"], "PENDING")
+            self.assertEqual(row["boundary"]["integerOutput"]["register"], "$vgpr0")
+            self.assertIn("%vhi:_(s32)", row["obligation"])
+            self.assertIn("%vb:_(i32)", row["obligation"])
+        for bad in (right[:-1] + ["$vgpr1 = COPY %b(i32)"],
+                    ["%v:_(i64) = G_CONSTANT i64 0", "$vgpr0 = COPY %v(i64)"],
+                    ["%v:_(f32) = G_FCONSTANT float 0.0", "$vgpr0 = COPY %v(f32)"],
+                    ["%v:_(i32) = COPY $vgpr0", "$vgpr0 = COPY %v(i32)"],
+                    ["%v:_(p0) = COPY $x0", *right],
+                    ["%v:_(<2 x i32>) = COPY $x0", *right],
+                    ["%v:_(s32) = G_FCONSTANT float 0.0", *right],
+                    ["%p:_(p0) = COPY $x0", "%v:_(i32) = G_LOAD %p(p0) :: (load (i32))", *right],
+                    [*right, "$vgpr1 = COPY %a(i32)"], [*right, "SI_RETURN implicit $vgpr0"]):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.compare(left, bad)["status"], "UNSUPPORTED")
+        for width in (16, 32, 64):
+            def constant(ty):
+                return [f"%x:_({ty}) = G_CONSTANT i{width} 0", f"$x0 = COPY %x({ty})"]
+            row = self.compare(constant(f"s{width}"), constant(f"i{width}"))
+            self.assertEqual(row["status"], "UNSUPPORTED" if width == 16 else "PENDING")
+
+    def test_adjacent_identical_live_ins(self):
+        first = "%x:_(s64) = COPY $vgpr0_vgpr1"
+        second = "%y:_(s64) = COPY $vgpr0_vgpr1"
+        tail = ["%z:_(s64) = G_ADD %x, %y", "$vgpr2_vgpr3 = COPY %z(s64)"]
+        left = [first, second, *tail]
+        right = [first, "$vgpr2_vgpr3 = COPY %x(s64)"]
+        same = self.compare(left, right)
+        self.assertEqual(same["boundary"]["inputs"], ["$vgpr0_vgpr1"])
+        self.assertIn("%vy:_(s64) = COPY %in0(s64)", same["obligation"])
+        different = self.compare([first, "%y:_(s64) = COPY $vgpr4_vgpr5", *tail], right)
+        self.assertEqual(len(different["boundary"]["inputs"]), 2)
+        self.assertIn("G_ADD %in0, %in1", different["obligation"])
+        for prefix in ([first, first], [first, second.replace("s64", "i64")],
+                       [first, second.replace("$vgpr0_vgpr1", "$vgpr0")],
+                       [first, second.replace("COPY ", "COPY killed ")],
+                       [first, second.replace("COPY ", "COPY undef ")],
+                       [first, "%t:_(i32) = G_CONSTANT i32 0", second],
+                       [first, "%t:_(i32) = COPY $vgpr4", second],
+                       [first, "$vgpr0_vgpr1 = COPY %x(s64)", second]):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.compare([*prefix, *tail], right)["status"], "UNSUPPORTED")
+
+    def test_freeze_sharing_and_rejections(self):
+        import frozen
+        first = ["%x:_(i32) = COPY $w0", "%a:_(i32) = G_FREEZE %x"]
+        shared = first + ["$w0 = COPY %a(i32)", "$w1 = COPY %a(i32)"]
+        split = first + ["%b:_(i32) = G_FREEZE %x", "$w0 = COPY %a(i32)", "$w1 = COPY %b(i32)"]
+
+        def decode(a, b):
+            row = self.compare(a, b)
+            self.assertEqual(row["status"], "PENDING", row)
+            return mir.read_rewrite(row["obligation"])[1]
+
+        self.assertEqual(frozen.search(decode(shared, split)["outputs"]), {"witness": [0, 1]})
+        self.assertIn("choices", frozen.search(decode(split, shared)["outputs"]))
+        self.assertEqual(self.compare(shared, shared)["status"], "NO_GMIR_CHANGE")
+        trunc = ["%r:_(i16) = G_TRUNC %a", "$w1 = COPY %r(i16)"]
+        nested = first + ["%b:_(i32) = G_FREEZE %a", trunc[0].replace("%a", "%b"), trunc[1]]
+        self.assertEqual(decode(nested, first + trunc)["low"], 16)
+        ambiguous = ["%x:_(i32) = G_IMPLICIT_DEF", *split[1:]]
+        self.assertIn("ambiguous-undefined-value", self.compare(ambiguous, shared)["reason"])
+        arithmetic = first + ["%b:_(i32) = G_ADD %a, i32 1", *split[-2:]]
+        self.assertIn("unsupported freeze region", self.compare(arithmetic, shared)["reason"])
 
 
 class Slices(unittest.TestCase):

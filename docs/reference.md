@@ -1029,9 +1029,12 @@ and appear in `skipped`. An implementation-only patch makes no proof attempt.
 `counts` reports it as `UNSUPPORTED`, and `summary.verdict` is `EMPTY`.
 
 A new or edited GlobalISel RUN command selects all functions in the patched
-test for that command. Unchanged commands still use function-level changes.
-The checker compares joined RUN lines, so reordering them alone does not
-select extra functions. A removed command has no patched run to check.
+test for that command. The same applies when a module header edit changes
+the command’s effective triple or DataLayout. A command-line triple still
+overrides the module triple, subject to the MIR target checks. Other commands
+keep function-level selection. The checker compares joined RUN lines, so
+reordering them alone does not select extra functions. A removed command
+has no patched run to check.
 
 - For changed MIR tests, the checker reads concrete FileCheck sequences
   without running lit. It checks whether the expected MIR refines the

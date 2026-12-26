@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from urllib.parse import quote
 
-from mir import REGISTER, TYPE, Invalid, Unsupported
+from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
 from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
 from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
 from worker import BIN, require
@@ -409,7 +409,15 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
         right, after = lower_instructions(right, triple)
         cfg = [any(line.startswith("bb.") for line in side[1:]) for side in (left, right)]
         inputs, src, dst, info = project(flatten(left) if cfg[0] else left,
-                                         flatten(right) if cfg[1] else right, fixture, little=little)
+                                         flatten(right) if cfg[1] else right, fixture, little=little,
+                                         original=not (before or after or any(cfg)))
+        if any(" = G_FREEZE " in line for line in left + right):
+            # Only the existing frozen-lane decoder may accept this path.
+            if any(cfg) or info["memory"] or " = G_FREEZE " not in src + dst:
+                raise Unsupported("unsupported freeze region")
+            _, dag, _ = read_rewrite(inputs + src + "=>\n" + dst)
+            if "freeze" not in dag:
+                raise Unsupported("expected frozen-lane rewrite")
         # Split accesses can consume a G_PTR_ADD before the proof sees it.
         if re.search(r"\bp0\b", inputs + src + dst) or any(
                 "G_PTR_ADD" in line for line in left + right):

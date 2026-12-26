@@ -16,7 +16,7 @@ PURE = ASSERTIONS | OPS | DIVFIX | set(MINMAX3) | COPIES | POINTER_OPS | CONVERS
 G_CONSTANT G_ICMP G_FCMP G_BUILD_VECTOR G_BUILD_VECTOR_TRUNC G_CONCAT_VECTORS
 G_EXTRACT_VECTOR_ELT G_INSERT_VECTOR_ELT G_SPLAT_VECTOR G_SHUFFLE_VECTOR
 G_EXTRACT_SUBVECTOR G_INSERT_SUBVECTOR G_UMULL G_SMULL G_EXTRACT G_INSERT
-G_SEXT_INREG G_IS_FPCLASS G_ANYEXT
+G_SEXT_INREG G_IS_FPCLASS G_ANYEXT G_FREEZE
 """.split())
 OUTPUT = re.compile(rf"(\$\w+) = COPY ({REGISTER})\({TYPE}\)")
 USE = re.compile(rf"({REGISTER})(?:\({TYPE}\))?")
@@ -105,7 +105,7 @@ def expand_accesses(lines):
         yield f"{reg}:_({ty}) = {op} {prefix}{i}({narrow})"
 
 
-def trace(lines, fixture, ids):
+def trace(lines, fixture, ids, *, original=True):
     check(lines and re.fullmatch(r"bb\.[^:]+:", lines[0]), "expected one block")
     ret = None if fixture and OUTPUT.fullmatch(lines[-1]) else lines[-1]
     live, outputs, types, ids_by_reg = {}, {}, {}, {}
@@ -121,6 +121,7 @@ def trace(lines, fixture, ids):
         check(reg in types and (not ty or types[reg] == ty), "unknown or mistyped " + reg)
         return ids_by_reg[reg]
 
+    prologue, previous_copy = True, None
     for line in expand_accesses(lines[1:] if ret is None else lines[1:-1]):
         if line.startswith("liveins:") and not types:
             continue
@@ -131,10 +132,20 @@ def trace(lines, fixture, ids):
             continue
         check(not outputs or "$" not in line, "physical use after output copy")
         if src := re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = COPY (\$\w+)", line):
-            check(src[3] not in live, "duplicate live-in")
-            define(src[1], src[2], src[3])
-            live[src[3]] = src[1]
+            reg, ty, physical = src.groups()
+            if physical in live:
+                # Adjacent prologue reads of exactly the same register are
+                # one input. Keep the second SSA definition for its users.
+                first = live[physical]
+                check(original and prologue and previous_copy == physical and types[first] == ty,
+                      "duplicate live-in")
+                code.append(([reg], [first], f"{reg}:_({ty}) = COPY {first}({ty})"))
+            else:
+                live[physical] = reg
+            define(reg, ty, physical)
+            previous_copy = physical
             continue
+        prologue = False
         stmt, sep, mmo = line.partition(" :: ")
         lhs, eq, rhs = stmt.partition(" = ")
         if sep:
@@ -175,11 +186,15 @@ def trace(lines, fixture, ids):
         op = re.match(r"(?:[a-z]+ )*(G_\w+|COPY) ", rhs)
         check(eq and op and op[1] in PURE and not re.search(r"\$|;|\b(implicit|undef)\b", line),
               "unmodeled instruction " + line)
+        if op[1] == "G_FREEZE":
+            check(original and rhs.startswith("G_FREEZE ") and USE.fullmatch(rhs[len("G_FREEZE "):]),
+                  "expected unflagged freeze of a register")
         defs = bindings(lhs)
         uses = [m[1] for m in USE.finditer(rhs)]
         key = USE.sub(lambda m: "#" + str(value(*m.groups())), rhs)
-        # Equal inputs do not force separate ANYEXTs to choose the same address bits.
-        if op[1] == "G_ANYEXT":
+        # Equal inputs do not force independent choices to agree. Reuses of
+        # one result still share its SSA identity.
+        if op[1] in ("G_ANYEXT", "G_FREEZE"):
             key = object()
         for slot, (reg, ty) in enumerate(defs):
             define(reg, ty, (key, slot, tuple(t for _, t in defs)))
@@ -285,10 +300,37 @@ def byte_accesses(lines, live, body, little, store):
     return sorted(footprint.items()), body
 
 
-def project(left, right, fixture, *, little=None):
+def integer_output(lines):
+    """Require a single computed scalar integer output, before dead-code removal."""
+    computed = set()
+    for line in lines[1:]:
+        if line.startswith("liveins:") or re.fullmatch(RETURN, line):
+            continue
+        if out := OUTPUT.fullmatch(line):
+            if out[2] not in computed:
+                return False
+            continue
+        lhs, _, rhs = line.partition(" = ")
+        defs = bindings(lhs)
+        if not all(re.fullmatch(r"[is][1-9]\d*", ty) for _, ty in defs):
+            return False
+        if re.fullmatch(r"COPY \$\w+", rhs):
+            continue
+        op, _, args = rhs.partition(" ")
+        if op == "G_CONSTANT":
+            if not re.fullmatch(r"i[1-9]\d* (?:-?\d+|0x[\da-fA-F]+)", args):
+                return False
+        elif op not in {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_AND", "G_MUL"}:
+            return False
+        computed.update(reg for reg, _ in defs)
+    return True
+
+
+def project(left, right, fixture, *, little=None, original=True):
+    """Only original blocks preserve prologue adjacency and pre-lowering type evidence."""
     ids = {}
-    a, x, src, old = trace(left, fixture, ids)
-    b, y, dst, new = trace(right, fixture, ids)
+    a, x, src, old = trace(left, fixture, ids, original=original)
+    b, y, dst, new = trace(right, fixture, ids, original=original)
     memory = a[1]
     if a[1] != b[1]:
         check(all(op != "volatile load" for op, *_ in a[1] + b[1]),
@@ -304,7 +346,14 @@ def project(left, right, fixture, *, little=None):
         memory = dict(bytes=first, endian="little" if little else "big",
                       base=a[1], head=b[1],
                       assumption="valid byte range and defined pointer additions on both sides")
-    check(a[0] == b[0] and a[2] == b[2], "different physical boundaries")
+    check(a[0] == b[0], "different physical boundaries")
+    if a[2] != b[2]:
+        check(original and not memory and len(a[2]) == len(b[2]) == 1,
+              "different physical boundaries")
+        (reg, old_type), = a[2]
+        (other, new_type), = b[2]
+        check(reg == other and {old_type, new_type} in ({"s32", "i32"}, {"s64", "i64"})
+              and integer_output(left) and integer_output(right), "different physical boundaries")
     inputs = sorted(x.keys() | y.keys())
     check(not shared_inputs(*({p for p in live if p.startswith("$")} for live in (x, y))), "overlapping live-in registers")
     types = []
@@ -319,6 +368,8 @@ def project(left, right, fixture, *, little=None):
         return re.sub(REGISTER, lambda m: names.get(m[0], "%v"+m[0][1:]), text)
 
     info = dict(inputs=inputs, outputs=[p for p,_ in a[2]], memory=memory)
+    if a[2] != b[2]:
+        info["integerOutput"] = dict(register=reg, source=old_type, target=new_type)
     if a[1] == b[1] and old == new:
         info["unchanged"] = True
     return ("inputs "+decl+"\n" if decl else ""), rename(x, src), rename(y, dst), info

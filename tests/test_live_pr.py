@@ -250,6 +250,57 @@ class Frontend(unittest.TestCase):
         bad = dict(self.change(old, changed), additions=42)
         self.assertTrue(all(row["status"] == "UNSUPPORTED" for row in live_pr.analyze(bad, changed, None, {})))
 
+    def test_ir_module_target_selection(self):
+        inherited = "llc -global-isel %s"
+        fixed = inherited + " -mtriple=aarch64"
+        old = (f"; RUN: {inherited}\n; RUN: {fixed}\n"
+               'target triple="amdgcn-amd-amdhsa"\ntarget datalayout="e"\n'
+               "define i32 @one() {\n ret i32 1\n}\ndefine void @two() {\n ret void\n}\n")
+
+        def select(text):
+            return live_pr.ir_selection(self.change(old, text), text)
+
+        changed = old.replace("amdgcn-amd-amdhsa", "aarch64")
+        self.assertEqual(select(changed)[1], {inherited})
+        mixed = changed.replace("ret i32 1", "ret i32 2")
+        lines, fresh = select(mixed)
+        self.assertEqual(fresh, {inherited})
+        self.assertEqual(list(live_ir.functions(mixed, lines)), ["one"])
+        self.assertEqual(select(old.replace('"e"', '"e-p:64:64"'))[1], {inherited, fixed})
+        self.assertFalse(select(old.replace('="e"', r' = "\65" ; same layout'))[1])
+        self.assertFalse(select("; a comment\n" + old)[1])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            live_pr.ir_selection(dict(self.change(old, changed), deletions=99), changed)
+
+    def test_mir_module_target_selection(self):
+        run, body = MIR.split("\n", 1)
+        other = body.replace("identity", "other")
+        fixed = run + "\n"
+        inherited = run.replace(" -mtriple=aarch64", "") + "\n"
+        old = (fixed + inherited + '--- |\n  target triple = "aarch64"\n'
+               '  target datalayout = "e"\n...\n' + body + other)
+
+        def analyze(text):
+            return list(live_pr.analyze(self.change(old, text), text, None, {}))
+
+        layout = old.replace('"e"', '"e-p:64:64"')
+        for row in analyze(layout):
+            self.assertEqual(list(row["functions"]), ["identity", "other"])
+        for row in analyze(layout.removesuffix(other)):
+            self.assertIn("obligation", row["functions"]["identity"])
+            self.assertEqual(row["functions"]["other"]["reason"], "deleted MachineFunction other")
+        triple = old.replace('"aarch64"', '"arm64"')
+        changed, = analyze(triple)
+        self.assertEqual(changed["command"], inherited.split("RUN: ")[1].strip())
+        self.assertEqual(list(changed["functions"]), ["identity", "other"])
+        a, b = analyze(triple.replace("i32 0", "i32 1", 1))
+        self.assertEqual(list(a["functions"]), ["identity"])
+        self.assertEqual(list(b["functions"]), ["identity", "other"])
+        invalid, valid = analyze(old.replace('"aarch64"', '"amdgcn"'))
+        self.assertIn("conflicting target", invalid["reason"])
+        self.assertEqual(len(valid["functions"]), 2)
+        self.assertTrue(all(not row["functions"] for row in analyze(old.replace('"e"', r'"\65"'))))
+
     def test_ir_run_selection(self):
         first = "; RUN: llc -global-isel %s\n"
         second = "; RUN: llc -global-isel %s " + "\\\n" + "; RUN:   -mattr=+foo\n"

@@ -81,7 +81,7 @@ def aarch64_gpr(left, right):
         else:
             require(line.startswith(("bb.", "liveins:", "RET_ReallyLR")), "unrecognized GPR instruction")
         code.append(line)
-    inputs, before, after, info = project(src, code, True)
+    inputs, before, after, info = project(src, code, True, original=False)
     info.update(scope="AArch64 selected GPR values")
     return inputs + before + "=>\n" + after, info
 
@@ -187,7 +187,7 @@ def riscv_insert(left, right, arch):
     src, a = lane_zero(left, xlen)
     dst, b = lane_zero(right, xlen)
     require(a == b, "different vector outputs")
-    inputs, before, after, info = project(src, dst, True)
+    inputs, before, after, info = project(src, dst, True, original=False)
     info.update(scope="returned lane 0 only, excluding tail lanes", vector=a[1])
     return inputs + before + "=>\n" + after, info
 
@@ -218,7 +218,7 @@ def riscv_select(definition, lines):
     require(all(" = G_SELECT " in s or " = COPY " in s or
                 s.startswith(("bb.", "liveins:", "PseudoRET ")) for s in target),
             "unexpected instruction in select lowering")
-    inputs, before, after, info = project(reference, target, True)
+    inputs, before, after, info = project(reference, target, True, original=False)
     info.update(scope="IR select vs returned bits, assuming RISC-V vector argument registers",
                 arguments=["$v0", a, b])
     info.pop("unchanged", None)

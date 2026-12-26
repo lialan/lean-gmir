@@ -60,9 +60,29 @@ def file_changes(item, text):
 
 
 def new_commands(text, previous, *, mir):
-    """Compare joined RUNs by configuration, independent of order and line numbers."""
-    return (set(gisel.runs(text, mir=mir, filecheck=mir))
-            - set(gisel.runs(previous, mir=mir, filecheck=mir)))
+    """Select whole-file RUNs by command and effective target, independent of order."""
+    current = set(gisel.runs(text, mir=mir, filecheck=mir))
+    old = set(gisel.runs(previous, mir=mir, filecheck=mir))
+    fresh = current - old
+    fields = gisel.target_fields(text)
+    prior = gisel.target_fields(previous)
+    if fields != prior:
+        for command in current & old:
+            try:
+                if mir:
+                    # This also checks conflicts and inferred vs explicit layouts.
+                    changed = pipeline(command, text) != pipeline(command, previous)
+                else:
+                    flags = gisel.options(command)
+                    changed = (fields["layout"] != prior["layout"] or
+                               gisel.ir_triple(flags, text) != gisel.ir_triple(flags, previous))
+            except ValueError:
+                # A newly valid target needs full coverage. Invalid head RUNs
+                # are diagnosed by their own analysis, never by a sibling.
+                changed = True
+            if changed:
+                fresh.add(command)
+    return fresh
 
 
 def ir_selection(item, text, *, removed=None):
