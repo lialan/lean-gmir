@@ -796,6 +796,18 @@ class AddressEnd(unittest.TestCase):
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
+    def test_return_keeps_memory_differences(self):
+        graphs, request = documents("frame_forward")
+        doc = region_memory_search.compose(graphs, request)
+        steps = doc["blocks"][0]["steps"]
+        before, after = (doc["memories"][step["memory"]] for step in steps[-2:])
+        self.assertTrue(before["dirty"] and before["held"] and before["done"])
+        self.assertEqual(after["dirty"], before["dirty"])
+        self.assertFalse(after["held"] or after["done"] or after["defs"])
+        source = region_memory.render(doc, graphs, request)[0]
+        self.assertRegex(source, r" :: J[0-9]+\.held")
+        self.assertRegex(source, r"dirty := J[0-9]+\.dirty")
+
     def test_aligned_read_extent(self):
         self.assertFalse(region_memory.readable_blocks([[0, 16, 2, 1]], {0: 4}))
         self.assertFalse(region_memory.readable_blocks([[0, 16, 2, 1], [0, 18, 2, 2]], {0: 4}))

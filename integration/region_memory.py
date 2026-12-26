@@ -871,7 +871,7 @@ def lean_conditions(rows):
     return [(names(r["register"], "memory conditions"), str(r["value"]).lower()) for r in rows]
 
 
-def lean_memory(row, instruction, fact, big):
+def lean_memory(row, instruction, fact, big, tails, name):
     """A `MemRel`. `instruction` gives the name of an instruction of the old side, and `fact` the name of a `Fact`."""
     require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs", "bits", "conds", "parts", "aparts"},
             "memory relation")
@@ -891,11 +891,25 @@ def lean_memory(row, instruction, fact, big):
     for a in row["aparts"]:
         require(a.keys() == {"l", "la", "d", "da"}, "memory alias fact")
         aparts.append(f"⟨{lean_span(a['l'])}, {names(a['la'], 'alias')}, {lean_span(a['d'])}, {names(a['da'], 'alias')}⟩")
-    return ("{ " + f"facts := {lean_list(facts)}, held := {lean_list(held)}, "
-            f"dirty := {lean_list(map(lean_span, row['dirty']))}, lost := {lean_list(str(names(x, 'lost')) for x in row['lost'])}, "
-            f"done := {lean_list(instruction(x, 'access') for x in row['done'])}, "
-            f"defs := {lean_list(equations(row, instruction))}, bits := {lean_list(bits)}, "
-            f"parts := {lean_list(parts)}, aparts := {lean_list(aparts)}" + " }")
+
+    # Share literal lists across successive relations. A reference names the
+    # entire field of an earlier definition, never a merely similar prefix.
+    def field(key, values):
+        values = tuple(values)
+        if values:
+            previous = tails.setdefault((key, values), f"{name}.{key}")
+            if previous != f"{name}.{key}":
+                return previous
+            tail = tails.get((key, values[1:]))
+            if tail:
+                return f"{values[0]} :: {tail}"
+        return lean_list(values)
+
+    fields = dict(facts=facts, held=held, dirty=map(lean_span, row["dirty"]), lost=(str(names(x, "lost")) for x in row["lost"]),
+                  done=(instruction(x, "access") for x in row["done"]), defs=equations(row, instruction), bits=bits,
+                  parts=parts, aparts=aparts)
+    return "{ " + ", ".join(f"{k} := {field(k, v)}" for k, v in fields.items()) + " }"
+
 
 
 def lean_test(row):
@@ -1255,9 +1269,10 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
     require(len(doc["constants"]) == len(doc["relations"]), "memory composition constants")
     for k, (pairs, constants) in enumerate(zip(doc["relations"], doc["constants"])):
         out.append(f"def R{k} : Rel := ⟨K, {triples(pairs, 3, 'pairs')}, [], {triples(constants, 3, 'constants')}, []⟩")
-    facts = {}
+    facts, tails = {}, {}
     big = str(sides["old"].big).lower()
-    relations = [lean_memory(row, instruction, lambda x: facts.setdefault(x, f"F{len(facts)}"), big) for row in doc["memories"]]
+    relations = [lean_memory(row, instruction, lambda x: facts.setdefault(x, f"F{len(facts)}"), big, tails, f"J{k}")
+                 for k, row in enumerate(doc["memories"])]
     out += [f"def {name} : Fact := {x}" for x, name in facts.items()]
     out += [f"def J{k} : MemRel := {x}" for k, x in enumerate(relations)]
 

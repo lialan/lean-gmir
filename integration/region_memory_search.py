@@ -941,8 +941,21 @@ class Planner:
         starts, facts = [index(relations, (g, ())) for g in gamma], [index(memories, m.key()) for m in entry]
 
         def chain_of(p, rows, read):
+            # In a pure suffix before a return only sums can read address facts.
+            # Keep all differences of observable memory and let Lean check each weakening.
+            suffix = len(p.steps)
+            if not p.test and not p.overlap and self.old.blocks[b][1][0] == "ret":
+                while suffix and p.steps[suffix - 1][0]["rule"] in (
+                        "oldOnly", "newOnly", "pair", "site", "newSite", "forgetChoice", "sums"):
+                    suffix -= 1
+
+            def memory(i, m):
+                if i >= suffix:
+                    return Memory(facts=m.facts, dirty=m.dirty, lost=m.lost, big=m.big)
+                return m.but(sites=())
+
             out = dict(steps=[dict(step, to=index(relations, (s[2], tuple(x for x in rows[:s[1]] if x in read))),
-                                   memory=index(memories, s[3].but(sites=()).key())) for step, s in p.steps])
+                                   memory=index(memories, memory(i, s[3]).key())) for i, (step, s) in enumerate(p.steps)])
             if p.overlap:
                 out["overlap"] = p.overlap
             if p.test:
