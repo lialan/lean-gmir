@@ -230,15 +230,19 @@ def expected_failure(command):
     return tokens[:2] == ["not", "llc"] or tokens[:3] == ["not", "--crash", "llc"]
 
 
-def runs(text, mir=False, *, filecheck=False):
+def run_lines(text):
     text = text.removeprefix("\ufeff")
     commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", yaml_breaks(text), re.M))
+    return re.sub(r"\\[ \t]*\n", " ", commands).split("\n")
+
+
+def runs(text, mir=False, *, filecheck=False):
     if mir:
         key = r"(?:run-pass|passes)" if filecheck else "run-pass"
         pattern = re.compile(r"--?" + key + r"(?:=.*)?")
     else:
         pattern = re.compile(r"--?global-isel(?:=(?:true|1))?")
-    for line in re.sub(r"\\[ \t]*\n", " ", commands).split("\n"):
+    for line in run_lines(text):
         try:
             tokens = llc_tokens(line)
         except ValueError:

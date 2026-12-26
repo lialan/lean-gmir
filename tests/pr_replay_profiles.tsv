@@ -1,0 +1,450 @@
+2101	X86/fentry.mir		llc -mtriple=x86_64-- -passes=fentry-insert %s -o - | FileCheck %s
+2102	AMDGPU/v_mov_b64_expand_and_shrink.mir		llc -mtriple=amdgpu9.00 -run-pass post-ra-pseudos,si-shrink-instructions %s -o - | FileCheck -check-prefix=GCN %s
+2103	X86/undef-eflags.mir		llc -o - %s -mtriple=x86_64-- -run-pass branch-folder | FileCheck %s
+2104	AArch64/aarch64-post-coalescer.mir		llc -mtriple=aarch64 -mattr=+sme -run-pass=aarch64-post-coalescer -o - %s | FileCheck %s
+2105	X86/reset-machine-function-call-info.mir		llc -mtriple=x86_64 -emit-call-site-info -passes=reset-machine-function %s -o - | FileCheck %s
+2106	ARM/cmse-expand-bxns-ret.mir	thumbv8m.main-arm-none-eabi	llc -mcpu=cortex-m33 -run-pass=arm-pseudo %s -o - | FileCheck %s
+2107	ARM/coalesce-copy-undef.mir		llc -mtriple=armv7-- -run-pass=register-coalescer -verify-coalescing -o - %s | FileCheck %s
+2108	X86/GlobalISel/postlegalizer-combiner-identity.mir		llc -mtriple x86_64 -run-pass=X86-postlegalizer-combiner %s -o - | FileCheck %s
+2109	X86/coalesce-dead-lanes.mir		llc -passes register-coalescer -O0 -mtriple x86_64-pc-linux-gnu -o - %s | FileCheck %s
+2110	AArch64/csr-copy-hint.mir		llc -mtriple=arm64-eabi -mattr=v8.3a -run-pass=virtregmap -o - %s | FileCheck %s
+2111	Mips/coalesce-partial-redundant-reguse-terminator.mir		llc -mtriple=mips64 -o - %s -run-pass=register-coalescer -verify-coalescing | FileCheck %s
+2112	X86/topdepthreduce-postra.mir		llc -mtriple=x86_64 -enable-post-misched -run-pass=postmisched -o - %s | FileCheck %s
+2113	AMDGPU/debug-independence-dead-mi-elimination.mir		llc -mtriple=amdgpu9.00 -run-pass=dead-mi-elimination -o - %s | FileCheck %s
+2114	X86/twoaddr-dbg-value.mir		llc --passes='require<live-intervals>,two-address-instruction' -mtriple=x86_64-- -o - %s | FileCheck %s
+2115	AMDGPU/dbg-value-starts-sched-region.mir		llc -mtriple=amdgpu9.42-amd-amdhsa -verify-misched -run-pass=machine-scheduler -o - %s | FileCheck %s
+2116	AArch64/machine-sink-zr.mir		llc -mtriple=aarch64-none-linux-gnu -run-pass machine-sink -o - %s | FileCheck %s
+2117	RISCV/rvv/vmv0-elimination.mir		llc %s -o - -mtriple=riscv64 -mattr=+v -run-pass=riscv-vmv0-elimination | FileCheck %s
+2118	X86/GlobalISel/prelegalizer-combiner-lshr.mir		llc -mtriple x86_64 -passes=x86-prelegalizer-combiner-pass %s -o - | FileCheck %s
+2119	X86/branchfolding-ehpad.mir		llc -mtriple=x86_64-windows-msvc -passes="require<profile-summary>,function(machine-function(branch-folder<enable-tail-merge>))" -o - %s | FileCheck %s
+2120	AMDGPU/twoaddr-regsequence.mir		llc -mtriple=amdgpu7.00-amd-amdhsa -run-pass=liveintervals,two-address-instruction,register-coalescer -o - %s | FileCheck %s
+2121	AArch64/fast-regalloc-empty-bb-with-liveins.mir		llc -mtriple aarch64-apple-ios -run-pass regallocfast -o - %s | FileCheck %s
+2122	AArch64/branch-folder-oneinst.mir		llc -o - %s -mtriple=aarch64 -passes="require<profile-summary>,function(machine-function(branch-folder<enable-tail-merge>))" | FileCheck %s
+2123	ARM/twoaddress-asserts-liveints-undef-use.mir		llc -mtriple=thumbv8.1m.main-none-none-eabi -mattr=+mve -run-pass=liveintervals,two-address-instruction -o - %s | FileCheck %s
+2124	X86/lea-fixup-mcsymbol.mir		llc -mtriple=x86_64-unknown-linux-gnu -mattr=slow-3ops-lea -passes="require<profile-summary>,function(machine-function(x86-fixup-leas))" -o -  %s | FileCheck %s
+2125	AMDGPU/cmp_shrink.mir		llc -mtriple=amdgpu9.00 -passes si-shrink-instructions %s -o - | FileCheck -check-prefix=GCN %s
+2126	AMDGPU/subreg_interference.mir		llc -o - %s -mtriple=amdgpu7.00--amdhsa -run-pass=greedy,virt-reg-rewriter | FileCheck %s
+2127	RISCV/rvv/handle-noreg-with-implicit-def.mir		llc -mtriple=riscv64 -mattr=+v -run-pass=init-undef -o - %s | FileCheck %s --check-prefix=MIR
+2128	AMDGPU/tail-dup-bundle.mir		llc -mtriple=amdgpu6.00 -run-pass=block-placement -tail-dup-placement-threshold=2 -o - %s | FileCheck -check-prefix=GCN %s
+2129	AArch64/ldst-opt-aa.mir		llc -mtriple=aarch64--linux-gnu -run-pass=aarch64-ldst-opt %s -o - | FileCheck %s
+2130	X86/implicit-null-chk-reg-rewrite.mir		llc -mtriple=x86_64 -passes=implicit-null-checks %s -o - | FileCheck %s
+2131	X86/unreachable-mbb-undef-phi.mir		llc -mtriple=x86_64-- %s -o - -passes=process-implicit-defs,unreachable-mbb-elimination | FileCheck %s
+2132	X86/opt_phis.mir		llc -run-pass opt-phis -mtriple=x86_64-- -o - %s | FileCheck %s
+2133	RISCV/branch-rel.mir		llc %s -mtriple=riscv64 -run-pass=branch-relaxation -o - | FileCheck %s
+2134	RISCV/twoaddr-insert-subreg-subrange.mir		llc -mtriple=riscv64 -mattr=+v -verify-coalescing -run-pass=liveintervals,two-address-instruction,register-coalescer -o - %s | FileCheck %s
+2135	AArch64/ccmp-look-through-copy.mir		llc -o - %s -mtriple=aarch64 -passes=aarch64-ccmp -aarch64-stress-ccmp | FileCheck %s
+2136	AMDGPU/greedy-broken-ssa-verifier-error.mir		llc -mtriple=amdgpu10.30 -run-pass=greedy -stress-regalloc=2 %s -o - | FileCheck -check-prefix=GCN %s
+2137	X86/scavenger.mir		llc -mtriple=i386-- -run-pass scavenger-test -o - %s | FileCheck %s
+2138	AMDGPU/rewrite-vgpr-mfma-scale-to-agpr.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=greedy,amdgpu-rewrite-agpr-copy-mfma -o - %s | FileCheck %s
+2139	AMDGPU/GlobalISel/regbankselect-fptrunc.mir		llc -mtriple=amdgpu8.03 -run-pass="amdgpu-reg-bank-select,amdgpu-reg-bank-legalize" %s -o - -regbankselect-fast | FileCheck %s
+2140	ARM/prera-ldst-aliasing.mir	thumbv7---eabi	llc -passes=arm-prera-ldst-opt %s -o - | FileCheck %s
+2141	X86/pr57673.mir		llc -mtriple=x86_64-unknown-unknown -mcpu=x86-64 -run-pass=x86-optimize-leas -o - %s | FileCheck %s
+2142	X86/twoaddr-undef-use-not-killed.mir		llc -mtriple=x86_64 -run-pass=liveintervals,two-address-instruction -o - %s | FileCheck %s
+2143	AArch64/machine-outliner-create-lr-livein.mir		llc -mtriple=aarch64-apple-darwin -run-pass=machine-outliner -verify-machineinstrs %s -o - | FileCheck %s
+2144	AMDGPU/detect-dead-lanes-tied-undef.mir		llc -mtriple=amdgpu9.00 -run-pass=detect-dead-lanes -o - %s | FileCheck %s
+2145	AMDGPU/fold-multiple.mir		llc --mtriple=amdgpu8.03--amdhsa -run-pass si-fold-operands,si-shrink-instructions %s -o - | FileCheck %s
+2146	AMDGPU/register-coalescer-early-clobber-reserved-physreg.mir		llc -mtriple=amdgpu9.00 -run-pass=register-coalescer -verify-coalescing -o - %s | FileCheck %s
+2147	AMDGPU/return-with-successors.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=liveintervals -o - %s | FileCheck %s
+2148	AMDGPU/cluster-flat-loads-postra.mir		llc -mtriple=amdgpu8.02 --amdgpu-xnack=false -run-pass post-RA-sched -o - %s | FileCheck -check-prefix=GCN %s
+2149	AMDGPU/fold-sgpr-copy.mir		llc -mtriple=amdgpu9.00 -run-pass=si-fold-operands,dead-mi-elimination %s -o - | FileCheck -check-prefix=GCN %s
+2150	X86/machinelicm-lookthru-undef.mir		llc -mtriple=x86_64-- -run-pass=early-machinelicm -hoist-const-stores -o - %s | FileCheck %s
+2151	AMDGPU/stack-slot-color-sgpr-vgpr-spills.mir		llc -mtriple=amdgpu8.03 -stress-regalloc=1 -run-pass=greedy,virt-reg-rewriter,stack-slot-coloring -o - %s | FileCheck %s
+2152	X86/block-placement-triangle-profile-likely-prob.mir		llc -mtriple=x86_64-unknown-linux-gnu -run-pass=block-placement -profile-likely-prob=80 %s -o - | FileCheck %s
+2153	AArch64/macro-fusion-last.mir		llc -o - %s -mtriple=aarch64-- -mattr=+arith-bcc-fusion -run-pass postmisched | FileCheck %s --check-prefixes=CHECK,FUSION
+2154	X86/coalescer-copy-from-erasable-implicit-def.mir		llc -mtriple=x86_64-unknown-linux-gnu -run-pass=register-coalescer -verify-coalescing -o - %s | FileCheck %s
+2155	AMDGPU/insert-branch-w32.mir		llc -mtriple=amdgpu10.10 -run-pass branch-folder -o - %s | FileCheck %s
+2156	AArch64/pr157252.mir		llc -mtriple=aarch64-none-linux-gnu -run-pass prolog-epilog -frame-pointer=none -o - %s | FileCheck %s
+2157	AArch64/bisect-post-ra-machine-sink.mir		llc -mtriple=aarch64-none-linux-gnu -run-pass=postra-machine-sink -opt-bisect-limit=0 -o - %s | FileCheck -check-prefix=BISECT-NO-RUN-POSTRA %s
+2158	AArch64/ccmp-successor-probs.mir		llc -o - %s -mtriple=aarch64--linux-gnu -mcpu=falkor -run-pass=aarch64-ccmp | FileCheck %s
+2159	AArch64/mlicm-stack-write-check.mir		llc -mtriple=aarch64 -run-pass machinelicm -o - %s | FileCheck %s
+2160	AArch64/branch-folder-hoist-disable.mir		llc -o - %s -mtriple=aarch64 -run-pass branch-folder | FileCheck %s --check-prefix=HOIST
+2161	AMDGPU/stale-livevar-in-twoaddr-pass.mir		llc -mtriple=amdgpu9.00 --passes='require<live-intervals>,phi-node-elimination,two-address-instruction' -verify-each -o - %s | FileCheck %s
+2162	AArch64/init-undef.mir		llc -mtriple=aarch64-- -aarch64-enable-subreg-liveness-tracking=false -run-pass=init-undef -o - %s | FileCheck %s
+2163	AArch64/addg_subg.mir		llc -mtriple=aarch64 -mattr=+mte -run-pass=prolog-epilog,aarch64-expand-pseudo %s -o - | FileCheck %s
+2164	AArch64/GlobalISel/postlegalizercombiner-extending-loads.mir	aarch64--	llc -run-pass=aarch64-postlegalizer-combiner -global-isel %s -o - | FileCheck %s
+2165	AMDGPU/regalloc-hoist-spill-live-range-interference.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -passes='greedy<wwm>'  -stress-regalloc=3 -verify-regalloc -o - %s | FileCheck %s
+2166	AMDGPU/schedule-ilp-liveness-tracking.mir		llc -mtriple=amdgpu9.0a-amd-amdhsa -amdgpu-sched-strategy=max-ilp -run-pass=machine-scheduler -verify-misched -o - %s | FileCheck %s
+2167	AArch64/aarch64-combine-gather-lanes-limit-size.mir		llc -run-pass=machine-combiner -aarch64-search-limit=2 -mcpu=neoverse-n2 -mtriple=aarch64-none-linux-gnu %s -o - | FileCheck %s
+2168	AArch64/patchable-function-entry-empty.mir		llc -mtriple=aarch64 -run-pass=patchable-function %s -o - | FileCheck %s
+2169	AMDGPU/fix-vgpr-copies.mir		llc -mtriple=amdgpu6.00 -passes=si-fix-vgpr-copies,si-optimize-exec-masking -o - %s | FileCheck %s
+2170	AMDGPU/multi-use-implicit-def.mir		llc -mtriple=amdgpu8.02 -run-pass process-implicit-defs -asm-verbose=0 %s -o - | FileCheck %s
+2171	AMDGPU/GlobalISel/regbankselect-fpext.mir		llc -mtriple=amdgpu8.03 -run-pass="amdgpu-reg-bank-select,amdgpu-reg-bank-legalize" %s -o - -regbankselect-greedy | FileCheck %s
+2172	RISCV/fold-mem-offset.mir		llc %s -mtriple=riscv32 -run-pass=riscv-fold-mem-offset -o - | FileCheck %s
+2173	AArch64/GlobalISel/select-br.mir		llc -mtriple=aarch64-- -passes="require<profile-summary>,function(machine-function(instruction-select))" %s -o - | FileCheck %s
+2174	AArch64/aarch64-large-stack-spbump.mir		llc -mtriple=aarch64 -passes='prolog-epilog' %s -o - | FileCheck %s
+2175	X86/attr-function-return.mir		llc --mtriple=x86_64-linux-gnu -run-pass=x86-return-thunks %s -o - | FileCheck %s
+2176	AMDGPU/twoaddr-insert-subreg-subrange.mir		llc -mtriple=amdgpu9.42 -verify-coalescing -run-pass=liveintervals,two-address-instruction,register-coalescer -o - %s | FileCheck %s
+2177	X86/dead-register-pr76416.mir		llc -mtriple=x86_64-unknown-unknown -run-pass=machine-scheduler -verify-misched -o - %s | FileCheck %s
+2178	AArch64/regcoalesce-preserve-valid-lanes-implicit-def.mir		llc -mtriple=aarch64 -verify-coalescing -run-pass=register-coalescer -o - %s | FileCheck %s
+2179	AMDGPU/si-lower-wwm-copies.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=liveintervals,virtregmap,si-lower-wwm-copies -o - %s | FileCheck %s
+2180	AMDGPU/regpressure-bundles.mir		llc -mtriple=amdgpu11.00 -passes=machine-scheduler -amdgpu-use-amdgpu-trackers -misched-prera-direction=topdown -verify-misched %s -o - | FileCheck %s
+2181	AMDGPU/ldsdma-not-valu-wait-sgpr.mir		llc -mtriple=amdgpu12.00 -run-pass=amdgpu-wait-sgpr-hazards -o - %s | FileCheck %s
+2182	AArch64/mlicm-csr-mask.mir		llc -mtriple=aarch64-unknown-linux-gnu -run-pass=greedy,machinelicm -o - %s | FileCheck %s
+2183	X86/phi-elimination-dead-def.mir		llc -mtriple=x86_64-- --passes='require<live-intervals>,phi-node-elimination' -verify-each -o - %s | FileCheck %s
+2184	RISCV/merge-base-offset-debug-only.mir		llc -mtriple=riscv64 -run-pass=riscv-merge-base-offset %s -o - | FileCheck %s
+2185	AArch64/machine-cp-sub-reg.mir		llc -o - %s --run-pass=machine-cp -mcp-use-is-copy-instr -mtriple=arm64-apple-macos | FileCheck %s
+2186	RISCV/rv32-merge-non-arg-reg.mir		llc -mtriple=riscv32 -mattr=+experimental-p -run-pass=post-ra-pseudos,riscv-move-merge %s -o - | FileCheck %s --check-prefix=P-EXT
+2187	X86/opt_phis2.mir		llc -passes opt-phis -mtriple=x86_64-- -o - %s | FileCheck %s
+2188	AArch64/statepoint-twoaddr.mir		llc -mtriple=aarch64-unknown-linux --passes=two-address-instruction -verify-each %s -o - | FileCheck %s
+2189	X86/coalesce-dbg-value-subreg-rewrite.mir		llc -O0 -mtriple x86_64-pc-linux-gnu -run-pass register-coalescer -verify-coalescing -o - %s | FileCheck %s
+2190	ARM/constant-islands-cfg.mir		llc -mtriple=thumbv6m-apple-ios -run-pass=arm-cp-islands --verify-machine-dom-info %s -o - | FileCheck %s
+2191	X86/subreg-fail.mir		llc -mtriple x86_64-unknown-unknown %s  -verify-coalescing -enable-subreg-liveness  --run-pass=register-coalescer -o - | FileCheck %s
+2192	AMDGPU/GlobalISel/madmix-constant-bus-violation.mir		llc -mtriple=amdgpu9.00 -run-pass=instruction-select,machineverifier -o - %s | FileCheck -check-prefixes=GFX9 %s
+2193	X86/callframe-opt-undef-push.mir		llc -mtriple=i686-- --run-pass=x86-cf-opt %s -o - | FileCheck %s
+2194	AMDGPU/pei-build-spill-offset-overflow-gfx950.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -amdgpu-spill-vgpr-to-agpr=0 -run-pass=prolog-epilog -o - %s | FileCheck %s
+2195	AMDGPU/GlobalISel/postlegalizercombiner-mul.mir		llc -mtriple=amdgpu12.00 -passes=amdgpu-postlegalizer-combiner -verify-each -o - %s | FileCheck %s
+2196	AMDGPU/verify-duplicate-literal.mir		llc -mtriple=amdgpu10.10 -run-pass machineverifier -o - %s | FileCheck %s
+2197	AMDGPU/licm-wwm.mir		llc -mtriple=amdgpu11.00-amd-amdhsa -run-pass=early-machinelicm,si-wqm -o - %s | FileCheck -check-prefix=GCN %s
+2198	ARM/branch-folder-single-bb-crash.mir		llc -mtriple=armv7-apple-ios --run-pass=branch-folder %s -o - | FileCheck %s
+2199	AArch64/GlobalISel/constant-mir-debugify.mir		llc -debugify-and-strip-all-safe=0 -run-pass=mir-debugify -verify-machineinstrs -mtriple aarch64-unknown-unknown %s -o - | FileCheck %s
+2200	AArch64/GlobalISel/legalize-global.mir	aarch64--	llc -O0 -run-pass=legalizer --code-model=large %s -o - | FileCheck %s --check-prefix=CMLARGE
+2201	X86/splitkit-remat-broken-subreg-constraint.mir		llc -mtriple=x86_64-- -run-pass=greedy -verify-regalloc -stress-regalloc=2 -o - %s | FileCheck %s
+2202	AArch64/regallocfast-tied-reg-sequence.mir		llc -mtriple=aarch64 -run-pass=regallocfast -regalloc-fast-tied %s -o - | FileCheck %s
+2203	X86/phi-elim-undef-livevars.mir		llc -mtriple=x86_64-unknown-linux -run-pass=liveintervals,phi-node-elimination  -verify-machineinstrs -o - %s | FileCheck %s
+2204	AArch64/ldp-stp-unknown-size.mir		llc -O2 -mtriple=aarch64 -mcpu=ampere1 -simplify-mir -o - %s -run-pass=aarch64-ldst-opt | FileCheck %s --check-prefixes=CHECK
+2205	RISCV/rvv/vsetvli-insert-zve64f.mir		llc %s -mtriple=riscv64 -mattr=+zve64f -run-pass=riscv-insert-vsetvli -o - | FileCheck %s
+2206	X86/lea-fixup-disp128.mir		llc -mtriple=x86_64-unknown-linux-gnu -mattr=slow-3ops-lea -run-pass x86-fixup-leas -o -  %s | FileCheck %s
+2207	AMDGPU/sched-barrier-hang-weak-dep.mir		llc -mtriple=amdgpu9.08 -passes=machine-scheduler -verify-misched -o - %s | FileCheck %s
+2208	AArch64/machine-cp-spill-chain-across-call.mir		llc -mtriple=aarch64 -run-pass=machine-cp -enable-spill-copy-elim -o - %s | FileCheck %s
+2209	X86/taildup-callsiteinfo.mir	x86_64-pc-windows-msvc19.22.27905	llc %s -emit-call-site-info -run-pass=block-placement -tail-dup-placement-threshold=4 -o - | FileCheck %s
+2210	RISCV/rvv/tail-agnostic-impdef-copy.mir		llc %s -mtriple=riscv64 -mattr=v -riscv-v-vector-bits-min=128 -run-pass=finalize-isel -o - | FileCheck %s
+2211	AMDGPU/coexec-nop-postra-sched.mir		llc -mtriple=amdgpu12.50 -run-pass=postmisched -amdgpu-sched-strategy=coexec %s -o - | FileCheck -check-prefixes=CHECK,COEXEC %s
+2212	X86/process-implicit-defs-tied-undef.mir		llc -mtriple=x86_64 -run-pass=process-implicit-defs -o - %s | FileCheck %s
+2213	AMDGPU/skip-fold-regsequence.mir		llc -mtriple=amdgpu9.0a-amd-amdhsa -passes si-fold-operands -o - %s | FileCheck -check-prefix=GCN %s
+2214	AMDGPU/sgpr-spill-fi-skip-processing-stack-arg-dbg-value-list.mir		llc -mtriple=amdgpu9.08-amd-amdhsa -amdgpu-spill-sgpr-to-vgpr=true -run-pass=si-lower-sgpr-spills -o - %s | FileCheck %s
+2215	AMDGPU/stress-regalloc-limits-sched.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=machine-scheduler -amdgpu-stress-vgpr=3 %s -o - | FileCheck -check-prefix=STRESS %s
+2216	AMDGPU/phi-elimination-assertion.mir		llc -mtriple=amdgpu9.00 --passes='require<live-intervals>,phi-node-elimination' -o - %s | FileCheck %s
+2217	X86/process-implicit-defs-physreg-dead.mir		llc -mtriple=x86_64 -passes=process-implicit-defs -o - %s | FileCheck %s
+2218	AMDGPU/twoaddr-insert-subreg-undef.mir		llc -mtriple=amdgpu9.42 -run-pass=liveintervals,two-address-instruction -o - %s | FileCheck %s
+2219	AMDGPU/insert-delay-alu-ldsdma.mir		llc -mtriple=amdgpu12.50 -run-pass=amdgpu-insert-delay-alu %s -o - | FileCheck %s
+2220	RISCV/machine-copyprop-noop-removal.mir		llc -o - %s -mtriple=riscv64 -run-pass=machine-cp -mcp-use-is-copy-instr | FileCheck %s
+2221	X86/block-placement.mir		llc -mtriple=x86_64-apple-macosx10.12.0 -O3 -passes='require<profile-summary>,function(machine-function(block-placement))' -o - %s | FileCheck %s
+2222	AMDGPU/regalloc-csr-alias.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -passes='greedy<sgpr>,virt-reg-rewriter' %s -o - | FileCheck %s
+2223	AMDGPU/insert-handle-flat-vmem-ds.mir		llc -mtriple=amdgpu8.03 -passes si-pre-emit-peephole %s -o - | FileCheck %s
+2224	AMDGPU/sgpr-spill-fi-skip-processing-stack-arg-dbg-value.mir		llc -mtriple=amdgpu9.08-amd-amdhsa -amdgpu-spill-sgpr-to-vgpr=true -passes=si-lower-sgpr-spills -o - %s | FileCheck %s
+2225	AMDGPU/mode-register-fptrunc.mir		llc -mtriple=amdgpu10.10 -run-pass si-mode-register  %s -o - | FileCheck %s --check-prefixes=CHECK
+2226	AArch64/shrink-wrap-const-pool-access.mir		llc -mtriple=aarch64 -simplify-mir -run-pass=shrink-wrap -o - %s | FileCheck %s
+2227	AMDGPU/si-fold-operands-commute-same-operands-assert.mir		llc -mtriple=amdgpu8.03-amd-amdhsa -run-pass=peephole-opt,si-fold-operands -o - %s | FileCheck %s
+2228	AMDGPU/vopd-src2acc-delay.mir		llc -mtriple=amdgpu11.00 -run-pass=gcn-create-vopd,amdgpu-insert-delay-alu %s -o - | FileCheck %s
+2229	X86/x87-insert-wait.mir		llc -mtriple=i686-- -passes=x86-insert-x87-wait -o - %s | FileCheck %s
+2230	X86/machinelicm-split-preheader-stale-slot-indexes.mir		llc -mtriple=x86_64-- -passes='require<slot-indexes>,early-machinelicm' -o - %s | FileCheck %s
+2231	AArch64/sink-and-fold-illegal-shift.mir	aarch64-linux	llc --run-pass=machine-sink --aarch64-enable-sink-fold=true %s -o - | FileCheck %s
+2232	AMDGPU/mode-register-fptrunc.gfx11plus-fake16.mir		llc -mtriple=amdgpu11.00 -mattr=-real-true16 -passes si-mode-register  %s -o - | FileCheck %s --check-prefixes=GFX11
+2233	AMDGPU/process-implicit-defs-set-dead.mir		llc -mtriple=amdgpu9.00 -passes=process-implicit-defs -o - %s | FileCheck %s
+2234	AMDGPU/hazard-in-bundle.mir		llc -mtriple=amdgpu9.02 --amdgpu-xnack=true -run-pass post-RA-hazard-rec %s -o - | FileCheck -check-prefixes=GCN,XNACK,GFX9 %s
+2235	RISCV/rvv/vsetvli-insert-coalesce.mir		llc -mtriple=riscv64 -mattr=+v -run-pass=liveintervals,riscv-insert-vsetvli %s -o - | FileCheck %s
+2236	AArch64/machine-outliner-cfi-tail-some.mir		llc -mtriple=aarch64-apple-unknown -run-pass=machine-outliner -outliner-leaf-descendants=false %s -o - | FileCheck %s
+2237	AMDGPU/swp-amdgpu-pipeline-gen-structure.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=pipeliner -pipeliner-force-ii=8 %s -o - | FileCheck %s
+2238	AMDGPU/no-limit-coalesce.mir		llc -mtriple=amdgpu6.00 -run-pass register-coalescer -verify-machineinstrs -o - %s | FileCheck %s
+2239	AMDGPU/twoaddr-bundle.mir		llc -mtriple=amdgpu12.00 %s --passes='require<live-intervals>,two-address-instruction' -verify-each -o - | FileCheck --check-prefixes=GCN %s
+2240	AMDGPU/coalescer-subreg-implicit-def-phi-input.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -verify-coalescing -passes=register-coalescer -o - %s | FileCheck %s
+2241	AMDGPU/insert-waitcnts-hang.mir		llc -mtriple=amdgpu11.00 -passes si-insert-waitcnts %s -o - | FileCheck %s
+2242	AMDGPU/soft-clause-dbg-value.mir		llc -mtriple=amdgpu9.06-amd-amdhsa --amdgpu-xnack=true -run-pass=si-form-memory-clauses -o - %s | FileCheck %s
+2243	AMDGPU/wait-before-stores-with-scope_sys.mir		llc -mtriple=amdgpu12.00 -run-pass=si-memory-legalizer %s -o - | FileCheck --check-prefix=GFX1200 %s
+2244	RISCV/rvv/undef-earlyclobber-chain.mir		llc -mtriple=riscv32 -mattr=+v -enable-subreg-liveness -passes=init-undef,verify %s -o - | FileCheck %s
+2245	X86/StackColoring-tbaa.mir	x86_64-unknown-linux-gnu	llc -run-pass=stack-coloring %s -o - | FileCheck %s
+2246	AMDGPU/gfx11-twoaddr-fma-fake16.mir		llc -mtriple=amdgpu11.00 -mattr=-real-true16 %s --passes=two-address-instruction -verify-each -o - | FileCheck --check-prefixes=GFX11 %s
+2247	Mips/delay-slot-filler-bundled-insts-def-use.mir	mips64-unknown-freebsd	llc %s -run-pass=mips-delay-slot-filler -o - | FileCheck %s
+2248	AMDGPU/GlobalISel/unmerge-sgpr-s16.mir		llc -mtriple=amdgpu11.00 -run-pass=amdgpu-reg-bank-legalize %s -o - | FileCheck %s
+2249	AArch64/GlobalISel/combine-constant-fold-vector-denormal.mir		llc -mtriple=aarch64 -run-pass=aarch64-prelegalizer-combiner -denormal-fp-math=ieee %s -o - | FileCheck %s --check-prefix=IEEE
+2250	AArch64/pauthlr-prologue-duplication.mir		llc -mtriple aarch64-none-elf -passes='require<profile-summary>,function(machine-function(block-placement))' -O3 -o - %s | FileCheck %s
+2251	AArch64/tail-duplicate-debug-variance.mir	aarch64-none-linux-gnu	llc %s -o - -run-pass=mir-strip-debug,early-tailduplication -mir-strip-debugify-only=0 | FileCheck %s --check-prefix=CHECK
+2252	X86/GlobalISel/sqrt.mir		llc -mtriple=i686-linux-gnu -run-pass=reg-bank-select,instruction-select %s -o - | FileCheck %s --check-prefixes GISEL-I686
+2253	AArch64/mlicm-implicit-defs.mir		llc -mtriple=aarch64 -passes machinelicm -o - %s | FileCheck %s
+2254	ARM/fp16-litpool2-arm.mir		llc -mtriple=arm-none-eabi -run-pass=arm-cp-islands %s -o - | FileCheck %s
+2255	AMDGPU/vcmpx-permlane-vgpr-msb-gfx1250.mir		llc -mtriple=amdgpu12.50 -run-pass=post-RA-hazard-rec,amdgpu-lower-vgpr-encoding -o - %s | FileCheck %s
+2256	ARM/vldmia-sched.mir	thumbv7-w64-windows-gnu	llc -passes=post-RA-sched %s -o - | FileCheck %s
+2257	AMDGPU/si-opt-vgpr-liverange-undef-use.mir		llc -mtriple=amdgpu11.00 -mattr=+wavefrontsize64 -run-pass=si-opt-vgpr-liverange,phi-node-elimination -o - %s | FileCheck %s
+2258	X86/phielim-undef.mir		llc -mtriple=x86_64-- -o - %s --passes='require<live-intervals>,phi-node-elimination,two-address-instruction' -verify-each | FileCheck %s
+2259	X86/stack-folding-fp-nofpexcept.mir		llc %s -o - -O3 -mtriple=x86_64-unknown-unknown -run-pass=greedy | FileCheck %s
+2260	X86/x87-stack-pop.mir		llc -mtriple=i686-- -run-pass=x86-fp-stackifier -O2 -o - %s | FileCheck %s
+2261	AMDGPU/phi-elim-mli-available.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=machine-loops,liveintervals,phi-node-elimination -no-phi-elim-live-out-early-exit -o - %s | FileCheck %s
+2262	AArch64/seqpairspill.mir		llc --debugify-and-strip-all-safe=0 -o - %s -mtriple=aarch64-- -mattr=+v8.1a -run-pass=greedy,virt-reg-rewriter | FileCheck %s
+2263	AMDGPU/waterfall-call-inreg-agpr.mir		llc -mtriple=amdgpu9.0a -verify-machineinstrs -run-pass=si-fix-sgpr-copies -o - %s | FileCheck %s
+2264	AMDGPU/split-mbb-lis-subrange.mir		llc -mtriple=amdgpu11.00 -run-pass liveintervals,phi-node-elimination -o - %s | FileCheck -check-prefixes=GCN %s
+2265	ARM/prera-ldst-insertpt.mir	thumbv7---eabi	llc -run-pass arm-prera-ldst-opt %s -o - | FileCheck %s
+2266	AArch64/stp-opt-with-renaming-debug.mir		llc -run-pass=aarch64-ldst-opt -mtriple=arm64-apple-iphoneos -aarch64-load-store-renaming=true -o - %s | FileCheck %s
+2267	Mips/micromips-sizereduction/micromips-movep.mir		llc -mtriple=mipsel-unknown-linux-gnu -mattr=+micromips -mcpu=mips32r2  -run-pass mips-micromips-reduce-size  %s -o - | FileCheck %s
+2268	AArch64/machine-outliner-threshold.mir		llc -mtriple=aarch64--- -outliner-benefit-threshold=10 -run-pass=machine-outliner %s -o - | FileCheck %s -check-prefix=THRESHOLD
+2269	X86/statepoint-fixup-call.mir	x86_64-pc-linux-gnu	llc -o - %s -fixup-allow-gcptr-in-csr=false -run-pass fixup-statepoint-caller-saved | FileCheck %s
+2270	AMDGPU/remat-through-copy.mir		llc -mtriple=amdgpu9.00 --stress-regalloc=3 -run-pass=greedy,virt-reg-rewriter -o - %s | FileCheck %s
+2271	AArch64/framelayout-scavengingslot-stack-hazard.mir		llc -mtriple=aarch64-none-linux-gnu -aarch64-stack-hazard-size=1024 -run-pass=prolog-epilog %s -o - | FileCheck %s
+2272	X86/callbr-asm-different-indirect-target.mir		llc -mtriple=x86_64-- -run-pass=liveintervals,phi-node-elimination %s -o - | FileCheck %s
+2273	AArch64/GlobalISel/combine-fabs.mir		llc -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -verify-machineinstrs -mtriple aarch64-unknown-unknown %s -o - | FileCheck %s
+2274	AMDGPU/greedy-wwm-copy-prologue-assert.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -stress-regalloc=2 -passes='greedy<wwm>' -o - %s | FileCheck %s
+2275	AMDGPU/loop_header_nopred.mir		llc -mtriple=amdgpu11.00 -o - -passes='require<profile-summary>,function(machine-function(block-placement<tail-merge>))' -mattr=-inst-fwd-prefetch-bug %s | FileCheck -check-prefixes=GFX11 %s
+2276	AArch64/GlobalISel/postlegalizer-combiner-vshr-to-sshl.mir		llc -mtriple=aarch64 -run-pass=aarch64-postlegalizer-combiner -verify-machineinstrs %s -o - | FileCheck %s
+2277	AMDGPU/phi-elimination-end-cf.mir		llc -mtriple=amdgpu6.00 --passes='require<live-intervals>,phi-node-elimination' -verify-each -o - %s | FileCheck %s
+2278	AMDGPU/coalescing-with-subregs-in-loop-bug.mir		llc -mtriple=amdgpu8.03--amdpal -passes=register-coalescer,rename-independent-subregs %s -o - | FileCheck -check-prefix=GCN %s
+2279	AMDGPU/hard-clauses-img-gfx10.mir		llc -mtriple=amdgpu10.10 -passes si-insert-hard-clauses %s -o - | FileCheck %s
+2280	AMDGPU/extend-phi-subrange-not-in-parent.mir		llc -mtriple=amdgpu9.0a-amd-amdhsa -verify-regalloc -run-pass=greedy -o - %s | FileCheck %s
+2281	X86/dead-mi-elimination-dead-physreg-def.mir		llc -mtriple=x86_64 -passes=dead-mi-elimination -o - %s | FileCheck %s
+2282	AArch64/subreg-liveness-fix-subreg-to-reg-implicit-def.mir		llc -mtriple=aarch64 -run-pass=aarch64-srlt-define-superregs -enable-subreg-liveness -o - %s | FileCheck %s
+2283	AMDGPU/si-lower-control-flow-remove-redundant-block-liveintervals.mir		llc -mtriple=amdgpu9.00 -run-pass=liveintervals,si-lower-control-flow -o - %s | FileCheck %s
+2284	AMDGPU/vcmp-saveexec-to-vcmpx.mir		llc -mtriple=amdgpu10.30 -mattr=+wavefrontsize64 -run-pass=mir-debugify,si-optimize-exec-masking,mir-strip-debug -verify-machineinstrs %s -o - | FileCheck --check-prefixes=GCN,GFX1030 %s
+2285	X86/statepoint-fixup-copy-prop-neg.mir	x86_64-pc-linux-gnu	llc -o - %s -run-pass fixup-statepoint-caller-saved | FileCheck %s
+2286	AMDGPU/sched-no-schedmodel.mir		llc -mtriple=amdgpu9.42-amd-amdhsa -misched-cluster=false --misched-prera-direction=topdown -run-pass=machine-scheduler --schedmodel=1 -o - %s | FileCheck -check-prefix=GCN %s
+2287	AArch64/GlobalISel/legalize-phi-insertpt-decrement.mir		llc -debugify-and-strip-all-safe -O0 -mtriple=aarch64-unknown-unknown -verify-machineinstrs -run-pass=legalizer %s -o - | FileCheck %s
+2288	AArch64/machine-outliner-range-end-debug.mir		llc -mtriple=aarch64 -run-pass=machine-outliner -enable-machine-outliner  %s -o - | FileCheck %s
+2289	AArch64/implicit-def-remat-requires-impdef-check.mir		llc -mtriple=arm64-apple-macosx -mcpu=apple-m1 -stress-regalloc=4 -verify-regalloc -run-pass=greedy -o - %s | FileCheck %s
+2290	AMDGPU/rename-independent-subregs.mir		llc -mtriple=amdgpu6.00 -run-pass register-coalescer,rename-independent-subregs -o - %s | FileCheck %s
+2291	AArch64/GlobalISel/salvage-debug-info-dead.mir	aarch64--	llc -global-isel=1 -O0 -run-pass=aarch64-O0-prelegalizer-combiner %s -o - | FileCheck %s --check-prefix=CHECK
+2292	AMDGPU/nsa-reassign.mir		llc -mtriple=amdgpu10.10 -run-pass greedy,amdgpu-nsa-reassign,virt-reg-rewriter,si-shrink-instructions -o - %s | FileCheck -check-prefix=GCN %s
+2293	AMDGPU/mfma-no-multiple-copies.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=machine-scheduler -amdgpu-rewrite-mfma-form-sched-stage=true %s -o - | FileCheck %s
+2294	AArch64/sve-vls-ldst-opt.mir		llc -mtriple=aarch64-unknown-linux -mattr=+sve -aarch64-sve-vector-bits-min=128 -aarch64-sve-vector-bits-max=128 -run-pass=aarch64-ldst-opt %s -o - | FileCheck %s
+2295	AMDGPU/finalizebundle.mir		llc -mtriple=amdgpu12.00 -passes=finalizebundle-test %s -o - | FileCheck %s
+2296	AMDGPU/i1-divergent-phi-fix-sgpr-copies-assert.mir		llc -mtriple=amdgpu9.00-mesa-mesa3d -run-pass=si-fix-sgpr-copies,si-i1-copies -o - %s | FileCheck %s
+2297	X86/machine-sink-dbg-loc.mir	x86_64-unknown-linux	llc --passes=machine-sink %s -o - | FileCheck %s
+2298	AArch64/aarch64-swp-ws-live-intervals.mir		llc --mtriple=aarch64 %s -run-pass=pipeliner -o - | FileCheck %s
+2299	AArch64/arm64-copy-phys-zero-reg.mir		llc -o - -mtriple=arm64-apple-ios -run-pass=post-ra-pseudos -simplify-mir -verify-machineinstrs -mattr="+zcz-gpr32,+zcz-gpr64" %s  | FileCheck --check-prefix=CHECK-ZCZ-GPR32-ZCZ-GPR64 %s
+2300	AArch64/machine-outliner-macho-compact-unwind-frame.mir		llc -mtriple=arm64-apple-darwin  -run-pass=mir-strip-debug,prolog-epilog,machine-outliner  -mir-strip-debugify-only=0 -verify-machineinstrs %s -o - |  FileCheck %s --check-prefix=MACHO
+2301	AArch64/misched-push-form-transposed-tuple-to-users.mir		llc -mtriple=aarch64-linux-gnu -mattr=+sme2 -force-streaming -enable-subreg-liveness -run-pass=machine-scheduler %s -o - | FileCheck %s
+2302	AMDGPU/postra-permlane-hazard.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=postmisched,post-RA-hazard-rec -verify-misched %s -o - | FileCheck %s --check-prefixes=CHECK,FINAL
+2303	AMDGPU/schedmodel-dummywrite.mir		llc -mtriple=amdgpu12.50 -run-pass=postmisched,post-RA-hazard-rec -misched-postra-direction=topdown --verify-misched -o - %s | FileCheck -check-prefix=GCN %s
+2304	AArch64/early-ifcvt-fpr128.mir		llc -mtriple=aarch64 -run-pass=early-ifcvt -stress-early-ifcvt %s -o - | FileCheck %s
+2305	X86/coalescer-subreg-implicit-def-phi-input.mir		llc -mtriple=x86_64-unknown-linux-gnu -enable-subreg-liveness -verify-coalescing -passes=register-coalescer -o - %s | FileCheck %s
+2306	RISCV/GlobalISel/legalizer/legalize-jump-table-brjt-small-rv64.mir		llc -mtriple=riscv64 -run-pass=legalizer %s -o -  -code-model=small | FileCheck %s
+2307	AMDGPU/agpr-spill-copy.mir		llc -mtriple=amdgpu9.42--amdhsa -run-pass prolog-epilog,machine-cp -o - %s | FileCheck -check-prefix=GFX942 %s
+2308	AMDGPU/fold-restore-undef-use.mir		llc -enable-new-pm -mtriple=amdgpu9.0a-amd-amdhsa -stress-regalloc=4 -verify-regalloc -passes="greedy<sgpr>,virt-reg-rewriter<no-clear-vregs>" %s -o - | FileCheck %s
+2309	AMDGPU/madak-inline-constant.mir		llc -mtriple=amdgpu6.00 -run-pass peephole-opt -verify-machineinstrs -o - %s -debugify-and-strip-all-safe | FileCheck -check-prefix=GCN %s
+2310	X86/machine-licm-vs-wineh.mir		llc -o - %s -mtriple=x86_64-pc-windows-msvc -run-pass=machinelicm | FileCheck %s
+2311	X86/StackColoring-dbg-invariance.mir	x86_64-apple-macosx10.8.0	llc -mcpu=corei7 -no-stack-coloring=false -run-pass=stack-coloring -o - %s | FileCheck %s
+2312	AArch64/apply-terminal-rule.mir		llc -mtriple=aarch64 -run-pass=register-coalescer -terminal-rule=1 -o - %s | FileCheck %s
+2313	AMDGPU/si-pre-allocate-wwm-regs.mir		llc -mtriple=amdgpu9.0a -amdgpu-prealloc-sgpr-spill-vgprs -run-pass=si-pre-allocate-wwm-regs -o - %s | FileCheck %s --check-prefix=CHECK2
+2314	AArch64/GlobalISel/select-hint.mir		llc -mtriple aarch64 -debugify-and-strip-all-safe -run-pass=instruction-select -verify-machineinstrs %s -o - | FileCheck %s
+2315	AMDGPU/bug-undef-spilled-agpr.mir		llc -mtriple=amdgpu9.08-amd-amdhsa -mcpu=gfx908 -run-pass=si-lower-sgpr-spills,greedy,si-lower-wwm-copies,virt-reg-rewriter,prolog-epilog -o - %s | FileCheck -check-prefix=GCN %s
+2316	AMDGPU/rewrite-partial-reg-uses.mir		llc -mtriple=amdgpu7.00-amd-amdhsa -passes="rename-independent-subregs,amdgpu-rewrite-partial-reg-uses" %s -o - | FileCheck -check-prefix=CHECK %s
+2317	AMDGPU/splitkit-nolivesubranges.mir		llc -mtriple=amdgpu6.00 -run-pass=greedy,virt-reg-rewriter -verify-regalloc %s -o - | FileCheck %s
+2318	AMDGPU/waitcnt-global-inv-xcnt.mir		llc -mtriple=amdgpu12.50-amd-amdhsa -run-pass si-insert-waitcnts -verify-machineinstrs -o - %s | FileCheck -check-prefix=GFX1250 %s
+2319	RISCV/pr80052.mir		llc %s -mtriple=riscv64 -run-pass=greedy,virt-reg-rewriter,stack-slot-coloring -o - | FileCheck %s
+2320	AArch64/GlobalISel/select-constant.mir		llc -mtriple=aarch64-- -run-pass=reg-bank-select,instruction-select %s -o - | FileCheck %s
+2321	X86/branchfolding-debug-invariant.mir		llc -mtriple=x86_64-- -run-pass branch-folder -O3 -o - %s | FileCheck %s
+2322	ARM/cmse-vlldm-no-reorder.mir		llc -mtriple=thumbv8m.main -mcpu=cortex-m33 -mattr=-fix-cmse-cve-2021-35465 --float-abi=hard --run-pass=arm-pseudo %s -o - |  FileCheck %s
+2323	AArch64/aarch64-combine-fmul-fsub.mir		llc -run-pass=machine-combiner -o - -mtriple=aarch64-unknown-linux -mcpu=cortex-a57 -machine-combiner-verify-pattern-order=true %s | FileCheck --check-prefixes=UNPROFITABLE,ALL %s
+2324	AMDGPU/spillv16.mir		llc -mtriple=amdgpu11.00 -mattr=+real-true16 -run-pass=regallocfast,prolog-epilog -o - %s | FileCheck -check-prefix=EXPANDED %s
+2325	AMDGPU/anti-hints-swmmac-war-index.gfx1250.mir		llc -mtriple=amdgpu12.50-amd-amdhsa -passes=amdgpu-pre-ra-optimizations,two-address-instruction,greedy,virt-reg-rewriter,post-RA-hazard-rec -amdgpu-anti-hints-rules=swmmac-war-index %s -o - | FileCheck %s --check-prefix=CHECK
+2326	AMDGPU/coexec-sched-agpr-excess.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -run-pass=machine-scheduler -amdgpu-sched-strategy=coexec -amdgpu-stress-agpr=8 %s -o - | FileCheck --check-prefix=LIMIT %s
+2327	AArch64/early-ifcvt-regclass-mismatch.mir		llc -mtriple=aarch64-unknown-unknown -run-pass=early-ifcvt %s -o - | FileCheck %s
+2328	AMDGPU/spill-undef-subreg-impdef.mir		llc -mtriple=amdgpu9.00 -passes='greedy<vgpr>' -stress-regalloc=4 -verify-regalloc %s -o - | FileCheck %s
+2329	AArch64/ldst-opt-mte.mir		llc -debugify-and-strip-all-safe -mtriple=aarch64-none-linux-gnu -mattr=+mte -run-pass aarch64-ldst-opt  -verify-machineinstrs  -o - %s | FileCheck %s
+2330	X86/late-tail-dup-computed-goto.mir		llc -mtriple=x86_64-unknown-linux-gnu -run-pass=tailduplication -tail-dup-pred-size=1 -tail-dup-succ-size=1 %s -o - | FileCheck %s
+2331	AMDGPU/spill192.mir		llc -mtriple=amdgpu6.00 -passes=regallocfast,si-lower-sgpr-spills -o - %s | FileCheck -check-prefix=EXPANDED %s
+2332	AArch64/sink-and-fold-fp32.mir		llc -mtriple=aarch64 -run-pass=machine-sink -aarch64-enable-sink-fold=true -verify-machineinstrs %s -o - | FileCheck %s
+2333	AMDGPU/spill224.mir		llc -mtriple=amdgpu6.00 -run-pass=regallocfast,si-lower-sgpr-spills -o - %s | FileCheck -check-prefix=EXPANDED %s
+2334	AArch64/coalescer-drop-subreg-to-reg-imm-ops.mir		llc -mtriple=arm64-apple-macosx -mcpu=apple-m1 -verify-coalescing -passes=register-coalescer -o - %s | FileCheck %s
+2335	AArch64/cbz_wzr.mir		llc -o - %s -mtriple=aarch64-none-eabi -run-pass=machine-cp,aarch64-redundantcondbranch -mcp-use-is-copy-instr | FileCheck %s
+2336	AMDGPU/agpr-copy-reuse-writes.mir		llc -mtriple=amdgpu9.08 -run-pass=prolog-epilog,post-ra-pseudos -o - %s | FileCheck -check-prefix=GFX908 %s
+2337	AArch64/jump-table-duplicate.mir	arm64-apple-ios	llc -run-pass=tailduplication -tail-dup-size=4 %s -o - | FileCheck %s
+2338	AMDGPU/remat-csr.mir		llc -mtriple=amdgpu9.00-amd-amdhsa -passes='greedy<sgpr>' %s -o - | FileCheck %s
+2339	X86/machinesink-debug-inv-0.mir		llc -mtriple=x86_64 -machine-sink-load-instrs-threshold=2 -run-pass=machine-sink %s -o - | FileCheck %s
+2340	X86/statepoint-fixup-invoke.mir	x86_64-pc-linux-gnu	llc -o - %s -fixup-allow-gcptr-in-csr=false -passes='fixup-statepoint-caller-saved' | FileCheck %s
+2341	AArch64/dont-shrink-wrap-stack-mayloadorstore.mir	aarch64	llc -x=mir -simplify-mir -passes='shrink-wrap' -o - %s | FileCheck %s
+2342	X86/cse-two-preds.mir		llc -mtriple=x86_64 --run-pass=machine-cse -o - %s | FileCheck %s
+2343	AArch64/machine-outliner-iterative.mir		llc -mtriple=aarch64 -run-pass=machine-outliner -machine-outliner-reruns=1 %s -o - | FileCheck %s --check-prefix TWO-RUNS
+2344	AArch64/clear-dead-implicit-def-impdef.mir		llc -mtriple=arm64-apple-macosx -mcpu=apple-m1 -verify-regalloc -run-pass=greedy -o - %s | FileCheck %s
+2345	AArch64/expand-form-transposed-tuple.mir		llc -mtriple=aarch64-linux-gnu -mattr=+sme2 -force-streaming -run-pass=aarch64-post-coalescer %s -o - | FileCheck %s
+2346	AMDGPU/machine-sink-lane-mask.mir		llc -mtriple=amdgpu10.31-amd-amdhsa -run-pass=machine-sink --sink-insts-to-avoid-spills=1 -o -  %s | FileCheck -check-prefixes=GFX10 %s
+2347	AArch64/expand-blr-rvmarker-pseudo.mir		llc -run-pass=aarch64-expand-pseudo -mtriple=arm64-apple-ios -o - -emit-call-site-info %s -verify-machineinstrs | FileCheck %s
+2348	RISCV/prera-expand-pseudo.mir		llc -mtriple=riscv32 -run-pass=riscv-expand-pseudo-pre-ra %s -o -  | FileCheck %s --check-prefixes=RV32
+2349	AArch64/GlobalISel/legalize-intrinsic-trunc.mir		llc %s -mtriple=aarch64-unknown-unknown -run-pass=legalizer -simplify-mir -aarch64-neon-syntax=apple -mattr=+fullfp16 -o - | FileCheck %s --check-prefix=FP16
+2350	AMDGPU/waterfall-loop-exec-update-terminator.mir		llc -mtriple=amdgpu10.10-amd-amdhsa -mattr=+wavefrontsize32 --run-pass=si-fix-sgpr-copies,liveintervals,phi-node-elimination -o - %s | FileCheck %s --check-prefixes=W32
+2351	AArch64/unwind-preserved-from-mir.mir	aarch64-unknown-linux-gnu	llc -run-pass=regallocfast,prolog-epilog -simplify-mir -o - %s | FileCheck %s
+2352	AMDGPU/regalloc-hoist-spill-live-range-upd.mir		llc -mtriple=amdgpu9.50-amd-amdhsa -passes='greedy<wwm>' -verify-regalloc -o - %s | FileCheck %s
+2353	AMDGPU/misched-into-wmma-hazard-shadow.mir		llc -mtriple=amdgpu12.50 -run-pass=postmisched,post-RA-hazard-rec %s -o - | FileCheck --check-prefix=GCN %s
+2354	AArch64/sink-and-fold-preserve-debugloc.mir	aarch64-linux	llc %s -passes="machine-sink<enable-sink-fold>" -o - | FileCheck %s
+2355	AMDGPU/insert-delay-alu-literal.mir		llc -mtriple=amdgpu11.00 -mattr=+wavefrontsize64 -passes=amdgpu-insert-delay-alu %s -o - | FileCheck %s
+2356	AArch64/machine-combiner-reassociate-accumulators.mir		llc -run-pass=machine-combiner -mtriple=arm64-unknown-unknown -acc-max-width=2   %s -o -   | FileCheck %s  --check-prefix=NARROW-TREE
+2357	X86/movtopush.mir		llc -mtriple=i686-windows -passes="x86-cf-opt" %s -o - | FileCheck %s
+2358	RISCV/GlobalISel/combine-constant-fold-vector-denormal.mir		llc -mtriple=riscv64 -run-pass=riscv-prelegalizer-combiner -denormal-fp-math=ieee %s -o - | FileCheck %s --check-prefix=IEEE
+2359	AMDGPU/expert_scheduling_gfx1250.mir		llc -mtriple=amdgpu12.50 -amdgpu-expert-scheduling-mode -run-pass=si-insert-waitcnts %s -o - | FileCheck %s
+2360	AMDGPU/GlobalISel/inst-select-amdgcn.fmad.ftz.mir		llc -mtriple=amdgpu6.00 -denormal-fp-math-f32=ieee -run-pass=instruction-select %s -o - | FileCheck -check-prefix=GCN %s
+2361	RISCV/machine-outliner-debug-codegen.mir		llc -mtriple=riscv32-unknown-elf  -run-pass=mir-strip-debug,machine-outliner  -mir-strip-debugify-only=0 -verify-machineinstrs %s -o - |  FileCheck %s --check-prefix=CHECK
+2362	X86/shrink_wrap_dbg_value.mir	i386-pc-windows-msvc19.11.25508	llc -o - %s -run-pass=shrink-wrap | FileCheck %s
+2363	RISCV/redundant-copy-elim-reg-imm.mir		llc -mtriple=riscv32 -mattr=+xqcili -run-pass=riscv-copyelim %s -o - | FileCheck %s
+2364	AArch64/early-ifcvt-same-value.mir		llc -mtriple=aarch64-- -passes=early-ifcvt -stress-early-ifcvt %s -o - | FileCheck %s
+2365	AArch64/falkor-hwpf-fix.mir		llc -mtriple=aarch64-linux-gnu -mcpu=falkor -run-pass aarch64-falkor-hwpf-fix-late -o - %s | FileCheck %s
+2366	AMDGPU/anti-hints-va-vdst.gfx1250.mir		llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-expert-scheduling-mode=true -passes=amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts -amdgpu-anti-hints-for-va-vdst=true -amdgpu-anti-hints-rules=va-vdst-war %s -o - | FileCheck %s --check-prefix=CHECK
+2367	AMDGPU/licm-regpressure.mir		llc -mtriple=amdgpu9.00 -passes early-machinelicm -o - %s | FileCheck -check-prefix=GCN %s
+2368	ARM/no-register-coalescing-in-returnsTwice.mir	armv8-arm-none-eabi	llc --run-pass=register-coalescer -o - %s | FileCheck %s
+2369	AArch64/GlobalISel/fold-global-offsets-target-features.mir		llc -mtriple aarch64-apple-darwin -code-model=small -run-pass=aarch64-prelegalizer-combiner %s -o - | FileCheck %s --check-prefixes=SMALL-MACHO,CHECK
+2370	AMDGPU/sched-barrier-post-RA.mir		llc -mtriple=amdgpu9.08 -misched-cluster=false -run-pass=postmisched -verify-misched -o - %s | FileCheck %s
+2371	X86/AMX/amx-sink-config-after-calls.mir		llc -mtriple=x86_64-- -mattr=+amx-int8,avx512f -run-pass="x86-fast-pre-tile-config,regallocfast,x86-fast-tile-config" -o - %s | FileCheck %s
+2372	AMDGPU/fold-immediate-output-mods.mir		llc -mtriple=amdgpu6.00 -passes peephole-opt %s -o - | FileCheck -check-prefix=GCN %s
+2373	AArch64/aarch64-swp-ws-live-intervals-1.mir		llc --mtriple=aarch64 %s -run-pass=pipeliner -pipeliner-mve-cg -o -| FileCheck %s
+2374	AMDGPU/vopd-gfx12-f64-relaxed.mir		llc -mtriple=amdgpu12.00 -run-pass=postmisched,gcn-create-vopd %s -o - | FileCheck -check-prefix=GFX1200 %s
+2375	AMDGPU/amdgpu-prepare-agpr-alloc.mir		llc -mtriple=amdgpu9.06 -passes=amdgpu-prepare-agpr-alloc -o - %s | FileCheck -check-prefix=NO-AGPR %s
+2376	AMDGPU/subreg-split-live-in-error.mir		llc -mtriple=amdgpu9.00 -amdgpu-vgpr-index-mode -run-pass=greedy -stress-regalloc=16 -o - %s | FileCheck -check-prefixes=GCN %s
+2377	AMDGPU/GlobalISel/regbankselect-amdgcn.mfma.gfx90a.mir		llc -mtriple=amdgpu9.0a -run-pass='amdgpu-reg-bank-select,amdgpu-reg-bank-legalize' -amdgpu-mfma-vgpr-form=0 %s -o - | FileCheck %s
+2378	AMDGPU/limit-soft-clause-reg-pressure.mir		llc -mtriple=amdgpu9.06-amd-amdhsa --amdgpu-xnack=true -passes="si-form-memory-clauses" -o - %s | FileCheck %s
+2379	AArch64/GlobalISel/machine-cse-mid-pipeline.mir		llc -passes machine-cse -mtriple aarch64-apple-ios %s -o - | FileCheck %s
+2380	AMDGPU/machine-sink-temporal-divergence-swdev407790.mir		llc -mtriple=amdgpu10.31-amd-amdhsa -passes="function(machine-function(machine-sink))" -o -  %s | FileCheck %s
+2381	AArch64/aarch64-mov-debug-locs.mir		llc -mtriple=aarch64-none-linux-gnu -run-pass=live-debug-values %s -o - | FileCheck %s
+2382	ARM/dbg-range-extension.mir		llc -mtriple=arm-eabi -run-pass=live-debug-values %s -o - | FileCheck %s
+2383	AArch64/cfi-fixup-multi-block-prologue.mir	aarch64-linux	llc -run-pass=cfi-fixup %s -o - | FileCheck %s
+2384	AMDGPU/valu-read-sgpr-hazard-attrs.mir		llc -mtriple=amdgpu12.00 -run-pass post-RA-hazard-rec,amdgpu-wait-sgpr-hazards -o - %s | FileCheck -check-prefix=GCN %s
+2385	AMDGPU/break-smem-soft-clauses.mir		llc -mtriple=amdgpu8.03 --amdgpu-xnack=false -passes post-RA-hazard-rec %s -o - | FileCheck -check-prefixes=GCN %s
+2386	AArch64/GlobalISel/legalize-memcpy-et-al.mir		llc -debugify-and-strip-all-safe -mtriple=aarch64-- -run-pass=legalizer -verify-machineinstrs %s -o - | FileCheck %s
+2387	AMDGPU/lower-control-flow-live-intervals.mir		llc -passes='require<live-intervals>,si-lower-control-flow' -mtriple=amdgpu10.30--amdpal -o - %s | FileCheck %s
+2388	RISCV/xqcilsm-lwmi-swmi.mir		llc -mtriple=riscv32 -mattr=+xqcilsm -run-pass=riscv-load-store-opt %s -o - | FileCheck %s
+2389	AMDGPU/unallocatable-bundle-regression.mir		llc -mtriple=amdgpu10.10-- -run-pass=si-form-memory-clauses,greedy,virt-reg-rewriter -o - %s | FileCheck %s
+2390	AMDGPU/lower-control-flow-other-terminators.mir		llc -mtriple=amdgpu8.03 -run-pass=si-lower-control-flow -o - %s | FileCheck %s
+2391	AArch64/spillfill-sve.mir		llc -mtriple=aarch64-linux-gnu -run-pass=greedy -aarch64-stack-hazard-size=0 %s -o - | FileCheck %s
+2392	X86/non-value-mem-operand.mir		llc  -run-pass implicit-null-checks -mtriple=x86_64-apple-macosx -o - %s | FileCheck %s
+2393	AMDGPU/detect-dead-lanes.mir		llc -mtriple=amdgpu6.00 -passes detect-dead-lanes -o - %s | FileCheck %s
+2394	AMDGPU/promote-constOffset-to-imm-scratch.mir		llc -mtriple=amdgpu11.00 -run-pass si-load-store-opt -verify-machineinstrs -o - %s | FileCheck -check-prefixes=GFX11 %s
+2395	AMDGPU/vperm-pk16-exec-hazard.mir		llc -mtriple=amdgpu12.50 -run-pass=si-insert-waitcnts,post-RA-hazard-rec %s -o - | FileCheck -check-prefix=GFX1250 %s
+2396	AArch64/jump-table-compress.mir		llc -mtriple=aarch64-linux-gnu %s -run-pass=aarch64-jump-tables -o - | FileCheck %s
+2397	AMDGPU/llvm.amdgcn.mfma.anti-hints.gfx942.mir		llc -mtriple=amdgpu9.42-amd-amdhsa -passes=amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter %s -o - | FileCheck %s --check-prefix=CHECK
+2398	AMDGPU/coexec-sched-barrier-latency.mir		llc -mtriple=amdgpu12.50 -run-pass=machine-scheduler -amdgpu-sched-strategy=coexec -verify-misched --amdgpu-barrier-signal-wait-latency=0 %s -o - | FileCheck -check-prefix=COEXEC-LAT-0 %s
+2399	AArch64/strpre-str-merge.mir		llc -o - %s -mtriple=aarch64 -mcpu=cortex-a55 -lsr-preferred-addressing-mode=preindexed -run-pass=aarch64-ldst-opt | FileCheck %s
+2400	AMDGPU/si-lower-control-flow.mir		llc -mtriple=amdgpu7.00-amd-amdhsa -run-pass=liveintervals,si-lower-control-flow,si-lower-control-flow %s -o - | FileCheck -check-prefixes=GCN %s
+2401	AMDGPU/coexec-block-carried-latency.mir		llc -mtriple=amdgpu12.50 -amdgpu-sched-strategy=coexec -amdgpu-block-carried-latency=fence --run-pass=machine-scheduler -verify-misched %s -o - | FileCheck -check-prefix=FENCE %s
+2402	AArch64/GlobalISel/prelegalizercombiner-prop-extends-phi.mir		llc -mtriple aarch64-apple-darwin -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -global-isel -verify-machineinstrs %s -o - | FileCheck %s
+2403	X86/pr48064.mir		llc -mtriple="i386-pc-windows-msvc" -passes=stack-coloring %s -o - | FileCheck %s
+2404	AMDGPU/opt-sgpr-to-vgpr-copy.mir		llc -mtriple=amdgpu6.00 -run-pass si-fix-sgpr-copies,si-fold-operands,dead-mi-elimination -o - %s | FileCheck -check-prefix=GCN %s
+2405	AArch64/early-ifcvt-load-to-cond-br-limit.mir		llc -mtriple=aarch64 -mcpu=apple-m1 -run-pass=early-ifcvt -enable-early-ifcvt-data-dependent -early-ifcvt-max-region-instrs=3 -verify-machine-dom-info -o - %s | FileCheck %s --check-prefix=CHECK-SMALL-BUDGET
+2406	AMDGPU/sched-image-sample-post-RA.mir		llc -mtriple=amdgpu11.00 -run-pass=postmisched -misched-postra-direction=bottomup -verify-misched -o - %s | FileCheck -check-prefix=BOTTOMUP %s
+2407	AMDGPU/coexec-sched-carried-latency.mir		llc -mtriple=amdgpu12.50 -run-pass=machine-scheduler -amdgpu-sched-strategy=coexec -amdgpu-block-carried-latency=fence %s -o - | FileCheck --check-prefix=DEFAULT %s
+2408	AArch64/nested-iv-regalloc.mir		llc -mtriple aarch64 -aarch64-enable-subreg-liveness-tracking --run-pass=greedy,virt-reg-rewriter %s -o - | FileCheck %s
+2409	AMDGPU/branch-relax-indirect-branch.mir		llc -mtriple=amdgpu7.00-amd-amdhsa --amdgpu-s-branch-bits=5 -run-pass branch-relaxation %s -o - | FileCheck %s
+2410	AMDGPU/branch-relax-no-terminators.mir		llc -mtriple=amdgpu9.0a-amd-amdhsa --amdgpu-s-branch-bits=5 -passes=branch-relaxation %s -o - | FileCheck %s
+2411	AMDGPU/sched-ldsdma-mask.mir		llc -mtriple=amdgpu12.50-amd-amdhsa -misched-cluster=false -run-pass=machine-scheduler -verify-misched -o - %s | FileCheck %s
+2412	AMDGPU/vgpr-mark-last-scratch-load.mir		llc -mtriple=amdgpu12.00-amd-amdhsa -o - %s -passes=greedy,amdgpu-mark-last-scratch-load | FileCheck -check-prefix=CHECK %s
+2413	AMDGPU/anti-hints-multi-hazard.gfx1250.mir		llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-expert-scheduling-mode=true -passes=amdgpu-pre-ra-optimizations,two-address-instruction,greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts -amdgpu-anti-hints-for-va-vdst=true -amdgpu-anti-hints-for-addr=true %s -o - | FileCheck %s --check-prefix=CHECK
+2414	AMDGPU/waitcnt-vmcnt-loop.mir		llc -mtriple=amdgpu9.00 -verify-machineinstrs -run-pass si-insert-waitcnts -o - %s -debugify-and-strip-all-safe | FileCheck -check-prefix=GFX9 %s
+2415	AArch64/framelayout-split-sve.mir		llc -mattr=+sve -aarch64-stack-hazard-in-non-streaming -aarch64-split-sve-objects -aarch64-streaming-hazard-size=1024 -mtriple=aarch64-none-linux-gnu -run-pass=prolog-epilog %s -o - | FileCheck %s
+2416	AMDGPU/si-post-ra-merge-v-mov-b16.mir		llc -mtriple=amdgpu11.00 -mattr=+real-true16 -run-pass si-post-ra-16bit-mov-folding -o - %s | FileCheck %s
+2417	ARM/block-order.mir		llc -o - %s -mtriple=thumbv7em-none-eabi -run-pass=block-placement -force-loop-cold-block | FileCheck %s
+2418	AMDGPU/fold-imm-f16-f32.mir		llc --mtriple=amdgpu8.03--amdhsa -passes si-fold-operands,si-shrink-instructions %s -o - | FileCheck %s
+2419	AArch64/GlobalISel/arm64-regbankselect.mir	aarch64--	llc -O0 -debugify-and-strip-all-safe -run-pass=reg-bank-select %s -o - -verify-machineinstrs | FileCheck %s --check-prefix=CHECK --check-prefix=FAST
+2420	AMDGPU/splitkit-copy-bundle.mir		llc -mtriple=amdgpu9.00 -run-pass=greedy,virt-reg-rewriter,post-RA-sched -o - %s | FileCheck -check-prefix=VR %s
+2421	AMDGPU/GlobalISel/divergence-divergent-i1-phis-no-lane-mask-merging.mir		llc -mtriple=amdgpu10.10-mesa-amdpal -passes=amdgpu-global-isel-divergence-lowering -verify-each %s -o - | FileCheck -check-prefix=GFX10 %s
+2422	X86/apx/flags-copy-lowering.mir		llc -mtriple=x86_64 -run-pass x86-flags-copy-lowering -mattr=+ndd,+nf -x86-enable-apx-for-relocation=true -o - %s | FileCheck --check-prefixes=CHECK,NDD-NF %s
+2423	AMDGPU/release-vgprs.mir		llc -O2 -mtriple=amdgpu11.00 -run-pass=si-insert-waitcnts -o - %s | FileCheck %s -check-prefixes=CHECK,OPT
+2424	X86/domain-reassignment.mir		llc -run-pass x86-domain-reassignment -mtriple=x86_64-unknown-unknown -mattr=+avx512f,+avx512bw,+avx512dq -o - %s | FileCheck %s
+2425	X86/apx/domain-reassignment.mir		llc -passes=x86-domain-reassignment -mtriple=x86_64-unknown-unknown -mattr=+avx512f,+avx512bw,+avx512dq,+ndd -o - %s | FileCheck %s
+2426	AMDGPU/v_swap_b32.mir		llc -simplify-mir -mtriple=amdgpu9.00 -run-pass=si-shrink-instructions -verify-machineinstrs %s -o - -debugify-and-strip-all-safe | FileCheck -check-prefix=GCN %s
+2427	AArch64/cmpbr-ccmp.mir		llc -mtriple=arm64-apple-ios -mattr=+cmpbr -run-pass=aarch64-ccmp -aarch64-stress-ccmp -simplify-mir -o - %s | FileCheck %s
+2428	AMDGPU/anti-hints-addr-xcnt.gfx1250.mir		llc -mtriple=amdgpu12.50-amd-amdhsa -amdgpu-expert-scheduling-mode=true -passes=amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts -amdgpu-anti-hints-for-addr=true -amdgpu-anti-hints-rules=mem-addr-war %s -o - | FileCheck %s --check-prefix=CHECK
+2429	AMDGPU/collapse-endcf.mir		llc -mtriple=amdgpu6.00 -run-pass=si-lower-control-flow -amdgpu-remove-redundant-endcf %s -o - | FileCheck -check-prefix=GCN %s
+2430	AMDGPU/machine-scheduler-rematerialization-scoring.mir		llc -mtriple=amdgpu9.08 -run-pass=machine-scheduler -amdgpu-disable-unclustered-high-rp-reschedule %s -o - | FileCheck %s
+2431	AArch64/sve-ptrue-coalesce.mir		llc -mtriple=aarch64 -mattr=+sve,+sme -run-pass=aarch64-ptrue-coalesce -aarch64-enable-ptrue-coalescing -o - %s | FileCheck %s --check-prefixes=CHECK,ENABLED
+2432	X86/tail-dup-pred-succ-size.mir		llc -mtriple=x86_64-unknown-linux-gnu -run-pass=early-tailduplication -tail-dup-pred-size=3 -tail-dup-succ-size=3 %s -o - | FileCheck %s -check-prefix=LIMIT
+2433	AMDGPU/GlobalISel/regbankselect-mui-regbankselect.mir		llc -mtriple=amdgpu10.10 -run-pass=amdgpu-reg-bank-select %s -o - | FileCheck %s
+2434	AMDGPU/dst-sel-hazard.mir		llc -mtriple=amdgpu9.0a -passes post-RA-hazard-rec -o - %s | FileCheck -check-prefix=NOHAZARD %s
+2435	AArch64/regalloc-last-chance-recolor-with-split.mir	aarch64-none-linux-gnu	llc -mattr="+reserve-x28" --run-pass=greedy,virt-reg-rewriter %s -o - | FileCheck %s
+2436	RISCV/rvv/subregister-undef-early-clobber.mir		llc %s -mtriple=riscv64 -mattr=+v -enable-subreg-liveness -run-pass=init-undef -o - | FileCheck %s
+2437	ARM/GlobalISel/arm-regbankselect.mir		llc -debugify-and-strip-all-safe=0 -mtriple arm-- -run-pass=reg-bank-select %s -o - | FileCheck %s
+2438	RISCV/rvv/vsetvli-insert-crossbb.mir		llc %s -o - -mtriple=riscv64 -mattr=v  -run-pass=phi-node-elimination,register-coalescer,riscv-insert-vsetvli | FileCheck %s
+2439	AMDGPU/mubuf-legalize-operands.mir		llc -mtriple=amdgpu10.10 -mattr=+wavefrontsize32 -verify-machine-dom-info --run-pass=si-fix-sgpr-copies -o - %s | FileCheck %s --check-prefixes=W32
+2440	AArch64/GlobalISel/legalize-shift.mir		llc -O0 -debugify-and-strip-all-safe -mtriple=aarch64 -run-pass=legalizer -global-isel-abort=1 %s -o - | FileCheck %s
+2441	AMDGPU/GlobalISel/inst-select-extract-vector-elt.mir		llc -mtriple=amdgpu8.03 -amdgpu-vgpr-index-mode -run-pass=instruction-select %s -o - | FileCheck -check-prefix=GPRIDX %s
+2442	AMDGPU/hard-clauses.mir		llc -mtriple=amdgpu12.00 -verify-machineinstrs -run-pass si-insert-hard-clauses %s -o - -debugify-and-strip-all-safe | FileCheck %s -check-prefix=GFX12
+2443	AMDGPU/anti-hints-mfma-war.mir		llc -mtriple=amdgpu9.0a-amd-amdhsa -passes=amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec -amdgpu-anti-hints-rules=mfma-war %s -o - | FileCheck %s --check-prefixes=AH,AH-GFX90A
+2444	AMDGPU/GlobalISel/regbankselect-load.mir		llc -amdgpu-global-isel-new-legality -mtriple=amdgpu12.00-amd-amdhsa -run-pass="amdgpu-reg-bank-select,amdgpu-reg-bank-legalize" %s -o - | FileCheck %s -check-prefixes=GCN,GFX12
+2445	AMDGPU/llvm.amdgcn.mfma.anti-hints.mir		llc -mtriple=amdgpu9.0a-amd-amdhsa -passes=greedy,virt-reg-rewriter,post-RA-hazard-rec %s -o - | FileCheck %s --check-prefixes=AH,GFX90A
+2446	AMDGPU/vopd-combine.mir		llc -mtriple=amdgpu12.00 -passes=postmisched,gcn-create-vopd %s -o - | FileCheck -check-prefixes=PAIR,PAIR-GFX12 %s
+2447	AArch64/early-ifcvt-load-to-cond-br.mir		llc -mtriple=aarch64 -mcpu=apple-m1 -run-pass=early-ifcvt -enable-early-ifcvt-data-dependent -verify-machine-dom-info -o - %s | FileCheck %s --check-prefixes=CHECK-COMMON,CHECK-DATA-DEPENDENT
+2448	AMDGPU/sgpr-spill-to-vmem-scc-clobber.mir		llc -mtriple=amdgpu8.03-amd-amdhsa -amdgpu-spill-sgpr-to-vgpr=0 -run-pass=prolog-epilog %s -o - | FileCheck -check-prefix=VMEM-GFX8 %s
+2449	AMDGPU/GlobalISel/combine-fma-add-mul-pre-legalize.mir		llc -mtriple=amdgpu10.10 -run-pass=amdgpu-prelegalizer-combiner --denormal-fp-math=preserve-sign %s -o - | FileCheck -check-prefix=GFX10-DENORM %s
+2450	AMDGPU/GlobalISel/combine-fma-add-mul-post-legalize.mir		llc -mtriple=amdgpu10.10 -run-pass=amdgpu-postlegalizer-combiner --denormal-fp-math=preserve-sign %s -o - | FileCheck -check-prefix=GFX10-DENORM %s
+2451	AMDGPU/vopd-combine-gfx1250.mir		llc -mtriple=amdgpu12.50 -run-pass=postmisched,gcn-create-vopd,amdgpu-lower-vgpr-encoding %s -o - | FileCheck -check-prefix=LOWER %s
+2452	Mips/GlobalISel/irtranslator/ret.ll		llc -O0 -mtriple=mipsel-linux-gnu -global-isel -stop-after=ir-translator %s -o - | FileCheck %s -check-prefixes=MIPS32
+2453	X86/GlobalISel/calllowering-nocrashret.ll		llc -mtriple=x86_64-linux-gnu -o - -global-isel %s -stop-after=ir-translator | FileCheck %s
+2454	RISCV/GlobalISel/irtranslator-calllowering.ll		llc -mtriple=riscv32 -global-isel -stop-after=ir-translator < %s  | FileCheck -check-prefix=RV32I %s
+2455	AMDGPU/GlobalISel/irtranslator-amdgcn-sendmsg.ll		llc -mtriple=amdgpu6.00 -O0 -stop-after=ir-translator -global-isel %s -o - | FileCheck %s
+2456	AArch64/GlobalISel/irtranslator-dynamic-alloca-scalable.ll		llc -mtriple=aarch64 -mattr=+sve -global-isel -aarch64-enable-gisel-sve %s -o - -stop-after=ir-translator | FileCheck %s
+2457	AArch64/GlobalISel/vastart.ll		llc -O0 -stop-after=ir-translator -global-isel %s -o - -mtriple=aarch64-apple-ios7.0 | FileCheck --check-prefix=CHECK --check-prefix=CHECK-IOS %s
+2458	AArch64/GlobalISel/threadlocal-address.ll		llc -global-isel -mtriple aarch64-apple-macosx -stop-after=ir-translator %s -o - | FileCheck %s
+2459	AMDGPU/GlobalISel/irtranslator-readnone-intrinsic-callsite.ll		llc -mtriple=amdgpu7.00-amd-amdhsa -global-isel -stop-after=ir-translator -o - %s | FileCheck %s
+2460	AArch64/GlobalISel/irtranslator-split-vector-arg.ll	aarch64-apple-ios	llc -global-isel -global-isel-abort=1 %s -stop-after=ir-translator -o - | FileCheck %s
+2461	RISCV/GlobalISel/irtranslator/bitcast-between-f64-and-i64.ll		llc -mtriple=riscv32 -global-isel -mattr=+d -stop-after=legalizer < %s  | FileCheck -check-prefixes=CHECK %s
+2462	AArch64/GlobalISel/memcpy-mixed-ptr-sizes.ll	aarch64-unknown-windows-msvc	llc -global-isel -global-isel-abort=2 -stop-after=aarch64-prelegalizer-combiner -o - < %s | FileCheck %s
+2463	RISCV/GlobalISel/scalablevec-combiner-crash.ll		llc < %s -mtriple=riscv64 -mattr=+v -global-isel -stop-after=riscv-prelegalizer-combiner | FileCheck %s
+2464	AArch64/GlobalISel/irtranslator-stepvector.ll		llc -O0 -mtriple=aarch64-linux-gnu  -mattr=+sve -global-isel -aarch64-enable-gisel-sve=1 -stop-after=ir-translator %s -o - | FileCheck %s
+2465	AArch64/GlobalISel/irtranslator-store-metadata.ll		llc -mtriple=aarch64-- -mcpu=falkor -O0 -aarch64-enable-atomic-cfg-tidy=0 -stop-after=ir-translator -global-isel %s -o - | FileCheck %s
+2466	AArch64/GlobalISel/localizer-tls.ll		llc -mtriple=aarch64-linux-gnu -o - -O1 -global-isel -stop-after=localizer %s | FileCheck %s
+2467	Mips/GlobalISel/irtranslator/global_address_pic.ll		llc -O0 -mtriple=mipsel-linux-gnu -global-isel -relocation-model=pic -stop-after=ir-translator %s -o - | FileCheck %s -check-prefixes=MIPS32_PIC
+2468	AArch64/GlobalISel/pr168872.ll	aarch64	llc -global-isel -stop-after=legalizer -o - %s | FileCheck %s
+2469	RISCV/GlobalISel/irtranslator/variadic-call.ll		llc -mtriple=riscv32 -global-isel --stop-before=legalizer < %s -o -  | FileCheck --check-prefix=RV32I %s
+2470	AArch64/GlobalISel/legalize-exceptions.ll		llc -O0 -mtriple=aarch64-apple-ios -global-isel -stop-after=legalizer %s -o - | FileCheck %s
+2471	AArch64/GlobalISel/irtranslator-one-by-n-vector-ptr-add.ll		llc -O0 -global-isel -mtriple aarch64 -stop-after=ir-translator %s -o - -use-constant-int-for-fixed-length-splat=false | FileCheck %s --check-prefix=CHECK
+2472	AMDGPU/GlobalISel/regbanklegalize-fadd-v2-fneg-lo.ll		llc -mtriple=amdgpu12-amd-amdhsa -global-isel -stop-after=amdgpu-reg-bank-legalize -o - %s | FileCheck %s
+2473	AArch64/GlobalISel/combine-ctls-debug.ll		llc -mtriple=aarch64 -global-isel -stop-after=aarch64-prelegalizer-combiner < %s | FileCheck %s
+2474	ARM/GlobalISel/arm-call-lowering.ll		llc -mtriple arm-unknown -mattr=+v4t -global-isel -stop-after=ir-translator %s -o - | FileCheck %s -check-prefixes=V4T
+2475	RISCV/GlobalISel/irtranslator/calling-conv-lp64.ll		llc -mtriple=riscv64 -mattr=+f -target-abi=lp64  -global-isel -stop-after=ir-translator < %s  | FileCheck -check-prefixes=RV64,RV64F %s
+2476	Mips/GlobalISel/irtranslator/big-endian.ll		llc -O0 -mtriple=mips-linux-gnu -global-isel -global-isel-abort=1 -stop-after=ir-translator %s -o - | FileCheck %s --check-prefixes=CHECK,BE,FP32
+2477	AArch64/GlobalISel/irtranslator-stack-protector-trap-unreachable.ll		llc -mtriple=aarch64 -global-isel -stop-after=ir-translator  -trap-unreachable=false -o - %s | FileCheck -check-prefix=NO_TRAP_UNREACHABLE %s
+2478	AArch64/GlobalISel/invoke-result-phi.ll		llc -O0 -mtriple=aarch64 -global-isel=1 -global-isel-abort=1 -stop-after=legalizer %s -o - | FileCheck %s
+2479	AMDGPU/GlobalISel/load-legalize-range-metadata.ll		llc -global-isel -mtriple=amdgpu7.01-amd-amdhsa -stop-after=legalizer -o - %s | FileCheck %s
+2480	AMDGPU/GlobalISel/regbankselect-call.ll		llc -global-isel -mtriple=amdgpu9.0a-amd-amdhsa -stop-after=amdgpu-reg-bank-legalize -regbankselect-fast -o - %s | FileCheck %s
+2481	AArch64/GlobalISel/combiner-load-store-indexing.ll		llc -mtriple=arm64-apple-ios -global-isel -global-isel-abort=1 -stop-after=aarch64-postlegalizer-combiner -force-legal-indexing %s -o - | FileCheck %s
+2482	AArch64/GlobalISel/irtranslator-reductions.ll		llc -O0 -mtriple=aarch64-apple-ios -global-isel -disable-expand-reductions -stop-after=ir-translator %s -o - | FileCheck %s
+2483	RISCV/GlobalISel/irtranslator-inline-asm.ll		llc -mtriple=riscv32 -O0 -global-isel -stop-after=ir-translator -o - %s | FileCheck %s
+2484	AMDGPU/GlobalISel/store-weird-size.ll		llc -mtriple=amdgpu9.0a -O0 -global-isel=true -stop-after=legalizer -o - %s | FileCheck -check-prefix=UNPACKED %s
+2485	AArch64/GlobalISel/arm64-callingconv.ll	aarch64-linux-gnu	llc -O0 -stop-after=ir-translator -global-isel -global-isel-abort=1 %s -o - | FileCheck %s
+2486	AMDGPU/GlobalISel/regbankselect-amdgcn.raw.buffer.load.ll		llc -global-isel -mtriple=amdgpu6.00-mesa-mesa3d -stop-after=amdgpu-reg-bank-legalize -regbankselect-greedy -o - %s | FileCheck %s
+2487	AArch64/GlobalISel/translate-sve-formal-argument.ll		llc -mtriple=aarch64-linux-gnu -O0 -mattr=+sve -global-isel -global-isel-abort=1 -aarch64-enable-gisel-sve=1  -stop-after=ir-translator %s -o - | FileCheck %s
+2488	ARM/GlobalISel/arm-param-lowering.ll		llc -O0 -mtriple armeb-unknown -mattr=+vfp2,+v4t -global-isel -global-isel-abort=0 -enable-arm-gisel-bigendian -stop-after=ir-translator %s -o - | FileCheck %s -check-prefix=CHECK -check-prefix=ARM -check-prefix=BIG
+2489	ARM/GlobalISel/arm-irtranslator.ll		llc -mtriple armeb-unknown -mattr=+vfp2,+v4t -global-isel -global-isel-abort=0 -enable-arm-gisel-bigendian -stop-after=ir-translator %s -o - | FileCheck %s -check-prefix=CHECK -check-prefix=BIG
+2490	X86/GlobalISel/irtranslator-callingconv.ll		llc -O0 -mtriple=i386-linux-gnu   -mattr=+sse2 -global-isel -stop-after=ir-translator < %s | FileCheck %s --check-prefix=X86
+2491	AMDGPU/GlobalISel/irtranslator-amdgpu_kernel.ll		llc -global-isel -mtriple=amdgpu8.03-- -amdgpu-ir-lower-kernel-arguments=0 -stop-after=ir-translator %s -o - | FileCheck -check-prefix=LEGACY-MESA-VI %s
+2492	RISCV/GlobalISel/orc-b-rv32.ll		llc -O0 -mtriple=riscv32 -mattr=+zbb -global-isel -global-isel-abort=1 -verify-machineinstrs < %s | FileCheck %s
+2493	AArch64/GlobalISel/pr58423.ll		llc < %s -mtriple=aarch64-none-linux-gnu -global-isel -global-isel-abort=0 | FileCheck %s
+2494	AArch64/GlobalISel/huge-switch.ll		llc -mtriple=arm64-apple-ios %s -o - -O0 -global-isel=1 | FileCheck %s
+2495	AArch64/GlobalISel/sink-and-fold-illegal-shift.ll	aarch64-linux	llc -global-isel --aarch64-enable-sink-fold=true < %s | FileCheck %s
+2496	X86/GlobalISel/select-get-carry-bit.ll		llc < %s -mtriple=x86_64-unknown-unknown -global-isel=1 -global-isel-abort=1 | FileCheck %s
+2497	AArch64/ptrauth-tls-darwin.ll		llc -mtriple=arm64e-apple-darwin %s -o -  -global-isel -global-isel-abort=1 -verify-machineinstrs  -aarch64-enable-collect-loh=0 | FileCheck %s
+2498	X86/allow-check.ll		llc < %s -mtriple=x86_64 -global-isel=1 -fast-isel=0 | FileCheck %s
+2499	AArch64/allow-check.ll		llc < %s -mtriple=aarch64 -global-isel=1 -fast-isel=0 | FileCheck %s
+2500	AMDGPU/GlobalISel/llvm.memset.inline.ll		llc -global-isel -mtriple=amdgpu6.00 -mem-intrinsic-expand-size=3 %s -o - | FileCheck -check-prefix=GCN %s
+2501	RISCV/allow-check.ll		llc < %s -mtriple=riscv32 -global-isel=1 -fast-isel=0 | FileCheck %s
+2502	AMDGPU/GlobalISel/lds-relocs.ll		llc -global-isel -mtriple=amdgpu9.00-mesa-mesa3d -amdgpu-enable-lower-module-lds=0 -show-mc-encoding < %s | FileCheck -check-prefixes=GCN %s
+2503	AMDGPU/allow-check.ll		llc < %s -mtriple=amdgpu6.00-amd-mesa3d -global-isel=1 -fast-isel=0 | FileCheck %s
+2504	X86/unreachable-ubsantrap.ll		llc --trap-unreachable -global-isel -o - %s -mtriple=x86_64-linux-gnu | FileCheck %s --check-prefixes=CHECK,TRAP_UNREACHABLE
+2505	RISCV/GlobalISel/fpr-gpr-copy-rv32.ll		llc -mtriple=riscv32 -global-isel -mattr=+f,+zfh -target-abi=ilp32  -verify-machineinstrs < %s | FileCheck -check-prefix=RV32I %s
+2506	X86/GlobalISel/stacksave-stackrestore.ll		llc -global-isel=1 -mtriple=x86_64-linux-gnu -o - %s | FileCheck %s
+2507	X86/isel-br.ll		llc < %s -O0 -mtriple=i686-linux-gnu -global-isel -global-isel-abort=1 -verify-machineinstrs | FileCheck %s --check-prefix=GISEL
+2508	RISCV/GlobalISel/half-imm.ll		llc -mtriple=riscv32 -global-isel -mattr=+zfh  -target-abi=ilp32f < %s | FileCheck %s
+2509	AArch64/GlobalISel/sve-formal-argument.ll		llc -mtriple=aarch64-linux-gnu -mattr=+sve -global-isel -global-isel-abort=1 -aarch64-enable-gisel-sve=1 %s -o - | FileCheck %s
+2510	RISCV/GlobalISel/combine.ll		llc -mtriple=riscv32 -global-isel -verify-machineinstrs -O0 < %s  | FileCheck %s --check-prefixes=RV32,RV32-O0
+2511	AArch64/GlobalISel/sve-load-store.ll		llc -mtriple=aarch64-linux-gnu -mattr=+sve -global-isel -aarch64-enable-gisel-sve=true < %s | FileCheck %s
+2512	AArch64/fastcc-reserved.ll		llc -global-isel -global-isel-abort=1 -verify-machineinstrs < %s -mtriple=aarch64-none-linux-gnu -tailcallopt | FileCheck %s
+2513	AArch64/arm64-srl-and.ll		llc -mtriple=aarch64-linux-gnu -O3 -global-isel < %s | FileCheck %s --check-prefixes=CHECK,CHECK-GI
+2514	X86/GlobalISel/fconstant.ll		llc -mtriple=x86_64-linux-gnu -mattr=+sse2 -global-isel -relocation-model=pic -verify-machineinstrs %s -o - | FileCheck %s --check-prefix=CHECK64_SMALL
+2515	AArch64/GlobalISel/atomic-anyextending-load-crash.ll	arm64e-apple-macosx14.0.0	llc -global-isel -global-isel-abort=1 -O0 -o - %s | FileCheck %s
+2516	AMDGPU/llvm.amdgcn.s.setprio.inc.wg.ll		llc -global-isel=1 -mtriple=amdgpu12.50-amd-amdhsa -show-mc-encoding < %s | FileCheck -check-prefix=GFX1250 %s
+2517	X86/GlobalISel/ext-x86-64.ll		llc -mtriple=x86_64-linux-gnu    -global-isel -verify-machineinstrs -global-isel-abort=2 < %s -o - | FileCheck %s --check-prefix=X64
+2518	AArch64/tailcall-string-rvo.ll	aarch64-linux-gnu	llc -relocation-model=static -verify-machineinstrs -global-isel -O2 < %s | FileCheck %s
+2519	AMDGPU/indirect-reg-read-imm-idx.ll		llc -mtriple=amdgpu9.0a -O1 -global-isel < %s | FileCheck %s
+2520	AArch64/arm64-extract_subvector.ll		llc < %s -mtriple=arm64-eabi -global-isel=1 -aarch64-neon-syntax=apple | FileCheck %s --check-prefixes=CHECK,CHECK-GI
+2521	ARM/gnu_mcount_nc.ll		llc -mtriple=armv7a-linux-gnueabihf -verify-machineinstrs -global-isel -global-isel-abort=2 %s -o - | FileCheck %s --check-prefix=CHECK-ARM-GLOBAL-ISEL
+2522	AMDGPU/remat-fp64-constants.ll		llc -global-isel -mtriple=amdgpu9.00-amd-amdhsa --stress-regalloc=10 < %s | FileCheck -check-prefix=GCN %s
+2523	AArch64/arm64-windows-tailcall.ll		llc < %s -mtriple=arm64-windows -fast-isel=0 -global-isel=1 -global-isel-abort=0 | FileCheck %s
+2524	ARM/GlobalISel/arm-isel-fp.ll		llc -mtriple arm-linux-gnueabihf -mattr=+vfp2 -float-abi=hard -global-isel %s -o - | FileCheck %s -check-prefix CHECK -check-prefix HARD
+2525	AArch64/GlobalISel/select-splat-vector.ll		llc < %s -mtriple aarch64 -mattr=+sve -global-isel -aarch64-enable-gisel-sve=1 -use-constant-int-for-scalable-splat | FileCheck %s --check-prefixes=CHECK,CHECK-GS
+2526	AArch64/arm64-tls-initial-exec.ll		llc -mtriple=arm64-none-linux-gnu -global-isel -verify-machineinstrs -code-model=tiny < %s | FileCheck %s --check-prefix=CHECK-TINY
+2527	RISCV/GlobalISel/calllowering-zfinx-zhinx.ll		llc -mtriple=riscv32 -mattr=+zhinx -global-isel -global-isel-abort=0 < %s  | FileCheck --check-prefix=RV32 %s
+2528	AMDGPU/GlobalISel/no-ctlz-from-umul-to-lshr-in-postlegalizer.ll		llc -mtriple=amdgpu9.0a-amd-amdhsa -O0 -global-isel=true %s -o - | FileCheck %s
+2529	AArch64/setjmp-bti-outliner.ll		llc -mtriple=aarch64-none-linux-gnu -global-isel -enable-machine-outliner -mattr=+no-bti-at-return-twice < %s |  FileCheck %s --check-prefix=GISEL-NOBTI
+2530	Mips/GlobalISel/llvm-ir/implicit_def.ll		llc -global-isel -O0 -mtriple=mips64el-linux-gnuabi64 < %s | FileCheck %s -check-prefixes=MIPS64
+2531	AArch64/ptrauth-got-abuse.ll		llc -mtriple=aarch64-none-linux-gnu -asm-verbose=false -global-isel=1 -global-isel-abort=1  -relocation-model=pic -mattr=+pauth              -o - %s | FileCheck --check-prefixes=CHECK,TRAP %s
+2532	AArch64/ptrauth-bti-call.ll		llc -mtriple aarch64-linux-gnu   -mattr=+bti -mattr=+pauth -global-isel -asm-verbose=false  -o - %s | FileCheck %s --check-prefixes=ELF,CHECK
+2533	AArch64/ptrauth-tagged-globals-pic.ll	aarch64-unknown-linux-android	llc -global-isel=1 -global-isel-abort=1 -O0 --relocation-model=pic < %s  -mattr=+pauth              | FileCheck %s --check-prefixes=CHECK,GISEL,TRAP,GISEL-TRAP
+2534	AMDGPU/GlobalISel/extractelement-stack-lower.ll		llc -global-isel -mtriple=amdgpu9.00-mesa-mesa3d --amdgpu-xnack=false < %s | FileCheck -check-prefixes=GFX9 %s
+2535	AArch64/ptrauth-basic-pic.ll		llc -mtriple=aarch64-linux-gnu -global-isel=1 -global-isel-abort=1 -verify-machineinstrs  -relocation-model=pic -mattr=+pauth              %s -o - | FileCheck %s --check-prefixes=CHECK,TRAP
+2536	X86/GlobalISel/binop.ll		llc -mtriple=x86_64-linux-gnu                   -enable-new-pm -global-isel -verify-machineinstrs < %s -o - | FileCheck %s --check-prefixes=CHECK,SSE
+2537	AMDGPU/med3-knownbits.ll		llc -global-isel=1 -mtriple=amdgpu6.00 -amdgpu-codegenprepare-mul24=0 -amdgpu-codegenprepare-disable-idiv-expansion < %s | FileCheck -check-prefixes=SI,SI-GISEL %s
+2538	ARM/GlobalISel/fpenv.ll		llc -mtriple=arm-eabi -mattr=+vfp2 -global-isel=1 --verify-machineinstrs %s -o - | FileCheck %s
+2539	AArch64/GlobalISel/switch-jump-table-wide-cond.ll		llc -mtriple=aarch64 -global-isel -aarch64-min-jump-table-entries=4 -aarch64-enable-atomic-cfg-tidy=0 < %s | FileCheck %s --check-prefix=GISEL
+2540	AArch64/ptrauth-tiny-model-static.ll		llc -verify-machineinstrs -o - -mtriple=aarch64-none-linux-gnu -mattr=+pauth  -code-model=tiny -global-isel -global-isel-abort=1 < %s | FileCheck --check-prefixes=CHECK,TRAP %s
+2541	AMDGPU/GlobalISel/atomic_load_local.ll		llc -global-isel -global-isel-abort=0 -mtriple=amdgpu7.00-amd-amdhsa < %s | FileCheck -check-prefixes=GCN,CI %s
+2542	AMDGPU/llvm.amdgcn.mov.dpp.ll		llc -global-isel=1 -mtriple=amdgpu11.00 -mattr=-flat-for-global -amdgpu-enable-vopd=0 -show-mc-encoding < %s | FileCheck -check-prefixes=VI,VI-OPT,VI-OPT-GISEL %s
+2543	AMDGPU/GlobalISel/llvm.amdgcn.mov.dpp.ll		llc -global-isel -mtriple=amdgpu11.00 -amdgpu-enable-delay-alu=0 -show-mc-encoding < %s | FileCheck -check-prefix=GFX11 %s
+2544	AArch64/ptrauth-tiny-model-pic.ll		llc -verify-machineinstrs -mtriple=aarch64 -mattr=+pauth              -code-model=tiny  -relocation-model=pic -global-isel -global-isel-abort=1 < %s | FileCheck --check-prefixes=CHECK,TRAP %s
+2545	AArch64/sve-saturating-arith.ll		llc -mtriple=aarch64 -mattr=+sve -aarch64-enable-gisel-sve=1 -global-isel -verify-machineinstrs %s -o - | FileCheck %s
+2546	AMDGPU/GlobalISel/llvm.memset.ll		llc -global-isel -mtriple=amdgpu6.00-- -amdgpu-memcpy-loop-unroll=2 -mem-intrinsic-expand-size=35  %s -o - | FileCheck -check-prefix=LOOP %s
+2547	AArch64/arm64ec-varargs.ll		llc -mtriple=arm64ec-pc-windows-msvc -arm64ec-generate-thunks=false < %s -global-isel=1 -global-isel-abort=0 | FileCheck %s
+2548	AArch64/tiny-model-pic.ll		llc -verify-machineinstrs -mtriple=aarch64 -code-model=tiny -relocation-model=pic -global-isel < %s | FileCheck %s --check-prefix=CHECK-PIC-GLOBISEL
+2549	AArch64/ptrauth-indirectbr.ll		llc -mtriple arm64e-apple-darwin  -global-isel -global-isel-abort=1 -verify-machineinstrs  -aarch64-enable-collect-loh=false  -aarch64-min-jump-table-entries=1 -aarch64-enable-atomic-cfg-tidy=0  -o - %s | FileCheck %s --check-prefix=MACHO
+2550	AArch64/arm64-tls-dynamics.ll		llc -mtriple=arm64-none-linux-gnu -global-isel -relocation-model=pic -aarch64-elf-ldtls-generation=1 -verify-machineinstrs < %s | FileCheck %s

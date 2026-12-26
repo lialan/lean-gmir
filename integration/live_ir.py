@@ -389,6 +389,7 @@ def builds(report, target, directory, *, assertions=False):
     cache = report.setdefault("assertCompilers" if assertions else "compilers", {})
     trusted = "_tools" in report
     key = target + ("-assert" if assertions else "")
+    require(report.get("main") and report.get("patchedTree"), "missing compiler revision")
     revisions = {side: report[side] for side in ("main", "patchedTree")}
     pair = cache.get(target, {})
     if "error" in pair:
@@ -668,7 +669,7 @@ def compare(run, path, flags, cut, names, binaries, report):
                     lambda before: store(before, body))
 
 
-def analyze(report, file, path, text, changed, *, fresh=()):
+def analyze(report, file, path, text, changed, *, fresh=(), per_run=None):
     commands = list(gisel.runs(text))
     require(commands, "no explicit GlobalISel RUN")
     unresolved = unresolved_ids(text)
@@ -683,6 +684,11 @@ def analyze(report, file, path, text, changed, *, fresh=()):
         if not names:
             continue
         run = dict(file=file, input=path.name, command=command, source="main vs patched llc")
+        if command not in fresh and per_run is not None and command in per_run:
+            names = {name: body for name, body in names.items() if name in per_run[command]}
+            if not names:
+                report["runs"].append(dict(run, unaffected="only other FileCheck prefixes changed"))
+                continue
         try:
             # An expected diagnostic has no successful output to compare.
             # Never strip the wrapper and run the failing command as a proof.
@@ -694,8 +700,8 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             flags = gisel.options(command)
             # A patched-only manifest can check the original target output.
             # Comparing an earlier generic cut requires two revisions.
-            if gisel.LATE_STOPS.intersection(flags) and not report.get("main"):
-                raise ValueError("post-isel diagnostic without a base compiler")
+            if not report.get("main") and (gisel.LATE_STOPS.intersection(flags) or "_tools" in report):
+                raise ValueError("diagnostic without a base compiler")
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
             target = gisel.ir_backend(arch)
@@ -706,9 +712,8 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 failure = dict(run, target=target, stage="build", status="TOOL_ERROR", reason=str(exc),
                                failureKind="TOOLCHAIN")
-                if gisel.LATE_STOPS.intersection(flags):
-                    from live_checks import snapshot_test
-                    snapshot_test(report, failure, path)
+                from live_checks import snapshot_test
+                snapshot_test(report, failure, path)
                 report["runs"].append(failure)
                 continue
             for cut in stages:

@@ -1169,6 +1169,14 @@ reordering them alone does not select extra functions. A removed command
 has no patched run to check. RUN discovery reads quoted options on the
 compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
 
+For IR files the checker tracks which functions have edited checks under
+each command's active prefixes. This includes checks in function bodies,
+leading and trailing labels, and deletions in the old file. Checks owned
+only by a sibling llc invocation can leave a GlobalISel RUN `unaffected`.
+A real change to the IR or a dependency still reaches every relevant RUN.
+Commands without a recognized FileCheck invocation retain the conservative
+selection.
+
 - For changed MIR tests, the checker reads concrete FileCheck sequences
   without running lit. When every edit is a recognized check under another
   active prefix, a RUN appears as `unaffected` in the report and contributes
@@ -1218,11 +1226,12 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   When the patched manifest provides both FileCheck and the matching target
   compiler, an unsupported RUN can also carry diagnostic replay evidence.
   The allowlist covers the GISel value-tracking printer, selected IR stops
-  around instruction selection and MIR passes. The diagnostic table in
-  [live_checks.py](../integration/live_checks.py) binds each additional
-  single pass to its backend and pass manager. The AMDGPU register bank
-  selection and legalization pair also runs in that order. A MIR input
-  without an explicit triple can select a compiler from its embedded IR.
+  from IR translation through instruction selection, assembly output and
+  MIR passes. The diagnostic tables in
+  [live_checks.py](../integration/live_checks.py) bind each MIR pipeline
+  to its backend, pass manager and permitted controls. Wrapped passes and
+  ordered sequences retain their original arguments. A fixture without
+  an explicit command-line triple can select a compiler from its IR.
   The checker preserves the command's original target options. It validates
   FileCheck variable presets against the actual fixture and keeps missed
   optimization remarks in the merged stream when requested.

@@ -163,16 +163,12 @@ def check_owner(value, definitions):
         return None
 
 
-def leading_checks(text, index, changed):
+def leading_checks(text, index, changed, *, groups=None):
     """Follow labels within each RUN's active prefixes, including trailing blocks."""
     if not changed or not index.definitions:
         return
-    groups = set()
-    for run in gisel.runs(text):
-        try:
-            groups.add(filecheck_prefixes(run, discover=True))
-        except ValueError:
-            continue
+    if groups is None:
+        groups = set(ir_prefixes(gisel.runs(text)).values())
     lines = gisel.yaml_breaks(text).split("\n")
     starts = {}
     for name, (span, _) in index.definitions.items():
@@ -214,7 +210,41 @@ def leading_checks(text, index, changed):
     yield from sorted(owners)
 
 
-def ir_selection(item, text, *, removed=None):
+def ir_prefixes(commands):
+    groups = {}
+    for run in commands:
+        try:
+            groups[run] = filecheck_prefixes(run, discover=True)
+        except ValueError:
+            continue
+    return groups
+
+
+def ir_run_owners(commands, sides, shared):
+    """Project check edits onto each valid RUN, retaining ordinary IR edits."""
+    owners = {group: set(shared) for group in set(commands.values())}
+    for text, index, changed in sides:
+        if not changed:
+            continue
+        # Non-GlobalISel llc siblings also own checks. Discover their
+        # prefixes without ever selecting their commands for compilation.
+        siblings = ir_prefixes(line for line in gisel.run_lines(text) if line.startswith("llc "))
+        groups = set(siblings.values()) | owners.keys()
+        lines = gisel.yaml_breaks(text).split("\n")
+        comments = {i: lines[i-1] for i in changed if lines[i-1].lstrip().startswith(";")}
+        active = {}
+        for group in groups:
+            find = check_directive(group.split(","))
+            active[group] = {i for i, line in comments.items() if find(line)}
+        ordinary = changed.difference(*active.values())
+        for group, names in owners.items():
+            edits = ordinary | active[group]
+            names.update(live_ir.selected(index.definitions, edits))
+            names.update(leading_checks(text, index, edits, groups={group}))
+    return {command: owners[group] for command, group in commands.items()}
+
+
+def ir_selection(item, text, *, removed=None, per_run=None):
     """Return changed IR lines for existing RUNs and the RUNs covering all definitions."""
     if item["status"] == "added":
         return None, set()
@@ -222,8 +252,18 @@ def ir_selection(item, text, *, removed=None):
     before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
     common = live_ir.unresolved_ids(text) & live_ir.unresolved_ids(before)
-    current = live_ir.module_index(text, unresolved=common)
-    previous = live_ir.module_index(before, unresolved=common)
+    commands = ir_prefixes(gisel.runs(text)) if per_run is not None else {}
+    now, then = ({}, {}) if commands else (None, None)
+    current = live_ir.module_index(text, unresolved=common, bodies=now)
+    previous = live_ir.module_index(before, unresolved=common, bodies=then)
+    affected = set(current.affected_users(previous))
+    if commands:
+        # Compare tokenized bodies after resolving attributes. An edit to
+        # a multiline string or an attribute group must reach every RUN,
+        # even when a changed line by itself looks like a pure directive.
+        shared = affected | {name for name in now if now[name] != then.get(name)}
+        sides = ((text, current, added), (before, previous, deleted))
+        per_run.update(ir_run_owners(commands, sides, shared))
     owners = set(leading_checks(text, current, added))
     owners.update(leading_checks(before, previous, deleted))
     endpoints = Counter(i for span, _ in current.definitions.values() for i in {span.start, span.stop - 1})
@@ -240,7 +280,7 @@ def ir_selection(item, text, *, removed=None):
         elif not deleted.isdisjoint(span) or prior != resolved:
             added.add(new_span.start)
     added.update(current.definitions[name][0].start for name in owners if name in current.definitions)
-    added.update(current.definitions[name][0].start for name in current.affected_users(previous))
+    added.update(current.definitions[name][0].start for name in affected)
     return added, new_commands(text, before, mir=False)
 
 
@@ -1271,12 +1311,13 @@ def inspect(number, directory, batch, main, *, tools=None):
                     report["skipped"].append(path)
             elif path.endswith(".ll"):
                 removed = set()
-                changed, fresh = ir_selection(item, text, removed=removed)
+                per_run = {}
+                changed, fresh = ir_selection(item, text, removed=removed, per_run=per_run)
                 for name in sorted(removed):
                     report["runs"].append(dict(file=path, status="UNSUPPORTED",
                                                reason="deleted IR function " + name))
                 if not removed or changed or fresh:
-                    live_ir.analyze(report, path, directory/saved, text, changed, fresh=fresh)
+                    live_ir.analyze(report, path, directory/saved, text, changed, fresh=fresh, per_run=per_run)
             else:
                 rows = analyze(item, text, directory, None, report=report, path=directory/saved)
                 report["runs"].extend(dict(row, input=saved, source="MIR input vs patched FileCheck expectation")
