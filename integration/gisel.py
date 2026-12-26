@@ -305,6 +305,107 @@ def check_backend(arch):
     return ""
 
 
+# MIR FileCheck only. Each entry requires one of the listed passes in the
+# pipeline and an observed argument (None is the bare switch). These settings
+# neither change the supported value models nor authorize compiler replay.
+MIR_CONTROLS = {
+    "aarch64-enable-ptrue-coalescing": ("aarch64-ptrue-coalesce", {None, "false"}),
+    "aarch64-enable-subreg-liveness-tracking": ("greedy init-undef register-coalescer", {None, "false", "true"}),
+    "aarch64-load-store-renaming": ("aarch64-ldst-opt", {"false", "true"}),
+    "aarch64-search-limit": ("machine-combiner", {"2"}),
+    "aarch64-split-sve-objects": ("prolog-epilog", {None}),
+    "aarch64-stack-hazard-in-non-streaming": ("prolog-epilog", {None}),
+    "aarch64-stack-hazard-size": ("greedy prolog-epilog", {"0", "1024"}),
+    "aarch64-streaming-hazard-size": ("prolog-epilog", {"1024"}),
+    "aarch64-sve-vector-bits-max": ("aarch64-ldst-opt", {"128"}),
+    "aarch64-sve-vector-bits-min": ("aarch64-ldst-opt", {"128"}),
+    "acc-max-width": ("machine-combiner", {"2"}),
+    "acc-min-depth": ("machine-combiner", {"100"}),
+    "amdgpu-anti-hints": ("amdgpu-pre-ra-optimizations", {"false"}),
+    "amdgpu-anti-hints-for-addr": ("amdgpu-pre-ra-optimizations", {"true"}),
+    "amdgpu-anti-hints-for-va-vdst": ("amdgpu-pre-ra-optimizations", {"true"}),
+    "amdgpu-anti-hints-rules": ("amdgpu-pre-ra-optimizations", {
+        "mem-addr-war", "mfma-war", "mfma-waw", "none", "swmmac-war-index", "trans-war",
+        "va-vdst-war", "wmma-war-ab", "wmma-war-ab,trans-war,mem-addr-war", "wmma-waw",
+    }),
+    "amdgpu-barrier-signal-wait-latency": ("machine-scheduler", {"0", "30"}),
+    "amdgpu-block-carried-latency": ("machine-scheduler", {"all", "fence"}),
+    "amdgpu-disable-unclustered-high-rp-reschedule": ("machine-scheduler", {None}),
+    "amdgpu-expert-scheduling-mode": ("si-insert-waitcnts", {None, "true"}),
+    "amdgpu-igrouplp-exact-solver": ("machine-scheduler", {None}),
+    "amdgpu-prealloc-sgpr-spill-vgprs": ("si-pre-allocate-wwm-regs", {None}),
+    "amdgpu-remove-redundant-endcf": ("si-lower-control-flow", {None}),
+    "amdgpu-rewrite-mfma-form-sched-stage": ("machine-scheduler", {"true"}),
+    "amdgpu-s-branch-bits": ("branch-relaxation", {"5"}),
+    "amdgpu-sched-strategy": ("machine-scheduler postmisched", {"coexec", "max-ilp"}),
+    "amdgpu-spill-sgpr-to-vgpr": ("prolog-epilog si-lower-sgpr-spills", {"0", "true"}),
+    "amdgpu-spill-vgpr-to-agpr": ("prolog-epilog", {"0", "1", "true"}),
+    "amdgpu-stress-agpr": ("machine-scheduler", {"8"}),
+    "amdgpu-stress-vgpr": ("machine-scheduler", {"18", "3"}),
+    "amdgpu-use-amdgpu-trackers": ("machine-scheduler", {None}),
+    "debug-entry-values": ("none", {None}),
+    "early-ifcvt-max-region-instrs": ("early-ifcvt", {"12", "3"}),
+    "emit-call-site-info": ("aarch64-expand-pseudo block-placement none reset-machine-function", {None}),
+    "enable-early-ifcvt-data-dependent": ("early-ifcvt", {None}),
+    "enable-spill-copy-elim": ("machine-cp", {None}),
+    "enable-subreg-liveness": ("aarch64-post-coalescer aarch64-srlt-define-superregs "
+                               "arm-low-overhead-loops init-undef machine-scheduler register-coalescer", {None}),
+    "enable-tail-merge": ("branch-folder", {None}),
+    "fixup-allow-gcptr-in-csr": ("fixup-statepoint-caller-saved", {"false"}),
+    "force-loop-cold-block": ("block-placement", {None}),
+    "force-streaming": ("aarch64-post-coalescer machine-scheduler", {None}),
+    "hoist-const-stores": ("early-machinelicm", {None}),
+    "lsr-preferred-addressing-mode": ("aarch64-ldst-opt", {"preindexed"}),
+    "machine-combiner-verify-pattern-order": ("machine-combiner", {"true"}),
+    "machine-outliner-reruns": ("machine-outliner", {"0", "1", "3"}),
+    "machine-sink-load-instrs-threshold": ("machine-sink", {"2"}),
+    "mcp-use-is-copy-instr": ("machine-cp", {None}),
+    "mir-strip-debugify-only": ("mir-strip-debug", {"0"}),
+    "misched": ("machine-scheduler", {"shuffle"}),
+    "misched-postra-direction": ("postmisched", {"bottomup", "topdown"}),
+    "misched-prera-direction": ("machine-scheduler", {"topdown"}),
+    "no-phi-elim-live-out-early-exit": ("liveintervals", {None}),
+    "no-stack-coloring": ("stack-coloring", {"false"}),
+    "no-stack-slot-sharing": ("greedy", {None}),
+    "outliner-benefit-threshold": ("machine-outliner", {"10"}),
+    "outliner-leaf-descendants": ("machine-outliner", {"false"}),
+    "partial-reg-update-clearance": ("break-false-deps", {"1"}),
+    "pipeliner-force-ii": ("pipeliner", {"12", "8"}),
+    "pipeliner-force-issue-width": ("pipeliner", {"10"}),
+    "pipeliner-mve-cg": ("pipeliner", {None}),
+    "profile-likely-prob": ("block-placement", {"80"}),
+    "regalloc-csr-cost-scale": ("greedy", {"100"}),
+    "regalloc-fast-tied": ("regallocfast", {None}),
+    "riscv-v-vector-bits-min": ("finalize-isel", {"128"}),
+    "schedmodel": ("machine-scheduler", {"0", "1"}),
+    "sink-insts-to-avoid-spills": ("machine-sink", {None, "1"}),
+    "stress-early-ifcvt": ("early-ifcvt", {None}),
+    "tail-dup-placement-threshold": ("block-placement", {"2", "4"}),
+    "tail-dup-pred-size": ("early-tailduplication tailduplication", {"1", "3", "4"}),
+    "tail-dup-size": ("tailduplication", {"4"}),
+    "tail-dup-succ-size": ("early-tailduplication tailduplication", {"1", "3", "4"}),
+    "tail-predication": ("arm-low-overhead-loops", {"enabled"}),
+    "terminal-rule": ("register-coalescer", {"1"}),
+    "verify-coalescing": ("register-coalescer", {None}),
+    "verify-machine-dom-info": ("arm-cp-islands early-ifcvt si-fix-sgpr-copies", {None}),
+    "verify-misched": ("machine-scheduler postmisched", {None}),
+    "verify-regalloc": ("greedy", {None}),
+    "x86-enable-apx-for-relocation": ("x86-flags-copy-lowering x86-suppress-apx-for-relocation", {"true"}),
+    "x86-fixup-leas-search-distance-threshold": ("x86-fixup-leas", {"5"}),
+}
+
+
+def validate_mir_control(key, arch, stage):
+    passes = MIR_CONTROLS[key][0].split()
+    require(not set(passes).isdisjoint(stage.split(",")), "unexpected pass for " + key)
+    target = key.partition("-")[0]
+    if target == "riscv":
+        require(arch in ("riscv64", "riscv32"), "expected RISC-V for " + key)
+    elif target in ("aarch64", "amdgpu", "x86"):
+        backend = {"aarch64": "arm", "amdgpu": "amd", "x86": "x86"}[target]
+        require(check_backend(arch) == backend, "unexpected target for " + key)
+
+
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
     tokens = llc_tokens(line)
@@ -364,6 +465,11 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(value in ("asm", "obj") and key not in controls, "invalid or repeated filetype")
             controls.add(key)
             out.append("-filetype=" + value)
+            continue
+        if expectation and key in MIR_CONTROLS:
+            require(value in MIR_CONTROLS[key][1] and key not in controls, "invalid or repeated " + key)
+            controls.add(key)
+            out.append("-" + arg.lstrip("-"))
             continue
         if control_option(key, value, controls):
             out.append("-" + arg.lstrip("-"))
@@ -435,6 +541,8 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             passes = ["-run-pass=liveintervals,two-address-instruction"]
         require(len(passes) == 1, "expected one pass list")
         stage = passes[0].split("=")[1]
+        for key in sorted(controls.intersection(MIR_CONTROLS)):
+            validate_mir_control(key, arch, stage)
         if "-allow-ginsert-as-artifact=0" in out:
             require(stage == "legalizer" and is_amdgpu(arch),
                     "expected AMDGPU legalizer for allow-ginsert-as-artifact")

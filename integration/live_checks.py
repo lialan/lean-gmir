@@ -164,6 +164,8 @@ def compare_outputs(report, run, path, text, bodies, compare):
     arch = triple.partition("-")[0]
     flags = gisel.options(command, mir=True, expectation=True, embedded_arch=arch)
     stage = next(x for x in flags if x.startswith(("-run-pass=", "-passes=")))
+    if any(flag.lstrip("-").partition("=")[0] in gisel.MIR_CONTROLS for flag in flags):
+        return
     # Only execute the exact allowlisted pipelines. Expectation parsing is broader.
     if stage not in {"-" + s.lstrip("-") for s in gisel.llc_tokens(command)}:
         return

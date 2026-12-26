@@ -113,3 +113,343 @@ class GTests(unittest.TestCase):
         a, = self.inspect(self.basic)
         b, = self.inspect(self.basic, path=self.path.replace("Legalizer", "MachineIRBuilder"))
         self.assertNotEqual(a["log"], b["log"])
+
+
+class MirControl(unittest.TestCase):
+    """Reduced from llvm/test/CodeGen at 37a1706d. Only parse expectations."""
+    def expect(self, triple, stage, flag):
+        target = "-mtriple=" + triple if triple else ""
+        def command(opt, passes=stage):
+            return f"llc {target} -run-pass={passes} {opt} %s -o - | FileCheck %s"
+
+        run = command(flag)
+        self.assertEqual(live_pr.pipeline(run), live_pr.pipeline(command("")))
+        self.assertEqual(live_pr.pipeline(run.replace("-run-pass=", "-passes=")), live_pr.pipeline(run))
+        self.assertIn("-" + flag.lstrip("-"), gisel.options(run, mir=True, expectation=True))
+        for bad in (command(flag + " " + flag), command(flag.partition("=")[0] + "=unexpected"),
+                    command(flag, "instruction-select")):
+            with self.assertRaises(ValueError):
+                gisel.options(bad, mir=True, expectation=True)
+        with self.assertRaises(ValueError):
+            gisel.options(run, mir=True)
+        with self.assertRaises(ValueError):
+            gisel.options(f"llc -global-isel {flag} %s")
+        if flag.lstrip("-").startswith(("amdgpu-", "aarch64-", "x86-", "riscv-")):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(run.replace(target, "-mtriple=mips"))
+
+    def test_p321_aarch64_enable_ptrue_coalescing(self):
+        self.expect("aarch64", "aarch64-ptrue-coalesce",
+                    "-aarch64-enable-ptrue-coalescing")
+
+    def test_p322_aarch64_enable_subreg_liveness_tracking(self):
+        self.expect("aarch64--", "init-undef",
+                    "-aarch64-enable-subreg-liveness-tracking=true")
+
+    def test_p323_aarch64_load_store_renaming(self):
+        self.expect("arm64-apple-iphoneos", "aarch64-ldst-opt",
+                    "-aarch64-load-store-renaming=true")
+
+    def test_p324_aarch64_search_limit(self):
+        self.expect("aarch64-none-linux-gnu", "machine-combiner",
+                    "-aarch64-search-limit=2")
+
+    def test_p325_aarch64_split_sve_objects(self):
+        self.expect("aarch64-none-linux-gnu", "prolog-epilog",
+                    "-aarch64-split-sve-objects")
+
+    def test_p326_aarch64_stack_hazard_in_non_streaming(self):
+        self.expect("aarch64-none-linux-gnu", "prolog-epilog",
+                    "-aarch64-stack-hazard-in-non-streaming")
+
+    def test_p327_aarch64_stack_hazard_size(self):
+        self.expect("aarch64-linux-gnu", "greedy",
+                    "-aarch64-stack-hazard-size=0")
+
+    def test_p328_aarch64_streaming_hazard_size(self):
+        self.expect("aarch64-none-linux-gnu", "prolog-epilog",
+                    "-aarch64-streaming-hazard-size=1024")
+
+    def test_p329_aarch64_sve_vector_bits_max(self):
+        self.expect("aarch64-unknown-linux", "aarch64-ldst-opt",
+                    "-aarch64-sve-vector-bits-max=128")
+
+    def test_p330_aarch64_sve_vector_bits_min(self):
+        self.expect("aarch64-unknown-linux", "aarch64-ldst-opt",
+                    "-aarch64-sve-vector-bits-min=128")
+
+    def test_p331_acc_max_width(self):
+        self.expect("arm64-unknown-unknown", "machine-combiner",
+                    "-acc-max-width=2")
+
+    def test_p332_acc_min_depth(self):
+        self.expect("arm64-unknown-unknown", "machine-combiner",
+                    "-acc-min-depth=100")
+
+    def test_p333_amdgpu_anti_hints(self):
+        self.expect("amdgpu9.42-amd-amdhsa", "amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter",
+                    "-amdgpu-anti-hints=false")
+
+    def test_p334_amdgpu_anti_hints_for_addr(self):
+        self.expect("amdgpu12.50-amd-amdhsa", "amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts",
+                    "-amdgpu-anti-hints-for-addr=true")
+
+    def test_p335_amdgpu_anti_hints_for_va_vdst(self):
+        self.expect("amdgpu12.50-amd-amdhsa", "amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec,si-insert-waitcnts",
+                    "-amdgpu-anti-hints-for-va-vdst=true")
+
+    def test_p336_amdgpu_anti_hints_rules(self):
+        self.expect("amdgpu9.0a-amd-amdhsa", "amdgpu-pre-ra-optimizations,greedy,virt-reg-rewriter,post-RA-hazard-rec",
+                    "-amdgpu-anti-hints-rules=mfma-war")
+
+    def test_p337_amdgpu_barrier_signal_wait_latency(self):
+        self.expect("amdgpu12.50", "machine-scheduler",
+                    "--amdgpu-barrier-signal-wait-latency=0")
+
+    def test_p338_amdgpu_block_carried_latency(self):
+        self.expect("amdgpu12.50", "machine-scheduler",
+                    "-amdgpu-block-carried-latency=fence")
+
+    def test_p339_amdgpu_disable_unclustered_high_rp_reschedule(self):
+        self.expect("amdgpu9.08", "machine-scheduler",
+                    "-amdgpu-disable-unclustered-high-rp-reschedule")
+
+    def test_p340_amdgpu_expert_scheduling_mode(self):
+        self.expect("amdgpu12.50", "si-insert-waitcnts",
+                    "-amdgpu-expert-scheduling-mode")
+
+    def test_p341_amdgpu_igrouplp_exact_solver(self):
+        self.expect("amdgpu9.08", "machine-scheduler",
+                    "-amdgpu-igrouplp-exact-solver")
+
+    def test_p342_amdgpu_prealloc_sgpr_spill_vgprs(self):
+        self.expect("amdgpu9.0a", "si-pre-allocate-wwm-regs",
+                    "-amdgpu-prealloc-sgpr-spill-vgprs")
+
+    def test_p343_amdgpu_remove_redundant_endcf(self):
+        self.expect("amdgpu6.00", "si-lower-control-flow",
+                    "-amdgpu-remove-redundant-endcf")
+
+    def test_p344_amdgpu_rewrite_mfma_form_sched_stage(self):
+        self.expect("amdgpu9.50-amd-amdhsa", "machine-scheduler",
+                    "-amdgpu-rewrite-mfma-form-sched-stage=true")
+
+    def test_p345_amdgpu_s_branch_bits(self):
+        self.expect("amdgpu9.0a-amd-amdhsa", "branch-relaxation",
+                    "--amdgpu-s-branch-bits=5")
+
+    def test_p346_amdgpu_sched_strategy(self):
+        self.expect("amdgpu12.50", "machine-scheduler",
+                    "-amdgpu-sched-strategy=coexec")
+
+    def test_p347_amdgpu_spill_sgpr_to_vgpr(self):
+        self.expect("amdgpu9.08-amd-amdhsa", "si-lower-sgpr-spills",
+                    "-amdgpu-spill-sgpr-to-vgpr=true")
+
+    def test_p348_amdgpu_spill_vgpr_to_agpr(self):
+        self.expect("amdgpu9.50-amd-amdhsa", "prolog-epilog",
+                    "-amdgpu-spill-vgpr-to-agpr=0")
+
+    def test_p349_amdgpu_stress_agpr(self):
+        self.expect("amdgpu9.50-amd-amdhsa", "machine-scheduler",
+                    "-amdgpu-stress-agpr=8")
+
+    def test_p350_amdgpu_stress_vgpr(self):
+        self.expect("amdgpu12.00", "machine-scheduler",
+                    "-amdgpu-stress-vgpr=18")
+
+    def test_p351_amdgpu_use_amdgpu_trackers(self):
+        self.expect("amdgpu9.08", "machine-scheduler",
+                    "-amdgpu-use-amdgpu-trackers")
+
+    def test_p352_debug_entry_values(self):
+        self.expect("", "none",
+                    "-debug-entry-values")
+
+    def test_p353_early_ifcvt_max_region_instrs(self):
+        self.expect("aarch64", "early-ifcvt",
+                    "-early-ifcvt-max-region-instrs=3")
+
+    def test_p354_emit_call_site_info(self):
+        self.expect("x86_64", "none",
+                    "-emit-call-site-info")
+
+    def test_p355_enable_early_ifcvt_data_dependent(self):
+        self.expect("aarch64", "early-ifcvt",
+                    "-enable-early-ifcvt-data-dependent")
+
+    def test_p356_enable_spill_copy_elim(self):
+        self.expect("aarch64", "machine-cp",
+                    "-enable-spill-copy-elim")
+
+    def test_p357_enable_subreg_liveness(self):
+        self.expect("riscv64", "init-undef",
+                    "-enable-subreg-liveness")
+
+    def test_p358_enable_tail_merge(self):
+        self.expect("x86_64-unknown-linux-gnu", "branch-folder",
+                    "-enable-tail-merge")
+
+    def test_p359_fixup_allow_gcptr_in_csr(self):
+        self.expect("", "fixup-statepoint-caller-saved",
+                    "-fixup-allow-gcptr-in-csr=false")
+
+    def test_p360_force_loop_cold_block(self):
+        self.expect("thumbv7em-none-eabi", "block-placement",
+                    "-force-loop-cold-block")
+
+    def test_p361_force_streaming(self):
+        self.expect("aarch64-linux-gnu", "aarch64-post-coalescer",
+                    "-force-streaming")
+
+    def test_p362_hoist_const_stores(self):
+        self.expect("x86_64--", "early-machinelicm",
+                    "-hoist-const-stores")
+
+    def test_p363_lsr_preferred_addressing_mode(self):
+        self.expect("aarch64", "aarch64-ldst-opt",
+                    "-lsr-preferred-addressing-mode=preindexed")
+
+    def test_p364_machine_combiner_verify_pattern_order(self):
+        self.expect("aarch64-unknown-linux", "machine-combiner",
+                    "-machine-combiner-verify-pattern-order=true")
+
+    def test_p365_machine_outliner_reruns(self):
+        self.expect("aarch64", "machine-outliner",
+                    "-machine-outliner-reruns=0")
+
+    def test_p366_machine_sink_load_instrs_threshold(self):
+        self.expect("x86_64", "machine-sink",
+                    "-machine-sink-load-instrs-threshold=2")
+
+    def test_p367_mcp_use_is_copy_instr(self):
+        self.expect("riscv64", "machine-cp",
+                    "-mcp-use-is-copy-instr")
+
+    def test_p368_mir_strip_debugify_only(self):
+        self.expect("", "mir-strip-debug",
+                    "-mir-strip-debugify-only=0")
+
+    def test_p369_misched(self):
+        self.expect("", "machine-scheduler",
+                    "-misched=shuffle")
+
+    def test_p370_misched_postra_direction(self):
+        self.expect("amdgpu11.00", "postmisched",
+                    "-misched-postra-direction=bottomup")
+
+    def test_p371_misched_prera_direction(self):
+        self.expect("amdgpu9.42-amd-amdhsa", "machine-scheduler",
+                    "--misched-prera-direction=topdown")
+
+    def test_p372_no_phi_elim_live_out_early_exit(self):
+        self.expect("amdgpu9.00-amd-amdhsa", "machine-loops,liveintervals,phi-node-elimination",
+                    "-no-phi-elim-live-out-early-exit")
+
+    def test_p373_no_stack_coloring(self):
+        self.expect("", "stack-coloring",
+                    "-no-stack-coloring=false")
+
+    def test_p374_no_stack_slot_sharing(self):
+        self.expect("amdgpu7.00-amd-amdhsa", "greedy,virt-reg-rewriter,stack-slot-coloring",
+                    "-no-stack-slot-sharing")
+
+    def test_p375_outliner_benefit_threshold(self):
+        self.expect("aarch64---", "machine-outliner",
+                    "-outliner-benefit-threshold=10")
+
+    def test_p376_outliner_leaf_descendants(self):
+        self.expect("aarch64-apple-unknown", "machine-outliner",
+                    "-outliner-leaf-descendants=false")
+
+    def test_p377_partial_reg_update_clearance(self):
+        self.expect("x86_64-unknown", "break-false-deps",
+                    "-partial-reg-update-clearance=1")
+
+    def test_p378_pipeliner_force_ii(self):
+        self.expect("amdgpu9.50-amd-amdhsa", "pipeliner",
+                    "-pipeliner-force-ii=8")
+
+    def test_p379_pipeliner_force_issue_width(self):
+        self.expect("thumbv7m-none-eabi", "pipeliner",
+                    "--pipeliner-force-issue-width=10")
+
+    def test_p380_pipeliner_mve_cg(self):
+        self.expect("", "pipeliner",
+                    "-pipeliner-mve-cg")
+
+    def test_p381_profile_likely_prob(self):
+        self.expect("x86_64-unknown-linux-gnu", "block-placement",
+                    "-profile-likely-prob=80")
+
+    def test_p382_regalloc_csr_cost_scale(self):
+        self.expect("i386", "greedy,virt-reg-rewriter",
+                    "-regalloc-csr-cost-scale=100")
+
+    def test_p383_regalloc_fast_tied(self):
+        self.expect("aarch64", "regallocfast",
+                    "-regalloc-fast-tied")
+
+    def test_p384_riscv_v_vector_bits_min(self):
+        self.expect("riscv64", "finalize-isel",
+                    "-riscv-v-vector-bits-min=128")
+
+    def test_p385_schedmodel(self):
+        self.expect("amdgpu9.42-amd-amdhsa", "machine-scheduler",
+                    "--schedmodel=1")
+
+    def test_p386_sink_insts_to_avoid_spills(self):
+        self.expect("amdgpu9.08", "machine-sink",
+                    "--sink-insts-to-avoid-spills=1")
+
+    def test_p387_stress_early_ifcvt(self):
+        self.expect("aarch64", "early-ifcvt",
+                    "-stress-early-ifcvt")
+
+    def test_p388_tail_dup_placement_threshold(self):
+        self.expect("amdgpu6.00", "block-placement",
+                    "-tail-dup-placement-threshold=2")
+
+    def test_p389_tail_dup_pred_size(self):
+        self.expect("x86_64-unknown-linux-gnu", "tailduplication",
+                    "-tail-dup-pred-size=1")
+
+    def test_p390_tail_dup_size(self):
+        self.expect("", "tailduplication",
+                    "-tail-dup-size=4")
+
+    def test_p391_tail_dup_succ_size(self):
+        self.expect("x86_64-unknown-linux-gnu", "tailduplication",
+                    "-tail-dup-succ-size=1")
+
+    def test_p392_tail_predication(self):
+        self.expect("thumbv8.1m.main", "arm-low-overhead-loops",
+                    "-tail-predication=enabled")
+
+    def test_p393_terminal_rule(self):
+        self.expect("aarch64", "register-coalescer",
+                    "-terminal-rule=1")
+
+    def test_p394_verify_coalescing(self):
+        self.expect("mips64", "register-coalescer",
+                    "-verify-coalescing")
+
+    def test_p395_verify_machine_dom_info(self):
+        self.expect("thumbv6m-apple-ios", "arm-cp-islands",
+                    "--verify-machine-dom-info")
+
+    def test_p396_verify_misched(self):
+        self.expect("amdgpu9.08", "machine-scheduler",
+                    "-verify-misched")
+
+    def test_p397_verify_regalloc(self):
+        self.expect("amdgpu6.00", "greedy",
+                    "-verify-regalloc")
+
+    def test_p398_x86_enable_apx_for_relocation(self):
+        self.expect("x86_64", "x86-flags-copy-lowering",
+                    "-x86-enable-apx-for-relocation=true")
+
+    def test_p399_x86_fixup_leas_search_distance_threshold(self):
+        self.expect("x86_64-unknown-linux-gnu", "x86-fixup-leas",
+                    "-x86-fixup-leas-search-distance-threshold=5")
