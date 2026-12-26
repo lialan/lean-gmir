@@ -289,3 +289,83 @@ def interleave(left, right):
     rewrite = f"inputs {inputs}\nret {', '.join(a)}\n=>\nret {', '.join(b)}\n"
     return rewrite, dict(scope="stored i32 lane order only, excluding memory legality",
                          source=a, target=b, memory=src)
+
+
+def amdgpu_sext_inreg(left, right):
+    """Compare the SGPR pair value only. SCC is outside this observation."""
+    require(len(left) == len(right) == 5 and left[:2] == right[:2] and left[0] == "bb.0:",
+            "expected one SGPR extract block")
+    pair = re.fullmatch(r"liveins: (\$sgpr([0-9]{1,2})_sgpr([0-9]{1,2}))", left[1])
+    require(pair and int(pair[2]) % 2 == 0 and int(pair[3]) == int(pair[2])+1,
+            "expected adjacent aligned SGPR pair")
+    phys = pair[1]
+
+    def decode(lines, bank, operation):
+        src = re.fullmatch(rf"({REGISTER}):{bank} = COPY " + re.escape(phys), lines[2])
+        op = re.fullmatch(rf"({REGISTER}):{bank} = {operation}", lines[3])
+        require(src and op and op[2] == src[1] and op[1] != src[1]
+                and lines[4] == f"{phys} = COPY {op[1]}", "expected direct full-width SGPR dataflow")
+        return int(op[3])
+
+    width = decode(left, r"sgpr\(s64\)", rf"G_SEXT_INREG ({REGISTER}), ([1-9][0-9]?)")
+    imm = decode(right, "sreg_64", rf"S_BFE_I64 ({REGISTER}), ([0-9]{{1,9}}), implicit-def \$scc")
+    # S_BFE_I64 encodes offset in 5:0 and width in 22:16. Only model
+    # offset zero, with no ignored bits or special width encodings.
+    bits = imm >> 16
+    require(0 < width < 64 and 0 < bits < 64 and imm == bits << 16,
+            "unsupported S_BFE_I64 control or input width")
+    shift = 64 - bits
+    rewrite = (f"inputs %x:_(i64)\n%a:_(i64) = G_SEXT_INREG %x, {width}\nret %a\n=>\n"
+               f"%b:_(i64) = G_SHL %x, i64 {shift}\n%c:_(i64) = G_ASHR %b, i64 {shift}\nret %c\n")
+    return rewrite, dict(scope="SGPR pair value only, excluding SCC", inputs=[phys],
+                         outputs=[phys], sourceWidth=width, selectedWidth=bits)
+
+
+def vscale_values(left, right, name, text):
+    """Expand same-width G_VSCALEs using one shared symbolic scale per pair."""
+    pattern = re.compile(rf"({REGISTER}):_\((i(?:8|16|32|64))\) = G_VSCALE \2 (-?[0-9]{{1,20}})")
+    matches = [pattern.fullmatch(s) for s in left + right if "G_VSCALE" in s]
+    require(matches and all(matches) and len({m[2] for m in matches}) == 1,
+            "expected unflagged same-width G_VSCALE")
+    ty = matches[0][2]
+    # Read only simple embedded definitions. Do not infer a range from a
+    # neighbouring function, a comment, or an unresolved attribute group.
+    modules = re.findall(r"^--- \|\n(.*?)^\.\.\.$", text, re.M | re.S)
+    require(len(modules) <= 1, "ambiguous embedded module")
+    bound = None
+    if modules:
+        lines = [s for s in modules[0].splitlines() if s.strip()]
+        defs = [re.fullmatch(r" +define void @(\w+)\(\)(?: vscale_range\(1,([1-9][0-9]{0,3})\))?"
+                             r" \{ ret void \}", s) for s in lines]
+        require(all(defs), "unsupported embedded vscale definition")
+        refs = [m[2] for m in defs if m[1] == name]
+        require(len(refs) == 1, "missing or ambiguous vscale definition")
+        if refs[0]:
+            bound = int(refs[0])
+            require(bound < 1 << int(ty[1:]) and bound & (bound - 1) == 0,
+                    "unsupported vscale range")
+    key = "$vscale_input"
+    require(all(key not in s for s in left + right), "reserved vscale input")
+    tmp = fresh_prefix(left + right, "%scale")
+
+    def expand(lines):
+        start = 2 if len(lines) > 1 and lines[1].startswith("liveins:") else 1
+        body = [*lines[:start], f"{tmp}:_({ty}) = COPY {key}"]
+        scale = tmp
+        for line in lines[start:]:
+            if m := pattern.fullmatch(line):
+                literal(f"{ty} {m[3]}")
+                if bound and scale == tmp:
+                    body += [f"{tmp}mask:_({ty}) = G_AND {tmp}, {ty} {bound-1}",
+                             f"{tmp}val:_({ty}) = G_ADD {tmp}mask, {ty} 1"]
+                    scale = tmp + "val"
+                line = f"{m[1]}:_({ty}) = G_MUL {scale}, {ty} {m[3]}"
+            body.append(line)
+        return body
+
+    decl, a, b, info = project(expand(left), expand(right), True, original=False)
+    require(not info["memory"] and key in info["inputs"], "expected observable pure vscale arithmetic")
+    index = info["inputs"].index(key)
+    info.update(scope="scalar result with shared symbolic vscale", vscaleInput=index,
+                vscaleRange=[1, bound] if bound else "all bit patterns, including zero")
+    return decl + f"pre %in{index} defined\n" + a + "=>\n" + b, info

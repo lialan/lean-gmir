@@ -15,7 +15,7 @@ from compilers import REPO, git
 
 import gisel
 import live_ir
-from live_slices import aarch64_gpr, riscv_insert
+from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_values
 from mir import REGISTER, TYPE, bindings, shape
 from worker import digest, require
 
@@ -286,11 +286,19 @@ def normalize(lines):
         yield (lhs + sep if sep else "") + operands + line[len(code):]
 
 
-def extract(name, lines, prefix):
+def extract(name, lines, prefix, *, arch=""):
     require(lines, "missing SSA body")
     before = [s for s in lines if not s.startswith((";", "#"))]
     require(before and before[0].startswith("bb."), "missing input block")
-    return list(normalize(before)), list(normalize(expected(lines, prefix, name)))
+    after = expected(lines, prefix, name)
+    if arch in ("aarch64", "arm64", "aarch64_be"):
+        # Pre-bank fixtures may already constrain individual scalar virtual
+        # defs. The generic proof observes typed values, not register banks.
+        def generic(body):
+            return [re.sub(rf"^({REGISTER}):gpr\((i(?:1|8|16|32|64))\) = ",
+                           r"\1:_(\2) = ", line) for line in body]
+        before, after = generic(before), generic(after)
+    return list(normalize(before)), list(normalize(after))
 
 
 def pipeline(run, text=""):
@@ -334,7 +342,7 @@ def pipeline(run, text=""):
         if arch in ("mips", "mipsel"):
             require([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r2"]
                     and not any(x.startswith("-mattr=") for x in args), "expected MIPS32r2")
-        else:
+        elif not gisel.is_amdgpu(arch):
             require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
             require(not any("-neon" in x for x in args), "NEON disabled")
     return prefix, triple, layout, banked
@@ -457,14 +465,19 @@ def analyze(item, text, directory, cache):
                         left = [s for s in lines if not s.startswith((";", "#"))]
                         right = expected(lines, prefix, name)
                     else:
-                        left, right = extract(name, lines, prefix)
+                        left, right = extract(name, lines, prefix, arch=arch)
                     if banked and arch in ("mips", "mipsel"):
                         order = "LE" if arch == "mipsel" else "BE"
                         rewrite = "\n".join(["mips " + order, *left, "=>", *right, ""])
                         boundary = dict(scope="MIPS32r2 word byte merge and immediate encoding",
                                         endian=order, assumptions="ordinary non-wrapping memory")
+                    elif banked and gisel.is_amdgpu(arch):
+                        rewrite, boundary = amdgpu_sext_inreg(left, right)
                     elif banked:
                         rewrite, boundary = aarch64_gpr(left, right)
+                    elif arch in ("aarch64", "arm64") and any("G_VSCALE" in s for s in left + right):
+                        rewrite, boundary = vscale_values(left, right, name, text)
+                        sliced = True
                     elif arch in ("riscv32", "riscv64") and any(
                             " = G_INSERT_VECTOR_ELT " in s and "vscale" in s for s in left):
                         rewrite, boundary = riscv_insert(left, right, arch)
@@ -516,6 +529,18 @@ def apply_patch(report, files, directory):
     patch = git(*diff, ancestor, head)
     report["patch"] = f'{report["pr"]}.diff'
     (directory/report["patch"]).write_bytes(patch)
+    # A test-only PR may already be on main. Require exact identity of every
+    # changed entry (mode and blob), including files outside CodeGen. Recover
+    # selection from the original diff, never from reverse-applying a patch.
+    if actual and all(p.startswith("llvm/test/") and p.endswith((".ll", ".mir"))
+                      for p in actual) and all(item["status"] in ("added", "modified") for item in files):
+        specs = [":(literal)" + p for p in actual]
+        entries = git("ls-tree", "-z", head, "--", *specs)
+        if (entries.count(b"\0") == len(actual) and
+                entries == git("ls-tree", "-z", main, "--", *specs)):
+            report.update(patchedTree=git("rev-parse", main + "^{tree}").decode().strip(),
+                          patchStatus="TESTS_ALREADY_PRESENT")
+            return patch_changes(diff, ancestor, head, actual)
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp)/"index"))
         git("read-tree", main, env=env)
@@ -527,6 +552,10 @@ def apply_patch(report, files, directory):
             return []
         tree = git("write-tree", env=env).decode().strip()
     report["patchedTree"] = tree
+    return patch_changes(diff, main, tree, actual)
+
+
+def patch_changes(diff, main, tree, actual):
     changes = []
     for path in actual:
         raw = git(*diff, main, tree, "--", ":(literal)" + path).decode(errors="replace")
@@ -681,8 +710,8 @@ def run(args):
     if conflicts:
         result.update(status="PATCH_CONFLICT", conflicts=conflicts)
     errors = [{k: r[k] for k in ("pr", "stage", "reason")} for r in reports if r.get("status") == "TOOL_ERROR"]
-    errors.extend({k: run[k] for k in ("pr", "file", "stage", "reason")}
-                  for r in reports for run in r["runs"] if run.get("stage") == "cat-file")
+    errors.extend(dict(pr=r["pr"], file=run["file"], stage=run["stage"], reason=run["reason"])
+                  for r in reports for run in r["runs"] if run.get("status") == "TOOL_ERROR")
     if errors:
         result.update(status="TOOL_ERROR", errors=errors)
     return result

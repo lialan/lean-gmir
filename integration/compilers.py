@@ -28,7 +28,7 @@ def sandbox():
 
 def compiler(revision, target, directory):
     require(re.fullmatch("[a-f0-9]{40}", revision), "invalid compiler revision")
-    require(target in ("AArch64", "AMDGPU", "RISCV", "X86", "ARM"), "unsupported LLVM target")
+    require(target in ("AArch64", "AMDGPU", "RISCV", "X86", "ARM", "Mips"), "unsupported LLVM target")
     binary = CACHE/"trees"/revision/target/"llc"
     box = sandbox()
     if binary.is_file():

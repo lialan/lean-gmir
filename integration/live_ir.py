@@ -294,15 +294,27 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             continue
         run = dict(file=file, input=path.name, command=command, source="main vs patched llc")
         try:
+            # An expected diagnostic has no successful output to compare.
+            # Never strip the wrapper and run the failing command as a proof.
+            if gisel.llc_tokens(command)[:2] == ["not", "llc"]:
+                report["runs"].append(dict(run, status="SKIPPED", source="negative LLVM test",
+                                           reason="expected llc failure, diagnostic not checked"))
+                continue
             flags = gisel.options(command)
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
             target = {"aarch64": "AArch64", "arm64": "AArch64", "riscv32": "RISCV",
-                      "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM"}.get(arch)
+                      "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM",
+                      "mips": "Mips", "mipsel": "Mips"}.get(arch)
             if arch.startswith(("amdgpu", "amdgcn")):
                 target = "AMDGPU"
             require(target, "unsupported compiler target " + triple)
-            binaries = builds(report, target, path.parent)
+            try:
+                binaries = builds(report, target, path.parent)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                report["runs"].append(dict(run, target=target, stage="build",
+                                           status="TOOL_ERROR", reason=str(exc)))
+                continue
             for cut in gisel.cuts(flags, text, report["passHints"]):
                 row = dict(run, cut=cut, target=target)
                 try:

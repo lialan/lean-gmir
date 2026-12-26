@@ -1016,6 +1016,10 @@ Run `gmir verify --pr <number>` with an authenticated GitHub CLI.
 The checker fetches LLVM main and pins the PR head and base. It reconstructs
 the full binary diff from the merge base to the head, checks the file list
 against GitHub and applies the patch to main in a temporary Git index.
+For a PR that only adds or modifies LLVM test files (`.mir` or `.ll`),
+the checker first compares all changed entries at head and main. If their
+Git modes and blob IDs match, it records `TESTS_ALREADY_PRESENT`, uses
+the main tree as patched output and selects tests from the original diff.
 A conflict in any file stops verification for that PR with `PATCH_CONFLICT`
 and a nonzero exit. The report includes the revisions and the Git error.
 After a clean application the checker records `main` and `patchedTree`
@@ -1056,6 +1060,13 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path
   excludes microMIPS, release 6 and halfword accesses.
+  Pre-bank AArch64 scalar GPR definitions retain their integer type.
+  AArch64 scalar `G_VSCALE` slices share one defined scale across both sides.
+  A simple embedded `vscale_range(1,N)` with a representable power-of-two
+  upper bound uses `1 + (input & (N-1))`. An unconstrained scale covers all
+  bit patterns. Check the scale against the target before interpreting a
+  refutation. For AMDGPU, a direct `G_SEXT_INREG` to zero-offset `S_BFE_I64`
+  slice compares the value of one SGPR pair and excludes SCC and other state.
 - For supported CodeGen IR tests with explicit GlobalISel RUN lines,
   the checker builds `llc` for main and patched main, then compares
   both on the same patched IR at the recorded pass boundary. Selection
@@ -1068,7 +1079,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
   shallow bare LLVM repository and binaries keyed by revision and target.
   The report records compiler identities and dump hashes. Cold builds
-  also produce build logs in the output directory.
+  also produce build logs in the output directory. Compiler setup and build
+  failures appear as `TOOL_ERROR` at stage `build`. The IR path recognizes
+  both `mips` and `mipsel` as LLVM target `Mips`. A negative `not llc` RUN
+  contributes a skipped unit. Use lit to verify its expected diagnostic.
   If main has no post-legalizer output for a function, a separate
   `reference` check can compare the patched compiler’s input and output
   at legalization when the target triple and layout agree. The comparison against main
