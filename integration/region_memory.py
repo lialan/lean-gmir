@@ -1221,6 +1221,15 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
         cases[name] = f"Case{k}"
         local.append(proof.namespaced(k, certificate_source(*certificates[name]), "").replace(proof.AUDIT, ""))
     head = [*HEAD[:2], proof.bitwise.BIT_TACTICS, *HEAD[2:], *local] if used else HEAD
+    if not used and not floats and not each and space == "Memory":
+        # Scalar memory compositions with no embedded rewrite use only
+        # the memory library. Keep the same kernel checks and axiom audit.
+        imports = ["import Lean.Elab.Command", "import GMIR.EntryContract", "import GMIR.EdgeContract",
+                   "import GMIR.PackedStore", "import GMIR.LoadFacts"]
+        imports += ["import GMIR.Memory" + name for name in (
+            "Reading", "Resize", "Choice", "Summary", "BulkSpec", "Forms", "Vector",
+            "Context", "Flow", "Sites", "Overlap", "Projection", "Merge", "Store", "Model")]
+        head = [*imports, *head[1:]]
     head = [*head, SEQUENTIAL]
     out = [f"namespace {space}", *lean_programs(sides, memory, space == "Memory"),
            # Each register that MIR defines makes a claim only if a pair lists it.

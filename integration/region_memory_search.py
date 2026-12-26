@@ -992,9 +992,17 @@ def compose(graphs, request, records=(), contexts=()):
             pass
     try:
         return search(graphs, request)
-    except Failure:
+    except Failure as exc:
         if not region_partial.needs_check(*sides.values()) and packing.plan(sides, request):
             return packing.document(graphs, sides, request)
+        # Alignment constrains readable addresses in a refutation. It does
+        # not establish defined contents for additional observable lanes.
+        if len(sides["old"].found) == len(sides["new"].found) == 1:
+            a, b = (next(iter(sides[key].found.values())) for key in ("old", "new"))
+            if (a["kind"] == b["kind"] == "load" and a["place"] == b["place"] and
+                    "lanes" in a and "lanes" in b and a["size"] < b["size"] <= a["align"]):
+                raise Failure(f"{exc}; widened vector load {a['size']} to {b['size']} bytes: "
+                              "alignment does not establish defined padding") from exc
         raise
 
 

@@ -114,6 +114,31 @@ def masks():
 
 @fx.real_library_check
 class Production(unittest.TestCase):
+    def test_aligned_load_extent(self):
+        # Strong alignment alone cannot supply the high byte of a zero extension.
+        pairs = {}
+        for name in ("zero_extend", "overread"):
+            old, new, _ = cases()[name]
+            pairs[name] = [[s.replace("align 1", "align 4") for s in side] for side in (old, new)]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, answers = test_choice_production.run_pairs(Path(tmp) / "aligned", pairs)
+            self.assertEqual({k: (r["scope"], r["status"]) for k, r in rows.items()},
+                             {"zero_extend": ("Function", PROVED), "overread": ("Function", REFUTED)})
+            self.assertEqual([a["status"] for a in answers], ["ACCEPTED", "ACCEPTED"])
+
+    def test_widened_load(self):
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        for space in ("constant", "global"):
+            name = f"test_load_{space}_v3s64_align32"
+            capture, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+                        r["path"].endswith(f"legalize-load-{space}.mir"))
+            texts = [preisel.split(capture[side]["text"])[name] for side in preisel.SIDES]
+            with self.subTest(space), tempfile.TemporaryDirectory() as tmp:
+                rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "widen", texts)
+                self.assertEqual(rows[name]["status"], "UNKNOWN")
+                self.assertIn("widened vector load 24 to 32 bytes", rows[name]["reason"])
+                self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", "UNKNOWN"))
+
     def test_frozen_legalizer_load(self):
         """The pinned pass changes an i128 load to four i32 lanes and a bitcast."""
         name = "test_load_global_s128_align16"
