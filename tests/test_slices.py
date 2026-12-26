@@ -361,6 +361,37 @@ RET_ReallyLR implicit $w0"""
         self.assertEqual(result["status"], "MEMORY_OPERAND_CHANGE")
         self.assertEqual(result["changes"][0]["line"], 4)
 
+    def test_population_legalization(self):
+        scalar = """inputs %x:_(i32)
+%a:_(i16) = G_TRUNC %x
+%b:_(i16) = G_CTPOP %a
+%r:_(i32) = G_ZEXT %b
+ret %r
+=>
+%m:_(i32) = G_AND %x, i32 65535
+%r:_(i32) = G_CTPOP %m
+ret %r
+"""
+        lanes = """inputs %v:_(<2 x i16>)
+%r:_(<2 x i16>) = G_CTPOP %v
+ret %r
+=>
+%x:_(i16), %y:_(i16) = G_UNMERGE_VALUES %v
+%a:_(i32) = G_ZEXT %x
+%b:_(i32) = G_ZEXT %y
+%c:_(i32) = G_CTPOP %a
+%d:_(i32) = G_CTPOP %b
+%e:_(i16) = G_TRUNC %c
+%f:_(i16) = G_TRUNC %d
+%r:_(<2 x i16>) = G_BUILD_VECTOR %e, %f
+ret %r
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for good, bad in [(scalar, scalar.replace("65535", "32767")),
+                              (lanes, lanes.replace("%e, %f", "%f, %e"))]:
+                self.assertEqual(check_slice(tmp, dict(obligation=good))["status"], "PROVED")
+                self.assertEqual(check_slice(tmp, dict(obligation=bad))["forward"]["status"], "REFUTED")
+
     def test_bit_equalities(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

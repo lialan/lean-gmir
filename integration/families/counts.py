@@ -1,5 +1,5 @@
 """Counts of bits. The result can have any width that holds the largest count."""
-from family import Family, Operation
+from family import Family, Operation, Strategy
 
 
 def leading(x, w):
@@ -35,7 +35,39 @@ def count(name, lean, f, stable=True, defined=True, largest=0, diagram=None):
                      limits=lambda outs, ins, extra, args: ins[0] + largest < 1 << outs[0])
 
 
+def candidate(dag, layout):
+    return (not (layout and "scalable" in layout) and dag.get("guard") == ["true"]
+            and 1 <= len(dag["inputs"]) <= 4 and any(op == "G_CTPOP" for op, _, _ in dag["nodes"]))
+
+
+def theorem(dag):
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    masks = set()
+    for op, _, args in dag["nodes"]:
+        if op == "G_AND" and args[1][0] == "lit":
+            _, w, bits = args[1]
+            mask = int(bits, 16)
+            n = mask.bit_length()
+            if mask == (1 << n) - 1:
+                masks.add(f"show {mask}#{w} = (BitVec.allOnes {n}).setWidth {w} by rfl")
+    facts = ", ".join(sorted(masks) + ["Count.masked", "BitVec.toNat_cpop_setWidth_eq_of_le"])
+    return f"""
+set_option linter.unusedSimpArgs false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+    {cases} <;> simp [Count.eval, Refines, resizeVal, strict, band]
+  all_goals
+    apply BitVec.eq_of_toNat_eq
+    simp (disch := decide) only [Count.resized, BitVec.toNat_setWidth_of_le, {facts}]
+"""
+
+
 FAMILY = Family(
+    strategies=(Strategy("population", 15, candidate, theorem),),
     name="counts",
     operations=(
         count("G_CTPOP", "population", lambda a, w: a.bit_count()),
