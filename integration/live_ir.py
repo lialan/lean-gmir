@@ -378,8 +378,11 @@ def trusted_tool(report, revision, target):
     actual = gisel.sha(binary)
     require(entry.get("sha256") == actual, "trusted tool hash mismatch")
     require(os.access(binary, os.X_OK), "trusted tool is not executable: " + target)
-    return dict(revision=revision, path=str(binary), sha256=actual, trustedLocal=True,
+    info = dict(revision=revision, path=str(binary), sha256=actual, trustedLocal=True,
                 rules=entry.get("rules", {}))
+    if target != "GlobalISelTests":
+        info["version"] = compilers.version(binary, actual, revision)
+    return info
 
 
 def builds(report, target, directory, *, assertions=False):
@@ -533,6 +536,9 @@ def compare(run, path, flags, cut, names, binaries, report):
     if failures:
         tool_error = any(info.get("status") == "TOOL_ERROR" or info["error"] == "timeout"
                          for info in failures.values())
+        if tool_error:
+            run["failureKind"] = next((v["failureKind"] for v in failures.values() if "failureKind" in v),
+                                      "LLC_ERROR")
         run.update(status="TOOL_ERROR" if tool_error else "UNSUPPORTED", stage=cut,
                    reason="; ".join(f"{key}: {info['error']}" for key, info in failures.items()))
         if "error" in b:
@@ -653,7 +659,8 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             try:
                 binaries = builds(report, target, path.parent)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                failure = dict(run, target=target, stage="build", status="TOOL_ERROR", reason=str(exc))
+                failure = dict(run, target=target, stage="build", status="TOOL_ERROR", reason=str(exc),
+                               failureKind="TOOLCHAIN")
                 if gisel.LATE_STOPS.intersection(flags):
                     from live_checks import snapshot_test
                     snapshot_test(report, failure, path)

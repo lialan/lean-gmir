@@ -188,7 +188,7 @@ def pr_files(number, report):
     return files
 
 
-def inputs(sources, report, *, recover=False):
+def inputs(sources, report, *, recover=False, verify_pair=False):
     def read(fetch, *args, **kwargs):
         try:
             return fetch(*args, **kwargs)
@@ -200,6 +200,11 @@ def inputs(sources, report, *, recover=False):
 
     if len(sources) == 1 and re.fullmatch("[1-9][0-9]*", sources[0]):
         files = pr_files(sources[0], report)
+        if verify_pair:
+            from compilers import version
+            for side, tool in report["compilers"].items():
+                tool["revision"] = report[side]
+                tool["version"] = version(Path(tool["path"]), tool["sha256"], report[side])
         head = report["head"]
         for item in files:
             name = item["filename"]
@@ -539,7 +544,8 @@ def validate_mir_control(key, arch, stage):
 
 LATE_TARGETS = {"-stop-after=si-memory-legalizer": "AMDGPU", "-stop-after=aarch64-expand-pseudo": "AArch64"}
 LATE_STOPS = {"-stop-after=finalize-isel", "-stop-after=instruction-select",
-              "-stop-before=instruction-select", "-stop-after=reg-bank-select", *LATE_TARGETS}
+              "-stop-before=instruction-select", "-stop-after=reg-bank-select",
+              "-stop-after=regbankselect", *LATE_TARGETS}
 
 
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
@@ -622,6 +628,7 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                         or (key, value) in {
                     ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
                     ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
+                    ("stop-before", "regbankselect"),
                     ("stop-before", BANK_SELECT), ("stop-after", BANK_SELECT),
                     ("stop-before", BANK_LEGALIZE), ("stop-after", BANK_LEGALIZE)}, "unsupported pass boundary " + value)
                 require(not any(x.startswith("-stop-") for x in out), "multiple pass boundaries")
@@ -1052,6 +1059,45 @@ def ignored_subtarget(errors):
         return errors[max(0, pos - 256):pos + 768].decode(errors="replace").strip()
 
 
+def llc_failure(errors, mir):
+    if re.search(rb"pass is not registered|run-pass [\w-]+ is not registered|"
+                 rb"unknown pass name|Unknown command line argument|not a recognized|"
+                 rb"unable to get target|No available targets", errors, re.I):
+        return "TOOLCHAIN"
+    if mir and re.search(rb"unknown register name|unknown machine instruction|"
+                         rb"(?:\.mir|<stdin>|YAML):\d+:\d+:", errors):
+        return "MIR_PARSE"
+    return "LLC_ERROR"
+
+
+def run_compatible(argv, evidence, *, negative=False, **kwargs):
+    """Retry only an exact legacy pass registration failure, never a rejected input."""
+    proc = subprocess.run(argv, **kwargs)
+    if negative or proc.returncode != 1:
+        return proc
+    message = (proc.stderr if proc.stderr is not None else proc.stdout or b"").decode(errors="replace").strip()
+    match = re.fullmatch(r'(?:LLVM ERROR: "(reg-bank-select|regbankselect)" pass|'
+                         r'(?:[^\n]*llc: )?error: run-pass (reg-bank-select|regbankselect)) is not registered\.', message)
+    if not match:
+        return proc
+    requested = match[1] or match[2]
+    replacement = "regbankselect" if requested == "reg-bank-select" else "reg-bank-select"
+    for i, flag in enumerate(argv):
+        key, sep, value = str(flag).partition("=")
+        if key not in ("-run-pass", "--run-pass", "-stop-before", "--stop-before", "-stop-after", "--stop-after"):
+            continue
+        if not sep and i + 1 < len(argv):
+            i += 1
+            value = argv[i]
+        if value == requested:
+            adjusted = list(argv)
+            adjusted[i] = key + "=" + replacement if sep else replacement
+            evidence.update(passCompatibility=dict(requested=requested, used=replacement, reason=message,
+                                                    originalExit=proc.returncode), argv=adjusted)
+            return subprocess.run(adjusted, **kwargs)
+    return proc
+
+
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
     if LATE_STOPS.intersection(args):
         require(cut in ("reg-bank-select", BANK_SELECT), "expected pre-bank capture")
@@ -1091,7 +1137,7 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
         output = dest.read_bytes()
     else:
         try:
-            proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
+            proc = run_compatible(argv, info, capture_output=True, timeout=30, cwd=path.parent)
         except subprocess.TimeoutExpired as exc:
             if exc.stderr:
                 info["stderr"] = exc.stderr[:1024].decode(errors="replace")
@@ -1108,6 +1154,10 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
     if (warning := ignored_subtarget(errors)):
         return dict(info, error=warning, status="UNSUPPORTED"), {}
     if code:
+        kind = llc_failure(errors, path.suffix == ".mir")
+        info["failureKind"] = kind
+        if kind == "TOOLCHAIN":
+            info["status"] = "TOOL_ERROR"
         return dict(info, error=detail or f"llc failed (exit {code})"), {}
     if not output.strip():
         return dict(info, error="empty llc output", status="TOOL_ERROR"), {}
@@ -1512,7 +1562,8 @@ def review(args):
         counts[status] += 1
         report["runs"].append(dict(test=index, status=status, reason=reason, **fields))
 
-    for i, (name, data) in enumerate(inputs(args.sources, report, recover=True)):
+    fixtures = inputs(args.sources, report, recover=True, verify_pair=args.command == "verify")
+    for i, (name, data) in enumerate(fixtures):
         if isinstance(data, Exception):
             report["tests"].append(dict(name=name))
             diagnostic(i, "INVALID_INPUT" if isinstance(data, Invalid) else "TOOL_ERROR", str(data), stage="input")

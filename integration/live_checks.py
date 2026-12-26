@@ -22,6 +22,8 @@ def link_reports(reports):
     seen, obligations = {}, set()
     prevented, invalid, patched_invalid, refuted = set(), set(), set(), set()
     prevented_runs = []
+    failures = Counter()
+    refutations = []
     for r in reports:
         parents = [] if r.get("stage") == "metadata" else sorted(heads.get(r.get("base"), set()) - {r["pr"]})
         r.pop("basePR", None)
@@ -32,6 +34,10 @@ def link_reports(reports):
             r["basePRs"] = parents
         for run in r["runs"]:
             run.pop("sharedInputWith", None)
+            if run.get("status") == "TOOL_ERROR":
+                failures[run.get("failureKind", "OTHER_TOOL_ERROR")] += 1
+                if kind := run.get("diagnosticFailureKind"):
+                    failures[kind] += 1
             if "input" in run:
                 key = (run["file"], run["input"])
                 first = seen.setdefault(key, r["pr"])
@@ -39,9 +45,17 @@ def link_reports(reports):
                     run["sharedInputWith"] = first
             for name, fn in run.get("functions", {}).items():
                 comparison = fn.get("compilerComparison", {})
-                for row in [fn, *(comparison[k] for k in ("inputToOld", "inputToNew", "oldToNew")
-                                   if k in comparison), *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore")
-                                                        if k in fn)]:
+                rows = {"function": fn}
+                rows.update((k, comparison[k]) for k in ("inputToOld", "inputToNew", "oldToNew") if k in comparison)
+                rows.update((k, fn[k]) for k in ("reference", "mainStore", "patchedTreeStore") if k in fn)
+                for comparison_name, row in rows.items():
+                    for direction in ("forward", "reverse"):
+                        answer = row.get(direction, {})
+                        if answer.get("status") == "REFUTED" and answer.get("replay") == "ACCEPTED":
+                            refutations.append(dict(pr=r["pr"], file=run["file"], function=name,
+                                                     comparison=comparison_name, direction=direction,
+                                                     command=run.get("command"),
+                                                     rewriteSHA256=answer.get("rewriteSHA256")))
                     if sha := row.get("forward", {}).get("rewriteSHA256"):
                         obligations.add(sha)
                 old, new = comparison.get("inputToOld", {}), comparison.get("inputToNew", {})
@@ -65,7 +79,7 @@ def link_reports(reports):
     return dict(uniqueInputs=len(seen), uniqueForwardRewrites=len(obligations),
                 preventedRewrites=sorted(prevented), preventedRuns=prevented_runs,
                 oldInvalidFields=sorted(invalid), newInvalidFields=sorted(patched_invalid),
-                oldRefutations=sorted(refuted))
+                oldRefutations=sorted(refuted), toolFailures=dict(failures), proofRefutations=refutations)
 
 
 DEBUG_OP = r"DBG_(?:VALUE(?:_LIST)?|INSTR_REF|PHI|LABEL)[ \t]+"
@@ -342,7 +356,8 @@ def compare_outputs(report, run, path, text, bodies, compare):
     # still be compared to the input, retaining the failed RUN status.
     require(len(invalid_targets) < 2, "; ".join(errors))
     if errors:
-        run.update(status="TOOL_ERROR", stage="MIR comparison", reason="; ".join(errors))
+        run.update(status="TOOL_ERROR", stage="MIR comparison", reason="; ".join(errors),
+                   failureKind=next((run[s]["failureKind"] for s in pair if "failureKind" in run[s]), "LLC_ERROR"))
     else:
         require(run["main"]["layout"] == run["patchedTree"]["layout"] and
                 run["main"]["triple"] == run["patchedTree"]["triple"], "inconsistent MIR targets")
@@ -517,7 +532,7 @@ def snapshot_flags(tokens, mir):
         else:
             stage = options.get("run-pass")
             allowed = base | {"O0", "run-pass", "mcpu", "relocation-model", "simplify-mir"}
-            if stage in ("legalizer", "reg-bank-select"):
+            if stage in ("legalizer", "reg-bank-select", "regbankselect"):
                 allowed.update(("global-isel", "global-isel-abort"))
             else:
                 require(stage == "instruction-select", "unsupported snapshot pass")
@@ -530,7 +545,7 @@ def snapshot_flags(tokens, mir):
         cut = next(iter(cuts))
         stage = options[cut]
         require(stage == "instruction-select" or cut == "stop-after" and (
-            stage in ("reg-bank-select", "finalize-isel")
+            stage in ("reg-bank-select", "regbankselect", "finalize-isel")
             or target == "AArch64" and stage == "aarch64-expand-pseudo"
             or target == "AMDGPU" and stage == "si-memory-legalizer"), "unsupported snapshot cut")
         require(target == "AMDGPU" or "amdgpu-atomic-optimizer-strategy" not in options,
@@ -538,12 +553,40 @@ def snapshot_flags(tokens, mir):
     return target, flags, merged, stdin
 
 
+def diagnostic_targets(report):
+    if report.get("_sandboxChecks") and "_tools" not in report:
+        return {*compilers.TARGETS, *(t + "-assert" for t in compilers.TARGETS)}
+    manifest = report.get("_tools")
+    targets = manifest.get(report.get("patchedTree")) if isinstance(manifest, dict) else None
+    return targets if isinstance(targets, dict) and "FileCheck" in targets else None
+
+
+def diagnostic_tools(report, target, path):
+    revision = report["patchedTree"]
+    if "_tools" in report:
+        binary = live_ir.trusted_tool(report, revision, target)
+        checker = live_ir.trusted_tool(report, revision, "FileCheck")
+        require(binary.get("version") == checker.get("version"), "llc and FileCheck versions differ")
+        return binary, checker
+    binary = compilers.compiler(revision, target.removesuffix("-assert"), path.parent,
+                                assertions=target.endswith("-assert"))
+    def isolated(tool):
+        return dict(revision=revision, path=str(tool), sha256=gisel.sha(tool), sandboxed=True)
+    return isolated(binary), isolated(binary.with_name("FileCheck"))
+
+
+def diagnostic_argv(tool, path, args):
+    if not tool.get("sandboxed"):
+        return [tool["path"], *args]
+    name = "/" + Path(tool["path"]).name
+    fixture = "/test" + path.suffix
+    return [*compilers.sandbox(), "--ro-bind", tool["path"], name, "--ro-bind", str(path), fixture,
+            "--chdir", "/tmp", "--", name, *(fixture if a == str(path) else a for a in args)]
+
+
 def snapshot_test(report, run, path):
     """Attach FileCheck evidence to an unsupported RUN, preserving the proof gap."""
-    if not report or not path or not isinstance(report.get("_tools"), dict):
-        return
-    targets = report["_tools"].get(report.get("patchedTree"))
-    if not isinstance(targets, dict) or "FileCheck" not in targets:
+    if not report or not path or not (targets := diagnostic_targets(report)):
         return
     try:
         recipe = snapshot_flags(gisel.llc_tokens(run["command"]), path.suffix == ".mir")
@@ -552,8 +595,12 @@ def snapshot_test(report, run, path):
     except ValueError:
         return
     if recipe[0] in targets:
-        reason, stage = run.get("reason"), run.get("stage")
+        reason, stage, kind = run.get("reason"), run.get("stage"), run.get("failureKind")
         diagnostic_test(report, run, path, snapshot=recipe)
+        if kind and stage == "build":
+            if "failureKind" in run:
+                run["diagnosticFailureKind"] = run["failureKind"]
+            run["failureKind"] = kind
         if run.get("stage") == "diagnostic regression" and reason:
             run["reason"] = reason + "; " + run["reason"]
             if stage:
@@ -561,24 +608,29 @@ def snapshot_test(report, run, path):
 
 
 def diagnostic_test(report, run, path, *, negative=False, snapshot=None):
-    """Replay allowlisted non-value fixtures if trusted FileCheck tools are supplied."""
+    """Replay allowlisted fixtures with the patched tool pair only."""
     import shlex
     from live_pr import filecheck_prefixes
 
     path = path.absolute()
     if run.get("stage") == "diagnostic regression":
         run.pop("stage")
-    for field in ("regression", "compiler", "fileCheck", "compilerExit", "fileCheckExit", "fileCheckInputSHA256"):
+    for field in ("regression", "compiler", "fileCheck", "compilerExit", "fileCheckExit", "fileCheckInputSHA256",
+                  "passCompatibility", "argv", "failureKind", "diagnosticFailureKind"):
         run.pop(field, None)
-    revision = report["patchedTree"]
-    manifest = report.get("_tools")
-    targets = manifest.get(revision) if isinstance(manifest, dict) else None
-    if not isinstance(targets, dict) or "FileCheck" not in targets:
+    targets = diagnostic_targets(report)
+    if not targets:
         return
     step = "diagnostic command"
+    kind = "RUN_COMMAND"
     try:
         cmd = run["command"]
-        filecheck_prefixes(cmd)
+        prefixes = filecheck_prefixes(cmd)
+        if report.get("_sandboxChecks"):
+            from live_pr import check_directive
+            find = check_directive(prefixes.split(","))
+            if not any(find(line) for line in path.read_text().splitlines()):
+                return
         checks = [s for s in shlex.split(cmd.partition("|")[2])[1:] if s != "%s"]
         stdin = False
         if snapshot:
@@ -590,14 +642,17 @@ def diagnostic_test(report, run, path, *, negative=False, snapshot=None):
         if target.endswith("-assert") and target not in targets:
             run["regression"] = "NO_ASSERT_BUILD"
             return
-        binary = live_ir.trusted_tool(report, revision, target)
-        checker = live_ir.trusted_tool(report, revision, "FileCheck")
+        step, kind = "diagnostic tools", "TOOLCHAIN"
+        binary, checker = diagnostic_tools(report, target, path)
         run.update(compiler=binary, fileCheck=checker)
-        step = "diagnostic llc"
-        output = subprocess.run([binary["path"], *flags, "-" if stdin else str(path), "-o", "-"],
-                                input=path.read_bytes() if stdin else None, stdout=subprocess.PIPE, timeout=90,
-                                stderr=subprocess.STDOUT if merged else subprocess.PIPE, cwd=path.parent)
+        step, kind = "diagnostic llc", "LLC_ERROR"
+        argv = diagnostic_argv(binary, path, [*flags, "-" if stdin else str(path), "-o", "-"])
+        output = gisel.run_compatible(argv, run, negative=negative,
+                                     input=path.read_bytes() if stdin else None, stdout=subprocess.PIPE, timeout=90,
+                                     stderr=subprocess.STDOUT if merged else subprocess.PIPE, cwd=path.parent)
         run["compilerExit"] = output.returncode
+        errors = output.stdout if merged else output.stderr or b""
+        kind = gisel.llc_failure(errors, path.suffix == ".mir")
         if negative:
             if output.returncode != 1:
                 check_exit(output, step)
@@ -606,19 +661,21 @@ def diagnostic_test(report, run, path, *, negative=False, snapshot=None):
                                   output.stdout), "fatal llc error instead of expected diagnostic")
         else:
             check_exit(output, step)
-        if warning := gisel.ignored_subtarget(output.stdout if merged else output.stderr or b""):
+        if warning := gisel.ignored_subtarget(errors):
             raise ValueError("unrecognized llc subtarget: " + warning)
         require(output.stdout.strip(), "empty diagnostic llc output")
-        step = "FileCheck"
+        step, kind = "FileCheck", "FILECHECK_ERROR"
         run["fileCheckInputSHA256"] = hashlib.sha256(output.stdout).hexdigest()
-        result = subprocess.run([checker["path"], str(path), *checks], input=output.stdout,
+        result = subprocess.run(diagnostic_argv(checker, path, [str(path), *checks]), input=output.stdout,
                                 capture_output=True, cwd=path.parent, timeout=90)
         run["fileCheckExit"] = result.returncode
+        if result.returncode == 1:
+            kind = "FILECHECK_MISMATCH"
         check_exit(result, step)
         run["regression"] = "PASSED"
         if negative:
             run["reason"] = "expected llc failure and FileCheck diagnostics confirmed"
     except (OSError, subprocess.SubprocessError) as exc:
-        run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=f"{step}: {exc}")
+        run.update(status="TOOL_ERROR", stage="diagnostic regression", failureKind=kind, reason=f"{step}: {exc}")
     except ValueError as exc:
-        run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=str(exc))
+        run.update(status="TOOL_ERROR", stage="diagnostic regression", failureKind=kind, reason=str(exc))

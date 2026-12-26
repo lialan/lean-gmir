@@ -1210,6 +1210,13 @@ class CompilerProducts(unittest.TestCase):
         self.assertEqual(self.build(), self.binary)
         self.archive.assert_called_once()
 
+    def test_missing_paired_checker_rebuilds_both(self):
+        self.binary.write_bytes(b"old")
+        self.binary.chmod(0o700)
+        self.assertEqual(self.build().read_bytes(), self.payload)
+        self.assertEqual(self.binary.with_name("FileCheck").read_bytes(), self.payload)
+        self.archive.assert_called_once()
+
     def test_p542_unusable_permissions(self):
         self.binary.write_bytes(b"broken")
         self.binary.chmod(0o600)
@@ -1262,6 +1269,7 @@ class ToolSelection(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.tool = self.root / "llc"
+        self.enterContext(patch("compilers.version", return_value="fixture"))
         self.tool.write_bytes(b"fixture")
         self.tool.chmod(0o700)
         self.debug = self.root / "debug"

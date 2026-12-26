@@ -725,7 +725,7 @@ def pipeline(run, text="", *, definitions=None):
     # A leading RegBankSelect is admissible only on the banked path.
     # machine_functions still requires legalized, regBankSelected SSA.
     require(not banked or stages in (["instruction-select"], ["instruction-select", "machineverifier"],
-                                     ["reg-bank-select", "instruction-select"]),
+                                     ["reg-bank-select", "instruction-select"], ["regbankselect", "instruction-select"]),
             "unsupported instruction selection sequence")
     if banked:
         require(command, "expected one target triple")
@@ -1055,7 +1055,8 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                 live_checks.compare_outputs(report, result, path, text, bodies,
                     lambda a, b: local_comparison(a, b, directory, cache, layout, triple))
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                result.update(status="TOOL_ERROR", stage="MIR comparison", reason=str(exc))
+                result.update(status="TOOL_ERROR", stage="MIR comparison", reason=str(exc),
+                              failureKind="TOOLCHAIN")
         # FileCheck can still check sparse patterns and target register
         # classes that cannot be turned into a complete SSA expectation.
         # Replay once for the file. Keep every function's original verdict.
@@ -1223,6 +1224,8 @@ def inspect(number, directory, batch, main, *, tools=None):
         return report
     if tools is not None:
         report["_tools"] = tools
+    else:
+        report["_sandboxChecks"] = True
     report["skipped"] = []
     for item in files:
         path = item["filename"]
@@ -1260,6 +1263,7 @@ def inspect(number, directory, batch, main, *, tools=None):
         except ValueError as e:
             report["runs"].append(dict(file=path, status="UNSUPPORTED", reason=str(e)))
     report.pop("_tools", None)
+    report.pop("_sandboxChecks", None)
     for run in report["runs"]:
         for name, fn in run.get("functions", {}).items():
             extra = fn.get("compilerComparison", {})
@@ -1362,7 +1366,8 @@ def run(args):
     if conflicts:
         result.update(status="PATCH_CONFLICT", conflicts=conflicts)
     errors = [{k: r[k] for k in ("pr", "stage", "reason")} for r in reports if r.get("status") == "TOOL_ERROR"]
-    errors.extend(dict(pr=r["pr"], file=run["file"], stage=run["stage"], reason=run["reason"])
+    errors.extend(dict(pr=r["pr"], file=run["file"], stage=run["stage"], reason=run["reason"],
+                       **{k: run[k] for k in ("failureKind", "diagnosticFailureKind") if k in run})
                   for r in reports for run in r["runs"] if run.get("status") == "TOOL_ERROR")
     errors.extend({k: row[k] for k in ("pr", "file", "function", "stage", "reason")}
                   for row in rows if row.get("status") == "TOOL_ERROR" and "function" in row)

@@ -1067,17 +1067,46 @@ test contributes no proof. Other files participate in the full patch check
 and appear in `skipped`. An implementation-only patch makes no proof attempt.
 `counts` reports it as `UNSUPPORTED`, and `summary.verdict` is `EMPTY`.
 
-For local builds on a machine without bubblewrap, use
-`gmir verify --pr NUMBER ... --pr-tools tools.json` only with trusted binaries
-and trusted test inputs. The manifest maps each full comparison revision
+On Linux the default sandbox builds llc and FileCheck together from
+the exact llvm-project object used for that side of the comparison.
+For trusted local sources and test inputs on a machine without bubblewrap,
+the following commands build a local pair and use it for verification.
+
+```sh
+python3 integration/compilers.py --trusted-local --output tools.json "$MAIN" "$PATCHED_TREE"
+gmir verify --pr "$NUMBER" --pr-tools tools.json
+```
+
+Use the full `main` and `patchedTree` object IDs from the report. Both must
+exist in the same local llvm-project repository under
+`$XDG_CACHE_HOME/lean-gmir/llvm.git` (default `~/.cache/lean-gmir/llvm.git`).
+An applied tree can differ from the PR head. If main advances and the pair
+changes, rebuild for the new IDs. Omitting the revisions builds the
+project pin for fixed fixtures. Repeat `--target` to restrict the six
+default backends. Only run this command for revisions you trust because
+the host executes build scripts and binaries without sandboxing.
+
+```sh
+python3 integration/compilers.py --trusted-local --output pinned.json
+GMIR_PR_TOOLS=pinned.json python3 -m unittest tests.test_pr_toolchain.PinnedDiagnostics
+```
+
+The opt-in test reads 27 original inputs from that Git object, runs the
+original command and the diagnostic route, and checks the FileCheck input
+digest and both exit codes. The manifest maps each full comparison revision
 to a target such as `AArch64`, `RISCV`, `AMDGPU` or `GlobalISelTests`.
 Each target entry must give an absolute `path` to a nonempty executable
 file and its `sha256`. MIR comparisons requiring assertions use a separate
 `AArch64-assert` entry for each revision. A release
 build can additionally supply a `rules` object mapping a named combiner rule
 to the integer ID from that build's generated table. These tools run directly
-on the host. Hashes detect changes to listed binaries. The caller is responsible
-for matching a binary to its source revision. Without the flag, automatic
+on the host. The compiler and FileCheck must report a version ending in
+`-gmir-<full object ID>`, embedded by the build helper. A hash alone cannot
+associate a tool with the listed revision. Both the hash and the version
+are checked before replay. The marker records the selected source and
+does not authenticate an untrusted build. The explicit `verify --pr`
+base/head llc path checks these markers against the PR base and head.
+GlobalISelTests remains hash-checked. Without the flag, automatic
 compilation and execution still require the Linux sandbox.
 
 A new or edited GlobalISel RUN command selects all functions in the patched
@@ -1148,8 +1177,19 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   bank selection for a paired comparison. If a base build fails, a
   diagnostic run on the patched tool can still supply FileCheck evidence.
   The report retains the original build failure.
-  A failed tool or check produces a tool error. No replay of a free-form
-  pass list or user-supplied output path is allowed.
+  An explicit unregistered-pass diagnostic for the single legacy
+  register bank selection pass allows one retry between `reg-bank-select`
+  and `regbankselect`. The row retains the original command, the attempted
+  alias in `argv` and the first diagnostic in `passCompatibility`. Negative
+  RUNs, pass lists and target-specific passes never use this retry.
+
+  A failed tool or check produces a tool error. `failureKind` distinguishes
+  `TOOLCHAIN`, `MIR_PARSE`, `LLC_ERROR`, `FILECHECK_MISMATCH` (exit 1),
+  `FILECHECK_ERROR` and `RUN_COMMAND`. A second failure during diagnostic
+  replay after a build error uses `diagnosticFailureKind`. The inventory
+  separates `toolFailures` from `proofRefutations`, which lists directions
+  with replay-accepted counterexamples. No replay of a free-form pass
+  list or user-supplied output path is allowed.
   For MIPS32r2
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path
