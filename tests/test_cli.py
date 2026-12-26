@@ -747,39 +747,59 @@ ret %r, %c, %a
         self.assertEqual(result["outputs"], [[v,v] for v in ("01","05","1","0","0c")])
 
     def test_vector_index(self):
-        text = """inputs %x:_(<4 x i8>), %i:_(i32)
-%k:_(i32) = G_AND %i, i32 3
-%v:_(<4 x i8>) = G_INSERT_VECTOR_ELT %x, i8 42, %k
-%r:_(i8) = G_EXTRACT_VECTOR_ELT %x, %k
-ret %r, %v
-=>
-ret i8 0, %x
-"""
-        path = self.work/"inputs.json"
-        values = ["10","11","poison","13"]
-        for idx, pos in [("00000004",0), ("00000007",3), ("00000006",2), ("poison",None)]:
-            path.write_text(json.dumps({"%x":values, "%i":idx}))
-            expected = ["poison"]*5
-            if pos is not None:
-                expected = [values[pos]] + values
-                expected[pos+1] = "2a"
-            for op in ["G_AND %i, i32 3","G_UREM %i, i32 4"]:
-                self.path.write_text(text.replace("G_AND %i, i32 3",op))
-                result = self.cli("eval",self.path,"--inputs",path)
-                self.assertEqual([s for s,_ in result["outputs"]], expected)
-        for op in ["G_AND %i, i32 4","G_UREM %i, i32 5","G_ADD %i, i32 0"]:
-            self.path.write_text(text.replace("G_AND %i, i32 3",op))
-            self.cli("check", self.path, code=3)
-        for width in (1,2,3):
-            ext = text.replace("%i:_(i32)", f"%i:_(i{width})").replace("G_AND %i, i32 3","G_ZEXT %i")
-            self.path.write_text(ext)
-            self.cli("check", self.path, code=3 if width == 3 else 0)
-            direct = ext.replace("%k:_(i32) = G_ZEXT %i\n","").replace("%k","%i")
-            self.path.write_text(direct)
-            self.cli("check", self.path, code=0 if width == 2 else 3)
-            self.path.write_text(direct.replace("%v:_(<4 x i8>) = G_INSERT_VECTOR_ELT %x, i8 42, %i\n","")
-                                 .replace("ret %r, %v", "ret %r, %x"))
-            self.cli("check", self.path, code=3 if width == 3 else 0)
+        def rewrite(width, op, insert=True):
+            text = f"inputs %x:_(<4 x i8>), %i:_(i{width})\n"
+            index = "%i"
+            if op:
+                text += f"%k:_(i32) = {op}\n"
+                index = "%k"
+            if insert:
+                text += f"%v:_(<4 x i8>) = G_INSERT_VECTOR_ELT %x, i8 42, {index}\n"
+            text += f"%r:_(i8) = G_EXTRACT_VECTOR_ELT %x, {index}\n"
+            return text + f"ret %r, {'%v' if insert else '%x'}\n=>\nret i8 0, %x\n"
+
+        self.path.write_text(rewrite(1, None))
+        refused = self.cli("check", self.path, code=3)
+        self.assertEqual(refused["status"], "UNSUPPORTED")
+        self.assertEqual(refused["reason"], "index type cannot represent every lane")
+
+        # Each row gives the input and the selected lane, or None for an invalid index.
+        bounded = [("00000004", 0), ("00000005", 1), ("00000006", 2), ("00000007", 3)]
+        cases = [
+            (32, "G_AND %i, i32 3", True, bounded),
+            (32, "G_UREM %i, i32 4", True, bounded),
+            (32, "G_AND %i, i32 4", True, [("00000003", 0), ("00000004", None)]),
+            (32, "G_UREM %i, i32 5", True, [("00000008", 3), ("00000004", None), ("00000005", 0)]),
+            (32, "G_ADD %i, i32 0", True, [("00000003", 3), ("00000004", None), ("ffffffff", None)]),
+        ]
+        first_two = [("0", 0), ("1", 1)]
+        all_lanes = first_two + [("2", 2), ("3", 3)]
+        past_end = [("4", None), ("7", None)]
+        for width, rows in [(1, first_two), (2, all_lanes), (3, all_lanes + past_end)]:
+            cases.append((width, "G_ZEXT %i", True, rows))
+            cases.append((width, None, False, rows))
+            if width >= 2:
+                cases.append((width, None, True, rows))
+
+        path = self.work / "inputs.json"
+        for width, op, insert, rows in cases:
+            with self.subTest(width=width, op=op, insert=insert):
+                self.path.write_text(rewrite(width, op, insert))
+                self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+                for idx, pos in rows + [("poison", None)]:
+                    # Keep all old lanes defined when every inserted lane must become poison.
+                    lanes = ["10", "11", "12" if pos is None else "poison", "13"]
+                    path.write_text(json.dumps({"%x": lanes, "%i": idx}))
+                    result = self.cli("eval", self.path, "--inputs", path)
+                    extracted = "poison" if pos is None else lanes[pos]
+                    vector = lanes.copy()
+                    if insert and pos is None:
+                        vector = ["poison"] * 4
+                    elif insert:
+                        vector[pos] = "2a"
+                    expected = [[extracted, "00"]] + [[v, old] for v, old in zip(vector, lanes, strict=True)]
+                    self.assertTrue(result["guard"], idx)
+                    self.assertEqual(result["outputs"], expected, idx)
 
     @real_library_check
     def test_vector_guard(self):

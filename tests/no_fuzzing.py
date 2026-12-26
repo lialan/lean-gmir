@@ -471,7 +471,7 @@ EXCEPTIONS = {
     ("tests/test_cli.py", "Commands.test_pointer_lanes", "360fc0cdd4ca92c00e5bc46e"): "explicit --inputs fixture for pointer lanes",
     ("tests/test_cli.py", "Commands.test_pointer_types", "c80a7a1aa18d567196fd8be0"): "explicit --inputs fixture for pointer types",
     ("tests/test_cli.py", "Commands.test_vector_results", "42073a0aae60d6336e74cc29"): "explicit --inputs fixture for vector results",
-    ("tests/test_cli.py", "Commands.test_vector_index", "37ce09e5ddf98001130b1124"): "explicit --inputs fixture for vector index",
+    ("tests/test_cli.py", "Commands.test_vector_index", "577b6f452daef2f1283e822a"): "explicit --inputs for fixed lane, past-end and poison index assertions",
     ("tests/test_cli.py", "Commands.test_vector_guard", "e5fca124f9b6a016826a08ba"): "explicit --inputs fixture for vector guard",
     ("tests/test_cli.py", "Commands.test_sign_bits", "b51b233bb94e9fa3ead40314"): "explicit --inputs fixture for sign bits",
     ("tests/test_cli.py", "Commands.test_signaling_nan", "f022d702dd446afc8b147dbf"): "explicit --inputs fixture for signaling nan",
