@@ -10,6 +10,7 @@ import compilers
 import gisel
 import live_ir
 import reduction_slice
+from target import YAML_START
 from worker import require
 
 
@@ -556,13 +557,35 @@ MIR_SNAPSHOTS = {
 }
 
 
-def snapshot_flags(tokens, mir):
+def mir_controls(target, stage):
+    """Keep launch permissions narrower than the MIR expectation parser."""
+    allowed = {"global-isel", "global-isel-abort", "verify-machineinstrs", "pass-remarks-missed"}
+    if stage == "legalizer":
+        allowed.add("enable-cse-in-legalizer")
+        if target == "AMDGPU":
+            allowed.update(("amdhsa-code-object-version", "allow-ginsert-as-artifact"))
+        if target == "ARM":
+            allowed.add("float-abi")
+    elif stage in ("reg-bank-select", "regbankselect"):
+        allowed.update(("regbankselect-fast", "regbankselect-greedy"))
+        if target == "RISCV":
+            allowed.add("disable-gisel-legality-check")
+    elif stage == "instruction-select":
+        allowed.add("code-model")
+        if target == "AMDGPU":
+            allowed.add("disable-gisel-legality-check")
+    if target == "AMDGPU" and stage in ("instruction-select", "legalizer"):
+        allowed.add("amdgpu-global-isel-new-legality")
+    return allowed
+
+
+def snapshot_flags(tokens, mir, *, fixture=None):
     """Recognize diagnostic-only LLVM pipelines. No free-form pass lists."""
     require(tokens[:1] == ["llc"] and tokens.count("%s") == 1, "expected llc fixture")
     merged = tokens[-1:] == ["2>&1"]
     stdin = "<" in tokens
     args = iter(tokens[1:-1] if merged else tokens[1:])
-    flags, options = [], {}
+    flags, options, controls = [], {}, set()
     output = False
     for arg in args:
         if arg == "<":
@@ -584,18 +607,35 @@ def snapshot_flags(tokens, mir):
         require(key not in options or key == "mattr", "duplicate snapshot argument")
         if key in ("mtriple", "mcpu", "mattr", "O0", "O1", "O3", "global-isel", "global-isel-abort"):
             gisel.codegen_option(key, value, iter(()))
+        elif key in ("verify-machineinstrs", "enable-cse-in-legalizer", "regbankselect-greedy",
+                     "regbankselect-fast", "amdgpu-global-isel-new-legality", "amdhsa-code-object-version",
+                     "float-abi", "code-model"):
+            require(gisel.control_option(key, value, controls), "invalid snapshot control")
+        elif key == "disable-gisel-legality-check":
+            require(value is None, "expected bare legality switch")
+        elif key == "allow-ginsert-as-artifact":
+            require(value == "0", "expected disabled G_INSERT artifact")
+        elif key == "pass-remarks-missed":
+            require(value in ("gisel", "gisel*", "gisel.*"), "unsupported pass remark filter")
         elif key == "relocation-model":
             require(value in ("pic", "ropi", "static"), "unsupported relocation model")
-        elif key == "simplify-mir":
-            require(value is None, "expected bare simplify-mir")
+        elif key in ("simplify-mir", "verify-each"):
+            require(value is None, "expected bare " + key)
         elif key == "amdgpu-atomic-optimizer-strategy":
             require(value in ("DPP", "None"), "unsupported atomic strategy")
         else:
             require(key in ("passes", "run-pass", "filetype", "stop-after", "stop-before"),
                     "unsupported snapshot option")
         options[key] = value
-    target = gisel.ir_backend(options.get("mtriple", "").partition("-")[0])
-    require(target, "expected explicit diagnostic target")
+    triple = options.get("mtriple", "")
+    if not triple and mir and fixture is not None and fixture.is_file():
+        # Select a compiler from the original embedded module. Never synthesize
+        # a -mtriple flag or guess a target from the host or fixture directory.
+        source = fixture.read_text()
+        if YAML_START.match(source.removeprefix("\ufeff")):
+            triple = gisel.target_fields(source, indicators=True)["triple"]
+    target = gisel.ir_backend(triple.partition("-")[0])
+    require(target, "expected diagnostic target")
     base = {"mtriple", "mattr"}
     if mir:
         require(not stdin, "expected MIR file")
@@ -607,9 +647,13 @@ def snapshot_flags(tokens, mir):
             manager = "passes" if "passes" in options else "run-pass"
             stage = options.get(manager)
             allowed = base | {"O0", manager, "mcpu", "relocation-model", "simplify-mir"}
-            if manager == "run-pass" and stage in ("legalizer", "reg-bank-select", "regbankselect"):
-                allowed.update(("global-isel", "global-isel-abort"))
-            elif manager != "run-pass" or stage != "instruction-select":
+            if manager == "run-pass" and stage in ("legalizer", "reg-bank-select", "regbankselect",
+                                                    "instruction-select"):
+                allowed.update(mir_controls(target, stage))
+            elif target == "AMDGPU" and stage == gisel.BANK_SELECT + "," + gisel.BANK_LEGALIZE:
+                if manager == "passes":
+                    allowed.add("verify-each")
+            else:
                 require(stage in MIR_SNAPSHOTS.get((target, manager), ()), "unsupported snapshot pass")
                 if stage in ("aarch64-prelegalizer-combiner", "aarch64-postlegalizer-lowering", "load-store-opt"):
                     allowed.update(("global-isel", "global-isel-abort"))
@@ -618,7 +662,13 @@ def snapshot_flags(tokens, mir):
                 if stage == "machine-cp":
                     allowed.add("O1")
                 require(len(options.keys() & {"O0", "O1", "O3"}) <= 1, "multiple optimization levels")
-            require(output and not merged and options.keys() <= allowed, "unsupported MIR snapshot")
+            require(merged == ("pass-remarks-missed" in options), "unexpected diagnostic stream")
+            if merged and not output:
+                require(options.get("filetype") == "null", "expected null remark output")
+                allowed.add("filetype")
+            else:
+                require(output, "expected stdout snapshot")
+            require(options.keys() <= allowed, "unsupported MIR snapshot")
     else:
         cuts = options.keys() & {"stop-after", "stop-before"}
         require(len(cuts) == 1 and "global-isel" in options and
@@ -671,9 +721,9 @@ def snapshot_test(report, run, path):
     if not report or not path or not (targets := diagnostic_targets(report)):
         return
     try:
-        recipe = snapshot_flags(gisel.llc_tokens(run["command"]), path.suffix == ".mir")
+        recipe = snapshot_flags(gisel.llc_tokens(run["command"]), path.suffix == ".mir", fixture=path)
         from live_pr import filecheck_prefixes
-        filecheck_prefixes(run["command"])
+        filecheck_prefixes(run["command"], discover=True)
     except ValueError:
         return
     if recipe[0] in targets:
@@ -707,13 +757,15 @@ def diagnostic_test(report, run, path, *, negative=False, snapshot=None):
     kind = "RUN_COMMAND"
     try:
         cmd = run["command"]
-        prefixes = filecheck_prefixes(cmd)
+        checks = [s for s in shlex.split(cmd.partition("|")[2])[1:] if s != "%s"]
+        # Check -D uses against the fixture, not a substring of a prefix name.
+        source = path.read_text() if any(s.startswith("-D") for s in checks) else None
+        prefixes = filecheck_prefixes(cmd, source)
         if report.get("_sandboxChecks"):
             from live_pr import check_directive
             find = check_directive(prefixes.split(","))
-            if not any(find(line) for line in path.read_text().splitlines()):
+            if not any(find(line) for line in (source or path.read_text()).splitlines()):
                 return
-        checks = [s for s in shlex.split(cmd.partition("|")[2])[1:] if s != "%s"]
         stdin = False
         if snapshot:
             target, flags, merged, stdin = snapshot

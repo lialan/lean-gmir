@@ -1123,12 +1123,13 @@ the host executes build scripts and binaries without sandboxing.
 
 ```sh
 python3 integration/compilers.py --trusted-local --output pinned.json
-GMIR_PR_TOOLS=pinned.json python3 -m unittest tests.test_pr_toolchain.PinnedDiagnostics
+GMIR_PR_TOOLS=pinned.json python3 -m unittest tests.test_pr_toolchain.PinnedDiagnostics \
+    tests.test_pr_stages.PinnedStages tests.test_pr_check_routes.Upstream
 ```
 
-The opt-in test reads 27 original inputs from that Git object, runs the
-original command and the diagnostic route, and checks the FileCheck input
-digest and both exit codes. The manifest maps each full comparison revision
+The opt-in tests read original inputs from that Git object, run the
+original commands and the diagnostic route, and check the FileCheck input
+digests and exit codes. The manifest maps each full comparison revision
 to a target such as `AArch64`, `RISCV`, `AMDGPU` or `GlobalISelTests`.
 Each target entry must give an absolute `path` to a nonempty executable
 file and its `sha256`. MIR comparisons requiring assertions use a separate
@@ -1201,9 +1202,16 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
 
   When the patched manifest provides both FileCheck and the matching target
   compiler, an unsupported RUN can also carry diagnostic replay evidence.
-  The allowlist covers the GISel value-tracking printer, a single MIR
-  legalizer, register bank selection or instruction selection pass, and
-  selected IR stops around instruction selection. Sparse CHECK sequences
+  The allowlist covers the GISel value-tracking printer, selected IR stops
+  around instruction selection and MIR passes. The diagnostic table in
+  [live_checks.py](../integration/live_checks.py) binds each additional
+  single pass to its backend and pass manager. The AMDGPU register bank
+  selection and legalization pair also runs in that order. A MIR input
+  without an explicit triple can select a compiler from its embedded IR.
+  The checker preserves the command's original target options. It validates
+  FileCheck variable presets against the actual fixture and keeps missed
+  optimization remarks in the merged stream when requested.
+  Sparse CHECK sequences
   and target register classes can still be checked once for the entire
   file when an individual expectation cannot be extracted. The replay
   preserves stdin and merged output modes. A matching FileCheck result
@@ -1266,7 +1274,11 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
 - For supported CodeGen IR tests with explicit GlobalISel RUN lines,
   the checker builds `llc` for the selected pair, then compares
   both on the same patched IR at the recorded pass boundary. Selection
-  tracks multiline headers and quoted function names. Changes to shared
+  tracks multiline headers and quoted function names. Changed checks can
+  also identify an owner through line-anchored assembly and MIR labels,
+  an IR definition header, a named instruction selection fallback warning
+  or an assembly symbol comment matching the label. Other regular
+  expressions in labels do not determine a function. Changes to shared
   attribute groups select the functions that reference them directly in
   their headers or call sites. Renumbering an otherwise identical group
   alone does not. Changes to a defined function’s interface also select

@@ -128,9 +128,23 @@ def new_commands(text, previous, *, mir):
     return fresh
 
 
+FALLBACK = re.compile(r"warning: Instruction selection used fallback path for ([-\w.$]+)")
+
+
 def check_owner(value, definitions):
-    """Resolve only literal assembly, IR and MIR labels."""
-    label = value.strip()
+    """Resolve literal labels. FileCheck's two line anchors carry no symbol bytes."""
+    label = value.strip().removeprefix("{{^}}").removesuffix("{{$}}").strip()
+    if "{{" in label or "[[" in label:
+        return None
+    if warning := FALLBACK.fullmatch(label):
+        return warning[1]
+    if definition := re.fullmatch(r'define[ \t]+[^@"()]+(@(?:[-\w.$]+|"(?:[^"\\]|\\.)*"))\(', label):
+        label = definition[1]
+    if annotated := re.fullmatch(r"([-\w.$]+):[ \t]+(?://|#)[ \t]*@([-\w.$]+)", label):
+        symbol, comment = annotated.groups()
+        if symbol not in (comment, "_" + comment):
+            return None
+        return comment
     try:
         if re.match(r"name:[ \t]+", label):
             return gisel.yaml_scalar(label[5:].strip())
@@ -194,7 +208,7 @@ def leading_checks(text, index, changed):
                 else:
                     pending.add(owner)
             if kind in (None, "-NEXT", "-DAG") or re.fullmatch(r"-COUNT-0*1", kind):
-                warning = re.fullmatch(r"warning: Instruction selection used fallback path for ([-\w.$]+)", value)
+                warning = FALLBACK.fullmatch(value)
                 if warning and warning[1] in index.definitions:
                     owners.add(warning[1])
     yield from sorted(owners)
