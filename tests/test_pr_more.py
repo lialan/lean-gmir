@@ -8,6 +8,10 @@ from unittest.mock import patch
 from tests.test_pr_infra import FILE, MIR, PR, gisel, live_ir, live_pr, test_live_pr
 import live_checks
 from tests import test_pr_infra
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class ExplicitCuts(unittest.TestCase):
@@ -621,6 +625,7 @@ class DiagnosticEvidence(unittest.TestCase):
         for call in invoke.call_args_list:
             self.assertIn(str(path.absolute()), call.args[0])
 
+    @real_library_check
     def test_p1157_empty_debug_replay(self):
         row = self.diagnostic(check=self.check + " --allow-empty",
                               output=[subprocess.CompletedProcess([], 0, b" ", b""), self.ok])
