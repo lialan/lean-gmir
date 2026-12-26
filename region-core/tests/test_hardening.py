@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from support import bind, execute, flow, load, observe, setup, verdict
+from region_core import contract
 from region_core.alignment import matching, plan
 from region_core.binding.audit import erased
 from region_core.canon import InvalidProgram, RegionError
@@ -87,6 +88,13 @@ class ConditionalWrites(unittest.TestCase):
         # Every lane is written or cleared here, so the old value is dead.
         done = verdict(*graphs(write(" := 7 if $M else zero", left), write(" := 7 if $M else zero", right)))
         self.assertEqual((done.status, done.bad), ("complete", []))
+
+    def test_unknown_inputs_of_dead_writes(self):
+        """Overwriting every lane kills the destination value but keeps both entry reads."""
+        form = " := 7 if $M else zero"
+        done = verdict(*graphs(write(form, "  $A := $X\n"), write(form, "  $A := $Y\n")))
+        self.assertEqual(contract.register_overlap(done.contract), ("$X", "$Y"))
+        self.assertEqual((done.status, done.gaps, done.bad), ("partial", ["register-overlap"], []))
 
     def test_mask_restoration(self):
         text = "P:\n  $S := $M\n  $M := 3\n  $V := 7 if $M\n  $M := {}\n  $W := 9 if $M\n  ret $V, $W\n"

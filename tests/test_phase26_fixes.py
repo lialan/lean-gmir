@@ -899,6 +899,29 @@ class RegisterOverlap(Pairs):
             name = Path(x["evidence"]).name.split("-", 1)[1]
             self.assertEqual(x.get("function") is not None, name == "same", x)
 
+    def test_unknown_inputs_of_dead_writes(self):
+        def body(reg):
+            return [f"liveins: {reg}", f"%0:_(i32) = COPY {reg}", "dead $vgpr0 = COPY %0(i32)",
+                    "%1:_(i32) = G_CONSTANT i32 7", "$vgpr0 = COPY %1(i32)", "SI_RETURN implicit $vgpr0"]
+
+        # Neither input has known storage units. Only the second write reaches the return.
+        rows, out = self.diff({"dead": (body("$flat_scr_lo"), body("$xnack_mask_lo"))})
+        row = rows["dead"]
+        self.assertEqual((row["status"], row["reason"], row["function"]), ("UNSUPPORTED", "register-overlap", None))
+        replay, = region_replay.strict(out)["manifests"]
+        self.assertEqual((replay["status"], replay["claim"]["status"], replay["function"]),
+                         ("ACCEPTED", "UNSUPPORTED", None))
+        self.assertEqual([(x["old"], x["new"]) for x in replay["entry"]["inputs"]],
+                         [("entry/$flat_scr_lo", None), (None, "entry/$xnack_mask_lo")])
+        self.assertEqual(replay["gaps"], ["register-overlap"])
+
+        # Even a resealed coverage record must account for the entry gap.
+        folder = Path(replay["evidence"])
+        edit(folder, "coverage.json", lambda d: d.update(status="complete", gaps=[]))
+        reseal(folder)
+        with self.assertRaisesRegex(proof.Rejected, "coverage[.]gaps: register-overlap"):
+            region_replay.strict(folder)
+
     def test_evidence_of_the_earlier_rule_fails(self):
         """A tool without the rules makes a refutation from an entry state that does not exist."""
         code = ("import runpy, sys\nsys.path[:0] = [%r, %r]\nfrom region_core import contract\n"
