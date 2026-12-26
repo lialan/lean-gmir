@@ -75,13 +75,20 @@ ret %a
 ret %e
 """
         self.path.write_text(text)
-        self.assertEqual(self.cli("prove", self.path)["certificate"]["body"]["status"], "PROVED")
+        body = self.cli("prove", self.path)["certificate"]["body"]
+        self.assertEqual(body["status"], "PROVED")
         inputs = self.work / "inputs.json"
         inputs.write_text(json.dumps({"%v": ["0000", "ffff"], "%x": "4321", "%i": "80000000"}))
         self.assertEqual(self.cli("eval", self.path, "--inputs", inputs)["outputs"],
                          [["poison", "4321"], ["poison", "ffff"]])
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         self.path.write_text(text.replace("%lo, %j", "%hi, %j").replace("%hi, %k", "%lo, %k"))
-        self.assertEqual(self.cli("prove", self.path)["certificate"]["body"]["status"], "REFUTED")
+        body = self.cli("prove", self.path)["certificate"]["body"]
+        self.assertEqual(body["status"], "REFUTED")
+        self.assertLess(int(body["proof"]["witness"]["%i"][0], 16), 2)
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
     def test_dynamic_element_poison(self):
         assignment = self.work / "inputs.json"
