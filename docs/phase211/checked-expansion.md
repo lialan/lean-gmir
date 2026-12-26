@@ -53,11 +53,31 @@ A changed pair reports `UNSUPPORTED` with the missing model.
 The matrix discovers the [family checks](../../tests/test_smin3_expansion.py) in group 12.
 D06 inspects both choice programs for F08 through F13 at both widths after strict replay of the graph evidence.
 Generic controls exercise proved and refuted function claims and strict replay on a shared frozen pick. They receive no F credit.
-The same module checks identical and changed inputs for D07–D13 and SMED3 (D16), including replay and the buffer memory event.
+The same module checks identical and changed inputs for D07–D13 and D16, including replay and the buffer memory event.
 It also replays identical s32 target snapshots in isolation with no region certificate or function claim.
-In the CI environment run
+
+The [frozen D16 case](cases.json) requires a pure integer target operation with no enabled model.
+Phase 2.11 used `G_AMDGPU_SMED3`, as recorded in the [baseline inventory](inventory.md).
+The later [Med3 stage](../families/amdgpu_integer.md#integer-medians) added a checked signed median for s16 and s32 on gfx1250 Wave32.
+The D16 and [region alignment](../../tests/test_region_alignment.py) controls now use `G_AMDGPU_SMAX3`, which still has no enabled model.
+For D16, `changed_SMAX3` must report `UNSUPPORTED` with `target-model: G_AMDGPU_SMAX3: no enabled extension for this operation`.
+The identical pair `same_SMAX3` must report `NO_GMIR_CHANGE`.
+Strict replay must accept both results without a function claim.
+
+In the CI environment with `LLC` set to the pinned compiler, run the Phase 2.11 checks
 
 ```sh
 lake build
 PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v test_smin3 test_amdgpu_gmir test_smin3_expansion
+```
+
+For a focused regression covering D16, region alignment and the checked medians, run the following after the build.
+
+```sh
+PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest -v \
+  test_smin3_expansion.Boundaries.test_d16_reproduction \
+  test_smin3_expansion.Boundaries.test_missing_models \
+  test_smin3_expansion.Production.test_unsupported_changes_and_identical_programs \
+  test_region_alignment.Projection.test_banks \
+  test_amdgpu_med3.Production.test_functions
 ```

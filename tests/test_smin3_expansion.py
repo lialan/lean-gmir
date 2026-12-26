@@ -26,8 +26,9 @@ from test_region_report import replay
 from test_region_repairs import case_of
 from test_smin3 import TARGET
 
-FROZEN = {row["id"]: row for row in json.loads((fx.ROOT / "docs/phase211/cases.json").read_bytes())["cases"]
-          if row["section"] == 8}
+PHASE = fx.ROOT / "docs/phase211"
+FROZEN = {row["id"]: row for row in json.loads((PHASE / "cases.json").read_bytes())["cases"]
+          if row["section"] in (6, 8)}
 
 
 def body(width, case, target):
@@ -416,6 +417,30 @@ class Boundaries(unittest.TestCase):
         with patch.dict(families.TABLES["operations"], {other: replace(declaration, name=other)}):
             with self.assertRaisesRegex(Unsupported, "rejected target expansion"):
                 project(AFTER.replace(OP, other), "min32", "new")
+
+    def test_d16_reproduction(self):
+        """Keep the historical median distinct from the current missing-model control."""
+        case = FROZEN["D16"]
+        results = json.loads((PHASE / "results-D.json").read_bytes())["results"]
+        methods, = (row for row in results if row["id"] == case["id"])
+        (name, _, _, lines), = (row for row in refusals() if row[1] == case["reason"])
+        op = families.target_operation("G_AMDGPU_" + name)
+        self.assertIn(op.name, " ".join(lines).split())
+        self.assertFalse(op.lean)
+        self.assertEqual(op.gap, case["reason"])
+        self.assertTrue(families.target_operation("G_AMDGPU_SMED3").theorem)
+
+        document = (PHASE / "checked-expansion.md").read_text()
+        text = document.partition("## Reproduction\n")[2].partition("\n## ")[0]
+        self.assertIn("`G_AMDGPU_SMED3`", text)
+        self.assertIn(f"`{op.name}`", text)
+        self.assertIn(f"`target-model: {op.name}: {op.gap}`", text)
+        for prefix, status in (("changed", case["expected"]), ("same", "NO_GMIR_CHANGE")):
+            self.assertRegex(text, f"`{prefix}_{name}`[^`]*`{status}`")
+        required = {methods["test"], methods["production"], "test_region_alignment.Projection.test_banks",
+                    "test_amdgpu_med3.Production.test_functions"}
+        commands = [block.partition("```")[0].split() for block in text.split("```sh")[1:]]
+        self.assertTrue(any(required.issubset(command) for command in commands), required)
 
     def test_missing_models(self):
         """Reader negatives. Operand syntax alone cannot enable any other target operation."""
