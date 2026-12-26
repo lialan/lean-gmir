@@ -57,6 +57,43 @@ The minimized tests check both the all-zero input and the single-poison
 input. Establishing an LLVM regression would also require comparing against
 the base revision and confirming the intended poison semantics at that stage.
 
+### Replay the GFX8 shuffle fix
+
+The [21 Lean theorems](../../tests/ShuffleFreeze.lean) check the GFX8
+legalizer output of [LLVM 338731e791](https://github.com/lialan/llvm-project/commit/338731e791dc2444405b42f00a93634e14b8101d).
+The historical refutations above remain results for the original lowering.
+From the lean-gmir root, run `lean tests/ShuffleFreeze.lean` with the pinned
+toolchain. The regression matrix also runs this file in group 1.
+
+Each theorem quantifies over all 16-bit inputs, per-lane poison flags and
+independent choices for each frozen lane. If a mask selects a defined lane,
+the corresponding output must contain that value. An undef mask element
+or a selected poison lane imposes no constraint. The single-block
+[translator](shuffle_freeze.py) checks the input copies and output register,
+requires a freeze before packing, and accepts only in-range shifts. Under
+these conditions the remaining operations produce defined bits. It checks
+that the extra function named `2_0` still translates to the same obligation
+as `0_0`.
+
+To check the translation against LLVM, set `LLVM` to a checkout of the
+linked commit and `LLC` to its AMDGPU-enabled llc binary.
+
+```sh
+src="$LLVM/llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-shuffle-vector.s16.mir"
+tmp=$(mktemp -d)
+"$LLC" -mtriple=amdgpu8.03-mesa-mesa3d -run-pass=legalizer -verify-machineinstrs "$src" -o "$tmp/gfx8.mir"
+python3 docs/audits/shuffle_freeze.py "$src" "$tmp/gfx8.mir" > "$tmp/ShuffleFreeze.lean"
+cmp tests/ShuffleFreeze.lean "$tmp/ShuffleFreeze.lean"
+lean "$tmp/ShuffleFreeze.lean"
+```
+
+As negative controls, the parent build at `f6898433de` fails the translator's
+freeze check. Changing the first right shift from 0 to 16 in the legalized
+`v2s16_v2s16_0_1` case makes Lean find a counterexample with two defined lanes.
+These are standalone bitvector proofs under the per-lane poison model.
+The MIR translation is trusted. The results do not establish a hardware
+miscompilation or a regression introduced by #249569.
+
 ## Remaining boundaries
 
 The scope-only rows cover target instruction selection, ABI and memory
