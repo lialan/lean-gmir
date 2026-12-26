@@ -48,6 +48,15 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel %s " + value)
 
+    def test_ir_target_for_pass_boundary(self):
+        amdgpu = 'source_filename = "x"\ntarget triple="amdgcn-amd-amdhsa"'
+        for text in (amdgpu, 'target /* gap */ triple = "amdgpu9.0a"',
+                     'target triple = "aarch64"\ntarget triple="amdgcn"'):
+            self.assertEqual(gisel.cuts(["-global-isel"], text, ["post"]), ["amdgpu-reg-bank-select"])
+        self.assertEqual(gisel.cuts(["-mtriple=aarch64"], amdgpu), ["legalizer", "reg-bank-select"])
+        self.assertEqual(gisel.cuts(["-stop-before=legalizer"], amdgpu), ["legalizer"])
+        self.assertEqual(gisel.cuts([], '; target triple="amdgcn"'), ["legalizer", "reg-bank-select"])
+
     def test_irtranslator(self):
         line = "llc -global-isel -mattr=+sve -aarch64-enable-gisel-sve -stop-after=ir-translator %s"
         args = gisel.options(line)

@@ -178,6 +178,105 @@ class Frontend(unittest.TestCase):
                     additions=sum(s.startswith("+") for s in delta),
                     deletions=sum(s.startswith("-") for s in delta))
 
+    def test_generic_bank_uses(self):
+        source = ["%src:_(i64) = COPY $x0", "%p:_(p0) = COPY $x1",
+                  "%0:_(i32), %1:_(i32) = G_UNMERGE_VALUES %src:_",
+                  "%r:_(i32) = G_ADD %0:_, %1:_",
+                  "G_STORE %r:_, %p:_ :: (store (i32) into %ir.ptr)",
+                  "$w0 = COPY %0:_"]
+        normal = list(live_pr.normalize(source))
+        self.assertEqual(normal, [*source[:2], source[2].removesuffix(":_"),
+                                  "%r:_(i32) = G_ADD %0, %1",
+                                  "G_STORE %r(i32), %p(p0) :: (store (i32) into %ir.ptr)",
+                                  "$w0 = COPY %0(i32)"])
+        self.assertEqual(list(live_pr.normalize(normal)), normal)
+        for bad in ("%x:_ = COPY $x0", "$w0 = COPY %x:_", "$w0 = COPY %src:_garbage",
+                    "$w0 = COPY %src:_:_", "$w0 = COPY %src(i64):_", "$w0 = COPY %src:_(i32)"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                list(live_pr.normalize(source[:1] + [bad]))
+        text = MIR.replace("G_ADD %x,", "G_ADD %x:_,").replace("COPY %y", "COPY %y:_")
+        text = text.replace("COPY [[COPY]](i32)", "COPY [[COPY]]:_")
+        rows = [next(live_pr.analyze(FILE, t, None, {})) for t in (MIR, text)]
+        self.assertEqual(rows[0]["functions"]["identity"]["obligation"],
+                         rows[1]["functions"]["identity"]["obligation"])
+
+    def test_ginsert_artifact_expectation_only(self):
+        flag = "-allow-ginsert-as-artifact=0"
+        text = MIR.replace("aarch64", "amdgpu6.00").replace("-run-pass", flag + " -run-pass")
+        row, = live_pr.analyze(FILE, text, None, {})
+        command = row["command"]
+        self.assertIn(flag, command)
+        self.assertIn("obligation", row["functions"]["identity"])
+        self.assertIn(flag, gisel.options(command, mir=True, expectation=True))
+        for bad in (command.replace("amdgpu6.00", "aarch64"), command.replace("legalizer", "combiner"),
+                    command.replace("legalizer", "legalizer,combiner"), command.replace("-mtriple=amdgpu6.00", ""),
+                    *(command.replace(flag, arg) for arg in
+                      (flag[:-2], flag[:-1] + "1", flag + " -" + flag, flag + " -load=plugin"))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(command, mir=True)
+        with self.assertRaises(ValueError):
+            gisel.options(f"llc -global-isel {flag} %s")
+
+    def test_mir_run_selection(self):
+        first, body = MIR.split("\n", 1)
+        second = first.replace("-run-pass", "-passes")
+        old = first + "\n" + second + "\n" + body + body.replace("identity", "other")
+
+        def analyze(new):
+            return list(live_pr.analyze(self.change(old, new), new, None, {}))
+
+        changed = old.replace(second, second.replace("aarch64", "arm64"))
+        run, = analyze(changed)
+        self.assertIn("arm64", run["command"])
+        self.assertEqual(list(run["functions"]), ["identity", "other"])
+        self.assertTrue(all("obligation" in fn for fn in run["functions"].values()))
+        same, new = analyze(changed.replace("i32 0", "i32 1", 1))
+        self.assertEqual(list(same["functions"]), ["identity"])
+        self.assertEqual(list(new["functions"]), ["identity", "other"])
+        # A new RUN cannot erase diagnostics for a deleted function.
+        removed = changed.replace(body.replace("identity", "other"), "")
+        for row in analyze(removed):
+            self.assertEqual(row["functions"]["other"]["reason"], "deleted MachineFunction other")
+        # A new prefix must never fall back to the old CHECK text.
+        alt, = analyze(old.replace(second, second + " --check-prefix=ALT"))
+        self.assertEqual({r["reason"] for r in alt["functions"].values()}, {"missing MIR CHECK label"})
+        invalid, = analyze(old.replace(second, second + " -DNAME=x"))
+        self.assertEqual(invalid["status"], "UNSUPPORTED")
+        for change in (old.replace(first + "\n", ""), old.replace(first, "# note\n" + first),
+                       old.replace(first + "\n" + second, second + "\n" + first)):
+            self.assertFalse(any(row["functions"] for row in analyze(change)))
+        bad = dict(self.change(old, changed), additions=42)
+        self.assertTrue(all(row["status"] == "UNSUPPORTED" for row in live_pr.analyze(bad, changed, None, {})))
+
+    def test_ir_run_selection(self):
+        first = "; RUN: llc -global-isel %s\n"
+        second = "; RUN: llc -global-isel %s " + "\\\n" + "; RUN:   -mattr=+foo\n"
+        body = 'target triple="amdgcn-amd-amdhsa"\ndefine i32 @one() {\n ret i32 1\n}\n'
+        old = first + second + body + "define void @two() {\n ret void\n}\n"
+
+        def analyze(new):
+            item = self.change(old, new)
+            lines, fresh = live_pr.ir_selection(item, new)
+            report = dict(runs=[], passHints=["post"])
+            with patch.object(live_ir, "builds", return_value={}), patch.object(live_ir, "compare") as compare:
+                live_ir.analyze(report, "x.ll", Path("x.ll"), new, lines, fresh=fresh)
+            return [(call.args[0]["command"], call.args[3], call.args[4]) for call in compare.call_args_list]
+
+        changed = old.replace("+foo", "-foo")
+        (command, cut, names), = analyze(changed)
+        self.assertIn("-mattr=-foo", command)
+        self.assertEqual(cut, "amdgpu-reg-bank-select")
+        self.assertEqual(list(names), ["one", "two"])
+        self.assertEqual(analyze(changed.replace("\n", "\r\n")), [(command, cut, names)])
+        same, fresh = analyze(changed.replace("ret i32 1", "ret i32 2"))
+        self.assertEqual(list(same[2]), ["one"])
+        self.assertEqual(list(fresh[2]), ["one", "two"])
+        self.assertIn("ret i32 2", fresh[2]["one"])
+        with self.assertRaisesRegex(ValueError, "no changed"):
+            analyze(old.replace(second, ""))
+
     def test_multi_result_and_typed_operands(self):
         lines = ["%src:_(i64) = COPY $x0",
                  "%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %src(i64)",

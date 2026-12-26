@@ -1028,6 +1028,11 @@ The CLI extracts obligations only from changed `.mir` and `.ll` files under
 and appear in `skipped`. An implementation-only patch makes no proof attempt.
 `counts` reports it as `UNSUPPORTED`, and `summary.verdict` is `EMPTY`.
 
+A new or edited GlobalISel RUN command selects all functions in the patched
+test for that command. Unchanged commands still use function-level changes.
+The checker compares joined RUN lines, so reordering them alone does not
+select extra functions. A removed command has no patched run to check.
+
 - For changed MIR tests, the checker reads concrete FileCheck sequences
   without running lit. It checks whether the expected MIR refines the
   test input. This does not establish what LLVM emits. For MIPS32r2

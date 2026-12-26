@@ -31,9 +31,13 @@ def definitions(text):
     return result
 
 
+def selected(index, changed):
+    return {name: body for name, (span, body) in index.items()
+            if changed is None or not changed.isdisjoint(span)}
+
+
 def functions(text, changed):
-    names = {name: body for name, (span, body) in definitions(text).items()
-             if changed is None or not changed.isdisjoint(span)}
+    names = selected(definitions(text), changed)
     require(names, "no changed single-line IR function headers")
     return names
 
@@ -161,16 +165,21 @@ def compare(run, path, flags, cut, names, binaries, report):
                 row[side + "Store"] = dict(check, source=f"{side} IRTranslator vs pre-legalizer")
 
 
-def analyze(report, file, path, text, changed):
+def analyze(report, file, path, text, changed, *, fresh=()):
     commands = list(gisel.runs(text))
     require(commands, "no explicit GlobalISel RUN")
-    names = functions(text, changed)
+    index = definitions(text)
+    edited = selected(index, changed)
+    whole = selected(index, None) if fresh else {}
+    require(edited or whole, "no changed single-line IR function headers")
     for command in commands:
+        names = whole if command in fresh else edited
+        if not names:
+            continue
         run = dict(file=file, input=path.name, command=command, source="main vs patched llc")
         try:
             flags = gisel.options(command)
-            triple = next((a.split("=")[1] for a in reversed(flags) if a.startswith("-mtriple=")),
-                          gisel.target_fields(text)["triple"])
+            triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
             target = {"aarch64": "AArch64", "arm64": "AArch64", "riscv32": "RISCV",
                       "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM"}.get(arch)

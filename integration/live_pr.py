@@ -59,15 +59,22 @@ def file_changes(item, text):
     return added, lines, old
 
 
-def changed_lines(item, text, *, removed=None):
-    """Select head IR lines, carrying old-only changes by function identity."""
+def new_commands(text, previous, *, mir):
+    """Compare joined RUNs by configuration, independent of order and line numbers."""
+    return (set(gisel.runs(text, mir=mir, filecheck=mir))
+            - set(gisel.runs(previous, mir=mir, filecheck=mir)))
+
+
+def ir_selection(item, text, *, removed=None):
+    """Return changed IR lines for existing RUNs and the RUNs covering all definitions."""
     if item["status"] == "added":
-        return None
+        return None, set()
     added, _, old = file_changes(item, text)
+    before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
     if deleted:
         current = live_ir.definitions(text)
-        previous = live_ir.definitions("\n".join(line for _, line in old))
+        previous = live_ir.definitions(before)
         for name, (span, _) in previous.items():
             if deleted.isdisjoint(span):
                 continue
@@ -75,7 +82,13 @@ def changed_lines(item, text, *, removed=None):
                 added.add(current[name][0].start)
             elif removed is not None:
                 removed.add(name)
-    return added
+    return added, new_commands(text, before, mir=False)
+
+
+def changed_lines(item, text, *, removed=None):
+    """Union of selected lines across RUNs. None selects the entire head."""
+    lines, fresh = ir_selection(item, text, removed=removed)
+    return None if fresh else lines
 
 
 def changed_documents(lines, changed, directive):
@@ -129,7 +142,7 @@ def check_prefixes(text):
     return prefixes
 
 
-def changed_functions(item, text, *, banked=False, removed=None, prefix=None):
+def changed_functions(item, text, *, banked=False, removed=None, prefix=None, command=None):
     functions = gisel.functions(text, "dump", banked=banked)
     if item["status"] == "added":
         return functions
@@ -138,7 +151,8 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None):
     directive = re.compile(r"[;#]\s*(?:" + "|".join(map(re.escape, prefixes)) + ")" + DIRECTIVE)
     current = dict(changed_documents(enumerate(lines, 1), added, directive))
     selected = set(current.values())
-    previous = gisel.functions("\n".join(line for _, line in old), "dump", banked=banked)
+    before = "\n".join(line for _, line in old)
+    previous = gisel.functions(before, "dump", banked=banked)
     for start, name in changed_documents(old, {None}, directive):
         # A deleted line belongs to its original document, never to the next line.
         if name in functions:
@@ -153,6 +167,13 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None):
                 continue
         require(removed is not None, "deleted MachineFunction " + name)
         removed.add(name)
+    # Check deletions even for a new RUN. They have no head body to verify.
+    fresh = new_commands(text, before, mir=True)
+    if fresh and (command is None or command in fresh):
+        return functions
+    if fresh and not selected and not removed:
+        # An unchanged sibling of a RUN-only edit has no work.
+        return None
     return {name: body for name, body in functions.items() if name in selected}
 
 
@@ -194,7 +215,9 @@ def expected(lines, prefix, name):
 
 # Match whole virtual operands only. In particular, %ir.foo in memory
 # metadata and %bb.1 in branches are not virtual register uses.
-OPERAND = re.compile(rf"(?<![^\s,])({REGISTER})(?![\w.])(?:(?::_)?\({TYPE}\))?")
+# On a use, the generic bank marker :_ and the type are independently optional.
+# Definitions still go through bindings() and require a type.
+OPERAND = re.compile(rf"(?<![^\s,])({REGISTER})(?![\w.])(?::_)?(?:\({TYPE}\))?")
 
 
 def normalize(lines):
@@ -325,7 +348,10 @@ def analyze(item, text, directory, cache):
         try:
             prefix, triple, layout, banked = pipeline(command, text)
             removed = set()
-            functions = changed_functions(item, text, banked=banked, removed=removed, prefix=prefix)
+            functions = changed_functions(item, text, banked=banked, removed=removed,
+                                          prefix=prefix, command=command)
+            if functions is None:
+                continue
             require(functions or removed, "no changed MIR functions")
             for name in sorted(removed):
                 result["functions"][name] = dict(status="UNSUPPORTED",
@@ -451,12 +477,12 @@ def inspect(number, directory, batch, main):
             text = raw.decode()
             if path.endswith(".ll"):
                 removed = set()
-                changed = changed_lines(item, text, removed=removed)
+                changed, fresh = ir_selection(item, text, removed=removed)
                 for name in sorted(removed):
                     report["runs"].append(dict(file=path, status="UNSUPPORTED",
                                                reason="deleted IR function " + name))
-                if not removed or changed:
-                    live_ir.analyze(report, path, directory/saved, text, changed)
+                if not removed or changed or fresh:
+                    live_ir.analyze(report, path, directory/saved, text, changed, fresh=fresh)
             else:
                 rows = analyze(item, text, directory, None)
                 report["runs"].extend(dict(row, input=saved, source="MIR input vs patched FileCheck expectation")

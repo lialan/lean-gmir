@@ -73,7 +73,7 @@ def inputs(sources, report):
 
 
 def runs(text, mir=False, *, filecheck=False):
-    commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", text, re.M))
+    commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", yaml_breaks(text), re.M))
     for line in re.sub(r"\\[ \t]*\n", " ", commands).splitlines():
         pattern = r"run-pass(?==|\s)" if mir else r"global-isel(?:=(?:true|1))?(?=\s|$)"
         if mir and filecheck:
@@ -135,6 +135,11 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value), "invalid pass list")
             out.append(f"-{key}={value}")
             continue
+        if expectation and key == "allow-ginsert-as-artifact":
+            require(value == "0" and "-allow-ginsert-as-artifact=0" not in out,
+                    "expected one allow-ginsert-as-artifact=0")
+            out.append("-allow-ginsert-as-artifact=0")
+            continue
         if expectation and key == "verify-each":
             require(value is None and "-verify-each" not in out, "expected one bare verify-each")
             out.append("-verify-each")
@@ -167,6 +172,9 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
         require(len(arches) <= 1, "conflicting target triples")
         arch = arches[0] if arches else embedded_arch
+        if "-allow-ginsert-as-artifact=0" in out:
+            require(stage == "legalizer" and is_amdgpu(arch),
+                    "expected AMDGPU legalizer for allow-ginsert-as-artifact")
         if "-verify-each" in out:
             require(passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
                 "amdgpu-postlegalizer-combiner", "amdgpu-global-isel-divergence-lowering",
@@ -203,6 +211,14 @@ def pass_hints(paths):
     return sorted(stages)
 
 
+def ir_triple(args, text):
+    """Resolve the same target for compiler selection and pass boundaries."""
+    for arg in reversed(args):
+        if arg.startswith("-mtriple="):
+            return arg.partition("=")[2]
+    return target_fields(text)["triple"]
+
+
 def cuts(args, text, hints=()):
     for flag in args:
         if flag.startswith("-stop-before="):
@@ -211,9 +227,7 @@ def cuts(args, text, hints=()):
             return ["ir-translator" if flag.endswith("ir-translator") else "after-legalizer"]
     if passes := [a for a in args if a.startswith("-run-pass=")]:
         return passes
-    match = re.search(r'^target triple = "([^"]+)"', text, re.M)
-    triple = next((a.split("=")[1] for a in reversed(args) if a.startswith("-mtriple=")),
-                  match[1] if match else "")
+    triple = ir_triple(args, text)
     bank = "amdgpu-reg-bank-select" if triple.startswith(("amdgcn", "amdgpu")) else "reg-bank-select"
     if hints:
         return [bank if s == "post" else s for s in
