@@ -146,6 +146,15 @@ quantified theorems replace sampling.
 | `core/profiles.resolve`, `profile_name`, `check` | f | Validate both representations and the fixed model identifiers against the reviewed GMIR pair. |
 | `core/contract.interface`, `build`, `integration/region_replay.semantic_profile` | f | Use graph entry reads, ordered exits, loops, pointer types and effects before search. |
 
+## Phase 2.9 signed zeros in extrema
+
+| Function | Source | Constraint or check |
+| --- | --- | --- |
+| `float_flags.Expansion.extreme` | a, f | Use the declared opcode, both original reads, two zero tests and one shared pick. Lean checks the resulting selects and the ordinary extremum on the whole function. Strict replay reconstructs them from MIR. |
+
+`RegionFastMathTest.extreme_other` covers every input outside a zero pair.
+`extreme_zeros` checks the complete zero domain in all four formats in the kernel (g).
+
 ## Phase 2.9 Dcore
 
 These functions use the existing instruction families and solver. The paths in

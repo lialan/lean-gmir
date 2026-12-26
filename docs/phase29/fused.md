@@ -27,7 +27,8 @@ The first part of batch B is in [arithmetic.md](arithmetic.md).
   selected (`ChoiceProgram.uses` in [region_choice.py](../../integration/region_choice.py)). `G_FMUL` and `G_FADD` are two instructions
   with two choices. Thus `x * -1 + x` as `G_FMAD` is a zero or a NaN, and the two instructions can also give 1.
 - Two NaN operands give a NaN, for each of the eight operations (`extremeRun_both_iff`, `extremeRun_isNaN`).
-- −0 is less than +0, except for the open point (`FPFormat.pick_zeros`).
+- Without `nsz`, −0 is less than +0, except for the open point (`FPFormat.pick_zeros`).
+  See [signed zeros in extrema](fastmath.md#signed-zeros-in-extrema) for the flagged forms.
 
 ### Open points of the pin
 

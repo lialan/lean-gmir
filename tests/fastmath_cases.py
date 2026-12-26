@@ -855,3 +855,66 @@ FLAGGED_SUMS = {
         ],
         PROVED),
 }
+
+
+def extreme_pairs():
+    """Additional production pairs, separate from the frozen Phase 2.9 ledger."""
+    cases = {}
+    minus, one = MZERO, ONE["f32"]
+
+    def pair(name, old, new, want):
+        cases[name] = ((), *live(old, new), want)
+
+    def fixed(key, x, y, flags="nsz ", ty="f32"):
+        return run("", number("a", x, ty), number("b", y, ty), op("r", key, "a", "b", flags=flags, ty=ty), ty=ty)
+
+    for key, ordered in (("G_FMINIMUM", minus), ("G_FMAXIMUM", 0), ("G_FMINIMUMNUM", minus), ("G_FMAXIMUMNUM", 0)):
+        name = key[2:].lower()
+        free = run("ab", op("r", key, "a", "b", flags="nsz "))
+        plain = run("ab", op("r", key, "a", "b"))
+        pair(name + "_drop", free, plain, PROVED)
+        pair(name + "_add", plain, free, REFUTED)
+        for suffix, x, y in (("_pn", 0, minus), ("_np", minus, 0)):
+            flagged = fixed(key, x, y)
+            pair(name + suffix + "_ordered", flagged, bits("", ordered), PROVED)
+            pair(name + suffix + "_other", flagged, bits("", ordered ^ minus), PROVED)
+            pair(name + suffix + "_plain", fixed(key, x, y, ""), bits("", ordered ^ minus), REFUTED)
+        for suffix, x in (("_pp", 0), ("_nn", minus)):
+            pair(name + suffix, fixed(key, x, x), bits("", x), PROVED)
+            pair(name + suffix + "_wrong", fixed(key, x, x), bits("", x ^ minus), REFUTED)
+
+    for key in ("G_FMINNUM", "G_FMAXNUM", "G_FMINNUM_IEEE", "G_FMAXNUM_IEEE"):
+        flagged = fixed(key, minus, 0)
+        pair(key[2:].lower() + "_gap", flagged, fixed(key, minus, 0, ""), "fp-flags: nsz on " + key)
+
+    for ty, sign in (("f16", 0x8000), ("bf16", 0x8000), ("f64", 1 << 63)):
+        pair("other_" + ty, fixed("G_FMINIMUM", sign, 0, ty=ty), bits("", 0, ty), PROVED)
+
+    for name, key, x, y, result in (
+            ("single", "G_FMINIMUM", minus, one, minus),
+            ("infinity", "G_FMAXIMUM", MINF, 0, 0),
+            ("number", "G_FMINIMUMNUM", QNAN, minus, minus),
+            ("signaling", "G_FMAXIMUMNUM", 0, 0x7f800001, 0)):
+        pair(name, fixed(key, x, y), bits("", result), PROVED)
+        pair(name + "_wrong", fixed(key, x, y), bits("", result ^ minus), REFUTED)
+    pair("propagate", fixed("G_FMINIMUM", 0, QNAN), bits("", 0), REFUTED)
+    pair("two_nan", fixed("G_FMAXIMUMNUM", QNAN, QNAN), bits("", 0), REFUTED)
+    poison = run("", number("a", QNAN), number("b", 0), op("p", "G_FNEG", "a", flags="nnan "),
+                 op("r", "G_FMINIMUMNUM", "p", "b", flags="nsz "))
+    pair("poison_operand", bits("", 0), poison, REFUTED)
+    for flag, key, x in (("nnan", "G_FMINIMUMNUM", QNAN), ("ninf", "G_FMAXIMUM", MINF)):
+        name = key[2:].lower() + "_" + flag
+        poisoned = fixed(key, x, minus, flag + " nsz ")
+        pair(name + "_drop", poisoned, fixed(key, x, minus), PROVED)
+        pair(name + "_add", fixed(key, x, minus), poisoned, REFUTED)
+
+    # Return the bits of one result and its negation. The signs must disagree.
+    users = [*fixed("G_FMAXIMUM", 0, minus)[:-1], op("n", "G_FNEG", "r"),
+             "%u:_(i32) = G_BITCAST %r(f32)", "%v:_(i32) = G_BITCAST %n(f32)",
+             "$vgpr0 = COPY %u(i32)", "$vgpr1 = COPY %v(i32)"]
+    pair("shared_plus", users, words(0, minus), PROVED)
+    pair("shared_minus", users, words(minus, 0), PROVED)
+    pair("split", users, words(0, 0), REFUTED)
+    independent = [*fixed("G_FMAXIMUM", 0, minus)[:-1], op("s", "G_FMAXIMUM", "a", "b", flags="nsz "), *give("f32", "r", "s")]
+    pair("independent", independent, words(0, minus), PROVED)
+    return cases

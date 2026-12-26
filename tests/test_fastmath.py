@@ -21,6 +21,7 @@ import float_env
 import float_flags
 import float_model
 import float_reference as ref
+import legal_mir
 import region_capture
 import region_float
 import region_program
@@ -79,6 +80,17 @@ def permitted_pair(name, values):
 
 
 class Semantics(unittest.TestCase):
+    def test_extreme_zero_choices(self):
+        """Check the complete result sets of closed MIR functions, including two uses of one choice."""
+        minus = fm.MZERO
+        for name, expected in (
+                ("fminimum_nn", {(minus,)}), ("fmaximum_pp", {(0,)}),
+                ("fminimumnum_pn_other", {(0,), (minus,)}), ("fmaximumnum_np_other", {(0,), (minus,)}),
+                ("single", {(minus,)}), ("number", {(minus,)}), ("signaling", {(0,)}),
+                ("shared_plus", {(0, minus), (minus, 0)})):
+            old = ExtremeNSZ.cases[name][1]
+            self.assertEqual(fastmath_model.Function(old).outcomes({}, float_model.Target()), expected, name)
+
     def test_each_named_pair(self):
         """One explicit state per fixture. The expected inclusion is local to that state."""
         one = fm.ONE["f32"]
@@ -178,6 +190,17 @@ class Semantics(unittest.TestCase):
 
 
 class Import(unittest.TestCase):
+    def test_extreme_case_names(self):
+        """Phase 2.9 indexes evidence by module and function name across both classes."""
+        self.assertEqual(CASES.keys() & ExtremeNSZ.cases.keys(), set())
+        for name, want in (("nnan_drop", PROVED), ("nnan_add", REFUTED)):
+            comparison = CASES[name]
+            minimum = ExtremeNSZ.cases["fminimumnum_" + name]
+            self.assertEqual((comparison[3], minimum[3]), (want, want))
+            for side in (1, 2):
+                self.assertIn("G_FCMP", "\n".join(comparison[side]))
+                self.assertIn("G_FMINIMUMNUM", "\n".join(minimum[side]))
+
     def test_every_case_of_the_ledger(self):
         """Each case has a pair for each direction that its kind names, and no pair names another case."""
         found = {}
@@ -418,7 +441,7 @@ class Snapshots(unittest.TestCase):
 class Lean(unittest.TestCase):
     def test_theorems(self):
         """29C08 to 29C15: the theorems, the limits of a licence, and their axioms."""
-        self.assertEqual(run_lean(self, "tests/RegionFastMath.lean").strip(), "8 theorems here, 28 in the library")
+        self.assertEqual(run_lean(self, "tests/RegionFastMath.lean").strip(), "10 theorems here, 28 in the library")
 
 
 @fx.real_library_check
@@ -511,6 +534,49 @@ class Production(Verdicts, unittest.TestCase):
         for name, rules in dict(nsz_plus_zero={"constantMark", "keep"}, fuse={"old", "arm"}, intersection={"mark"}).items():
             with self.subTest(name):
                 self.assertLessEqual(rules, set(self.steps(name)))
+
+
+@fx.real_library_check
+class ExtremeNSZ(Verdicts, Forged, unittest.TestCase):
+    cases, shards = fm.extreme_pairs(), 3
+
+    def test_signed_zeros(self):
+        self.assertEqual(set(self.rows), set(self.cases))
+        for want in (PROVED, REFUTED):
+            self.decided(want, *(n for n, c in self.cases.items() if c[3] == want))
+        self.refused(*(n for n in self.cases if n.endswith("_gap")))
+
+    def test_pinned_mir(self):
+        """Check the model pin as well as the Phase 2.9 capture compiler used by run_legal."""
+        for text in modules(self.cases):
+            self.assertIsNone(legal_mir.errors(need(fx.LLC, "LLVM model compiler (LLC)"), text))
+
+    def test_forged_zero_choice(self):
+        """The ordered arm cannot witness a difference from the unflagged operation."""
+        name = "fminimum_add"
+        ops = keys(self.cases[name][2])
+        self.assertEqual(ops.count("FP_PICK"), 1)
+        self.assertFalse(any(k.startswith("FP_FLIP") for k in ops))
+
+        def ordered(doc):
+            row, = doc["ends"]["new"]["coins"]
+            self.assertEqual(row[ops.index("FP_PICK")], 1)
+            row[ops.index("FP_PICK")] = 0
+        self.forged(name, "refutation.json", ordered, lean=(ordered,))
+
+    def test_forged_zero_class(self):
+        """A resealed proof for a changed class mask must fail graph reconstruction."""
+        def changed(doc):
+            test = next(i for i in doc["instrs"] if i["opKey"] == "G_IS_FPCLASS:96")
+            test["opKey"] = "G_IS_FPCLASS:64"
+        self.forged("fminimum_np_other", "graph.old.json", changed)
+
+    def test_denormal_mode(self):
+        name = "fmaximum_drop"
+        texts = [in_environment("f32_flush", side, name) for side in self.cases[name][1:3]]
+        rows, (again,) = run_legal(self.root / "flush", texts)
+        self.assertEqual((rows[name]["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2)
+        self.assertTrue(rows[name]["reason"].startswith("fp-flags: nsz with a denormal mode"))
 
 
 def field(lines):

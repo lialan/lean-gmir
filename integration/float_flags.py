@@ -10,7 +10,8 @@ A VALUE flag is a condition of its own instruction:
     nnan, ninf   poison if an operand or the result is a NaN, or an infinity. For G_SELECT only the result counts
     nneg         on G_UITOFP: poison if the operand is negative
     nsz          each operand that is a zero can have the other sign: `FP_FLIP`, one choice for each execution of the
-                 instruction. For G_SITOFP and G_UITOFP it is the sign of a zero result
+                 instruction. For G_SITOFP and G_UITOFP it is the sign of a zero result. For IEEE 2019 extrema
+                 only a pair of zeros permits another ordering, selected once by FP_PICK
 
 The poison is `nuw G_ADD bad, bad` on `i1`, and a G_SELECT with it as the condition (`guard_select` in GMIR/FPGuard.lean).
 
@@ -65,18 +66,20 @@ FLIP, HOLE, PICK, OTHER = "FP_FLIP", "FP_HOLE", "FP_PICK", "FP_REWRITE"
 INTEGERS = ("G_SITOFP", "G_UITOFP")
 SIMPLE = ("G_FADD", "G_FSUB", "G_FMUL")
 ARITHMETIC = (*SIMPLE, "G_FDIV", "G_FSQRT", "G_FMA", "G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", "G_FNEG", "G_FABS")
-EXTREMA = ("G_FMINNUM", "G_FMAXNUM", "G_FMINNUM_IEEE", "G_FMAXNUM_IEEE", "G_FMINIMUM", "G_FMAXIMUM",
-           "G_FMINIMUMNUM", "G_FMAXIMUMNUM")
+# Class of the other zero in a tie (+0 for minimum, -0 for maximum).
+OTHER_ZERO = {"G_FMINIMUM": 64, "G_FMAXIMUM": 32, "G_FMINIMUMNUM": 64, "G_FMAXIMUMNUM": 32}
+LEGACY_EXTREMA = ("G_FMINNUM", "G_FMAXNUM", "G_FMINNUM_IEEE", "G_FMAXNUM_IEEE")
+EXTREMA = (*LEGACY_EXTREMA, *OTHER_ZERO)
 # The flags with a stated meaning. A pair that is not here is a gap:
-# - `nsz` on a minimum or maximum has a text of its own: two zeros of one sign keep the sign.
+# - G_FMINNUM/G_FMAXNUM have conflicting specifications. The _IEEE forms have no matching LangRef intrinsic.
 # - `nsz` on G_SELECT: one text names the operands and another one only the result.
 # - `nsz` on G_FCOPYSIGN: the text does not say if the sign operand is an operand in this sense.
 # - G_FMAD has an intermediate result, and no text says if a value flag applies to it.
 # - `reassoc` on G_FCMP: the text says that it has an effect, and it does not say which one.
 LEGAL = {
     **dict.fromkeys(ROUNDING, ("nnan", "ninf", "nsz")),
-    **{k: ("nnan", "ninf", "nsz", *REWRITE) for k in ARITHMETIC},
-    **{k: ("nnan", "ninf", *REWRITE) for k in (*EXTREMA, "G_FCOPYSIGN", "G_SELECT")},
+    **{k: ("nnan", "ninf", "nsz", *REWRITE) for k in (*ARITHMETIC, *OTHER_ZERO)},
+    **{k: ("nnan", "ninf", *REWRITE) for k in (*LEGACY_EXTREMA, "G_FCOPYSIGN", "G_SELECT")},
     "G_FCMP": ("nnan", "ninf", "nsz", "contract", "arcp", "afn"),
     "G_SITOFP": ("nnan", "ninf", "nsz", *REWRITE),
     "G_UITOFP": ("nnan", "ninf", "nsz", "nneg", *REWRITE),
@@ -300,8 +303,8 @@ class Flags:
         return any(self.value(ins, r) in self.changed for r in ins["reads"])
 
     def chooses(self, ins):
-        """Two calculations with equal operands can have two results. With `nnan` a NaN is poison, so its bits are no choice. A minimum or
-        maximum can also choose between two zeros, and `nsz` gives a zero a free sign."""
+        """Two calculations with equal operands can have two results. With `nnan` a NaN is poison, so its bits are no choice.
+        A minimum or maximum can still choose between two zeros."""
         key = name_of(ins)
         if self.has(ins, "nsz") or key in EXTREMA:
             return True
@@ -449,11 +452,13 @@ class Expansion:
         if signs and owner.moded():
             raise Gap("fp-flags: nsz with a denormal mode that is not the default one")
         values, tested = reads, originals
-        if signs and key not in INTEGERS:
+        if signs and key not in INTEGERS and key not in OTHER_ZERO:
             values = [self.flip(r) for r in reads]
         value = self.operation(values)
         if signs and key in INTEGERS:
             value = self.flip(value)
+        elif signs and key in OTHER_ZERO:
+            value = self.extreme(key, reads, value)
         # The value without a rewrite of this instruction or of an earlier one.
         same = originals == reads
         if same:
@@ -489,6 +494,18 @@ class Expansion:
             self.steps[-1] = dict(self.steps[-1], id=ins["id"])     # Without a copy, a proof knows the value of a constant result.
         else:
             self.step("COPY", self.type, value, name=ins["id"])
+
+    def extreme(self, key, reads, ordered):
+        """Keep the ordinary arm available for every input, including NaNs and poison."""
+        if len(reads) != 2:
+            raise Gap("fp-flags: form of " + key)
+        x, y = reads
+        # Mask 96 accepts either zero. With equal signs the two arms return identical bits.
+        both = self.plain("G_AND", FLAG, self.step("G_IS_FPCLASS 96", FLAG, x), self.step("G_IS_FPCLASS 96", FLAG, y))
+        prefer_x = self.step(f"G_IS_FPCLASS {OTHER_ZERO[key]}", FLAG, x)
+        other = self.step("G_SELECT", self.type, prefer_x, x, y)
+        alternate = self.step("G_SELECT", self.type, both, other, ordered)
+        return self.step("G_SELECT", self.type, self.choice(FLAG, PICK), alternate, ordered)
 
     def flip(self, read):
         ty = self.owner.declared.get(node(read), read["type"])

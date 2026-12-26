@@ -45,6 +45,36 @@ example : (sum true [(32, 6)]).refutes same zeros 1 [[]] = false := by decide +k
 theorem two_signs : (sum true [(32, 6), (32, 6)]).Refuted (one [] [(32, 0), (32, 1)]) :=
   FPProgram.refuted_of_refutes (z := zeros) (fuel := 1) (coins := [[]]) (by decide +kernel)
 
+/-- The class tests and selects emitted by Expansion.extreme. The ordinary value includes the
+    original NaN choice. The pick is made once, before any uses of the destination. -/
+def extremeChoice (f : FPFormat) (max pick : Bool) (x y : Nat) (ordered : Value f.width) : Value f.width :=
+  let test (mask v : Nat) : Value 1 := .val (BitVec.ofBool (f.classBit v &&& mask != 0))
+  let both := band (test 96 x) (test 96 y)
+  let other := choose (test (if max then 32 else 64) x) (.val (BitVec.ofNat _ x)) (.val (BitVec.ofNat _ y))
+  choose (.val (BitVec.ofBool pick)) (choose both other ordered) ordered
+
+/-- A single zero, a nonzero or a NaN preserves the entire ordered computation. -/
+theorem extreme_other (f : FPFormat) (max pick : Bool) (x y : Nat) (ordered : Value f.width)
+    (h : (f.isZero x && f.isZero y) = false) : extremeChoice f max pick x y ordered = ordered := by
+  have off (v : Nat) (nz : f.isZero v = false) : (f.classBit v &&& 96 != 0) = false := by
+    unfold FPFormat.isZero at nz
+    unfold FPFormat.classBit
+    dsimp only
+    repeat' split
+    all_goals first | rfl | simp_all
+  dsimp only [extremeChoice]
+  cases a : f.isZero x with
+  | false => rw [off x a]; cases (f.classBit y &&& 96 != 0) <;> cases pick <;> rfl
+  | true =>
+    have b : f.isZero y = false := by simpa [a] using h
+    rw [off y b]; cases (f.classBit x &&& 96 != 0) <;> cases pick <;> rfl
+
+/-- Both signs in both positions, including equal signs. The two picks give exactly the
+    ordered and reverse-ordered operands of the ordinary number comparison. -/
+theorem extreme_zeros : ∀ f ∈ FPFormat.all, ∀ max pick : Bool, ∀ x ∈ [0, f.zero 1], ∀ y ∈ [0, f.zero 1],
+    extremeChoice f max pick x y (.val (BitVec.ofNat _ (f.pick max x y))) =
+      .val (BitVec.ofNat _ (f.pick (max != pick) x y)) := by decide +kernel
+
 /-! ## 29C11 to 29C15: a licence -/
 
 def licence (flags : List FPPermit) : Licence := ⟨"G_FADD", flags⟩
@@ -141,6 +171,6 @@ run_cmd do
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do throwError "{name}: unexpected axiom {ax}"
   -- A lost theorem is an error.
-  unless (names.length, RegionFastMathTest.library.length) = (8, 28) do
+  unless (names.length, RegionFastMathTest.library.length) = (10, 28) do
     throwError "{names.length} theorems here and {RegionFastMathTest.library.length} in the library"
   IO.println s!"{names.length} theorems here, {RegionFastMathTest.library.length} in the library"

@@ -127,6 +127,8 @@ class Meaning(unittest.TestCase):
             return (QUIET if flag == "nnan" else PINF,) + (ONE,) * (n - 1)
         if key == "G_FDIV":
             return ZERO, ONE
+        if key in float_flags.EXTREMA:
+            return ZERO, MINUS
         if key == "G_FCOPYSIGN":
             return ONE, MINUS
         return (ZERO,) * n
@@ -147,6 +149,8 @@ class Meaning(unittest.TestCase):
         out = FORMS[key][2]
         results = plain(*xs)
         if flag == "nsz":
+            if key in float_flags.EXTREMA:
+                return set(xs) if set(xs) <= {ZERO, MINUS} else results
             if FORMS[key][1] == "i":
                 return results | ({r ^ 0x8000 for r in results if r & 0x7FFF == 0})
             return set().union(*(plain(*y) for y in self.flips(key, xs)))

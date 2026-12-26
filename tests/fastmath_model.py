@@ -5,7 +5,7 @@ LangRef.md at the model pin:
 
     nnan, ninf   "If an argument is a nan [+/-Inf], or the result would be a nan [+/-Inf], it produces a poison value instead". A
                  G_SELECT and a conversion of an integer have a result only, and a comparison has arguments only
-    nsz          "treat the sign of a zero argument or zero result as insignificant"
+    nsz          ordinary zero operands can change sign. IEEE 2019 extrema may choose either operand only for a zero pair
     nneg         poison for a negative operand of G_UITOFP
     contract     a product and a sum with the flag are one fused operation
     reassoc      the operands of a chain of sums, or of products, in each order and with each grouping. Each link has the flag. A
@@ -205,6 +205,15 @@ class Function:
                 return [(POISON, POISON)]
             (x, z), = one(lambda v: model.integral(code, op, ty, source, v))
             return tested(flips(ty, x, z))
+        if "nsz" in flags and op.startswith(("G_FMIN", "G_FMAX")):
+            assert op in ("G_FMINIMUM", "G_FMAXIMUM", "G_FMINIMUMNUM", "G_FMAXIMUMNUM")
+
+            def extreme(values):
+                if all(bit(ty, x) in (5, 6) for x in values):
+                    return list(dict.fromkeys(values))
+                return number(op, ty, values, target)
+
+            return tested(twice([[(x, z)] for x, z in zip(xs, originals)], extreme), (ty, originals))
         # An operation on numbers of one format.
         pairs = tested(twice([flips(ty, x, z) for x, z in zip(xs, originals)], lambda v: number(op, ty, v, target)), (ty, originals))
         return pairs + self.rewritten(i, regs, target, pairs)

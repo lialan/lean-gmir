@@ -16,7 +16,8 @@ of the claim and of the evidence. No flag is dropped to get a verdict.
 | --- | --- | --- |
 | `nnan`, `ninf` | Poison if an operand or the result is a NaN, or an infinity. For `G_SELECT` only the result counts | A class test, and a `G_SELECT` with a condition that is poison (`guard_select`) |
 | `nneg` on `G_UITOFP` | Poison if the operand is negative | A comparison, and the same `G_SELECT` |
-| `nsz` | Each operand that is a zero can have the other sign | `FP_FLIP`: one choice for each execution of the instruction (`flipRun`) |
+| Ordinary arithmetic with `nsz` | Each zero operand may change sign. For `G_SITOFP` and `G_UITOFP` the permission applies to a zero result | `FP_FLIP` (`flipRun`) |
+| IEEE 754-2019 extrema with `nsz` | Opposite zeros permit either operand. Equal zeros retain their sign | One `FP_PICK` selects the ordering for this execution |
 | `contract` | `a * b + c`, `a * b - c` and `c - a * b` with one rounding | The rewritten form, and `FP_PICK` |
 | `reassoc` | `(a + b) + c` as `a + (b + c)` and as `b + (a + c)`. The same for products | The rewritten form, and `FP_PICK` |
 | `arcp` | `a / b` as `a * (1 / b)`, `a / (b / c)` as `a * (c / b)`, and the other direction of both | The rewritten form, and `FP_PICK` |
@@ -48,6 +49,29 @@ A second calculation occurs only if a rewrite can change an operand.
 
 In another denormal mode, arithmetic, `G_FPEXT`, `G_FPTRUNC` and a minimum or maximum operation can also replace a subnormal number by a zero. This
 is a choice too, with and without `nnan`. The readings of `bf16` and of `G_FMINNUM` are constants of `FPEnv` and no choices.
+
+### Signed zeros in extrema
+
+The [pinned LangRef](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/docs/LangRef.md#L17931-L17944)
+specifies an exception to the ordinary `nsz` rule.
+The matching [GenericOpcodes.td definitions](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/include/llvm/Target/GenericOpcodes.td#L915-L991)
+are `G_FMINIMUM` and `G_FMAXIMUM` (propagate a NaN) and `G_FMINIMUMNUM` and `G_FMAXIMUMNUM`
+(return the number for one NaN, including a signaling NaN).
+Both NaNs still give a NaN. Without the flag, −0 orders below +0.
+
+`Expansion.extreme` keeps the [ordinary Lean operation](../../GMIR/FPExtreme.lean) on the original operands.
+One arm returns that result. The other returns it too unless both operands match the zero class mask 96.
+In that case it prefers +0 for minimum or −0 for maximum, selecting an actual operand.
+This preserves single zeros, infinities and NaN choices. Poison propagates through the operation and the class tests.
+All consumers read one SSA result. Separate executions have independent choices.
+Removing `nsz` therefore refines the flagged operation. Adding it can change the observed bits for opposite zeros.
+
+The production importer accepts the existing scalar formats (`f16`, `bf16`, `f32`, `f64`) and applies the same rule to
+each supported scalarized lane. It requires the default IEEE denormal modes for both the base and `f32` pairs.
+The existing format, environment, undefined operand, rewrite and memory restrictions still apply.
+In particular, the memory path refuses `FP_PICK`.
+The [Lean checks](../../tests/RegionFastMath.lean) cover both orderings and the general case outside a zero pair.
+[`ExtremeNSZ`](../../tests/test_fastmath.py) checks whole functions, the compiler inputs and strict replay separately from the frozen ledger.
 
 ### Rewrites without a rule
 
@@ -177,7 +201,9 @@ These forms have no meaning, and the reason starts with `fp-flags`:
 | Form | Cause |
 | --- | --- |
 | `reassoc` on `G_FCMP` | The pin says that the flag has an effect, and it does not say which one |
-| `nsz` on a minimum, a maximum, `G_SELECT` or `G_FCOPYSIGN` | The pin has a different text, or two texts |
+| `nsz` on `G_FMINNUM`, `G_FMAXNUM` | The sources disagree about zero ordering and signaling NaNs. See [open points](fused.md#open-points-of-the-pin) |
+| `nsz` on `G_FMINNUM_IEEE`, `G_FMAXNUM_IEEE` | No matching LangRef intrinsic specifies this combination of signaling NaN and zero rules |
+| `nsz` on `G_SELECT` or `G_FCOPYSIGN` | The operand and result permissions are ambiguous |
 | `nnan`, `ninf` or `nsz` on `G_FMAD` | No text says if the flag applies to the intermediate result |
 | `nofpexcept`, and each unknown word | It is no flag of LangRef.md |
 | `nnan` or `ninf` on a value that a rewrite can change, if the value comes from a load, from a PHI or a location, from a selection by a test of such a value, or from a minimum or maximum without `nnan` | There is no second calculation of the original value |
