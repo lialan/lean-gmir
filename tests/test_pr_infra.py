@@ -529,3 +529,147 @@ class ReferenceSource(unittest.TestCase):
         for bad in ("call void @g()", "unreachable", "br label %x", "ret i32 %x", "%x = freeze i32 %x"):
             with self.assertRaises(gisel.Unsupported):
                 self.rewrite(self.source.replace(" ret", " " + bad + "\n ret"))
+
+
+class LocalReview(unittest.TestCase):
+    command = b"; RUN: llc -mtriple=aarch64 -global-isel -stop-before=legalizer %s\n"
+    source = command + b"define void @f() { ret void }\n"
+
+    def setUp(self):
+        from types import SimpleNamespace
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.args = SimpleNamespace(command="review", base_llc=Path(__file__), head_llc=Path(__file__),
+                                    output=self.root/"out", diff_only=True, llc=Path(__file__), sources=[])
+        batch = self.enterContext(patch.object(gisel, "region_batch")).return_value
+        batch.answers = {}
+        batch.totals.return_value = {}
+        batch.directory = self.args.output
+        self.compile = self.enterContext(patch.object(gisel, "compile_side", return_value=(
+            dict(triple="aarch64", layout="e"), {})))
+
+    def review(self, *files):
+        import json
+        for i, data in enumerate(files):
+            path = self.root/(str(i) + (".mir" if self.args.command == "pass" else ".ll"))
+            if data is not None:
+                path.write_bytes(data)
+            self.args.sources.append(str(path))
+        result = gisel.review(self.args)
+        saved = json.loads((self.args.output/"report.json").read_bytes())
+        self.assertEqual(result["summary"], saved["summary"])
+        return saved
+
+    def test_p115_missing_local_file(self):
+        data = self.review(None, self.source)
+        self.assertEqual(data["counts"], {"TOOL_ERROR": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertEqual(data["runs"][1]["test"], 1)
+
+    def test_p116_github_contents_failure(self):
+        files = [dict(FILE, filename="llvm/test/CodeGen/" + x + ".ll") for x in ("f", "g")]
+        self.args.sources = ["22"]
+        header = dict(PR, changed_files=2)
+        responses = [header, files, header, subprocess.TimeoutExpired("gh", 60), self.source]
+        with patch.object(gisel, "github", side_effect=responses):
+            data = self.review()
+        self.assertEqual(data["counts"], {"TOOL_ERROR": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertEqual(data["tests"][0]["name"], files[0]["filename"])
+
+    def test_p117_invalid_encoding(self):
+        data = self.review(b"; comment \xff", self.source)
+        self.assertEqual(data["counts"], {"INVALID_INPUT": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertEqual(data["summary"]["invalid"], 1)
+
+    def test_p118_utf8_signature(self):
+        data = self.review(b"\xef\xbb\xbf" + self.source)
+        self.assertEqual(self.compile.call_count, 2)
+        self.assertEqual(data["runs"][0]["cut"], "legalizer")
+
+    def test_p119_forward_invalid_name(self):
+        self.args.command = "pass"
+        with patch("region_capture.compiler_identity", return_value={}):
+            report = self.review(MIR.replace("name: identity", "name: 'bad name'").encode(), MIR.encode())
+        self.assertEqual(report["counts"], {"INVALID_INPUT": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertEqual(self.compile.call_count, 2)
+
+    def test_p120_review_expected_failure(self):
+        negative = self.command.replace(b"llc", b"not --crash llc")
+        report = self.review(negative + self.source)
+        self.assertEqual(report["counts"], {"SKIPPED": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertEqual(self.compile.call_count, 2)
+
+    def test_p121_damaged_snapshot(self):
+        self.compile.side_effect = [ValueError("duplicate MachineFunction"), self.compile.return_value,
+                                    self.compile.return_value, self.compile.return_value]
+        report = self.review(self.source, self.source)
+        self.assertEqual(report["counts"], {"UNSUPPORTED": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertIn("duplicate MachineFunction", report["runs"][0]["base"]["error"])
+
+    def test_p122_validation_scope(self):
+        self.args.diff_only = False
+        source = self.source.replace(b"stop-before=legalizer", b"stop-after=ir-translator")
+        self.compile.side_effect = [(dict(error="failed"), {}),
+                                    (dict(dump="head.mir"), {"f": ["bb.0:"]})]
+        with patch.object(gisel, "snapshot", side_effect=[("", dict(triple="arm", layout="e")),
+                                                           ("", dict(triple="x86", layout="e"))]):
+            data = self.review(source)
+        self.assertEqual(data["validationCounts"], {"UNSUPPORTED": 1})
+        self.assertEqual(data["summary"]["unsupported"], 1)
+
+    def test_p123_failure_in_validation_source(self):
+        self.args.diff_only = False
+        source = self.source.replace(b"stop-before=legalizer", b"stop-after=ir-translator")
+        self.compile.side_effect = [(dict(error="failed"), {}), (dict(dump="head.mir"), {"f": ["bb.0:"]})]
+        with patch.object(gisel, "snapshot", return_value=("", dict(triple="aarch64", layout="e"))):
+            data = self.review(source + b"define void @f() { ret void }\n")
+        self.assertIn("duplicate", data["runs"][0]["validationError"])
+        self.assertEqual(data["counts"], {"COMPILATION_FAILURE": 1})
+
+    def test_p124_resource_limit_classification(self):
+        self.args.command = "pass"
+        self.compile.return_value = (dict(error="limit outputBytes", status="CAPTURE_LIMIT"), {})
+        with patch("region_capture.compiler_identity", return_value={}):
+            data = self.review(MIR.encode())
+        self.assertEqual(data["counts"], {"CAPTURE_LIMIT": 1})
+        self.assertEqual(data["summary"]["errors"], 0)
+
+    def test_p125_tool_error_diagnostic(self):
+        self.compile.return_value = (dict(error="timeout", status="TOOL_ERROR"), {})
+        data = self.review(self.source)
+        self.assertEqual(data["counts"], {"TOOL_ERROR": 1})
+        self.assertIn("timeout", data["runs"][0]["reason"])
+
+
+class CompilerDiagnostics(unittest.TestCase):
+    def compile(self, event):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(gisel.subprocess, "run") as run:
+            if isinstance(event, Exception):
+                run.side_effect = event
+            else:
+                run.return_value = event
+            return gisel.compile_side("llc", [], Path(tmp)/"input.ll", "legalizer", Path(tmp)/"dump.mir")[0]
+
+    def test_p126_missing_compiler(self):
+        info = self.compile(FileNotFoundError("no llc"))
+        self.assertEqual(info["status"], "TOOL_ERROR")
+
+    def test_p127_incomplete_dump_reference(self):
+        info = self.compile(subprocess.TimeoutExpired("llc", 30))
+        self.assertNotIn("dump", info)
+        self.assertEqual(info["error"], "timeout")
+
+    def test_p128_signal_diagnostic(self):
+        info = self.compile(subprocess.CompletedProcess([], -9, b"", b""))
+        self.assertEqual(info["status"], "TOOL_ERROR")
+        self.assertIn("9", info["error"])
+
+    def test_p129_empty_output(self):
+        info = self.compile(subprocess.CompletedProcess([], 0, b"", b""))
+        self.assertEqual(info["status"], "TOOL_ERROR")
+        self.assertIn("empty", info["error"])
+
+    def test_p130_non_utf8_compiler_output(self):
+        info = self.compile(subprocess.CompletedProcess([], 0, b"\xff", b""))
+        self.assertEqual(info["status"], "TOOL_ERROR")
+        self.assertIn("sha256", info)

@@ -82,7 +82,16 @@ def pr_files(number, report):
     return files
 
 
-def inputs(sources, report):
+def inputs(sources, report, *, recover=False):
+    def read(fetch, *args, **kwargs):
+        try:
+            return fetch(*args, **kwargs)
+        except (OSError, subprocess.SubprocessError) as exc:
+            if not recover:
+                raise
+            return exc
+
+
     if len(sources) == 1 and re.fullmatch("[1-9][0-9]*", sources[0]):
         files = pr_files(sources[0], report)
         head = report["head"]
@@ -90,16 +99,21 @@ def inputs(sources, report):
             name = item["filename"]
             if (item["status"] != "removed" and name.startswith("llvm/test/CodeGen/")
                     and name.endswith((".ll", ".mir"))):
-                yield name, github(f"contents/{quote(name)}?ref={head}", raw=True)
+                yield name, read(github, f"contents/{quote(name)}?ref={head}", raw=True)
     else:
         for name in sources:
             require(name.endswith((".ll", ".mir")), "expected PR number or .ll/.mir tests")
-            yield name, Path(name).read_bytes()
+            yield name, read(Path(name).read_bytes)
 
 
 def llc_tokens(line):
     # Parse only the compiler side. The FileCheck options have their own parser.
     return shlex.split(line.partition("|")[0].replace("<", " < "))
+
+
+def expected_failure(command):
+    tokens = llc_tokens(command)
+    return tokens[:2] == ["not", "llc"] or tokens[:3] == ["not", "--crash", "llc"]
 
 
 def runs(text, mir=False, *, filecheck=False):
@@ -516,14 +530,16 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
     if isolated:
         from compilers import invocation
         argv = invocation(binary, path, argv[1:-1])
-    info = dict(argv=argv, dump=dest.name)
+    info = dict(argv=argv)
     if forward:
         from region_capture import CaptureLimit, run_llc
         log = dest.with_suffix(".err")
         try:
             code = run_llc(argv, dest, log, cwd=path.parent)
         except CaptureLimit as exc:
-            return dict(info, error="timeout" if str(exc) == "wallSeconds" else "limit " + str(exc)), {}
+            if str(exc) == "wallSeconds":
+                return dict(info, status="TOOL_ERROR", error="timeout"), {}
+            return dict(info, status="CAPTURE_LIMIT", error="limit " + str(exc)), {}
         errors, output = log.read_bytes()[:1 << 16], dest.read_bytes()
         log.unlink()
     else:
@@ -532,15 +548,20 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
         except subprocess.TimeoutExpired:
             return dict(info, error="timeout", status="TOOL_ERROR"), {}
         except OSError as exc:
-            if not isolated:
-                raise
             return dict(info, error=str(exc), status="TOOL_ERROR"), {}
         code, errors, output = proc.returncode, proc.stderr, proc.stdout
         dest.write_bytes(output)
-    info.update(sha256=sha(dest), exit=code)
+    info.update(dump=dest.name, sha256=sha(dest), exit=code)
+    if code < 0:
+        return dict(info, error=f"llc terminated by signal {-code}", status="TOOL_ERROR"), {}
     if code or b"not a recognized" in errors:
         return dict(info, error=errors[:1024].decode(errors="replace") or "llc failed"), {}
-    text = output.decode()
+    if not output.strip():
+        return dict(info, error="empty llc output", status="TOOL_ERROR"), {}
+    try:
+        text = output.decode()
+    except UnicodeDecodeError as exc:
+        return dict(info, error=str(exc), status="TOOL_ERROR"), {}
     info.update(target_fields(text))
     info["littleEndian"] = byte_order(info["layout"])
     if forward:
@@ -694,9 +715,10 @@ def snapshot(path):
                       **target_fields(text))
 
 
-def validate_functions(ir, target, bodies, batch):
+def validate_functions(ir, target, bodies, batch, *, source=None):
     from ir import definitions, fold_insert_extract, reference
-    source = definitions(ir)
+    if source is None:
+        source = definitions(ir)
     results = {}
     for name in sorted(source.keys() | bodies.keys()):
         if name not in source or not bodies.get(name):
@@ -932,21 +954,36 @@ def review(args):
     if forward:
         from region_capture import CaptureLimit, check_names, compiler_identity
         batch.compiler = compiler_identity(args.llc.resolve())
-    for i,(name,data) in enumerate(inputs(args.sources, report)):
+    def diagnostic(index, status, reason, **fields):
+        counts[status] += 1
+        report["runs"].append(dict(test=index, status=status, reason=reason, **fields))
+
+    for i, (name, data) in enumerate(inputs(args.sources, report, recover=True)):
+        if isinstance(data, Exception):
+            report["tests"].append(dict(name=name))
+            diagnostic(i, "TOOL_ERROR", str(data), stage="input")
+            continue
         mir = name.endswith(".mir")
         path = directory/f"test-{i}{Path(name).suffix}"
         path.write_bytes(data)
-        text = data.decode()
         report["tests"].append(dict(name=name, file=path.name, sha256=sha(path)))
+        try:
+            text = data.decode("utf-8-sig")
+            if forward:
+                check_names(text)
+        except (UnicodeDecodeError, Invalid) as exc:
+            diagnostic(i, "INVALID_INPUT", str(exc), stage="input")
+            continue
         commands = [] if forward and not mir else [explicit] if explicit else list(runs(text, mir))
-        if forward:
-            check_names(text)
         if not commands:
             counts["NO_COMPARABLE_GMIR"] += 1
             reason = "expected a MIR pass test" if forward and not mir else "no RUN"
             report["runs"].append(dict(test=i, status="NO_COMPARABLE_GMIR", reason=reason))
         for line in commands:
             try:
+                if expected_failure(line):
+                    diagnostic(i, "SKIPPED", "expected llc failure, diagnostic not checked", run=line)
+                    continue
                 flags = options(line, mir)
             except ValueError as exc:
                 counts["UNSUPPORTED"] += 1
@@ -960,17 +997,29 @@ def review(args):
                 for side, binary in builds.items():
                     stage = "-run-pass=none" if forward and side == "base" else cut
                     argv = [stage if flag == cut else flag for flag in flags]
-                    run[side], sides[side] = compile_side(
-                        binary, argv, path, stage, directory/f"{index}-{side}.mir", forward=forward)
+                    try:
+                        run[side], sides[side] = compile_side(
+                            binary, argv, path, stage, directory/f"{index}-{side}.mir", forward=forward)
+                    except ValueError as exc:
+                        run[side], sides[side] = dict(error=str(exc), status="UNSUPPORTED"), {}
                 if cut == "ir-translator" and sides["head"] and not args.diff_only:
-                    _, target = snapshot(directory/run["head"]["dump"])
-                    _, source = snapshot(path)
-                    if all(not source[k] or source[k] == target[k] for k in ("triple", "layout")):
-                        run["validation"] = validate_functions(text, target, sides["head"], batch)
+                    from ir import definitions
+                    try:
+                        _, target = snapshot(directory/run["head"]["dump"])
+                        _, source = snapshot(path)
+                        require(all(not source[k] or source[k] == target[k] for k in ("triple", "layout")),
+                                "incompatible IR and MIR targets")
+                        index_ir = definitions(text)
+                    except ValueError as exc:
+                        run["validationError"] = str(exc)
                     else:
-                        run["validationError"] = "incompatible IR and MIR targets"
-                if any("error" in run[k] for k in builds):
-                    run["status"] = "COMPILATION_FAILURE"
+                        run["validation"] = validate_functions(text, target, sides["head"], batch, source=index_ir)
+                failed = {side: run[side] for side in builds if "error" in run[side]}
+                if failed:
+                    statuses = {info.get("status", "COMPILATION_FAILURE") for info in failed.values()}
+                    run["status"] = next(s for s in ("TOOL_ERROR", "COMPILATION_FAILURE", "CAPTURE_LIMIT",
+                                                     "UNSUPPORTED") if s in statuses)
+                    run["reason"] = "; ".join(f"{side}: {info['error']}" for side, info in failed.items())
                 elif any(run["base"][k] != run["head"][k] for k in ("triple", "layout")):
                     run.update(status="UNSUPPORTED", reason="incompatible compiler targets")
                 elif not any(sides.values()):
@@ -998,9 +1047,13 @@ def review(args):
         counts["NO_COMPARABLE_GMIR"] += 1
     validation = Counter(item["status"] for run in report["runs"]
                          for item in run.get("validation", {}).values())
+    validation.update("UNSUPPORTED" for run in report["runs"] if "validationError" in run)
     if forward:
         report["forwardOnly"] = True
     report.update(counts=dict(counts), validationCounts=dict(validation))
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return dict(output=str(directory), counts=dict(counts), validationCounts=dict(validation),
-                uniqueDirections=len(cache), summary=report["summary"])
+    result = dict(output=str(directory), counts=dict(counts), validationCounts=dict(validation),
+                  uniqueDirections=len(cache), summary=report["summary"])
+    if counts["TOOL_ERROR"] or counts["INVALID_INPUT"]:
+        result["status"] = "TOOL_ERROR" if counts["TOOL_ERROR"] else "INVALID_INPUT"
+    return result

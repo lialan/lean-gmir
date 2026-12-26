@@ -395,8 +395,7 @@ def analyze(report, file, path, text, changed, *, fresh=()):
         try:
             # An expected diagnostic has no successful output to compare.
             # Never strip the wrapper and run the failing command as a proof.
-            tokens = gisel.llc_tokens(command)
-            if tokens[:2] == ["not", "llc"] or tokens[:3] == ["not", "--crash", "llc"]:
+            if gisel.expected_failure(command):
                 report["runs"].append(dict(run, status="SKIPPED", source="negative LLVM test",
                                            reason="expected llc failure, diagnostic not checked"))
                 continue
