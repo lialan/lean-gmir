@@ -317,10 +317,38 @@ def control_option(key, value, seen):
     return True
 
 
-# After these cuts the MIR must still be generic and unbanked.
-PRE_LEGALIZER = {"after-localizer", "after-aarch64-prelegalizer-combiner",
-                 "after-riscv-prelegalizer-combiner"}
-POST_LEGALIZER = {"after-aarch64-postlegalizer-combiner"}
+# Both boundaries of each pass have the same legalization state.
+# RegBankSelect and later stages are not generic unbanked endpoints.
+PRE_LEGALIZER = {
+    "localizer", "aarch64-prelegalizer-combiner", "aarch64-O0-prelegalizer-combiner",
+    "riscv-prelegalizer-combiner", "riscv-O0-prelegalizer-combiner", "amdgpu-prelegalizer-combiner",
+    "x86-prelegalizer-combiner", "mips-prelegalizer-combiner",
+}
+POST_LEGALIZER = {
+    "aarch64-postlegalizer-combiner", "aarch64-postlegalizer-lowering", "amdgpu-postlegalizer-combiner",
+    "amdgpu-global-isel-divergence-lowering", "riscv-postlegalizer-combiner",
+    "X86-postlegalizer-combiner", "mips-postlegalizer-combiner",
+}
+
+
+def ir_backend(arch):
+    """Map LLVM triple spellings to build targets, preserving the original compiler arguments."""
+    if arch in ("aarch64", "arm64", "arm64ec", "arm64e", "arm64_32", "aarch64_32",
+                "aarch64_be", "arm64eb", "aarch64_lfi"):
+        return "AArch64"
+    if arch in ("riscv32", "riscv64"):
+        return "RISCV"
+    if arch in ("x86_64", "amd64", "x86_64h", "x86_64_lfi") or re.fullmatch(r"i[3-9]86", arch):
+        return "X86"
+    if re.fullmatch(r"(?:arm|thumb)(?:eb)?(?:v[4-9][a-z0-9.]*)?", arch):
+        return "ARM"
+    if arch in ("mips", "mipsel", "mipseb", "mips64", "mips64el", "mips64eb",
+                "mipsallegrex", "mipsallegrexel", "mipsisa32r6", "mipsisa32r6el", "mipsr6", "mipsr6el",
+                "mipsisa64r6", "mipsisa64r6el", "mips64r6", "mips64r6el",
+                "mipsn32", "mipsn32el", "mipsn32r6", "mipsn32r6el"):
+        return "Mips"
+    if is_amdgpu(arch):
+        return "AMDGPU"
 
 
 # These new-PM forms describe the expected output only. Match the whole
@@ -566,7 +594,7 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                 simple = True
             else:
                 value = value or next(it, "")
-                require((key == "stop-after" and "after-" + value in PRE_LEGALIZER | POST_LEGALIZER)
+                require(value in PRE_LEGALIZER | POST_LEGALIZER
                         or (key, value) in {
                     ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
                     ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
@@ -666,16 +694,32 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
 def pass_hints(paths):
     stages = set()
     for path in paths:
+        if path in ("llvm/include/llvm/Target/GlobalISel/Combine.td",
+                    "llvm/utils/TableGen/GlobalISelCombinerEmitter.cpp"):
+            stages.update(("legalizer", "post"))
+            continue
         if not path.startswith(("llvm/lib/", "llvm/include/llvm/CodeGen/GlobalISel/")):
             continue
         name = Path(path).name.lower()
-        if "irtranslator" in name:
+        stem = Path(name).stem
+        if name in ("simemorylegalizer.cpp", "machinecombiner.cpp"):
+            continue
+        if "/GlobalISel/" in path and stem in ("utils", "cseinfo", "csemirbuilder", "machineirbuilder"):
+            stages.update(("ir-translator", "legalizer", "after-legalizer", "post"))
+        elif stem.endswith(("calllowering", "inlineasmlowering")):
+            stages.update(("ir-translator", "legalizer", "post"))
+        elif "/GlobalISel/" in path and stem == "localizer":
+            stages.add("legalizer")
+        elif ("/GlobalISel/" in path and stem == "loadstoreopt") or (
+                path.startswith("llvm/lib/Target/") and name.endswith("combine.td")):
+            stages.update(("legalizer", "post"))
+        elif "irtranslator" in name:
             stages.add("ir-translator")
         elif "prelegalizer" in name:
             stages.add("legalizer")
         elif "postlegalizer" in name:
             stages.add("post")
-        elif "legalizer" in name or name in ("legalizemutations.cpp", "legalizationartifactcombiner.h"):
+        elif "legalizer" in name or name in ("legalitypredicates.cpp", "legalizemutations.cpp", "legalizationartifactcombiner.h"):
             # The artifact combiner runs inside Legalizer, before the
             # independent post-legalizer combiner and register bank selection.
             stages.update(("legalizer", "after-legalizer"))
@@ -694,15 +738,19 @@ def ir_triple(args, text):
 
 def cuts(args, text, hints=()):
     for flag in args:
-        if flag.startswith("-stop-before="):
-            return [flag.split("=")[1]]
-        if flag.startswith("-stop-after="):
+        if flag.startswith(("-stop-before=", "-stop-after=")):
             stage = flag.partition("=")[2]
-            return [stage if stage == "ir-translator" else "after-" + stage]
+            if stage != "localizer" and stage in PRE_LEGALIZER | POST_LEGALIZER:
+                arch = ir_triple(args, text).partition("-")[0]
+                require(not arch or (ir_backend(arch) or "").lower() == stage.partition("-")[0].lower(),
+                        "pass boundary does not match target")
+            if flag.startswith("-stop-before=") or stage == "ir-translator":
+                return [stage]
+            return ["after-" + stage]
     if passes := [a for a in args if a.startswith("-run-pass=")]:
         return passes
     triple = ir_triple(args, text)
-    bank = "amdgpu-reg-bank-select" if triple.startswith(("amdgcn", "amdgpu")) else "reg-bank-select"
+    bank = "amdgpu-reg-bank-select" if is_amdgpu(triple.partition("-")[0]) else "reg-bank-select"
     if hints:
         return [bank if s == "post" else s for s in
                 ("ir-translator", "legalizer", "after-legalizer", "post") if s in hints]
@@ -924,7 +972,7 @@ def machine_functions(docs, cut, *, forward=False, banked=False):
         if forward:
             result[doc.name] = staged(lines, dict(properties=flags), cut)
         else:
-            early = cut in ("ir-translator", "legalizer") or cut in PRE_LEGALIZER
+            early = cut in ("ir-translator", "legalizer") or cut.removeprefix("after-") in PRE_LEGALIZER
             expected = dict(failedISel="false", selected="false", regBankSelected="false",
                             legalized="false" if early else "true")
             if cut == "dump" or cut.startswith(("-run-pass=", "-passes=")):
@@ -948,8 +996,10 @@ def sha(path):
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
     stop = []
     if not cut.startswith(("-run-pass=", "-passes=")) and not any(x.startswith("-stop-") for x in args):
-        after = {"ir-translator": "ir-translator", "after-legalizer": "legalizer"}
-        stop = ["-stop-after=" + after[cut] if cut in after else "-stop-before=" + cut]
+        if cut == "ir-translator" or cut.startswith("after-"):
+            stop = ["-stop-after=" + cut.removeprefix("after-")]
+        else:
+            stop = ["-stop-before=" + cut]
     argv = [str(binary), *args, *stop, "-o", "-", str(path)]
     if isolated:
         from compilers import invocation

@@ -515,25 +515,16 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             flags = gisel.options(command)
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
-            target = {"aarch64": "AArch64", "arm64": "AArch64", "arm64ec": "AArch64",
-                      "arm64e": "AArch64", "arm64_32": "AArch64",
-                      "riscv32": "RISCV",
-                      "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM",
-                      "mips": "Mips", "mipsel": "Mips", "mips64": "Mips", "mips64el": "Mips"}.get(arch)
-            if re.fullmatch(r"i[3-6]86", arch):
-                target = "X86"
-            elif re.fullmatch(r"(?:arm|thumb)(?:eb)?(?:v[4-9][a-z0-9.]*)?", arch):
-                target = "ARM"
-            elif gisel.is_amdgpu(arch):
-                target = "AMDGPU"
+            target = gisel.ir_backend(arch)
             require(target, "unsupported compiler target " + triple)
+            stages = gisel.cuts(flags, text, report["passHints"])
             try:
                 binaries = builds(report, target, path.parent)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 report["runs"].append(dict(run, target=target, stage="build",
                                            status="TOOL_ERROR", reason=str(exc)))
                 continue
-            for cut in gisel.cuts(flags, text, report["passHints"]):
+            for cut in stages:
                 row = dict(run, cut=cut, target=target)
                 try:
                     compare(row, path, flags, cut, names, binaries, report)
