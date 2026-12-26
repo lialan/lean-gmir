@@ -10,7 +10,7 @@ from . import _packing as packing
 def lower(graph, source):
     import region_graph     # Both read the families.
     import region_load
-    return region_load.lower(graph, **region_graph.lane_rules(source))
+    return region_load.lower(graph, source=source, **region_graph.lane_rules(source))
 
 
 FAMILY = Family(

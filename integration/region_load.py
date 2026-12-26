@@ -13,7 +13,7 @@ GMIR/MemoryVector.lean has its meaning. region_memory.py also reads the indexed 
 (GMIR/MemoryStore.lean).
 
 A form with a detail that this file does not know stays as it is. region_memory.py then names its gap. The text of the
-memory operand does not change. So an attribute, a flag or a second operand stays, and its gap too.
+memory operand after its type does not change. So an attribute, a flag or a second operand stays, and its gap too.
 
 A function without a memory effect does not change here. The family `loads` calls `lower`, before the families `pointers`
 and `vectors`. In a function with a memory effect, `lower` also gives each lane its value (`region_vector.lower`), because
@@ -91,8 +91,88 @@ def rewrite(doc, form, renamed=None):
         exits=[dict(x, observes=[dict(o, read=read(o["read"])) for o in x["observes"]]) for x in doc["exits"]])
 
 
-def lower(doc, little=None, index=region_vector.INDEX_WIDTH, pinned=True, truth=False):
+POINTER_VECTOR = re.compile(r"<([1-9][0-9]*) x p(0|[1-9][0-9]*)>")
+
+
+def payload_use(ins, ty, bits):
+    """Check the original type tie before giving the stored value its integer lanes."""
+    from region_graph import effects
+    reads, op = ins["reads"], ins["opKey"]
+    if ins["flags"] or ins["writes"] or reads[0]["type"] != ty:
+        return None
+    prefix = f"G_STORE :: (store ({ty})"
+    if op.startswith(prefix) and plain(ins) and not ins["defs"] and len(reads) == 2:
+        if region_pointer.space_of(reads[1]["type"]) is None:
+            return None
+        # Only the payload type changes. region_memory.access checks the full MMO and address.
+        op = f"G_STORE :: (store ({bits})" + op[len(prefix):]
+    elif (op == "G_BITCAST" and len(reads) == len(ins["defs"]) == 1
+          and ins["effects"] == effects(unknowns=["unmodeled-type"])):
+        # Each result lane comes from exactly one pointer. Cast.lower_sound covers
+        # the little-endian split, including poison on every piece of a poison lane.
+        out = ins["defs"][0]
+        shape = region_vector.shape(out)
+        if not shape or region_vector.lane_type(out) in region_vector.FLOATS or region_vector.shape(bits)[1] % shape[1]:
+            return None
+        if out == bits:
+            op = "COPY"
+    else:
+        return None
+    return dict(ins, opKey=op, reads=[dict(reads[0], type=bits), *reads[1:]])
+
+
+def pointer_payloads(doc, source):
+    """Only address bits from physical copies. A stored address grants no access to its object."""
+    from region_core.storage import units
+    from region_graph import architecture, embedded_target
+    target = embedded_target(source.text)[0]
+    spaces = region_pointer.spaces(architecture(source.text), target["layout"]) if target else {}
+    payloads = {}
+    for ins in doc["instrs"]:
+        if (ins["opKey"] != "COPY" or ins["effects"] or ins["flags"] or ins["writes"] or len(ins["defs"]) != 1
+                or len(ins["reads"]) != 1 or "loc" not in ins["reads"][0]):
+            continue
+        ty, read = ins["defs"][0], ins["reads"][0]
+        m = POINTER_VECTOR.fullmatch(ty)
+        if not m or int(m[2]) not in spaces or read["type"] != ty:
+            continue
+        width = spaces[int(m[2])][0]
+        bits = f"<{m[1]} x i{width}>"
+        if region_vector.shape(bits) and 32 * len(units(read["loc"]) or ()) == int(m[1]) * width:
+            payloads[ins["id"] + "#0"] = (ty, bits)
+    if not payloads:
+        return doc
+
+    # Retype the definition and all its uses together. PHIs and escapes stay opaque.
+    def tracked(read):
+        return read.get("def") in payloads
+
+    if any(tracked(t["value"]) for e in doc["edges"] for t in e["transfer"]) or any(
+            tracked(o["read"]) for x in doc["exits"] for o in x["observes"]):
+        return doc
+    rows = []
+    for ins in doc["instrs"]:
+        reads = ins["reads"]
+        if own := payloads.get(ins["id"] + "#0"):
+            ins = dict(ins, defs=[own[1]], reads=[dict(reads[0], type=own[1])])
+        elif any(tracked(w["value"]) for w in ins["writes"]) or any(map(tracked, reads[1:])):
+            return doc
+        elif reads and tracked(reads[0]):
+            ins = payload_use(ins, *payloads[reads[0]["def"]])
+            if ins is None:
+                return doc
+        rows.append(ins)
+    # The vector reader discharges the copy's type gap when it emits all the lanes.
+    gaps = [dict(u, detail=payloads[k][1]) if u["kind"] == "unmodeled-type" and (k := u["at"] + "#0") in payloads else u
+            for u in doc["unknowns"]]
+    return dict(doc, instrs=rows, unknowns=gaps)
+
+
+def lower(doc, little=None, index=region_vector.INDEX_WIDTH, pinned=True, truth=False, source=None):
     """The options are those of `region_vector.lower`, because the lanes of a function with memory get their values here."""
     if not any(ins["effects"] and ins["effects"]["events"] for ins in doc["instrs"]):
         return doc
+    if little and source and any(i["opKey"].startswith("G_STORE ") for i in doc["instrs"]) and any(
+            i["defs"] and POINTER_VECTOR.fullmatch(i["defs"][0]) for i in doc["instrs"]):
+        doc = pointer_payloads(doc, source)
     return region_vector.lower(rewrite(doc, indexed, "1"), index, little, pinned, truth)

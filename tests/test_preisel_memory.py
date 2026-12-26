@@ -72,6 +72,26 @@ def cases():
     return pairs
 
 
+def pointer_stores():
+    """The destination is global even when the stored addresses are private."""
+    def stores(ty, extra=(), align=2):
+        inputs = ["%0:_(p1) = COPY $vgpr0_vgpr1", f"%1:_({ty}) = COPY $vgpr2_vgpr3_vgpr4_vgpr5"]
+        old = [*inputs, f"G_STORE %1({ty}), %0(p1) :: (store ({ty}), align 2, addrspace 1)"]
+        reg = "%7" if extra else "%2"
+        new = [*inputs, f"%2:_(<4 x i32>) = G_BITCAST %1({ty})", *extra,
+               f"G_STORE {reg}(<4 x i32>), %0(p1) :: (store (<4 x i32>), align {align}, addrspace 1)"]
+        return old, new
+
+    swap = ["%3:_(i32), %4:_(i32), %5:_(i32), %6:_(i32) = G_UNMERGE_VALUES %2(<4 x i32>)",
+            "%7:_(<4 x i32>) = G_BUILD_VECTOR %4(i32), %3(i32), %5(i32), %6(i32)"]
+    return {
+        "private_bits": (*stores("<4 x p5>"), PROVED),
+        "split_addresses": (*stores("<2 x p1>"), PROVED),
+        "swapped_words": (*stores("<2 x p1>", swap), REFUTED),
+        "stronger_alignment": (*stores("<4 x p5>", align=4), REFUTED),
+    }
+
+
 def address_parts():
     # Pinned legalize-insert.mir, test_insert_p0_s32_offset0.
     start = ["%0:_(p0) = COPY $vgpr0_vgpr1"]
@@ -154,8 +174,29 @@ class Production(unittest.TestCase):
         self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", PROVED))
         self.assertIn("memory-interference:no-other-agent", answer["function"]["assumptions"])
 
+    def test_frozen_pointer_store(self):
+        """The Legalizer stores two flat addresses as four words through a global pointer."""
+        name = "test_store_global_v2p0_align1"
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+                   r["path"].endswith("legalize-store-global.mir"))
+        texts = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        for text in texts:
+            self.assertIsNone(legal_mir.errors(fx.LLC, text))
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "store", texts)
+        self.assertEqual(set(rows), {name})
+        self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
+        self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", PROVED))
+        self.assertEqual(answer["direction"], "new_refines_old")
+        self.assertEqual(answer["contractHash"], rows[name]["contractHash"])
+        self.assertCountEqual(answer["function"]["assumptions"], [
+            "memory-interference:no-other-agent", "memory-bytes:defined-or-poison", "entry:gmir-entry-v2"])
+        memory = answer["function"]["memory"]
+        self.assertEqual((memory["spaces"], memory["observed"], memory["premises"]), ([1], region_memory.OBSERVED, []))
+
     def test_functions(self):
-        memory = cases()
+        memory = cases() | pointer_stores()
         pairs = memory | masks() | address_parts()
         texts = [fx.module({name: pair[side] for name, pair in pairs.items()}) for side in (0, 1)]
         self.assertTrue(fx.LLC)
@@ -199,6 +240,31 @@ class Production(unittest.TestCase):
                 test_memory.Forged.seal(path)
                 with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "Lean rejected"):
                     region_replay.strict(path)
+
+            def swap_lanes(doc):
+                reads = next(i for i in doc["instrs"] if region_memory.is_access(i))["reads"]
+                reads[0], reads[1] = reads[1], reads[0]
+
+            path, = (root / "out/evidence").glob("*-private_bits")
+            edit(path, "graph.old.json", swap_lanes)
+            test_memory.Forged.seal(path)
+            with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "graph"):
+                region_replay.strict(path)
+
+    def test_pointer_store_boundaries(self):
+        lines = pointer_stores()["private_bits"][0]
+        text = fx.module({"store_bits": lines})
+        for bad, reason in (
+                (text.replace(fx.LAYOUT, fx.LAYOUT + "-ni:5"), "unmodeled-memory-operand"),
+                (text.replace("p5:32:32", "p5:64:64"), "unmodeled-memory-operand"),
+                (text.replace("store (<4 x p5>", "store (<4 x p3>"), "unmodeled-memory-operand"),
+                (text.replace("(store ", "(volatile store "), "volatile-effect"),
+                (text.replace("(store ", "(store release "), "atomic-effect"),
+                (text.replace("(store ", "(non-temporal store "), "unmodeled-memory-attribute")):
+            with self.subTest(reason=reason):
+                graph = region_graph.graph_of(bad, "store_bits", "old")
+                with self.assertRaisesRegex(region_memory.Unsupported, reason):
+                    region_memory.effects(graph.doc)
 
     def test_inbounds_split(self):
         captures = preisel.unpack(preisel.HERE / "captures.json.xz")
