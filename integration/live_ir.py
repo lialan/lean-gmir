@@ -9,13 +9,31 @@ from slices import OUTPUT, fresh_prefix
 from worker import require
 
 
+def definitions(text):
+    """Index supported IR definitions by name and one-based line range."""
+    result = {}
+    lines = gisel.yaml_breaks(text).split("\n")
+    active = None
+    for number, line in enumerate(lines, 1):
+        if re.match(r"\s*define\b", line):
+            m = re.match(r"define [^@]*@([-\w.]+)\(.*\)[^{]*\{", line)
+            require(m and active is None, "unsupported IR function header")
+            active, start = m[1], number
+            require(active not in result, "duplicate IR function")
+            # A one-line body has no separate closing line.
+            if not re.search(r"\}\s*$", line[m.end():].split(";", 1)[0]):
+                continue
+        elif active is None or not re.fullmatch(r"\s*\}\s*(?:;.*)?", line):
+            continue
+        result[active] = (range(start, number + 1), "\n".join(lines[start-1:number]))
+        active = None
+    require(active is None, "incomplete IR function")
+    return result
+
+
 def functions(text, changed):
-    names = {}
-    for m in re.finditer(r"^define [^\n@]*@([-\w.]+)\([^\n]*\)[^{\n]*\{(.*?)^}", text, re.M | re.S):
-        start = text.count("\n", 0, m.start()) + 1
-        if changed is None or not changed.isdisjoint(range(start, start + m[0].count("\n") + 1)):
-            require(m[1] not in names, "duplicate IR function")
-            names[m[1]] = m[0]
+    names = {name: body for name, (span, body) in definitions(text).items()
+             if changed is None or not changed.isdisjoint(span)}
     require(names, "no changed single-line IR function headers")
     return names
 

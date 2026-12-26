@@ -16,7 +16,7 @@ from compilers import REPO, git
 import gisel
 import live_ir
 from live_slices import aarch64_gpr, riscv_insert
-from mir import REGISTER, TYPE
+from mir import REGISTER, TYPE, bindings, shape
 from worker import digest, require
 
 
@@ -59,8 +59,23 @@ def file_changes(item, text):
     return added, lines, old
 
 
-def changed_lines(item, text):
-    return None if item["status"] == "added" else file_changes(item, text)[0]
+def changed_lines(item, text, *, removed=None):
+    """Select head IR lines, carrying old-only changes by function identity."""
+    if item["status"] == "added":
+        return None
+    added, _, old = file_changes(item, text)
+    deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
+    if deleted:
+        current = live_ir.definitions(text)
+        previous = live_ir.definitions("\n".join(line for _, line in old))
+        for name, (span, _) in previous.items():
+            if deleted.isdisjoint(span):
+                continue
+            if name in current:
+                added.add(current[name][0].start)
+            elif removed is not None:
+                removed.add(name)
+    return added
 
 
 def changed_documents(lines, changed, directive):
@@ -87,18 +102,23 @@ def filecheck_prefixes(run):
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
     flags = [s for s in tail[1:] if s != "%s"]
+    unused = [s for s in flags if s in ("-allow-unused-prefixes", "--allow-unused-prefixes")]
+    require(len(unused) <= 1, "duplicate allow-unused-prefixes")
+    if unused:
+        flags.remove(unused[0])
     if not flags:
         return "CHECK"
     m = re.fullmatch(r"--?check-prefix(es)?=([\w-]+(?:,[\w-]+)*)", flags[0])
     require(len(flags) == 1 and m and (m[1] or "," not in m[2]), "invalid check prefixes")
+    prefixes = m[2].split(",")
+    require(len(set(prefixes)) == len(prefixes), "duplicate check prefix")
     return m[2]
 
 
-def changed_functions(item, text, *, banked=False):
-    functions = gisel.functions(text, "dump", banked=banked)
-    if item["status"] == "added":
-        return functions
-    added, lines, old = file_changes(item, text)
+DIRECTIVE = r"(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?:"
+
+
+def check_prefixes(text):
     prefixes = {"CHECK"}
     for run in gisel.runs(text, mir=True, filecheck=True):
         try:
@@ -106,16 +126,33 @@ def changed_functions(item, text, *, banked=False):
         except ValueError:
             # pipeline reports invalid RUNs separately. Keep valid RUNs usable.
             continue
-    directive = re.compile(r"[;#]\s*(?:" + "|".join(map(re.escape, sorted(prefixes))) +
-                           r")(?:-[\w-]+)?:")
+    return prefixes
+
+
+def changed_functions(item, text, *, banked=False, removed=None, prefix=None):
+    functions = gisel.functions(text, "dump", banked=banked)
+    if item["status"] == "added":
+        return functions
+    added, lines, old = file_changes(item, text)
+    prefixes = prefix.split(",") if prefix else check_prefixes(text)
+    directive = re.compile(r"[;#]\s*(?:" + "|".join(map(re.escape, prefixes)) + ")" + DIRECTIVE)
     current = dict(changed_documents(enumerate(lines, 1), added, directive))
     selected = set(current.values())
+    previous = gisel.functions("\n".join(line for _, line in old), "dump", banked=banked)
     for start, name in changed_documents(old, {None}, directive):
         # A deleted line belongs to its original document, never to the next line.
         if name in functions:
             selected.add(name)
-        else:
-            require(start in current, "deleted MachineFunction " + name)
+            continue
+        # A shared delimiter alone can align a deleted document with a
+        # different function. Only exempt a rename with the same body.
+        new = current.get(start)
+        if new and new not in previous and previous.get(name):
+            renamed = [line.replace("name: " + name, "name: " + new) for line in previous[name]]
+            if renamed == functions[new]:
+                continue
+        require(removed is not None, "deleted MachineFunction " + name)
+        removed.add(name)
     return {name: body for name, body in functions.items() if name in selected}
 
 
@@ -135,8 +172,7 @@ def expected(lines, prefix, name):
     # CHECK and CHECK-POST can both be active. Ignore other prefixes such as
     # CHECK-PRE, but keep unsupported FileCheck directives visible to the parser.
     prefixes = "|".join(map(re.escape, sorted(prefix.split(","), key=len, reverse=True)))
-    pattern = re.compile(r";\s*(?:" + prefixes +
-                         r")(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?:\s*(.*)")
+    pattern = re.compile(r";\s*(?:" + prefixes + ")" + DIRECTIVE + r"\s*(.*)")
     checks = [m.groups() for line in lines if (m := pattern.fullmatch(line))]
     require(len(checks) >= 2 and checks[0] == ("-LABEL", "name: " + name),
             "missing MIR CHECK label")
@@ -156,20 +192,39 @@ def expected(lines, prefix, name):
     return result
 
 
+# Match whole virtual operands only. In particular, %ir.foo in memory
+# metadata and %bb.1 in branches are not virtual register uses.
+OPERAND = re.compile(rf"(?<![^\s,])({REGISTER})(?![\w.])(?:(?::_)?\({TYPE}\))?")
+
+
 def normalize(lines):
     types = {}
     for line in lines:
-        if m := re.match(rf"({REGISTER}):_\({TYPE}\) = ", line):
-            types[m[1]] = m[2]
-        if re.match(r"\$\w+ = COPY |G_STORE |%\w+:_\(\w+\) = G_(?:[ZS]EXT)?LOAD ", line):
-            lhs, sep, rhs = line.partition(" = ")
-            def typed(m):
-                ty = types.get(m[1])
-                require(ty and m[2] in (None, ty), "unknown or mistyped operand")
-                return f"{m[1]}({ty})"
-            operands = re.sub(rf"({REGISTER})(?:\({TYPE}\))?", typed, rhs if sep else line)
-            line = lhs + sep + operands if sep else operands
-        yield line
+        code = re.split(r"::|;|#", line, maxsplit=1)[0]
+        lhs, sep, rhs = code.partition(" = ")
+        defs = bindings(lhs) if sep and "%" in lhs else []
+        operands = rhs if sep else code
+        annotate = (bool(sep and lhs.startswith("$") and rhs.startswith("COPY "))
+                    or operands.startswith("G_STORE ")
+                    or bool(re.match(r"G_(?:[ZS]EXT)?LOAD ", operands)))
+
+        def typed(m):
+            reg, explicit = m.groups()
+            require(m.end() == len(operands) or operands[m.end()] in ", \t",
+                    "malformed virtual operand " + reg)
+            ty = types.get(reg)
+            require(ty and explicit in (None, ty), "unknown or mistyped operand " + reg)
+            return f"{reg}({ty})" if annotate or explicit else reg
+
+        # Resolve uses against earlier instructions, never a partial LHS.
+        if defs or annotate or operands.startswith("G_"):
+            operands = OPERAND.sub(typed, operands)
+        for reg, ty in defs:
+            require(reg not in types, "duplicate definition " + reg)
+            if ty.startswith("<"):
+                shape(ty)
+            types[reg] = ty
+        yield (lhs + sep if sep else "") + operands + line[len(code):]
 
 
 def extract(name, lines, prefix):
@@ -181,32 +236,48 @@ def extract(name, lines, prefix):
 
 def pipeline(run, text=""):
     # We only read the expectation here. Do not translate pipelines for llc.
-    args = gisel.options(re.sub(r"(?<!\S)--?passes(?==|\s)", "-run-pass", run), mir=True)
+    fields = gisel.target_fields(text)
+    embedded = fields["triple"].partition("-")[0]
+    args = gisel.options(run, mir=True, expectation=True, embedded_arch=embedded)
     prefix = filecheck_prefixes(run)
-    triples = [x.split("=")[1] for x in args if x.startswith("-mtriple=")]
-    require(len(triples) <= 1, "conflicting target triples")
-    triple = triples[0] if triples else ""
-    arch = triple.partition("-")[0]
+    command = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
+    arch = command.partition("-")[0]
+    aliases = {"arm64", "aarch64"}
+    require(not embedded or not arch or embedded == arch or {arch, embedded} == aliases,
+            "conflicting target architectures")
+    triple = command or fields["triple"]
+    if {arch, embedded} == aliases:
+        # A spelling alias does not establish ABI compatibility. Keep the
+        # original command triple and refuse conflicting explicit suffixes.
+        for index, (left, right) in enumerate(zip(command.split("-"), fields["triple"].split("-"))):
+            if index == 0 or left in ("", "unknown") or right in ("", "unknown") or left == right:
+                continue
+            require(index == 2 and all(re.fullmatch(r"(?:darwin|macosx)[0-9.]*", value)
+                                       for value in (left, right)), "conflicting target triples")
+        abi = [arg for arg in args if arg.startswith("-target-abi=")]
+        require(len(abi) <= 1 and not any("ilp32" in t.lower() for t in (command, fields["triple"], *abi)),
+                "unsupported AArch64 ABI")
     layout = {"aarch64_be": "E", "aarch64": "e", "arm64": "e",
               "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch, "")
-    banked = "-run-pass=instruction-select" in args
+    if fields["layout"]:
+        order = gisel.byte_order(fields["layout"])
+        if (arch or embedded) in aliases:
+            require(order is True, "conflicting target byte order")
+            gisel.check_p0_layout(fields["layout"])
+        elif (arch or embedded) == "aarch64_be":
+            require(order is False, "conflicting target byte order")
+        elif layout:
+            require(gisel.byte_order(layout) == order, "conflicting target byte order")
+        layout = fields["layout"]
+    banked = any(a in ("-run-pass=instruction-select", "-passes=instruction-select") for a in args)
     if banked:
-        require(triple, "expected one target triple")
+        require(command, "expected one target triple")
         if arch in ("mips", "mipsel"):
             require([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r2"]
                     and not any(x.startswith("-mattr=") for x in args), "expected MIPS32r2")
         else:
             require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
             require(not any("-neon" in x for x in args), "NEON disabled")
-    else:
-        fields = gisel.target_fields(text)
-        embedded = fields["triple"].partition("-")[0]
-        require(not embedded or not arch or embedded == arch, "conflicting target architectures")
-        triple = triple or fields["triple"]
-        if fields["layout"]:
-            require(not layout or gisel.byte_order(layout) == gisel.byte_order(fields["layout"]),
-                    "conflicting target byte order")
-            layout = fields["layout"]
     return prefix, triple, layout, banked
 
 
@@ -253,8 +324,12 @@ def analyze(item, text, directory, cache):
         result = dict(file=item["filename"], command=command, functions={})
         try:
             prefix, triple, layout, banked = pipeline(command, text)
-            functions = changed_functions(item, text, banked=banked)
-            require(functions, "no changed MIR functions")
+            removed = set()
+            functions = changed_functions(item, text, banked=banked, removed=removed, prefix=prefix)
+            require(functions or removed, "no changed MIR functions")
+            for name in sorted(removed):
+                result["functions"][name] = dict(status="UNSUPPORTED",
+                                                 reason="deleted MachineFunction " + name)
         except ValueError as e:
             yield dict(result, status="UNSUPPORTED", reason=str(e))
             continue
@@ -375,7 +450,13 @@ def inspect(number, directory, batch, main):
             (directory/saved).write_bytes(raw)
             text = raw.decode()
             if path.endswith(".ll"):
-                live_ir.analyze(report, path, directory/saved, text, changed_lines(item, text))
+                removed = set()
+                changed = changed_lines(item, text, removed=removed)
+                for name in sorted(removed):
+                    report["runs"].append(dict(file=path, status="UNSUPPORTED",
+                                               reason="deleted IR function " + name))
+                if not removed or changed:
+                    live_ir.analyze(report, path, directory/saved, text, changed)
             else:
                 rows = analyze(item, text, directory, None)
                 report["runs"].extend(dict(row, input=saved, source="MIR input vs patched FileCheck expectation")

@@ -82,7 +82,28 @@ def runs(text, mir=False, *, filecheck=False):
             yield line.strip()
 
 
-def options(line, mir=False):
+# Keys bind the target-specific option to its exact pass. Additional rules
+# from AArch64Combine.td are for reading concrete FileCheck expectations only.
+COMBINERS = {
+    "aarch64postlegalizercombiner-only-enable-rule": "aarch64-postlegalizer-combiner",
+    "amdgpupostlegalizercombiner-only-enable-rule": "amdgpu-postlegalizer-combiner",
+    "aarch64prelegalizercombiner-only-enable-rule": "aarch64-prelegalizer-combiner",
+}
+RUN_RULES = {
+    "aarch64-postlegalizer-combiner": {"simplify_demanded_bits", "bitfield_extract_from_and"},
+    "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits"},
+}
+CHECK_RULES = {
+    "aarch64-prelegalizer-combiner": {
+        "and_or_disjoint_mask", "icmp_to_lhs_known_bits", "reassoc_ptradd",
+        "load_and_mask", "copy_prop", "not_cmp_fold", "sext_inreg_of_load",
+    },
+    "aarch64-postlegalizer-combiner": {"ptr_add_immed_chain", "rotate_out_of_range"},
+}
+
+
+def options(line, mir=False, *, expectation=False, embedded_arch=""):
+    require(mir or not expectation, "expected MIR input")
     tokens = shlex.split(line.split("|", 1)[0].replace("<", " < "))
     require(tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out, rules = [], []
@@ -109,17 +130,20 @@ def options(line, mir=False):
                 require(not any(x.startswith("-stop-") for x in out), "multiple pass boundaries")
                 out.append(f"-{key}={value}")
             continue
-        if key == "run-pass" and mir:
+        if mir and (key == "run-pass" or (expectation and key == "passes")):
             value = value or next(it, "")
             require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value), "invalid pass list")
-            out.append("-run-pass=" + value)
+            out.append(f"-{key}={value}")
             continue
-        if mir and key in ("aarch64postlegalizercombiner-only-enable-rule",
-                           "amdgpupostlegalizercombiner-only-enable-rule"):
-            require(value == "simplify_demanded_bits" or
-                    (key == "aarch64postlegalizercombiner-only-enable-rule"
-                     and value == "bitfield_extract_from_and"), "unsupported combiner rule")
-            rules.append(value)
+        if expectation and key == "verify-each":
+            require(value is None and "-verify-each" not in out, "expected one bare verify-each")
+            out.append("-verify-each")
+            continue
+        if mir and key in COMBINERS:
+            stage = COMBINERS[key]
+            require(value in RUN_RULES.get(stage, ()) or
+                    (expectation and value in CHECK_RULES.get(stage, ())), "unsupported combiner rule")
+            rules.append((stage, value))
             out.append(arg)
             continue
         if key == "pass-remarks-missed" and value == "gisel*":
@@ -137,12 +161,24 @@ def options(line, mir=False):
             require(value in (None, "true", "1"), "disabled GlobalISel")
         out.append("-" + key + ("=" + value if value else ""))
     if mir:
-        require(sum(a.startswith("-run-pass=") for a in out) == 1, "expected one pass list")
-        if "bitfield_extract_from_and" in rules:
-            arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
-            require(len(rules) == 1 and arches in (["aarch64"], ["arm64"])
-                    and "-run-pass=aarch64-postlegalizer-combiner" in out,
-                    "expected one AArch64 postlegalizer combiner rule")
+        passes = [a for a in out if a.startswith(("-run-pass=", "-passes="))]
+        require(len(passes) == 1, "expected one pass list")
+        stage = passes[0].split("=")[1]
+        arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
+        require(len(arches) <= 1, "conflicting target triples")
+        arch = arches[0] if arches else embedded_arch
+        if "-verify-each" in out:
+            require(passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
+                "amdgpu-postlegalizer-combiner", "amdgpu-global-isel-divergence-lowering",
+                "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
+            }, "unsupported verify-each pipeline")
+        if rules:
+            require(len(rules) == 1 and rules[0][0] == stage, "expected one matching combiner rule")
+            # Existing compiler calls can infer the demanded-bits target from
+            # their input. Expectation extraction must resolve it here.
+            if expectation or arches or rules[0][1] != "simplify_demanded_bits":
+                require(is_amdgpu(arch) if stage.startswith("amdgpu-") else arch in ("aarch64", "arm64"),
+                        "expected matching combiner target")
     else:
         require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
     return out

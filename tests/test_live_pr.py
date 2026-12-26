@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
+import live_ir
 import live_pr
 import mir
 from tests.live_repo import verify
@@ -167,6 +168,200 @@ RET_ReallyLR implicit $w0, implicit $w1
                          ("DUPi16", "DUPi8"), ("i16), %2", "i8), %2")]:
             with self.subTest(old=old):
                 self.assertEqual(self.analyze(FPR.replace(old, new))["status"], "UNSUPPORTED")
+
+
+class Frontend(unittest.TestCase):
+    @staticmethod
+    def change(old, new):
+        delta = list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm=""))[2:]
+        return dict(FILE, status="modified", patch="\n".join(delta),
+                    additions=sum(s.startswith("+") for s in delta),
+                    deletions=sum(s.startswith("-") for s in delta))
+
+    def test_multi_result_and_typed_operands(self):
+        lines = ["%src:_(i64) = COPY $x0",
+                 "%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %src(i64)",
+                 "%v:_(<2 x i32>) = G_BUILD_VECTOR %b:_(i32), %a",
+                 "%sum:_(i32), %carry:_(i1) = G_UADDO %a, %b",
+                 "%ptr:_(p0) = COPY $x1",
+                 "G_STORE %v:_(<2 x i32>), %ptr :: (store (s64) into %ir.addr)",
+                 "$w0 = COPY %a", "$w1 = COPY %b:_(i32)", "$w2 = COPY %carry"]
+        result = list(live_pr.normalize(lines))
+        self.assertEqual(result, [*lines[:2], lines[2].replace("%b:_", "%b"), *lines[3:5],
+                                  "G_STORE %v(<2 x i32>), %ptr(p0) :: (store (s64) into %ir.addr)",
+                                  "$w0 = COPY %a(i32)", "$w1 = COPY %b(i32)", "$w2 = COPY %carry(i1)"])
+        self.assertEqual(list(live_pr.normalize(result)), result)
+        for operand in ("%bad", "%bad:_(i32)", "%a:_(i16)", "%a(i16)", "%a(i32):_(i32)",
+                        "%a:_(i32)(i32)", "%a:_(bogus)", "%a:_(", "%a:_(<bad>)"):
+            for template in ("$w0 = COPY ", "%z:_(i32) = COPY "):
+                with self.subTest(operand=operand, template=template), self.assertRaises(ValueError):
+                    list(live_pr.normalize(lines[:2] + [template + operand]))
+        for lhs in ("%a:_(i32), %a:_(i32)", "%src:_(i64)", "%a:_(i32), %b", "%a:_(i32),"):
+            with self.subTest(lhs=lhs), self.assertRaises(ValueError):
+                list(live_pr.normalize([lines[0], lhs + " = G_UNMERGE_VALUES %src"]))
+
+    def test_multi_result_obligation_order(self):
+        text = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0", """    %v:_(i64) = G_MERGE_VALUES %x, %x
+    %lo:_(i32), %hi:_(i32) = G_UNMERGE_VALUES %v(i64)""").replace(
+            "$w0 = COPY %y", "$w0 = COPY %hi:_(i32)")
+
+        def obligation(case):
+            run, = live_pr.analyze(FILE, case, None, {})
+            return run["functions"]["identity"]["obligation"]
+
+        expected = obligation(text)
+        self.assertIn("ret %vhi\n=>", expected)
+        self.assertEqual(expected, obligation(text.replace("COPY %hi:_", "COPY %hi")))
+        self.assertIn("ret %vlo\n=>", obligation(text.replace("COPY %hi", "COPY %lo")))
+        self.assertEqual(obligation(MIR), obligation(MIR.replace("COPY %y", "COPY %y:_(i32)")))
+
+    def test_deleted_ir_lines(self):
+        one = "define void @drop(ptr %p) {\n; CHECK: old\n  store i32 1, ptr %p\n  ret void\n}\n"
+        two = "define i32 @keep() {\n  ret i32 1\n}\n"
+        old = one + two
+
+        def select(new, before=old):
+            changed = live_pr.changed_lines(self.change(before, new), new)
+            return live_ir.functions(new, changed)
+
+        for deletion in ("; CHECK: old\n", "  store i32 1, ptr %p\n"):
+            head = one.replace(deletion, "")
+            self.assertEqual(select(head + two), {"drop": head.rstrip()})
+            edited = two.replace("i32 1", "i32 2")
+            self.assertEqual(select(head + edited), {"drop": head.rstrip(), "keep": edited.rstrip()})
+        self.assertEqual(list(select(old.replace("@drop", "@fresh"))), ["fresh"])
+        with self.assertRaisesRegex(ValueError, "no changed"):
+            select(two)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            select(old + two)
+        with self.assertRaisesRegex(ValueError, "header"):
+            select(old, old.replace("@drop(", "@drop(\n"))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            live_pr.changed_lines(dict(self.change(old, two), deletions=1), two)
+
+    def test_deleted_document_preserves_sibling_and_coverage(self):
+        head, doc = MIR.split("---\n")
+        removed = "---\n" + doc.replace("identity", "removed")
+        new = MIR.replace("i32 0", "i32 1")
+
+        def analyze(before, after):
+            run, = live_pr.analyze(self.change(before, after), after, None, {})
+            return run["functions"]
+
+        old = head + removed + "---\n" + doc
+        mixed = analyze(old, new)
+        self.assertEqual(mixed["identity"]["obligation"], analyze(MIR, new)["identity"]["obligation"])
+        self.assertEqual(analyze(old, MIR), {"removed": mixed["removed"]})
+        self.assertEqual(mixed["removed"], dict(status="UNSUPPORTED", reason="deleted MachineFunction removed"))
+        replacement = analyze(head + removed, new)
+        self.assertEqual(replacement, mixed)
+        mixed["identity"]["status"] = "PROVED"
+        rows = live_pr.collect(dict(runs=[dict(functions=mixed)]))
+        summary = gisel.summary(rows, "test")
+        self.assertEqual((summary["verdict"], summary["coverage"]), ("PARTIAL", 0.5))
+        bad = dict(self.change(old, new), additions=500)
+        run, = live_pr.analyze(bad, new, None, {})
+        self.assertEqual((run["status"], run["functions"]), ("UNSUPPORTED", {}))
+
+    def test_verify_each_expectations(self):
+        stem = "llc -mtriple=amdgpu8.03-amd-amdhsa "
+        stage = "amdgpu-postlegalizer-combiner"
+        tail = " %s -o - | FileCheck %s"
+        old = stem + "-run-pass=" + stage + tail
+        new = stem + "-passes=" + stage + " -verify-each" + tail
+        text = f"# RUN: {old}\n# RUN: {new}\n" + MIR.split("\n", 1)[1]
+        runs = list(live_pr.analyze(FILE, text, None, {}))
+        self.assertEqual([row["command"] for row in runs], [old, new])
+        self.assertEqual(runs[0]["functions"]["identity"]["obligation"],
+                         runs[1]["functions"]["identity"]["obligation"])
+        for pipeline in ("amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
+                         "amdgpu-global-isel-divergence-lowering"):
+            live_pr.pipeline(new.replace(stage, pipeline))
+        for bad in (new.replace("-passes", "-run-pass"), new.replace("-verify-each", "-verify-each=1"),
+                    new.replace(stage, "legalizer"), new.replace("amdgpu8.03", "aarch64"),
+                    *(new.replace(tail, " " + flag + tail) for flag in
+                      ("-verify-each", "-unknown", "-run-pass=legalizer", "-passes=legalizer"))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(new.replace("-passes", "-run-pass"), mir=True)
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel -verify-each %s")
+
+    def test_unused_prefixes_per_run(self):
+        command = MIR.splitlines()[0]
+        first = command + " --allow-unused-prefixes --check-prefixes='GPU,GPU-A'"
+        second = command + " --check-prefixes=GPU,GPU-B -allow-unused-prefixes"
+        bad = first + " --allow-unused-prefixes"
+        text = MIR.replace(command, "\n".join([first, bad, second])).replace("CHECK", "GPU")
+        text = text.replace("; GPU-NEXT: $w0 = COPY [[COPY]](i32)",
+                            "; GPU-A-NEXT: $w0 = COPY [[COPY]](i32)\n"
+                            "    ; GPU-B-NEXT: $w0 = COPY [[COPY]](i32)")
+        a, invalid, b = live_pr.analyze(FILE, text, None, {})
+        self.assertEqual(a["functions"], b["functions"])
+        self.assertIn("obligation", a["functions"]["identity"])
+        self.assertEqual(invalid["status"], "UNSUPPORTED")
+        changed = text.replace("GPU-A-NEXT: $w0", "GPU-A-NEXT: $w1")
+        a, invalid, b = live_pr.analyze(self.change(text, changed), changed, None, {})
+        self.assertIn("identity", a["functions"])
+        self.assertEqual(b["functions"], {})
+        for flag in ("--check-prefix=ALT", "-DVCCRC=x", "--allow-unused-prefixes=1"):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(first.split("RUN: ")[1] + " " + flag)
+        for broken in (text.replace("GPU-LABEL", "OTHER-LABEL"), text.replace("GPU-LABEL: name: identity", "GPU-LABEL: name: other"),
+                       text.replace("GPU-A-NEXT", "GPU-A"), text.replace("[[COPY]]", "[[UNBOUND]]"),
+                       text.replace("[[COPY]]", "{{.*}}")):
+            row = next(live_pr.analyze(FILE, broken, None, {}))
+            self.assertEqual(row["functions"]["identity"]["status"], "UNSUPPORTED")
+
+    def test_arch_alias_preserves_target(self):
+        cmd = "llc -run-pass=legalizer %s -o - "
+        tail = " | FileCheck %s"
+        layout = "e-m:o-p:64:64"
+        for a, b in (("aarch64", "arm64"), ("arm64", "aarch64")):
+            text = f'target triple = "{b}-apple-darwin"\ntarget datalayout = "{layout}"'
+            run = cmd + "-mtriple=" + a + tail
+            self.assertEqual(live_pr.pipeline(run, text), ("CHECK", a, layout, False))
+            self.assertEqual(live_pr.pipeline(cmd + tail, text)[1:3], (b + "-apple-darwin", layout))
+            for other in ("aarch64_be", "arm64e", "arm64_32", "amdgcn", "unknown", a + "-unknown-linux"):
+                with self.subTest(other=other), self.assertRaises(ValueError):
+                    live_pr.pipeline(cmd + "-mtriple=" + other + tail, text)
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(run.replace("-mtriple", "-target-abi=ilp32 -mtriple"), text)
+            for bad in ("E", "e-p:32:32", "e-p0:64:64:64:32"):
+                with self.assertRaises(ValueError):
+                    live_pr.pipeline(run, text.replace(layout, bad))
+
+    def test_exact_rule_scope(self):
+        flag = '--aarch64prelegalizercombiner-only-enable-rule="copy_prop"'
+        run = f"llc -run-pass=aarch64-prelegalizer-combiner {flag} %s | FileCheck %s"
+        target = 'target triple = "arm64-apple-darwin"'
+        for stage, rules in (("prelegalizer", ("and_or_disjoint_mask", "icmp_to_lhs_known_bits",
+                                             "reassoc_ptradd", "load_and_mask", "copy_prop",
+                                             "not_cmp_fold", "sext_inreg_of_load")),
+                             ("postlegalizer", ("ptr_add_immed_chain", "rotate_out_of_range"))):
+            for rule in rules:
+                command = run.replace("prelegalizer", stage).replace("copy_prop", rule)
+                live_pr.pipeline(command, target)
+                live_pr.pipeline(command.replace("-run-pass", "-passes"), target)
+                with self.assertRaises(ValueError):
+                    gisel.options(command, mir=True)
+        with self.assertRaises(ValueError):
+            live_pr.pipeline(run)
+        for stage in ("aarch64", "amdgpu"):
+            demanded = (f"llc -run-pass={stage}-postlegalizer-combiner "
+                        f"-{stage}postlegalizercombiner-only-enable-rule=simplify_demanded_bits "
+                        "%s | FileCheck %s")
+            live_pr.pipeline(demanded, f'target triple = "{stage}"')
+            for bad in (demanded, demanded.replace("postlegalizer-", "prelegalizer-"),
+                        demanded.replace("bits", "bits,intrinsic_demanded_bits")):
+                with self.assertRaises(ValueError):
+                    live_pr.pipeline(bad, "" if bad == demanded else f'target triple = "{stage}"')
+        for bad in (run.replace("copy_prop", "bogus"), run.replace("copy_prop", "copy_prop,load_and_mask"),
+                    run.replace("prelegalizer-", "postlegalizer-"), run.replace(flag, flag + " " + flag),
+                    run.replace("llc", "llc -load=plugin"), run.replace("llc", "llc -mtriple=amdgcn")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                live_pr.pipeline(bad, target)
 
 
 class LivePR(unittest.TestCase):
