@@ -397,8 +397,16 @@ ret %q
         with tempfile.TemporaryDirectory() as tmp:
             for good, bad in [(signed, signed.replace("G_AND %x, i32 2147483647", "G_AND %x, i32 4294967295")),
                               (power, power.replace("i8 4", "i8 5"))]:
-                self.assertEqual(check_slice(tmp, dict(obligation=good))["forward"]["status"], "PROVED")
-                self.assertEqual(check_slice(tmp, dict(obligation=bad))["forward"]["status"], "REFUTED")
+                ok = check_slice(tmp, dict(obligation=good))["forward"]
+                self.assertEqual((ok["status"], ok["replay"]), ("PROVED", "ACCEPTED"))
+                failed = check_slice(tmp, dict(obligation=bad))["forward"]
+                self.assertEqual((failed["status"], failed["replay"]), ("REFUTED", "ACCEPTED"))
+                observed = failed["proof"]["observed"]
+                self.assertTrue(observed["guard"])
+                quotient, defined = observed["outputs"]
+                self.assertEqual(defined[0], "1")
+                self.assertNotEqual(quotient[0], "poison")
+                self.assertNotEqual(*quotient)
 
     def test_population_legalization(self):
         scalar = """inputs %x:_(i32)
