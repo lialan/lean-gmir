@@ -941,3 +941,129 @@ class FieldDiagnostics(unittest.TestCase):
 
     def test_p486_debug_location(self):
         self.check([s + ", debug-location !23" for s in self.code])
+
+
+class PassSequences(unittest.TestCase):
+    expect = MirControl.expect
+
+    def legacy(self, arch, sequence):
+        flags = " ".join("-run-pass=" + name for name in sequence.split(","))
+        run = f"llc -mtriple={arch} {flags} %s -o - | FileCheck %s"
+        self.assertEqual(live_pr.pipeline(run), live_pr.pipeline(run.replace(flags, "-run-pass=" + sequence)))
+        for bad in (run.replace(arch, "riscv32", 1), run.replace(flags, flags + " -run-pass=legalizer")):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(run, mir=True)
+
+    def wrapped(self, arch, sequence):
+        run = f"llc -mtriple={arch} -passes='{sequence}' %s -o - | FileCheck %s"
+        self.assertEqual(live_pr.pipeline(run)[1], arch)
+        for bad in (run.replace(arch, "riscv32", 1), run.replace(sequence, sequence + ",extra")):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(run, mir=True)
+
+    def test_p487_mark_scratch(self):
+        self.legacy("amdgpu12.00", "greedy,amdgpu-mark-last-scratch-load")
+
+    def test_p488_rewrite_virtual(self):
+        self.legacy("thumbv7", "greedy,virt-reg-rewriter")
+
+    def test_p489_control_flow(self):
+        self.legacy("amdgpu10.30", "liveintervals,si-lower-control-flow")
+
+    def test_p490_pointer_auth(self):
+        self.legacy("aarch64", "machine-outliner,aarch64-ptrauth")
+
+    def test_p491_implicit_cleanup(self):
+        self.legacy("x86_64", "process-implicit-defs,unreachable-mbb-elimination")
+
+    def test_p492_outline_prologue(self):
+        self.legacy("arm64", "prolog-epilog,machine-outliner")
+
+    def test_p493_protect_stack(self):
+        self.legacy("thumbv7", "stack-protector,prolog-epilog")
+
+    def test_p494_basic_allocator(self):
+        self.legacy("x86_64", "register-coalescer,regallocbasic,virt-reg-rewriter")
+
+    def test_p495_x86_two_address(self):
+        self.wrapped("x86_64", "require<live-intervals>,two-address-instruction")
+
+    def test_p496_x86_placement(self):
+        self.wrapped("x86_64", "require<profile-summary>,function(machine-function(block-placement))")
+
+    def test_p497_tail_merge(self):
+        self.wrapped("aarch64", "require<profile-summary>,function(machine-function(branch-folder<enable-tail-merge>))")
+
+    def test_p498_whole_wave(self):
+        self.wrapped("amdgpu9.00", "greedy<wwm>")
+
+    def test_p499_scalar_allocation(self):
+        self.wrapped("amdgpu9.00", "greedy<sgpr>")
+
+    def test_p500_vector_allocation(self):
+        self.wrapped("amdgpu9.00", "greedy<vgpr>")
+
+    def test_p501_physical_rewrite(self):
+        self.wrapped("amdgpu9.00", "greedy<sgpr>,virt-reg-rewriter")
+
+    def test_p502_keep_vregs(self):
+        self.wrapped("amdgpu9.0a", "greedy<sgpr>,virt-reg-rewriter<no-clear-vregs>")
+
+    def test_p503_licm(self):
+        self.wrapped("x86_64", "require<slot-indexes>,early-machinelicm")
+
+    def test_p504_pre_emit(self):
+        self.wrapped("amdgpu9.42", "require<slot-indexes>,si-pre-emit-peephole,require<slot-indexes>")
+
+    def test_p505_machine_verify(self):
+        self.wrapped("amdgpu10.10", "machine-function(verify)")
+
+    def test_p506_sink_fold(self):
+        self.wrapped("aarch64", "machine-sink<enable-sink-fold>")
+
+    def test_p507_verify_two_address(self):
+        for arch in ("x86_64", "aarch64", "amdgpu10.10"):
+            cmd = f"llc -mtriple={arch} -passes=two-address-instruction -verify-each %s | FileCheck %s"
+            self.assertEqual(live_pr.pipeline(cmd)[1], arch)
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(cmd.replace("-passes=", "-run-pass="))
+
+    def test_p508_verify_early_ifcvt(self):
+        cmd = "llc -mtriple=aarch64 -passes=early-ifcvt -verify-each %s | FileCheck %s"
+        self.assertEqual(live_pr.pipeline(cmd)[1], "aarch64")
+        with self.assertRaises(ValueError):
+            live_pr.pipeline(cmd.replace("aarch64", "mips"))
+
+    def test_p509_late_remat_update_threshold(self):
+        self.expect("x86_64", "register-coalescer", "-late-remat-update-threshold=0")
+
+    def test_p510_enable_pipeliner(self):
+        self.expect("aarch64", "pipeliner", "-enable-pipeliner")
+
+    def test_p511_pipeliner_enable_copytophi(self):
+        self.expect("aarch64", "pipeliner", "-pipeliner-enable-copytophi=1")
+
+    def test_p512_pipeliner_max_mii(self):
+        self.expect("amdgpu9.42", "pipeliner", "-pipeliner-max-mii=256")
+
+    def test_p513_amdgpu_lirp_reschedule(self):
+        self.expect("amdgpu12.50", "machine-scheduler", "-amdgpu-lirp-reschedule=false")
+
+    def test_p514_misched_only_block(self):
+        self.expect("amdgpu9.0a", "machine-scheduler", "-misched-only-block=1")
+
+    def test_p515_misched_cutoff(self):
+        self.expect("aarch64", "machine-scheduler", "-misched-cutoff=1")
+
+    def test_p516_precompute_phys_liveness(self):
+        self.expect("x86_64", "two-address-instruction", "-precompute-phys-liveness")
+
+    def test_p517_verify_cfiinstrs(self):
+        self.expect("x86_64", "cfi-instr-inserter", "-verify-cfiinstrs")
+
+    def test_p518_opt_bisect_limit(self):
+        self.expect("aarch64", "postra-machine-sink", "-opt-bisect-limit=0")

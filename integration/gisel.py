@@ -323,15 +323,36 @@ POST_LEGALIZER = {"after-aarch64-postlegalizer-combiner"}
 PROFILE = "require<profile-summary>,function(machine-function({}))"
 LIBCALL = "require<libcall-lowering-info>,function(machine-function({}))"
 INTERVALS = "require<live-intervals>,"
+LEGACY_SEQUENCES = {
+    "liveintervals,two-address-instruction": "amd",
+    "greedy,amdgpu-mark-last-scratch-load": "amd",
+    "greedy,virt-reg-rewriter": "arm arm32",
+    "liveintervals,si-lower-control-flow": "amd",
+    "machine-outliner,aarch64-ptrauth": "arm",
+    "process-implicit-defs,unreachable-mbb-elimination": "x86",
+    "prolog-epilog,machine-outliner": "arm arm32",
+    "stack-protector,prolog-epilog": "arm32",
+    "register-coalescer,regallocbasic,virt-reg-rewriter": "x86",
+}
 CHECK_PIPELINES = {
+    PROFILE.format("branch-folder<enable-tail-merge>"): ("arm x86", "branch-folder"),
+    "greedy<wwm>": ("amd", "greedy"),
+    "greedy<sgpr>": ("amd", "greedy"),
+    "greedy<vgpr>": ("amd", "greedy"),
+    "greedy<sgpr>,virt-reg-rewriter": ("amd", "greedy,virt-reg-rewriter"),
+    "greedy<sgpr>,virt-reg-rewriter<no-clear-vregs>": ("amd", "greedy,virt-reg-rewriter"),
+    "require<slot-indexes>,early-machinelicm": ("x86", "early-machinelicm"),
+    "require<slot-indexes>,si-pre-emit-peephole,require<slot-indexes>": ("amd", "si-pre-emit-peephole"),
+    "machine-function(verify)": ("amd", "verify"),
+    "machine-sink<enable-sink-fold>": ("arm", "machine-sink"),
     PROFILE.format("instruction-select"): ("arm", "instruction-select"),
-    PROFILE.format("block-placement"): ("arm", "block-placement"),
+    PROFILE.format("block-placement"): ("arm x86", "block-placement"),
     PROFILE.format("block-placement<tail-merge>"): ("amd", "block-placement"),
     PROFILE.format("x86-fixup-bw-insts"): ("x86", "x86-fixup-bw-insts"),
     PROFILE.format("x86-fixup-leas"): ("x86", "x86-fixup-leas"),
     LIBCALL.format("aarch64-prelegalizer-combiner"): ("arm", "aarch64-prelegalizer-combiner"),
     LIBCALL.format("aarch64-O0-prelegalizer-combiner"): ("arm", "aarch64-O0-prelegalizer-combiner"),
-    INTERVALS + "two-address-instruction": ("amd", "two-address-instruction"),
+    INTERVALS + "two-address-instruction": ("amd x86", "two-address-instruction"),
     INTERVALS + "phi-node-elimination": ("amd x86", "phi-node-elimination"),
     INTERVALS + "phi-node-elimination,two-address-instruction": ("amd x86", "phi-node-elimination,two-address-instruction"),
     INTERVALS + "require<virtregmap>,si-lower-wwm-copies": ("amd", "si-lower-wwm-copies"),
@@ -346,6 +367,8 @@ def check_backend(arch):
         return "amd"
     if arch in ("aarch64", "arm64"):
         return "arm"
+    if re.fullmatch(r"(?:arm|thumb)(?:eb)?(?:v[4-9][a-z0-9.]*)?", arch):
+        return "arm32"
     if re.fullmatch(r"x86_64|i[3-6]86", arch):
         return "x86"
     return ""
@@ -355,6 +378,16 @@ def check_backend(arch):
 # pipeline and an observed argument (None is the bare switch). These settings
 # neither change the supported value models nor authorize compiler replay.
 MIR_CONTROLS = {
+    "late-remat-update-threshold": ("register-coalescer", {"0", "1"}),
+    "enable-pipeliner": ("pipeliner", {None}),
+    "pipeliner-enable-copytophi": ("pipeliner", {"0", "1"}),
+    "pipeliner-max-mii": ("pipeliner", {"100", "256"}),
+    "amdgpu-lirp-reschedule": ("machine-scheduler", {"false", "true"}),
+    "misched-only-block": ("machine-scheduler", {"1", "2"}),
+    "misched-cutoff": ("machine-scheduler", {"1"}),
+    "precompute-phys-liveness": ("two-address-instruction", {None}),
+    "verify-cfiinstrs": ("cfi-instr-inserter", {None}),
+    "opt-bisect-limit": ("postra-machine-sink", {"0"}),
     "aarch64-enable-ptrue-coalescing": ("aarch64-ptrue-coalesce", {None, "false"}),
     "aarch64-enable-subreg-liveness-tracking": ("greedy init-undef register-coalescer", {None, "false", "true"}),
     "aarch64-load-store-renaming": ("aarch64-ldst-opt", {"false", "true"}),
@@ -580,11 +613,13 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         arch = arches[0] if arches else embedded_arch
         if wrapped:
             require(check_backend(arch) in CHECK_PIPELINES[wrapped][0].split(), "unexpected pipeline target")
-        if expectation and passes == ["-run-pass=liveintervals", "-run-pass=two-address-instruction"]:
-            require(is_amdgpu(arch), "unexpected legacy pipeline target")
-            out.remove(passes[1])
-            out[out.index(passes[0])] = "-run-pass=liveintervals,two-address-instruction"
-            passes = ["-run-pass=liveintervals,two-address-instruction"]
+        if expectation and len(passes) > 1 and all(p.startswith("-run-pass=") for p in passes):
+            sequence = ",".join(p.partition("=")[2] for p in passes)
+            require(check_backend(arch) in LEGACY_SEQUENCES.get(sequence, "").split(),
+                    "unexpected legacy pipeline target")
+            out = [arg for arg in out if not arg.startswith("-run-pass=")]
+            passes = ["-run-pass=" + sequence]
+            out.extend(passes)
         require(len(passes) == 1, "expected one pass list")
         stage = passes[0].split("=")[1]
         for key in sorted(controls.intersection(MIR_CONTROLS)):
@@ -597,6 +632,9 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         if "-verify-each" in out:
             require((wrapped in {INTERVALS + "two-address-instruction", INTERVALS + "phi-node-elimination",
                                  INTERVALS + "phi-node-elimination,two-address-instruction"}) or
+                    passes[0].startswith("-passes=") and (
+                        stage == "two-address-instruction" and check_backend(arch) in ("amd", "arm", "x86") or
+                        stage == "early-ifcvt" and check_backend(arch) == "arm") or
                     passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
                 "amdgpu-postlegalizer-combiner", "amdgpu-global-isel-divergence-lowering",
                 "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
