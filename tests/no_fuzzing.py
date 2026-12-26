@@ -28,6 +28,10 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("GMIR/Region.lean", "maskedBits", "fc926cbb433feed5981e3ef0"): "visit each bit of the supplied PEXT or PDEP mask in rank order",
+    ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "a80735a13ba30090734e2bde"): "set one operand of a fixed bit permutation test row to poison",
+    ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "15e9b0cf0e32bfd5368619bc"): "append the explicit poison regression row",
+    ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "996a470da9ca331edac26dce"): "compare Lean with the interpreter on fixed bit patterns and poison operands",
     ("tests/test_region_float.py", "Semantics.test_the_expected_verdicts", "21e7d4e615d473c02629fa59"): "fixed vector signaling NaN regression of the independent interpreter",
     ("integration/symbolic_memory.py", "query", "c71dee90bc7ec19c61c8e19b"): "check the submitted joint solver model with its registers, coins and bytes",
     ("GMIR/FPWide.lean", "run", "cb61a702bee81622239a7a66"): "the semantics of one instruction with its supplied operands and choice",
