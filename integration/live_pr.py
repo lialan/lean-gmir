@@ -83,6 +83,17 @@ def changed_documents(lines, changed, directive):
         yield start, name
 
 
+def filecheck_prefixes(run):
+    tail = shlex.split(run.partition("|")[2])
+    require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
+    flags = [s for s in tail[1:] if s != "%s"]
+    if not flags:
+        return "CHECK"
+    m = re.fullmatch(r"--?check-prefix(es)?=([\w-]+(?:,[\w-]+)*)", flags[0])
+    require(len(flags) == 1 and m and (m[1] or "," not in m[2]), "invalid check prefixes")
+    return m[2]
+
+
 def changed_functions(item, text, *, banked=False):
     functions = gisel.functions(text, "dump", banked=banked)
     if item["status"] == "added":
@@ -90,8 +101,11 @@ def changed_functions(item, text, *, banked=False):
     added, lines, old = file_changes(item, text)
     prefixes = {"CHECK"}
     for run in gisel.runs(text, mir=True, filecheck=True):
-        for names in re.findall(r"--?check-prefix(?:es)?=([\w,-]+)", run):
-            prefixes.update(names.split(","))
+        try:
+            prefixes.update(filecheck_prefixes(run).split(","))
+        except ValueError:
+            # pipeline reports invalid RUNs separately. Keep valid RUNs usable.
+            continue
     directive = re.compile(r"[;#]\s*(?:" + "|".join(map(re.escape, sorted(prefixes))) +
                            r")(?:-[\w-]+)?:")
     current = dict(changed_documents(enumerate(lines, 1), added, directive))
@@ -168,14 +182,7 @@ def extract(name, lines, prefix):
 def pipeline(run, text=""):
     # We only read the expectation here. Do not translate pipelines for llc.
     args = gisel.options(re.sub(r"(?<!\S)--?passes(?==|\s)", "-run-pass", run), mir=True)
-    tail = shlex.split(run.partition("|")[2])
-    require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
-    flags = [s for s in tail[1:] if s != "%s"]
-    prefix = "CHECK"
-    if flags:
-        m = re.fullmatch(r"--?check-prefix(es)?=([\w-]+(?:,[\w-]+)*)", flags[0])
-        require(len(flags) == 1 and m and (m[1] or "," not in m[2]), "invalid check prefixes")
-        prefix = m[2]
+    prefix = filecheck_prefixes(run)
     triples = [x.split("=")[1] for x in args if x.startswith("-mtriple=")]
     require(len(triples) <= 1, "conflicting target triples")
     triple = triples[0] if triples else ""

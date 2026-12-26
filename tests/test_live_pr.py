@@ -220,6 +220,32 @@ class LivePR(unittest.TestCase):
                              [{"PROVED": 1}, {"PROVED": 1}, {"REFUTED": 1}])
             self.assertEqual(data["uniqueDirections"], 2)
 
+    def test_check_only_change_with_quoted_prefixes(self):
+        first = MIR.replace("identity", "first").replace("CHECK", "ALT")
+        second = first[first.index("---"):].replace("first", "second")
+        changed = first.replace("    ; ALT-NEXT: $w0 = COPY [[COPY]](i32)",
+                                "    ; ALT-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[COPY]], i32 1\n"
+                                "    ; ALT-NEXT: $w0 = COPY [[V]](i32)")
+        same = second.replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
+        initial, changes = {}, {}
+        flags = ("--check-prefix=ALT", '"--check-prefix=""ALT"""', '--check-prefix="ALT"',
+                 "--check-prefixes='ALT,POST'")
+        for i, flag in enumerate(flags):
+            path = FILE["filename"].replace("identity", f"case{i}")
+            initial[path] = (first + second).replace("FileCheck %s", "FileCheck %s " + flag)
+            changes[path] = (changed + same).replace("FileCheck %s", "FileCheck %s " + flag)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [changes], initial=initial)
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            self.assertEqual(len(report["runs"]), len(changes))
+            for run in report["runs"]:
+                with self.subTest(command=run["command"]):
+                    self.assertEqual({k: v["status"] for k, v in run["functions"].items()},
+                                     {"first": "REFUTED", "second": "NO_GMIR_CHANGE"})
+                    self.assertEqual(run["functions"]["first"]["forward"]["replay"], "ACCEPTED")
+            self.assertEqual(data["uniqueDirections"], 1)
+            self.assertEqual(data["summary"]["verdict"], "REFUTED")
+
     def test_bitcast_byte_order(self):
         def compare(triple, header=""):
             text = MIR.replace("aarch64", triple).replace("    %y:_(i32) = G_ADD %x, i32 0",
@@ -413,6 +439,12 @@ body: |
         self.assertEqual(select(pair, pair.replace("CHECK: liveins", "CHECK: changed", 1)), ["peach"])
         custom = MIR.replace("FileCheck %s", "FileCheck %s --check-prefix=ALT").replace("CHECK", "ALT")
         self.assertEqual(select(custom, custom.replace("ALT: liveins", "ALT: changed")), ["identity"])
+        custom = MIR.replace("FileCheck %s", "FileCheck %s --check-prefixes='ALT,POST'").replace("CHECK", "POST")
+        invalid = custom.splitlines()[0].replace("ALT,POST", "ALT,") + "\n"
+        with self.assertRaisesRegex(ValueError, "invalid check prefixes"):
+            live_pr.pipeline(invalid.partition("RUN: ")[2])
+        self.assertEqual(select(invalid + custom, invalid + custom.replace("POST: liveins", "POST: changed")),
+                         ["identity"])
         self.assertEqual(select(pair, pair.replace("plum", "pear")), ["pear"])
         self.assertEqual(select(pair, pair.replace("    RET_ReallyLR implicit $w0\n", "", 1)), ["peach"])
         self.assertEqual(select(pair, pair.replace("    ; CHECK: liveins: $w0\n", "", 1)), ["peach"])
