@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import resource
 import subprocess
+import sys
+import time
 
 from mir import Invalid, Unsupported
 from region_graph import build_graph, flags_of, read_functions, verification_flags
@@ -184,7 +186,8 @@ def pair_check(before, after, log, name, *, first=None, last=None, passes=None, 
 
 def bound(limits):
     def apply():
-        resource.setrlimit(resource.RLIMIT_AS, (limits["addressSpaceBytes"],) * 2)
+        if sys.platform != "darwin":
+            resource.setrlimit(resource.RLIMIT_AS, (limits["addressSpaceBytes"],) * 2)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limits["outputBytes"],) * 2)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     return apply
@@ -201,12 +204,52 @@ def llc_diagnostic(log):
             return data[start:start + 1024]
 
 
+def darwin_llc(argv, limits, **kwargs):
+    """Darwin rejects finite RLIMIT_AS. Sample compiler RSS via libproc."""
+    import ctypes
+
+    class Usage(ctypes.Structure):
+        # sys/resource.h, rusage_info_v0
+        _fields_ = [("uuid", ctypes.c_ubyte * 16)] + [
+            (name, ctypes.c_uint64) for name in (
+                "utime", "stime", "idle_wakeups", "interrupt_wakeups", "pageins",
+                "wired_size", "resident_size", "phys_footprint", "start_time", "exit_time")]
+
+    usage = Usage()
+    read = ctypes.CDLL(None, use_errno=True).proc_pid_rusage
+    read.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(Usage)]
+    deadline = time.monotonic() + limits["wallSeconds"]
+    with subprocess.Popen(argv, **kwargs) as proc:
+        try:
+            while proc.poll() is None:
+                if read(proc.pid, 0, ctypes.byref(usage)):
+                    if proc.poll() is not None:
+                        break
+                    raise subprocess.SubprocessError(f"cannot read compiler RSS: errno {ctypes.get_errno()}")
+                if usage.resident_size > limits["addressSpaceBytes"]:
+                    raise CaptureLimit("residentBytes")
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise CaptureLimit("wallSeconds")
+                try:
+                    proc.wait(timeout=min(0.05, left))
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    return proc
+
+
 def run_llc(argv, output, log, *, cwd=None, limits=LIMITS):
     """Run one compiler with bounded time, memory and output files."""
     with Path(output).open("wb") as out, Path(log).open("wb") as err:
+        args = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, preexec_fn=bound(limits))
         try:
-            proc = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd,
-                                  timeout=limits["wallSeconds"], preexec_fn=bound(limits))
+            if sys.platform == "darwin":
+                proc = darwin_llc(argv, limits, **args)
+            else:
+                proc = subprocess.run(argv, timeout=limits["wallSeconds"], **args)
         except subprocess.TimeoutExpired as exc:
             raise CaptureLimit("wallSeconds") from exc
     if any(Path(p).stat().st_size >= limits["outputBytes"] for p in (output, log)):

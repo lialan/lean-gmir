@@ -17,6 +17,7 @@ import gisel
 import live_ir
 import live_checks
 import live_slices
+import reduction_slice
 from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_bound, vscale_values
 from mir import REGISTER, TYPE, bindings, shape
 from slices import fresh_prefix
@@ -289,11 +290,18 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
             selected.add(name)
             continue
         # A shared delimiter alone can align a deleted document with a
-        # different function. Only exempt a rename with the same body.
+        # different function. Require either a matching body or surviving
+        # instruction lines in the same document at the same patch positions.
         new = current.get(start)
         if new and new not in previous and previous.get(name):
             renamed = [line.replace("name: " + name, "name: " + new) for line in previous[name]]
-            if renamed == functions[new]:
+            old_doc = next(d for d in prior if d.name == name)
+            new_doc = next(d for d in docs if d.name == new)
+            anchors = {(pos, line) for pos, line in old_doc.rows if pos is not None
+                       and re.match(r"\s*%[\w.-]+:.* = (?:COPY |G_)", line)}
+            shared = anchors.intersection(new_doc.rows)
+            if renamed == functions[new] or (start is not None and functions[new] and len(shared) >= 2
+                                             and any(" = G_" in line for _, line in shared)):
                 continue
         require(removed is not None, "deleted MachineFunction " + name)
         removed.add(name)
@@ -422,7 +430,7 @@ def expected(lines, prefix, name, *, definitions=None):
 OPERAND = re.compile(rf"(?<![^\s,])({REGISTER})(?![\w.])(?::_)?(?:\({TYPE}\))?")
 
 
-def normalize(lines, *, global_payload=False):
+def normalize(lines, *, global_payload=False, wide_sum=False):
     types = {}
     for line in lines:
         code = re.split(r"::|;|#", line, maxsplit=1)[0]
@@ -446,7 +454,7 @@ def normalize(lines, *, global_payload=False):
             operands = OPERAND.sub(typed, operands)
         for reg, ty in defs:
             require(reg not in types, "duplicate definition " + reg)
-            if ty.startswith("<"):
+            if ty.startswith("<") and not (wide_sum and re.fullmatch(r"<[1-9]\d{1,2} x i(?:8|16|32)>", ty)):
                 shape(ty.replace(' x p1>', ' x i64>') if global_payload else ty)
             types[reg] = ty
         yield (lhs + sep if sep else "") + operands + line[len(code):]
@@ -511,11 +519,17 @@ def extract(name, lines, prefix, *, arch="", scope=None, definitions=None):
         before, after = (generic_defs(body, "gpr", "[is](?:1|8|16|32|64)") for body in (before, after))
     elif gisel.is_amdgpu(arch) and scope is not None and (bank := amd_bank(before, after)):
         scope.update(registerBank=bank, scope="typed SSA values within one register bank")
-        ty = r"(?:[is](?:1|8|16|32|64)|<[1-9][0-9]* x [is](?:8|16|32|64)>)"
+        ty = r"(?:f16|[is](?:1|8|16|32|64)|<[1-9][0-9]* x [is](?:8|16|32|64)>)"
         before, after = (generic_defs(body, bank, ty) for body in (before, after))
-    before = list(before)
+    before, after = list(before), list(after)
+    if gisel.is_amdgpu(arch) and scope and scope.get("registerBank") and after and any(
+            s.startswith("S_ENDPGM 0, implicit ") for s in (before[-1], after[-1])):
+        before, after = (live_slices.endpgm_value(body) for body in (before, after))
+        scope["scope"] = "single implicit S_ENDPGM value within one register bank"
     payload = gisel.is_amdgpu(arch) and any(" x p1>" in s for s in before)
-    return list(normalize(before, global_payload=payload)), list(normalize(after, global_payload=payload))
+    wide = arch in ("aarch64", "arm64") and reduction_slice.wide_load(before)
+    a, b = (list(normalize(lines, global_payload=payload, wide_sum=wide)) for lines in (before, after))
+    return a, b
 
 
 def pipeline(run, text="", *, definitions=None):
@@ -660,8 +674,21 @@ def unsupported_checks(source, docs, prefix):
 
 
 def local_comparison(left, right, directory, cache, layout, triple):
+    if left and right and triple.partition("-")[0] in ("aarch64", "arm64") and reduction_slice.wide_load(left):
+        try:
+            return reduction_slice.compare(left, right)
+        except ValueError as exc:
+            return dict(status="UNSUPPORTED", reason=str(exc))
     if left and left == right:
         return dict(status="NO_GMIR_CHANGE")
+    if (left and right and triple.partition("-")[0] in ("arm64", "aarch64")
+            and any(" = G_UNMERGE_VALUES " in s for s in left + right)
+            and all(any(" = G_FADD " in s for s in body) for body in (left, right))):
+        try:
+            rewrite, boundary = live_slices.add_lanes(left, right)
+            return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
+        except ValueError as exc:
+            return dict(status="UNSUPPORTED", reason=str(exc))
     if (triple.partition("-")[0] in ("arm64", "aarch64") and
             any(" = G_FMAXIMUM " in s or " = G_FMINIMUM " in s for s in left + right)):
         try:
@@ -669,8 +696,11 @@ def local_comparison(left, right, directory, cache, layout, triple):
             return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
         except ValueError as exc:
             return dict(status="UNSUPPORTED", reason=str(exc))
-    return gisel.compare(left, right, directory, cache, False, layout,
-                         fixture=True, triple=triple, forward=True)
+    result = gisel.compare(left, right, directory, cache, False, layout,
+                           fixture=True, triple=triple, forward=True)
+    if result["status"] == "PENDING" and "G_IMPLICIT_DEF" in result["obligation"]:
+        live_slices.widened_extract(result)
+    return result
 
 
 def analyze(item, text, directory, cache, *, report=None, path=None):
@@ -684,7 +714,8 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
         bodies = {}
         try:
             if gisel.expected_failure(command):
-                yield dict(result, status="SKIPPED", reason="expected llc failure, diagnostic not checked")
+                live_checks.negative_test(report, result, path)
+                yield result
                 continue
             if diagnostic:
                 result.update(status="SKIPPED", reason=diagnostic)

@@ -70,8 +70,18 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
         # The width, AND mask, unsigned remainder or zero extension bounds
         # every defined index. A poison index poisons each select.
         v = groups[0]
-        if bound > len(v) or (insert and 1 << iw < len(v)):
-            raise Unsupported("unproved vector index range")
+        if insert and 1 << iw < len(v):
+            raise Unsupported("index type cannot represent every lane")
+        # Out-of-range indices poison the result, including every lane of
+        # an insertion. Keep this local to the operation, not a rewrite guard.
+        valid = None
+        if bound > len(v):
+            size = ["lit", iw, f"{len(v):0{(iw+3)//4}x}"]
+            valid, = emit("G_ICMP:ult", [1], [index, size])
+            bound = len(v)
+
+        def checked(ref):
+            return ref if valid is None else emit("require", [w], [valid, ref])[0]
 
         def select(j, x, y):
             literal = ["lit", iw, f"{j:0{(iw+3)//4}x}"]
@@ -80,13 +90,13 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
             return result
 
         if insert:
-            return [[select(j,groups[1][0],old) for j,old in enumerate(v)]]
+            return [[checked(select(j,groups[1][0],old)) for j,old in enumerate(v)]]
         # One equality must hold for any defined index. Keep a select
         # even when the bound is one, to propagate poison.
         result = v[0]
         for j in reversed(range(bound)):
             result = select(j, v[j], result)
-        return [[result]]
+        return [[checked(result)]]
 
     def flagged(op, flags, w, iw, args):
         unary = op in ("G_TRUNC", "G_ZEXT", "G_UITOFP", "G_FNEG", "G_FABS", "G_FPEXT", "G_FPTRUNC")
@@ -260,10 +270,15 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
             mask = op.split(":")[1].split(".")
             expect(len(results) == 1 and len(args) == 2 and types[0] == types[1] and
                    types[0][0] > 1 and types[0][1] == w and n == len(mask) and n > 1 and
-                   all(i.isdigit() and len(i) <= 3 for i in mask), "shuffle shape")
+                   all(i == "undef" or (i.isdigit() and len(i) <= 3) for i in mask), "shuffle shape")
             pool = groups[0] + groups[1]
-            expect(all(int(i) < len(pool) for i in mask), "shuffle index")
-            return [[pool[int(i)] for i in mask]]
+            expect(all(int(i) < len(pool) for i in mask if i != "undef"), "shuffle index")
+            # Like region_vector, use poison for an undefined mask lane.
+            # An independent G_IMPLICIT_DEF operand retains its own semantics.
+            if "undef" in mask:
+                zero = ["lit", w, "0" * ((w+3)//4)]
+                poison, = emit("require", [w], [["lit", 1, "0"], zero])
+            return [[poison if i == "undef" else pool[int(i)] for i in mask]]
         if op in ("G_EXTRACT_VECTOR_ELT","G_INSERT_VECTOR_ELT"):
             insert = op == "G_INSERT_VECTOR_ELT"
             expect(len(results) == 1 and len(args) == (3 if insert else 2) and

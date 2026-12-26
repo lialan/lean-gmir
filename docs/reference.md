@@ -922,12 +922,26 @@ For `sve-gep.ll`, inspect the IRTranslator run with
 can be checked. A scalable **stride** can leave no translated body
 (`NO_COMPARABLE_GMIR`).
 
+On macOS the pass capture process samples compiler resident memory
+every 50 ms because Darwin rejects a finite address-space limit.
+Other platforms use the address-space limit. Both paths bound execution
+time and output size. Sampling can miss brief memory spikes.
+
 An explicit test cut takes precedence. For a PR without one, filenames
 under `llvm/lib/` supply hints for IR translation, pre-legalization,
 legalization and post-legalization. Inspect `passHints` and the actual
 `argv` for each run. Without a hint, the defaults are before legalization
 and before register bank selection. An unsupported explicit cut is
 reported instead of silently substituting another stage.
+
+Changes to AMDGPU register bank legalization select the boundaries before
+and after `amdgpu-reg-bank-select`, then after `amdgpu-reg-bank-legalize`.
+The last two require legalized, bank-selected, unselected MIR. When main
+fails to emit the last snapshot, the report retains the compiler failure
+and compares the patched compiler's own input and output separately.
+A scoped observation may cover the low 16 bits of a promoted add or
+the operands of a multiply or readfirstlane. It excludes the rest of
+the function, EXEC and cross-lane behavior.
 
 In [scalable-gep.mir](../examples/scalable-gep.mir), the source models
 index 3 with a four-byte stride. The target comes from the function's
@@ -1122,6 +1136,23 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   in a single SGPR or VGPR bank. The boundary records the bank. It covers
   the scalar value or one lane, and excludes bank allocation, cross-lane
   behavior, memory and special registers.
+  A single implicit 16-bit virtual result on `S_ENDPGM` can serve as
+  the observable output. A widened build followed by a terminal extract
+  at the same input index compares all original lanes. An out-of-range
+  source index produces poison. A shuffle mask entry of `undef` also
+  produces a poison lane. AArch64 pairwise-add slices compare the ordered
+  f32 operands, keeping each unmerge result distinct.
+
+  AArch64 unsigned reductions of 65–512 bytes from one load can use a
+  sum in the inclusive range from zero to 255 times the lane count.
+  The extractor checks that the reduction covers each lane exactly once
+  and tracks narrowing of partial sums. If the old compiler fails on
+  a multi-function fixture, a standalone reduction can be retried for
+  diagnostic evidence. The original RUN failure remains visible.
+  Scalar memory splits compare contiguous byte footprints and alignment
+  in the target byte order, including big-endian 80-, 96- and 160-bit
+  stores. Proofs assume valid memory and defined address calculations.
+
   AArch64 scalar `G_VSCALE` slices share one defined scale across both sides.
   A void stub may specify `vscale_range(1,N)` inline or via an attribute
   group. The single argument form `vscale_range(1)` sets N to 1. A representable
@@ -1159,8 +1190,12 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   backend. The compiler still receives the requested triple.
   Target and pipeline controls use a restricted list of values, including
   relocation, code model, float ABI and register bank selection.
-  A negative `not llc` or `not --crash llc` RUN
-  contributes a skipped unit. Use lit to verify its expected diagnostic.
+  Negative RUNs are skipped for proofs. With trusted target and FileCheck
+  binaries at the patched revision, supported `not llc ... 2>&1 | FileCheck %s`
+  commands require exit 1 and matching diagnostics. Signals, fatal errors,
+  unexpected success and mismatches fail the regression. Inspect
+  `compilerExit`, `fileCheckExit` and `fileCheckInputSHA256`. Use lit for
+  `not --crash` and commands outside the supported subset.
   If main has no post-legalizer output for a function, a separate
   `reference` check can compare the patched compiler’s input and output
   at legalization when the target triple and layout agree. The comparison against main

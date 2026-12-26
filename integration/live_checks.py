@@ -3,10 +3,13 @@ from collections import Counter
 import hashlib
 import re
 import subprocess
+import tempfile
+from pathlib import Path
 
 import compilers
 import gisel
 import live_ir
+import reduction_slice
 from worker import require
 
 
@@ -260,6 +263,28 @@ def compiler_flags(args, tool):
     return result
 
 
+def isolated_reduction(path, text, name, tool, flags, stage, dest):
+    """Recover old evidence after a sibling fails. Never replace the full RUN."""
+    rows = list(enumerate(gisel.yaml_breaks(text).split("\n"), 1))
+    require(not any(line.startswith("---") and line.strip() != "---" for _, line in rows),
+            "cannot isolate MIR with an embedded module")
+    docs = [d for d in gisel.mir_documents(rows) if d.name == name]
+    require(len(docs) == 1 and re.fullmatch(r"[\w.]+", name), "expected one named reduction")
+    doc = docs[0]
+    body_lines = dict(doc.body or ())
+    require(body_lines and all(pos in body_lines or not line.strip() or line.lstrip().startswith("#")
+                             or re.fullmatch(r"(?:name:\s+" + re.escape(name) + r"|body:\s+\|)", line)
+                             for pos, line in doc.rows), "non-local MIR properties")
+    payload = "---\n" + "\n".join(line for _, line in doc.rows) + "\n...\n"
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        fixture = Path(tmp) / "reduction.mir"
+        fixture.write_text(payload)
+        info, outputs = gisel.compile_side(tool["path"], compiler_flags(flags, tool), fixture, stage,
+                                           dest, isolated=not tool.get("trustedLocal"))
+        info.update(inputSHA256=gisel.sha(fixture), documentStart=doc.start)
+    return info, outputs.get(name)
+
+
 def compare_outputs(report, run, path, text, bodies, compare):
     """Replay a single supported pass on the same fixture in both builds."""
     command = run["command"]
@@ -328,6 +353,22 @@ def compare_outputs(report, run, path, text, bodies, compare):
         old, new = (outputs[k].get(name) for k in ("main", "patchedTree"))
         comparison = {}
         run["functions"][name]["compilerComparison"] = comparison
+        if (new and "error" in run["main"] and run["main"].get("exit")
+                and stage.endswith("=aarch64-prelegalizer-combiner") and reduction_slice.wide_load(before)
+                and len(bodies) <= 8):
+            try:
+                number = len(run.setdefault("isolated", []))
+                dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-isolated-{number}.mir')
+                info, body = isolated_reduction(path, text, name, pair["main"], flags, stage, dest)
+                run["isolated"].append(name)
+                comparison["isolatedMain"] = info
+                if "error" not in info and body:
+                    require((info["triple"], info["layout"]) == (run["patchedTree"]["triple"],
+                            run["patchedTree"]["layout"]), "inconsistent isolated MIR target")
+                    comparison["inputToOld"] = checked(before, body)
+                    old = body
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                comparison["isolationError"] = str(exc)
         for side, key in (("main", "inputToOld"), ("patchedTree", "inputToNew")):
             if "error" in run[side]:
                 continue  # Count the compiler failure once at RUN scope.
@@ -393,7 +434,36 @@ def check_exit(proc, tool):
         raise ValueError(f"{tool} failed ({reason}): {detail}")
 
 
-def diagnostic_test(report, run, path):
+def negative_test(report, run, path):
+    """Check an ordinary lit failure separately from any value proof."""
+    run.update(status="SKIPPED", source="negative LLVM test",
+               reason="expected llc failure, diagnostic not checked")
+    if report and report.get("patchedTree") and path and gisel.llc_tokens(run["command"])[:2] == ["not", "llc"]:
+        diagnostic_test(report, run, path, negative=True)
+
+
+def negative_flags(command, mir):
+    import shlex
+    tokens = gisel.llc_tokens(command)
+    require(tokens[:2] == ["not", "llc"] and tokens[-1:] == ["2>&1"]
+            and tokens.count("2>&1") == 1 and tokens.count("%s") == 1,
+            "expected not llc with merged diagnostic output")
+    # Keep the actual output mode. Do not turn a failing codegen RUN into a
+    # successful early snapshot or pass paths from a patch to a subprocess.
+    args = tokens[2:-1]
+    require(all(x in ("%s", "<", "-filetype=null", "-o", "-") or
+                re.fullmatch(r"--?(?:global-isel(?:=1)?|global-isel-abort=[012]|mtriple=[A-Za-z0-9_.-]+|"
+                             r"run-pass=[a-z0-9,-]+|O[0-3])", x) for x in args),
+            "unsupported negative test argument")
+    null = args.count("-filetype=null")
+    require(null <= 1 and not (mir and null), "invalid negative output mode")
+    flags = gisel.options(shlex.join(["llc", *(x for x in args if x != "-filetype=null")]), mir=mir)
+    target = gisel.ir_backend(gisel.ir_triple(flags, "").partition("-")[0])
+    require(target and not any(x.startswith("-stop-") for x in flags), "expected a supported target")
+    return target, flags + ["-filetype=null"] * null, True
+
+
+def diagnostic_test(report, run, path, *, negative=False):
     """Replay allowlisted non-value fixtures if trusted FileCheck tools are supplied."""
     import shlex
     from live_pr import filecheck_prefixes
@@ -413,7 +483,10 @@ def diagnostic_test(report, run, path):
         cmd = run["command"]
         filecheck_prefixes(cmd)
         checks = [s for s in shlex.split(cmd.partition("|")[2])[1:] if s != "%s"]
-        target, flags, merged = diagnostic_command(gisel.llc_tokens(cmd), run["reason"])
+        if negative:
+            target, flags, merged = negative_flags(cmd, path.suffix == ".mir")
+        else:
+            target, flags, merged = diagnostic_command(gisel.llc_tokens(cmd), run["reason"])
         if target.endswith("-assert") and target not in targets:
             run["regression"] = "NO_ASSERT_BUILD"
             return
@@ -425,7 +498,14 @@ def diagnostic_test(report, run, path):
                                 stdout=subprocess.PIPE, timeout=90,
                                 stderr=subprocess.STDOUT if merged else subprocess.PIPE, cwd=path.parent)
         run["compilerExit"] = output.returncode
-        check_exit(output, step)
+        if negative:
+            if output.returncode != 1:
+                check_exit(output, step)
+                raise ValueError("expected llc failure but compilation succeeded")
+            require(not re.search(rb"LLVM ERROR:|PLEASE submit a bug report|Stack dump:|Assertion .*failed",
+                                  output.stdout), "fatal llc error instead of expected diagnostic")
+        else:
+            check_exit(output, step)
         if warning := gisel.ignored_subtarget(output.stdout if merged else output.stderr or b""):
             raise ValueError("unrecognized llc subtarget: " + warning)
         require(output.stdout.strip(), "empty diagnostic llc output")
@@ -436,6 +516,8 @@ def diagnostic_test(report, run, path):
         run["fileCheckExit"] = result.returncode
         check_exit(result, step)
         run["regression"] = "PASSED"
+        if negative:
+            run["reason"] = "expected llc failure and FileCheck diagnostics confirmed"
     except (OSError, subprocess.SubprocessError) as exc:
         run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=f"{step}: {exc}")
     except ValueError as exc:

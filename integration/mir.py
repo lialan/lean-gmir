@@ -563,10 +563,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None
             elif op.partition(":")[0] in MULFIX:
                 raise Invalid("expected a separate scale")
             elif op == "G_SHUFFLE_VECTOR":
-                mask = re.fullmatch(r"shufflemask\(([0-9, ]+)\)", ",".join(args[2:]))
+                mask = re.fullmatch(r"shufflemask\(([^()]*)\)", ",".join(args[2:]))
                 expect(mask, "expected constant shufflemask")
                 indices = [a.strip() for a in mask[1].split(",")]
-                expect(all(re.fullmatch("[0-9]{1,3}", i) for i in indices), "invalid shuffle")
+                expect(all(re.fullmatch("[0-9]{1,3}|undef", i) for i in indices), "invalid shuffle")
                 op += ":" + ".".join(indices)
                 args = args[:2]
             elif op.startswith("G_SHUFFLE_VECTOR:"):

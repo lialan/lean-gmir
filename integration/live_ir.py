@@ -556,6 +556,22 @@ def compare(run, path, flags, cut, names, binaries, report):
             continue
         # A new legalization can leave main without a post-pass dump.
         # Compare the patched compiler with its own input independently.
+        if cut == "after-" + gisel.BANK_LEGALIZE and not old and a.get("exit") and "error" in a:
+            run["compilerTransition"] = "main failed, patched compiler emitted banked MIR"
+            def bank_change(before):
+                from live_slices import bank_values
+                result = compare_function(definition, before, new, path.parent, b)
+                if result["status"] == "UNSUPPORTED":
+                    try:
+                        text, boundary = bank_values(before, new)
+                    except ValueError:
+                        return result
+                    return dict(status="SLICE_PENDING", obligation=text, boundary=boundary, fullComparison=result)
+                return result
+
+            row["reference"] = auxiliary(
+                "patchedTree", "after-" + gisel.BANK_SELECT, "bankSelected", name,
+                "patched llc before vs after AMDGPU RegBankLegalize", bank_change)
         if cut == "after-legalizer" and not old:
             row["reference"] = auxiliary(
                 "patchedTree", "legalizer", "preLegalizer", name, "patched llc before vs after legalizer",
@@ -604,8 +620,9 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             # An expected diagnostic has no successful output to compare.
             # Never strip the wrapper and run the failing command as a proof.
             if gisel.expected_failure(command):
-                report["runs"].append(dict(run, status="SKIPPED", source="negative LLVM test",
-                                           reason="expected llc failure, diagnostic not checked"))
+                from live_checks import negative_test
+                negative_test(report, run, path)
+                report["runs"].append(run)
                 continue
             flags = gisel.options(command)
             triple = gisel.ir_triple(flags, text)

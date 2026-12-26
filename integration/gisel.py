@@ -334,6 +334,9 @@ def control_option(key, value, seen):
 
 # Both boundaries of each pass have the same legalization state.
 # RegBankSelect and later stages are not generic unbanked endpoints.
+BANK_SELECT = "amdgpu-reg-bank-select"
+BANK_LEGALIZE = "amdgpu-reg-bank-legalize"
+BANKED_CUTS = {BANK_LEGALIZE, "after-" + BANK_SELECT, "after-" + BANK_LEGALIZE}
 PRE_LEGALIZER = {
     "localizer", "aarch64-prelegalizer-combiner", "aarch64-O0-prelegalizer-combiner",
     "riscv-prelegalizer-combiner", "riscv-O0-prelegalizer-combiner", "amdgpu-prelegalizer-combiner",
@@ -613,7 +616,8 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                         or (key, value) in {
                     ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
                     ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
-                    ("stop-before", "amdgpu-reg-bank-select")}, "unsupported pass boundary " + value)
+                    ("stop-before", BANK_SELECT), ("stop-after", BANK_SELECT),
+                    ("stop-before", BANK_LEGALIZE), ("stop-after", BANK_LEGALIZE)}, "unsupported pass boundary " + value)
                 require(not any(x.startswith("-stop-") for x in out), "multiple pass boundaries")
                 out.append(f"-{key}={value}")
             continue
@@ -730,6 +734,8 @@ def pass_hints(paths):
             stages.update(("legalizer", "post"))
         elif "irtranslator" in name:
             stages.add("ir-translator")
+        elif path.startswith("llvm/lib/Target/AMDGPU/") and "regbanklegaliz" in stem:
+            stages.update(("post", "after-" + BANK_SELECT, "after-" + BANK_LEGALIZE))
         elif "prelegalizer" in name:
             stages.add("legalizer")
         elif "postlegalizer" in name:
@@ -755,6 +761,9 @@ def cuts(args, text, hints=()):
     for flag in args:
         if flag.startswith(("-stop-before=", "-stop-after=")):
             stage = flag.partition("=")[2]
+            if stage in (BANK_SELECT, BANK_LEGALIZE):
+                require(is_amdgpu(ir_triple(args, text).partition("-")[0]),
+                        "pass boundary does not match target")
             if stage != "localizer" and stage in PRE_LEGALIZER | POST_LEGALIZER:
                 arch = ir_triple(args, text).partition("-")[0]
                 require(not arch or (ir_backend(arch) or "").lower() == stage.partition("-")[0].lower(),
@@ -765,10 +774,13 @@ def cuts(args, text, hints=()):
     if passes := [a for a in args if a.startswith("-run-pass=")]:
         return passes
     triple = ir_triple(args, text)
-    bank = "amdgpu-reg-bank-select" if is_amdgpu(triple.partition("-")[0]) else "reg-bank-select"
+    bank = BANK_SELECT if is_amdgpu(triple.partition("-")[0]) else "reg-bank-select"
     if hints:
-        return [bank if s == "post" else s for s in
+        cuts = [bank if s == "post" else s for s in
                 ("ir-translator", "legalizer", "after-legalizer", "post") if s in hints]
+        if bank == BANK_SELECT:
+            cuts.extend(s for s in ("after-" + BANK_SELECT, "after-" + BANK_LEGALIZE) if s in hints)
+        return cuts
     return ["legalizer", bank]
 
 
@@ -790,6 +802,8 @@ def staged(lines, function, cut):
     except RegionError:
         return None
     passes = cut.partition("=")[2].split(",")
+    if cut in BANKED_CUTS and (flags["selected"] or not flags["regBankSelected"] or not flags["legalized"]):
+        return None
     if flags["selected"]:
         return (lines, SELECTED_STAGE) if lines else None
     if "instruction-select" in passes or ("legalizer" in passes and not flags["legalized"]):
@@ -995,7 +1009,7 @@ def machine_functions(docs, cut, *, forward=False, banked=False):
                 expected.pop("legalized")
                 if "legalizer" in cut.partition("=")[2].split(","):
                     expected["legalized"] = "true"
-            if banked:
+            if banked or cut in BANKED_CUTS:
                 expected.update(legalized="true", regBankSelected="true")
             valid = all(flags.get(k, "false" if cut == "dump" else None) == v
                         for k, v in expected.items()) and flags.get("isSSA") != "false"
@@ -1178,7 +1192,9 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
             info["expanded"] = dict(triple=triple, base=before, head=after)
         if any(cfg):
             info["controlFlow"] = "acyclic guarded returns"
-        if any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
+        if "G_BITCAST" in src + dst or ("G_UNMERGE_VALUES" in src + dst and "<" in inputs + src + dst):
+            # Scalar unmerge orders pieces by bit significance regardless of
+            # byte order. Only vector regrouping needs the lane-order check.
             # Without a layout the AMDGPU architecture establishes only lane order.
             # Do not use this inference for pointer sizes or memory splitting.
             amdgpu = fixture and is_amdgpu(triple.partition("-")[0])

@@ -184,7 +184,10 @@ def trace(lines, fixture, ids, *, original=True):
             code.append(([reg], [], line))
             continue
         op = re.match(r"(?:[a-z]+ )*(G_\w+|COPY) ", rhs)
-        check(eq and op and op[1] in PURE and not re.search(r"\$|;|\b(implicit|undef)\b", line),
+        checked = line
+        if op and op[1] == "G_SHUFFLE_VECTOR":
+            checked = re.sub(r"shufflemask\((?:[0-9]+|undef)(?:, *(?:[0-9]+|undef))*\)$", "", line)
+        check(eq and op and op[1] in PURE and not re.search(r"\$|;|(?<!%)\b(implicit|undef)\b", checked),
               "unmodeled instruction " + line)
         if op[1] == "G_FREEZE":
             check(original and rhs.startswith("G_FREEZE ") and USE.fullmatch(rhs[len("G_FREEZE "):]),
@@ -240,7 +243,7 @@ def byte_accesses(lines, live, body, little, store):
                 base, delta = pointers[m[2]]
                 pointers[m[1]] = base, delta + constants[m[3]]
         elif " :: " in line:
-            ty = r"([is])(8|16|24|32|40|48|56|64)"
+            ty = r"([is])([1-9][0-9]{0,2})"
             op = (rf"G_STORE ({REGISTER})\({ty}\), " if store else
                   rf"({REGISTER}):_\({ty}\) = G_LOAD ")
             kind = "store" if store else "load"
@@ -250,6 +253,7 @@ def byte_accesses(lines, live, body, little, store):
                                   r", align (1|2|4|8|16|32|64)\)", line)
             check(access and access[4] in pointers, "expected aligned ordinary scalar " + kind)
             reg, kind, bits, ptr, offset_hint, align = access.groups()
+            check(int(bits) <= 160 and int(bits) % 8 == 0, "unsupported split access width")
             serial += 1
             base, start = pointers[ptr]
             check(offset_hint is None or offset_hint == str(start), "inconsistent memory offset")
@@ -268,12 +272,8 @@ def byte_accesses(lines, live, body, little, store):
             for i, offset in enumerate(offsets):
                 name = prefix + str(offset)
                 if store:
-                    part = reg
-                    if i:
-                        part = name + "sh"
-                        code.append(f"{part}:_(i{bits}) = G_LSHR {reg}, i64 {8*i}")
                     if bits != "8":
-                        code.append(f"{name}:_(i8) = G_TRUNC {part}")
+                        code.append(f"{name}:_(i8) = G_EXTRACT {reg}, {8*i}")
                     written[offset] = reg if bits == "8" else name
                     continue
                 live[f"byte{offset}"] = name, "i8"
@@ -297,6 +297,12 @@ def byte_accesses(lines, live, body, little, store):
         body += "\n".join([*code, "ret " + ", ".join(outputs)]) + "\n"
     else:
         body = "\n".join([*code, body])
+    # Every access uses the same base. The alignment at offset zero also
+    # constrains later bytes, even across a split at an odd multiple of 2.
+    base, alignment = footprint[0]
+    for offset, (_, local) in footprint.items():
+        implied = min(alignment, offset & -offset) if offset else alignment
+        footprint[offset] = base, max(implied, local)
     return sorted(footprint.items()), body
 
 
