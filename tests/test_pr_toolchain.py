@@ -10,7 +10,10 @@ import unittest
 from unittest.mock import patch
 
 from tests.test_live_pr import gisel, live_ir
-from tests.library_isolation import real_library_check
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 import compilers
 import live_checks
 from worker import HEADER

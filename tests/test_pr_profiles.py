@@ -15,6 +15,10 @@ from tests.test_pr_infra import gisel, live_ir, live_pr, test_live_pr
 import compilers
 import live_checks
 from worker import HEADER
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 def records(name):
@@ -158,6 +162,7 @@ class Inventory(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("GMIR_PR_TOOLS"), "provide LLVM tools for pinned fixture checks")
 class PinnedProfiles(unittest.TestCase):
+    @real_library_check
     def test_replay(self):
         rev = HEADER["llvm"]
         manifest = json.loads(Path(os.environ["GMIR_PR_TOOLS"]).read_text())
@@ -336,6 +341,7 @@ class ReplayBoundaries(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing compiler revision"):
             live_ir.builds({}, "X86", Path("."))
 
+    @real_library_check
     def test_failed_replay_preserves_baseline_failure(self):
         report = dict(main="base", patchedTree="head", _tools={"head": {"AArch64": {}, "FileCheck": {}}},
                       runs=[], passHints=[])
