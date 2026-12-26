@@ -361,6 +361,35 @@ RET_ReallyLR implicit $w0"""
         self.assertEqual(result["status"], "MEMORY_OPERAND_CHANGE")
         self.assertEqual(result["changes"][0]["line"], 4)
 
+    def test_division_normalization(self):
+        signed = """undefined division
+inputs %x:_(i32), %y:_(i32)
+%a:_(i32) = G_AND %x, i32 2147483647
+%b:_(i32) = G_AND %y, i32 2147483647
+%q:_(i32) = G_SDIV %a, %b
+ret %q
+=>
+%a:_(i32) = G_AND %x, i32 2147483647
+%b:_(i32) = G_AND %y, i32 2147483647
+%q:_(i32) = G_UDIV %a, %b
+ret %q
+"""
+        power = """undefined division
+inputs %x:_(i32), %y:_(i8)
+%d:_(i32) = G_SHL i32 16, %y
+%q:_(i32) = G_UDIV %x, %d
+ret %q
+=>
+%s:_(i8) = G_ADD %y, i8 4
+%q:_(i32) = G_LSHR %x, %s
+ret %q
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for good, bad in [(signed, signed.replace("G_AND %x, i32 2147483647", "G_AND %x, i32 4294967295")),
+                              (power, power.replace("i8 4", "i8 5"))]:
+                self.assertEqual(check_slice(tmp, dict(obligation=good))["forward"]["status"], "PROVED")
+                self.assertEqual(check_slice(tmp, dict(obligation=bad))["forward"]["status"], "REFUTED")
+
     def test_population_legalization(self):
         scalar = """inputs %x:_(i32)
 %a:_(i16) = G_TRUNC %x

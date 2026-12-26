@@ -263,12 +263,29 @@ macro "divisionCases" : tactic => `(tactic| (
   repeat' (first | (refine ⟨?_, ?_⟩) | intro _)
   all_goals try trivial))
 
+theorem nonneg_sdiv (x y : BitVec w) (hx : x.msb = false) (hy : y.msb = false) :
+    x.sdiv y = x / y := by simp [BitVec.sdiv, hx, hy]
+
+theorem nonneg_srem (x y : BitVec w) (hx : x.msb = false) (hy : y.msb = false) :
+    x.srem y = x % y := by simp [BitVec.srem, hx, hy]
+
+theorem power_shift (k : Nat) (p : BitVec w) (hp : p = 1#w <<< k) (s : Nat) :
+    p <<< s ≠ 0#w ↔ k + s < w := by
+  rw [hp, ← BitVec.shiftLeft_add]
+  exact ⟨fun h => Nat.lt_of_not_le fun ge => h (BitVec.shiftLeft_eq_zero ge), shl_ne_zero _⟩
+
+theorem power_div (k : Nat) (p : BitVec w) (hp : p = 1#w <<< k) (x : BitVec w) (s : Nat)
+    (h : k + s < w) : x / (p <<< s) = x >>> (k + s) := by
+  rw [hp, ← BitVec.shiftLeft_add, udiv_shl _ _ h]
+
 /-- Close one goal of `divisionCases`. -/
 macro "divisionFold" : tactic => `(tactic| first
   | done
   | rfl
   | assumption
   | contradiction
+  | (simp_all +ground only []; done)
+  | (simp +ground (disch := simp +ground) only [nonneg_sdiv, nonneg_srem] at * <;> contradiction)
   | exact umod_shl_add _ _ _ (by assumption) (by decide)
   | (simp (disch := first | assumption | decide | omega) only [umod_eq, srem_eq]; done)
   | (simp only [not_ofBool, umod_eq, srem_eq, bne, BitVec.ule_eq_not_ult, BitVec.sle_eq_not_slt, Bool.not_not]; done)
