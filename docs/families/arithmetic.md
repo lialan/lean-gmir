@@ -13,6 +13,7 @@ Each operation has one result. The operands and the result have one width. A poi
 | `G_UAVGFLOOR`, `G_UAVGCEIL`, `G_SAVGFLOOR`, `G_SAVGCEIL` | The average without overflow |
 | `G_ABDU`, `G_ABDS` | The absolute difference |
 | `G_CLMUL`, `G_CLMULH`, `G_CLMULR` | The product without carries, its high part, and the reversed product |
+| `G_PEXT`, `G_PDEP` | Extract mask-selected bits in increasing index order, or deposit consecutive low bits at those positions. All other result bits are zero. These opcodes postdate the frozen LLVM inventory. |
 | `G_ABS` | The absolute value. The signed minimum stays the same |
 
 [Arithmetic flags](../phase26/flags.md) has the sources and the proofs of the flags.

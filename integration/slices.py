@@ -400,7 +400,12 @@ def lower_instructions(lines, triple):
     arch = triple.partition("-")[0]
     for line in lines:
         tmp = prefix + str(len(code))
-        if target := re.search(r" = (G_AMDGPU_[SU]M(?:IN|AX)3|G_ORC_B) ", line):
+        if m := re.fullmatch(rf"({REGISTER}):_\(i(\d+)\) = G_INTRINSIC intrinsic\(@llvm\.(pext|pdep)\), "
+                              rf"({REGISTER})\(i\2\), ({REGISTER})\(i\2\)", line):
+            op = "G_" + m[3].upper()
+            line = f"{m[1]}:_(i{m[2]}) = {op} {m[4]}(i{m[2]}), {m[5]}(i{m[2]})"
+            expanded.append(op)
+        elif target := re.search(r" = (G_AMDGPU_[SU]M(?:IN|AX)3|G_ORC_B) ", line):
             if target[1] == "G_ORC_B":
                 check(arch in ("riscv32", "riscv64"), "expected RISC-V triple")
             else:

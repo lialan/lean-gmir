@@ -210,6 +210,17 @@ def operation(c, key, widths, args):
     elif op in ("G_UMULH", "G_SMULH"):
         signed = op == "G_SMULH"
         result = c.product(resize(x, 2*w, signed), resize(y, 2*w, signed))[w:]
+    elif op == "G_PEXT":
+        # Prepend each selected bit to the already packed higher bits.
+        result = bits(w, 0)
+        for bit, enabled in reversed(list(zip(x, y, strict=True))):
+            result = c.select(enabled, (bit,) + result[:-1], result)
+    elif op == "G_PDEP":
+        pending, deposited = x, []
+        for enabled in y:
+            deposited.append(c.both(enabled, pending[0]))
+            pending = c.select(enabled, pending[1:] + (-1,), pending)
+        result = tuple(deposited)
     elif op in ("G_CLMUL", "G_CLMULH", "G_CLMULR"):
         start = {"G_CLMUL": 0, "G_CLMULH": w, "G_CLMULR": w-1}[op]
         product = [-1] * (2*w)

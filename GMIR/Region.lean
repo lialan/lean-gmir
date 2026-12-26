@@ -11,7 +11,7 @@ open Lean
 inductive Op where
   | «and» | «or» | xor | add | sub | mul | smax | smin | umax | umin
   | uaddsat | saddsat | usubsat | ssubsat | umulh | smulh | uavgfloor | uavgceil
-  | savgfloor | savgceil | abds | abdu | clmul | clmulh | clmulr
+  | savgfloor | savgceil | abds | abdu | clmul | clmulh | clmulr | pext | pdep
   deriving Repr, DecidableEq
 
 def Op.name : Op → String
@@ -35,12 +35,24 @@ def Op.name : Op → String
   | .clmul => "G_CLMUL"
   | .clmulh => "G_CLMULH"
   | .clmulr => "G_CLMULR"
+  | .pext => "G_PEXT"
+  | .pdep => "G_PDEP"
 
 variable {w v : Nat}
 
 def shift (fn : BitVec w → Nat → BitVec w) : Value w → Value v → Value w
   | .val x, .val y => if y.toNat < w then .val (fn x y.toNat) else .poison
   | _, _ => .poison
+
+/-- Visit mask bits from low to high. The rank is the number of previously selected bits. -/
+def maskedBits (deposit : Bool) (x mask : BitVec w) : BitVec w :=
+  let state := (List.range w).foldl (fun (s : Nat × Nat) i =>
+    if mask.getLsbD i then
+      let fromBit := if deposit then s.1 else i
+      let toBit := if deposit then i else s.1
+      (s.1 + 1, if x.getLsbD fromBit then s.2 ||| (1 <<< toBit) else s.2)
+    else s) (0, 0)
+  BitVec.ofNat w state.2
 
 def Op.eval : Op → Value w → Value w → Value w
   | .and => band | .or => bor | .xor => bxor | .add => GMIR.add | .sub => GMIR.sub
@@ -62,6 +74,8 @@ def Op.eval : Op → Value w → Value w → Value w
   | .savgceil => strict fun x y => BitVec.ofInt w ((x.toInt + y.toInt + 1) / 2)
   | .abds => strict fun x y => BitVec.ofNat w (x.toInt - y.toInt).natAbs
   | .abdu => strict fun x y => BitVec.ofNat w (Int.ofNat x.toNat - y.toNat).natAbs
+  | .pext => strict (maskedBits false)
+  | .pdep => strict (maskedBits true)
   | .clmul => strict fun x y => BitVec.ofNat w (polynomialProduct x y)
   | .clmulh => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> w)
   | .clmulr => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> (w-1))

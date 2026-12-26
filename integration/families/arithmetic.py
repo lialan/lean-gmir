@@ -40,6 +40,18 @@ def fits(x, w):
     return clamp(x, -(1 << (w - 1)), (1 << (w - 1)) - 1)
 
 
+def masked_bits(value, mask, deposit):
+    """Visit the lowest remaining mask bit, with packed bit positions 1, 2, 4, ..."""
+    result, packed = 0, 1
+    while mask:
+        bit = mask & -mask
+        if value & (packed if deposit else bit):
+            result |= bit if deposit else packed
+        packed <<= 1
+        mask ^= bit
+    return result
+
+
 def polynomial(a, b):
     """Multiply without carries."""
     result = 0
@@ -78,6 +90,8 @@ FAMILY = Family(
         binary("G_SAVGCEIL", "savgceil", two(lambda a, b, w: a + b + 1 >> 1), stable=False),
         binary("G_ABDU", "abdu", unsigned(lambda a, b, w: abs(a - b)), stable=False),
         binary("G_ABDS", "abds", two(lambda a, b, w: abs(a - b)), stable=False),
+        binary("G_PEXT", "pext", unsigned(lambda a, b, w: masked_bits(a, b, False)), stable=False),
+        binary("G_PDEP", "pdep", unsigned(lambda a, b, w: masked_bits(a, b, True)), stable=False),
         binary("G_CLMUL", "clmul", unsigned(lambda a, b, w: polynomial(a, b)), stable=False),
         binary("G_CLMULH", "clmulh", unsigned(lambda a, b, w: polynomial(a, b) >> w), stable=False),
         binary("G_CLMULR", "clmulr", unsigned(lambda a, b, w: polynomial(a, b) >> (w - 1)), stable=False),

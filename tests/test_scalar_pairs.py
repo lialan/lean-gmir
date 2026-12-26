@@ -258,7 +258,9 @@ class Inventory(unittest.TestCase):
         proved = " ".join(s for a, _, want in scalar_cases.pinned().values() if want == flag_cases.PROVED for s in a)
         self.assertEqual({op for op in newer if not re.search(op + r"\b", proved)}, set())
         table = opcode_table()
-        self.assertEqual(set(table["operations"]) - set(table["stable"]), newer)
+        # These opcodes postdate the frozen 27B01 snapshot. Their cross-version
+        # translation and Lean evaluator are exercised in test_pr_replay.
+        self.assertEqual(set(table["operations"]) - set(table["stable"]), newer | {"G_PEXT", "G_PDEP"})
         self.assertEqual({"G_" + re.sub(r"_(i\d+|shift)$", "", n) for n in scalar_cases.PAIRS if not n.startswith("ICMP_")}
                          - ops, set())
 

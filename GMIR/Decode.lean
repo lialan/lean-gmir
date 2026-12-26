@@ -46,7 +46,7 @@ def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
 def operations : List Op :=
   [.and,.or,.xor,.add,.sub,.mul,.smax,.smin,.umax,.umin,
    .uaddsat,.saddsat,.usubsat,.ssubsat,.umulh,.smulh,.uavgfloor,.uavgceil,
-   .savgfloor,.savgceil,.abds,.abdu,.clmul,.clmulh,.clmulr]
+   .savgfloor,.savgceil,.abds,.abdu,.clmul,.clmulh,.clmulr,.pext,.pdep]
 
 def offsetOf (op : String) : Result Nat := do
   let field := (op.dropWhile (· != ':')).drop 1 |>.toString
