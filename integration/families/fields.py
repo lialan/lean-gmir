@@ -92,14 +92,42 @@ LEMMAS = """extractBits_val, extractBits_poison, insertBits_val, insertBits_left
         refines_poison, refines_val, refines_val_poison, Bool.false_eq_true, ite_false, ite_true, true_implies"""
 
 
+def round_trip_widths(dag):
+    """For a wide vector, rewrite a split/merge locally before expanding Expr.eval."""
+    nodes = dag.get("nodes", [])
+    if not nodes or len(nodes) > 96 or len(dag["outputs"]) > 64 or dag["guard"] != ["true"]:
+        return []
+    widths = set()
+    for op, outs, args in nodes:
+        if op == "G_UNMERGE_VALUES" and len(outs) == 2:
+            widths.add(outs[0])
+        elif op != "G_MERGE_VALUES" or len(args) != 2:
+            return []
+    return sorted(widths)
+
+
 def candidate(dag, layout):
-    """Bit-level composition (M02): merges, parts, extractions and insertions in the budget of `semantic_scope`."""
-    return (not (layout and "scalable" in layout) and semantic_scope(dag)
+    """Bit-level composition (M02): merges, parts, extractions and insertions or independent split/merge round trips."""
+    return (not (layout and "scalable" in layout) and (semantic_scope(dag) or bool(round_trip_widths(dag)))
             and bool({op.partition(":")[0] for op, _, _ in dag["nodes"]} & NAMES))
 
 
 def theorem(dag):
     """Split poison cases before comparing bits. A guarded choice has only its defined case."""
+    if not semantic_scope(dag) and (widths := round_trip_widths(dag)):
+        rules = ", ".join(f"merge_parts (w := {w})" for w in widths)
+        return f"""
+private theorem evalPart {{w u : Nat}} (a : Expr u) (i : Nat) (e : Env) :
+    (Expr.part a i : Expr w).eval e = extractBits (i * w) (a.eval e) := rfl
+
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [evalPart, {rules}]
+    exact refineEq rfl
+"""
     intro = ""
     cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
     if len(dag["inputs"]) == 1 and dag["guard"] == ["defined", dag["inputs"][0], 0]:

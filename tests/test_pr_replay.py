@@ -157,6 +157,23 @@ class Slices(unittest.TestCase):
             with self.assertRaises(ValueError):
                 live_slices.pointer_payload(a, b, layout)
 
+    def test_vector_round_trip(self):
+        from families import fields
+        text = """inputs %p:_(<8 x i64>)
+%a:_(<16 x i32>) = G_BITCAST %p
+ret %a
+=>
+%b:_(<16 x i32>) = G_BITCAST %p
+%c:_(<8 x i64>) = G_BITCAST %b
+%d:_(<16 x i32>) = G_BITCAST %c
+ret %d
+"""
+        _, dag, layout = mir.read_rewrite(text)
+        self.assertTrue(fields.candidate(dag, layout))
+        self.assertIn("merge_parts (w := 32)", fields.theorem(dag))
+        dag["nodes"].append(["G_ADD", [64], [["in", 0, 64]] * 2])
+        self.assertFalse(fields.candidate(dag, layout))
+
     def test_bit_permutation(self):
         for width in (1, 3, 5):
             for x in range(1 << width):
