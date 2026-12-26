@@ -309,6 +309,7 @@ EXCEPTIONS = {
     ("integration/region_semantics.py", "compile_operation", "1fc10de787d32e2dda7ec9c1"): "compile instruction semantics for the bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "traps", "ab95a5e67b2b37c85d69196b"): "trap semantics for a bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "Semantics", "54909032ee67feb6bab27a65"): "trap semantics for a bound user input, solver model or certificate row",
+    ("integration/region_weave_search.py", "choose", "66a86bac6c278cdc361f8b05"): "trap predicate for a user-supplied instruction signature",
     ("integration/region_weave_search.py", "steps", "a753535eb3b01a501d22e20b"): "trap predicate for a user-supplied instruction signature",
     ("integration/regions.py", "Case.refute", "cca106e532217f44c1af93b3"): "check one returned solver model on the two original programs under evaluate_for",
     ("integration/regions.py", "Case.refute", "65218abda31ab8881ff9cba0"): "check one returned solver model on the two original programs under evaluate_for",

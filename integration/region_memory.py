@@ -690,6 +690,56 @@ def echo_contract(memory):
     return [[f["size"], f["observed"]] for f in memory["frames"]]
 
 
+def subaccesses(old, new):
+    """Discharge a constant inbounds offset only within a mandatory old access.
+
+    Both bases must copy the same entry pointer, before any location writes.
+    The old access must execute on every defined path. Replay regenerates the
+    object and unsigned-add obligations from the original graphs.
+    """
+    adds = [i for i in new["instrs"] if i["opKey"].startswith("G_PTR_ADD ") and "inbounds" in i["flags"]]
+    if not adds or any(len(g["blocks"]) != 1 or g["edges"] for g in (old.graph, new)):
+        return new, []
+
+    def bases(graph):
+        result = {}
+        for i in graph["instrs"]:
+            if i["writes"]:
+                break
+            if i["opKey"] == "COPY" and not i["effects"] and len(i["reads"]) == 1 and "loc" in i["reads"][0]:
+                result[i["id"] + "#0"] = i["reads"][0]["loc"], i.get("origin", {}).get("types")
+        return result
+
+    left, right = bases(old.graph), bases(new)
+    constants = {i["id"] + "#0": int(i["reads"][0]["imm"], 16) for i in new["instrs"]
+                 if i["opKey"] == "const" and not i["effects"] and "imm" in i["reads"][0]}
+    found, bounds = effects(new), []
+    for ins in adds:
+        if len(ins["reads"]) != 2 or ins["effects"] != dict(events=[], guardedWrites=[], mayRead=[], mayWrite=[],
+                                                           mustWrite=[], unknowns=["unmodeled-pointer-flag"]):
+            raise Unsupported("inbounds: unmodeled pointer effects")
+        ptr, off = ins["reads"]
+        base, k = right.get(ptr.get("def")), constants.get(off.get("def"))
+        users = [e for e in found.values() if e["address"].get("def") == ins["id"] + "#0"]
+        if base is None or k is None or not users or set(ins["flags"]) - {"nuw", "inbounds"} or ins["writes"]:
+            raise Unsupported("inbounds: missing entry pointer or constant subaccess")
+        for e in users:
+            space = e["place"][1]
+            source = next((name for name, g in old.found.items() if g["place"] == e["place"] and
+                           left.get(g["address"].get("def")) == base and g["kind"] == e["kind"] and
+                           "update" not in g and "lanes" not in g and k + e["size"] <= g["size"]), None)
+            if space not in (1, 4) or base[1] != [f"p{space}"] or e["place"][0] != "space" or source is None or k >= 1 << 63 or \
+                    ins["opKey"] != f"G_PTR_ADD [p{space} <- p{space}, i64]":
+                raise Unsupported("inbounds: no containing source access in this address space")
+            at = next(j for j, x in enumerate(old.blocks[0][0]) if x[0] == "access" and x[1]["origin"] == old.index[source])
+            bounds.append((at, k, e["size"], space))
+    graph = copy.deepcopy(new)
+    for i in graph["instrs"]:
+        if i in adds:
+            i.update(opKey="G_ADD", flags=[], effects=None, valueIdentity="structural")
+    return graph, bounds
+
+
 def programs(graphs, request, refute=False):
     """Both programs of a claim. `request` is the comparison contract, and its memory part must be the one of the graphs.
 
@@ -704,8 +754,9 @@ def programs(graphs, request, refute=False):
     kind = MemoryProgram
     if any(floating(graphs[s]) for s in ("old", "new")):
         from region_float_memory import FPMemoryProgram as kind
-    return {s: kind(region_bulk.reading(graphs[s], (s == "old") == refute), memory, whole=s == "old")
-            for s in ("old", "new")}, memory
+    old = kind(region_bulk.reading(graphs["old"], not refute), memory, whole=True)
+    new, old.bounds = subaccesses(old, region_bulk.reading(graphs["new"], refute))
+    return dict(old=old, new=kind(new, memory)), memory
 
 
 def written(inst):
@@ -761,7 +812,7 @@ RULES = {
     # GMIR/MemoryMerge.lean
     "merge": (0, 0),
     # GMIR/MemoryResize.lean
-    "weave": (0, None), "split": (0, 0),
+    "weave": (0, None), "weaveChoose": (1, None), "split": (0, 0),
     # GMIR/MemorySummary.lean
     "region": (None, 0),
     # GMIR/MemorySites.lean
@@ -934,6 +985,9 @@ def lean_step(rule, step, old, new, at):
         return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {DECIDE}"
     if rule == "oldLoad":
         return f"MemorySim.oldLoad (D := {before}) (D' := {target}) {known}{sides} {triples(step['same'], 2, 'same')} {DECIDE}"
+    if rule == "weaveChoose":
+        return (f"MemorySim.weaveChoose (D := {before}) (D' := {target}) {known} {step['site']} "
+                f"(B := {step['insts']}) {names(step['first'], 'first')} {names(step['value'], 'value')} {DECIDE}")
     if rule == "weave":
         return (f"MemorySim.weave (D := {before}) (D' := {target}) {known} (B := {step['insts']}) {names(step['value'], 'value')} "
                 f"{triples(step['outs'], 3, 'outs')} {DECIDE}")
@@ -1068,6 +1122,10 @@ def lean_programs(sides, memory, stated=True):
             blocks.append((rows, term))
         texts = [f"⟨{lean_list(rows)}, {lean_term(term)}⟩" for rows, term in blocks]
         out.append(f"def {s} : {program_type(sides)} := ⟨{lean_list(texts)}, by decide +kernel, by decide +kernel⟩")
+        if s == "old":
+            for at, offset, size, space in getattr(sides[s], "bounds", ()):
+                out.append(f"example : o_0_{at}.Subaccess {offset} {size} := "
+                           f"MemoryEffect.subaccess _ _ _ (by decide +kernel) ⟨{space}, rfl⟩")
         if not stated:
             continue
         rows = [lean_list(f"({lean_effect(e)}, {t or 0})" for e, t in block) for block in sides[s].stated()]
@@ -1205,7 +1263,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                 b0, k0 = (b, at["old"] - 1) if rule == "pair" else step["of"]
                 instruction((b0, k0), "pure")
                 row["template"] = "(" + lean_inst(template(sides["old"].blocks[b0][0][k0])) + ")"
-            if rule in ("choose", "forgetSite", "fill"):
+            if rule in ("choose", "forgetSite", "fill", "weaveChoose"):
                 site = sides["old"].blocks[b][0][at["old"] - 1]
                 require(site[0] == "anyext", "memory step site")
                 row["site"] = "(v := {}) (w := {}) (d := {}) (a := {})".format(*site[1:])
@@ -1216,8 +1274,8 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                 row["insts"] = lean_list(n if kind == "site" else f".det {n}" for n, kind in lists["new"][first:])
             if "of" in step:
                 row["of"] = instruction(step["of"], "pure" if rule in ("again", "merge") else "access")
-            if rule in ("weave", "region"):
-                row["insts"] = lean_list(lean_kinds(lists["new" if rule == "weave" else "old"]))
+            if rule in ("weave", "weaveChoose", "region"):
+                row["insts"] = lean_list(lean_kinds(lists["new" if rule != "region" else "old"]))
             if rule == "between":
                 first, rows = names(step["first"], "first"), lean_kinds(lists["new"])
                 require(first <= len(rows), "memory step first")

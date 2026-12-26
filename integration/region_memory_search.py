@@ -550,6 +550,12 @@ class Planner:
                 if size == 1 and not drops(j, size):
                     return
             if a is not None and a[0] == "anyext":
+                x = defined(a)
+                if mem.free(x):
+                    for size, reg in weaves.choose(found, mem, old, a, news[j:], can_trap):
+                        ys = [defined(y) for y in news[j:j + size]]
+                        yield step("weaveChoose", 1, size, self.write(found, [x], ys, [(*x, reg)]),
+                                   mem.forget(x, old), first=weaves.DEPTH, value=reg)
                 yield from choose(step, found, mem, a, insts, live[j])
             elif a is not None and a[0] != "access" and is_site(a) and not is_fp(a) and mem.free(defined(a)):
                 yield step("forgetChoice", 1, 0, self.write(found, [defined(a)]), mem.after(a, (b, i), old))
