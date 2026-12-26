@@ -225,7 +225,7 @@ def compare_outputs(report, run, path, text, bodies, compare):
             "aarch64-postlegalizer-combiner", "aarch64-prelegalizer-combiner"}:
         return
     if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
-           a.partition("=")[2] not in gisel.RUN_RULES.get(stage.partition("=")[2], ()) for a in flags):
+           not gisel.replay_rule(a.partition("=")[0].lstrip("-"), a.partition("=")[2]) for a in flags):
         return
     requirements = re.findall(r"^[ \t]*#[ \t]*REQUIRES:(.*)",
                               gisel.yaml_breaks(text.removeprefix("\ufeff")), re.M)

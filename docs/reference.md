@@ -1091,6 +1091,11 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   MIR expectations require stdout when an output is specified. They
   accept explicit MIR input and simplified output. Single-quoted MachineFunction
   names use YAML apostrophe escaping. Label separators accept spaces and tabs.
+  Named `-only-enable-rule` and `-disable-rule` filters use the pinned
+  combiner membership in `integration/combiner_rules.py`. The frontend checks
+  the target and pass and accepts a single named leaf or one of the listed
+  multi-rule enable filters. Rule names can depend on the LLVM revision
+  and assertion settings. This inventory only expands expectation parsing.
   The checker tests whether the expected MIR refines the test input.
   Expectation checks alone cannot establish what LLVM emits. A library
   change with a no-change expectation in a supported AArch64 pre- or

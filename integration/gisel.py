@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from urllib.parse import quote
 
+import combiner_rules
 from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
 from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
 from target import DOCUMENT, LITERAL, literal_indent, byte_order, same_target, subtargets, target_fields, yaml_breaks
@@ -228,33 +229,37 @@ def runs(text, mir=False, *, filecheck=False):
             yield line.strip()
 
 
-# Keys bind the target-specific option to its exact pass. Additional rules
-# from AArch64Combine.td are for reading concrete FileCheck expectations only.
-COMBINERS = {
-    "aarch64postlegalizerlowering-only-enable-rule": "aarch64-postlegalizer-lowering",
-    "aarch64postlegalizercombiner-only-enable-rule": "aarch64-postlegalizer-combiner",
-    "amdgpupostlegalizercombiner-only-enable-rule": "amdgpu-postlegalizer-combiner",
-    "aarch64prelegalizercombiner-only-enable-rule": "aarch64-prelegalizer-combiner",
-}
+# Reading an expectation never authorizes llc replay.
+COMBINERS = {owner + suffix: stage for stage, owner in combiner_rules.OWNERS.items()
+             for suffix in ("-only-enable-rule", "-disable-rule")}
 RUN_RULES = {
     "aarch64-postlegalizer-combiner": {"simplify_demanded_bits", "bitfield_extract_from_and"},
     "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits"},
 }
+# The only observed multi-rule filters. Do not infer arbitrary lists
+# from the presence of individual names.
 CHECK_RULES = {
-    "aarch64-postlegalizer-lowering": {"shuf_to_ins"},
     "aarch64-prelegalizer-combiner": {
-        "and_or_disjoint_mask", "icmp_to_lhs_known_bits", "reassoc_ptradd",
-        "load_and_mask", "copy_prop", "not_cmp_fold", "sext_inreg_of_load",
-        "binop_left_to_zero", "icmp_to_true_false_known_bits", "load_or_combine",
-        "opt_brcond_by_inverting_cond", "overlapping_and",
         "match_addos_saddo,match_addos_uaddo", "mulo_by_0_umulo,mulo_by_0_smulo",
         "mulo_by_2_umulo,mulo_by_2_smulo",
     },
-    "aarch64-postlegalizer-combiner": {
-        "ptr_add_immed_chain", "rotate_out_of_range", "overlapping_and",
-        "mutate_anyext_to_zext_icmp,mutate_anyext_to_zext_fcmp",
-    },
+    "aarch64-postlegalizer-combiner": {"mutate_anyext_to_zext_icmp,mutate_anyext_to_zext_fcmp"},
 }
+
+
+def replay_rule(key, value):
+    return key.endswith("-only-enable-rule") and value in RUN_RULES.get(COMBINERS[key], ())
+
+
+def rule_target(stage, arch, rule):
+    if stage.startswith("amdgpu-"):
+        return is_amdgpu(arch)
+    if stage.startswith("riscv-"):
+        return arch in ("riscv32", "riscv64")
+    if stage.lower().startswith("x86-"):
+        return check_backend(arch) == "x86"
+    return arch in ("aarch64", "arm64") or (
+        rule == "load_or_combine" and arch in ("arm64eb", "aarch64_be"))
 
 
 # Target and pipeline controls exercised by the LLVM GlobalISel tests.
@@ -593,8 +598,13 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             continue
         if mir and key in COMBINERS:
             stage = COMBINERS[key]
-            require(value in RUN_RULES.get(stage, ()) or
-                    (expectation and value in CHECK_RULES.get(stage, ())), "unsupported combiner rule")
+            if expectation and value is None:
+                value = next(it, "")
+                arg += "=" + value
+            require(replay_rule(key, value) or expectation and (
+                value in combiner_rules.RULES[stage] or
+                key.endswith("-only-enable-rule") and value in CHECK_RULES.get(stage, ())),
+                "unsupported combiner rule")
             rules.append((stage, value))
             out.append(arg)
             continue
@@ -641,13 +651,12 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                 "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
             }, "unsupported verify-each pipeline")
         if rules:
-            require(len(rules) == 1 and rules[0][0] == stage, "expected one matching combiner rule")
-            # Existing compiler calls can infer the demanded-bits target from
-            # their input. Expectation extraction must resolve it here.
-            if expectation or arches or rules[0][1] != "simplify_demanded_bits":
-                big_load = rules[0][1] == "load_or_combine" and arch in ("arm64eb", "aarch64_be")
-                require(is_amdgpu(arch) if stage.startswith("amdgpu-") else arch in ("aarch64", "arm64") or big_load,
-                        "expected matching combiner target")
+            owner, name = rules[0]
+            expected = combiner_rules.NEW_PM.get(owner, owner) if passes[0].startswith("-passes=") else owner
+            require(len(rules) == 1 and expected == stage, "expected one matching combiner rule")
+            # Only the existing demanded-bits replay may infer the target from the file.
+            if expectation or arches or name != "simplify_demanded_bits":
+                require(rule_target(owner, arch, name), "expected matching combiner target")
     else:
         require(sum(x.startswith("-mtriple=") for x in out) <= 1, "conflicting target triples")
         require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
