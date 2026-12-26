@@ -72,6 +72,52 @@ imports and 120 with residual diagnostics. Neither kind supplies a function
 theorem. A local witness requires reachability and a differing permitted
 function outcome. A local proof requires composition over every path.
 
+### Issue 109 · Private bitwise results
+
+Within the 2,171 changed integer pairs, [the diagnostic](diagnosis.py) selects
+48 unobserved single-block pairs by frozen facts before import.
+The source ends in AND, OR or XOR. Only copies, splits and joins may accompany
+these operations. Both hashes cover the embedded module and one MachineFunction.
+All 96 blocks end in virtual definitions, without a return instruction, physical
+write, memory effect or event. Each pair shares two disjoint SGPR or VGPR inputs,
+including register pairs. [Entry v2](../phase210/entry-contract.md) requires
+defined bits in both inputs, including every projected i16 lane.
+Virtual copies inherit their source. This profile ignores register banks.
+
+The adapter encodes this boundary as `ret "fixture-end" []`.
+For nontrapping blocks [the Lean check](Private.lean) derives normal completion
+of that encoding for every register file. It establishes no machine return.
+[RegionCore.SetRefines](../../region-core/lean/RegionCore/Behavior.lean)
+requires a nonempty target behavior set. If the fixture boundary counts as
+normal completion, each side has the same single event-free outcome, so
+refinement holds both ways regardless of private bits.
+Even an explicit `S_ENDPGM 0` needs an observation under E35. An implicit
+return operand or a trailing physical copy in a fixture can supply one.
+The contract refuses all 48 with `no observable output`. Deciding every other
+pair would give 2,123 decisions, five short of 2,128.
+
+The separate equality check follows the unread definitions without changing
+either exit. There are 18 identical projected instruction lists, 12 pairs
+with extra copies and 18 split pairs. After substitution, 39 pairs have matching
+expressions, including nine vector splits lowered to ordered lane copies.
+Nine scalar splits need distribution over low and high halves and the merge
+round trip. The check uses `symExec_eval` and `execInsts_of_noTrap` on the
+full blocks, including poison. Changing AND to XOR preserves completion even
+though equal nonzero inputs distinguish the private results.
+
+With the pinned IR tools and built Lean libraries, run
+
+```sh
+PYTHONPATH=tests:region-core/tests python3.13 -B -S -m unittest \
+  test_preisel.Inventory.test_private_logic test_preisel.Inventory.test_private_boundary
+```
+
+The tests compare Lean's block and register echoes with the importer.
+Parsing, lane projection, register numbering and identification of the
+private results remain outside Lean. These checks provide no function
+certificate, strict replay or benchmark credit. Missing evidence stays
+UNKNOWN or explicitly refused.
+
 ## Stage results and limitations
 
 * [A](limitations.md) preserves invalid, noncomparable and unchanged inputs.

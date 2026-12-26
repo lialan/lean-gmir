@@ -10,6 +10,78 @@ import preisel
 import families
 
 OWNERS = {op.name: family.name for family in families.FAMILIES for op in (*family.operations, *family.choices)}
+LOGIC = {"G_AND", "G_OR", "G_XOR"}
+PRIVATE = LOGIC | {"COPY", "G_UNMERGE_VALUES", "G_MERGE_VALUES", "G_CONCAT_VECTORS"}
+
+
+def private_logic(row):
+    """Select the frozen cohort before import. A failed projection must not shrink it."""
+    return (row["population"] in ("llvm", "kernels") and row["group"] == "changed"
+            and "integer" in row["scopes"] and row["before"]["instructions"][-1]["opcode"] in LOGIC
+            and all(not s["observations"] and s["blocks"] == {"bb.0": []}
+                    and all(i["opcode"] in PRIVATE and not i["flags"] and not i["memory"]
+                            and not any(t.startswith("$") for t in i["outputs"]) for i in s["instructions"])
+                    for s in (row["before"], row["after"])))
+
+
+def private_block(function, graph):
+    """Recover all unread definitions in projection order, without changing the exit."""
+    import region_graph
+    import region_program
+    import region_vector
+    from region_core import storage
+    from region_core.canon import require
+
+    require(len(graph.blocks) == len(graph.exits) == 1 and not graph.edges, "control flow")
+    leave, = graph.exits
+    require(leave["kind"] == "fixture-end" and leave["instr"] is None and not leave["observes"],
+            "not an empty fixture exit")
+    require(not graph.doc["unknowns"] and all(
+        not (i["effects"] or i["writes"] or i["flags"]) and i["valueIdentity"] == "structural"
+        and i["opKey"] in PRIVATE for i in graph.instrs), "effect or unsupported operation")
+    raw = {k: i for k, i in enumerate(function["body"]) if "opcode" in i}
+    require(raw and all(i["opcode"] in PRIVATE and not i["flags"] and " :: " not in i["text"]
+                        and i["defs"] and all(x.startswith("%") for x in i["defs"])
+                        for i in raw.values()), "unsupported source operation")
+
+    def shape(name):
+        ty = region_graph.scalar(function["registers"][name]["type"])
+        return region_vector.shape(ty) or (1, region_vector.scalar(ty))
+
+    # A single surviving lane is insufficient evidence for its MIR instruction.
+    definitions = []
+    for line, ins in raw.items():
+        for name in ins["defs"]:
+            lanes, width = shape(name)
+            definitions.extend([(line, width)] * lanes)
+    projected = [(i["origin"]["line"], region_program.width(t)) for i in graph.instrs for t in i["defs"]]
+    require(definitions == projected, "missing instruction or result")
+    program = region_program.Program(graph.doc)
+    code, term = program.blocks[0]
+    require(term == ("ret", "fixture-end", []) and len(code) == len(program.names), "incomplete block")
+
+    last = max(raw)
+    name, = raw[last]["defs"]
+    lanes, width = shape(name)
+    live = function["blocks"][0].get("liveins", [])
+    require(len(live) == len(set(live)) == 2 and width and not storage.clashing(graph.locations),
+            "ambiguous input storage")
+    expected = {}
+    for reg in live:
+        require(re.fullmatch(r"\$[sv]gpr\d+(?:_[sv]gpr\d+)?", reg)
+                and 32 * len(storage.units(reg) or ()) == lanes * width, "unsupported input")
+        for k in range(lanes):
+            loc = reg if lanes == 1 else region_vector.place(reg, k, lanes, width)
+            expected[loc] = f"i{width}"
+    require(graph.locations == expected and graph.entry_reads == expected.keys()
+            and all(graph.entry_origins[x] == "physicalLiveIn" for x in expected), "incomplete physical entry")
+
+    used = {r["def"] for i in graph.instrs for r in i["reads"] if "def" in r}
+    sinks = [x for x in program.names if x not in used]
+    final = [i["id"] + "#0" for i in graph.instrs if i["origin"]["line"] == last]
+    require(len(sinks) == lanes and sinks == final and all(program.types[x] == width for x in sinks),
+            "incomplete or ambiguous private result")
+    return program, width, [program.names[x] for x in sinks]
 
 
 def ordered_accesses(side):

@@ -1,6 +1,7 @@
 """Pre-ISel verification input freeze and accounting controls. CI measures the product separately."""
 from collections import Counter
 import csv
+from itertools import batched
 import json
 import os
 from pathlib import Path
@@ -16,10 +17,29 @@ sys.path.insert(0, str(fx.ROOT / "docs/pre-isel"))
 import benchmark
 import diagnosis
 import preisel
+import region_memory
+import region_pointer
+import region_program
+import region_replay
 from docs.phase27 import workloads as integer
 from docs.phase28 import workloads as memory
+from region_core import contract
+from region_core.canon import RegionError, digest
 
 FROZEN = "7a10a2e6425e1c020d96999c5ce18ae2597814d2f40e7e19f3a2472f90700d75"
+
+
+def private_comparison(sides):
+    """Use the production renderer and compare the Lean echo including both private register lists."""
+    width, = {w for _, w, _ in sides}
+    rendered, echo = [], []
+    for program, _, scratch in sides:
+        (code, term), = program.blocks
+        insts = region_program.lean_list(map(region_program.lean_inst, code))
+        rendered.append(f"⟨⟨{insts}, {region_program.lean_term(term)}⟩, {scratch}⟩")
+        echo.append([program.echo()["blocks"][0], scratch])
+    old, new = rendered
+    return f"⟨{width}, {old}, {new}⟩", [width, *echo]
 
 
 @fx.real_library_check
@@ -286,6 +306,142 @@ class Inventory(unittest.TestCase):
         for scope, counts in record["targets"].items():
             self.assertEqual(empty[scope], counts["emptySingleBlock"])
             self.assertEqual(pure[scope], counts["withoutIntrinsicsOrPhysicalWrites"])
+
+    def test_private_logic(self):
+        self.assertEqual(preisel.sha((preisel.HERE / "coverage.json").read_bytes()), FROZEN)
+        total = self.ledger["denominators"]["gfx1250"]["integer"]
+        minimum = (total * self.ledger["targetPercent"]["integer"] + 99) // 100
+        self.assertEqual((total, minimum), (2171, 2128))
+        counts, hashes, terms, expected = Counter(), set(), [], []
+        vgpr_splits = []
+        for row, (meta, name, texts) in zip(self.rows, preisel.pairs(self.doc), strict=True):
+            if not diagnosis.private_logic(row):
+                continue
+            with self.subTest(pair=row["id"]):
+                self.assertEqual(name, row["function"])
+                self.assertEqual(meta, {k: row[k] for k in meta})
+                self.assertEqual([preisel.sha(t.encode()) for t in texts], row["inputSHA256"])
+                hashes.add(tuple(row["inputSHA256"]))
+                sides, profiles, graphs = [], [], []
+                for j, side in enumerate(("old", "new")):
+                    function, profile, graph = region_replay.project(
+                        texts[j], name, side, other=lambda t=texts[1 - j]: t, revision=self.ledger["llvm"])
+                    self.assertEqual(graph.doc["rawDigest"], row["inputSHA256"][j])
+                    self.assertEqual(graph.doc["profileRef"], digest(profile))
+                    self.assertEqual(profile["modelPin"], self.ledger["llvm"])
+                    sides.append(diagnosis.private_block(function, graph))
+                    profiles.append(profile)
+                    graphs.append(graph)
+                self.assertEqual(contract.target(profiles)["status"], "same")
+                semantic = region_replay.semantic_profile(*graphs)
+                self.assertEqual(semantic, "gmir-v1")
+                self.assertEqual(graphs[0].locations, graphs[1].locations)
+                memory = region_memory.contract(graphs[0].doc, graphs[1].doc, profiles)
+                placement = region_pointer.placement(*graphs)
+                self.assertIsNone(memory)
+                self.assertIsNone(placement)
+                with self.assertRaisesRegex(RegionError, "^no observable output$"):
+                    contract.build(*graphs, profiles, semantic, requested="gmir-v1", memory=memory,
+                                   placement=placement)
+                old, new = sides
+                self.assertEqual((old[1], len(old[2])), (new[1], len(new[2])))
+                last = row["after"]["instructions"][-1]["opcode"]
+                kind = "copies" if last in diagnosis.LOGIC else last
+                counts["same" if old[0].blocks == new[0].blocks else kind] += 1
+                # Cover each 64-bit scalar split without an intervening register-bank copy.
+                if last == "G_MERGE_VALUES" and all(x.startswith("$vgpr") for x in graphs[0].locations):
+                    op = row["before"]["instructions"][-1]["opcode"]
+                    self.assertEqual(old[1], 64)
+                    self.assertEqual([i["opcode"] for i in row["after"]["instructions"]],
+                                     ["COPY", "COPY", "G_UNMERGE_VALUES", "G_UNMERGE_VALUES",
+                                      op, op, "G_MERGE_VALUES"])
+                    vgpr_splits.append(op)
+                term, echo = private_comparison(sides)
+                # Unfold the local comparison before reducing both symbolic register files.
+                terms.append(f"(let p : Comparison := {term}; "
+                             "⟨p, certify p rfl rfl rfl rfl (by dsimp only [p] <;> rfl)⟩)")
+                expected.append(echo)
+
+        self.assertEqual((len(terms), len(hashes)), (48, 48))
+        self.assertCountEqual(vgpr_splits, diagnosis.LOGIC)
+        self.assertEqual(counts, dict(same=18, copies=12, G_MERGE_VALUES=9, G_CONCAT_VECTORS=9))
+        self.assertLess(total - len(terms), minimum)
+        # Bound elaboration per declaration while keeping a single audit and echo.
+        source = (preisel.HERE / "Private.lean").read_text() + "\nopen GMIR PrivateBits\n"
+        groups = []
+        for k, group in enumerate(batched(terms, 4)):
+            groups.append(f"rows{k}")
+            source += f"def rows{k} : List {{p : Comparison // p.Agrees}} := {region_program.lean_list(group)}\n"
+        source += "def checkedRows := " + region_program.lean_list(groups) + """.flatten
+open Lean in
+#eval IO.println (Json.mkObj [("rows", toJson (checkedRows.map fun row =>
+  let p := row.val
+  let side := fun (a : Side) => toJson [a.block.json, toJson a.scratch]
+  [toJson p.w, side p.old, side p.new]))]).compress
+open Lean in
+run_cmd do
+  let axs ← collectAxioms ``checkedRows
+  IO.println (Json.mkObj [("axioms", toJson (axs.map Name.toString))]).compress
+"""
+        run, _ = region_program.run_lean(source, None)
+        self.assertEqual(run.returncode, 0, region_program.brief(run.stdout))
+        output = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+        self.assertEqual([x["rows"] for x in output if "rows" in x], [expected])
+        axioms, = [x["axioms"] for x in output if "axioms" in x]
+        self.assertLessEqual(set(axioms), set(region_program.AXIOMS))
+
+    def test_private_boundary(self):
+        body = fx.block("%r = G_AND %x, %y")
+
+        def project(lines):
+            function, _, graph = region_replay.project(fx.module({"logic": lines}), "logic", "old")
+            return function, graph
+
+        original, graph = project(body)
+        changed, mutant = project(fx.block("%r = G_XOR %x, %y"))
+        with self.assertRaisesRegex(RegionError, "^no observable output$"):
+            contract.interface(graph, mutant)
+        sides = [diagnosis.private_block(original, graph), diagnosis.private_block(changed, mutant)]
+        term, _ = private_comparison(sides)
+        x, y = map(region_program.location, ("$vgpr0", "$vgpr1"))
+        source = (preisel.HERE / "Private.lean").read_text() + f"""
+open GMIR PrivateBits
+def changedBits : Comparison := {term}
+example : changedBits.old.Completes ∧ changedBits.new.Completes := by
+  fail_if_success have h := certify changedBits rfl rfl rfl rfl rfl
+  exact ⟨finish changedBits.old rfl rfl, finish changedBits.new rfl rfl⟩
+
+example (s : Regs) (v : BitVec 32) (nz : v ≠ 0)
+    (hx : s 32 {x} = .val v) (hy : s 32 {y} = .val v) :
+    changedBits.old.scratch.map (pureExec changedBits.old.block.insts s changedBits.w) ≠
+      changedBits.new.scratch.map (pureExec changedBits.new.block.insts s changedBits.w) := by
+  change [band (s 32 {x}) (s 32 {y})] ≠ [bxor (s 32 {x}) (s 32 {y})]
+  simpa [hx, hy, band, bxor, strict] using nz
+"""
+        run, _ = region_program.run_lean(source, None)
+        self.assertEqual(run.returncode, 0, region_program.brief(run.stdout))
+
+        # A real return with no operands is still different from falling off the fixture.
+        empty, end = project([*body, "S_ENDPGM 0"])
+        self.assertEqual(end.exits[0]["kind"], "S_ENDPGM")
+        with self.assertRaisesRegex(RegionError, "empty fixture exit"):
+            diagnosis.private_block(empty, end)
+        for tail in ("S_ENDPGM 0, implicit %2", "$vgpr2 = COPY %2(i32)"):
+            function, visible = project([*body, tail])
+            self.assertEqual(len(contract.interface(visible, visible)["observations"]), 1)
+            with self.assertRaisesRegex(RegionError, "empty fixture exit"):
+                diagnosis.private_block(function, visible)
+        # A write before the last operation is absent from the exit's observation list.
+        for extra in ("$vgpr2 = COPY %0(i32)", "%3:_(i32) = G_IMPLICIT_DEF"):
+            function, effect = project([*body[:-1], extra, body[-1]])
+            self.assertFalse(effect.exits[0]["observes"])
+            with self.assertRaisesRegex(RegionError, "effect or unsupported operation"):
+                diagnosis.private_block(function, effect)
+        with self.assertRaisesRegex(RegionError, "missing instruction"):
+            diagnosis.private_block(original, project(body[:-1])[1])
+        undeclared, _, unbound = region_replay.project(fx.module({"logic": body}, inputs=False), "logic", "old")
+        with self.assertRaisesRegex(RegionError, "ambiguous input storage"):
+            diagnosis.private_block(undeclared, unbound)
 
     def test_rate(self):
         common = dict(population="llvm", scopes=["integer"], group="changed", scope="Function", replay="ACCEPTED")
