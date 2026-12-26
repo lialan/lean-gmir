@@ -89,3 +89,17 @@ example (view : Nat) : (extent 24).allows 1 view 32 24 = true ∧
 
 example (view : Nat) : (extent 32).allows 1 view 32 (24 + 8) = true :=
   ((extent 32).allows_suffix 1 view 32 24 8 rfl).mpr rfl
+
+-- A sublist suffices, but retained facts may also be reordered or repeated.
+example : retained [1, 3] [1, 2, 3] = true := by decide +kernel
+example : retained [2, 1, 2] [1, 2] = true := by decide +kernel
+example : retained [1, 3] [1, 2] = false := by decide +kernel
+
+-- The frame must reject a clobbered pair even on the sublist path.
+private def paired : Rel := { kill := 7, pairs := [(32, 1, 2)] }
+example : frameOK paired [] [] [] [] [] paired = true := by decide +kernel
+example : frameOK paired [(32, 1)] [] [] [] [] paired = false := by decide +kernel
+example : frameOK paired [] [(32, 2)] [] [] [] paired = false := by decide +kernel
+example : frameOK paired [(32, 1)] [] [(32, 1, 2)] [] [] paired = true := by decide +kernel
+example : paired.keeps [(32, 3, 3)] = true := by decide +kernel
+example : paired.keeps [(32, 1, 1)] = false := by decide +kernel

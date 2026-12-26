@@ -57,7 +57,7 @@ def MemoryProgram.unread (C : MemoryContract) (K : Nat) (p : MemoryProgram) : Bo
     memoryTermOK C (fun _ => ⟨K, [], [], [], []⟩) (fun _ => {}) ⟨K, [], [], [], []⟩ {} b.term b.term
 
 theorem MemRel.implies_empty {J : MemRel} (d : J.dirty = []) (l : J.lost = []) : J.implies {} = true := by
-  simp [MemRel.implies, d, l]
+  simp [MemRel.implies, retained_eq, d, l]
 
 theorem MemRel.after_empty (i : ChoiceInst) : (MemRel.after {} i).implies {} = true := by
   refine MemRel.implies_empty (MemRel.after_dirty {} i) ?_
@@ -104,7 +104,7 @@ theorem MemoryInst.leaves_sound {K : Nat} {i : MemoryInst} (h : i.leaves K = tru
     simp only [MemoryInst.leaves, Bool.and_eq_true] at h
     refine .pure (A := []) (B := [i]) (.newSite ?_)
       (by rw [Bool.and_eq_true]; exact ⟨rfl, MemRel.implies_empty rfl rfl⟩)
-    simp [frameOK, h.1, h.2]
+    simp [frameOK, Rel.keeps_eq, h.1, h.2]
 
 theorem MemoryInst.without_sound {K : Nat} : ∀ {A : List MemoryInst}, (A.all fun i => i.leaves K || i.shared K) = true →
     MemorySim ⟨K, [], [], [], []⟩ {} (A.filter fun i => !i.leaves K) A ⟨K, [], [], [], []⟩ {}

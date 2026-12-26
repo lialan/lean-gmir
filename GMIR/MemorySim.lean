@@ -402,17 +402,28 @@ theorem Part.Holds.within {p q : Part} {s : Regs} {m : MemoryState} (h : q.Holds
   obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, k⟩ := ok
   exact ⟨h.1, fun i m hi => h.2 i (k i m) hi⟩
 
+/-- Consecutive steps usually preserve the order of surviving facts. Check that
+case in one pass, retaining the membership test for reordering and duplicates. -/
+def retained {α : Type} [DecidableEq α] (xs ys : List α) : Bool :=
+  xs.isSublist ys || xs.all fun x => decide (x ∈ ys)
+
+theorem retained_eq {α : Type} [DecidableEq α] (xs ys : List α) :
+    retained xs ys = xs.all (fun x => decide (x ∈ ys)) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [retained, Bool.or_eq_true, List.isSublist_iff_sublist, List.all_eq_true, decide_eq_true_eq]
+  exact ⟨fun h => h.elim (fun sub _ m => sub.subset m) id, Or.inr⟩
+
 /-- `J` implies `J'`. -/
 def MemRel.implies (J J' : MemRel) : Bool :=
-  J'.facts.all (fun f => decide (f ∈ J.facts)) && J'.held.all (fun h => decide (h ∈ J.held)) &&
+  retained J'.facts J.facts && retained J'.held J.held &&
   J.dirty.all (fun d => decide (d ∈ J'.dirty) || decide (d.store ∈ J'.lost)) &&
-  J.lost.all (fun l => decide (l ∈ J'.lost)) && J'.done.all (fun e => decide (e ∈ J.done)) &&
-  J'.defs.all (fun i => decide (i ∈ J.defs)) && J'.bits.all (fun r => decide (r ∈ J.bits)) &&
-  J'.parts.all (fun p => J.parts.any p.within) && J'.aparts.all (fun x => decide (x ∈ J.aparts))
+  J.lost.all (fun l => decide (l ∈ J'.lost)) && retained J'.done J.done &&
+  retained J'.defs J.defs && retained J'.bits J.bits &&
+  J'.parts.all (fun p => J.parts.any p.within) && retained J'.aparts J.aparts
 
 theorem MemRel.Holds.weaken {J J' : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn)
     (ok : J.implies J' = true) : J'.Holds so mo mn := by
-  simp only [MemRel.implies, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true, List.any_eq_true] at ok
+  simp only [MemRel.implies, retained_eq, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true, List.any_eq_true] at ok
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨f, l⟩, d⟩, t⟩, e⟩, i⟩, b⟩, p⟩, a⟩ := ok
   refine ⟨h.access, fun x m => h.facts x (f x m), fun x m => h.held x (l x m), fun st a no clean => ?_,
     fun x m => h.done x (e x m), fun x m => h.defs x (i x m), fun x m => h.bits x (b x m), fun x m => ?_,

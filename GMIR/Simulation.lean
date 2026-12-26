@@ -70,6 +70,19 @@ theorem Rel.Holds.related {D : Rel} {so sn : Regs} (h : D.Holds so sn) {w a b : 
   · exact h.pairs w a b p
   · exact h.free w a k
 
+/-- Register pairs normally retain their order across a step. When the
+survivors form a sublist, avoid searching the old relation for each pair. -/
+def Rel.keeps (D : Rel) (ps : List (Nat × Nat × Nat)) : Bool :=
+  ps.isSublist D.pairs || ps.all fun p => D.related p.1 p.2.1 p.2.2
+
+theorem Rel.keeps_eq (D : Rel) (ps : List (Nat × Nat × Nat)) :
+    D.keeps ps = ps.all (fun p => D.related p.1 p.2.1 p.2.2) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [Rel.keeps, Bool.or_eq_true, List.isSublist_iff_sublist, List.all_eq_true]
+  refine ⟨fun h => h.elim ?_ id, Or.inr⟩
+  intro sub p m
+  simp [Rel.related, sub.subset m]
+
 /-- The frame condition of one step. `wo` and `wn` are the registers that the
     old and the new side can write. `outs`, `co` and `cn` are the claims that
     the step itself establishes, and `fs` are its complements. Every other claim
@@ -78,8 +91,8 @@ def frameOK (D : Rel) (wo wn : List (Nat × Nat)) (outs : List (Nat × Nat × Na
     (co cn : List (Nat × Nat × Nat)) (D' : Rel) (fs : List (Nat × Nat) := []) : Bool :=
   (D.kill &&& D'.kill == D.kill) &&
   (wo ++ wn).all (fun k => D'.kill.testBit k.2 || decide ((k.1, k.2, k.2) ∈ outs)) &&
-  D'.pairs.all (fun p => decide (p ∈ outs) ||
-    (D.related p.1 p.2.1 p.2.2 && !decide ((p.1, p.2.1) ∈ wo) && !decide ((p.1, p.2.2) ∈ wn))) &&
+  (let kept := D'.pairs.filter fun p => !outs.contains p
+   D.keeps kept && kept.all fun p => !wo.contains (p.1, p.2.1) && !wn.contains (p.1, p.2.2)) &&
   D'.oldConst.all (fun c => decide (c ∈ co) ||
     (decide (c ∈ D.oldConst) && !decide ((c.1, c.2.1) ∈ wo))) &&
   D'.newConst.all (fun c => decide (c ∈ cn) ||
@@ -96,7 +109,8 @@ theorem Rel.Holds.frame {D D' : Rel} {so sn to tn : Regs} {wo wn : List (Nat × 
     (hco : ∀ w i n, (w, i, n) ∈ co → to w i = constVal w n)
     (hcn : ∀ w i n, (w, i, n) ∈ cn → tn w i = constVal w n)
     (hf : ∀ a b, (a, b) ∈ fs → Refines (flip (to 1 a)) (tn 1 b) := by simp) : D'.Holds to tn := by
-  simp only [frameOK, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq,
+  simp only [frameOK, Rel.keeps_eq, List.mem_filter, Bool.and_eq_true, List.all_eq_true,
+    Bool.or_eq_true, decide_eq_true_eq,
     Bool.not_eq_true', decide_eq_false_iff_not, List.mem_append] at ok
   obtain ⟨⟨⟨⟨⟨hs, hk⟩, hp⟩, ho⟩, hn⟩, hfl⟩ := ok
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
@@ -112,9 +126,11 @@ theorem Rel.Holds.frame {D D' : Rel} {so sn to tn : Regs} {wo wn : List (Nat × 
       rw [keepO w i b, keepN w i c]
       exact h.free w i a
   · intro w a b m
-    rcases hp (w, a, b) m with o | ⟨⟨r, x⟩, y⟩
+    by_cases o : (w, a, b) ∈ outs
     · exact hout w a b o
-    · rw [keepO w a x, keepN w b y]
+    · have r := hp.1 (w, a, b) (by simp [m, o])
+      obtain ⟨x, y⟩ := hp.2 (w, a, b) (by simp [m, o])
+      rw [keepO w a (by simpa using x), keepN w b (by simpa using y)]
       exact h.related r
   · intro w i n m
     rcases ho (w, i, n) m with o | ⟨r, x⟩

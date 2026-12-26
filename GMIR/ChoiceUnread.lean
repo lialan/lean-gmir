@@ -39,8 +39,8 @@ private theorem stripSites_sound {K : Nat} : ∀ {xs : List ChoiceInst},
     | true =>
       rw [List.filter_cons_of_neg (by simp [d])]
       simp [drops, Bool.and_eq_true] at d
-      exact ⟨ChoicesSim.append (A := []) (B := [i]) (.newSite (by simp [outside, frameOK, d.1, d.2])) forward,
-        ChoicesSim.append (A := [i]) (B := []) (.oldSite (by simp [outside, frameOK, d.1, d.2])) back⟩
+      exact ⟨ChoicesSim.append (A := []) (B := [i]) (.newSite (by simp [outside, frameOK, Rel.keeps_eq, d.1, d.2])) forward,
+        ChoicesSim.append (A := [i]) (B := []) (.oldSite (by simp [outside, frameOK, Rel.keeps_eq, d.1, d.2])) back⟩
     | false =>
       rw [List.filter_cons_of_pos (by simp [d])]
       have h := ok.1.resolve_left (by simp [d])

@@ -403,7 +403,7 @@ theorem MemorySim.rewrite {D : Rel} {J J' : MemRel} {eo : MemoryEffect}
 /-! ## New loads before an old store -/
 
 theorem MemRel.implies_refl (J : MemRel) : J.implies J = true := by
-  simp only [MemRel.implies, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true, List.any_eq_true]
+  simp only [MemRel.implies, retained_eq, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true, List.any_eq_true]
   refine ⟨⟨⟨⟨⟨⟨⟨⟨fun _ m => m, fun _ m => m⟩, fun _ m => .inl m⟩, fun _ m => m⟩, fun _ m => m⟩, fun _ m => m⟩, fun _ m => m⟩,
     fun p m => ⟨p, m, ?_⟩⟩, fun _ m => m⟩
   simp [Part.within]
