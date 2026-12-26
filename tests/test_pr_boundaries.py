@@ -14,6 +14,7 @@ import live_pr
 import live_slices
 import mir
 import reduction_slice
+from verify import verify_batch
 
 
 class Boundaries(unittest.TestCase):
@@ -111,11 +112,17 @@ ret %r
 %r:_(s64) = G_EXTRACT_VECTOR_ELT %v, %i
 ret %r
 """
+        obligations = []
         for operands in ("%a, %b", "%b, %a"):
             row = dict(obligation=text.replace("%a, %b, %u", operands + ", %u"), boundary={})
             live_slices.widened_extract(row)
             self.assertEqual(row["boundary"]["sourceLanes"], 2)
             self.assertTrue(row["obligation"].endswith("ret " + operands + "\n"))
+            obligations.append(row["obligation"])
+        with tempfile.TemporaryDirectory() as tmp:
+            results = verify_batch(Path(tmp), obligations, {})
+            self.assertEqual([(r["status"], r["replay"]) for r in results],
+                             [("PROVED", "ACCEPTED"), ("REFUTED", "ACCEPTED")])
         row = dict(obligation=text.replace("%v, %i", "%v, %j", 1), boundary={})
         live_slices.widened_extract(row)
         self.assertEqual(row["boundary"], {})

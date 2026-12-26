@@ -8,6 +8,7 @@ from unittest.mock import patch
 from tests.test_live_pr import FILE, MIR, gisel, live_ir, live_pr, mir, verify
 from live_slices import amdgpu_sext_inreg, vscale_values
 from tests.test_worker import evaluate as evaluate_row
+from verify import verify_batch
 
 
 class RecentFixtures(unittest.TestCase):
@@ -82,7 +83,11 @@ class RecentFixtures(unittest.TestCase):
             return run["functions"]["identity"]
 
         constrained = MIR.replace("%x:_(i32)", "%x:gpr(i32)").replace("]]:_(i32)", "]]:gpr(i32)")
-        self.assertEqual(get(constrained)["obligation"], get(MIR)["obligation"])
+        obligation = get(constrained)["obligation"]
+        self.assertEqual(obligation, get(MIR)["obligation"])
+        with tempfile.TemporaryDirectory() as tmp:
+            result, = verify_batch(Path(tmp), [obligation], {})
+            self.assertEqual((result["status"], result["replay"]), ("PROVED", "ACCEPTED"))
         for bad in (constrained.replace("aarch64", "riscv64"), constrained.replace("gpr", "fpr"),
                     constrained.replace("gpr(i32)", "gpr(f32)"), constrained.replace("COPY %y", "COPY %y(i8)")):
             with self.subTest(bad=bad):
@@ -658,15 +663,23 @@ ret %z
         self.check_pair(text, text.replace("G_ADD %y, %x", "G_ADD %x, %x"))
 
 
+def closed_observation(text, expression, prefix=""):
+    """Define the fixture on both sides and check the unique empty assignment."""
+    header, body = text.split("\n", 1)
+    definition = prefix + header.removeprefix("inputs ") + " = " + expression + "\n"
+    source, target = body.split("\n=>\n")
+    _, dag, _ = mir.read_rewrite(definition + source + "\n=>\n" + definition + target)
+    return evaluate_row(dag, [])
+
+
 class PoisonPacking(unittest.TestCase):
     def check_lane(self, text, lanes):
         names, dag, _ = mir.read_rewrite(text)
-
-        def evaluate(values):
-            return evaluate_row(dag, mir.encode_inputs(names, dag, {"%x": values}))
-
-        self.assertTrue(evaluate(["0000"] * lanes)["refines"])
-        row = evaluate(["poison"] + ["0000"] * (lanes - 1))
+        self.assertEqual(names, [f"%x[{i}]" for i in range(lanes)])
+        self.assertEqual(dag["inputs"], [16] * lanes)
+        tail = ", i16 0" * (lanes - 1)
+        self.assertTrue(closed_observation(text, "G_BUILD_VECTOR i16 0" + tail)["refines"])
+        row = closed_observation(text, "G_BUILD_VECTOR %bad" + tail, "%bad:_(i16) = G_SHL i16 0, i16 16\n")
         self.assertFalse(row["refines"])
         self.assertEqual(row["outputs"][1], ["0000", "poison"])
 
@@ -743,5 +756,7 @@ ret %v
             row = dict(obligation=text, boundary={})
             live_pr.live_slices.class_predicate(row)
             names, dag, _ = mir.read_rewrite(row["obligation"])
-            result = evaluate_row(dag, mir.encode_inputs(names, dag, {"%x": bits}))
+            self.assertEqual((names, dag["inputs"]), (["%x"], [w]))
+            literal = f"%bits:_(i{w}) = G_CONSTANT i{w} {int(bits, 16)}\n"
+            result = closed_observation(row["obligation"], f"G_BITCAST %bits(i{w})", literal)
             self.assertEqual(result["outputs"][0][0], str(expected))

@@ -80,6 +80,8 @@ COMPARED = """
     test_multi_result
     test_phase26_fixes
     test_pipeline
+    test_pr_boundaries
+    test_pr_frontend
     test_refinement
     test_range_facts
     test_region_alignment
@@ -102,6 +104,7 @@ COMPARED = """
     test_semantic_profiles
     test_resize
     test_scalar_pairs
+    test_shared_semantics
     test_shifts
     test_slices
     test_smin3
@@ -343,6 +346,7 @@ class Recorder:
 def run(args):
     """Run the named tests in this process and save their requests."""
     import unittest
+    sys.path.append(str(ROOT))  # Match matrix.py for imports from tests.
     args.folder.mkdir(parents=True)
     recorder = Recorder(args.folder.resolve())
     recorder.quick(None)
