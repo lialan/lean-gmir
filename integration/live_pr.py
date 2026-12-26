@@ -817,7 +817,9 @@ def inspect(number, directory, batch, main, *, tools=None):
     stage = "metadata"
     try:
         files = gisel.pr_files(number, report)
-        report["files"] = [item["filename"] for item in files]
+        paths = [item["filename"] for item in files]
+        paths.extend(item["previous_filename"] for item in files if item["status"] == "renamed")
+        report["files"] = list(dict.fromkeys(paths))
         stage = "patch"
         files = apply_patch(report, files, directory)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:

@@ -453,3 +453,111 @@ class MirControl(unittest.TestCase):
     def test_p399_x86_fixup_leas_search_distance_threshold(self):
         self.expect("x86_64-unknown-linux-gnu", "x86-fixup-leas",
                     "-x86-fixup-leas-search-distance-threshold=5")
+
+
+class Metadata(unittest.TestCase):
+    def fetch(self, entries=None, final=None, **extra):
+        entries = [FILE] if entries is None else entries
+        header = dict(PR, **extra)
+        report = {}
+        with patch.object(gisel, "github", side_effect=[header, entries, final or header]):
+            gisel.pr_files("7", report)
+        return report
+
+    def test_p400_integer_merged(self):
+        for value in (1, 0, "false"):
+            with self.assertRaises(ValueError):
+                self.fetch(merged=value)
+
+    def test_p401_final_boolean_drift(self):
+        with self.assertRaises(ValueError):
+            self.fetch(merged=False, final=dict(PR, merged=0))
+
+    def test_p402_wrong_number(self):
+        with self.assertRaises(ValueError):
+            self.fetch(number=9)
+        with self.assertRaises(ValueError):
+            self.fetch(number=7, final=dict(PR, number=8))
+
+    def test_p403_branch_shape(self):
+        for ref in ([], {}, 1, "", "main\n"):
+            with self.assertRaises(ValueError):
+                self.fetch(base=dict(PR["base"], ref=ref))
+
+    def test_p404_body_shape(self):
+        with self.assertRaises(ValueError):
+            self.fetch(body=["depends on #3"])
+        self.assertNotIn("declaredDependencies", self.fetch(body=None))
+
+    def test_p405_dependency_drift(self):
+        with self.assertRaises(ValueError):
+            self.fetch(body="depends on #3", final=dict(PR, body="depends on #4"))
+        self.fetch(body="old", final=dict(PR, body="new"))
+
+    def test_p406_multiple_dependencies(self):
+        data = self.fetch(body="Depends on #2, #3 and #4.\r\nDepends on #3")
+        self.assertEqual(data["declaredDependencies"], [2, 3, 4])
+
+    def test_p407_linked_dependency(self):
+        data = self.fetch(body="Depends on https://github.com/llvm/llvm-project/pull/43")
+        self.assertEqual(data["declaredDependencies"], [43])
+        self.assertNotIn("declaredDependencies", self.fetch(body="Depends on other/repo#2"))
+
+    def test_p408_markdown_list(self):
+        data = self.fetch(body=" - Depends on: #3\n* DEPENDS ON #9")
+        self.assertEqual(data["declaredDependencies"], [3, 9])
+
+    def test_p409_fenced_example(self):
+        for fence in ("~~~", chr(96)*3):
+            data = self.fetch(body=f"{fence}text\ndepends on #4\n{fence}\ndepends on #5")
+            self.assertEqual(data["declaredDependencies"], [5])
+
+    def test_p410_self_reference(self):
+        self.assertNotIn("declaredDependencies", self.fetch(body="depends on #7\ndepends on #0"))
+
+    def test_p411_dependency_id_bound(self):
+        self.assertNotIn("declaredDependencies", self.fetch(body="depends on #" + "1"*5000))
+
+    def test_p412_non_file_entry(self):
+        for status in ("pending", "removed ", "unknown"):
+            with self.assertRaises(ValueError):
+                self.fetch([dict(FILE, status=status)])
+
+    def test_p413_repo_path(self):
+        for path in ("/llvm/f", "./f", "llvm/../f", "llvm/test//f", "a\0b", "a\ud800"):
+            with self.assertRaises(ValueError):
+                self.fetch([dict(FILE, filename=path)])
+        self.fetch([dict(FILE, filename="llvm/a #1\tname")])
+
+    def test_p414_noop_rename(self):
+        with self.assertRaises(ValueError):
+            self.fetch([dict(FILE, status="renamed", previous_filename=FILE["filename"])])
+
+    def test_p415_forked_rename(self):
+        with self.assertRaises(ValueError):
+            self.fetch([dict(filename=n, status="renamed", previous_filename="a") for n in ("b", "c")],
+                       changed_files=2)
+
+    def test_p416_invalid_previous_path(self):
+        with self.assertRaises(ValueError):
+            self.fetch([dict(FILE, status="renamed", previous_filename="/a")])
+
+    def test_p417_page_overflow(self):
+        header = dict(PR, changed_files=101)
+        entries = [dict(FILE, filename=str(i)) for i in range(101)]
+        with patch.object(gisel, "github", side_effect=[header, entries, [], header]), self.assertRaises(ValueError):
+            gisel.pr_files("7", {})
+
+    def test_p418_interrupted_page(self):
+        header = dict(PR, changed_files=101)
+        entries = [dict(FILE, filename=str(i)) for i in range(101)]
+        with patch.object(gisel, "github", side_effect=[header, entries[:99], entries[99:], header]), \
+                self.assertRaises(ValueError):
+            gisel.pr_files("7", {})
+
+    def test_p419_previous_implementation_path(self):
+        item = dict(FILE, status="renamed", previous_filename="llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp")
+        with patch.object(gisel, "github", side_effect=[PR, [item], PR]), \
+                patch.object(live_pr, "apply_patch", return_value=[]):
+            report = live_pr.inspect("7", None, None, "main")
+        self.assertIn(item["previous_filename"], report["files"])

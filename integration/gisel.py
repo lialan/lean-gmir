@@ -85,28 +85,72 @@ def pr_header(data):
     return head, base, count
 
 
+def pr_path(name):
+    require(isinstance(name, str) and "\0" not in name and
+            all(part not in ("", ".", "..") for part in name.split("/")), "invalid PR filename")
+    name.encode("utf-8")
+    return name
+
+
+def dependencies_in_body(data, number):
+    """Informational only. Never select a compiler revision from PR prose."""
+    body = data.get("body")
+    require(body is None or isinstance(body, str), "invalid PR body")
+    found = {}
+    fence = ""
+    reference = re.compile(r"(?:#|https://github\.com/llvm/llvm-project/pull/)([1-9][0-9]{0,18})\b", re.I)
+    for line in (body or "").splitlines():
+        if fence:
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence = ""
+            continue
+        if mark := re.match(r"^ {0,3}(\x60{3,}|~{3,})", line):
+            fence = mark[1]
+            continue
+        start = re.match(r"^ {0,3}(?:[-*+]\s+)?depends\s+on\b:?\s+", line, re.I)
+        if not start:
+            continue
+        pos = start.end()
+        while match := reference.match(line, pos):
+            if match[1] != number:
+                found[int(match[1])] = None
+            sep = re.match(r"\s*(?:,\s*(?:and\s+)?|and\s+)", line[match.end():], re.I)
+            if not sep:
+                break
+            pos = match.end() + sep.end()
+    return list(found)
+
+
 def pr_files(number, report):
     endpoint = "pulls/" + number
     header = github(endpoint)
     head, base, count = pr_header(header)
     report.update(pr=int(number), head=head, base=base)
-    files, paths = [], set()
+    files, paths, sources = [], set(), set()
     for page in range(1, 1 + (count + 99)//100):
         entries = github(f"{endpoint}/files?per_page=100&page={page}")
         require(isinstance(entries, list), "invalid PR file page")
+        require(len(entries) == min(100, count - (page - 1)*100), "incomplete or changing PR file page")
         for entry in entries:
-            require(isinstance(entry, dict) and isinstance(entry.get("status"), str)
-                    and entry["status"], "invalid PR file entry")
-            name = entry.get("filename")
-            require(isinstance(name, str) and name, "invalid PR filename")
+            require(isinstance(entry, dict) and entry.get("status") in
+                    ("added", "modified", "removed", "renamed", "copied", "changed", "unchanged"),
+                    "invalid PR file entry")
+            name = pr_path(entry.get("filename"))
             require(name not in paths, "duplicate PR filename " + name)
             paths.add(name)
             if entry["status"] == "renamed":
                 old = entry.get("previous_filename")
-                require(isinstance(old, str) and old, "missing previous filename")
+                require(pr_path(old) != name and old not in sources, "invalid rename source")
+                sources.add(old)
             files.append(entry)
     final = github(endpoint)
     again = pr_header(final)
+    for data in (header, final):
+        require(type(data.get("merged", False)) is bool, "invalid PR merge metadata")
+        require("number" not in data or str(data["number"]) == number, "wrong PR number")
+        if "ref" in data["base"]:
+            ref = data["base"]["ref"]
+            require(isinstance(ref, str) and re.fullmatch(r"[^\x00-\x20\x7f]+", ref), "invalid base ref")
     for field in ("merged", "merge_commit_sha"):
         if field == "merged" or header.get("merged"):
             require(header.get(field) == final.get(field), "changing PR merge metadata")
@@ -118,8 +162,10 @@ def pr_files(number, report):
     require(ref == final["base"].get("ref"), "changing base ref")
     if ref:
         report["baseRef"] = ref
-    if linked := re.findall(r"(?im)^depends on #(\d+)\b", header.get("body") or ""):
-        report["declaredDependencies"] = list(dict.fromkeys(map(int, linked)))
+    linked = dependencies_in_body(header, number)
+    require(linked == dependencies_in_body(final, number), "changing PR dependencies")
+    if linked:
+        report["declaredDependencies"] = linked
     require(len(files) == count and (head, base, count) == again, "incomplete or changing PR file list")
     paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
     report["passHints"] = pass_hints(paths)
