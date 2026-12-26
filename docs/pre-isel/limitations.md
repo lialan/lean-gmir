@@ -315,6 +315,38 @@ allowed integer misses. K=3891, for instance, lacks the wave execution
 state needed for `llvm.amdgcn.ballot`.
 Graph identity alone discharges none of the outstanding semantic obligations.
 
+### Single-block changes with physical outputs
+
+Even if every other case were decided, **at least 621 additional decisions**
+would be needed on the following 823 primary changes. Each has a frozen
+filter, one block on each side and a final COPY to a physical register
+on each side. The only instructions are COPY and `G_*` operations outside
+`G_AMDGPU_*` and `G_INTRINSIC*`. Both endpoints passed MachineVerifier.
+Count post-Close nondecisions other than `NO_GMIR_CHANGE` here. All original
+rows still enter the [coverage calculation](acceptance.md#decisions-and-thresholds).
+
+| Filter | Undecided in this group | Allowed misses across the whole filter | Minimum decisions needed here |
+| --- | ---: | ---: | ---: |
+| Integer | 414 | 43 | 371 |
+| Fixed vector | 443 | 70 | 373 |
+| Exact FP | 173 | 64 | 109 |
+| Ordinary memory and pointer | 253 | 95 | 158 |
+
+The [ledger export](report-H.md#assemble-the-release-ledger) counts each K once.
+Integer, exact FP and memory together cover all 823 rows, including the
+443 vectors. They allow at most 202 distinct misses, leaving 823 − 202 = 621.
+Of the 823, 614 report UNSUPPORTED, so at least 412 of those must be decided.
+These bounds overlap the 1,524 above. The seven missing target models and
+the observation rule for empty exits cannot by themselves resolve this group.
+
+Use the [row recipe](#reproduce-a-row) for K=37, where the Legalizer replaces
+a merge, extract and `G_ANYEXT` with a constant. The high bits still need
+a justified choice. At K=227 the combiner removes a `G_FCANONICALIZE` before
+`G_FMAXNUM_IEEE` and the FP choice relation remains open. At K=2025 the
+Legalizer splits an AS4 load into 16 and 12 bytes. The second address uses
+`nuw inbounds G_PTR_ADD` and needs an object bound. Both [load regressions](#failed-regression-and-missing-evidence)
+also belong to this group. None of these examples has a function claim.
+
 ### Printed observations without a function output
 
 For the 124 UNSUPPORTED rows with two lists and `no observable output`,
@@ -813,6 +845,26 @@ and the job conclusion. Both passed for shards 0, 1 and 3–15. Both failed
 for shard 2. These are separate from the 16 successful `pre-isel (N)` jobs.
 Job conclusions alone do not establish that every required test ran without
 skips or that every package claim has its own replay evidence.
+
+### What a repeat of the benchmark can measure
+
+The [workflow](../../.github/workflows/ci.yml#L286-L345) partitions one
+checkout by K modulo 16. Each [producer](benchmark.py#L37-L75) records its
+own revision, checker and search digests and runs one `--no-cache` comparison
+and strict replay per K. The [merge](benchmark.py#L270-L311) requires the
+same identity across all parts. Its `stageBase` comes from Stage A and
+`identity.baseline` compares against Stage A's product. Neither field
+identifies a run on the H trunk. The workflow's separate
+[`baseline` job](../../.github/workflows/ci.yml#L81-L99) builds the Phase 2.10
+baseline and supplies no Pre-ISel measurements.
+
+For an H comparison, match `identity.revision` and both product digests
+against `baselines.trunk` in the [ledger](results-H.json) before pairing
+rows with the candidate. Repeating the existing workflow still supplies
+no cold and warm pair, proof cache counts or guarantee of the same machine.
+Keep separate raw evidence per revision, cache mode and independent repetition.
+The merged tables alone cannot establish [contract identity](#contract-identity)
+or validate the other packages' claims.
 
 ## Failed regression and missing evidence
 

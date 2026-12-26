@@ -1221,6 +1221,13 @@
     },
     "distinctFilteredRows": 590,
     "minimumDistinctDecisionsRequiredWithinLimits": 388,
+    "undecidedSingleBlockPhysicalOutputs": {
+      "distinctFilteredRows": 823,
+      "byFilter": {"integer": 414, "fixed-vector": 443, "exact-fp": 173, "ordinary-memory-pointer": 253},
+      "byVerdict": {"UNSUPPORTED": 614, "UNKNOWN": 183, "REGIONS_PROVED": 12, "REGIONS_REFUTED": 4, "INVALID_INPUT": 10},
+      "minimumAdditionalDecisions": 621,
+      "minimumFromUnsupported": 412
+    },
     "combinedWithFilteredNoGMIRChange": {
       "distinctRows": 786,
       "exactFPAndMemoryOverlap": [4702, 4711, 4712],

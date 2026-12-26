@@ -14,8 +14,10 @@ the regression entry. Candidate requirements stay under `releaseCriteria`.
 The [inventory check](../../tests/test_coverage.py) permits one benchmark
 inventory in the repository. Export the verified release record under the
 artifact name `coverage.json` without overwriting that inventory.
-This offline check recomputes the four shortfalls from the frozen memberships
-and the reported function decisions. For all 82 opcode expectations it checks
+This offline check recomputes the four shortfalls and the
+[single-block lower bound](limitations.md#single-block-changes-with-physical-outputs)
+from the frozen memberships and the reported function decisions.
+It checks all 82 opcode expectations against
 both reported outcomes, including the refusal diagnostics and replay levels.
 It follows the printed returns in the archived MIR to the target results.
 This checks the frozen fixtures, including the six noncomparable controls.
@@ -53,7 +55,13 @@ failed_shard = str(h["regression"]["shard"]["index"])
 assert shards[failed_shard] == {"job": h["regression"]["job"], "state": "FAIL"}
 assert all(s["state"] == "PASS" for i, s in shards.items() if i != failed_shard)
 assert close["workflow"] == h["releaseCriteria"]["fullCI"] == "FAIL"
+trunk = h["baselines"]["trunk"]
+assert trunk == dict(revision=h["base"], product=h["baseProduct"], measurement="CI pending")
 for run in h["measurement"].values():
+    assert run["identity"]["revision"] != trunk["revision"]
+    assert all(run["identity"]["product"][k] != v for k, v in trunk["product"].items())
+    assert run["unmeasured"] == dict.fromkeys(
+        ("coldCache", "warmCache", "proofReuseRate", "parallelWallTime", "threeIndependentTimings"), "CI pending")
     for pop, counts in a["denominators"].items():
         measured = run["populations"][pop]
         for name, n in counts["groups"].items():
@@ -107,6 +115,7 @@ assert len(set(snapshots.values())) == len(names) == batch["frozenFixtures"]["di
 targets = []
 failed = set()
 primary = []
+physical = set()
 for k, (src, r) in enumerate(zip(frozen, rows, strict=True)):
     assert (r["K"], r["id"], r["group"]) == (str(k), src["id"], src["group"])
     assert r["filters"] == (",".join(src["scopes"]) or "-")
@@ -118,6 +127,16 @@ for k, (src, r) in enumerate(zip(frozen, rows, strict=True)):
         assert decided and r["postClose"] == a["retained"][src["id"]]
     if src["population"] in a["primary"] and src["group"] == "changed":
         primary.append((src["scopes"], decided))
+        if src["scopes"] and not decided and r["postClose"] != "NO_GMIR_CHANGE":
+            sides = (src["before"], src["after"])
+            ends = [s["instructions"][-1] for s in sides]
+            ops = {i["opcode"] for s in sides for i in s["instructions"]} - {"COPY"}
+            if (all(s["blocks"] == {"bb.0": []} for s in sides)
+                    and all(i["opcode"] == "COPY" and i["outputs"][0].startswith("$") for i in ends)
+                    and all(op.startswith("G_") and not op.startswith(("G_AMDGPU_", "G_INTRINSIC")) for op in ops)):
+                assert r["observationSides"] == "2" and r["firstBlocker"] != "no observable output"
+                assert all(check["exit"] == 0 for check in src["machineVerifier"])
+                physical.add(k)
     if src["population"] in ("opcode-cases", "opcode-companions"):
         case = duties.pop((src["population"], src["origin"]))
         assert case["expected"] == src["expected"] == r["expected"]
@@ -157,6 +176,13 @@ assert all(op["observedResults"] for op in targets)
 assert sum(op["observedResults"] == [1] for op in targets) == batch["frozenFixtures"]["secondResultOnly"]
 assert not duties and failed == set(batch["missingDecisions"] + batch["boundaryScopeMismatches"])
 assert len(failed) == 31 and batch["state"] == "FAIL"
+bound = h["primaryObservationLimits"]["undecidedSingleBlockPhysicalOutputs"]
+assert {37, 227, 2025, 2082, 2298} <= physical
+assert len(physical) == bound["distinctFilteredRows"]
+assert Counter(rows[k]["postClose"] for k in physical) == bound["byVerdict"]
+assert Counter(s for k in physical for s in frozen[k]["scopes"]) == bound["byFilter"]
+assert all(set(frozen[k]["scopes"]) - {"fixed-vector"} for k in physical)
+misses = 0
 for name, percent in a["targetPercent"].items():
     values = [ok for scopes, ok in primary if name in scopes]
     target = h["targets"][name]
@@ -165,7 +191,12 @@ for name, percent in a["targetPercent"].items():
     assert (len(values), sum(values)) == (target["denominator"], target["decisions"])
     shortfall = (len(values) * percent + 99) // 100 - sum(values)
     assert shortfall == target["shortfall"] > 0 and target["state"] == "FAIL"
+    assert len(values) - sum(values) - shortfall == target["allowedMisses"]
+    if name != "fixed-vector":
+        misses += target["allowedMisses"]
     print(name, sum(values), "/", len(values), "shortfall", shortfall)
+assert len(physical) - misses == bound["minimumAdditionalDecisions"]
+assert bound["byVerdict"]["UNSUPPORTED"] - misses == bound["minimumFromUnsupported"]
 assert h["state"] == h["stages"]["H"] == "FAIL" and h["release"] == "BLOCKED"
 print("Unmet opcode duties", len(failed), "Release", h["release"])
 out = Path(".build/phase25/H") / h["measurement"]["postClose"]["artifact"] / "coverage.json"

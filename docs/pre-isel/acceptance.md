@@ -66,8 +66,11 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   need function decisions, including 488 of 531 integer rows. The observation
   rule requires a user decision. Even [48 bitwise comparisons](limitations.md#integer-target-and-the-observation-rule)
   without flags or effects exceed the entire integer allowance of 43 misses.
-  Equal graphs need a checked function claim
-  and corresponding strict replay before they can earn credit.
+  Equal graphs need a checked function claim and corresponding strict replay
+  before they can earn credit. Even outside those two groups, at least
+  [621 decisions](limitations.md#single-block-changes-with-physical-outputs)
+  are needed on single-block inputs with physical output copies and no
+  target opcode or intrinsic.
   H retains all inputs, thresholds, refusals and full-function obligations.
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
@@ -96,6 +99,8 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
   with uncached, cold and warm results, hits and misses by key, elapsed time,
   timeouts and OOMs. No aggregate or printed assumption establishes identity.
   Require a successful source audit and complete matrix on that same candidate.
+  The [current CI collection](limitations.md#what-a-repeat-of-the-benchmark-can-measure)
+  provides one uncached observation per row on one revision.
 
 ## Frozen populations
 
