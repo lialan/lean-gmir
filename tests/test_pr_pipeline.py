@@ -1067,3 +1067,105 @@ class PassSequences(unittest.TestCase):
 
     def test_p518_opt_bisect_limit(self):
         self.expect("aarch64", "postra-machine-sink", "-opt-bisect-limit=0")
+
+
+class TargetConsistency(unittest.TestCase):
+    def pipeline(self, command, embedded="", layout="", stage="legalizer"):
+        flags = "-mtriple=" + command if command else ""
+        text = (f'target triple = "{embedded}"\n' if embedded else "")
+        if layout:
+            text += f'target datalayout = "{layout}"'
+        return live_pr.pipeline(f"llc {flags} -run-pass={stage} %s | FileCheck %s", text)
+
+    def rejects(self, *args, **kwargs):
+        with self.assertRaises(ValueError):
+            self.pipeline(*args, **kwargs)
+
+    def test_p519_os_override(self):
+        self.pipeline("aarch64-unknown-linux", "aarch64")
+        self.rejects("aarch64-unknown-linux", "aarch64-apple-darwin")
+
+    def test_p520_environment_override(self):
+        self.pipeline("aarch64-unknown-linux-gnu", "aarch64-unknown-linux")
+        self.rejects("aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl")
+
+    def test_p521_command_abi(self):
+        self.pipeline("aarch64 -target-abi=aapcs")
+        self.rejects("aarch64 -target-abi=ilp32")
+
+    def test_p522_embedded_ilp32(self):
+        self.rejects("", "aarch64-unknown-linux-gnuilp32")
+
+    def test_p523_repeated_abi(self):
+        self.rejects("riscv64 -target-abi=lp64 -target-abi=lp64d")
+
+    def test_p524_riscv_abi_width(self):
+        for bits, ok, bad in ((32, "ilp32d", "lp64d"), (64, "lp64f", "ilp32f")):
+            self.pipeline(f"riscv{bits} -target-abi={ok}")
+            self.rejects(f"riscv{bits} -target-abi={bad}")
+
+    def test_p525_mips_abi_width(self):
+        flags = "mipsel -mcpu=mips32r2 -target-abi="
+        self.pipeline(flags + "o32", stage="instruction-select")
+        self.rejects(flags + "n64", stage="instruction-select")
+
+    def test_p526_big_endian_p0(self):
+        self.pipeline("aarch64_be", layout="E-p:64:64")
+        self.rejects("aarch64_be", layout="E-p:32:32")
+
+    def test_p527_rv64_index(self):
+        self.pipeline("riscv64", layout="e-p:64:64")
+        self.rejects("riscv64", layout="e-p0:64:64:64:32")
+
+    def test_p528_mips_order(self):
+        for arch, good, bad in (("mips", "E", "e"), ("mipsel", "e", "E")):
+            self.pipeline(arch, layout=good + "-p:32:32")
+            self.rejects(arch, layout=bad + "-p:32:32")
+
+    def test_p529_amdgpu_order(self):
+        self.assertFalse(self.pipeline("amdgcn")[2])
+        self.rejects("amdgcn", layout="E-p:64:64")
+
+    def test_p530_x86_order(self):
+        self.pipeline("i686", layout="e-p:32:32")
+        self.rejects("x86_64", layout="E")
+
+    def test_p531_arm_order(self):
+        self.pipeline("thumbebv7", layout="E-p:32:32")
+        self.rejects("thumbebv7", layout="e-p:32:32")
+
+    def test_p532_selector_then_verifier(self):
+        self.assertTrue(self.pipeline("amdgpu9.00", stage="instruction-select,machineverifier")[3])
+
+    def test_p533_selector_after_transform(self):
+        self.rejects("aarch64", stage="legalizer,instruction-select")
+
+    def test_p534_unmodeled_selected_pass(self):
+        self.rejects("amdgpu9.00", stage="instruction-select,machine-sink")
+
+    def test_p535_pass_as_switch(self):
+        self.rejects("aarch64", stage="-verify-machineinstrs")
+
+    def test_p536_separate_pass_pipeline(self):
+        run = "llc -mtriple=aarch64 -passes 'require<profile-summary>,function(machine-function(instruction-select))' %s | FileCheck %s"
+        self.assertTrue(live_pr.pipeline(run)[3])
+        with self.assertRaises(ValueError):
+            live_pr.pipeline("llc -run-pass -verify-machineinstrs %s | FileCheck %s")
+
+    def test_p537_disabled_neon_feature_boundary(self):
+        self.assertTrue(self.pipeline("arm64 -aarch64-neon-syntax=apple", stage="instruction-select")[3])
+        self.rejects("arm64 -mattr=+crypto,-neon", stage="instruction-select")
+
+    def test_p538_x86_abi(self):
+        triple = "x86_64-unknown-linux-gnux32"
+        self.pipeline(triple, layout="e-p:32:32")
+        for layout in ("e-p:64:64", "e-p:32:32-p0:64:64"):
+            self.rejects(triple, layout=layout)
+
+    def test_p539_big_endian_alias(self):
+        self.assertEqual(self.pipeline("arm64eb", "aarch64_be", "E")[1], "arm64eb")
+        self.rejects("arm64eb", "aarch64")
+
+    def test_p540_apple_version_conflict(self):
+        self.pipeline("aarch64-apple-macosx13.0", "arm64-apple-macosx")
+        self.rejects("aarch64-apple-macosx13.0", "arm64-apple-macosx14.0")

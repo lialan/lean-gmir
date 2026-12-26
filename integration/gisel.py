@@ -530,15 +530,12 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(not output and next(it, None) in ("-", "/dev/null"), "unsupported output")
             output = True
             continue
-        if expectation and arg.partition("=")[0] in ("-passes", "--passes"):
-            value = arg.partition("=")[2]
-            if value in CHECK_PIPELINES:
-                wrapped = value
-                out.append("-passes=" + CHECK_PIPELINES[value][1])
-                continue
-        match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
-        require(match, "unsupported RUN argument " + arg)
-        key, value = match.groups()
+        if expectation and arg.partition("=")[0] in ("-passes", "--passes") and "=" in arg:
+            key, value = "passes", arg.partition("=")[2]
+        else:
+            match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
+            require(match, "unsupported RUN argument " + arg)
+            key, value = match.groups()
         if not mir and key == "filetype":
             value = value or next(it, "")
             require(value in ("asm", "obj") and key not in controls, "invalid or repeated filetype")
@@ -573,8 +570,12 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                 out.append(f"-{key}={value}")
             continue
         if mir and (key == "run-pass" or (expectation and key == "passes")):
-            value = value or next(it, "")
-            require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value), "invalid pass list")
+            if value is None:
+                value = next(it, "")
+            if key == "passes" and value in CHECK_PIPELINES:
+                wrapped = value
+                value = CHECK_PIPELINES[value][1]
+            require(re.fullmatch(r"[A-Za-z0-9_][\w-]*(?:,[A-Za-z0-9_][\w-]*)*", value), "invalid pass list")
             out.append(f"-{key}={value}")
             continue
         if expectation and key == "allow-ginsert-as-artifact":

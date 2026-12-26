@@ -478,34 +478,48 @@ def pipeline(run, text=""):
     prefix = filecheck_prefixes(run, text or None)
     command = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
     arch = command.partition("-")[0]
-    aliases = {"arm64", "aarch64"}
-    require(not embedded or not arch or embedded == arch or {arch, embedded} == aliases,
-            "conflicting target architectures")
-    triple = command or fields["triple"]
-    if {arch, embedded} == aliases:
-        # A spelling alias does not establish ABI compatibility. Keep the
-        # original command triple and refuse conflicting explicit suffixes.
+    little_arm = {"arm64", "aarch64"}
+    big_arm = {"arm64eb", "aarch64_be"}
+    machine = arch or embedded
+    if embedded and arch:
+        require(embedded == arch or {arch, embedded} in (little_arm, big_arm),
+                "conflicting target architectures")
         for index, (left, right) in enumerate(zip(command.split("-"), fields["triple"].split("-"))):
             if index == 0 or left in ("", "unknown") or right in ("", "unknown") or left == right:
                 continue
-            require(index == 2 and all(re.fullmatch(r"(?:darwin|macosx)[0-9.]*", value)
-                                       for value in (left, right)), "conflicting target triples")
-        abi = [arg for arg in args if arg.startswith("-target-abi=")]
-        require(len(abi) <= 1 and not any("ilp32" in t.lower() for t in (command, fields["triple"], *abi)),
+            apple = index == 2 and all(re.fullmatch(r"(?:darwin|macosx)[0-9.]*", t) for t in (left, right))
+            require(apple and (left.isalpha() or right.isalpha()), "conflicting target triples")
+    abis = [arg.partition("=")[2].lower() for arg in args if arg.startswith("-target-abi=")]
+    require(len(abis) <= 1, "multiple target ABIs")
+    abi = abis[0] if abis else ""
+    if machine in little_arm | big_arm:
+        require(not any("ilp32" in t.lower() for t in (command, fields["triple"], abi)),
                 "unsupported AArch64 ABI")
+    if machine in ("riscv32", "riscv64") and abi:
+        require(abi.startswith("ilp32" if machine == "riscv32" else "lp64"), "conflicting RISC-V ABI")
+    if machine in ("mips", "mipsel"):
+        require(abi in ("", "o32"), "unsupported MIPS ABI")
     layout = {"arm64eb": "E", "aarch64_be": "E", "aarch64": "e", "arm64": "e",
-              "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch or embedded, "")
+              "riscv64": "e", "riscv32": "e-p:32:32"}.get(machine, "")
     if fields["layout"]:
-        order = gisel.byte_order(fields["layout"])
-        if (arch or embedded) in aliases:
-            require(order is True, "conflicting target byte order")
-            gisel.check_p0_layout(fields["layout"])
-        elif (arch or embedded) in ("aarch64_be", "arm64eb"):
-            require(order is False, "conflicting target byte order")
-        elif layout:
-            require(gisel.byte_order(layout) == order, "conflicting target byte order")
+        # An endianness check alone never supplies an absent pointer layout.
         layout = fields["layout"]
-    banked = any(a in ("-run-pass=instruction-select", "-passes=instruction-select") for a in args)
+        order = gisel.byte_order(layout)
+        backend = gisel.check_backend(machine)
+        if machine in little_arm | big_arm or machine == "riscv64":
+            gisel.check_p0_layout(layout)
+        if machine == "x86_64" and any("gnux32" in t for t in (command, fields["triple"])):
+            specs = [s for s in layout.split("-") if re.match(r"p[euzo]*0*[:(]", s)]
+            require(specs and re.fullmatch(r"p0*:32:[0-9]+(?::[0-9]+(?::32)?)?", specs[-1]),
+                    "expected x32 pointer layout")
+        if backend in ("x86", "amd", "arm", "arm32") or machine in big_arm or machine in (
+                "riscv32", "riscv64", "mips", "mips64", "mipsel", "mips64el"):
+            big = machine in big_arm or machine in ("mips", "mips64") or machine.startswith(("armeb", "thumbeb"))
+            require(order == (not big), "conflicting target byte order")
+    stages = next(a.partition("=")[2].split(",") for a in args if a.startswith(("-run-pass=", "-passes=")))
+    banked = "instruction-select" in stages
+    require(not banked or stages in (["instruction-select"], ["instruction-select", "machineverifier"]),
+            "unsupported instruction selection sequence")
     if banked:
         require(command, "expected one target triple")
         if arch in ("mips", "mipsel"):
@@ -513,8 +527,8 @@ def pipeline(run, text=""):
             require(cpu in (["-mcpu=mips32r2"], ["-mattr=+mips32r2"]), "expected MIPS32r2")
         elif not gisel.is_amdgpu(arch):
             require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
-            require(not any("-neon" in x for x in args), "NEON disabled")
-    return prefix, triple, layout, banked
+            require(not any("-neon" in x[7:].split(",") for x in args if x.startswith("-mattr=")), "NEON disabled")
+    return prefix, command or fields["triple"], layout, banked
 
 
 def fpr_slice(name, lines, prefix):
