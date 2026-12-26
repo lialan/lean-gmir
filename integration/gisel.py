@@ -131,6 +131,9 @@ def inputs(sources, report, *, recover=False):
                 yield name, read(github, f"contents/{quote(name)}?ref={head}", raw=True)
     else:
         for name in sources:
+            if recover and not name.endswith((".ll", ".mir")):
+                yield name, Invalid("expected PR number or .ll/.mir tests")
+                continue
             require(name.endswith((".ll", ".mir")), "expected PR number or .ll/.mir tests")
             yield name, read(Path(name).read_bytes)
 
@@ -698,6 +701,8 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
         log = dest.with_suffix(".err")
         try:
             code = run_llc(argv, dest, log, cwd=path.parent)
+        except (FileNotFoundError, PermissionError, subprocess.SubprocessError) as exc:
+            return dict(info, status="TOOL_ERROR", error=str(exc)), {}
         except CaptureLimit as exc:
             if str(exc) == "wallSeconds":
                 return dict(info, status="TOOL_ERROR", error="timeout"), {}
@@ -1077,7 +1082,6 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
     hashes = [region_capture.store(batch.directory, t.encode()) for t in (*texts, text)]
     run["log"] = dict(file=log.name, sha256=hashes[2], argv=argv, exit=code)
     names = sorted(sides["base"].keys() | sides["head"].keys())
-    good = 0
     for fn in names:
         left, right = sides["base"].get(fn), sides["head"].get(fn)
         check = region_capture.pair_check(*texts, text, fn, passes=passes)
@@ -1086,7 +1090,6 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
         if left and right and check["status"] == "fail":
             run["functions"][fn] = dict(status="PAIR_UNVERIFIED", reason=check["checks"]["reason"])
             continue
-        good += 1
         capture = region_capture.document(
             pairing=dict(pairing(fn, source=source, build=batch.compiler["sha256"], pipeline=run["run"],
                                  passes=",".join(passes), log=hashes[2])),
@@ -1096,8 +1099,6 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
             structural=region_capture.structural_checks(*texts, fn))
         forward_row(batch, fn, left, right, run["base"], run["head"], texts, run["functions"], source=source,
                     diff_only=diff_only, capture=capture)
-    if names and not good:
-        run.update(status="PAIR_UNVERIFIED", reason=run["functions"][names[0]]["reason"], functions={})
 
 
 def review(args):
@@ -1123,7 +1124,7 @@ def review(args):
     for i, (name, data) in enumerate(inputs(args.sources, report, recover=True)):
         if isinstance(data, Exception):
             report["tests"].append(dict(name=name))
-            diagnostic(i, "TOOL_ERROR", str(data), stage="input")
+            diagnostic(i, "INVALID_INPUT" if isinstance(data, Invalid) else "TOOL_ERROR", str(data), stage="input")
             continue
         mir = name.endswith(".mir")
         path = directory/f"test-{i}{Path(name).suffix}"
@@ -1147,11 +1148,12 @@ def review(args):
                     diagnostic(i, "SKIPPED", "expected llc failure, diagnostic not checked", run=line)
                     continue
                 flags = options(line, mir)
+                stages = cuts(flags, text, report.get("passHints", ()))
             except ValueError as exc:
                 counts["UNSUPPORTED"] += 1
                 report["runs"].append(dict(test=i, run=line, status="UNSUPPORTED", reason=str(exc)))
                 continue
-            for cut in cuts(flags, text, report.get("passHints", ())):
+            for cut in stages:
                 index = len(report["runs"])
                 run = dict(test=i, run=line, cut=cut, functions={})
                 report["runs"].append(run)
@@ -1162,6 +1164,8 @@ def review(args):
                     try:
                         run[side], sides[side] = compile_side(
                             binary, argv, path, stage, directory/f"{index}-{side}.mir", forward=forward)
+                    except subprocess.SubprocessError as exc:
+                        run[side], sides[side] = dict(error=str(exc), status="TOOL_ERROR"), {}
                     except ValueError as exc:
                         run[side], sides[side] = dict(error=str(exc), status="UNSUPPORTED"), {}
                 if cut == "ir-translator" and sides["head"] and not args.diff_only:
@@ -1191,7 +1195,10 @@ def review(args):
                         forward_run(batch, run, sides, flags, path, directory/str(index), args.llc.resolve(),
                                     name, args.diff_only)
                     except CaptureLimit as exc:
-                        run.update(status="CAPTURE_LIMIT", reason=str(exc), functions={})
+                        status = "TOOL_ERROR" if str(exc) == "wallSeconds" else "CAPTURE_LIMIT"
+                        run.update(status=status, reason=str(exc), functions={})
+                    except subprocess.SubprocessError as exc:
+                        run.update(status="TOOL_ERROR", reason=str(exc), functions={})
                     if "status" not in run:
                         continue
                 else:

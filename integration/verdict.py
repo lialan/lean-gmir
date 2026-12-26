@@ -7,12 +7,12 @@ EXIT = {"PROVED": 0, "TOOL_ERROR": 1, "INVALID_INPUT": 2, "UNSUPPORTED": 3,
 
 def category(row):
     status = row["status"]
+    if status.startswith(("SLICE_", "CFG_")):
+        status = status.partition("_")[2]
     if status in ("COMPILATION_FAILURE", "TOOL_ERROR"):
         return "TOOL_ERROR"
     if status in ("GMIR_CHANGE", "NO_GMIR_CHANGE", "NO_COMPARABLE_GMIR", "SKIPPED"):
         return "SKIPPED"
-    if status.startswith(("SLICE_", "CFG_")):
-        status = status.partition("_")[2]
     if status in ("PAIR_UNVERIFIED", "CAPTURE_LIMIT"):
         return "UNSUPPORTED"
     return status if status in EXIT else "UNKNOWN"

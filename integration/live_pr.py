@@ -564,6 +564,9 @@ def analyze(item, text, directory, cache):
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
         try:
+            if gisel.expected_failure(command):
+                yield dict(result, status="SKIPPED", reason="expected llc failure, diagnostic not checked")
+                continue
             prefix, triple, layout, banked = pipeline(command, text)
             if docs is None:
                 docs = list(gisel.mir_documents(enumerate(source, 1)))

@@ -650,6 +650,11 @@ class CompilerDiagnostics(unittest.TestCase):
                 run.return_value = event
             return gisel.compile_side("llc", [], Path(tmp)/"input.ll", "legalizer", Path(tmp)/"dump.mir")[0]
 
+    def test_p259_capture_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("region_capture.run_llc", side_effect=FileNotFoundError("gone")):
+            info, _ = gisel.compile_side("llc", [], Path(tmp)/"f", "legalizer", Path(tmp)/"out", forward=True)
+        self.assertEqual(info["status"], "TOOL_ERROR")
+
     def test_p126_missing_compiler(self):
         info = self.compile(FileNotFoundError("no llc"))
         self.assertEqual(info["status"], "TOOL_ERROR")
@@ -1283,3 +1288,116 @@ class FlagTypes(unittest.TestCase):
 
     def test_p255_amd_integer_division(self):
         self.check("amdgpu-codegenprepare-idiv-expansion", "1", "2")
+
+
+class RunFailures(unittest.TestCase):
+    setUp = LocalReview.setUp
+    review = LocalReview.review
+    source = LocalReview.source
+
+    def test_p256_local_suffix(self):
+        self.args.sources = [str(self.root/"wrong.txt")]
+        report = self.review(self.source)
+        self.assertEqual(report["counts"], {"INVALID_INPUT": 1, "NO_COMPARABLE_GMIR": 1})
+        self.assertEqual(self.compile.call_count, 2)
+
+    def test_p257_target_discovery_failure(self):
+        bad = b"# RUN: llc -global-isel %s\n--- |\nbroken\n...\n"
+        report = self.review(bad, self.source)
+        self.assertEqual(report["counts"], {"UNSUPPORTED": 1, "NO_COMPARABLE_GMIR": 1})
+
+    def test_p258_launch_failure(self):
+        self.args.command = "pass"
+        self.compile.side_effect = [subprocess.SubprocessError("failed to set limits"),
+                                    *[self.compile.return_value] * 3]
+        with patch("region_capture.compiler_identity", return_value={}):
+            report = self.review(MIR.encode(), MIR.encode())
+        self.assertEqual(report["counts"], {"TOOL_ERROR": 1, "NO_COMPARABLE_GMIR": 1})
+
+    def test_p260_pair_wall_clock(self):
+        from region_capture import CaptureLimit
+        self.args.command = "pass"
+        self.compile.return_value = (dict(triple="aarch64", layout="e"), {"f": True})
+        with patch("region_capture.compiler_identity", return_value={}), \
+                patch.object(gisel, "forward_run", side_effect=CaptureLimit("wallSeconds")):
+            report = self.review(MIR.encode())
+        self.assertEqual(report["counts"], {"TOOL_ERROR": 1})
+
+    def test_p261_pair_process_failure(self):
+        self.args.command = "pass"
+        self.compile.return_value = (dict(triple="aarch64", layout="e"), {"f": True})
+        with patch("region_capture.compiler_identity", return_value={}), \
+                patch.object(gisel, "forward_run", side_effect=subprocess.SubprocessError("spawn")):
+            report = self.review(MIR.encode())
+        self.assertEqual(report["counts"], {"TOOL_ERROR": 1})
+
+    def test_p262_multiple_failed_pairs(self):
+        from types import SimpleNamespace
+        batch = SimpleNamespace(directory=self.root, compiler={})
+        (self.root/"dump").write_text(MIR)
+        run = dict(functions={}, base=dict(dump="dump"), head=dict(dump="dump"))
+        sides = dict.fromkeys(("base", "head"), dict(a=True, b=True))
+
+        def emit(argv, sink, log, **kwargs):
+            sink.write_text("")
+            log.write_text("")
+            return 0
+
+        with patch("region_capture.run_llc", side_effect=emit):
+            gisel.forward_run(batch, run, sides, ["-run-pass=legalizer"], self.root/"test.mir",
+                              self.root/"output", "llc", "test", True)
+        self.assertNotIn("status", run)
+        self.assertEqual({n: f["status"] for n, f in run["functions"].items()},
+                         dict(a="PAIR_UNVERIFIED", b="PAIR_UNVERIFIED"))
+
+    def test_p263_negative_mir_run(self):
+        for wrapper in ("not llc", "not --crash llc"):
+            bad, good = analyze(MIR.splitlines()[0].replace("llc", wrapper) + "\n" + MIR)
+            self.assertEqual(bad["status"], "SKIPPED")
+            self.assertIn("obligation", good["functions"]["identity"])
+
+    def test_p264_scoped_non_attempts(self):
+        for prefix in ("CFG_", "SLICE_"):
+            rows = [dict(status=prefix + x) for x in ("NO_GMIR_CHANGE", "SKIPPED", "NO_COMPARABLE_GMIR")]
+            summary = gisel.summary(rows, "selection")
+            self.assertEqual((summary["skipped"], summary["attempted"]), (3, 0))
+
+    def test_p265_scoped_failure(self):
+        for prefix in ("CFG_", "SLICE_"):
+            summary = gisel.summary([dict(status=prefix + "COMPILATION_FAILURE")], "selection")
+            self.assertEqual(summary["errors"], 1)
+
+
+class PrimaryDump(unittest.TestCase):
+    target = dict(triple="aarch64", layout="e")
+    body = ["bb.0:", "%v:_(i32) = G_CONSTANT i32 1", "$w0 = COPY %v(i32)", "RET_ReallyLR implicit $w0"]
+    ok = target, {"f": body}
+
+    def compare(self, *results):
+        run = dict(target="AArch64")
+        binaries = dict(main=dict(path="main"), patchedTree=dict(path="patched"))
+        with patch.object(gisel, "compile_side", side_effect=results):
+            live_ir.compare(run, Path("input.ll"), [], "after-legalizer", {"f": ""}, binaries,
+                            dict(pr=2, runs=[]))
+        return run
+
+    def test_p266_unreadable_base(self):
+        data = self.compare(ValueError("invalid main MIR"), self.ok, self.ok)
+        self.assertEqual(data["status"], "UNSUPPORTED")
+        self.assertEqual(data["functions"]["f"]["reference"]["status"], "NO_GMIR_CHANGE")
+
+    def test_p267_primary_subprocess(self):
+        data = self.compare(subprocess.SubprocessError("could not launch"), self.ok, self.ok)
+        self.assertEqual(data["status"], "TOOL_ERROR")
+        self.assertEqual(data["functions"]["f"]["reference"]["status"], "NO_GMIR_CHANGE")
+
+    def test_p268_simultaneous_failures(self):
+        data = self.compare((dict(error="timeout", status="TOOL_ERROR"), {}), ValueError("bad patched MIR"))
+        self.assertEqual(data["status"], "TOOL_ERROR")
+        self.assertIn("bad patched MIR", data["patchedTree"]["error"])
+        self.assertNotIn("functions", data)
+
+    def test_p269_patched_diagnostic(self):
+        data = self.compare(self.ok, (dict(error="unable to legalize G_INTRINSIC"), {}))
+        self.assertEqual(data["status"], "UNSUPPORTED")
+        self.assertIn("G_INTRINSIC", data["reason"])

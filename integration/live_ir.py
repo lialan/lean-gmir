@@ -336,19 +336,19 @@ def compare(run, path, flags, cut, names, binaries, report):
     sides = {}
     def compile_dump(side, stage, label):
         dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{label}.mir')
-        run[label], sides[label] = gisel.compile_side(
-            binaries[side]["path"], flags, path, stage, dest, isolated=True)
+        try:
+            run[label], sides[label] = gisel.compile_side(
+                binaries[side]["path"], flags, path, stage, dest, isolated=True)
+        except (ValueError, subprocess.SubprocessError) as exc:
+            status = "UNSUPPORTED" if isinstance(exc, ValueError) else "TOOL_ERROR"
+            run[label] = dict(error=str(exc), status=status)
+            sides[label] = {}
 
     def auxiliary(side, stage, label, name, source, check):
         # Cache failed dumps too. A missing reference affects its consumers,
         # never the primary comparisons of subsequent functions.
         if label not in sides:
-            try:
-                compile_dump(side, stage, label)
-            except (ValueError, subprocess.SubprocessError) as exc:
-                status = "UNSUPPORTED" if isinstance(exc, ValueError) else "TOOL_ERROR"
-                run[label] = dict(error=str(exc), status=status)
-                sides[label] = {}
+            compile_dump(side, stage, label)
         info = run[label]
         if "error" in info:
             return dict(status=info.get("status", "TOOL_ERROR"), reason=info["error"],
@@ -366,13 +366,16 @@ def compare(run, path, flags, cut, names, binaries, report):
     for side in binaries:
         compile_dump(side, cut, side)
     a, b = run["main"], run["patchedTree"]
-    failures = [f"{side}: {run[side]['error']}" for side in binaries
-                if run[side].get("status") == "TOOL_ERROR" or run[side].get("error") == "timeout"]
+    failures = {key: info for key, info in (("main", a), ("patchedTree", b))
+                if "error" in info and (key == "patchedTree" or info.get("status") or info["error"] == "timeout")}
     if failures:
-        run.update(status="TOOL_ERROR", stage=cut, reason="; ".join(failures))
+        tool_error = any(info.get("status") == "TOOL_ERROR" or info["error"] == "timeout"
+                         for info in failures.values())
+        run.update(status="TOOL_ERROR" if tool_error else "UNSUPPORTED", stage=cut,
+                   reason="; ".join(f"{key}: {info['error']}" for key, info in failures.items()))
         if "error" in b:
             return
-    require("error" not in b and b["triple"] and b["layout"], "missing patched llc output or target")
+    require(b["triple"] and b["layout"], "missing patched llc output or target")
     if "error" not in a:
         require(a["triple"] == b["triple"] and a["layout"] == b["layout"],
                 "inconsistent compiler targets")
