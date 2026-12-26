@@ -730,7 +730,7 @@ def subaccesses(old, new):
         base, k = right.get(ptr.get("def")), constants.get(off.get("def"))
         users = [e for e in found.values() if e["address"].get("def") == ins["id"] + "#0"]
         if base is None or k is None or not users or set(ins["flags"]) - {"nuw", "inbounds"} or ins["writes"]:
-            raise Unsupported("inbounds: missing entry pointer or constant subaccess")
+            raise Unsupported("instruction-flags: inbounds: missing entry pointer or constant subaccess")
         for e in users:
             space = e["place"][1]
             source = next((name for name, g in old.found.items() if g["place"] == e["place"] and
@@ -772,8 +772,9 @@ def programs(graphs, request, refute=False):
     kind = MemoryProgram
     if any(floating(graphs[s]) for s in ("old", "new")):
         from region_float_memory import FPMemoryProgram as kind
-    old = kind(region_bulk.reading(graphs["old"], not refute), memory, whole=True)
-    new, old.bounds = subaccesses(old, region_bulk.reading(graphs["new"], refute))
+    # Forbid equal inline ranges on the target for proofs and on the source for refutations.
+    old = kind(region_bulk.reading(graphs["old"], refute), memory, whole=True)
+    new, old.bounds = subaccesses(old, region_bulk.reading(graphs["new"], not refute))
     return dict(old=old, new=kind(new, memory)), memory
 
 

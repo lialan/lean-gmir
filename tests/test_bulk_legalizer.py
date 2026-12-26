@@ -75,10 +75,14 @@ class Legalizer(unittest.TestCase):
                 self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "PROVED"))
 
     def test_an_attribute_without_a_model_is_the_reason(self):
-        for rows, _ in (self.real, self.wrong):
+        for rows, answers in (self.real, self.wrong):
             for name, reason in OPEN.items():
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
                 self.assertIn(reason, (rows[name].get("function") or {}).get("reason") or rows[name]["reason"], name)
+            name = "copy_two_accesses"
+            self.assertIn("inbounds: missing entry pointer or constant subaccess", rows[name]["function"]["reason"])
+            self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", "UNSUPPORTED"))
+            self.assertFalse(answers[name].get("function"))
 
     def test_each_mutant_is_refuted_and_replayed(self):
         rows, answers = self.wrong

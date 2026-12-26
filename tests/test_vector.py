@@ -710,7 +710,8 @@ class Production(test_flags.Pairs, unittest.TestCase):
                                  if region_program.is_site(i) and not (i[0] == "freeze" and i[3] in picked))
                     lanes, = run(target, given, lambda w: next(coins) % (1 << w)).values()
                     self.assertFalse(Choices.source_matches(source, given["$vgpr0"], lanes))
-        for name in ("c06_register_wraps_back", "c06_insert_register_outside_back", "c05_unbounded_same_back"):
+        for name in ("c06_register_wraps_back", "c06_insert_register_outside_back", "c06_outside_is_zero_back",
+                     "c05_unbounded_same_back"):
             with self.subTest(name):
                 given = self.rows[name]["function"]["inputs"]
                 self.assertGreaterEqual(given["$vgpr9"], 4)

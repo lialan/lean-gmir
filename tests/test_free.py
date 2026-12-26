@@ -268,12 +268,12 @@ class Kernel(WrongSearch, unittest.TestCase):
 class Statement(unittest.TestCase):
     """GMIR/MemoryBulkSpec.lean states what a copy means for `CopyTest.program`. The importer must write these instructions."""
 
-    def program(self, side, change=0):
+    def program(self, side, change=0, *, refute=False):
         copy = CASES["copy_sixteen_short"][0] if side == "old" else CASES["split_copy"][0]
         inline = [re.sub(r"G_MEMCPY (.*), 0 ::", r"G_MEMCPY_INLINE \1 ::", x) for x in copy]
         self.assertNotEqual(inline, copy)
         graphs, made = test_memory.documents("f", inline, inline + [])
-        sides, _ = region_memory.programs(graphs, made)
+        sides, _ = region_memory.programs(graphs, made, refute=refute)
         insts = sides[side].blocks[0][0]
         end = next(k for k, i in enumerate(insts) if i[0] == 1 and i[2][:2] == ("op", "G_UDIV")) + 1
         part = insts[end - 9:end]
@@ -281,12 +281,24 @@ class Statement(unittest.TestCase):
         w, _, (_, _, _, ((_, d, _), (_, s, _))) = part[0]
         n = (16 if side == "old" else 8) + change
         listed = ", ".join(f".pure (.det {region_program.lean_inst(i)})" for i in part)
-        return (f"example : CopyTest.program ⟨{w}, {n}, {d}, {s}, {t}, {u}, {a}, {e}, {k}, {c}, {m}⟩ {str(side == 'new').lower()} {o} {z} =\n"
+        strict = side == ("old" if refute else "new")
+        return (f"example : CopyTest.program ⟨{w}, {n}, {d}, {s}, {t}, {u}, {a}, {e}, {k}, {c}, {m}⟩ {str(strict).lower()} {o} {z} =\n"
                 f"  [{listed}] := by rfl\n")
 
     def test_the_importer_writes_the_program_of_the_theorem(self):
-        """The old side has the test with both cases. For the new side of a proof, equal ranges of an inline copy are undefined."""
-        text = "\n".join([*region_memory.HEAD, *map(self.program, ("old", "new"))])
+        """Only the old side of a proof and the new side of a refutation permit equal inline ranges."""
+        programs = [self.program(side, refute=refute) for refute in (False, True) for side in ("old", "new")]
+        text = "\n".join([*region_memory.HEAD, *programs, """
+example {w n : Nat} (strict : Bool) (p : BitVec w) (pos : 0 < n) :
+    CopyTest.permits strict n p p ↔ strict = false := by
+  simp [CopyTest.permits, Nat.not_le_of_gt pos]
+
+example {w n : Nat} (strict : Bool) (p q : BitVec w) (ne : p ≠ q) (pos : 0 < n)
+    (hp : p.toNat + n ≤ 2 ^ w) (hq : q.toNat + n ≤ 2 ^ w) :
+    CopyTest.permits strict n p q ↔ p.toNat + n ≤ q.toNat ∨ q.toNat + n ≤ p.toNat := by
+  rw [CopyTest.permits_iff strict p q pos hp hq]
+  simp [ne]
+"""])
         run, _ = region_program.run_lean(text, fx.COMMAND_LIMIT)
         self.assertEqual(run.returncode, 0, run.stdout[:2000])
 

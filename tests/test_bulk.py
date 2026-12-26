@@ -46,6 +46,9 @@ class Copies(ModelPairs, unittest.TestCase):
         for name in ("copy_inline_new", "copy_inline_equal"):
             self.assertEqual(self.all[1][name]["status"], "UNKNOWN", name)
         self.reasons(dict(copy_inline_itself="unmodeled-bulk-operation"))
+        # The changed byte must refute the copy even under the strict reading.
+        inputs, _ = self.witness("copy_inline_byte")
+        self.assertGreaterEqual(abs(inputs["$vgpr0_vgpr1"] - inputs["$vgpr2_vgpr3"]), 8)
 
     def test_the_other_bytes_are_the_difference(self):
         """First byte, last byte, length and the byte behind the range: the results are equal, and the memory is not."""

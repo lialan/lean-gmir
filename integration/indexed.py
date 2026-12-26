@@ -340,4 +340,7 @@ set_option linter.unusedSimpArgs false in
           grind only [BitVec.getLsbD_of_ge]
       · have u : x.ult {n}#{width} = false := by simp [BitVec.ult, h]
         simp [u, {MEANING}, extractBits]
+        -- An unchecked extract falls through every lane comparison to poison.
+        all_goals repeat' (split; · subst x; contradiction)
+        all_goals simp only [Indexed.poison_refines]
 """
