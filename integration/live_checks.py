@@ -463,7 +463,91 @@ def negative_flags(command, mir):
     return target, flags + ["-filetype=null"] * null, True
 
 
-def diagnostic_test(report, run, path, *, negative=False):
+def snapshot_flags(tokens, mir):
+    """Recognize diagnostic-only LLVM pipelines. No free-form pass lists."""
+    require(tokens[:1] == ["llc"] and tokens.count("%s") == 1, "expected llc fixture")
+    merged = tokens[-1:] == ["2>&1"]
+    stdin = "<" in tokens
+    args = iter(tokens[1:-1] if merged else tokens[1:])
+    flags, options = [], {}
+    output = False
+    for arg in args:
+        if arg == "<":
+            require(next(args, "") == "%s", "expected stdin fixture")
+            continue
+        if arg == "%s":
+            continue
+        if arg == "-o":
+            require(not output and next(args, "") == "-", "expected stdout")
+            output = True
+            continue
+        match = re.fullmatch(r"--?([a-zA-Z0-9-]+)(?:=(.+))?", arg)
+        require(match, "unsupported snapshot argument")
+        key, value = match.groups()
+        flags.append(arg)
+        if key in ("mtriple", "run-pass") and value is None:
+            value = next(args, "")
+            flags.append(value)
+        require(key not in options or key == "mattr", "duplicate snapshot argument")
+        if key in ("mtriple", "mcpu", "mattr", "O0", "global-isel", "global-isel-abort"):
+            gisel.codegen_option(key, value, iter(()))
+        elif key == "relocation-model":
+            require(value in ("pic", "ropi", "static"), "unsupported relocation model")
+        elif key == "simplify-mir":
+            require(value is None, "expected bare simplify-mir")
+        elif key == "amdgpu-atomic-optimizer-strategy":
+            require(value in ("DPP", "None"), "unsupported atomic strategy")
+        else:
+            require(key in ("passes", "run-pass", "filetype", "stop-after", "stop-before"),
+                    "unsupported snapshot option")
+        options[key] = value
+    target = gisel.ir_backend(options.get("mtriple", "").partition("-")[0])
+    require(target, "expected explicit diagnostic target")
+    base = {"mtriple", "mattr"}
+    if mir:
+        require(not stdin, "expected MIR file")
+        if options.get("passes") == "print<gisel-value-tracking>":
+            require(target in ("AArch64", "AMDGPU") and merged and
+                    (options.get("filetype") == "null" and not output or output and "filetype" not in options)
+                    and options.keys() <= base | {"passes", "filetype"}, "unsupported analysis printer")
+        else:
+            require(output and not merged and options.get("run-pass") == "instruction-select"
+                    and options.keys() <= base | {"O0", "run-pass", "mcpu", "relocation-model", "simplify-mir"},
+                    "unsupported instruction selection")
+    else:
+        cuts = options.keys() & {"stop-after", "stop-before"}
+        require(len(cuts) == 1 and "global-isel" in options and
+                options.keys() <= base | cuts | {"O0", "global-isel", "global-isel-abort",
+                                                 "amdgpu-atomic-optimizer-strategy"}, "unsupported IR capture")
+        cut = next(iter(cuts))
+        stage = options[cut]
+        require(stage == "instruction-select" or cut == "stop-after" and (
+            stage in ("reg-bank-select", "finalize-isel")
+            or target == "AArch64" and stage == "aarch64-expand-pseudo"
+            or target == "AMDGPU" and stage == "si-memory-legalizer"), "unsupported snapshot cut")
+        require(target == "AMDGPU" or "amdgpu-atomic-optimizer-strategy" not in options,
+                "unexpected atomic target")
+    return target, flags, merged, stdin
+
+
+def snapshot_test(report, run, path):
+    """Attach FileCheck evidence to an unsupported RUN, preserving the proof gap."""
+    if not report or not path or not isinstance(report.get("_tools"), dict):
+        return
+    targets = report["_tools"].get(report.get("patchedTree"))
+    if not isinstance(targets, dict) or "FileCheck" not in targets:
+        return
+    try:
+        recipe = snapshot_flags(gisel.llc_tokens(run["command"]), path.suffix == ".mir")
+        from live_pr import filecheck_prefixes
+        filecheck_prefixes(run["command"])
+    except ValueError:
+        return
+    if recipe[0] in targets:
+        diagnostic_test(report, run, path, snapshot=recipe)
+
+
+def diagnostic_test(report, run, path, *, negative=False, snapshot=None):
     """Replay allowlisted non-value fixtures if trusted FileCheck tools are supplied."""
     import shlex
     from live_pr import filecheck_prefixes
@@ -483,7 +567,10 @@ def diagnostic_test(report, run, path, *, negative=False):
         cmd = run["command"]
         filecheck_prefixes(cmd)
         checks = [s for s in shlex.split(cmd.partition("|")[2])[1:] if s != "%s"]
-        if negative:
+        stdin = False
+        if snapshot:
+            target, flags, merged, stdin = snapshot
+        elif negative:
             target, flags, merged = negative_flags(cmd, path.suffix == ".mir")
         else:
             target, flags, merged = diagnostic_command(gisel.llc_tokens(cmd), run["reason"])
@@ -494,8 +581,8 @@ def diagnostic_test(report, run, path, *, negative=False):
         checker = live_ir.trusted_tool(report, revision, "FileCheck")
         run.update(compiler=binary, fileCheck=checker)
         step = "diagnostic llc"
-        output = subprocess.run([binary["path"], *flags, str(path), "-o", "-"],
-                                stdout=subprocess.PIPE, timeout=90,
+        output = subprocess.run([binary["path"], *flags, "-" if stdin else str(path), "-o", "-"],
+                                input=path.read_bytes() if stdin else None, stdout=subprocess.PIPE, timeout=90,
                                 stderr=subprocess.STDOUT if merged else subprocess.PIPE, cwd=path.parent)
         run["compilerExit"] = output.returncode
         if negative:

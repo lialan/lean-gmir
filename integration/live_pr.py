@@ -805,7 +805,9 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                 result["functions"][name] = dict(status="UNSUPPORTED",
                                                  reason="deleted MachineFunction " + name)
         except ValueError as e:
-            yield dict(result, status="UNSUPPORTED", reason=str(e))
+            result.update(status="UNSUPPORTED", reason=str(e))
+            live_checks.snapshot_test(report, result, path)
+            yield result
             continue
         for name, lines in functions.items():
             try:

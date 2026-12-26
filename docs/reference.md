@@ -1131,6 +1131,15 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   revision to replay supported debug-only O0 combiner commands. Legalizer
   diagnostics also require an `AArch64-assert` or `RISCV-assert` entry.
   Their concrete results appear under `regression`.
+
+  When the patched manifest provides both FileCheck and the matching target
+  compiler, an unsupported RUN can also carry diagnostic replay evidence.
+  The allowlist covers the GISel value-tracking printer, a single MIR
+  instruction-selection pass and selected IR stops around instruction
+  selection. The replay preserves the original stdin and merged output
+  modes. A matching FileCheck result leaves the unsupported verdict intact.
+  A failed tool or check produces a tool error. No replay of a free-form
+  pass list or user-supplied output path is allowed.
   For MIPS32r2
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path

@@ -656,4 +656,7 @@ def analyze(report, file, path, text, changed, *, fresh=()):
                     row.update(status="UNSUPPORTED", reason=str(exc))
                 report["runs"].append(row)
         except ValueError as exc:
-            report["runs"].append(dict(run, status="UNSUPPORTED", reason=str(exc)))
+            from live_checks import snapshot_test
+            run.update(status="UNSUPPORTED", reason=str(exc))
+            snapshot_test(report, run, path)
+            report["runs"].append(run)
