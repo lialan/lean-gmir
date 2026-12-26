@@ -92,8 +92,8 @@ def ir_selection(item, text, *, removed=None):
     added, _, old = file_changes(item, text)
     before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
-    current, resolved, types = live_ir.module_index(text)
-    previous, prior, old_types = live_ir.module_index(before)
+    current, resolved, module = live_ir.module_index(text)
+    previous, prior, old_module = live_ir.module_index(before)
     for name, (span, body) in previous.items():
         if name not in current:
             if removed is not None and not deleted.isdisjoint(span):
@@ -105,8 +105,8 @@ def ir_selection(item, text, *, removed=None):
             added.difference_update(new_span)
         elif not deleted.isdisjoint(span) or prior.get(name) != resolved.get(name):
             added.add(new_span.start)
-    if types != old_types:
-        # Layout changes can propagate through other types and global objects.
+    if module != old_module:
+        # Type layouts and call attributes can propagate through aliases and globals.
         # Revisit all surviving definitions, even on otherwise unchanged RUNs.
         added.update(span.start for span, _ in current.values())
     return added, new_commands(text, before, mir=False)
@@ -124,7 +124,7 @@ def changed_documents(docs, changed, directive):
         for pos, line in doc.rows:
             content = line.strip()
             if pos in changed and content and (
-                    not content.startswith(("#", ";")) or directive.match(content)):
+                    not content.startswith(("#", ";")) or directive(content)):
                 yield doc.start, doc.name
                 break
 
@@ -151,14 +151,22 @@ def filecheck_prefixes(run):
                 "invalid check prefixes")
         prefixes.extend(value.split(","))
     require(len(set(prefixes)) == len(prefixes), "duplicate check prefix")
+    require(not {"COM", "RUN"}.intersection(prefixes), "reserved FileCheck comment prefix")
     return ",".join(prefixes) or "CHECK"
 
 
 def check_directive(prefixes):
-    # Keep modifiers visible even when we cannot interpret their patterns.
+    """Find the first active directive. FileCheck scans the whole input line."""
     names = "|".join(map(re.escape, sorted(prefixes, key=len, reverse=True)))
-    return re.compile(r"[;#]\s*(?:" + names + r")(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?"
-                      r"(\{[^:]*\})?:\s*(.*)")
+    pattern = re.compile(r"(?<![A-Za-z0-9_-])(?:(?:COM|RUN):|(?:" + names +
+                         r")(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?(\{[^:]*\})?:\s*(.*))")
+
+    def find(line):
+        # COM and RUN consume the line, as does a pattern containing another prefix.
+        match = pattern.search(line)
+        return match if match and match[3] is not None else None
+
+    return find
 
 
 def check_prefixes(text):
@@ -182,6 +190,12 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
     prior = list(gisel.mir_documents(old))
     prefixes = prefix.split(",") if prefix else check_prefixes(text)
     directive = check_directive(prefixes)
+    # All deleted lines have pos=None. Count them before matching by owner
+    # so an unowned deleted directive cannot hide behind a sibling change.
+    deleted = sum(1 for pos, line in old if pos is None and directive(line))
+    if deleted:
+        owned = sum(1 for doc in prior for pos, line in doc.rows if pos is None and directive(line))
+        require(owned == deleted, "deleted FileCheck directive outside a MachineFunction")
     current = dict(changed_documents(docs, added, directive))
     selected = set(current.values())
     before = "\n".join(line for _, line in old)
@@ -226,7 +240,8 @@ def expected(lines, prefix, name):
     pattern = check_directive(prefix.split(","))
     checks = []
     for line in lines:
-        if m := pattern.fullmatch(line):
+        if m := pattern(line):
+            require(line[:m.start()].strip() in (";", "#"), "unsupported FileCheck directive position")
             kind, modifier, value = m.groups()
             if modifier:
                 raise ValueError("unsupported FileCheck modifier " + modifier)
@@ -402,22 +417,27 @@ def only_check_edits(item, text, commands):
     matched = 0
     for source, changed in ((enumerate(lines, 1), added), (old, {None})):
         for doc in gisel.mir_documents(source):
-            matched += sum(1 for pos, line in doc.body or [] if pos in changed and directive.match(line.lstrip()))
+            matched += sum(1 for pos, line in doc.body or [] if pos in changed and directive(line))
     return total > 0 and matched == total
 
 
-def modified_checks(source, docs, prefix):
-    """FileCheck also sees YAML comments outside the literal body."""
-    pattern = check_directive(prefix.split(","))
-    modifiers = {i: m[2] for i, line in enumerate(source, 1)
-                 if "}:" in line and (m := pattern.match(line.lstrip())) and m[2]}
+def unsupported_checks(source, docs, prefix):
+    """Never compare a shortened pattern when an active directive lies outside a body."""
+    find = check_directive(prefix.split(","))
+    checks = {i: m for i, line in enumerate(source, 1) if ":" in line and (m := find(line))}
     unsupported = {}
-    if modifiers:
-        for doc in docs:
-            for pos, _ in doc.rows:
-                if pos in modifiers:
-                    unsupported[doc.name] = modifiers.pop(pos)
-        require(not modifiers, "FileCheck modifier outside a MachineFunction")
+    for doc in docs:
+        body = {pos for pos, _ in doc.body or []}
+        for pos, line in doc.rows:
+            match = checks.pop(pos, None)
+            if not match:
+                continue
+            if match[2]:
+                unsupported[doc.name] = "unsupported FileCheck modifier " + match[2]
+            elif pos not in body or line[:match.start()].strip() not in (";", "#"):
+                unsupported[doc.name] = f"unsupported FileCheck directive position at line {pos}"
+    if checks:
+        raise ValueError(f"FileCheck directive outside a MachineFunction at line {min(checks)}")
     return unsupported
 
 
@@ -432,7 +452,7 @@ def analyze(item, text, directory, cache):
             prefix, triple, layout, banked = pipeline(command, text)
             if docs is None:
                 docs = list(gisel.mir_documents(enumerate(source, 1)))
-            unsupported = modified_checks(source, docs, prefix)
+            unsupported = unsupported_checks(source, docs, prefix)
             removed = set()
             functions = changed_functions(item, text, banked=banked, removed=removed,
                                           prefix=prefix, command=command, docs=docs)
@@ -454,7 +474,7 @@ def analyze(item, text, directory, cache):
         for name, lines in functions.items():
             try:
                 if name in unsupported:
-                    raise ValueError("unsupported FileCheck modifier " + unsupported[name])
+                    raise ValueError(unsupported[name])
                 arch = triple.partition("-")[0]
                 sliced = banked
                 if banked and arch in ("aarch64", "arm64") and any(":fpr(" in s for s in lines or []):
@@ -712,6 +732,8 @@ def run(args):
     errors = [{k: r[k] for k in ("pr", "stage", "reason")} for r in reports if r.get("status") == "TOOL_ERROR"]
     errors.extend(dict(pr=r["pr"], file=run["file"], stage=run["stage"], reason=run["reason"])
                   for r in reports for run in r["runs"] if run.get("status") == "TOOL_ERROR")
+    errors.extend({k: row[k] for k in ("pr", "file", "function", "stage", "reason")}
+                  for row in rows if row.get("status") == "TOOL_ERROR" and "function" in row)
     if errors:
         result.update(status="TOOL_ERROR", errors=errors)
     return result

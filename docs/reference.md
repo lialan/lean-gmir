@@ -1053,8 +1053,11 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   no verdict or coverage unit. Shared prefixes still select every matching
   RUN. FileCheck prefixes can use separate values, equals signs or repeated
   options. An active directive with an unsupported modifier such as
-  `CHECK-NEXT{LITERAL}` makes its function `UNSUPPORTED`. A MIR body may
-  end at the next document, an explicit end marker or the end of the file.
+  `CHECK-NEXT{LITERAL}` makes its function `UNSUPPORTED`. The checker also
+  diagnoses directives in unexpected positions. If it cannot identify
+  an owning function, the RUN is `UNSUPPORTED`. Literal MIR bodies accept
+  explicit indentation and chomping indicators such as `|2`, `|-` and `|+`.
+  They end at the next document, an explicit end marker or the end of the file.
   The checker tests whether the expected MIR refines the test input.
   This does not establish what LLVM emits. For MIPS32r2
   instruction selection it can check left/right word pairs on either
@@ -1073,8 +1076,9 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   tracks multiline headers and quoted function names. Changes to shared
   attribute groups select the functions that reference them directly in
   their headers. Renumbering an otherwise identical group alone does not.
-  A changed named type selects all surviving definitions in the file
-  because other types and global objects can depend on its layout.
+  Changes to named types or external function declarations select all
+  surviving definitions because layout and call attributes can affect
+  indirect users too.
   See the [Linux prerequisites](install.md#live-llvm-prs). The cache under
   `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
   shallow bare LLVM repository and binaries keyed by revision and target.
@@ -1090,6 +1094,9 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
   stores compare lane order with the IRTranslator output on each revision.
+  An auxiliary dump failure is recorded for each dependent check. Other
+  functions and independent checks continue. A tool failure gives a nonzero
+  exit, while an unsupported dump format is reported as `UNSUPPORTED`.
 
 Inspect `report.json` for the exact source, function, boundary, assumptions
 and evidence. Multiple PRs appear under `prs`. Check `countsBySource`

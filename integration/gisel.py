@@ -331,7 +331,12 @@ def mir_documents(rows):
             doc.name = value
             seen.add(value)
         elif key == "body":
-            require(doc.body is None and value == "|", "expected a single literal MIR body")
+            # Chomping affects trailing newlines only. An explicit indentation
+            # digit sets the minimum even if the first line is indented further.
+            literal = re.fullmatch(r"\|(?:[+-]?([1-9])?|([1-9])[+-])", value)
+            require(doc.body is None and literal, "expected a single literal MIR body")
+            digit = literal[1] or literal[2]
+            indent = int(digit) if digit else None
             doc.body = []
             in_body = True
         else:
@@ -400,6 +405,10 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
             proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
         except subprocess.TimeoutExpired:
             return dict(info, error="timeout"), {}
+        except OSError as exc:
+            if not isolated:
+                raise
+            return dict(info, error=str(exc)), {}
         code, errors, output = proc.returncode, proc.stderr, proc.stdout
         dest.write_bytes(output)
     info.update(sha256=sha(dest), exit=code)

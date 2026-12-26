@@ -6,6 +6,24 @@ from slices import OUTPUT, USE, fresh_prefix, project
 from worker import require
 
 
+# Index the original source, including its line numbers and FileCheck comments.
+# The compiler remains responsible for validating the IR. Keep strings and
+# comments opaque so braces and attribute references in them have no effect.
+TOKEN = re.compile(r';[^\n]*|/\*(?:[^*]|\*[^/])*+\*/|[@%!]?"[^"]*"|'
+                   r'[@%!]?[\w.$-]+|#\d+|/\*|\S')
+
+
+def source_tokens(text):
+    line, pos = 1, 0
+    for match in TOKEN.finditer(text):
+        line += text.count("\n", pos, match.start())
+        pos = match.start()
+        word = match[0]
+        require(word not in ('"', '/*'), "incomplete IR string or comment")
+        if not word.startswith((";", "/*")):
+            yield word, line, pos
+
+
 def lane_arguments(lines):
     """Project a complete sequence of terminal readfirstlane calls in return order."""
     require(re.fullmatch(r"SI_RETURN_TO_EPILOG implicit \$\w+(, implicit \$\w+)*", lines[-1]),
@@ -194,15 +212,16 @@ def riscv_insert(left, right, arch):
 
 def riscv_select(definition, lines):
     """Lower one IR select independently of the compiler's choice of operands."""
-    source = " ".join(re.sub(r";[^\n]*", "", definition).split())
+    source = " ".join(word for word, _, _ in source_tokens(definition))
     match = re.fullmatch(
-        r"define (<vscale x (\d+) x (i8|i16|i32|i64|half|float|double)>) @[-\w.]+"
-        rf"\((<vscale x \2 x i1>) ({REGISTER}), \1 ({REGISTER}), \1 ({REGISTER})\) "
-        rf"\{{ (?:[\w.]+: )?({REGISTER}) = select \4 \5, \1 ({REGISTER}), \1 ({REGISTER}) "
+        r'define (< vscale x (\d+) x (i8|i16|i32|i64|half|float|double) >) @(?:[-\w.$]+|"[^"]+") '
+        rf"\( (< vscale x \2 x i1 >) ({REGISTER}) , \1 ({REGISTER}) , \1 ({REGISTER}) \) "
+        rf"\{{ (?:[\w.]+ : )?({REGISTER}) = select \4 \5 , \1 ({REGISTER}) , \1 ({REGISTER}) "
         r"ret \1 \8 \}", source)
     require(match and lines, "expected a single scalable vector select")
     ty, n, element, mask, cond, lhs, rhs, result, yes, no = match.groups()
     require(len({cond, lhs, rhs, result}) == 4 and {yes, no} <= {lhs, rhs}, "invalid select SSA")
+    ty, mask = (t.replace("< ", "<").replace(" >", ">") for t in (ty, mask))
     bits = {"half": "i16", "float": "i32", "double": "i64"}.get(element, element)
     ty = ty.replace(element, bits)
     size = int(n) * int(bits[1:])

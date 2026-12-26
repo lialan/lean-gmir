@@ -1,31 +1,14 @@
 """Extract IR test obligations using isolated builds of the two LLVM trees."""
+from itertools import islice
 import re
 import subprocess
 
 import compilers
 import gisel
-from live_slices import interleave, lane_arguments, riscv_select
+from live_slices import interleave, lane_arguments, riscv_select, source_tokens
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of
 from worker import require
-
-
-# Index the original source, including its line numbers and FileCheck comments.
-# The compiler remains responsible for validating the IR. Keep strings and
-# comments opaque so braces and attribute references in them have no effect.
-TOKEN = re.compile(r';[^\n]*|/\*(?:[^*]|\*[^/])*+\*/|[@%!]?"[^"]*"|'
-                   r'[@%!]?[\w.$-]+|#\d+|/\*|\S')
-
-
-def source_tokens(text):
-    line, pos = 1, 0
-    for match in TOKEN.finditer(text):
-        line += text.count("\n", pos, match.start())
-        pos = match.start()
-        word = match[0]
-        require(word not in ('"', '/*'), "incomplete IR string or comment")
-        if not word.startswith((";", "/*")):
-            yield word, line, pos
 
 
 def header(tokens, start):
@@ -84,8 +67,34 @@ def named_types(words):
     return types
 
 
+def declarations(words, groups):
+    """Compare declaration tokens including attributes defined later in the module."""
+    result = {}
+    for i, word in enumerate(words):
+        if word != "declare":
+            continue
+        name, signature = None, []
+        for j in range(i + 1, len(words)):
+            token = words[j]
+            if token in ("define", "declare", "attributes", "module", "uselistorder", "uselistorder_bb"):
+                break
+            # Global, named type, comdat or metadata definition.
+            if token.startswith(("@", "%", "!", "$")) and words[j+1:j+2] == ["="]:
+                break
+            if name is None and token.startswith("@"):
+                name = name_of(token)
+            if token.startswith("#"):
+                require(token in groups, "undefined IR attribute group " + token)
+                token = groups[token]
+            signature.append(token)
+        require(name and name not in result and "(" in signature and ")" in signature,
+                "invalid or duplicate IR declaration")
+        result[name] = tuple(signature)
+    return result
+
+
 def module_index(text):
-    """Index definitions, resolved header references and module-level types."""
+    """Index definitions, resolved header references and shared module inputs."""
     text = gisel.yaml_breaks(text)
     lines = text.split("\n")
     tokens = source_tokens(text)
@@ -133,7 +142,7 @@ def module_index(text):
             parts.extend((body[last:at], groups[key]))
             last = at + len(key)
         resolved[name] = (*parts, body[last:])
-    return result, resolved, named_types(top_level)
+    return result, resolved, (named_types(top_level), declarations(top_level, groups))
 
 
 def definitions(text):
@@ -170,7 +179,9 @@ def builds(report, target, directory):
 def compare_function(definition, old, new, directory, target):
     # For a plain AAPCS64 narrow integer result the upper bits of W0
     # are unspecified. Keep the full register for extended return types.
-    narrow = re.match(r"define (i8|i16) @", definition)
+    prefix = [word for word, _, _ in islice(source_tokens(definition), 4)]
+    narrow = (len(prefix) == 4 and prefix[0] == "define" and prefix[1] in ("i8", "i16")
+              and prefix[2].startswith("@") and prefix[3] == "(")
     triple = target["triple"]
     scope = None
     defined = set()
@@ -193,13 +204,13 @@ def compare_function(definition, old, new, directory, target):
                     or lines[-1] != "RET_ReallyLR implicit $w0"):
                 return None
             reg = fresh_prefix(lines, "%result")
-            return [*lines[:-2], f"{reg}:_({narrow[1]}) = G_TRUNC {out[2]}(i32)",
-                    f"$w0 = COPY {reg}({narrow[1]})", lines[-1]]
+            return [*lines[:-2], f"{reg}:_({prefix[1]}) = G_TRUNC {out[2]}(i32)",
+                    f"$w0 = COPY {reg}({prefix[1]})", lines[-1]]
 
         left, right = truncate(old), truncate(new)
         if left and right:
             old, new = left, right
-            scope = f"plain AAPCS64 {narrow[1]} return, low bits of $w0"
+            scope = f"plain AAPCS64 {prefix[1]} return, low bits of $w0"
     row = gisel.compare(old, new, directory, None, False, target["layout"],
                         triple=triple, forward=True)
     if defined and row["status"] == "NO_GMIR_CHANGE":
@@ -219,12 +230,41 @@ def compare_function(definition, old, new, directory, target):
     return row
 
 
+def has_vector_select(definition):
+    words = [word for word, _, _ in source_tokens(definition)]
+    return any(words[i:i+4] == ["=", "select", "<", "vscale"] for i, word in enumerate(words) if word == "=")
+
+
 def compare(run, path, flags, cut, names, binaries, report):
     sides = {}
     def compile_dump(side, stage, label):
         dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{label}.mir')
         run[label], sides[label] = gisel.compile_side(
             binaries[side]["path"], flags, path, stage, dest, isolated=True)
+
+    def auxiliary(side, stage, label, name, source, check):
+        # Cache failed dumps too. A missing reference affects its consumers,
+        # never the primary comparisons of subsequent functions.
+        if label not in sides:
+            try:
+                compile_dump(side, stage, label)
+            except (ValueError, subprocess.SubprocessError) as exc:
+                status = "UNSUPPORTED" if isinstance(exc, ValueError) else "TOOL_ERROR"
+                run[label] = dict(error=str(exc), status=status)
+                sides[label] = {}
+        info = run[label]
+        if "error" in info:
+            return dict(status=info.get("status", "TOOL_ERROR"), reason=info["error"],
+                        source=source, stage=label, pr=report["pr"], file=run.get("file", str(path)),
+                        function=name)
+        try:
+            require(info.get("triple") == b["triple"] and info.get("layout") == b["layout"],
+                    "inconsistent auxiliary compiler target")
+            before = sides[label].get(name)
+            require(before, "missing auxiliary MachineFunction " + name)
+            return dict(check(before), source=source)
+        except ValueError as exc:
+            return dict(status="UNSUPPORTED", reason=str(exc), source=source, stage=label)
 
     for side in binaries:
         compile_dump(side, cut, side)
@@ -251,15 +291,11 @@ def compare(run, path, flags, cut, names, binaries, report):
         # Compare the patched compiler with its own input independently.
         if (cut == "after-legalizer" and not old
                 and not any(f.startswith("-stop-") for f in flags)):
-            if "preLegalizer" not in sides:
-                compile_dump("patchedTree", "legalizer", "preLegalizer")
-            before = sides["preLegalizer"].get(name)
-            if (before and run["preLegalizer"].get("triple") == b["triple"]
-                    and run["preLegalizer"].get("layout") == b["layout"]):
-                check = compare_function(definition, before, new, path.parent, b)
-                row["reference"] = dict(check, source="patched llc before vs after legalizer")
+            row["reference"] = auxiliary(
+                "patchedTree", "legalizer", "preLegalizer", name, "patched llc before vs after legalizer",
+                lambda before: compare_function(definition, before, new, path.parent, b))
         if (run["target"] == "RISCV" and cut in ("ir-translator", "legalizer")
-                and re.search(r" = select <vscale ", definition)):
+                and has_vector_select(definition)):
             try:
                 rewrite, boundary = riscv_select(definition, new)
                 row.update(reference=dict(status="SLICE_PENDING", obligation=rewrite,
@@ -269,16 +305,14 @@ def compare(run, path, flags, cut, names, binaries, report):
         if (run["target"] == "AArch64" and cut == "legalizer" and b["layout"].startswith("e")
                 and any("@llvm.aarch64.neon.st" in line for line in (old or []) + new)
                 and not any(f.startswith("-stop-") for f in flags)):
+            def store(before, body):
+                rewrite, boundary = interleave(before, body)
+                return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
+
             for side, body in (("main", old), ("patchedTree", new)):
-                label = side + "Translator"
-                if label not in sides:
-                    compile_dump(side, "ir-translator", label)
-                try:
-                    rewrite, boundary = interleave(sides[label].get(name), body)
-                    check = dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
-                except ValueError as exc:
-                    check = dict(status="UNSUPPORTED", reason=str(exc))
-                row[side + "Store"] = dict(check, source=f"{side} IRTranslator vs pre-legalizer")
+                row[side + "Store"] = auxiliary(
+                    side, "ir-translator", side + "Translator", name, f"{side} IRTranslator vs pre-legalizer",
+                    lambda before: store(before, body))
 
 
 def analyze(report, file, path, text, changed, *, fresh=()):
@@ -322,5 +356,5 @@ def analyze(report, file, path, text, changed, *, fresh=()):
                 except ValueError as exc:
                     row.update(status="UNSUPPORTED", reason=str(exc))
                 report["runs"].append(row)
-        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        except ValueError as exc:
             report["runs"].append(dict(run, status="UNSUPPORTED", reason=str(exc)))

@@ -250,6 +250,62 @@ class Frontend(unittest.TestCase):
         bad = dict(self.change(old, changed), additions=42)
         self.assertTrue(all(row["status"] == "UNSUPPORTED" for row in live_pr.analyze(bad, changed, None, {})))
 
+    def test_check_positions(self):
+        other = MIR.split("\n", 1)[1].replace("identity", "other")
+        for prefix in (";; CHECK-NEXT:", "; Note CHECK-NEXT:", "; Note CHECK-NEXT{LITERAL}:",
+                       "# CHECK-NEXT:"):
+            extra = prefix + " $w0 = COPY $w1\n"
+            bad = (MIR.replace("...", extra + "...") if prefix.startswith("#") else
+                   MIR.replace("    ; CHECK-NEXT: RET", "    " + extra + "    ; CHECK-NEXT: RET"))
+            mixed = bad + other.replace("i32 0", "i32 1")
+            for item in (FILE, self.change(MIR + other, mixed)):
+                run, = live_pr.analyze(item, mixed, None, {})
+                fn = run["functions"]["identity"]
+                self.assertEqual(fn["status"], "UNSUPPORTED")
+                self.assertNotIn("obligation", fn)
+                self.assertIn("obligation", run["functions"]["other"])
+            restored, = live_pr.analyze(self.change(bad, MIR), MIR, None, {})
+            self.assertIn("obligation", restored["functions"]["identity"])
+        missing, = live_pr.analyze(FILE, MIR + "# CHECK-NEXT: unexpected\n", None, {})
+        self.assertIn("outside a MachineFunction", missing["reason"])
+        old = MIR + "# CHECK-NEXT: unexpected\n" + other
+        new = MIR + other.replace("i32 0", "i32 1")
+        deleted, = live_pr.analyze(self.change(old, new), new, None, {})
+        self.assertIn("deleted FileCheck directive outside", deleted["reason"])
+        find = live_pr.check_directive(["CHECK", "CHECK-B"])
+        for inactive in ("COM: ", "RUN: ", "OTHER-", "X", "_"):
+            self.assertIsNone(find("; " + inactive + "CHECK-NEXT: text"))
+        self.assertEqual(find(";; CHECK-B-NEXT: text")[1], "-NEXT")
+        self.assertEqual(find("; CHECK: CHECK-NOT: text")[3], "CHECK-NOT: text")
+        for comment in ("; COM: CHECK-NEXT: text", "; OTHER-CHECK: value", "; CHECK-A-NEXT: text"):
+            text = MIR.replace("  bb.0:", "  bb.0:\n    " + comment)
+            run, = live_pr.analyze(FILE, text, None, {})
+            self.assertIn("obligation", run["functions"]["identity"])
+
+    def test_declaration_selection(self):
+        declaration = 'declare void @"callee.name"(\n i8) #0\n'
+        a = 'define void @a(i8 %v) {\n call void @"callee.name"(i8 %v)\n ret void\n}\n'
+        b = 'define i32 @b() { ret i32 1 }\n'
+        old = declaration + a + b + 'attributes #0 = { nounwind }\n'
+
+        def selected(new, removed=None):
+            lines = live_pr.changed_lines(self.change(old, new), new, removed=removed)
+            return list(live_ir.selected(live_ir.definitions(new), lines))
+
+        changed = old.replace("i8)", "i8 zeroext)")
+        for text in (changed, changed.replace("i32 1", "i32 2"), old.replace("nounwind", "noreturn"),
+                     old.removeprefix(declaration), old + "declare signext i8 @more()\n"):
+            self.assertEqual(selected(text), ["a", "b"])
+        for text in (old.replace("#0", "#12"), old.replace("\n i8)", " /* gap */ i8)"),
+                     old + "; declare i32 @unused()\n", old + '!0 = !{!"declare void @f()"}\n'):
+            self.assertEqual(selected(text), [])
+        self.assertEqual(selected(old.replace("i32 1", "i32 2")), ["b"])
+        removed = set()
+        self.assertEqual(selected(changed.replace(b, ""), removed), ["a"])
+        self.assertEqual(removed, {"b"})
+        with self.assertRaisesRegex(ValueError, "undefined IR attribute"):
+            selected(old.replace(") #0", ") #1"))
+
     def test_modified_check_directives(self):
         other = MIR.split("\n", 1)[1].replace("identity", "other")
         insert = "    ; CHECK-NEXT{LITERAL}: $w0 = COPY $w1\n"
@@ -328,6 +384,12 @@ class Frontend(unittest.TestCase):
         self.assertEqual(len(expected), 14)
         name = "test_load_global_s16_from_s16"
         self.assertIn("obligation", expected[name])
+        for indicator in ("|-", "|+", "|2", "|-2", "|+2", "|2-", "|2+ # note"):
+            with self.subTest(indicator=indicator):
+                self.assertEqual(first_run(text.replace("body: |", "body: " + indicator, 1)), expected)
+        for invalid in (">", "|0", "|3", "|++", "|12", "|-2-"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                gisel.functions(MIR.replace("body: |", "body: " + invalid), "dump")
         annotated = text.replace("---\nname: " + name, "--- # note\nname: " + name)
         self.assertNotEqual(annotated, text)
         original = "--check-prefixes=GFX11,GFX11-TRUE16"

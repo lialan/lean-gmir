@@ -94,6 +94,73 @@ ret %r
             self.assertEqual([(r["status"], r["replay"]) for r in rows],
                              [("PROVED", "ACCEPTED")] * 5)
 
+    def test_ir_whitespace_gates(self):
+        def body(value):
+            return ["bb.0:", f"%result:_(i32) = G_CONSTANT i32 {value}",
+                    "$w0 = COPY %result(i32)", "RET_ReallyLR implicit $w0"]
+
+        def compare(header, triple="aarch64-unknown-linux-gnu"):
+            return live_ir.compare_function(header, body(1), body(257), None, dict(triple=triple, layout="e"))
+
+        plain = compare("define i8 @f() {")
+        self.assertEqual(plain["obligation"].count("G_TRUNC"), 2)
+        for header in ('  define i8 @f() {', 'define\n i8 @"f;oo" () {', 'define /* gap */ i8 @f() {'):
+            self.assertEqual(compare(header), plain)
+        for ret in ("signext i8", "zeroext i8", "fastcc i8", "i32"):
+            self.assertNotIn("G_TRUNC", compare(f" define {ret} @f() {{")["obligation"])
+        self.assertNotIn("G_TRUNC", compare(" define i8 @f() {", "aarch64-apple-darwin")["obligation"])
+
+        ty, mask = "<vscale x 2 x i16>", "<vscale x 2 x i1>"
+        ir = (f"define {ty} @f({mask} %test, {ty} %p, {ty} %q) {{\n"
+              f"%v = select {mask} %test, {ty} %q, {ty} %p\nret {ty} %v\n}}")
+        lines = ["bb.1:", f"%1:_({mask}) = COPY $v0", f"%2:_({ty}) = COPY $v8",
+                 f"%3:_({ty}) = COPY $v9", f"%4:_({ty}) = G_SELECT %1, %3, %2",
+                 f"$v8 = COPY %4({ty})", "PseudoRET implicit $v8"]
+        expected = live_slices.riscv_select(ir, lines)
+        target = dict(triple="riscv64-unknown-linux-gnu", layout="e")
+        binaries = dict(main=dict(path="base"), patchedTree=dict(path="patched"))
+        for text in (ir.replace(" = ", " =  "), ir.replace("select ", "select\n "),
+                     ir.replace("@f", '@"f"').replace("select ", "select /* comment */ ")):
+            run = dict(target="RISCV")
+            with patch.object(live_ir.gisel, "compile_side", return_value=(target, {"f": lines})):
+                live_ir.compare(run, Path("input.ll"), [], "legalizer", live_ir.functions(text, None),
+                                binaries, dict(pr=1, runs=[]))
+            ref = run["functions"]["f"]["reference"]
+            self.assertEqual((ref["obligation"], ref["boundary"]), expected)
+        self.assertFalse(live_ir.has_vector_select('; %v = select <vscale x 2 x i1>'))
+        self.assertFalse(live_ir.has_vector_select('!"%v = select <vscale x 2 x i1>"'))
+        with self.assertRaises(ValueError):
+            live_slices.riscv_select(ir.replace("ret ", "unreachable\nret "), lines)
+
+    def test_auxiliary_dump_isolation(self):
+        import live_pr
+        target = dict(triple="aarch64-unknown-linux-gnu", layout="e")
+        binaries = dict(main=dict(path="base"), patchedTree=dict(path="patched"))
+        body = ["bb.0:", "%v:_(i32) = G_CONSTANT i32 1", "$w0 = COPY %v(i32)", "RET_ReallyLR implicit $w0"]
+        new = [line.replace("i32 1", "i32 2") for line in body]
+        for order in ("abc", "cba"):
+            for aux, status in ((ValueError("bad dump"), "UNSUPPORTED"), ((target, {}), "UNSUPPORTED"),
+                                ((dict(error="timeout"), {}), "TOOL_ERROR")):
+                run = dict(target="AArch64")
+                dumps = [(target, {"c": body}), (target, dict(a=body, b=body, c=new)), aux]
+                with patch.object(live_ir.gisel, "compile_side", side_effect=dumps) as compile_side:
+                    live_ir.compare(run, Path("input.ll"), [], "after-legalizer", dict.fromkeys(order, ""),
+                                    binaries, dict(pr=1, runs=[]))
+                self.assertEqual(compile_side.call_count, 3)
+                self.assertIn("obligation", run["functions"]["c"])
+                for name in "ab":
+                    ref = run["functions"][name]["reference"]
+                    self.assertEqual((ref["status"], ref["stage"]), (status, "preLegalizer"))
+                    self.assertTrue(ref["reason"])
+                    self.assertNotIn("obligation", ref)
+                report = dict(runs=[run])
+                live_pr.collect(report)
+                self.assertEqual(report["counts"][status], 2)
+        with patch.object(live_ir.gisel, "compile_side", side_effect=[*dumps[:2], OSError("disk full")]):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                live_ir.compare(dict(target="AArch64"), Path("input.ll"), [], "after-legalizer", {"a": ""},
+                                binaries, dict(pr=1, runs=[]))
+
     def test_missing_main_legalization(self):
         target = dict(triple="aarch64-unknown-linux-gnu", layout="e")
         before = ["bb.0:", "%a:_(i32) = COPY $w0", "%b:_(i32) = COPY $w1",
@@ -118,7 +185,8 @@ ret %r
                 self.assertEqual(mir.read_rewrite(row["reference"]["obligation"])[1]["model"],
                                  "unsignedZero")
             else:
-                self.assertNotIn("reference", row)
+                self.assertEqual(row["reference"]["status"], "UNSUPPORTED")
+                self.assertIn("target", row["reference"]["reason"])
 
     def test_new_legalization_uses_the_pass_input_for_any_pure_rewrite(self):
         target = dict(triple="riscv64-unknown-linux-gnu", layout="e")
@@ -173,6 +241,15 @@ ret %r
                         "%a(<2 x i32>), %b(<2 x i32>)" + suffix, "RET_ReallyLR"]
         _, info = live_slices.interleave(lhs, rhs)
         self.assertEqual(info["source"], info["target"])
+        target = dict(triple="aarch64-unknown-linux-gnu", layout="e")
+        dumps = [(target, {"f": rhs}), (target, {"f": rhs}), (dict(error="timeout"), {}), (target, {"f": lhs})]
+        run = dict(target="AArch64")
+        with patch.object(live_ir.gisel, "compile_side", side_effect=dumps):
+            live_ir.compare(run, Path("input.ll"), [], "legalizer", {"f": ""},
+                            dict(main=dict(path="base"), patchedTree=dict(path="patched")), dict(pr=1, runs=[]))
+        row = run["functions"]["f"]
+        self.assertEqual(row["mainStore"]["status"], "TOOL_ERROR")
+        self.assertIn("obligation", row["patchedTreeStore"])
         rhs[-2] = rhs[-2].replace("%b(", "%a(")
         _, info = live_slices.interleave(lhs, rhs)
         self.assertNotEqual(info["source"], info["target"])
