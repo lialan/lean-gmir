@@ -16,6 +16,7 @@ from region_core import evidence
 from region_core.binding import BindingError
 from test_choice_production import run_texts
 from test_flags import AXIOMS
+from test_preisel import preisel
 from test_region_realign import run
 from test_region_replay import answers, forged
 from test_vector import allowed
@@ -66,6 +67,24 @@ def masked_shift(width, extension, mask):
     return fx.number(before), fx.number(after)
 
 
+def selected_anyext(width, *, poison=False, change=None):
+    """Outputs 0 and 2 must see the same high bits from lane 0."""
+    ty = f"<2 x i{width}>"
+    lines = ["%x = COPY $vgpr0", "%y = COPY $vgpr1", "%c:_(i1) = G_TRUNC %x(i32)"]
+    if poison:
+        lines += ["%k = G_CONSTANT i32 32", "%bad = G_SHL %y, %k(i32)"]
+    second = "%bad" if poison else "%y"
+    lines += [f"%a:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), {second}(i32)",
+              "%b:_(<2 x i32>) = G_BUILD_VECTOR %y(i32), %x(i32)",
+              f"%u:_({ty}) = G_TRUNC %a(<2 x i32>)", f"%v:_({ty}) = G_TRUNC %b(<2 x i32>)",
+              f"%s:_({ty}) = G_SELECT %c(i1), %u, %v", f"%w:_(<2 x i8>) = G_ANYEXT %s({ty})",
+              "%l:_(i8), %h:_(i8) = G_UNMERGE_VALUES %w(<2 x i8>)"]
+    if change:
+        lines += ["%mask:_(i8) = G_CONSTANT i8 -128", f"%other:_(i8) = {change} %l, %mask(i8)"]
+    last = "%other" if change else "%l"
+    return body([*lines, f"%r:_(<3 x i8>) = G_BUILD_VECTOR %l(i8), %h(i8), {last}(i8)"], "<3 x i8>")
+
+
 def cases():
     rows = {f"legalize_v{n}": (*legalization(n), "PROVED") for n in (2, 3, 4, 8, 16)}
     full, pair = "<4 x i32>", "<2 x i32>"
@@ -88,6 +107,10 @@ def cases():
         rows["insert_" + name] = insert, body([*base, rebuild], full), want
     rows["shift_from_zext"] = (*masked_shift(16, "G_ZEXT", 0x3fff), "PROVED")
     rows["shift_from_anyext"] = (*masked_shift(32, "G_ANYEXT", 0x3fffffff), "PROVED")
+    rows["shared_select"] = selected_anyext(5), selected_anyext(7), "PROVED"
+    rows["poison_select"] = selected_anyext(5, poison=True), selected_anyext(7, poison=True), "PROVED"
+    rows["split_select"] = selected_anyext(5), selected_anyext(7, change="G_XOR"), "REFUTED"
+    rows["poison_copy"] = selected_anyext(5), selected_anyext(7, change="G_SHL"), "REFUTED"
     ty = "<16 x i32>"
     prefix = [f"%x{k} = COPY $vgpr{k}" for k in range(16)]
     prefix.append(f"%a:_({ty}) = G_BUILD_VECTOR " + ", ".join(f"%x{k}(i32)" for k in range(16)))
@@ -142,6 +165,30 @@ def cases():
     rows["remove_overflow"] = control("nuw G_ADD", 1), control("G_ADD", 1), "PROVED"
     rows["shift_identity"] = control("G_SHL", 0), control("G_LSHR", 0), "PROVED"
     return rows
+
+
+@fx.real_library_check
+class Frozen(unittest.TestCase):
+    def test_legalizer_select_anyext(self):
+        """The Legalizer widens each selected i8 to i16 before the final ANYEXT."""
+        name = "test_select_v2s8"
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        record, = (r for r in captures["records"] if r["stage"] == "legalizer"
+                   and r["path"].endswith("/legalize-select.mir"))
+        texts = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, (answer,) = run_texts(Path(tmp) / "pass", texts)
+        self.assertEqual(set(rows), {name})
+        row = rows[name]
+        self.assertEqual((row["scope"], row["status"]), ("Function", "PROVED"))
+        self.assertEqual(row["function"]["axioms"], AXIOMS)
+        self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", "PROVED"))
+        self.assertEqual(answer["contractHash"], row["contractHash"])
+        self.assertEqual(answer["direction"], "new_refines_old")
+        self.assertEqual(answer["function"]["assumptions"], ["entry:gmir-entry-v2"])
+        for side in ("old", "new"):
+            self.assertEqual([obs[side]["loc"] for obs in answer["observations"]],
+                             ["$vgpr0_vgpr1[0:2xi32]", "$vgpr0_vgpr1[1:2xi32]"])
 
 
 @fx.real_library_check
@@ -219,6 +266,20 @@ class Production(unittest.TestCase):
         self.assertIsNotNone(doc)
         with self.assertRaisesRegex(BindingError, "opcode-not-revision-stable: G_ABDU"):
             region_replay.Adapter().function_check(doc, graphs, {}, contract, capture)
+
+    def test_resealed_anyext_lane(self):
+        original, = (self.root / "pair/out/evidence").glob("*-shared_select")
+
+        def redirect(doc):
+            step, = doc["blocks"][0]["steps"]
+            self.assertEqual(step["kind"], "jointReturn")
+            first, second = step["witnesses"]
+            self.assertEqual(second[1:], ["output", 1])
+            self.assertIn(first[2], (0, 2))
+            first[2] = second[2]
+
+        changed = forged(original, {"wrong_lane": redirect})
+        self.assertRegex(answers(changed)[0], "^REJECTED .*jointReturn")
 
     def test_resealed_witness(self):
         original, = (self.root / "pair/out/evidence").glob("*-free_high")

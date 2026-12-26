@@ -40,13 +40,38 @@ theorem seenLane {w i j : Nat} {a b : Value w} (loc : place i = place j)
     (lane : Refines a b) : SeenRefines ⟨w, i, a⟩ ⟨w, j, b⟩ :=
   ⟨loc, rfl, lane⟩
 
+def laneBits {w : Nat} : Value w → Nat
+  | .val b => b.toNat
+  | .poison => 0
+
 /-- A source pick forwarded to output k can copy the corresponding target
     bits. This is just a witness. The theorem still checks every other use. -/
 def returnBits (k : Nat) : Step Config Obs → Nat
   | .done o => match o.values[k]? with
-    | some ⟨_, _, .val x⟩ => x.toNat
+    | some s => laneBits s.value
     | _ => 0
   | _ => 0
+
+/-- A wider intermediate keeps more low bits. Forward the entire target
+    result to the source site, including those bits and the target choice. -/
+theorem forwardAnyextLane {u v w : Nat} (x : Value u) (y : Value v) (c : BitVec w)
+    (narrow : u ≤ v) (low : Refines x (resizeVal false y : Value u)) :
+    let z := anyext y c
+    Refines (anyext x (BitVec.ofNat w (laneBits z))) z := by
+  cases x with
+  | poison => trivial
+  | val a =>
+    cases y with
+    | poison => contradiction
+    | val b =>
+      simp [Refines, resizeVal] at low
+      subst a
+      simp only [anyext, laneBits, BitVec.ofNat_toNat, BitVec.setWidth_eq, Refines]
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      by_cases h : i < u
+      · simp [h, hi, show i < v by omega]
+      · simp [h, hi]
 
 /-- A low slice of a packed word needs only the first piece. The value-level
     rule applies only after proving definedness of the entire pack. -/

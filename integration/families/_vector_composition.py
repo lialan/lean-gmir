@@ -133,9 +133,16 @@ PROOF = """  simp (config := { maxSteps := 1000000 }) (disch := decide) only [ol
     Regs.set_same, Regs.set_other,
     Nat.reduceEqDiff, Nat.reduceBEq, ↓reduceDIte, ↓reduceIte, Bool.false_eq_true, List.headD, List.tail,
     List.map_cons, List.map_nil, Pieces.eval_more, Pieces.eval_last, mergeStep, resizeVal, Op.eval,
-    freeze, anyext, band, bor, bxor, add, sub, strict, extractBits, shift, compareVal, choose, rotate,
+    freeze, anyext.eq_1, anyext.eq_2, laneBits.eq_1, laneBits.eq_2,
+    band, bor, bxor, add, sub, strict, extractBits, shift, compareVal, choose, rotate,
     returnBits, BitVec.ofNat_toNat, jointReturn, ObsRefines, SeenAllFACTS]
   repeat' first | exact True.intro | apply seenLane | apply And.intro
+  -- Keep conditional operands intact until the shared output witness matches.
+  all_goals try
+    with_reducible apply forwardAnyextLane (narrow := by decide)
+    split <;> simp [Refines, resizeVal, BitVec.setWidth_setWidth_of_le]
+    done
+  all_goals simp -failIfUnchanged only [anyext, laneBits, BitVec.ofNat_toNat]
   all_goals simp +ground -failIfUnchanged (disch := decide) only [Refines, ↓reduceIte, ite_self,
     BitVec.ofNat_toNat, BitVec.ushiftRight_xor_distrib, BitVec.setWidth_xor, BitVec.ushiftRight_zero,
     packedLow, packedDrop, packedRotate, maskedLaneShift, BitVec.setWidth_eq, BitVec.setWidth_add,
