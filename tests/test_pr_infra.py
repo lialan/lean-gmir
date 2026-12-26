@@ -752,3 +752,75 @@ class YamlMapping(unittest.TestCase):
     def test_p146_dedented_key_after_body(self):
         self.blocked(MIR.replace("...", "'failedISel': true\n..."))
         self.accepted(MIR.replace("...", "'failedISel': false\n..."))
+
+
+class MirSyntax(unittest.TestCase):
+    source = (MIR.replace("body: |", "tracksRegLiveness: true\nbody: |")
+              .replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x").replace("%x", "%0"))
+
+    def same(self, before, after):
+        text = self.source.replace(before, after)
+        self.assertNotEqual(text, self.source)
+        self.assertEqual(analyze(text)[0]["functions"]["identity"]["status"], "NO_GMIR_CHANGE")
+
+    def reject(self, before, after):
+        text = self.source.replace(before, after)
+        self.assertEqual(analyze(text)[0]["functions"]["identity"]["status"], "UNSUPPORTED")
+
+    def test_p147_definition_assignment(self):
+        self.same("%0:_(i32) = COPY", "%0:_(i32)=COPY")
+        self.reject("%0:_(i32) = COPY", "%0:_(i32)==COPY")
+
+    def test_p148_physical_output(self):
+        self.same("$w0 = COPY %0", "$w0=COPY %0")
+        self.reject("$w0 = COPY %0", "$w0=COPY %7")
+
+    def test_p149_spaced_definition_type(self):
+        self.same("%0:_(i32)", "%0 : _ ( i32 )")
+
+    def test_p150_spaced_use_type(self):
+        self.same("COPY %0\n", "COPY %0 ( i32 )\n")
+        self.reject("COPY %0\n", "COPY %0 ( i64 )\n")
+
+    def test_p151_spaced_bank_marker(self):
+        self.same("COPY %0\n", "COPY %0 : _\n")
+        self.same("COPY %0\n", "COPY %0 : _ ( i32 )\n")
+
+    def test_p152_trailing_mir_comment(self):
+        for line in ("%0:_(i32) = COPY $w0", "  bb.0:", "    RET_ReallyLR implicit $w0"):
+            self.same(line, line + "; note")
+        self.reject("COPY %0\n", "COPY %0, implicit $w1 ; ignored\n")
+
+    def test_p153_liveins_delimiter(self):
+        self.same("    liveins:", "    liveins :")
+
+    def test_p154_instruction_whitespace(self):
+        self.same("    RET_ReallyLR implicit $w0", "    RET_ReallyLR\timplicit   $w0")
+        self.same("%0:_(i32) = COPY $w0", "%0:_(i32) =   COPY   $w0")
+
+    def test_p155_filecheck_horizontal_space(self):
+        self.same("NEXT: $w0 = COPY", "NEXT: $w0   =   COPY")
+        self.same("NEXT: RET_ReallyLR implicit", "NEXT: RET_ReallyLR\timplicit")
+
+    def test_p156_capture_identifier(self):
+        self.reject("[[COPY", "[[0COPY")
+
+    def test_p157_capture_decimal_regex(self):
+        for pattern in ("%[0-9][0-9]*", "%[0-9]{1,}", "%[[:digit:]]+", "%[[:digit:]][[:digit:]]*"):
+            self.same("%[0-9]+", pattern)
+        for unsafe in ("%[0-9]*", "%.*", "%[0-9]?", "%[A-Z]+"):
+            self.reject("%[0-9]+", unsafe)
+
+    def test_p158_global_capture(self):
+        self.same("[[COPY", "[[$COPY")
+        self.reject("[[COPY]]", "[[$COPY]]")
+
+    def test_p159_duplicate_blank_check(self):
+        gap = "    ; CHECK-NEXT: {{  $}}\n"
+        self.reject(gap, gap * 2)
+
+    def test_p160_blank_in_instruction_sequence(self):
+        self.reject("    ; CHECK-NEXT: RET", "    ; CHECK-NEXT: {{  $}}\n    ; CHECK-NEXT: RET")
+
+    def test_p161_label_scope(self):
+        self.same("FileCheck %s", "FileCheck --enable-var-scope %s")

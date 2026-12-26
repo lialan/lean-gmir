@@ -138,9 +138,14 @@ def filecheck_prefixes(run, text=None):
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
     flags = iter(tail[1:])
-    prefixes, unused = [], False
+    prefixes, unused, scoped = [], False, False
     for flag in flags:
         if flag == "%s":
+            continue
+        if flag in ("-enable-var-scope", "--enable-var-scope"):
+            # Captures already have to be bound within this label.
+            require(not scoped, "duplicate enable-var-scope")
+            scoped = True
             continue
         if flag in ("-allow-unused-prefixes", "--allow-unused-prefixes"):
             require(not unused, "duplicate allow-unused-prefixes")
@@ -247,6 +252,32 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
     return {name: body for name, body in functions.items() if name in selected}
 
 
+# Only exact nonempty decimal virtual register patterns are interchangeable.
+DIGITS = ("[0-9]+", "[0-9][0-9]*", "[0-9]{1,}", "[[:digit:]]+", "[[:digit:]][[:digit:]]*")
+CAPTURE = re.compile(r"\[\[(\$?[a-zA-Z_][a-zA-Z_0-9]*)(:%(?:" +
+                     "|".join(map(re.escape, DIGITS)) + r"))?\]\]")
+
+
+def horizontal_space(line):
+    # Leave quoted syntax and memory annotations byte-for-byte intact.
+    code, sep, metadata = line.partition(" :: ")
+    if '"' in code or "'" in code:
+        return line
+    return re.sub(r"[ \t]+", " ", code) + sep + metadata
+
+
+def mir_instruction(line):
+    """Canonicalize only MIR input. Literal FileCheck punctuation stays exact."""
+    if '"' in line or "'" in line:
+        return line
+    code, sep, metadata = horizontal_space(line.partition(";")[0].rstrip()).partition(" :: ")
+    code = re.sub(r" *= *", " = ", code, count=1)
+    code = re.sub(r"^liveins +:", "liveins:", code)
+    code = re.sub(rf"({REGISTER}) *: *_", r"\1:_", code)
+    code = re.sub(rf"({REGISTER}(?::_)?)[ ]*\( *{TYPE} *\)", r"\1(\2)", code)
+    return code + sep + metadata
+
+
 def expected(lines, prefix, name):
     """Accept concrete CHECK/NEXT chains with only SSA-number captures."""
     from cfg import LABEL
@@ -256,7 +287,9 @@ def expected(lines, prefix, name):
         key = m[1]
         if m[2]:
             require(key not in regs, "redefined capture")
-            regs[key] = "%check" + key
+            value = "%check" + key.replace("$", "Global_")
+            require(value not in regs.values(), "ambiguous capture name")
+            regs[key] = value
         require(key in regs, "unknown capture")
         return regs[key]
 
@@ -273,14 +306,22 @@ def expected(lines, prefix, name):
             and re.fullmatch(r"name:[ \t]+" + re.escape(name), checks[0][1]),
             "missing MIR CHECK label")
     result = []
+    blank = False
     for i, (kind, value) in enumerate(checks[1:]):
         require(kind == ("-NEXT" if i else None), "non-contiguous FileCheck pattern")
         if value == "{{  $}}":
+            # A generated spacer follows the block header or separates blocks.
+            following = checks[i+2][1] if i+2 < len(checks) else ""
+            require(not blank and result and following and
+                    (result[-1].startswith(("liveins:", "successors:")) or LABEL.fullmatch(following)),
+                    "unexpected blank-line check")
+            blank = True
             continue
+        blank = False
         require("%check" not in value, "ambiguous capture")
-        value = re.sub(r"\[\[(\w+)(:%\[0-9\]\+)?\]\]", capture, value)
+        value = CAPTURE.sub(capture, value)
         require("[[" not in value and "{{" not in value, "unsupported FileCheck pattern")
-        result.append(value)
+        result.append(horizontal_space(value))
     # Single-block checks often start at liveins. Multi-block checks
     # can already name the entry, including an entry other than bb.0.
     if not result or not LABEL.fullmatch(result[0]):
@@ -327,7 +368,7 @@ def normalize(lines):
 
 def extract(name, lines, prefix, *, arch=""):
     require(lines, "missing SSA body")
-    before = [s for s in lines if not s.startswith((";", "#"))]
+    before = [mir_instruction(s) for s in lines if not s.startswith((";", "#"))]
     require(before and before[0].startswith("bb."), "missing input block")
     after = expected(lines, prefix, name)
     if arch in ("aarch64", "arm64", "aarch64_be"):
