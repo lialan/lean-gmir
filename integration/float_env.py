@@ -198,6 +198,16 @@ def other_mode(modes):
     return None if modes == Modes() else "fp-environment: a denormal mode that is not the default one"
 
 
+def expectation_gap(text, name, arch):
+    """Use the same default-mode check as a region with a full snapshot.
+    A standalone AArch64 MIR document synthesizes an IR function with no
+    attributes. No such default is implied for a partial IR snapshot.
+    """
+    if arch in ("aarch64", "arm64") and not re.search(r"(?m)^---[ \t]*[|>]|^machineFunctionInfo:", text):
+        return other_mode(Modes())
+    return gap(text, name)
+
+
 def gap(text, name, integer=False):
     """The reason why the function has no default environment, or None.
 
@@ -211,7 +221,7 @@ def gap(text, name, integer=False):
     return None if integer else other_mode(modes)
 
 
-__all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported", "site_modes"]
+__all__ = ["Mode", "Modes", "expectation_gap", "gap", "limit", "other_mode", "read", "reported", "site_modes"]
 
 
 def unresolved(graphs):

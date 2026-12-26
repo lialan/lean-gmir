@@ -14,6 +14,7 @@ import tempfile
 from compilers import REPO, git
 
 import gisel
+import float_env
 import live_ir
 import live_checks
 import live_slices
@@ -779,12 +780,7 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                         if row["status"] == "PENDING":
                             row["status"] = "SLICE_PENDING"
                     if "G_FMAXIMUM" in row.get("obligation", ""):
-                        import float_env
-                        # A standalone AArch64 MIR document creates a function with no IR attributes.
-                        if re.search(r"(?m)^--- *\||^machineFunctionInfo:", text) or arch not in ("aarch64", "arm64"):
-                            reason = float_env.gap(text, name)
-                        else:
-                            reason = None
+                        reason = float_env.expectation_gap(text, name, arch)
                         if reason:
                             row = dict(status="UNSUPPORTED", reason=reason)
                         else:

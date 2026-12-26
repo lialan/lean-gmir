@@ -51,6 +51,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 """
 import re
 
+from indexed import dynamic_element
 from mir import Invalid, Unsupported
 import region_vector_ops
 from region_core.contract import uses_entry
@@ -433,15 +434,18 @@ def element(out, insert, vector, reads, n, w, fixed):
     last = out.undefined(ty, w) if ty in FLOATS else out.aux("p", "G_SHL", ty, *out.poison(w))
     if insert:
         inside = out.aux("u", "G_ICMP:ult", "i1", index, out.const("n", n, iw))
-    for k in range(n) if insert else reversed(range(n)):
+
+    def select(k, x, y):
         same = out.aux(f"c{k}", "G_ICMP:eq", "i1", index, out.const(f"i{k}", k, iw))
         if insert:
-            new = out.aux(f"t{k}", "G_SELECT", ty, same, reads[0], vector[k])
+            new = out.aux(f"t{k}", "G_SELECT", ty, same, x, y)
             result(k, "G_SELECT", inside, new, last)
         elif k:
-            last = out.aux(f"s{k}", "G_SELECT", ty, same, vector[k], last)
+            return out.aux(f"s{k}", "G_SELECT", ty, same, x, y)
         else:
-            result(k, "G_SELECT", same, vector[k], last)
+            result(k, "G_SELECT", same, x, y)
+
+    dynamic_element(vector, reads[0] if insert else None, select, last, n)
 
 
 class Values:

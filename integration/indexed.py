@@ -20,6 +20,19 @@ MEANING = ("choose, compareVal, requireBit, shift, strict, add, sub, band, bor, 
            "Refines.refl, Indexed.poison_refines, BitVec.ofBool")
 
 
+def dynamic_element(vector, replacement, select, otherwise, bound):
+    """Lane order for both MIR front ends. A poison index poisons every
+    comparison. For out-of-range indices the caller must either poison
+    the index first or supply poison as the fallback and guard each write.
+    A proven bound can shorten the extraction chain, never the result.
+    """
+    if replacement is not None:
+        return [select(k, replacement, old) for k, old in enumerate(vector)]
+    for k in reversed(range(min(len(vector), bound))):
+        otherwise = select(k, vector[k], otherwise)
+    return [otherwise]
+
+
 def literal(ref):
     return int(ref[2], 16) if ref[0] == "lit" else None
 
