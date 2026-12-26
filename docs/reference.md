@@ -879,9 +879,14 @@ gmir replay --strict --evidence result
 The same llc and target options produce both MIR snapshots. A third invocation
 prints adjacent before and after frames for the named pass. Each pair must
 match its snapshots before the function can be proved. The claim is that
-the result refines the input under the recorded entry contract. An unchanged
-function alone cannot satisfy `--strict-ci`. Check `report.json` for the
-per-function status and `run.json` for the replayable evidence.
+the result refines the input under the recorded entry contract. For a single pass,
+`report.json` lists unchanged functions under `unchangedFunctions` when
+both the complete MIR snapshots and the paired pass log show no change.
+This ignores the Legalizer's stage marker. A changed function still needs
+its inputs, control flow and side effects, including unchanged instructions
+that affect the rewrite. An unchanged function contributes no proof.
+A run with only unchanged functions gives `NO_GMIR_CHANGE` and an `EMPTY`
+verdict under `--strict-ci`. See `run.json` for the replayable evidence.
 
 Each explicit GlobalISel RUN selects one configuration. Without RUN lines,
 a standalone `.ll` supplies its target triple in the IR. Use `--run "llc ..."`

@@ -400,6 +400,54 @@ class Compiler(unittest.TestCase):
             self.assertEqual(result.returncode, 4, (result.stdout, result.stderr))
             self.assertEqual(json.loads(result.stdout)["counts"], {"REFUTED": 2})
 
+    @real_library_check
+    def test_ir_pass_excludes_only_unchanged_functions(self):
+        if "aarch64" not in rc.compiler_identity(LLC)["targets"]:
+            self.skipTest("need an AArch64-enabled llc")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "mixed.ll"
+            source = (fx.ROOT / "tests/gmir/legalize-i8.ll").read_text()
+            src.write_text(source + """
+define void @unrelated() {
+  call void asm sideeffect "nop", ""()
+  ret void
+}
+""")
+            out = root / "proof"
+            result = gmir("pass", src, "--llc", LLC, "--pass", "legalizer", "--no-cache",
+                          "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            report = json.loads((out / "report.json").read_text())
+            run, = report["runs"]
+            self.assertEqual(run["unchangedFunctions"], ["unrelated"])
+            self.assertEqual(set(run["functions"]), {"and_zext", "narrow"})
+            self.assertEqual(report["counts"], {"PROVED": 2})
+            for row in run["functions"].values():
+                self.assertEqual((row["basis"], row["conclusion"]), ("function-theorem", "behavioral_refinement"))
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["summary"]["proven"], 2)
+
+    def test_ir_pass_new_pm_unchanged(self):
+        if "x86" not in rc.compiler_identity(LLC)["targets"]:
+            self.skipTest("need an X86-enabled llc")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "binop.ll"
+            src.write_text("""; RUN: llc -mtriple=x86_64-linux-gnu -enable-new-pm -global-isel < %s
+define i64 @sub(i64 %x, i64 %y) {
+  %r = sub i64 %x, %y
+  ret i64 %r
+}
+""")
+            result = gmir("pass", src, "--llc", LLC, "--pass", "legalizer", "--strict-ci",
+                          "--output", Path(tmp) / "check", timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(result.returncode, 7, (result.stdout, result.stderr))
+            report = json.loads(result.stdout)
+            self.assertEqual(report["counts"], {"NO_GMIR_CHANGE": 1})
+            self.assertEqual(report["summary"]["verdict"], "EMPTY")
+            self.assertEqual(report["summary"]["proven"], 0)
+
     def test_three_entries_agree(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, found, claims = Path(tmp), [], []

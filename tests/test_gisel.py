@@ -218,6 +218,29 @@ RET_ReallyLR implicit $x0""".splitlines()
             head.write_text("#!/bin/sh\nexit 1\n")
             self.assertEqual(run("failure"), {"COMPILATION_FAILURE": 2})
 
+    def test_unchanged_pass_requires_both_captures(self):
+        before = BODY.replace("body:", "tracksRegLiveness: true\nbody:")
+        after = before.replace("legalized: false", "legalized: true")
+        frame = ("# Machine code for function f: IsSSA\n" +
+                 BODY.split("body: |\n")[1].split("...")[0] +
+                 "# End machine code for function f.\n")
+        log = ("# *** IR Dump Before Legalizer (legalizer) ***:\n" + frame +
+               "# *** IR Dump After Legalizer (legalizer) ***:\n" + frame.replace("IsSSA", "IsSSA, Legalized"))
+
+        def skipped(snapshot=after, trace=log):
+            return gisel.unchanged_pass_functions(before, snapshot, trace, ["legalizer"])
+
+        self.assertEqual(skipped(), {"f"})
+        self.assertFalse(skipped(after.replace("tracksRegLiveness: true", "tracksRegLiveness: false")))
+        self.assertFalse(skipped(after.replace("$w0", "$w1")))
+        self.assertFalse(skipped(after.replace("G_ADD", "G_UNKNOWN")))
+        self.assertFalse(skipped('--- |\n  target triple = "aarch64"\n...\n' + after))
+        self.assertFalse(skipped(trace=log.replace("G_ADD", "G_SUB", 1)))
+        self.assertFalse(skipped(trace=log.replace("(legalizer)", "(other)")))
+        self.assertFalse(skipped(trace=log.replace(", Legalized", "")))
+        self.assertFalse(skipped(trace=log + log))
+        self.assertFalse(skipped(trace=""))
+
     def test_pass_report(self):
         header = """--- |
   target triple = "aarch64"

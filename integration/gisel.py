@@ -1545,13 +1545,59 @@ def printed(flags):
     return passes, [*flags, "-print-before=" + names, "-print-after=" + names]
 
 
+def unchanged_pass_functions(before, after, log, passes):
+    """Exclude only whole, unchanged MachineFunctions seen on both capture paths."""
+    import region_capture
+    if len(passes) != 1:
+        return set()
+    try:
+        pairs = region_capture.instances(region_capture.frames(log))
+    except Invalid:
+        return set()
+
+    # Use the entire document, including the register table, frame, live-ins
+    # and CFG. Never delete individual unsupported instructions from a proof.
+    def split(text):
+        lines = yaml_breaks(text).split("\n")
+        docs = list(mir_documents(enumerate(lines)))
+        local = {pos for doc in docs for pos, _ in doc.rows}
+        shared = [line for pos, line in enumerate(lines) if pos not in local]
+        return shared, {doc.name: tuple(line for _, line in doc.rows) for doc in docs}
+
+    module, old = split(before)
+    other, new = split(after)
+    if module != other or old.keys() != new.keys():
+        return set()
+    counts = Counter(p["function"] for p in pairs)
+    same = set()
+    for pair in pairs:
+        name = pair["function"]
+        if counts[name] != 1 or name not in old or pair["id"] != passes[0]:
+            continue
+        left, right = old[name], new[name]
+        first, last = pair["before"].strip(), pair["after"].strip()
+        if left != right and passes[0] in ("legalizer", "LegalizerPass"):
+            # Only allow the false -> true marker when both printers agree.
+            left = tuple(re.sub(r"^(legalized: +)false$", r"\1true", line) for line in left)
+            header, sep, body = first.partition("\n")
+            first = header + ", Legalized" + sep + body
+        if left == right and first == last:
+            same.add(name)
+    return same
+
+
 def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
     """Check the snapshot pair of each function, then queue it."""
     import region_capture
     from regions import pairing
+    manager = "legacy"
     if path.suffix == ".ll":
         stage = run["cut"]
-        passes = [stage]
+        if any(flag in ("-enable-new-pm", "-enable-new-pm=1", "-enable-new-pm=true") for flag in flags):
+            manager = "new"
+        # Keep the pipeline spelling for llc. New PM prints the class name
+        # in the frame and replay must use that precise identifier.
+        passes = ["LegalizerPass" if manager == "new" and stage == "legalizer" else stage]
         argv = [*flags, "-print-before=" + stage, "-print-after=" + stage, "-stop-after=" + stage]
     else:
         passes, argv = printed(flags)
@@ -1568,7 +1614,10 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
         # A function present only in the actual pass log must not disappear
         # from the verdict if both stop-point captures omitted it.
         names.update(frame["function"] for frame in region_capture.frames(text) if frame["function"])
-    for fn in sorted(names):
+    same = unchanged_pass_functions(*texts, text, passes) if not code else set()
+    if same:
+        run["unchangedFunctions"] = sorted(same)
+    for fn in sorted(names - same):
         left, right = sides["base"].get(fn), sides["head"].get(fn)
         check = region_capture.pair_check(*texts, text, fn, passes=passes)
         if code:
@@ -1579,7 +1628,7 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
         capture = region_capture.document(
             pairing=dict(pairing(fn, source=source, build=batch.compiler["sha256"], pipeline=run["run"],
                                  passes=",".join(passes), log=hashes[2])),
-            source="paired-replay", compiler=batch.compiler, manager="legacy", pair=check,
+            source="paired-replay", compiler=batch.compiler, manager=manager, pair=check,
             argv=[run["base"]["argv"], run["head"]["argv"], argv],
             snapshots={k: dict(sha256=h) for k, h in zip(("base.before", "base.after"), hashes)},
             structural=region_capture.structural_checks(*texts, fn))
@@ -1715,6 +1764,12 @@ def review(args):
                 counts[run["status"]] += 1
     finish(batch, report, cache)
     counts.update(fn["status"] for run in report["runs"] for fn in run.get("functions", {}).values())
+    if forward:
+        unchanged = sum(len(run.get("unchangedFunctions", ())) for run in report["runs"])
+        if unchanged:
+            report["unchangedFunctions"] = unchanged
+            if not counts or args.diff_only:
+                counts["NO_GMIR_CHANGE"] = unchanged
     if not counts:
         counts["NO_COMPARABLE_GMIR"] += 1
     validation = Counter(item["status"] for run in report["runs"]
