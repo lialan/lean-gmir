@@ -993,6 +993,12 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def ignored_subtarget(errors):
+    pos = errors.find(b"not a recognized")
+    if pos >= 0:
+        return errors[max(0, pos - 256):pos + 768].decode(errors="replace").strip()
+
+
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
     stop = []
     if not cut.startswith(("-run-pass=", "-passes=")) and not any(x.startswith("-stop-") for x in args):
@@ -1000,49 +1006,65 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
             stop = ["-stop-after=" + cut.removeprefix("after-")]
         else:
             stop = ["-stop-before=" + cut]
+    path = path.absolute()
+    if isolated or "/" in str(binary):
+        binary = Path(binary).absolute()
     argv = [str(binary), *args, *stop, "-o", "-", str(path)]
     if isolated:
         from compilers import invocation
-        argv = invocation(binary, path, argv[1:-1])
+        try:
+            argv = invocation(binary, path, argv[1:-1])
+        except ValueError as exc:
+            return dict(argv=argv, error=str(exc), status="TOOL_ERROR"), {}
     info = dict(argv=argv)
     if forward:
-        from region_capture import CaptureLimit, run_llc
-        log = dest.with_suffix(".err")
+        from region_capture import CaptureLimit, llc_diagnostic, run_llc
         try:
-            code = run_llc(argv, dest, log, cwd=path.parent)
+            with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".err") as stream:
+                log = Path(stream.name)
+                code = run_llc(argv, dest, log, cwd=path.parent)
+                errors = llc_diagnostic(log)
         except (FileNotFoundError, PermissionError, subprocess.SubprocessError) as exc:
             return dict(info, status="TOOL_ERROR", error=str(exc)), {}
         except CaptureLimit as exc:
             if str(exc) == "wallSeconds":
                 return dict(info, status="TOOL_ERROR", error="timeout"), {}
             return dict(info, status="CAPTURE_LIMIT", error="limit " + str(exc)), {}
-        errors, output = log.read_bytes()[:1 << 16], dest.read_bytes()
-        log.unlink()
+        output = dest.read_bytes()
     else:
         try:
             proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            if exc.stderr:
+                info["stderr"] = exc.stderr[:1024].decode(errors="replace")
             return dict(info, error="timeout", status="TOOL_ERROR"), {}
         except OSError as exc:
             return dict(info, error=str(exc), status="TOOL_ERROR"), {}
         code, errors, output = proc.returncode, proc.stderr, proc.stdout
         dest.write_bytes(output)
     info.update(dump=dest.name, sha256=sha(dest), exit=code)
+    detail = errors[:1024].decode(errors="replace").strip()
     if code < 0:
-        return dict(info, error=f"llc terminated by signal {-code}", status="TOOL_ERROR"), {}
-    if code or b"not a recognized" in errors:
-        return dict(info, error=errors[:1024].decode(errors="replace") or "llc failed"), {}
+        reason = f"llc terminated by signal {-code}"
+        return dict(info, error=reason + (": " + detail if detail else ""), status="TOOL_ERROR"), {}
+    if (warning := ignored_subtarget(errors)):
+        return dict(info, error=warning, status="UNSUPPORTED"), {}
+    if code:
+        return dict(info, error=detail or f"llc failed (exit {code})"), {}
     if not output.strip():
         return dict(info, error="empty llc output", status="TOOL_ERROR"), {}
     try:
         text = output.decode()
     except UnicodeDecodeError as exc:
         return dict(info, error=str(exc), status="TOOL_ERROR"), {}
-    info.update(target_fields(text))
-    info["littleEndian"] = byte_order(info["layout"])
-    if forward:
-        info["subtargets"] = subtargets(text)
-    return info, functions(text, cut, forward=forward)
+    try:
+        info.update(target_fields(text))
+        info["littleEndian"] = byte_order(info["layout"])
+        if forward:
+            info["subtargets"] = subtargets(text)
+        return info, functions(text, cut, forward=forward)
+    except ValueError as exc:
+        return dict(info, error=str(exc), status="UNSUPPORTED"), {}
 
 
 def computation(lines, *, fixture=False):

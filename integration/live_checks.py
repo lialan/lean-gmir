@@ -381,13 +381,17 @@ def diagnostic_test(report, run, path):
     import shlex
     from live_pr import filecheck_prefixes
 
-    for field in ("regression", "compiler", "fileCheck"):
+    path = path.absolute()
+    if run.get("stage") == "diagnostic regression":
+        run.pop("stage")
+    for field in ("regression", "compiler", "fileCheck", "compilerExit", "fileCheckExit", "fileCheckInputSHA256"):
         run.pop(field, None)
     revision = report["patchedTree"]
     manifest = report.get("_tools")
     targets = manifest.get(revision) if isinstance(manifest, dict) else None
     if not isinstance(targets, dict) or "FileCheck" not in targets:
         return
+    step = "diagnostic command"
     try:
         cmd = run["command"]
         filecheck_prefixes(cmd)
@@ -399,15 +403,23 @@ def diagnostic_test(report, run, path):
         binary = live_ir.trusted_tool(report, revision, target)
         checker = live_ir.trusted_tool(report, revision, "FileCheck")
         run.update(compiler=binary, fileCheck=checker)
+        step = "diagnostic llc"
         output = subprocess.run([binary["path"], *flags, str(path), "-o", "-"],
                                 stdout=subprocess.PIPE, timeout=90,
                                 stderr=subprocess.STDOUT if merged else subprocess.PIPE, cwd=path.parent)
-        check_exit(output, "diagnostic llc")
-        require(b"not a recognized" not in (output.stdout if merged else output.stderr or b""),
-                "unrecognized llc subtarget")
+        run["compilerExit"] = output.returncode
+        check_exit(output, step)
+        if warning := gisel.ignored_subtarget(output.stdout if merged else output.stderr or b""):
+            raise ValueError("unrecognized llc subtarget: " + warning)
+        require(output.stdout.strip(), "empty diagnostic llc output")
+        step = "FileCheck"
+        run["fileCheckInputSHA256"] = hashlib.sha256(output.stdout).hexdigest()
         result = subprocess.run([checker["path"], str(path), *checks], input=output.stdout,
                                 capture_output=True, cwd=path.parent, timeout=90)
-        check_exit(result, "FileCheck")
+        run["fileCheckExit"] = result.returncode
+        check_exit(result, step)
         run["regression"] = "PASSED"
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
+        run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=f"{step}: {exc}")
+    except ValueError as exc:
         run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=str(exc))

@@ -531,3 +531,130 @@ class ModuleSelection(unittest.TestCase):
     def test_p1144_named_metadata_nested_reference(self):
         before = self.bodies + "!llvm.module.flags = !{!001}\n!1 = !{i32 1, !\"x\", i32 2}\n"
         self.assertEqual(self.selected(before, before.replace("i32 2", "i32 3")), ["a", "b"])
+
+
+class CompilerEvidence(unittest.TestCase):
+    compile = test_pr_infra.CompilerDiagnostics.compile
+
+    def invoke(self, *, binary="llc", isolated=False):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "run", return_value=
+                subprocess.CompletedProcess([], 0, MIR.encode(), b"")):
+            return gisel.compile_side(binary, [], Path("cases/f.ll"), "legalizer", Path(tmp)/"out",
+                                      isolated=isolated)[0]
+
+    def test_p1145_input_before_chdir(self):
+        self.assertEqual(self.invoke()["argv"][-1], str(Path.cwd()/"cases/f.ll"))
+
+    def test_p1146_binary_before_chdir(self):
+        self.assertEqual(self.invoke(binary="tools/llc")["argv"][0], str(Path.cwd()/"tools/llc"))
+        self.assertEqual(self.invoke()["argv"][0], "llc")
+
+    def test_p1147_missing_sandbox_is_tool_failure(self):
+        with patch("compilers.shutil.which", return_value=None):
+            info = self.invoke(isolated=True)
+        self.assertEqual(info["status"], "TOOL_ERROR")
+        self.assertIn("bubblewrap", info["error"])
+
+    def test_p1148_partial_timeout_stderr(self):
+        info = self.compile(subprocess.TimeoutExpired("llc", 30, stderr=b"stalled at pass X"))
+        self.assertIn("stalled", info["stderr"])
+        self.assertNotIn("dump", info)
+
+    def test_p1149_signal_reason(self):
+        info = self.compile(subprocess.CompletedProcess([], -6, b"", b"assert: illegal LLT"))
+        self.assertIn("illegal LLT", info["error"])
+
+    def capture(self, errors, suffix=".mir"):
+        def emit(argv, sink, log, **kwargs):
+            sink.write_text(MIR)
+            log.write_bytes(errors)
+            return 0
+        with tempfile.TemporaryDirectory() as tmp, patch("region_capture.run_llc", side_effect=emit):
+            dest = Path(tmp)/("out" + suffix)
+            info, _ = gisel.compile_side("llc", [], Path(tmp)/"f.ll", "legalizer", dest, forward=True)
+            self.assertEqual(dest.read_text(), MIR)
+            return info
+
+    def test_p1150_late_ignored_feature(self):
+        info = self.capture(b" " * 65530 + b"not a recognized feature for this target")
+        self.assertIn("not a recognized", info["error"])
+
+    def test_p1151_ignored_cpu_on_main(self):
+        info = self.compile(subprocess.CompletedProcess([], 0, MIR.encode(), b"not a recognized processor"))
+        self.assertEqual(info["status"], "UNSUPPORTED")
+
+    def test_p1152_blank_failure_message(self):
+        info = self.compile(subprocess.CompletedProcess([], 42, b"", b"\n\t"))
+        self.assertIn("42", info["error"])
+
+    def malformed(self, data):
+        import hashlib
+        info = self.compile(subprocess.CompletedProcess([], 0, data, b""))
+        self.assertEqual(info["status"], "UNSUPPORTED")
+        self.assertEqual(info["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual(info["dump"], "dump.mir")
+        self.assertTrue(info["error"])
+
+    def test_p1153_repeated_machine_function_evidence(self):
+        self.malformed((MIR + MIR).encode())
+
+    def test_p1154_conflicting_embedded_modules_evidence(self):
+        self.malformed(b'--- |\n  target triple = "x86"\n...\n--- |\n  target triple = "arm"\n...\n')
+
+    def test_p1155_log_overwrites_dump(self):
+        self.capture(b"", ".err")
+
+
+class DiagnosticEvidence(unittest.TestCase):
+    from tests.test_pr_pipeline import Diagnostics
+    base, legal, check, ok = Diagnostics.base, Diagnostics.legal, Diagnostics.check, Diagnostics.ok
+    diagnostic = Diagnostics.diagnostic
+
+    def test_p1156_fixture_relative_to_caller(self):
+        run = dict(command=self.base + " | " + self.check, reason="debug metadata only")
+        report = dict(patchedTree="t", _tools={"t": {"FileCheck": {}}})
+        path = Path("cases/f.mir")
+        with patch.object(live_ir, "trusted_tool", return_value=dict(path="/tool")), \
+                patch.object(subprocess, "run", return_value=self.ok) as invoke:
+            live_checks.diagnostic_test(report, run, path)
+        self.assertEqual(invoke.call_count, 2)
+        for call in invoke.call_args_list:
+            self.assertIn(str(path.absolute()), call.args[0])
+
+    def test_p1157_empty_debug_replay(self):
+        row = self.diagnostic(check=self.check + " --allow-empty",
+                              output=[subprocess.CompletedProcess([], 0, b" ", b""), self.ok])
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_p1158_exact_filecheck_input(self):
+        import hashlib
+        data = b"diagnostic\n---\nname: f\n"
+        row = self.diagnostic(self.legal, output=[subprocess.CompletedProcess([], 0, data, None), self.ok])
+        self.assertEqual(row["fileCheckInputSHA256"], hashlib.sha256(data).hexdigest())
+
+    def test_p1159_checker_timeout_attribution(self):
+        row = self.diagnostic(output=[self.ok, subprocess.TimeoutExpired("/tool", 90)])
+        self.assertIn("FileCheck", row["reason"])
+
+    def test_p1160_compiler_launch_attribution(self):
+        row = self.diagnostic(output=[OSError("out of resources")])
+        self.assertIn("llc", row["reason"])
+
+    def test_p1161_retried_diagnostic_stage(self):
+        row = self.diagnostic(old=dict(stage="diagnostic regression"))
+        self.assertEqual(row["regression"], "PASSED")
+        self.assertNotIn("stage", row)
+
+    def test_p1162_rejected_run_cannot_reuse_filecheck_input(self):
+        row = self.diagnostic(self.base + " -bad", old=dict(fileCheckInputSHA256="old"))
+        self.assertNotIn("fileCheckInputSHA256", row)
+
+    def test_p1163_signed_checker_exit(self):
+        row = self.diagnostic(output=[self.ok, subprocess.CompletedProcess([], -9, b"", b"")])
+        self.assertEqual(row["fileCheckExit"], -9)
+
+    def test_p1164_ignored_subtarget_details(self):
+        data = b"'foo-cpu' is not a recognized processor for this target"
+        row = self.diagnostic(self.legal, output=[subprocess.CompletedProcess([], 0, data, None)])
+        self.assertIn("foo-cpu", row["reason"])

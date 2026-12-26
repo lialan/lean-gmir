@@ -190,6 +190,17 @@ def bound(limits):
     return apply
 
 
+def llc_diagnostic(log):
+    """Keep a bounded excerpt, preferring any ignored processor or feature."""
+    import mmap
+    with Path(log).open("rb") as stream:
+        if not stream.read(1):
+            return b""
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            start = max(0, data.find(b"not a recognized") - 256)
+            return data[start:start + 1024]
+
+
 def run_llc(argv, output, log, *, cwd=None, limits=LIMITS):
     """Run one compiler with bounded time, memory and output files."""
     with Path(output).open("wb") as out, Path(log).open("wb") as err:
@@ -200,7 +211,7 @@ def run_llc(argv, output, log, *, cwd=None, limits=LIMITS):
             raise CaptureLimit("wallSeconds") from exc
     if any(Path(p).stat().st_size >= limits["outputBytes"] for p in (output, log)):
         raise CaptureLimit("outputBytes")
-    if b"not a recognized" in Path(log).read_bytes()[:1 << 16]:
+    if b"not a recognized" in llc_diagnostic(log):
         return proc.returncode or 1
     return proc.returncode
 
