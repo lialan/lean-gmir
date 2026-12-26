@@ -82,6 +82,7 @@ COMPARED = """
     test_pipeline
     test_pr_boundaries
     test_pr_frontend
+    test_preisel
     test_refinement
     test_range_facts
     test_region_alignment

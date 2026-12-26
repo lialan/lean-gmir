@@ -593,11 +593,18 @@ ret %x
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
         for old,new,code in [("5, 3)", "8, 3)", 2), ("5, 3)", "5)", 2),
                              ("G_SHUFFLE_VECTOR", "G_SHUFFLE_VECTOR:3.0.5.3", 2),
-                             ("i32 3","i32 4",3), ("i32 0","%a",3),
+                             ("i32 3","i32 4",3),
                              ("<4 x i8>", "<vscale x 4 x i8>", 3),
                              ("<4 x i8>", "<4 x f32>", 2)]:
             self.path.write_text(text.replace(old,new))
             self.cli("check", self.path, code=code)
+        # A register index is valid. Reading past the last lane must produce poison.
+        self.path.write_text(text.replace("i32 0", "%a"))
+        checked = self.cli("check", self.path)
+        self.assertEqual(checked["status"], "CHECKED")
+        self.assertEqual(checked["dag"]["nodes"][:2], [
+            ["G_ICMP:ult", [1], [["in", 3, 8], ["lit", 8, "04"]]],
+            ["require", [8], [["n", 0, 0], ["in", 3, 8]]]])
 
     def test_pointer_flags(self):
         assignment_file = self.work / "inputs.json"

@@ -175,25 +175,32 @@ class Production(unittest.TestCase):
         self.assertIn("memory-interference:no-other-agent", answer["function"]["assumptions"])
 
     def test_frozen_pointer_store(self):
-        """The Legalizer stores two flat addresses as four words through a global pointer."""
-        name = "test_store_global_v2p0_align1"
+        """The Legalizer stores two local or flat addresses as two or four words."""
+        names = [f"test_store_global_v2p{space}_align{align}" for space in (0, 3) for align in (1, 2, 4, 8, 16)]
         captures = preisel.unpack(preisel.HERE / "captures.json.xz")
         record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
                    r["path"].endswith("legalize-store-global.mir"))
-        texts = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
-        for text in texts:
+        texts = []
+        for side in preisel.SIDES:
+            header, docs = preisel.functions(record[side]["text"])
+            text = header + "".join(docs[name] for name in names)
             self.assertIsNone(legal_mir.errors(fx.LLC, text))
+            texts.append(text)
         with tempfile.TemporaryDirectory() as tmp:
-            rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "store", texts)
-        self.assertEqual(set(rows), {name})
-        self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
-        self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", PROVED))
-        self.assertEqual(answer["direction"], "new_refines_old")
-        self.assertEqual(answer["contractHash"], rows[name]["contractHash"])
-        self.assertCountEqual(answer["function"]["assumptions"], [
-            "memory-interference:no-other-agent", "memory-bytes:defined-or-poison", "entry:gmir-entry-v2"])
-        memory = answer["function"]["memory"]
-        self.assertEqual((memory["spaces"], memory["observed"], memory["premises"]), ([1], region_memory.OBSERVED, []))
+            rows, replay = test_choice_production.run_texts(Path(tmp) / "store", texts)
+        self.assertCountEqual(rows, names)
+        self.assertCountEqual((Path(x["evidence"]).name.split("-", 1)[1] for x in replay), names)
+        for answer in replay:
+            name = Path(answer["evidence"]).name.split("-", 1)[1]
+            with self.subTest(name):
+                self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
+                self.assertEqual((answer["status"], answer["function"]["status"]), ("ACCEPTED", PROVED))
+                self.assertEqual(answer["direction"], "new_refines_old")
+                self.assertEqual(answer["contractHash"], rows[name]["contractHash"])
+                self.assertCountEqual(answer["function"]["assumptions"], [
+                    "memory-interference:no-other-agent", "memory-bytes:defined-or-poison", "entry:gmir-entry-v2"])
+                memory = answer["function"]["memory"]
+                self.assertEqual((memory["spaces"], memory["observed"], memory["premises"]), ([1], region_memory.OBSERVED, []))
 
     def test_functions(self):
         memory = cases() | pointer_stores()

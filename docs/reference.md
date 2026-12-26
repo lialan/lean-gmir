@@ -588,13 +588,12 @@ of the rewrite.
   as their last operand. For AArch64 dumps the index must be 64 bits,
   even under ILP32. AMDGPU dumps and AMDGPU target profiles require
   32 bits. Target-independent rewrites have no target width constraint.
-  Use an in-range constant, a sufficiently narrow
-  index, its zero extension, an AND with a literal below the lane count
-  or an unsigned remainder by a positive literal up to the lane count.
+  A constant index must be in range. For a register index, the checker
+  adds an unsigned bounds check unless it can prove the index is in range.
   For instance, `%k:_(i32) = G_AND %i, i32 3` bounds the index of a
-  four-lane vector. A poison index poisons the result. For insertion
-  the index type must be wide enough to address every lane unless the
-  index is constant. Unproved ranges return `UNSUPPORTED`.
+  four-lane vector. A poison or out-of-range register index poisons the
+  entire result, including every lane of an insertion. For insertion
+  the register index type must be wide enough to address every lane.
 - `G_VECREDUCE_ADD`, `MUL`, `AND`, `OR`, `XOR`, `SMIN`, `SMAX`, `UMIN`
   and `UMAX` use the `G_VECREDUCE_` prefix and return one element-width
   scalar.

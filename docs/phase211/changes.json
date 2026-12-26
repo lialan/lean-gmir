@@ -463,6 +463,46 @@
     "legalize-store-global-2/test_store_global_p0_align8/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
       "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
     },
+    "legalize-store-global-3/test_store_global_v2p3_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 1-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 16-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 2-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 4-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 8-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 1-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 2-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 4-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 8-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-6/test_store_global_v2p0_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 16-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
     "legalize-store-global-6/test_store_global_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
       "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
       "regression": "test_preisel_memory.Production.test_functions"
@@ -1043,6 +1083,46 @@
     },
     "legalize-store-global-2/test_store_global_p0_align8/new_refines_old/UNSUPPORTED/NO_GMIR_CHANGE": {
       "reason": "The memory reader now accepts the flat p0 payload and finds the same store on both sides."
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 1-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 16-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 2-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 4-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-3/test_store_global_v2p3_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The two 32-bit p3 payload lanes map directly to two i32 words. The global store preserves the bytes and 8-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 1-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 2-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 4-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-5/test_store_global_v2p0_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 8-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
+    },
+    "legalize-store-global-6/test_store_global_v2p0_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "Each 64-bit p0 payload lane splits into low and high i32 words in little-endian order. The global store preserves the bytes and 16-byte alignment.",
+      "regression": "test_preisel_memory.Production.test_frozen_pointer_store"
     },
     "legalize-store-global-6/test_store_global_s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
       "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",

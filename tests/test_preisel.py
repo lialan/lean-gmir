@@ -398,7 +398,10 @@ run_cmd do
             return function, graph
 
         original, graph = project(body)
-        changed, mutant = project(fx.block("%r = G_XOR %x, %y"))
+        other = fx.block("%r = G_XOR %x, %y")
+        changed, mutant = project(other)
+        _, row = fx.extract((body, other))
+        self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", "no observable output"))
         with self.assertRaisesRegex(RegionError, "^no observable output$"):
             contract.interface(graph, mutant)
         sides = [diagnosis.private_block(original, graph), diagnosis.private_block(changed, mutant)]

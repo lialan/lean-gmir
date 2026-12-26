@@ -183,7 +183,9 @@ ret %b
         text = (EX/"drop-nuw.mir").read_text().replace(
             "%r:", "%a:_(i8) = G_XOR %x, i8 42\n%r:").replace("G_ADD %x", "G_ADD %a")
         partial = self.write("partial", text)
-        large = self.write("large", SWAP.replace("\n", ", %a:_(i8), %b:_(i8), %c:_(i8)\n", 1))
+        # One output must depend on all five inputs to exceed the per-output poison budget.
+        large = self.write("large", SWAP.replace("\n", ", %a:_(i1), %b:_(i1), %c:_(i1)\n", 1).replace(
+            "ret %r", "%s:_(i1) = G_XOR %r, %a\n%t:_(i1) = G_XOR %s, %b\n%u:_(i1) = G_XOR %t, %c\nret %u"))
         out = self.work/"out"
         changed = text.replace("ret %r", "%s:_(i8) = G_ADD %x, i8 1\nret %r, %s")
         refuted = self.write("refuted", changed.replace(
