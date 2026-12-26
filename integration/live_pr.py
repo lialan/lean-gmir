@@ -36,11 +36,13 @@ def file_changes(item, text):
     pos = 1
     old_left = new_left = 0
     hunk = changed = record = False
+    old_eof = new_eof = False
     # Git uses LF as its record separator. Form feeds, NEL and other Unicode
     # line separators are ordinary bytes in comments and quoted strings.
     for line in item["patch"].removesuffix("\n").split("\n"):
         line = line.removesuffix("\r")
-        if m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+        if m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)", line):
+            require(not old_eof and not new_eof, "diff hunk after end of file")
             require(old_left == new_left == 0, "incomplete file diff")
             require(not hunk or changed, "unchanged diff hunk")
             hunk, changed, record = True, False, False
@@ -53,11 +55,17 @@ def file_changes(item, text):
             pos = start
         elif line == r"\ No newline at end of file":
             require(record, "misplaced newline marker")
+            if record != "+":
+                old_eof = True
+                require(not old_left, "records after old end of file")
+            if record != "-":
+                new_eof = True
+                require(not new_left and not text.endswith("\n"), "invalid new end of file")
             record = False
             continue
         else:
             require(hunk and line.startswith((" ", "+", "-")), "invalid diff line")
-            record = True
+            record = line[0]
             changed |= line[0] != " "
             if line[0] != "+":
                 old.append((pos if line[0] == " " else None, line[1:]))
@@ -69,6 +77,7 @@ def file_changes(item, text):
                 pos += 1
                 new_left -= 1
             require(min(old_left, new_left) >= 0, "incomplete file diff")
+    require(not (old_eof or new_eof) or pos == len(lines)+1, "unchanged lines after end of file")
     old.extend((i, lines[i-1]) for i in range(pos, len(lines)+1))
     deleted = sum(i is None for i, _ in old)
     require(old_left == new_left == 0 and len(added) == item["additions"]
@@ -737,13 +746,32 @@ def fetch_lock():
         yield
 
 
+def object_id(*command, **kwargs):
+    value = git(*command, **kwargs).decode().strip()
+    require(re.fullmatch("[a-f0-9]{40}", value), "invalid Git object ID from " + command[0])
+    return value
+
+
+def git_records(raw):
+    require(not raw or raw.endswith(b"\0"), "unterminated Git record")
+    return raw.split(b"\0")[:-1]
+
+
+def diff_paths(diff, base, head, paths, error):
+    names = git_records(git(*diff, "--name-only", "-z", base, head))
+    actual = [name.decode() for name in names]
+    require(len(actual) == len(paths) and set(actual) == paths, error)
+    return actual
+
+
 def current_main():
-    if not REPO.exists():
+    if not REPO.exists() or not any(REPO.iterdir()):
         subprocess.run(["git", "init", "--quiet", "--bare", REPO], check=True)
+    if b"origin" not in git("remote").splitlines():
         git("remote", "add", "origin", "https://github.com/llvm/llvm-project.git")
     git("fetch", "--quiet", "--no-tags", "--depth=1", "origin",
         "+refs/heads/main:refs/remotes/origin/main")
-    return git("rev-parse", "refs/remotes/origin/main").decode().strip()
+    return object_id("rev-parse", "refs/remotes/origin/main")
 
 
 def apply_patch(report, files, directory):
@@ -757,25 +785,30 @@ def apply_patch(report, files, directory):
             "--src-prefix=a/", "--dst-prefix=b/"]
     paths = {item["filename"] for item in files}
     paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
-    actual = git(*diff, "--name-only", "-z", ancestor, head).decode().split("\0")[:-1]
-    require(set(actual) == paths, "incomplete PR diff or mismatched file list")
+    actual = diff_paths(diff, ancestor, head, paths, "incomplete PR diff or mismatched file list")
     patch = git(*diff, ancestor, head)
+    require(bool(patch) == bool(actual), "empty PR patch or inconsistent changed paths")
     report["patch"] = f'{report["pr"]}.diff'
     (directory/report["patch"]).write_bytes(patch)
     if not actual:
-        report.update(patchedTree=git("rev-parse", main + "^{tree}").decode().strip(), patchStatus="EMPTY_DIFF")
+        report.update(patchedTree=object_id("rev-parse", main + "^{tree}"), patchStatus="EMPTY_DIFF")
         return []
     # A test-only PR may already be on main. Require exact identity of every
     # changed entry (mode and blob), including files outside CodeGen. Recover
     # selection from the original diff, never from reverse-applying a patch.
-    if all(p.startswith("llvm/test/") and p.endswith((".ll", ".mir")) for p in actual):
+    if not report.get("mergeCommit") and all(
+            p.startswith("llvm/test/") and p.endswith((".ll", ".mir")) for p in actual):
         specs = [":(literal)" + p for p in actual]
         entries = git("ls-tree", "-z", head, "--", *specs)
         remaining = {item["filename"] for item in files if item["status"] != "removed"}
-        present = {record.split(b"\t", 1)[1].decode() for record in entries.split(b"\0") if record}
+        present = set()
+        for record in git_records(entries):
+            mode, sep, name = record.partition(b"\t")
+            require(sep and re.fullmatch(rb"[0-7]{6} blob [a-f0-9]{40}", mode), "invalid test tree entry")
+            present.add(name.decode())
         if (present == remaining and
                 entries == git("ls-tree", "-z", main, "--", *specs)):
-            report.update(patchedTree=git("rev-parse", main + "^{tree}").decode().strip(),
+            report.update(patchedTree=object_id("rev-parse", main + "^{tree}"),
                           patchStatus="TESTS_ALREADY_PRESENT")
             return patch_changes(diff, ancestor, head, actual)
     if merge := report.get("mergeCommit"):
@@ -783,9 +816,8 @@ def apply_patch(report, files, directory):
         # rebase tip containing just the last commit or unrelated changes.
         with fetch_lock():
             git("fetch", "--quiet", "--no-tags", "--depth=2", "origin", merge)
-        parent = git("rev-parse", merge + "^1").decode().strip()
-        landed = git(*diff, "--name-only", "-z", parent, merge).decode().split("\0")[:-1]
-        require(set(landed) == paths, "landed change set differs from PR")
+        parent = object_id("rev-parse", merge + "^1")
+        landed = diff_paths(diff, parent, merge, paths, "landed change set differs from PR")
         report.update(currentMain=main, main=parent, patchedTree=merge, patchStatus="MERGED_HISTORY",
                       landedPatch=f'{report["pr"]}.landed.diff')
         (directory/report["landedPatch"]).write_bytes(git(*diff, parent, merge))
@@ -804,13 +836,16 @@ def apply_patch(report, files, directory):
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 1:
                 raise
-            if report.get("baseRef") == "main" and any(p.startswith("llvm/lib/") for p in paths):
+            sources = ("llvm/lib/", "llvm/include/llvm/", "llvm/utils/TableGen/",
+                       "llvm/cmake/", "llvm/unittests/CodeGen/GlobalISel/")
+            if report.get("baseRef") == "main" and any(
+                    p.startswith(sources) or p == "llvm/CMakeLists.txt" for p in paths):
                 report.update(currentMain=main, main=ancestor, patchedTree=head, patchStatus="PR_SNAPSHOT",
                               mainConflict=exc.stderr.decode(errors="replace"))
                 return patch_changes(diff, ancestor, head, actual)
             report.update(status="PATCH_CONFLICT", reason=exc.stderr.decode(errors="replace"))
             return []
-        tree = git("write-tree", env=env).decode().strip()
+        tree = object_id("write-tree", env=env)
     report["patchedTree"] = tree
     return patch_changes(diff, main, tree, actual)
 
@@ -818,9 +853,18 @@ def apply_patch(report, files, directory):
 def patch_changes(diff, main, tree, actual):
     changes = []
     for path in actual:
-        raw = git(*diff, main, tree, "--", ":(literal)" + path).decode(errors="replace")
+        data = git(*diff, main, tree, "--", ":(literal)" + path)
+        source = path.startswith(("llvm/test/CodeGen/", "llvm/unittests/CodeGen/GlobalISel/"))
+        raw = data.decode(errors="strict" if source and path.endswith((".ll", ".mir", ".cpp")) else "replace")
         require(raw, "missing change after application")
+        # Git emits a deletion followed by an addition on a file type change.
+        if "\ndiff --git " in raw:
+            old, _, new = raw.partition("\ndiff --git ")
+            require("\ndeleted file mode " in old and "\nnew file mode " in new
+                    and "\ndiff --git " not in new, "unexpected multiple file patches")
+            raw = "diff --git " + new
         lines = raw.split("\n", 2)
+        require(len(lines) >= 2 and lines[0].startswith("diff --git ") and lines[1], "missing patch header")
         status = "added" if lines[1].startswith("new file mode") else (
             "removed" if lines[1].startswith("deleted file mode") else "modified")
         hunk = raw[raw.index("\n@@ ")+1:] if "\n@@ " in raw else ""

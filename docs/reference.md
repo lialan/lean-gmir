@@ -1029,7 +1029,7 @@ fetched revision. Check `patchStatus` before interpreting results.
 | --- | --- |
 | `MERGED_HISTORY` | First parent and actual merge commit, with the landed diff saved separately. A different changed-file set is an error. |
 | `BRANCH_BASE` | Merge base and head of a PR targeting a branch other than main. This retains the prerequisite changes. |
-| `PR_SNAPSHOT` | Merge base and head when a change to LLVM library sources conflicts with current main. `mainConflict` retains the diagnostic. |
+| `PR_SNAPSHOT` | Merge base and head when a change to LLVM library sources, headers, TableGen, CMake or GlobalISel unit tests conflicts with current main. `mainConflict` retains the diagnostic. |
 | `PATCH_CONFLICT` | No usable pair. The command returns a nonzero exit. |
 | Absent after successful application | Current main and the tree obtained by applying the diff. |
 

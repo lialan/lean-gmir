@@ -1327,3 +1327,149 @@ class ToolSelection(unittest.TestCase):
         with patch("compilers.compiler", return_value=self.debug) as build:
             self.assertFalse(self.pair()["main"].get("trustedLocal"))
             self.assertTrue(build.called)
+
+
+class HistoryInputs(unittest.TestCase):
+    path = "llvm/include/llvm/CodeGen/GlobalISel/CombinerHelper.h"
+    diff = b"diff --git a/t b/t\nindex 123..456\n@@ -1 +1 @@\n-old\n+new\n"
+
+    def setUp(self):
+        from contextlib import nullcontext
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(live_pr, "fetch_lock", nullcontext))
+        self.enterContext(patch.object(gisel, "github", return_value={"merge_base_commit": {"sha": "b"*40}}))
+        self.enterContext(patch.object(live_pr, "git", side_effect=self.git))
+        self.report = dict(pr=1, base="b"*40, head="c"*40, main="a"*40, baseRef="main")
+        self.names = None
+        self.parent = b"d"*40
+        self.tree = b"e"*40
+        self.conflict = False
+        self.entries = None
+
+    def git(self, *args, **kwargs):
+        if "--name-only" in args:
+            return self.names if self.names is not None else self.path.encode() + b"\0"
+        if "diff" in args:
+            return self.diff
+        if "apply" in args and self.conflict:
+            raise subprocess.CalledProcessError(1, args, stderr=b"failed context")
+        if args[0] == "rev-parse":
+            return self.parent if args[1].endswith("^1") else self.tree
+        if args[0] == "ls-tree":
+            return self.entries
+        return self.tree if args[0] == "write-tree" else b""
+
+    def apply(self):
+        return live_pr.apply_patch(self.report, [dict(filename=self.path, status="modified")], self.root)
+
+    def test_p561_unterminated_name(self):
+        self.names = self.path.encode() + b"\0other"
+        with self.assertRaises(ValueError):
+            self.apply()
+
+    def test_p562_duplicate_names(self):
+        self.names = (self.path.encode() + b"\0") * 2
+        with self.assertRaises(ValueError):
+            self.apply()
+
+    def test_p563_missing_patch_data(self):
+        self.diff = b""
+        self.report["baseRef"] = "release"
+        with self.assertRaisesRegex(ValueError, "empty PR patch"):
+            self.apply()
+        self.assertNotIn("patchedTree", self.report)
+
+    def test_p564_ambiguous_parent(self):
+        self.report["mergeCommit"] = "f"*40
+        self.parent += b"\n" + b"a"*40
+        with self.assertRaises(ValueError):
+            self.apply()
+
+    def test_p565_bad_write_tree(self):
+        self.tree = b""
+        with self.assertRaises(ValueError):
+            self.apply()
+
+    def test_p566_incomplete_tree_entry(self):
+        self.path = FILE["filename"]
+        self.entries = b"100644 blob deadbeef"
+        with self.assertRaises(ValueError):
+            self.apply()
+
+    def recover(self, path):
+        self.path, self.conflict = path, True
+        self.assertTrue(self.apply())
+        self.assertEqual(self.report["patchStatus"], "PR_SNAPSHOT")
+        self.assertEqual(self.report["main"], "b"*40)
+        self.assertEqual(self.report["currentMain"], "a"*40)
+        self.assertEqual(self.report["mainConflict"], "failed context")
+
+    def test_p567_header_only_conflict(self):
+        self.recover(self.path)
+
+    def test_p568_tablegen_conflict(self):
+        self.recover("llvm/utils/TableGen/GlobalISelCombinerEmitter.cpp")
+
+    def test_p569_build_configuration_conflict(self):
+        self.recover("llvm/cmake/modules/AddLLVM.cmake")
+
+    def test_p570_unit_fixture_conflict(self):
+        self.recover("llvm/unittests/CodeGen/GlobalISel/LegalizerTest.cpp")
+
+    def test_p571_landed_test_resolution(self):
+        self.path = FILE["filename"]
+        self.entries = b"100644 blob " + b"1"*40 + b"\t" + self.path.encode() + b"\0"
+        self.report["mergeCommit"] = "f"*40
+        self.apply()
+        self.assertEqual(self.report["patchStatus"], "MERGED_HISTORY")
+        self.assertEqual(self.report["main"], self.parent.decode())
+
+    def test_p572_truncated_patch_header(self):
+        self.diff = b"diff --git a/t b/t"
+        with self.assertRaises(ValueError):
+            live_pr.patch_changes(["diff"], "base", "tip", [self.path])
+
+    def test_p573_split_type_change(self):
+        self.diff = (b"diff --git a/t b/t\ndeleted file mode 120000\n@@ -1 +0,0 @@\n-link\n"
+                     b"diff --git a/t b/t\nnew file mode 100644\n@@ -0,0 +1 @@\n+new\n")
+        row, = live_pr.patch_changes(["diff"], "base", "tip", [self.path])
+        self.assertEqual(row["status"], "added")
+        self.assertEqual(live_pr.file_changes(row, "new\n")[0], {1})
+
+    def test_p574_lossy_old_source(self):
+        self.diff = self.diff.replace(b"old", b"\xff")
+        with self.assertRaises(ValueError):
+            live_pr.patch_changes(["diff"], "base", "tip", [FILE["filename"]])
+
+    def test_p575_hunk_header_suffix(self):
+        item = dict(patch="@@ -1 +1 @@@\n-A\n+B", additions=1)
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(item, "B\n")
+
+    def test_p576_old_eof_inside_hunk(self):
+        item = dict(patch="@@ -1,2 +1 @@\n-A\n\\ No newline at end of file\n-B\n+C", additions=1)
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(item, "C\n")
+
+    def test_p577_new_eof_before_addition(self):
+        item = dict(patch="@@ -1 +1,2 @@\n-A\n+B\n\\ No newline at end of file\n+C", additions=2)
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(item, "B\nC")
+
+    def test_p578_eof_with_unchanged_tail(self):
+        item = dict(patch="@@ -1 +1 @@\n-A\n\\ No newline at end of file\n+B", additions=1)
+        live_pr.file_changes(item, "B\n")
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(item, "B\nC\n")
+
+    def test_p579_interrupted_repo_init(self):
+        with patch.object(live_pr, "REPO", self.root), patch("live_pr.subprocess.run") as init, \
+                patch.object(live_pr, "git", side_effect=[b"", b"", b"", b"a"*40]) as git:
+            live_pr.current_main()
+            init.assert_called_once()
+            self.assertTrue(any(call.args[:3] == ("remote", "add", "origin") for call in git.call_args_list))
+
+    def test_p580_invalid_main_revision(self):
+        with patch.object(live_pr, "REPO", self.root), patch("live_pr.subprocess.run"), \
+                patch.object(live_pr, "git", return_value=b"short"), self.assertRaises(ValueError):
+            live_pr.current_main()
