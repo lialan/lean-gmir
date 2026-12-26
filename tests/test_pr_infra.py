@@ -1114,3 +1114,95 @@ class EmbeddedScale(unittest.TestCase):
 
     def test_p219_internal_linkage(self):
         self.same(self.stub.replace("define", "define internal"))
+
+
+class LitPipelines(unittest.TestCase):
+    def test_p220_explicit_stdin(self):
+        self.assertEqual(gisel.options("llc -global-isel - < %s"), ["-global-isel"])
+        for inputs in ("- %s", "- - <%s"):
+            with self.assertRaises(ValueError):
+                gisel.options("llc -global-isel " + inputs)
+
+    def test_p221_explicit_ir(self):
+        for language in ("-x ir", "--x=ir"):
+            self.assertEqual(gisel.options(f"llc {language} -global-isel %s"), ["-global-isel"])
+        for language in ("-x mir", "-x ir -x=ir"):
+            with self.assertRaises(ValueError):
+                gisel.options(f"llc {language} -global-isel %s")
+
+    def test_p222_explicit_stdout(self):
+        for out in ("--o -", "-o=-", "--o=-"):
+            self.assertEqual(gisel.options(f"llc {out} -global-isel %s"), ["-global-isel"])
+        for out in ("--o=other", "-o - --o=-"):
+            with self.assertRaises(ValueError):
+                gisel.options(f"llc {out} -global-isel %s")
+
+    def test_p223_discarded_assembly(self):
+        self.assertEqual(gisel.options("llc -global-isel %s -o - > /dev/null"), ["-global-isel"])
+        for sink in ("> other", "> /dev/null > /dev/null"):
+            with self.assertRaises(ValueError):
+                gisel.options("llc -global-isel %s " + sink)
+
+    def test_p224_physical_run_lines(self):
+        for sep in ("\f", "\v", "\u2028", "\x85"):
+            line = "llc -global-isel %s" + sep + "llc -global-isel %s"
+            self.assertEqual(list(gisel.runs("; RUN: " + line)), [line])
+            with self.assertRaises(ValueError):
+                gisel.options(line)
+
+    def wrapped(self, arch, pipeline, banked=False, flags=""):
+        run = f"llc -mtriple={arch} -passes='{pipeline}' {flags} -o - %s | FileCheck %s"
+        self.assertEqual(live_pr.pipeline(run)[3], banked)
+        for bad in (run.replace(pipeline, pipeline + ",unknown"), run.replace(arch, "riscv64", 1)):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+        with self.assertRaises(ValueError):
+            gisel.options(run, mir=True)
+
+    def test_p225_profile_selection(self):
+        self.wrapped("aarch64", "require<profile-summary>,function(machine-function(instruction-select))", True)
+
+    def test_p226_libcall_combine(self):
+        for level in ("", "O0-"):
+            stage = f"aarch64-{level}prelegalizer-combiner"
+            self.wrapped("aarch64", f"require<libcall-lowering-info>,function(machine-function({stage}))")
+
+    def test_p227_live_intervals(self):
+        self.wrapped("amdgpu9.00", "require<live-intervals>,two-address-instruction", flags="-verify-each")
+
+    def test_p228_legacy_pass_sequence(self):
+        cmd = ("llc -mtriple=amdgpu9.00 -run-pass=liveintervals -run-pass=two-address-instruction "
+               "-o - %s | FileCheck %s")
+        self.assertEqual(live_pr.pipeline(cmd), live_pr.pipeline(cmd.replace(" -run-pass=two", ",two")))
+        for bad in (cmd.replace("liveintervals", "legalizer"), cmd.replace("amdgpu9.00", "aarch64")):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(bad)
+
+    def test_p229_mips_word_feature(self):
+        cmd = "llc -mtriple=mipsel-linux-gnu -run-pass=instruction-select -mattr=+mips32r2 %s | FileCheck %s"
+        self.assertEqual(live_pr.pipeline(cmd), live_pr.pipeline(cmd.replace("-mattr=+", "-mcpu=")))
+        for bad in ("+mips32r6", "+mips32r2,+micromips", "+mips32r2 -mcpu=mips32r6"):
+            with self.assertRaises(ValueError):
+                live_pr.pipeline(cmd.replace("+mips32r2", bad))
+
+    def test_p230_machine_sink(self):
+        self.wrapped("amdgpu10.31", "function(machine-function(machine-sink))")
+        self.wrapped("x86_64", "mir-debugify,function(machine-function(machine-sink)),mir-strip-debug")
+
+    def test_p231_profile_placement(self):
+        self.wrapped("aarch64", "require<profile-summary>,function(machine-function(block-placement))")
+        self.wrapped("amdgpu11.00", "require<profile-summary>,function(machine-function(block-placement<tail-merge>))")
+
+    def test_p232_phi_elimination(self):
+        for suffix in ("", ",two-address-instruction"):
+            self.wrapped("amdgpu9.00", "require<live-intervals>,phi-node-elimination" + suffix)
+
+    def test_p233_wwm_copies(self):
+        self.wrapped("amdgpu9.00", "require<live-intervals>,require<virtregmap>,si-lower-wwm-copies")
+
+    def test_p234_lower_control_flow(self):
+        self.wrapped("amdgpu9.00", "require<live-intervals>,si-lower-control-flow")
+
+    def test_p235_x86_fixup(self):
+        for op in ("bw-insts", "leas"):
+            self.wrapped("x86_64", f"require<profile-summary>,function(machine-function(x86-fixup-{op}))")

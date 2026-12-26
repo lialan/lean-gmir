@@ -470,8 +470,8 @@ def pipeline(run, text=""):
     if banked:
         require(command, "expected one target triple")
         if arch in ("mips", "mipsel"):
-            require([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r2"]
-                    and not any(x.startswith("-mattr=") for x in args), "expected MIPS32r2")
+            cpu = [x for x in args if x.startswith(("-mcpu=", "-mattr="))]
+            require(cpu in (["-mcpu=mips32r2"], ["-mattr=+mips32r2"]), "expected MIPS32r2")
         elif not gisel.is_amdgpu(arch):
             require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
             require(not any("-neon" in x for x in args), "NEON disabled")

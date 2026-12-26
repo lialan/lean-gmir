@@ -108,7 +108,7 @@ def inputs(sources, report, *, recover=False):
 
 def llc_tokens(line):
     # Parse only the compiler side. The FileCheck options have their own parser.
-    return shlex.split(line.partition("|")[0].replace("<", " < "))
+    return shlex.split(re.sub(r"<(?=%s)", " < ", line.partition("|")[0]))
 
 
 def expected_failure(command):
@@ -124,7 +124,7 @@ def runs(text, mir=False, *, filecheck=False):
         pattern = re.compile(r"--?" + key + r"(?:=.*)?")
     else:
         pattern = re.compile(r"--?global-isel(?:=(?:true|1))?")
-    for line in re.sub(r"\\[ \t]*\n", " ", commands).splitlines():
+    for line in re.sub(r"\\[ \t]*\n", " ", commands).split("\n"):
         try:
             tokens = llc_tokens(line)
         except ValueError:
@@ -215,17 +215,58 @@ PRE_LEGALIZER = {"after-localizer", "after-aarch64-prelegalizer-combiner",
 POST_LEGALIZER = {"after-aarch64-postlegalizer-combiner"}
 
 
+# These new-PM forms describe the expected output only. Match the whole
+# pipeline, including its prerequisites, before identifying the MIR stage.
+PROFILE = "require<profile-summary>,function(machine-function({}))"
+LIBCALL = "require<libcall-lowering-info>,function(machine-function({}))"
+INTERVALS = "require<live-intervals>,"
+CHECK_PIPELINES = {
+    PROFILE.format("instruction-select"): ("arm", "instruction-select"),
+    PROFILE.format("block-placement"): ("arm", "block-placement"),
+    PROFILE.format("block-placement<tail-merge>"): ("amd", "block-placement"),
+    PROFILE.format("x86-fixup-bw-insts"): ("x86", "x86-fixup-bw-insts"),
+    PROFILE.format("x86-fixup-leas"): ("x86", "x86-fixup-leas"),
+    LIBCALL.format("aarch64-prelegalizer-combiner"): ("arm", "aarch64-prelegalizer-combiner"),
+    LIBCALL.format("aarch64-O0-prelegalizer-combiner"): ("arm", "aarch64-O0-prelegalizer-combiner"),
+    INTERVALS + "two-address-instruction": ("amd", "two-address-instruction"),
+    INTERVALS + "phi-node-elimination": ("amd x86", "phi-node-elimination"),
+    INTERVALS + "phi-node-elimination,two-address-instruction": ("amd x86", "phi-node-elimination,two-address-instruction"),
+    INTERVALS + "require<virtregmap>,si-lower-wwm-copies": ("amd", "si-lower-wwm-copies"),
+    INTERVALS + "si-lower-control-flow": ("amd", "si-lower-control-flow"),
+    "function(machine-function(machine-sink))": ("amd", "machine-sink"),
+    "mir-debugify,function(machine-function(machine-sink)),mir-strip-debug": ("x86", "machine-sink"),
+}
+
+
+def check_backend(arch):
+    if is_amdgpu(arch):
+        return "amd"
+    if arch in ("aarch64", "arm64"):
+        return "arm"
+    if re.fullmatch(r"x86_64|i[3-6]86", arch):
+        return "x86"
+    return ""
+
+
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
     tokens = llc_tokens(line)
     require(tokens and tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out, rules = [], []
     controls = set()
-    output = language = simple = stderr = False
+    output = language = simple = stderr = discard = False
+    wrapped = None
     it = iter(tokens[1:])
     for arg in it:
         # Some lit commands merge stderr into the FileCheck stream. Keep
         # diagnostics separate from the MIR we parse.
+        if arg == "-" and tokens.count("<") == 1 and "stdin" not in controls:
+            controls.add("stdin")
+            continue
+        if not mir and arg == ">":
+            require(not discard and next(it, "") == "/dev/null", "unsupported stdout redirection")
+            discard = True
+            continue
         if arg == "<":
             require(next(it, None) == "%s", "expected stdin from %s")
             continue
@@ -237,21 +278,26 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(not stderr and (arg == "2>&1" or sink in ("%t", "%t.err")), "unsupported stderr destination")
             stderr = True
             continue
-        if expectation and (stream := re.fullmatch(r"--?([ox])(?:=(.*))?", arg)):
+        if (expectation or not mir) and (stream := re.fullmatch(r"--?([ox])(?:=(.*))?", arg)):
             value = stream[2] if stream[2] is not None else next(it, None)
             if stream[1] == "o":
-                require(not output and value == "-", "expected one stdout destination")
+                allowed = ("-",) if mir else ("-", "/dev/null", "%t.out")
+                require(not output and value in allowed, "unsupported output")
                 output = True
             else:
-                require(not language and value == "mir", "expected MIR input language")
+                require(not language and value == ("mir" if mir else "ir"), "unexpected input language")
                 language = True
             continue
-        if not expectation and arg == "-o":
-            sink = next(it, None)
-            require(not output and (sink in ("-", "/dev/null") or (not mir and sink == "%t.out")),
-                    "unsupported output")
+        if mir and arg == "-o":
+            require(not output and next(it, None) in ("-", "/dev/null"), "unsupported output")
             output = True
             continue
+        if expectation and arg.partition("=")[0] in ("-passes", "--passes"):
+            value = arg.partition("=")[2]
+            if value in CHECK_PIPELINES:
+                wrapped = value
+                out.append("-passes=" + CHECK_PIPELINES[value][1])
+                continue
         match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
         require(match, "unsupported RUN argument " + arg)
         key, value = match.groups()
@@ -321,18 +367,27 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         out.append("-" + key + ("=" + value if value else ""))
     if mir:
         passes = [a for a in out if a.startswith(("-run-pass=", "-passes="))]
-        require(len(passes) == 1, "expected one pass list")
-        stage = passes[0].split("=")[1]
         arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
         require(len(arches) <= 1, "conflicting target triples")
         arch = arches[0] if arches else embedded_arch
+        if wrapped:
+            require(check_backend(arch) in CHECK_PIPELINES[wrapped][0].split(), "unexpected pipeline target")
+        if expectation and passes == ["-run-pass=liveintervals", "-run-pass=two-address-instruction"]:
+            require(is_amdgpu(arch), "unexpected legacy pipeline target")
+            out.remove(passes[1])
+            out[out.index(passes[0])] = "-run-pass=liveintervals,two-address-instruction"
+            passes = ["-run-pass=liveintervals,two-address-instruction"]
+        require(len(passes) == 1, "expected one pass list")
+        stage = passes[0].split("=")[1]
         if "-allow-ginsert-as-artifact=0" in out:
             require(stage == "legalizer" and is_amdgpu(arch),
                     "expected AMDGPU legalizer for allow-ginsert-as-artifact")
         if "-disable-gisel-legality-check" in out:
             require(stage == "instruction-select" and is_amdgpu(arch), "expected AMDGPU instruction selection")
         if "-verify-each" in out:
-            require(passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
+            require((wrapped in {INTERVALS + "two-address-instruction", INTERVALS + "phi-node-elimination",
+                                 INTERVALS + "phi-node-elimination,two-address-instruction"}) or
+                    passes[0].startswith("-passes=") and is_amdgpu(arch) and stage in {
                 "amdgpu-postlegalizer-combiner", "amdgpu-global-isel-divergence-lowering",
                 "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize",
             }, "unsupported verify-each pipeline")
