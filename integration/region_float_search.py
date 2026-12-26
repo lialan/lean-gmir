@@ -22,6 +22,7 @@ from region_core.exec import POISON, Unsupported as NotExecutable
 from region_float import MARKS, covers, described, formats, is_conversion, is_fp, parts, relaxes, shape, trip
 from region_plan import Logic, PlannedComposer, constant_result
 from region_program import LOCATIONS, can_trap, programs, target
+from region_unread import unread
 
 
 MODED = ("castIn", "canonIn")
@@ -88,7 +89,9 @@ class FloatComposer(PlannedComposer):
 
         def value(w, r):
             return known.get((w, r)) or (number("register", w, r), None)
-        for insts, _ in (self.old if side == "old" else self.new).blocks:
+        blocks = (self.old if side == "old" else self.new).blocks
+        idle = set(unread(blocks))
+        for insts, _ in blocks:
             row, picks = [], 0
             for inst in insts:
                 w, dst = target(inst)
@@ -114,9 +117,9 @@ class FloatComposer(PlannedComposer):
                         row.append(key)
                         known[w, dst] = kept
                         continue
-                elif inst[0] == "pick":
-                    # A synthetic use has different numbers on the two sides.
-                    # Pair by occurrence. The planned step proves the relation.
+                elif inst[0] == "pick" and dst not in idle:
+                    # Pair read picks by occurrence. Unread sites keep their
+                    # own keys and rows without shifting later shared uses.
                     key = number("pick", w, len(found), picks)
                     picks += 1
                 elif is_site(inst):

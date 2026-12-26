@@ -597,13 +597,17 @@ def lower(doc, index=INDEX_WIDTH, little=None, pinned=True, truth=False):
     # An extraction or shuffle can leave some lanes without a reader. Remove
     # each dead PHI lane together with the assignments on all incoming edges.
     # Keep physical writes, choices with other effects, and flagged definitions.
+    phi_inputs = {t["value"].get("def") for e in edges for t in e["transfer"]}
+
     def removable(i):
         if i["flags"] or i["writes"] or len(i["defs"]) != 1:
             return False
         if i["opKey"] == "phi":
             return moves(i) and not i["effects"]
         if i["opKey"] == "G_IMPLICIT_DEF":
-            return computes(i) and pure_choice(i)
+            # Only prune choices that lose their last reader with a PHI lane.
+            # Other lanes keep their trace positions and memory unread checks.
+            return i["id"] + "#0" in phi_inputs and computes(i) and pure_choice(i)
         # A copy or definition of an IMPLICIT_DEF register can lose its last
         # reader when the operation gets a separate choice for that operand.
         return owner(i["id"]) + "#0" in known.undefined and (

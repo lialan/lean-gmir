@@ -805,8 +805,9 @@ def square_bound(old, new):
         regs = {}
         for position, inst in enumerate(body):
             match inst:
-                case ("pick", 32, dst):
-                    value = ("pick", position)
+                case ("pick", width, dst):
+                    # Count every site, but only an f32 word can feed the square.
+                    value = ("pick", position) if width == 32 else None
                 case (32, dst, ("lit", 32, bits)):
                     value = int(bits, 16)
                 case (32, dst, ("in", src, 32)):

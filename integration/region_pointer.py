@@ -531,7 +531,11 @@ def require_each_place(old, new, objects):
             b = waiting.pop()
             state, (insts, term) = dict(entry[b]), blocks[b]
             for inst in insts:
-                state[inst[0], inst[1]] = transfer(state, inst)
+                if inst[0] == "pick":
+                    # A choice reads no address and supplies no known offset.
+                    state[inst[1], inst[2]] = unknown
+                else:
+                    state[inst[0], inst[1]] = transfer(state, inst)
             if term[0] == "ret":
                 found[b] = [read(state, ("in", r, w)) for w, r in term[2]]
                 continue

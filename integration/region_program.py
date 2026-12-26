@@ -618,7 +618,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     choices, floats = real["old"].CHOICES, real["old"].FLOATS
     prefix = "FP" if floats else "Choice" * choices
     if choices and total:
-        raise Unsupported("nondeterministic-value: total correctness")
+        from region_unread import only_unread_picks, unread
+        if not only_unread_picks(real):
+            raise Unsupported("nondeterministic-value: total correctness")
     # Each contextual step has its certificate, and a document without facts has no such step.
     region_context.certificates(doc)
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
@@ -1039,9 +1041,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.extend(lean_entry(contract))
         given = lean_list(f"({w}, {i})" for w, i in ins)
         out.append(f"def T : Nat → TermFacts := {region_reads.by_block(map(lean_facts, term['facts']), '{}')}")
+        args = f"(killSet {unread(real['old'].blocks)}) top (by decide +kernel) rfl" if choices else "top"
         out.append(f"theorem total : old.Total new (DefinedOn {given}) := "
-                   "Program.total_of_certificate (Γ := T) top (by decide +kernel) (by decide +kernel)")
-        statement, proved = f"Program.Total Composition.old Composition.new (GMIR.DefinedOn {given})", "total"
+                   f"{kind}.total_of_certificate (Γ := T) {args} (by decide +kernel) (by decide +kernel)")
+        statement, proved = f"{kind}.Total Composition.old Composition.new (GMIR.DefinedOn {given})", "total"
     elif contract is not None:
         require(contract["conclusion"] == doc["conclusion"], "composition.conclusion")
         out.extend(lean_entry(contract))
@@ -1145,14 +1148,28 @@ def render_refutation(graphs, inputs, ends, contract):
     if placed and each:
         # `refutesAbove` runs both sides with poison registers and does not examine the operands in each reading.
         raise Unsupported(region_partial.REASON + "a refutation for each value of a register examines no operand range")
-    if placed and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
+    require(all(type(e) is dict and type(e.get("kind")) is str for e in ends.values()), "refutation ending kind")
+    kinds = {e["kind"] for e in ends.values()}
+    total = contract["conclusion"] == TOTAL
+    if placed and (total or kinds != {"returns"}):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
+    plain = None
+    if choices:
+        from region_unread import deterministic, only_unread_picks, range_reads, unread
+        if total and not only_unread_picks(sides):
+            raise Unsupported("nondeterministic-value: total correctness")
+        if placed or "diverges" in kinds:
+            plain = deterministic(sides)
+            if plain is None:
+                raise Unsupported("cycle or aperture refutation requires deterministic programs after unread choices")
+            source = ends["old"].copy()
+            require(source.pop("every", None) is True, "refutation source executions")
+            ends = dict(ends, old=source)
+            choices = False
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.
         from families.choices import minimum_proof, wide_minimum
         from region_choice import lean_choice_ends
-        if contract["conclusion"] == TOTAL:
-            raise Unsupported("nondeterministic-value: total correctness")
         fuel, coins = lean_choice_ends(ends)
         floats = sides["old"].FLOATS
     else:
@@ -1208,23 +1225,38 @@ def render_refutation(graphs, inputs, ends, contract):
             out.append(sides["old"].refutation(sides["new"], entry, fuel, coins))
         elif each:
             # The same execution refutes the claim in each reading, because each operand in it is in its range.
-            statement = f"GMIR.ChoiceProgram.RefutedInRangeOn Refutation.old Refutation.new {domain} (GMIR.{start[1:]} {coins}"
-            out.append(f"theorem top : old.RefutedInRangeOn new (EntryContract.Holds inputs) {start} {coins} := ⟨legal, ChoiceProgram.not_allowsInSomeAt "
-                       f"(fuel := {fuel}) (by decide +kernel), "
-                       f"ChoiceProgram.decidedAt_of_decides (fuel := {fuel}) (by decide +kernel), "
-                       "by decide +kernel, by decide +kernel⟩")
+            claim = "TotalRefutedInRange" if total else "RefutedInRangeOn"
+            statement = f"GMIR.ChoiceProgram.{claim} Refutation.old Refutation.new {domain} (GMIR.{start[1:]} {coins}"
+            if idle := unread(sides["old"].blocks):
+                tracked = range_reads(sides["old"].blocks)
+                proof = (f"by apply ChoiceProgram.refutedInRangeOn_without (killSet {idle}) {tracked} {fuel} legal "
+                         "<;> decide +kernel")
+            else:
+                proof = (f"⟨legal, ChoiceProgram.not_allowsInSomeAt (fuel := {fuel}) (by decide +kernel), "
+                         f"ChoiceProgram.decidedAt_of_decides (fuel := {fuel}) (by decide +kernel), "
+                         "by decide +kernel, by decide +kernel⟩")
+            if total:
+                proof = f"ChoiceProgram.totalRefutedInRange_of_refuted ({proof})"
+            out.append(f"theorem top : old.{claim} new (EntryContract.Holds inputs) {start} {coins} := {proof}")
         else:
-            statement = f"¬ GMIR.ChoiceProgram.RefinesOn Refutation.old Refutation.new {domain}"
+            claim = "Total" if total else "RefinesOn"
+            statement = f"¬ GMIR.ChoiceProgram.{claim} Refutation.old Refutation.new {domain}"
             args = f"(fuel := {fuel}) (coins := {coins}) legal (by decide +kernel)"
             proof = f"ChoiceProgram.not_refinesOn_of_refutes (z := entryRegs {lean_list(entry)}) {args}"
             if wide_minimum(sides["old"], sides["new"]):
                 require(fuel == 1, "single-block source fuel")
                 proof = minimum_proof(coins)
-            elif wide_anyext(sides["old"]):
-                # An inactive extension can leave a small choice product that patterns cannot separate.
-                symbolic = f"ChoiceProgram.not_refinesOn_of_symbolic (p := old) (q := new) (z := {lean_list(entry)}) {args}"
-                proof = f"by\n  first\n  | exact {symbolic}\n  | exact {proof}"
-            out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := {proof}")
+            else:
+                if idle := unread(sides["old"].blocks):
+                    proof = f"ChoiceProgram.not_refinesOn_without (killSet {idle}) (by decide +kernel) ({proof})"
+                if wide_anyext(sides["old"]):
+                    # An inactive extension can leave a small choice product that patterns cannot separate.
+                    symbolic = f"ChoiceProgram.not_refinesOn_of_symbolic (p := old) (q := new) (z := {lean_list(entry)}) {args}"
+                    proof = f"by\n  first\n  | exact {symbolic}\n  | exact {proof}"
+            if total:
+                # Give tactic proofs the negated refinement as their expected type.
+                proof = f"fun h => absurd h.2 ({proof})"
+            out.append(f"theorem top : ¬ old.{claim} new (EntryContract.Holds inputs) := {proof}")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
         run = "(new.at .none)" if floats else "new"
@@ -1233,28 +1265,34 @@ def render_refutation(graphs, inputs, ends, contract):
         out.append("end Refutation")
         out.append(refuted(statement))
         return "\n".join(out) + "\n", sides, statement
+    if plain is not None:
+        out.append("namespace Plain")
     for side in ("old", "new"):
-        blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
+        body = plain[side] if plain is not None else sides[side].blocks
+        blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in body]
         out.append(f"def {side} : Program := ⟨{lean_list(blocks)}, by decide +kernel⟩")
     out.append(f"theorem ends : (old.endsAs (entryRegs {lean_list(entry)}) {evidence['old']} .{ends['old']['kind']} && "
                f"new.endsAs (entryRegs {lean_list(entry)}) {evidence['new']} .{ends['new']['kind']}) = true := "
                "by decide +kernel")
     given_ends = f"(eo := {evidence['old']}) (en := {evidence['new']})"
     statement = f"¬ GMIR.Program.RefinesOn Refutation.old Refutation.new {domain}"
+    # A projected cycle must refute refinement first. Only the original
+    # programs can supply the refinement conjunct of the requested Total.
+    direct_total = total and plain is None
     if each:
         # The kernel runs both sides, and it examines the operands of each operation with a range.
         given_ends = f"(eo := {evidence['old']}) (ends := fun _ => {evidence['new']})"
         decided = ", ".join("ChoiceProgram.decidedAt_of_decides (fuel := {}) (by decide +kernel)".format(
             ends[s].get("fuel", 1)) for s in ("old", "new"))
         kind, given, lemma = "RefutedInRangeOn", domain + " ", f"legal, Program.not_refinesInSomeAt {given_ends}"
-        if contract["conclusion"] == TOTAL:
+        if direct_total:
             given = f"(GMIR.DefinedOn {lean_list(f'({w}, {i})' for w, i in admissible(contract))}) "
             kind = "TotalRefutedInRange"
             lemma = f"legal, Program.not_totalInSomeAt {given_ends}"
         out.append(f"theorem top : old.{kind} new {given.replace('GMIR.', '')}{start} := "
                    f"⟨{lemma} (by decide +kernel), {decided}⟩")
         statement = f"GMIR.Program.{kind} Refutation.old Refutation.new {given}(GMIR.{start[1:]}"
-    elif contract["conclusion"] == TOTAL:
+    elif direct_total:
         given = lean_list(f"({w}, {i})" for w, i in admissible(contract))
         statement = f"¬ GMIR.Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
         out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := "
@@ -1268,6 +1306,32 @@ def render_refutation(graphs, inputs, ends, contract):
     else:
         out.append(f"theorem top : ¬ old.RefinesOn new (EntryContract.Holds inputs) := "
                    f"Program.not_refinesOn_of_refutes {given_ends} legal (by decide +kernel)")
+    if plain is not None:
+        # Bind both deterministic programs to the original blocks minus the
+        # checked sites. The two simulations go in opposite directions.
+        out.append("end Plain")
+        out += [f"def {side} : ChoiceProgram := {sides[side].lean()}" for side in ("old", "new")]
+        masks = " ".join(f"(killSet {unread(sides[s].blocks)})" for s in ("old", "new"))
+        if each:
+            tracked = " ".join(str(range_reads(sides[s].blocks)) for s in ("old", "new"))
+            claim = "TotalRefutedInRangeAt" if total else "RefutedInRangeAt"
+            statement = f"GMIR.ChoiceProgram.{claim} Refutation.old Refutation.new {domain} (GMIR.{start[1:]}"
+            out.append(f"theorem top : old.{claim} new (EntryContract.Holds inputs) {start} := by")
+            if total:
+                out.append("  apply ChoiceProgram.totalRefutedInRangeAt_of_refuted")
+            out.append(f"  apply ChoiceProgram.refutedInRangeAt_without {masks} {tracked} Plain.top\n"
+                       "  · decide +kernel\n  · decide +kernel\n"
+                       "  · rintro (_|_) ⟨(_|_), (_|_)⟩ <;> decide +kernel\n"
+                       "  · rintro (_|_) ⟨(_|_), (_|_)⟩ <;> exact ⟨rfl, rfl⟩")
+        else:
+            claim = "Total" if total else "RefinesOn"
+            statement = f"¬ GMIR.ChoiceProgram.{claim} Refutation.old Refutation.new {domain}"
+            proof = (f"ChoiceProgram.not_refinesOn_without_both (p := old) (q := new) {masks} "
+                     "(by decide +kernel) (by decide +kernel) "
+                     "(fun h => Plain.top (Program.withChoices_refinesOn.mp h))")
+            if total:
+                proof = f"fun h => ({proof}) h.2"
+            out.append(f"theorem top : ¬ old.{claim} new (EntryContract.Holds inputs) := {proof}")
     out.append("end Refutation")
     out.append(refuted(statement))
     return "\n".join(out) + "\n", sides, statement

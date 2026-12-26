@@ -192,9 +192,8 @@ def components(count, succ):
     return owner, groups
 
 
-def certificate(program, inputs):
+def certificate(blocks, inputs):
     """The `termination` part of a composition. `inputs` lists the admissible (width, id) pairs."""
-    blocks = program.blocks
     count = len(blocks)
     facts = [None] * count
     facts[0] = Facts(inputs, {}, ())

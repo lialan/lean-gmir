@@ -76,7 +76,7 @@ class Execution:
             if not pending:
                 break
 
-    def __init__(self, c, program, graph, entry, memory=None, *, unroll=False, whole=()):
+    def __init__(self, c, program, graph, entry, memory=None, *, whole_function=False, whole=(), unread=()):
         self.coins, self.variables, self.exits, self.values = [], [], [], {}
         self.valid, self.ub = 1, -1
         self.fuel = len(program.blocks)
@@ -90,7 +90,7 @@ class Execution:
             for write in ins["writes"]:
                 loc = write["location"]
                 locations[rp.location(loc)] = loc
-        for b, incoming, following in self.schedule(program.blocks, entry, unroll):
+        for b, incoming, following in self.schedule(program.blocks, entry, whole_function):
             reach, regs = merge(c, incoming) if incoming else (-1, {})
             if len(incoming) > 1 and not self.bounded:
                 block = graph["blocks"][b]["id"]
@@ -110,6 +110,10 @@ class Execution:
                     row.append(())
                     continue
                 w, r = rp.target(inst)
+                if whole_function and inst[0] == "pick" and r in unread:
+                    # No path binding needs this word. Keep its target coin slot.
+                    row.append(())
+                    continue
                 if not 1 <= w <= 128 and (rp.is_site(inst) or not packed_result(rp.opcode(inst[2]), w)):
                     raise Unsupported(f"width {w}")
                 coin = ()
@@ -125,7 +129,10 @@ class Execution:
                         coin = bits(w, 0)
                     else:
                         fresh = c.word(w - low)
-                        self.variables.extend(fresh)
+                        # Keep local path bindings even for sites absent from the
+                        # function observation. Lean checks their independence.
+                        if r not in unread:
+                            self.variables.extend(fresh)
                         coin = bits(low, 0) + fresh
                     result = site(c, tag, fields, read, coin)
                 else:
@@ -308,8 +315,12 @@ def propose(graphs, contract, budget, path, use_bound=True):
             raise Unsupported("floating-point path binding")
         from symbolic_float import propose as float_proposal
         return float_proposal(sides, contract, budget, use_bound=use_bound)
-    if contract["conclusion"] != rules.REFINES and (choices or contract["conclusion"] != rules.TOTAL):
+    if contract["conclusion"] not in (rules.REFINES, rules.TOTAL):
         raise Unsupported("admissibility or choice conclusion")
+    if choices and contract["conclusion"] == rules.TOTAL:
+        from region_unread import only_unread_picks
+        if not only_unread_picks(sides):
+            raise Unsupported("admissibility or choice conclusion")
     c = Circuit()
     entry = initial(c, contract)
     # Compute the lower bound used by refutesAbove, separately from the
@@ -319,8 +330,12 @@ def propose(graphs, contract, budget, path, use_bound=True):
         key, _ = entry[name]
         entry[name] = key, missing(key[0])
     whole = region_partial.joined_lanes(sides["new"], graphs["new"])
-    old = Execution(c, sides["old"], graphs["old"], entry, unroll=path is None)
-    new = Execution(c, sides["new"], graphs["new"], entry, unroll=path is None, whole=whole)
+    old_idle, new_idle = (), ()
+    if choices:
+        from region_unread import unread
+        old_idle, new_idle = (set(unread(sides[s].blocks)) for s in ("old", "new"))
+    old = Execution(c, sides["old"], graphs["old"], entry, whole_function=path is None, unread=old_idle)
+    new = Execution(c, sides["new"], graphs["new"], entry, whole_function=path is None, whole=whole, unread=new_idle)
     above = bool(fixed)
     goal = universal(c, difference(c, old, new, above=above), old.variables)
     goal = c.both(goal, region_pointer.layout_constraints(c, entry, graphs))
@@ -347,5 +362,7 @@ def propose(graphs, contract, budget, path, use_bound=True):
     ends = dict(old=dict(kind="returns", fuel=old.fuel), new=dict(kind=kind, fuel=new.fuel))
     if choices:
         ends["old"]["every"] = True
-        ends["new"] = dict(kind=kind, coins=new.target_coins(model))
+        # The all-aperture certificate needs deterministic returns on both sides.
+        if not above:
+            ends["new"] = dict(kind=kind, coins=new.target_coins(model))
     return dict(status="candidate", inputs=inputs, ends=ends, facts={})

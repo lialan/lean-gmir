@@ -7,7 +7,7 @@ open Lean GMIR GMIR.Packing
 
 run_cmd do
   for name in [``extract_pack, ``byte_strictPack, ``store_pack, ``whole_iff, ``footprints, ``store_runs,
-               ``firstByte, ``appendByte, ``packed, ``Bytes.permits, ``Packing.refines] do
+               ``firstByte, ``appendByte, ``packed, ``Bytes.permits, ``Packing.refines, ``Packing.not_refines] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do

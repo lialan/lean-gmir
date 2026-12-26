@@ -2,6 +2,7 @@
 import region_memory
 import region_bulk
 import region_partial
+import region_unread
 import symbolic
 from worker import evaluate_for
 from region_core import contract as rules
@@ -137,8 +138,10 @@ def query(graphs, contract, budget, check=True):
             result["facts"] = evaluate_for("check-model", inputs, lambda: region_memory.check_refutation(
                 graphs, inputs, result["ends"], result["memory"], contract))
         return result
+    idle = {s: set(region_unread.unread(p.blocks)) for s, p in sides.items()}
     for s, p in sides.items():
-        if (any(i[0] != "access" and type(i[0]) is str for insts, _ in p.blocks for i in insts)
+        if (any(type(i[0]) is str and i[0] != "access" and not (i[0] == "pick" and i[2] in idle[s])
+                for insts, _ in p.blocks for i in insts)
                 or any("lanes" in e for e in p.found.values()) or region_partial.joined_lanes(p, graphs[s])):
             raise Unsupported("memory choices or vector accesses")
     c = Circuit()
@@ -149,10 +152,10 @@ def query(graphs, contract, budget, check=True):
         except Unsupported as exc:
             if str(exc) != "cyclic control flow":
                 raise
-            sides[s] = linear(c, program, entry)
+            sides[s] = linear(c, program, entry, idle[s])
     left, right = WholeMemory(ram, False), WholeMemory(ram, True)
-    old = Execution(c, sides["old"], graphs["old"], entry, left)
-    new = Execution(c, sides["new"], graphs["new"], entry, right)
+    old = Execution(c, sides["old"], graphs["old"], entry, left, whole_function=True, unread=idle["old"])
+    new = Execution(c, sides["new"], graphs["new"], entry, right, whole_function=True, unread=idle["new"])
     # Everywhere else both final arrays equal the shared entry array.
     changed = c.any(mismatch(c, left.read(st, a), right.read(st, a)) for st, a in ram.cells)
     goal = c.all((ram.valid, right.defined, difference(c, old, new, changed)))

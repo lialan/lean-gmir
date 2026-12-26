@@ -1,4 +1,4 @@
-"""Choices that nobody reads. GMIR/MemoryUnread.lean.
+"""Choices that nobody reads. GMIR/ChoiceUnread.lean and GMIR/MemoryUnread.lean.
 
 A refutation enumerates each execution of the source. An unused `G_IMPLICIT_DEF` of a vector makes this impossible. So the
 search and the renderer remove such an instruction from the source, and Lean proves that this is permitted. A wrong answer of
@@ -7,13 +7,21 @@ search and the renderer remove such an instruction from the source, and Lean pro
 A choice with a reader stays. If it has many results, `lowered` gives it one of them, and a proof must show that the source
 refines this program (`MemoryProgram.not_refines_through`).
 """
-from region_choice import is_site
-from region_program import LOCATIONS
+from region_choice import is_site, site_reads
+from region_program import LOCATIONS, target
 
 
 def defined(inst):
     """The register that a site writes."""
-    return inst[3] if inst[0] == "anyext" else inst[2]
+    return target(inst)[1]
+
+
+def reads(inst):
+    if is_site(inst):
+        return site_reads(inst)
+    expr = inst[2]
+    atoms = expr[3] if expr[0] == "op" else [expr]
+    return [(a[2], a[1]) for a in atoms if a[0] == "in"]
 
 
 def operands(inst):
@@ -21,10 +29,7 @@ def operands(inst):
     if inst[0] == "access":
         e = inst[1]
         return {e["addr"], *([e["reg"]] if e["kind"] == "store" else []), *([e["place"][2]] if e["place"][0] == "frame" else [])}
-    if is_site(inst):
-        return {r for r in inst[3 + (inst[0] == "anyext"):]}
-    atoms = inst[2][3] if inst[2][0] == "op" else [inst[2]]
-    return {a[1] for a in atoms if a[0] == "in"}
+    return {r for _, r in reads(inst)}
 
 
 def ends(term):
@@ -42,9 +47,43 @@ def unread(blocks):
 
 
 def without(blocks):
-    """`MemoryProgram.without` for these registers."""
+    """`ChoiceProgram.without` or `MemoryProgram.without` for these registers."""
     gone = set(unread(blocks))
     return [([i for i in insts if i[0] == "access" or not is_site(i) or defined(i) not in gone], term) for insts, term in blocks]
+
+
+def deterministic(sides):
+    """The blocks for a Program certificate, if only unread sites occur on either side."""
+    if sides["old"].FLOATS:
+        return None
+    blocks = {side: without(program.blocks) for side, program in sides.items()}
+    if any(is_site(i) for bs in blocks.values() for body, _ in bs for i in body):
+        return None
+    return blocks
+
+
+def only_unread_picks(sides):
+    """The total checker can rank the deterministic part when all sites are unused picks."""
+    if sides["old"].FLOATS:
+        return False
+    for program in sides.values():
+        idle = set(unread(program.blocks))
+        if any(is_site(i) and (i[0] != "pick" or defined(i) not in idle) for body, _ in program.blocks for i in body):
+            return False
+    return True
+
+
+def range_reads(blocks):
+    """Registers that must agree at each step of the range check."""
+    from region_ranges import edges
+
+    used = {key for body, _ in blocks for inst in body for key in reads(inst)}
+    for _, term in blocks:
+        for _, phis, condition, _ in edges(term):
+            if condition is not None:
+                used.add((1, condition))
+            used.update(key for inst in phis for key in reads(inst))
+    return sorted(used)
 
 
 def fixed(inst):

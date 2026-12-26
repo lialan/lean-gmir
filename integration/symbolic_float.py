@@ -3,7 +3,7 @@ import region_program as rp
 import region_float
 import region_partial
 import symbolic
-from region_compose import reads
+from region_unread import reads, unread
 from region_core import contract as rules
 from symbolic_bits import Circuit, Limit, Unsupported, bits, resize, value
 from symbolic_float_sites import alternatives, free, Pattern
@@ -171,7 +171,7 @@ def factored(body):
     return True
 
 
-def target_block(c, body, term, entry, row):
+def target_block(c, body, term, entry, row, idle):
     """Factor a return block by def-use. Each register has a disjoint
     guarded partition over the same symbolic entry and coin variables.
     Only join the partitions read by the current instruction.
@@ -193,6 +193,9 @@ def target_block(c, body, term, entry, row):
         return states
 
     for inst in body:
+        if inst[0] == "pick" and inst[2] in idle:
+            row.append(())
+            continue
         key = rp.target(inst)
         coin = None
         if rp.is_site(inst):
@@ -217,11 +220,12 @@ def target_block(c, body, term, entry, row):
 def execute(c, program, entry, selectors=None, memory=None):
     """Guarded CFG paths. Index target choices by dynamic row and instruction."""
     order(program.blocks)
+    idle = set(unread(program.blocks))
     if memory is None and selectors is not None and len(program.blocks) == 1:
         body, term = program.blocks[0]
         if term[0] == "ret" and factored(body):
             selectors.append([])
-            yield from target_block(c, body, term, entry, selectors[0])
+            yield from target_block(c, body, term, entry, selectors[0], idle)
             return
     todo = [(1, 0, 0, entry)]
     steps = 0
@@ -245,6 +249,9 @@ def execute(c, program, entry, selectors=None, memory=None):
                 needed.update(reads(body[k]))
         states = {tuple(regs.items()): guard}
         for k, inst in enumerate(body):
+            # The row already reserves this position, possibly shared by another path.
+            if inst[0] == "pick" and inst[2] in idle:
+                continue
             key = None if inst[0] == "access" else rp.target(inst)
             coin = None
             if key is not None and selectors is not None and rp.is_site(inst):
@@ -363,7 +370,7 @@ def modeled_arms(target, selectors):
         picks.pop(key, None)
         if inst[0] == "rewrite":
             opaque.add(key)
-        elif inst[:2] == ("pick", 1):
+        elif inst[:2] == ("pick", 1) and coin:
             picks[key] = coin[0]
     return preferred
 

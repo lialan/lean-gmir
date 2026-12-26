@@ -26,8 +26,9 @@ import region_partial
 import region_program
 import region_schedule
 import region_traps
-from region_choice import site_reads
+from region_choice import REASON as CHOICE_GAP
 from region_program import CHUNK, CONCLUSION, Unsupported, can_trap, is_site, numbering, opcode, target
+from region_unread import reads
 
 
 class Failure(Exception):
@@ -46,14 +47,6 @@ def fail(name, detail, release=(), divide=None, joints=()):
     failure = Failure(name, detail)
     failure.release, failure.divide, failure.joints = list(release), divide, list(joints)
     raise failure
-
-
-def reads(inst):
-    if is_site(inst):
-        return site_reads(inst)
-    expr = inst[2]
-    atoms = expr[3] if expr[0] == "op" else [expr]
-    return [(a[2], a[1]) for a in atoms if a[0] == "in"]
 
 
 def literal(inst):
@@ -138,6 +131,10 @@ def classify(graphs, coverage, instances, side, loose=False):
         if row["side"] == side:
             for index in expand(row["nodes"], limit):
                 put(index, ("delete", row["kind"]))
+    for gap in coverage.get("gaps", ()):
+        if gap["name"] == CHOICE_GAP and "nodes" in gap and gap[side] is not None:
+            # A one-sided step keeps the choice in the program and checks its frame in Lean.
+            put(gap["nodes"][1], ("delete", "choice"))
     for k, row in enumerate(instances):
         for index in expand(row["coveredIds"][side], limit):
             put(index, ("region", k))

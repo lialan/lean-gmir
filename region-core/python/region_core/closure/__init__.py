@@ -262,7 +262,7 @@ def own_nodes(result, plan, contract, graphs, pairs, owned, dead):
         # Ports are not the only live roots. A value can also be used by
         # an unpaired guard, an edge transfer or an observation.
         discard = {i for i in dead[s] if removable(g.instrs[i], s)}
-        roots = live_roots(g) if discard else ()
+        roots = live_roots(g) if dead[s] else ()
         pending = [i for i in discard if any(v in roots or any(u not in discard for u, _ in g.uses[v])
                                              for v in g.results[i])]
         while pending:
@@ -270,6 +270,16 @@ def own_nodes(result, plan, contract, graphs, pairs, owned, dead):
             if i in discard:
                 discard.remove(i)
                 pending.extend(g.producer(v) for v in g.operands[i])
+        # A unique choice still needs a simulation step, even with no readers.
+        # Keep its gap and node identity for the function composer.
+        choices = set()
+        for i in dead[s]:
+            ins = g.instrs[i]
+            effects = ins["effects"] or {}
+            if (effects.get("unknowns") == ["nondeterministic-value"] and not ins["writes"]
+                    and not any(v for k, v in effects.items() if k != "unknowns")
+                    and all(v not in roots and not g.uses[v] for v in g.results[i])):
+                choices.add(i)
         for i, ins in enumerate(g.instrs):
             if i in paired[s] or owned[s][i]:
                 continue
@@ -283,6 +293,8 @@ def own_nodes(result, plan, contract, graphs, pairs, owned, dead):
                 kind = "dead"
             else:
                 name = "may-trap" if (ins["effects"] or {}).get("mayTrap") else "unowned-node"
+                if i in choices:
+                    name = "nondeterministic-value"
                 gaps.append(dict(name=name, old=None if s else ins["id"], new=ins["id"] if s else None,
                                  blocks="coverage", nodes=[s, i]))
                 continue

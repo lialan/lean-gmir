@@ -105,5 +105,6 @@ FAMILY = Family(
     ),
     tests=("test_region_choice", "test_choice_production", "test_shared_choices", "tests/RegionChoice.lean"),
     document="docs/families/choices.md",
-    lemmas=("GMIR/Choice.lean", "GMIR/ChoiceMinimum.lean", "GMIR/ChoiceMove.lean", "GMIR/ChoiceRegion.lean"),
+    lemmas=("GMIR/Choice.lean", "GMIR/ChoiceMinimum.lean", "GMIR/ChoiceMove.lean", "GMIR/ChoiceRegion.lean",
+            "GMIR/ChoiceUnread.lean"),
 )

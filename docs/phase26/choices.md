@@ -161,11 +161,18 @@ has no fixed value, because its operand can be poison or have no value.
   type. A 32-bit `G_FREEZE` of a defined value has one result, so `c19_frozen_input`
   has a refutation. A 32-bit `G_FREEZE` of poison or a 32-bit `G_IMPLICIT_DEF` has
   2^32 results, and the search stops. The target choices have no such limit.
-- `--total` gives no verdict for a function with a choice site. The reason is
-  `nondeterministic-value`. `Program.Total` has no definition for `ChoiceProgram`, and
-  the report never uses the partial theorem for a total request.
-- A refutation needs a source without divergence and UB for the entry state. It
-  does not cover a target that diverges.
+- `--total` supports integer functions whose only sites are unread picks.
+  [ChoiceProgram.Total](../../GMIR/ChoiceUnread.lean) requires a nonempty domain,
+  normal return of every source execution on that domain and refinement of
+  the original programs. Lean checks the rank on the deterministic source
+  and the simulation that transfers termination. A separating trace refutes
+  the refinement conjunct. Ranged operations still require all readings.
+- Finite refutations require the source to return without UB at the entry.
+  When both programs become deterministic after checked unread-site elimination,
+  the default comparison and `--total` can also check a cycle on either side.
+  Lean transfers the separation back to both original programs before
+  refuting total correctness. For ranged operations it checks all executions
+  on both sides at the separating entry.
 - The simulation has one source block for each target block. It does not prove a
   freeze that moves from one block to a later block.
 - A site is a bit pattern with an integer width. `G_IMPLICIT_DEF`, `G_FREEZE`, `IMPLICIT_DEF` and an `undef` operand can have a
@@ -182,9 +189,10 @@ choice site. Other functions use `Program` as before.
   without a site has the same theorem as before, and `ChoicesSim.det` carries it
   over. A step `planned` proves a changed region that contains sites. The theorem
   is `ChoiceProgram.Refines Composition.old Composition.new`.
-- **Refutation.** `refutation.json` has the choices of one target execution, and a
-  bound for every source execution. The kernel examines each source execution from
-  the same entry state. It also checks the recorded kind of the target end.
+- **Refutation.** For finite choice traces, `refutation.json` has the choices of
+  one target execution and a bound for every source execution. A cycle records
+  its lead, period and register dependencies. The kernel checks the endings
+  and the separation against every source execution from the same entry state.
 - **Strict replay** builds both programs again from the snapshots, renders the
   theorem again and gives it to the kernel.
 

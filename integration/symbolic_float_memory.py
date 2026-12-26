@@ -8,7 +8,7 @@ from symbolic_program import missing
 from symbolic_float import atom, deterministic
 
 
-def linear(c, program, entry):
+def linear(c, program, entry, unread):
     """Follow only branches reduced to constants, with arbitrary load results.
     Execution below checks all accesses, data dependencies and permissions.
     """
@@ -17,6 +17,8 @@ def linear(c, program, entry):
     while len(blocks) < 128:
         body, term = program.blocks[pc]
         for inst in body:
+            if inst[0] == "pick" and inst[2] in unread:
+                continue
             if inst[0] == "access":
                 e = inst[1]
                 if e["kind"] == "load":

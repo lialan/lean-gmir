@@ -31,6 +31,9 @@ def lane_proofs(prefix, reg, lanes, required):
         return definitions.get(r, ("in", r))
 
     for k, inst in enumerate(prefix):
+        if inst[0] == "pick":
+            # Unread, but still consumes a slot before any later freeze.
+            continue
         if inst[0] == "freeze":
             definitions[inst[2]] = ("freeze", k, inst[3])
         elif type(inst[0]) is int:
@@ -99,6 +102,7 @@ def lane_proofs(prefix, reg, lanes, required):
 def plan(sides, request):
     """A single return, with one space store on each side and no other observations."""
     from region_program import admissible
+    from region_unread import unread
 
     old, new = sides["old"], sides["new"]
     if old.FLOATS or any(len(p.blocks) != 1 or len(p.found) != 1 for p in (old, new)):
@@ -111,8 +115,14 @@ def plan(sides, request):
     last = [max((k for k, i in enumerate(body) if i[0] == "access"), default=-1)
             for body in (left, right)]
     stop, pos = last
-    if min(last) < 0 or any(type(i[0]) is not int for i in left[stop + 1:] + right[pos + 1:]):
+    if min(last) < 0:
         return None
+    for program, body, end in ((old, left, stop), (new, right, pos)):
+        idle = set(unread(program.blocks))
+        if any(i[0] == "pick" and i[2] not in idle for i in body):
+            return None
+        if any(type(i[0]) is not int and i[0] != "pick" for i in body[end + 1:]):
+            return None
     target = right[pos][1]
     count = len(source.get("lanes", ()))
     if (not count or source["kind"] != target["kind"] or source["kind"] != "store"
@@ -124,7 +134,7 @@ def plan(sides, request):
     if len(lanes) != count + 1 or lanes[-1][1] is not None:
         return None
     cut = stop - 2 * count
-    if cut < 0 or any(type(i[0]) is str for i in left[:cut]):
+    if cut < 0 or any(type(i[0]) is str and i[0] != "pick" for i in left[:cut]):
         return None
     defs = operands(left[:cut])
     proof = lane_proofs(right[:pos], target["reg"], [defs.get(e["reg"]) for e, _ in lanes[:-1]],
@@ -147,10 +157,22 @@ def document(graphs, sides, request):
                  memories=[empty], gamma=[0], entry=[0], blocks=[dict(steps=[step])])
 
 
+def pure(side, body, start, end):
+    from region_program import lean_list
+    return lean_list((".det " if type(body[k][0]) is int else "") + f"{side}_0_{k}" for k in range(start, end))
+
+
+def vector_parts(side, body, lanes, cut, stop):
+    from region_program import lean_list
+    pairs = lean_list(f"({e['addr']}, {e['reg']})" for e, _ in lanes[:-1])
+    stores = lean_list(f".access {side}_0_{k}" if body[k][0] == "access" else f".pure (.det {side}_0_{k})"
+                       for k in range(cut, stop + 1))
+    return pairs, stores, pure(side, body, 0, cut), pure(side, body, stop + 1, len(body))
+
+
 def render(doc, graphs, sides, request):
     """Rebuild the rule and its operands at replay. The document supplies no Lean terms."""
     from region_core.canon import canonical, require
-    from region_program import lean_list
 
     proposal = plan(sides, request)
     require(proposal and canonical({k: v for k, v in doc.items() if k != "summary"}) ==
@@ -160,14 +182,11 @@ def render(doc, graphs, sides, request):
     left, term = sides["old"].blocks[0]
     right = sides["new"].blocks[0][0]
     target = right[pos][1]
-    pairs = lean_list(f"({e['addr']}, {e['reg']})" for e, _ in lanes[:-1])
+    pairs, stores, op, ot = vector_parts("o", left, lanes, cut, stop)
     check = lanes[-1][0]
-    stores = lean_list(f".access o_0_{k}" if left[k][0] == "access" else f".pure (.det o_0_{k})"
-                       for k in range(cut, stop + 1))
-    op = lean_list(f".det o_0_{k}" for k in range(cut))
-    np = lean_list(f"n_0_{k}" if i[0] == "freeze" else f".det n_0_{k}" for k, i in enumerate(right[:pos]))
-    ot = lean_list(f".det o_0_{k}" for k in range(stop + 1, len(left)))
-    nt = lean_list(f".det n_0_{k}" for k in range(pos + 1, len(right)))
+    np, nt = pure("n", right, 0, pos), pure("n", right, pos + 1, len(right))
+    # Reduce register lookups before comparing flagged expressions under freeze.
+    names = ", ".join(f"{side}_0_{k}" for side, end in (("o", cut), ("n", pos)) for k in range(end))
     return [
         f"def sourcePrefix : List ChoiceInst := {op}",
         f"def targetPrefix : List ChoiceInst := {np}",
@@ -180,5 +199,41 @@ def render(doc, graphs, sides, request):
         "  intro z h ns",
         "  let s := (runWith sourcePrefix [] z).getD z",
         "  let t := (runWith targetPrefix ns z).getD z",
-        f"  exact ⟨s, t, rfl, rfl, rfl, {proof}⟩",
+        f"  have packed := {proof}",
+        "  refine ⟨s, t, rfl, rfl, rfl, ?_⟩",
+        f"  simp only [s, t, sourcePrefix, targetPrefix, {names}, runWith, ChoiceInst.run, Inst.exec, "
+        "Expr.traps, Bool.false_eq_true, Option.getD, List.map_cons, List.map_nil, List.length_cons, "
+        "List.length_nil, Expr.eval, Regs.env, Regs.set, Nat.reduceEqDiff, ↓reduceDIte, ↓reduceIte, "
+        "Nat.reduceAdd, Nat.reduceMul] at packed ⊢",
+        "  exact packed",
+    ]
+
+
+def reverse_plan(sides, request):
+    """Look for a scalar pack with freezes opposite the original vector store."""
+    if any(i[0] == "freeze" for body, _ in sides["old"].blocks for i in body):
+        return plan(dict(old=sides["new"], new=sides["old"]), request)
+
+
+def refutation(sides, proposal):
+    """Check the actual expansion and every source choice at the submitted entry."""
+    from region_float_memory import FPMemoryProgram
+
+    addr, lanes, cut, stop, _, _ = proposal
+    body, term = sides["new"].blocks[0]
+    pairs, stores, pre, post = vector_parts("n", body, lanes, cut, stop)
+    check = lanes[-1][0]
+    count = len(lanes) - 1
+    effect = (f"{{ Packing.global {check['place'][1]} {check['aw']} {addr} {check['reg']} "
+              f"{check['align']} {check['origin']} {count} with lanes := {count} }}")
+    return [
+        f"def src : FPMemoryProgram := {FPMemoryProgram.lean(sides['old'])}",
+        f"def pre : List ChoiceInst := {pre}",
+        "theorem top : ¬ old.RefinesOn contract new (EntryContract.Holds inputs) := by",
+        "  let ns := witness.coins.headD []",
+        "  let s := (runWith pre ns (entryRegs witness.regs)).getD (entryRegs witness.regs)",
+        f"  refine Packing.not_refines src witness pre {post} {json.dumps(term[1])} {effect} "
+        f"{pairs} (some {check['reg']}) {stores} ns s legal rfl rfl rfl rfl rfl rfl rfl rfl ?_ ?_",
+        "  · intro z; exact ⟨_, rfl⟩",
+        "  · decide +kernel",
     ]

@@ -26,6 +26,7 @@ import region_pointer
 import region_plan
 import region_program
 import region_rank
+import region_unread
 from dependencies import search_digest
 from families import _selected, vectors
 from mir import Invalid, Unsupported, header
@@ -377,11 +378,13 @@ class Case:
             return None
         # Facts go past a choice site, so a nondeterministic value does not stop them (GMIR/ChoiceFacts.lean).
         choices = self.nondeterministic()
-        if set(self.blocking()) - ({region_choice.REASON} if choices else set()) or \
-                choices and self.contract["conclusion"] == contract.TOTAL:
+        if set(self.blocking()) - ({region_choice.REASON} if choices else set()):
             return None
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
         try:
+            if choices and self.contract["conclusion"] == contract.TOTAL and not region_unread.only_unread_picks(
+                    region_program.programs(graphs)):
+                return None
             found = region_facts.propose(graphs, self.files["coverage.json"], self.records)
             # Strict replay applies these limits to each contextual statement, so a proof of a larger one is of no use.
             if bad := next(filter(None, (context_failure(t, self.capture, self.budget) for t in found.texts())), None) if found else None:
@@ -546,8 +549,13 @@ class Case:
             if self.contract["conclusion"] == contract.TOTAL:
                 # The total conclusion also needs old-side termination. Without a rank the row stays as it is.
                 doc["conclusion"] = contract.TOTAL
-                doc["termination"] = region_rank.certificate(
-                    region_program.program(graphs["old"]), region_program.admissible(self.contract))
+                sides = region_program.programs(graphs)
+                blocks = sides["old"].blocks
+                if sides["old"].CHOICES:
+                    if not region_unread.only_unread_picks(sides):
+                        raise region_program.Unsupported("nondeterministic-value: total correctness")
+                    blocks = region_unread.without(blocks)
+                doc["termination"] = region_rank.certificate(blocks, region_program.admissible(self.contract))
             doc = schema.check(doc, "Composition/v1")
             jobs = {name: ((batch / name).read_bytes(), (batch / rewrite).read_bytes()) for name, rewrite in names}
             if compiled:
@@ -807,7 +815,8 @@ class Case:
         if candidate and candidate.get("square"):
             yield lambda: symbolic.refute(graphs, self.contract, budget=self.budget, check=False, use_bound=False)
         conversions = any(i["opKey"] in region_convert.KEYS for g in graphs.values() for i in g["instrs"])
-        if self.nondeterministic() or (conversions and not cyclic):
+        nondeterministic = self.nondeterministic()
+        if nondeterministic or (conversions and not cyclic):
             def choices():
                 sides = region_program.programs(graphs)
                 inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
@@ -816,9 +825,10 @@ class Case:
                 solve = region_cycle.refute_choices if sides["old"].CHOICES else region_float_search.refute_constants
                 return solve(sides["old"], sides["new"], inputs, region_program.admissible(self.contract))
             yield choices
-        elif cyclic:
+        if cyclic:
             yield lambda: region_cycle.refute(graphs, self.contract)
-            yield lambda: self.terminating_paths(graphs)
+            if not nondeterministic:
+                yield lambda: self.terminating_paths(graphs)
 
     def terminating_paths(self, graphs):
         """A cycle in the CFG can also have two finite, separating executions."""

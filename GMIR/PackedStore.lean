@@ -285,4 +285,67 @@ theorem refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContrac
     · obtain ⟨_, impossible, _⟩ := target _ hn
       contradiction
 
+/-- Compare all source choices with a single ordinary vector store. The expansion's final
+    range check has no MIR load result. Its permission and wrap checks are part
+    of `whole`, and `vector_store_runs` accounts for the entire expansion. -/
+def separates (C : MemoryContract) (old : FPMemoryProgram) (w : MemoryWitness)
+    (tag : String) (e : MemoryEffect) (l : List (Nat × Nat)) (s : Regs) : Bool :=
+  let m := (w.entry C).2
+  match e.whole ⟨s, m⟩ with
+  | none => false
+  | some a =>
+    let out := m.storeLanes e.place.store a 1 e.big (l.map fun p => s 8 p.2)
+    let target := (SEnd.done tag []).probe w.probes (symBytes out)
+    (w.probes.all fun p => C.observes p.1) &&
+      symOldMemory old m.access w.probes (fun o => o.clash target) w.fuel 0 (symEntry w.regs) (symBytes m) 1
+
+theorem not_refines {old new : MemoryProgram} {C : MemoryContract} {D : EntryContract}
+    (src : FPMemoryProgram) (w : MemoryWitness) (pre post : List ChoiceInst) (tag : String)
+    (e : MemoryEffect) (l : List (Nat × Nat)) (c : Option Nat) (stores : List MemoryInst)
+    (ns : List Nat) (s : Regs)
+    (legal : EntryContract.Holds D (entryRegs w.regs))
+    (left : src.at .none = old)
+    (right : new.blocks = [⟨pre.map .pure ++ (stores ++ post.map .pure), .ret tag []⟩])
+    (expand : e.vector 1 l c = some stores) (kind : e.kind = .store) (space : e.place.base = none)
+    (_coins : w.coins = [ns]) (_length : ns.length = pre.length + stores.length + post.length)
+    (before : runWith pre ns (entryRegs w.regs) = some s)
+    (after : ∀ z, ∃ t, runWith post (ns.drop (pre.length + stores.length)) z = some t)
+    (check : separates C src w tag e l s = true) :
+    ¬ old.RefinesOn C new (EntryContract.Holds D) := by
+  subst old
+  let m := (w.entry C).2
+  have run := MemoryEffect.vector_store_runs expand kind ⟨s, m⟩ (fun _ h => (h space).elim)
+  unfold separates at check
+  cases good : e.whole ⟨s, (w.entry C).2⟩ with
+  | none => simp only [good, Bool.false_eq_true] at check
+  | some a =>
+    rw [good] at run
+    simp only [good, Bool.and_eq_true] at check
+    obtain ⟨seen, clash⟩ := check
+    obtain ⟨u, hu, _⟩ := run
+    obtain ⟨v, hv⟩ := after u
+    let out := m.storeLanes e.place.store a 1 e.big (l.map fun p => s 8 p.2)
+    let obs : MemoryObs := ⟨⟨tag, []⟩, out⟩
+    have first : MemoryRuns (pre.map .pure) ⟨entryRegs w.regs, m⟩ (some ⟨s, m⟩) :=
+      memoryRuns_pure.2 ⟨some s, runs_iff.2 ⟨ns, before⟩, rfl⟩
+    have step : new.StepTo (MemoryProgram.init (w.entry C)) (.done obs) :=
+      .inr ⟨⟨_, .ret tag []⟩, some ⟨v, out⟩, by rw [right]; rfl,
+        first.append (((hu _).2 rfl).append (memoryRuns_pure.2 ⟨some v, runs_iff.2 ⟨_, hv⟩, rfl⟩)), rfl⟩
+    have bytes (ρ : List Bool) (ps : List (Nat × Nat)) :
+        SeenHold ρ (ps.map fun p => (8, 0, symBytes out p.1 p.2)) (obs.probed ps).values := by
+      induction ps with
+      | nil => trivial
+      | cons p ps ih => exact ⟨⟨rfl, rfl, SVal.ofValue_holds _ _⟩, ih⟩
+    have mem : MemOK [false] m.access (symBytes m) m := ⟨rfl, fun _ _ => SVal.ofValue_holds _ _⟩
+    have all := symOldMemory_ok FPEnv.none_idle (ρ0 := [false]) (P := fun o => ¬ MemoryObsRefines C o obs)
+      (fun ρ g _ _ o h et hx rel =>
+        SEnd.clash_ok (g.get (by rfl)) et hx (o' := obs.probed w.probes) rfl (bytes ρ _) h (rel.probed seen))
+      (x := ⟨entryRegs w.regs, m⟩) (.refl _) (symEntry_ok w.regs) mem clash
+    intro r
+    obtain ⟨b, hb, rel⟩ := (r (w.entry C) ⟨legal, entryMemory_entry _ _ _⟩).2 (.ret [] obs)
+      ⟨_, ⟨0, .refl _⟩, step, rfl⟩
+    obtain ⟨o, eq, no⟩ := all.returns b hb
+    rw [eq] at rel
+    exact no (rel : ([] : List Empty) = [] ∧ MemoryObsRefines C o obs).2
+
 end GMIR.Packing

@@ -1274,6 +1274,19 @@ def refutation(graphs, request, *, budget=50000):
         if answer["status"] == "candidate":
             return answer["inputs"], answer["ends"], answer["memory"]
         raise Failure(answer["reason"])
+    from families.loads import packing
+    if not region_partial.needs_check(*sides.values()) and (proposal := packing.reverse_plan(sides, request)):
+        from symbolic_float_memory import joint
+        # Check the whole writable range before modeling the lane writes. The
+        # synthetic range read has no users. Its slot stays within the same
+        # choice-free expansion. Lean checks the original order with vector_store_runs.
+        _, _, cut, stop, _, _ = proposal
+        target = copy(sides["new"])
+        body, term = target.blocks[0]
+        target.blocks = [([*body[:cut], body[stop], *body[cut:stop], *body[stop + 1:]], term)]
+        answer = symbolic.attempt(joint, dict(sides, new=target), request, budget, graphs)
+        if answer["status"] == "candidate" and answer["ends"]["new"]["kind"] == "returns":
+            return answer["inputs"], answer["ends"], answer["memory"]
     source, more = through(graphs, request, sides["old"])
     source = SimpleNamespace(blocks=region_unread.without(source.blocks))
     inputs = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]

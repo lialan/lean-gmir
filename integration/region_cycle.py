@@ -4,6 +4,7 @@ The path condition includes every transfer through the incoming PHIs. A cycle
 requires equality on the control slice at a repeated block. Reaching the search
 bound contributes no outcome. GMIR/Refute.lean checks the slice and period.
 """
+from types import SimpleNamespace
 from typing import NamedTuple
 
 import fixed_point
@@ -460,10 +461,12 @@ class Reading(Transfer):
 
 def refute_choices(source, target, inputs, required=()):
     from families.choices import minimum_separation, wide_minimum
+    from region_unread import without
 
     if wide_minimum(source, target):
         found = minimum_separation(source, target, inputs, required)
     else:
+        source = SimpleNamespace(blocks=without(source.blocks))
         found = Transfer(inputs, required).solve(source, target)
     if found:
         given, fuel, coins, kind, _ = found
@@ -501,9 +504,19 @@ def refute_integer(graphs, contract, *, budget):
 
 
 def refute(graphs, contract):
+    from region_unread import deterministic
+
     sides = programs(graphs)
-    if sides["old"].CHOICES:
-        raise Exhausted("cycle proof requires deterministic transfer")
+    choices = sides["old"].CHOICES
+    if choices:
+        blocks = deterministic(sides)
+        if blocks is None:
+            raise Exhausted("cycle proof requires deterministic transfer")
+        sides = {s: SimpleNamespace(blocks=bs) for s, bs in blocks.items()}
     inputs = [(x["location"], width(x["type"])) for x in contract["entry"]["inputs"]]
     defined = admissible(contract)
-    return Transfer(inputs, defined).solve(sides["old"], sides["new"], cycles=True)
+    found = Transfer(inputs, defined).solve(sides["old"], sides["new"], cycles=True)
+    if found and choices:
+        _, ends = found
+        ends["old"]["every"] = True
+    return found

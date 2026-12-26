@@ -1701,6 +1701,13 @@ def render_refutation(graphs, inputs, ends, witness, request):
         return "\n".join([*HEAD, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
                           *binding, *extent, region_float_memory.refutation(traps), "end Memory",
                           TRAILER.format(statement="_root_." + claim)]) + "\n", sides, memory, claim
+    from families.loads import packing
+    if not ranges and traps == "false" and "through" not in witness and (proposal := packing.reverse_plan(sides, request)):
+        out = [*HEAD, "namespace Memory", *lean_programs(sides, memory), lean_witness(entry, permitted, coins, witness),
+               *binding, *extent, *packing.refutation(sides, proposal),
+               f"theorem ends : MemoryProgram.traps contract new witness = false := {DECIDE}",
+               "end Memory", TRAILER.format(statement=claim.replace("GMIR.", "_root_.GMIR.", 1))]
+        return "\n".join(out) + "\n", sides, memory, claim
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     source, more = between(witness["through"], graphs, sides, memory, request, bool(ranges)) if "through" in witness \
         else (sides["old"], [])
