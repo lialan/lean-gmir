@@ -985,6 +985,12 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                     lambda a, b: local_comparison(a, b, directory, cache, layout, triple))
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 result.update(status="TOOL_ERROR", stage="MIR comparison", reason=str(exc))
+        # FileCheck can still check sparse patterns and target register
+        # classes that cannot be turned into a complete SSA expectation.
+        # Replay once for the file. Keep every function's original verdict.
+        if "status" not in result and any(result["functions"][name]["status"] == "UNSUPPORTED"
+                                          for name in functions):
+            live_checks.snapshot_test(report, result, path)
         yield result
 
 

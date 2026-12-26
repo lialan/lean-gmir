@@ -511,9 +511,13 @@ def snapshot_flags(tokens, mir):
                     (options.get("filetype") == "null" and not output or output and "filetype" not in options)
                     and options.keys() <= base | {"passes", "filetype"}, "unsupported analysis printer")
         else:
-            require(output and not merged and options.get("run-pass") == "instruction-select"
-                    and options.keys() <= base | {"O0", "run-pass", "mcpu", "relocation-model", "simplify-mir"},
-                    "unsupported instruction selection")
+            stage = options.get("run-pass")
+            allowed = base | {"O0", "run-pass", "mcpu", "relocation-model", "simplify-mir"}
+            if stage in ("legalizer", "reg-bank-select"):
+                allowed.update(("global-isel", "global-isel-abort"))
+            else:
+                require(stage == "instruction-select", "unsupported snapshot pass")
+            require(output and not merged and options.keys() <= allowed, "unsupported MIR snapshot")
     else:
         cuts = options.keys() & {"stop-after", "stop-before"}
         require(len(cuts) == 1 and "global-isel" in options and

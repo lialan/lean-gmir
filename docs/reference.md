@@ -1135,9 +1135,12 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   When the patched manifest provides both FileCheck and the matching target
   compiler, an unsupported RUN can also carry diagnostic replay evidence.
   The allowlist covers the GISel value-tracking printer, a single MIR
-  instruction-selection pass and selected IR stops around instruction
-  selection. The replay preserves the original stdin and merged output
-  modes. A matching FileCheck result leaves the unsupported verdict intact.
+  legalizer, register bank selection or instruction selection pass, and
+  selected IR stops around instruction selection. Sparse CHECK sequences
+  and target register classes can still be checked once for the entire
+  file when an individual expectation cannot be extracted. The replay
+  preserves stdin and merged output modes. A matching FileCheck result
+  leaves each function's original verdict intact.
   A failed tool or check produces a tool error. No replay of a free-form
   pass list or user-supplied output path is allowed.
   For MIPS32r2
