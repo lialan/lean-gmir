@@ -169,25 +169,38 @@ def changed_documents(docs, changed, directive):
                 break
 
 
-def filecheck_prefixes(run, text=None):
+def filecheck_prefixes(run, text=None, *, definitions=None, discover=False):
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
     flags = iter(tail[1:])
-    prefixes, switches = [], {}
+    prefixes, switches, presets = [], {}, {}
     for flag in flags:
         if flag == "%s":
             continue
         key, sep, value = flag.partition("=")
-        switch = re.fullmatch(r"--?(enable-var-scope|allow-unused-prefixes|allow-empty|dump-input)", key)
-        if switch:
-            # Only diagnostic and input acceptance switches. Still require
-            # a complete pattern and all captures bound within this label.
-            option = switch[1]
+        if preset := re.fullmatch(r"-D(\$?[A-Za-z_][A-Za-z_0-9]*)=([A-Za-z_][A-Za-z_0-9]*)", flag):
+            require((text or discover) and preset[1] not in presets, "invalid or duplicate FileCheck definition")
+            presets[preset[1]] = preset[2]
+            continue
+        option = key.removeprefix("-").removeprefix("-")
+        if key.startswith("-") and option in (
+                "dump-input", "dump-input-filter", "dump-input-context", "enable-var-scope",
+                "allow-unused-prefixes", "allow-empty", "v", "vv", "color", "allow-deprecated-dag-overlap",
+                "ignore-case", "match-full-lines", "strict-whitespace"):
             require(option not in switches, "duplicate " + option)
+            if option.startswith("dump-input") and not sep:
+                value = next(flags, "")
             if option == "dump-input":
-                require(value in ("always", "fail", "never"), "invalid dump-input")
+                valid = value in ("always", "fail", "never")
+            elif option == "dump-input-filter":
+                valid = value in ("all", "annotation-full", "annotation", "error")
+            elif option == "dump-input-context":
+                valid = gisel.decimal_value(value, 32)
+            elif option in ("ignore-case", "match-full-lines", "strict-whitespace"):
+                valid = value == "false"
             else:
-                require(not sep or value in ("true", "false"), "invalid " + option)
+                valid = not sep or value in ("true", "false")
+            require(valid, "invalid " + option)
             switches[option] = value != "false"
             continue
         require(re.fullmatch(r"--?check-prefix(es)?", key), "invalid check prefixes")
@@ -206,6 +219,15 @@ def filecheck_prefixes(run, text=None):
         used = {m["prefix"] for line in gisel.yaml_breaks(text).split("\n") if (m := find(line))}
         missing = [name for name in prefixes if name not in used]
         require(not missing, "unused FileCheck prefixes: " + ", ".join(missing))
+    if presets and not discover:
+        find = check_directive(prefixes or ["CHECK"])
+        values = [m["value"] or "" for line in gisel.yaml_breaks(text).split("\n") if (m := find(line))]
+        for name in presets:
+            require(any("[[" + name + "]]" in v for v in values), "unused FileCheck definition")
+        if switches.get("enable-var-scope"):
+            presets = {key: v for key, v in presets.items() if key.startswith("$")}
+        if definitions is not None:
+            definitions.update(presets)
     return ",".join(prefixes) or "CHECK"
 
 
@@ -233,7 +255,7 @@ def check_prefixes(text):
     prefixes = {"CHECK"}
     for run in gisel.runs(text, mir=True, filecheck=True):
         try:
-            prefixes.update(filecheck_prefixes(run).split(","))
+            prefixes.update(filecheck_prefixes(run, discover=True).split(","))
         except ValueError:
             # pipeline reports invalid RUNs separately. Keep valid RUNs usable.
             continue
@@ -296,7 +318,9 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
 
 
 # Only exact nonempty decimal virtual register patterns are interchangeable.
-DIGITS = ("[0-9]+", "[0-9][0-9]*", "[0-9]{1,}", "[[:digit:]]+", "[[:digit:]][[:digit:]]*")
+DECIMAL = ("[0-9]", "[[:digit:]]", "[0123456789]")
+DIGITS = [atom + suffix for atom in DECIMAL for suffix in ("+", "{1,}")]
+DIGITS += [a + b + suffix for a in DECIMAL for b in DECIMAL for suffix in ("*", "{0,}")]
 CAPTURE = re.compile(r"\[\[(\$?[a-zA-Z_][a-zA-Z_0-9]*)(:%(?:" +
                      "|".join(map(re.escape, DIGITS)) + r"))?\]\]")
 
@@ -329,11 +353,11 @@ def mir_instruction(line):
     return code + sep + metadata
 
 
-def expected(lines, prefix, name):
+def expected(lines, prefix, name, *, definitions=None):
     """Accept concrete CHECK/NEXT chains with only SSA-number captures."""
     from cfg import LABEL
 
-    regs = {}
+    regs = dict(definitions or {})
     def capture(m):
         require(not re.match(r"[\w$-]", m.string[m.end():m.end()+1]), "ambiguous capture suffix")
         key = m[1]
@@ -352,7 +376,7 @@ def expected(lines, prefix, name):
             require(line[:m.start()].strip() in (";", "#"), "unsupported FileCheck directive position")
             require(not m["invalid"], "invalid FileCheck directive")
             kind, modifier, value = m["kind"], m["modifier"], m["value"]
-            if kind == "-COUNT-1":
+            if kind and re.fullmatch(r"-COUNT-0*1", kind):
                 kind = None
             if modifier:
                 raise ValueError("unsupported FileCheck modifier " + modifier)
@@ -477,11 +501,11 @@ def amd_bank(before, after):
     return bank
 
 
-def extract(name, lines, prefix, *, arch="", scope=None):
+def extract(name, lines, prefix, *, arch="", scope=None, definitions=None):
     require(lines, "missing SSA body")
     before = canonical_registers([mir_instruction(s) for s in lines if not s.startswith((";", "#"))])
     require(before and before[0].startswith("bb."), "missing input block")
-    after = canonical_registers(expected(lines, prefix, name))
+    after = canonical_registers(expected(lines, prefix, name, definitions=definitions))
     if arch in ("aarch64", "arm64", "aarch64_be", "arm64eb"):
         before, after = (generic_defs(body, "gpr", "[is](?:1|8|16|32|64)") for body in (before, after))
     elif gisel.is_amdgpu(arch) and scope is not None and (bank := amd_bank(before, after)):
@@ -493,12 +517,12 @@ def extract(name, lines, prefix, *, arch="", scope=None):
     return list(normalize(before, global_payload=payload)), list(normalize(after, global_payload=payload))
 
 
-def pipeline(run, text=""):
+def pipeline(run, text="", *, definitions=None):
     # We only read the expectation here. Do not translate pipelines for llc.
     fields = gisel.target_fields(text, indicators=True)
     embedded = fields["triple"].partition("-")[0]
     args = gisel.options(run, mir=True, expectation=True, embedded_arch=embedded)
-    prefix = filecheck_prefixes(run, text or None)
+    prefix = filecheck_prefixes(run, text or None, definitions=definitions)
     command = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
     arch = command.partition("-")[0]
     little_arm = {"arm64", "aarch64"}
@@ -554,24 +578,24 @@ def pipeline(run, text=""):
     return prefix, command or fields["triple"], layout, banked
 
 
-def fpr_slice(name, lines, prefix):
+def fpr_slice(name, lines, prefix, *, definitions=None):
     """Stop before the lane consumers, including any FP operations."""
     from models import neon_operands
-    from selection import definitions, fpr_unmerge
+    from selection import definitions as output_registers, fpr_unmerge
 
     require(lines, "expected legalized, banked SSA input")
     before = [s for s in lines if not s.startswith((";", "#"))]
     require(before and re.fullmatch(r"bb\.\d+:", before[0]) and
             not any(s.startswith("bb.") for s in before[1:]), "expected one basic block")
     src = neon_operands(before[1:])
-    dst = expected(lines, prefix, name)[1:]
+    dst = expected(lines, prefix, name, definitions=definitions)[1:]
     require(len(src) >= 3 and " = G_UNMERGE_VALUES " in src[2], "expected FPR unmerge")
     names = [r.partition(":")[0] for r in src[2].partition(" = ")[0].split(", ")]
     first = next((i for i, s in enumerate(dst) if re.search(r":fpr(?:8|16) = COPY ", s)), None)
     require(first is not None, "missing low lane copy")
     end = first + len(names)
     require(fpr_unmerge(src[:3], dst[:end]), "unmatched FPR lane extraction")
-    outputs = definitions(dst[:end])[-len(names):]
+    outputs = output_registers(dst[:end])[-len(names):]
 
     # Bind output order to uses even when FileCheck renames every virtual register.
     def uses(tail, regs):
@@ -667,7 +691,8 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                     live_checks.diagnostic_test(report, result, path)
                 yield result
                 continue
-            prefix, triple, layout, banked = pipeline(command, text)
+            definitions = {}
+            prefix, triple, layout, banked = pipeline(command, text, definitions=definitions)
             if docs is None:
                 docs = list(gisel.mir_documents(enumerate(source, 1)))
             unsupported = unsupported_checks(source, docs, prefix)
@@ -697,14 +722,14 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                 sliced = banked
                 scope = {}
                 if banked and arch in ("aarch64", "arm64") and any(":fpr(" in s for s in lines or []):
-                    rewrite, boundary = fpr_slice(name, lines, prefix)
+                    rewrite, boundary = fpr_slice(name, lines, prefix, definitions=definitions)
                 else:
                     if banked:
                         require(lines, "expected banked SSA input")
                         left = [s for s in lines if not s.startswith((";", "#"))]
-                        right = expected(lines, prefix, name)
+                        right = expected(lines, prefix, name, definitions=definitions)
                     else:
-                        left, right = extract(name, lines, prefix, arch=arch, scope=scope)
+                        left, right = extract(name, lines, prefix, arch=arch, scope=scope, definitions=definitions)
                     if not banked:
                         bodies[name] = left
                     if not banked and gisel.is_amdgpu(arch) and any(" x p1>" in s for s in left):

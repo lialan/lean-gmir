@@ -191,3 +191,116 @@ class PassDiscovery(unittest.TestCase):
         for args, text in ((["-mtriple=riscv64"], ""), ([], 'target triple = "amdgcn"')):
             with self.assertRaises(ValueError):
                 gisel.cuts(args + ["-stop-after=aarch64-prelegalizer-combiner"], text)
+
+
+class CheckOptions(unittest.TestCase):
+    source = test_pr_infra.MirSyntax.source
+
+    def run_check(self, flag, source=None):
+        text = (source or self.source).replace("FileCheck %s", "FileCheck %s " + flag)
+        return test_pr_infra.analyze(text)[0]
+
+    def option(self, *flags):
+        for flag in flags:
+            self.assertEqual(self.run_check(flag)["functions"], test_pr_infra.analyze(self.source)[0]["functions"])
+            for bad in (flag + " " + flag, flag.split("=")[0].split()[0] + "=garbage"):
+                self.assertEqual(self.run_check(bad)["status"], "UNSUPPORTED")
+
+    def test_p1075_color(self):
+        self.option("--color", "-color=false")
+
+    def test_p1076_dump_context(self):
+        self.option("--dump-input-context=0", "-dump-input-context 80")
+        for n in ("-1", "4294967296"):
+            self.assertEqual(self.run_check("--dump-input-context=" + n)["status"], "UNSUPPORTED")
+
+    def test_p1077_dump_filter(self):
+        for mode in ("annotation", "annotation-full", "error", "all"):
+            self.option("--dump-input-filter=" + mode)
+
+    def test_p1078_separated_dump_mode(self):
+        self.option("--dump-input always", "-dump-input fail")
+
+    def test_p1079_verbose(self):
+        self.option("-v")
+
+    def test_p1080_verbose_patterns(self):
+        self.option("-vv", "--vv")
+
+    def test_p1081_dag_toggle(self):
+        self.option("--allow-deprecated-dag-overlap")
+        bad = self.source.replace("CHECK-NEXT: RET", "CHECK-DAG: RET")
+        self.assertEqual(self.run_check("--allow-deprecated-dag-overlap", bad)["functions"]["identity"]["status"],
+                         "UNSUPPORTED")
+
+    def disabled(self, name):
+        self.option(name + "=false")
+        for flag in (name, name + "=true"):
+            self.assertEqual(self.run_check(flag)["status"], "UNSUPPORTED")
+
+    def test_p1082_default_whitespace(self):
+        self.disabled("--strict-whitespace")
+
+    def test_p1083_default_line_mode(self):
+        self.disabled("--match-full-lines")
+
+    def test_p1084_default_case(self):
+        self.disabled("--ignore-case")
+
+    def test_p1085_zero_padded_count(self):
+        for digits in ("01", "001"):
+            test_pr_infra.MirSyntax.same(self, "CHECK: liveins", f"CHECK-COUNT-{digits}: liveins")
+        test_pr_infra.MirSyntax.reject(self, "CHECK: liveins", "CHECK-COUNT-02: liveins")
+
+    def test_p1086_decimal_class(self):
+        test_pr_infra.MirSyntax.same(self, "%[0-9]+", "%[0123456789]+")
+        test_pr_infra.MirSyntax.reject(self, "%[0-9]+", "%[123456789]+")
+
+    def test_p1087_posix_count(self):
+        test_pr_infra.MirSyntax.same(self, "%[0-9]+", "%[[:digit:]]{1,}")
+        test_pr_infra.MirSyntax.reject(self, "%[0-9]+", "%[[:digit:]]{0,}")
+
+    def test_p1088_mixed_repetition(self):
+        for pattern in ("%[0-9][[:digit:]]*", "%[[:digit:]][0-9]*", "%[0-9][0-9]{0,}"):
+            test_pr_infra.MirSyntax.same(self, "%[0-9]+", pattern)
+        test_pr_infra.MirSyntax.reject(self, "%[0-9]+", "%[0-9]*[0-9]*")
+
+    def preset(self, key, value, token, flags=""):
+        text = self.source.replace(token, token.replace(value, "[[" + key + "]]"))
+        option = f"-D{key}={value}"
+        result = self.run_check(option + " " + flags, text)
+        self.assertEqual(result["functions"], test_pr_infra.analyze(self.source)[0]["functions"])
+        self.assertEqual(self.run_check(option + " " + option, text)["status"], "UNSUPPORTED")
+
+    def test_p1089_literal_register_variable(self):
+        self.preset("W", "w0", "CHECK: liveins: $w0")
+
+    def test_p1090_scoped_global(self):
+        self.preset("$REG", "w0", "CHECK: liveins: $w0", "--enable-var-scope")
+        text = self.source.replace("CHECK: liveins: $w0", "CHECK: liveins: $[[REG]]")
+        row = self.run_check("-DREG=w0 --enable-var-scope", text)
+        self.assertTrue(row.get("status") == "UNSUPPORTED" or
+                        row["functions"]["identity"]["status"] == "UNSUPPORTED")
+
+    def test_p1091_register_class(self):
+        self.preset("RC", "_", "]]:_(i32)")
+
+    def test_p1092_definitions_per_run(self):
+        text = self.source.replace("CHECK: liveins: $w0", "CHECK: liveins: $[[REG]]")
+        line, body = text.split("\n", 1)
+        rows = test_pr_infra.analyze(line + " -DREG=w0\n" + line + "\n" + body)
+        self.assertEqual([r["functions"]["identity"]["status"] for r in rows],
+                         ["NO_GMIR_CHANGE", "UNSUPPORTED"])
+
+    def test_p1093_capture_conflict(self):
+        text = self.source.replace("CHECK: liveins: $w0", "CHECK: liveins: $[[COPY]]")
+        row = self.run_check("-DCOPY=w0", text)
+        self.assertIn("redefined", row["functions"]["identity"]["reason"])
+
+    def test_p1094_multiple_definitions(self):
+        text = self.source.replace("CHECK: liveins: $w0", "CHECK: liveins: $[[REG]]")
+        text = text.replace("]]:_(i32)", "]]:[[RC]](i32)")
+        result = self.run_check("-DREG=w0 -DRC=_", text)
+        self.assertEqual(result["functions"]["identity"]["status"], "NO_GMIR_CHANGE")
+        for value in ("%check1", "{{.*}}", "w0,w1", "[[A]]"):
+            self.assertEqual(self.run_check("-DREG=" + value, text)["status"], "UNSUPPORTED")
