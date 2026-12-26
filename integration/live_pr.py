@@ -986,7 +986,7 @@ def collect(report):
         if "status" in run:
             cases.append((source, run))
         for fn in run.get("functions", {}).values():
-            cases.append((source, fn))
+            cases.append((fn.get("source", source), fn))
             if "inputToNew" in fn.get("compilerComparison", {}):
                 cases.append(("MIR input vs patched llc", fn["compilerComparison"]["inputToNew"]))
             elif "status" in fn.get("compilerComparison", {}):

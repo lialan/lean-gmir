@@ -738,7 +738,7 @@ def pointer_payload(left, right, layout):
                           "same source bytes, poison per pointer lane and defined pointer additions"))
 
 
-def contraction_signs(left, right):
+def contraction_signs(left, right, *, promoted=None):
     """Compare the two signs at a finite contracted product/addend boundary."""
     # Bind the product to the actual producer, not just to any earlier FMUL.
     def match(lines, pattern):
@@ -747,13 +747,21 @@ def contraction_signs(left, right):
         return hits[0]
 
     reg = REGISTER
-    i, mul = match(left, rf"({reg}):_\((f16|bf16|f32|f64)\) = contract G_FMUL ({reg}), ({reg})")
+    # FMAD rounds the multiply separately. Only a fused FMA needs both permissions.
+    mad = any(" G_FMAD " in line for line in right)
+    flag = "(?:contract )?" if mad else "contract "
+    i, mul = match(left, rf"({reg}):_\((f16|bf16|f32|f64)\) = {flag}G_FMUL ({reg}), ({reg})")
     product, ty, a, b = mul.groups()
     j, absolute = match(left, rf"({reg}):_\({ty}\) = G_FABS {product}")
-    k, add = match(left, rf"({reg}):_\({ty}\) = contract G_(FADD|FSUB) ({reg}), ({reg})")
-    require(i < j and j + 1 == k and (add[3], add[4]).count(absolute[1]) == 1, "unrelated addend")
+    k, add = match(left, rf"({reg}):_\({ty}\) = {flag}G_(FADD|FSUB) ({reg}), ({reg})")
+    require(i < j and k in (j + 1, j + 2) and (add[3], add[4]).count(absolute[1]) == 1, "unrelated addend")
     first = add[3] == absolute[1]
     c = add[4] if first else add[3]
+    negated = k == j + 2
+    if negated:
+        neg = re.fullmatch(rf"{c}:_\({ty}\) = G_FNEG ({reg})", left[j+1])
+        require(neg and add[2] == "FADD", "expected negated addend")
+        c = neg[1]
     require(len({a, b, c, product, absolute[1], add[1]}) == 6, "aliasing contraction inputs")
     # Physical inputs, conversion to the three scalar operands and any retained
     # store of the multiply must agree. Only the two signs below are observed.
@@ -767,20 +775,29 @@ def contraction_signs(left, right):
         prefix = left[:j]
     require(right[:len(prefix)] == prefix, "different input producers")
     last, fma = match(right, rf"({reg}):_\({ty}\) = (?:contract )?G_(FMA|FMAD) ({reg}), ({reg}), ({reg})")
+    require(mad == (fma[2] == "FMAD"), "mixed multiply-add kinds")
     require(last > len(prefix) and k + 1 < len(left), "missing contraction or consumer")
     def suffix(lines, pos, name):
         tail = lines[pos+1:]
         token = re.compile(re.escape(name) + r"(?!\w)")
         require(tail and token.search(tail[0]) and tail[-1].startswith("SI_RETURN "), "unobserved result")
         return [token.sub("%result", s) for s in tail]
-    require(suffix(left, k, add[1]) == suffix(right, last, fma[1]), "different result consumers")
+    if promoted:
+        require(ty == "bf16" and fma[2] == "FMA", "unexpected promoted type")
+        suffix(left, k, add[1])
+        suffix(right, last, fma[1])
+    else:
+        require(suffix(left, k, add[1]) == suffix(right, last, fma[1]), "different result consumers")
 
     def unary(result, source, negate):
         return f"{result}:_(i1) = " + ("G_XOR " + source + ", i1 1" if negate else "G_AND " + source + ", i1 0")
 
     before = ["%mul:_(i1) = G_XOR %x, %y", unary("%abs", "%mul", False)]
     acc, term = "%z", "%abs"
-    if add[2] == "FSUB":
+    if negated:
+        before.append(unary("%minus", acc, True))
+        acc = "%minus"
+    elif add[2] == "FSUB":
         before.append(unary("%minus", acc if first else term, True))
         if first:
             acc = "%minus"
@@ -801,6 +818,91 @@ def contraction_signs(left, right):
     require({x[0], y[0]} == {a, b} and z[0] == c, "changed FMA operands")
     after.extend([f"%mul:_(i1) = G_XOR {x[1]}, {y[1]}", "ret %mul, " + z[1]])
     return ("\n".join(["inputs %x:_(i1), %y:_(i1), %z:_(i1)", *before, "=>", *after, ""]),
-            dict(scope="finite product and addend signs only, assuming permitted contraction",
+            dict(scope="finite product and addend signs only" + ("" if mad else ", assuming permitted contraction"),
+                 promotion=promoted, negatedAddend=negated,
                  excludes="rounding, exceptional values, numerical equality and memory effects",
                  format=ty, source=add[2], target=fma[2]))
+
+
+def bf16_fma_signs(before, after):
+    """Match scalar BF16 before legalization to the inputs of a promoted or packed FMA."""
+    reg = REGISTER
+    # Permit a direct truncation and the equivalent truncation plus bitcast.
+    def inputs(lines, shared=None):
+        require(len(lines) > 2 and lines[0].startswith("bb.") and lines[1].startswith("liveins:"),
+                "expected a BF16 entry block")
+        i, canonical, sources, raw = 2, list(lines[:2]), set(), {}
+        while i < len(lines) and (load := re.fullmatch(rf"({reg}):_\(i32\) = COPY (\$vgpr\d+)", lines[i])):
+            require(i + 1 < len(lines) and load[2] not in sources, "invalid BF16 input")
+            sources.add(load[2])
+            trunc = re.fullmatch(rf"({reg}):_\((i16|bf16)\) = G_TRUNC {load[1]}\(i32\)", lines[i+1])
+            if not trunc and shared:
+                # A promoted addend can be shifted directly from its physical copy.
+                alias = next((s for s in shared[2:] if s.endswith(" = COPY " + load[2])), None)
+                require(alias, "unmatched BF16 input")
+                raw[load[1]] = ("low", alias.split(":")[0])
+                canonical.append(alias)
+                i += 1
+                continue
+            require(trunc, "missing low half")
+            name = trunc[1]
+            i += 2
+            if trunc[2] == "i16":
+                cast = i < len(lines) and re.fullmatch(rf"({reg}):_\(bf16\) = G_BITCAST {name}\(i16\)", lines[i])
+                require(cast, "expected BF16 bitcast")
+                name = cast[1]
+                i += 1
+            raw[load[1]] = ("low", name)
+            canonical.append(f"{name}:_(bf16) = COPY {load[2]}")
+        require(len(sources) == 3 and len(raw) == 3, "expected three BF16 inputs")
+        return canonical, lines[i:], raw
+
+    prefix, left, _ = inputs(before)
+    other, right, raw = inputs(after, prefix)
+    require(prefix == other, "different BF16 live-ins")
+    # Values carry the BF16 SSA register whose sign is observed. An extension
+    # alone does not establish the sign of an f32. Require a shift by 16.
+    tags, signs = dict(raw), []
+    for line in prefix[2:]:
+        name = line.split(":")[0]
+        if any(s.startswith(name + ":_(bf16) = ") for s in after[:len(after)-len(right)]):
+            require(name not in tags, "duplicate BF16 input")
+            tags[name] = ("bf16", name)
+    for i, line in enumerate(right):
+        m = re.fullmatch(rf"({reg}):_\((bf16|i16|i32|f32|<2 x bf16>)\) = (.+)", line)
+        require(m and m[1] not in tags, "invalid BF16 producer")
+        dst, ty, rhs = m.groups()
+        if fma := re.fullmatch(rf"contract G_FMA ({reg}), ({reg}), ({reg})", rhs):
+            require(ty in ("f32", "<2 x bf16>") and all(tags.get(x, (None,))[0] == ty for x in fma.groups()),
+                    "bad promoted FMA inputs")
+            args = ", ".join(tags[x][1] for x in fma.groups())
+            projected = f"{dst}:_(bf16) = contract G_FMA {args}"
+            return contraction_signs(prefix + left, prefix + signs + [projected] + right[i+1:],
+                                     promoted="f32" if ty == "f32" else "packed BF16 lane zero")
+        if ty == "i32" and rhs == "G_CONSTANT i32 16":
+            tag = ("shift16", None)
+        elif ty == "bf16" and rhs == "G_IMPLICIT_DEF":
+            tag = ("undef", None)
+        elif ty == "bf16" and (op := re.fullmatch(rf"G_(?:FABS|FNEG) ({reg})", rhs)):
+            require(tags.get(op[1], (None,))[0] == "bf16", "unknown BF16 sign")
+            signs.append(line)
+            tag = ("bf16", dst)
+        elif ty == "<2 x bf16>" and (op := re.fullmatch(rf"G_BUILD_VECTOR ({reg})\(bf16\), ({reg})\(bf16\)", rhs)):
+            require(tags.get(op[1], (None,))[0] == "bf16" and tags.get(op[2]) == ("undef", None), "wrong BF16 lane")
+            tag = (ty, op[1])
+        elif ty == "i32" and (op := re.fullmatch(rf"G_SHL ({reg}), ({reg})\(i32\)", rhs)):
+            require(tags.get(op[2]) == ("shift16", None), "invalid BF16 shift")
+            require(tags.get(op[1], (None,))[0] == "low", "missing low bits")
+            tag = ("high", tags[op[1]][1])
+        elif op := re.fullmatch(rf"(G_BITCAST|G_ANYEXT) ({reg})\((i16|i32|bf16)\)", rhs):
+            casts = {("i16", "G_BITCAST", "bf16"): ("bf16", "i16"),
+                     ("i32", "G_ANYEXT", "bf16"): ("bf16", "low"),
+                     ("i32", "G_ANYEXT", "i16"): ("i16", "low"),
+                     ("f32", "G_BITCAST", "i32"): ("high", "f32")}
+            shape = casts.get((ty, op[1], op[3]))
+            require(shape and tags.get(op[2], (None,))[0] == shape[0], "invalid BF16 cast")
+            tag = (shape[1], tags[op[2]][1])
+        else:
+            raise ValueError("unknown BF16 sign producer")
+        tags[dst] = tag
+    raise ValueError("missing BF16 FMA")

@@ -190,6 +190,50 @@ class Slices(unittest.TestCase):
             with self.assertRaises(ValueError):
                 live_slices.contraction_signs(source, new)
 
+    def test_fmad_and_negated_addend(self):
+        pre = ["bb.0:", "%x:_(f64) = COPY $vgpr0_vgpr1", "%y:_(f64) = COPY $vgpr2_vgpr3",
+               "%z:_(f64) = COPY $vgpr4_vgpr5"]
+        post = ["$vgpr0_vgpr1 = COPY %r(f64)", "SI_RETURN implicit $vgpr0_vgpr1"]
+        old = pre + ["%m:_(f64) = G_FMUL %x, %y", "%a:_(f64) = G_FABS %m",
+                     "%n:_(f64) = G_FNEG %z", "%r:_(f64) = G_FADD %a, %n"] + post
+        new = pre + ["%a:_(f64) = G_FABS %x", "%b:_(f64) = G_FABS %y", "%c:_(f64) = G_FNEG %z",
+                     "%r:_(f64) = G_FMAD %a, %b, %c"] + post
+        text, boundary = live_slices.contraction_signs(old, new)
+        self.assertTrue(boundary["negatedAddend"])
+        self.assertIn("ret %abs, %minus", text)
+        mir.read_rewrite(text)
+        with self.assertRaises(ValueError):
+            live_slices.contraction_signs(old, [s.replace("FMAD", "FMA") for s in new])
+
+    def test_bf16_sign_promotion(self):
+        pre = ["bb.0:", "liveins: $vgpr0, $vgpr1, $vgpr2"]
+        for i in range(3):
+            pre += [f"%r{i}:_(i32) = COPY $vgpr{i}", f"%{i}:_(bf16) = G_TRUNC %r{i}(i32)"]
+        post = ["%out:_(i32) = G_ANYEXT %r(bf16)", "$vgpr0 = COPY %out(i32)", "SI_RETURN implicit $vgpr0"]
+        old = pre + ["%m:_(bf16) = contract G_FMUL %0, %1", "%a:_(bf16) = G_FABS %m",
+                     "%r:_(bf16) = contract G_FADD %a, %2"] + post
+        signs = ["%a:_(bf16) = G_FABS %0", "%b:_(bf16) = G_FABS %1"]
+        wide = pre[:-1] + signs + ["%shift:_(i32) = G_CONSTANT i32 16"]
+        for src in ("a", "b"):
+            wide += [f"%e{src}:_(i32) = G_ANYEXT %{src}(bf16)",
+                     f"%s{src}:_(i32) = G_SHL %e{src}, %shift(i32)",
+                     f"%p{src}:_(f32) = G_BITCAST %s{src}(i32)"]
+        wide += ["%sc:_(i32) = G_SHL %r2, %shift(i32)", "%pc:_(f32) = G_BITCAST %sc(i32)",
+                 "%sum:_(f32) = contract G_FMA %pa, %pb, %pc", "%r:_(bf16) = G_FPTRUNC %sum(f32)"] + post
+        packed = pre + signs + ["%u:_(bf16) = G_IMPLICIT_DEF"]
+        for src in ("a", "b", "2"):
+            packed.append(f"%p{src}:_(<2 x bf16>) = G_BUILD_VECTOR %{src}(bf16), %u(bf16)")
+        packed += ["%sum:_(<2 x bf16>) = contract G_FMA %pa, %pb, %p2",
+                   "%r:_(bf16), %hi:_(bf16) = G_UNMERGE_VALUES %sum(<2 x bf16>)"] + post
+        wide_text, boundary = live_slices.bf16_fma_signs(old, wide)
+        self.assertEqual(boundary["promotion"], "f32")
+        self.assertEqual(wide_text, live_slices.bf16_fma_signs(old, packed)[0])
+        for bad in ([s.replace("i32 16", "i32 15") for s in wide],
+                    [s.replace("%r2, %shift", "%r1, %shift") for s in wide],
+                    [s.replace("%b(bf16), %u", "%u(bf16), %b") for s in packed]):
+            with self.assertRaises(ValueError):
+                live_slices.bf16_fma_signs(old, bad)
+
     def test_vector_round_trip(self):
         from families import fields
         text = """inputs %p:_(<8 x i64>)

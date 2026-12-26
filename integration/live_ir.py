@@ -9,7 +9,7 @@ import subprocess
 import compilers
 import gisel
 from ir import header, source_tokens
-from live_slices import call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
+from live_slices import bf16_fma_signs, call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of
 from worker import require
@@ -324,7 +324,7 @@ def compare_function(definition, old, new, directory, target):
     triple = target["triple"]
     arch = triple.partition("-")[0]
     if (old and new and old != new and gisel.is_amdgpu(arch)
-            and any("contract G_FMUL " in line for line in old)
+            and any(" G_FMUL " in line for line in old)
             and any("G_FMA " in line or "G_FMAD " in line for line in new)):
         try:
             text, boundary = contraction_signs(old, new)
@@ -454,6 +454,21 @@ def compare(run, path, flags, cut, names, binaries, report):
             continue
         old, new = (sides[k].get(name) for k in ("main", "patchedTree"))
         row = compare_function(definition, old, new, path.parent, b)
+        if (cut == "amdgpu-reg-bank-select" and old and new and row["status"] == "UNSUPPORTED"
+                and any("_(bf16) = G_FABS " in line for line in new)
+                and any("contract G_FMA " in line for line in new)):
+            # A legalized BF16 product may already be a rounding DAG. Expose
+            # an alternate boundary and keep the same-cut failure visible.
+            def signs(before):
+                text, boundary = bf16_fma_signs(before, new)
+                return dict(status="SLICE_PENDING", obligation=text, boundary=boundary)
+
+            alternate = auxiliary("main", "legalizer", "mainPreLegalizer", name,
+                                  "main before legalizer vs patched before register bank selection", signs)
+            if alternate["status"] == "SLICE_PENDING":
+                row = dict(alternate, sameCut=row)
+            else:
+                row["reference"] = alternate
         run["functions"][name] = row
         if not new:
             if name not in sides["patchedTree"]:

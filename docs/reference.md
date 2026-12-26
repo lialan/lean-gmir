@@ -1170,8 +1170,14 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   slice checks only the bits passed in `$x10` given the same frame address.
   For scalar AMDGPU `fabs(fmul)` contracted into FMA or FMAD, a slice
   checks the finite product and addend signs, including both subtraction
-  orders. It assumes contraction is permitted. It excludes rounding,
-  exceptions, the numerical result, and memory effects.
+  orders. FMA requires contract on both original arithmetic operations.
+  FMAD rounds the product separately. An expanded BF16 multiply may
+  require an earlier source boundary. In that case the report keeps the
+  unsupported same-cut comparison in `sameCut` and identifies the source
+  as main before legalization. The projection follows the low lane of
+  a packed pair or the BF16 sign bit shifted into the f32 sign position.
+  These slices exclude rounding, exceptions, the numerical result and
+  memory effects.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
   stores compare lane order with the IRTranslator output on each revision.
