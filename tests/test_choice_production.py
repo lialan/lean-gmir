@@ -22,6 +22,7 @@ from region_core.canon import RegionError, digest
 from slots import each, slot
 from test_flags import AXIOMS, environment, gmir, replay
 from test_region_replay import edit, reseal
+from test_preisel import preisel
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 LLC = fx.LLC
@@ -58,6 +59,21 @@ def run_texts(here, texts):
 
 
 class ExtractPlan(unittest.TestCase):
+    def test_masked_choices(self):
+        # Two independent ANYEXTs supply the upper halves of the target lanes.
+        name = "test_zext_trunc_v2s32_to_v2s16_to_v2s64"
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+                   r["path"].endswith("artifact-combiner-zext.mir"))
+        old, new = [preisel.split(record[side]["text"])[name] for side in preisel.SIDES]
+        lost = new.replace("G_CONSTANT i64 65535", "G_CONSTANT i64 65534")
+        self.assertNotEqual(lost, new)
+        for target, expected in ((new, PROVED), (lost, REFUTED)):
+            with self.subTest(expected), tempfile.TemporaryDirectory() as tmp:
+                rows, (answer,) = run_texts(Path(tmp) / "masked", [old, target])
+                self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", expected))
+                self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", expected))
+
     def test_observed_high_bits(self):
         header = ["%x:_(i32) = COPY $vgpr0", "%lo:_(i31) = G_EXTRACT %x(i32), 0"]
         choose = "%a:_(i32) = G_ANYEXT %lo(i31)"

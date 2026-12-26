@@ -1,6 +1,8 @@
 """Generate kernel-checked proofs of per-bit equalities and poison conditions."""
 import re
 
+from family import atoms
+
 
 def scalar_candidate(dag, layout):
     if layout and (
@@ -10,9 +12,19 @@ def scalar_candidate(dag, layout):
         return False
     widths = dag["inputs"]
     if dag["guard"] != ["true"]:
-        if not widths or dag["guard"] != ["defined", widths[-1], len(widths) - 1]:
+        guards = [g for g, _ in atoms(dag["guard"])]
+        if not widths or any(g[0] != "defined" for g in guards):
             return False
-        widths = widths[:-1]
+        if len(guards) == 1:
+            if guards[0] != ["defined", widths[-1], len(widths) - 1]:
+                return False
+            widths = widths[:-1]
+        else:
+            # Only the unguarded reads introduce poison branches.
+            choices = {g[2] for g in guards}
+            free = len(widths) - len(choices)
+            return (len(guards) <= 4 and 1 <= free <= 4 and
+                    len(dag["outputs"]) * 2**free <= 64)
     return 1 <= len(widths) <= 4
 
 
@@ -59,17 +71,22 @@ def narrow_shift(width, word, extended, left):
 
 
 def theorem(dag):
-    widths = dag["inputs"][:]
     guard = dag["guard"]
     defined = guard != ["true"]
     intro = ""
+    choices = {}
     if defined:
-        width = widths.pop()
-        intro = f"""
-  simp only [rewrite, Guard.holds] at hg
-  cases choice : e.read {width} {len(widths)}
-  case poison => simp [choice] at hg"""
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(widths))
+        intro = "\n  simp only [rewrite, Guard.holds] at hg"
+        for (_, width, i), _ in atoms(guard):
+            if i in choices:
+                continue
+            name = choices[i] = "choice" if guard[0] == "defined" else f"choice{i}"
+            intro += f"""
+  cases {name} : e.read {width} {i}
+  case poison => simp [{name}] at hg"""
+    reads = [(i, w) for i, w in enumerate(dag["inputs"]) if i not in choices]
+    widths = [w for _, w in reads]
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in reads)
     # Simplification may truncate a literal before the bitwise proof.
     sizes = {w for _, ws, _ in dag["nodes"] for w in ws if w > 1}
     literals = {int(a[2], 16) for _, _, args in dag["nodes"] for a in args if a[0] == "lit"}
@@ -121,7 +138,7 @@ theorem verified : rewrite.Valid := by
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with {" | ".join(["rfl"] * len(dag["outputs"]))}
   all_goals
-    simp only [Expr.eval, Pieces.eval, Op.eval{", choice" if defined else ""}]
+    simp only [Expr.eval, Pieces.eval, Op.eval{"".join(", " + name for name in choices.values())}]
     {cases} <;>
       simp [bitField, rotate, orcVal, extractBits, insertBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
 '''
