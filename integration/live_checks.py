@@ -48,7 +48,7 @@ def link_reports(reports):
                 comparison = fn.get("compilerComparison", {})
                 rows = {"function": fn}
                 rows.update((k, comparison[k]) for k in ("inputToOld", "inputToNew", "oldToNew") if k in comparison)
-                rows.update((k, fn[k]) for k in ("reference", "mainStore", "patchedTreeStore", "isolatedLegalizer") if k in fn)
+                rows.update((k, fn[k]) for k in ("reference", "selection", "mainStore", "patchedTreeStore", "isolatedLegalizer") if k in fn)
                 for comparison_name, row in rows.items():
                     for direction in ("forward", "reverse"):
                         answer = row.get(direction, {})
@@ -322,7 +322,8 @@ def compare_outputs(report, run, path, text, bodies, compare):
                ("-" + t.lstrip("-") == key and tokens[i+1:i+2] == [value])
                for i, t in enumerate(tokens)):
         return
-    if arch not in ("aarch64", "arm64") or stage.split("=")[1] not in {
+    little = arch in ("aarch64", "arm64")
+    if (not little and arch not in ("aarch64_be", "arm64eb")) or stage.split("=")[1] not in {
             "aarch64-postlegalizer-combiner", "aarch64-prelegalizer-combiner"}:
         return
     if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
@@ -342,8 +343,9 @@ def compare_outputs(report, run, path, text, bodies, compare):
             info, outputs[side] = dict(error=str(exc)), {}
         if "error" not in info:
             try:
-                require(info["triple"].partition("-")[0] in ("arm64", "aarch64"), "unexpected MIR target")
-                require(gisel.byte_order(info["layout"]) is True, "expected little-endian AArch64")
+                family = ("arm64", "aarch64") if little else ("arm64eb", "aarch64_be")
+                require(info["triple"].partition("-")[0] in family, "unexpected MIR target")
+                require(gisel.byte_order(info["layout"]) is little, "conflicting AArch64 byte order")
                 gisel.check_p0_layout(info["layout"])
                 require(not embedded or embedded == info["layout"], "inconsistent fixture and compiler layouts")
             except ValueError as exc:

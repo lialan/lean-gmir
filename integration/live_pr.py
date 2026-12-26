@@ -18,6 +18,7 @@ import float_env
 import live_ir
 import live_checks
 import live_slices
+import target_slices
 import reduction_slice
 from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_bound, vscale_values
 from mir import REGISTER, TYPE, bindings, shape
@@ -728,6 +729,12 @@ def extract(name, lines, prefix, *, arch="", scope=None, definitions=None):
     return a, b
 
 
+def msa_enabled(args):
+    features = [x for opt in args if opt.startswith("-mattr=") for x in opt[7:].split(",")]
+    return ([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r5"] and
+            {x.removeprefix("+") for x in features} == {"msa", "fp64", "nan2008"})
+
+
 def pipeline(run, text="", *, definitions=None):
     # We only read the expectation here. Do not translate pipelines for llc.
     fields = gisel.target_fields(text, indicators=True)
@@ -740,7 +747,8 @@ def pipeline(run, text="", *, definitions=None):
     big_arm = {"arm64eb", "aarch64_be"}
     machine = arch or embedded
     if embedded and arch:
-        require(embedded == arch or {arch, embedded} in (little_arm, big_arm),
+        require(embedded == arch or {arch, embedded} in (little_arm, big_arm) or
+                (not fields["layout"] and embedded in little_arm and arch in big_arm),
                 "conflicting target architectures")
         for index, (left, right) in enumerate(zip(command.split("-"), fields["triple"].split("-"))):
             if index == 0 or left in ("", "unknown") or right in ("", "unknown") or left == right:
@@ -785,7 +793,8 @@ def pipeline(run, text="", *, definitions=None):
         require(command, "expected one target triple")
         if arch in ("mips", "mipsel"):
             cpu = [x for x in args if x.startswith(("-mcpu=", "-mattr="))]
-            require(cpu in (["-mcpu=mips32r2"], ["-mattr=+mips32r2"]), "expected MIPS32r2")
+            require(cpu in (["-mcpu=mips32r2"], ["-mattr=+mips32r2"]) or msa_enabled(args),
+                    "expected MIPS32r2 or MIPS32r5 with MSA")
         elif not gisel.is_amdgpu(arch):
             require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
             require(not any("-neon" in x[7:].split(",") for x in args if x.startswith("-mattr=")), "NEON disabled")
@@ -872,6 +881,29 @@ def unsupported_checks(source, docs, prefix):
     return unsupported
 
 
+def load_spelling(body):
+    """Ignore virtual names, redundant operand types and default load alignment."""
+    names, types = {}, {}
+
+    def rename(match):
+        return "%" + str(names.setdefault(match[0], len(names)))
+
+    def line_key(line):
+        code, sep, memory = line.partition(" :: ")
+        if m := re.fullmatch(rf"({REGISTER}):_\(([si]\d+)\) = .+", code):
+            types[m[1]] = m[2]
+        if m := re.fullmatch(rf"(.+ = G_ANYEXT )({REGISTER})\(([si]\d+)\)", code):
+            if types.get(m[2]) == m[3]:
+                code = m[1] + m[2]
+        if m := re.fullmatch(r"\(load \(([si])(\d{1,2})\), align (\d+)\)", memory):
+            size = (int(m[2]) + 7) // 8
+            if size and int(m[3]) == 1 << (size - 1).bit_length():
+                memory = f"(load ({m[1]}{m[2]}))"
+        return re.sub(rf"{REGISTER}(?![\w.])", rename, code) + sep + memory
+
+    return [line_key(s) for s in body]
+
+
 def local_comparison(left, right, directory, cache, layout, triple, *, expectation=False):
     if layout and left != right:
         order = gisel.byte_order(layout)
@@ -887,6 +919,9 @@ def local_comparison(left, right, directory, cache, layout, triple, *, expectati
             return dict(status="UNSUPPORTED", reason=str(exc))
     if left and left == right:
         return dict(status="NO_GMIR_CHANGE")
+    if left and right and gisel.is_amdgpu(triple.partition("-")[0]):
+        if branch := target_slices.inverted_branch(left, right):
+            return branch
     if (left and right and triple.partition("-")[0] in ("arm64", "aarch64")
             and any(" = G_UNMERGE_VALUES " in s for s in left + right)
             and all(any(" = G_FADD " in s for s in body) for body in (left, right))):
@@ -895,6 +930,29 @@ def local_comparison(left, right, directory, cache, layout, triple, *, expectati
             return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
         except ValueError as exc:
             return dict(status="UNSUPPORTED", reason=str(exc))
+
+    if (left and right and triple.partition("-")[0] in ("aarch64", "arm64")
+            and any(" x p0>" in line for line in left)):
+        if view := target_slices.pointer_projection(left, right):
+            a, b, scope = view
+            row = gisel.compare(a, b, directory, cache, False, layout,
+                                fixture=True, triple=triple, forward=True)
+            if row["status"] == "PENDING":
+                row["status"] = "SLICE_PENDING"
+                row["boundary"]["scope"] = scope
+                return row
+
+    if (left and right and triple.partition("-")[0] in ("aarch64", "arm64", "aarch64_be", "arm64eb")
+            and any("LOAD " in line for line in left) and layout[:1] in ("e", "E")):
+        if load_spelling(left) == load_spelling(right):
+            return dict(status="NO_GMIR_CHANGE")
+        try:
+            gisel.check_p0_layout(layout)
+            return target_slices.comparison("narrow " + ("LE" if layout[0] == "e" else "BE"), left, right,
+                "loaded low bits, byte interval and optional truncating store",
+                "defined source access, same memory, integral pointers, unspecified extension bits excluded")
+        except ValueError:
+            pass
 
     def compare():
         return gisel.compare(left, right, directory, cache, False, layout,
@@ -919,6 +977,11 @@ def local_comparison(left, right, directory, cache, layout, triple, *, expectati
         except ValueError as exc:
             return dict(status="UNSUPPORTED", reason=str(exc))
     result = compare()
+    if (result["status"] == "UNSUPPORTED" and left and right and
+            triple.partition("-")[0] in ("arm64", "aarch64") and
+            left == [re.sub(rf"^({REGISTER}):gpr(?=\(i(?:1|32)\) = (?:COPY|G_TRUNC) )", r"\1:_", s)
+                     for s in right]):
+        return dict(status="NO_GMIR_CHANGE", reason="only GPR annotations changed")
     if result["status"] == "PENDING" and gisel.is_amdgpu(triple.partition("-")[0]) and "G_INTTOPTR" in result["obligation"]:
         live_slices.integral_round_trip(result, layout)
     if result["status"] == "PENDING" and triple.partition("-")[0] in ("aarch64", "arm64"):
@@ -1056,9 +1119,14 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                         sliced = True
                     elif banked and arch in ("mips", "mipsel"):
                         order = "LE" if arch == "mipsel" else "BE"
-                        rewrite = "\n".join(["mips " + order, *left, "=>", *right, ""])
-                        boundary = dict(scope="MIPS32r2 word byte merge and immediate encoding",
-                                        endian=order, assumptions="ordinary non-wrapping memory")
+                        msa = msa_enabled(gisel.llc_tokens(command))
+                        header = "mips msa " if msa else "mips "
+                        rewrite = "\n".join([header + order, *left, "=>", *right, ""])
+                        if msa:
+                            boundary = dict(scope="MSA volatile load/store addresses and scaled encoding", endian=order)
+                        else:
+                            boundary = dict(scope="MIPS32r2 word byte merge and immediate encoding",
+                                            endian=order, assumptions="ordinary non-wrapping memory")
                     elif banked and gisel.is_amdgpu(arch):
                         rewrite, boundary = amdgpu_sext_inreg(left, right)
                     elif banked:
@@ -1329,7 +1397,7 @@ def inspect(number, directory, batch, main, *, tools=None):
     for run in report["runs"]:
         for name, fn in run.get("functions", {}).items():
             extra = fn.get("compilerComparison", {})
-            for row in [fn, *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore", "isolatedLegalizer") if k in fn),
+            for row in [fn, *(fn[k] for k in ("reference", "selection", "mainStore", "patchedTreeStore", "isolatedLegalizer") if k in fn),
                         *(extra[k] for k in ("inputToOld", "inputToNew", "oldToNew") if k in extra)]:
                 if "obligation" not in row:
                     continue
@@ -1372,7 +1440,7 @@ def collect(report):
             elif "status" in fn.get("compilerComparison", {}):
                 cases.append(("MIR input vs patched llc", fn["compilerComparison"]))
             cases.extend((fn[key]["source"], fn[key])
-                         for key in ("reference", "mainStore", "patchedTreeStore", "isolatedLegalizer") if key in fn)
+                         for key in ("reference", "selection", "mainStore", "patchedTreeStore", "isolatedLegalizer") if key in fn)
     by_source = {}
     for source, row in cases:
         by_source.setdefault(source, Counter())[row["status"]] += 1

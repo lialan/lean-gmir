@@ -8,6 +8,7 @@ import subprocess
 
 import compilers
 import gisel
+import target_slices
 from ir import source_tokens
 from live_slices import bf16_fma_signs, call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
@@ -423,6 +424,14 @@ def compare_function(definition, old, new, directory, target):
               and prefix[2].startswith("@") and prefix[3] == "(")
     triple = target["triple"]
     arch = triple.partition("-")[0]
+    if (old and new and old != new and arch in ("i386", "i486", "i586", "i686")
+            and target["layout"].startswith("e") and any("G_FRAME_INDEX" in line for line in old)):
+        try:
+            return target_slices.comparison("stackpair LE", old, new,
+                "split stack transfers, same PHI edges and consumers",
+                "same private frame objects, aligned valid 8-byte slots, no intervening observer")
+        except ValueError:
+            pass
     if (old and new and old != new and gisel.is_amdgpu(arch)
             and any(" G_FMUL " in line for line in old)
             and any("G_FMA " in line or "G_FMAD " in line for line in new)):
@@ -443,6 +452,10 @@ def compare_function(definition, old, new, directory, target):
         except ValueError:
             pass  # Fall back to the general comparison.
     scope = None
+    if old and new and old != new and arch in ("aarch64", "arm64"):
+        if suffix := target_slices.after_loads(old, new):
+            old, new = suffix
+            scope = "pointer comparisons on shared outputs of identical LD3 loads"
     defined = set()
     if (old and new and old != new
             and gisel.is_amdgpu(triple.partition("-")[0])
@@ -622,6 +635,14 @@ def compare(run, path, flags, cut, names, binaries, report):
             if name not in sides["patchedTree"]:
                 row["reason"] = "no matching MachineFunction in patched llc output"
             continue
+        if cut == "instruction-select" and run["target"] == "Mips":
+            order = "LE" if gisel.byte_order(b["layout"]) else "BE"
+            row["reference"] = auxiliary(
+                "patchedTree", "after-instruction-select", "selected", name,
+                "patched llc before vs after instruction selection",
+                lambda selected: target_slices.comparison("mips msa " + order, new, selected,
+                    "MSA load/store addresses, data and immediate range",
+                    "valid 32-bit pointers, object encoding excluded"))
         # A new legalization can leave main without a post-pass dump.
         # Compare the patched compiler with its own input independently.
         if cut == "after-" + gisel.BANK_LEGALIZE:
@@ -638,6 +659,22 @@ def compare(run, path, flags, cut, names, binaries, report):
             row["reference"] = auxiliary(
                 "patchedTree", "legalizer", "preLegalizer", name, "patched llc before vs after legalizer",
                 lambda before: compare_function(definition, before, new, path.parent, b))
+            if run["target"] == "RISCV" and any("<vscale x " in line for line in new):
+                header = "rvvcast " + b["triple"].partition("-")[0].removeprefix("riscv")
+                if any(" = G_VMSET_VL " in line for line in new):
+                    row["reference"] = auxiliary(
+                        "patchedTree", "legalizer", "preLegalizer", name,
+                        "patched llc before vs after legalizer",
+                        lambda before: target_slices.comparison(header, before, new,
+                            "VLMAX mask and BF16 conversion through f32",
+                            "finite significands on nested grids, RNE, no exceptional values or FP flags"))
+                elif any(" = G_FPTOSI " in line or " = G_FPTOUI " in line for line in new):
+                    row["selection"] = auxiliary(
+                        "patchedTree", "after-instruction-select", "selected", name,
+                        "patched llc after legalizer vs after instruction selection",
+                        lambda selected: target_slices.comparison(header, new, selected,
+                            "all active lanes, signed or unsigned RTZ on defined inputs",
+                            "RVV VLMAX, no floating-point exception flags"))
             if (a.get("error") == "timeout" and run["target"] == "AMDGPU" and len(names) <= 8
                     and "after-" + gisel.BANK_LEGALIZE in report.get("passHints", ())):
                 isolated = isolated_freeze(definition, name, path, flags, binaries,
@@ -707,6 +744,10 @@ def analyze(report, file, path, text, changed, *, fresh=(), per_run=None):
             target = gisel.ir_backend(arch)
             require(target, "unsupported compiler target " + triple)
             stages = gisel.cuts(flags, text, report["passHints"])
+            if (arch in ("mips", "mipsel") and "-filetype=obj" in flags
+                    and "-mcpu=mips32r5" in flags and not any(f.startswith("-stop-") for f in flags)
+                    and any("+msa" in f[7:].split(",") for f in flags if f.startswith("-mattr="))):
+                stages = ["instruction-select"]
             try:
                 binaries = builds(report, target, path.parent)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:

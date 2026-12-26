@@ -15,6 +15,11 @@ def decode(obj, layout):
     if len(obj["outputs"]) > 64:
         raise Unsupported("too many frozen outputs")
 
+    if any(op == "G_MERGE_VALUES" for _, op, _, _ in obj["target"]) and inputs:
+        w = next(iter(inputs.values()))
+        packed(obj, w)
+        return list(inputs), dict(freeze=w, packed=obj, inputs=list(inputs.values()), outputs=obj["outputs"]), layout
+
     def side(stmts):
         lanes = {x:(w,i) for i,(x,w) in enumerate(inputs.items())}
         frozen, projected, undefined = {}, {}, set()
@@ -89,6 +94,9 @@ def search(outputs):
 
 
 def statement(dag):
+    if "packed" in dag:
+        return packed(dag["packed"], dag["freeze"])
+
     def read(r):
         x, i = r
         return f"⟨{'none' if x is None else f'some {x}'}, {i}⟩"
@@ -108,6 +116,9 @@ def proposition : Prop := {prop}
 
 
 def proof_source(dag, proof, demand):
+    if "packed" in dag:
+        demand(proof == dict(packed=True))
+        return packed(dag["packed"], dag["freeze"], prove=True)
     source = statement(dag)
     n = len(dag["outputs"])
     if proof.keys() == {"choices"}:
@@ -132,3 +143,118 @@ theorem verified : ¬proposition :=
   splitChoice outputs (by decide) (outputs.get ⟨{i}, by decide⟩) (outputs.get ⟨{j}, by decide⟩)
     (by decide) (by decide) (by decide) (by decide)
 """
+
+
+def packed(obj, w, *, prove=False):
+    """Bit-blast only the defined part after a freeze. One Bool tracks each input's
+    definedness. Quantify every target choice before choosing any source coin.
+    """
+    inputs = {x: i for i, (x, _) in enumerate(obj["inputs"])}
+    if not inputs or not 0 < w <= 256 or any(width != w for _, width in obj["inputs"]):
+        raise Unsupported("expected uniform frozen lanes")
+    source = {x: (f"d{i}", f"x{i}") for x, i in inputs.items()}
+    coins = []
+    for x, op, widths, args in obj["source"]:
+        if op == "require" and widths == [w] and args[0] == ["lit", 1, "0"]:
+            source[x] = ("false", f"(0#{w})")
+        elif op == "G_FREEZE" and len(args) == 1 and isinstance(args[0], str) and args[0] in inputs:
+            expect(widths == [w], "freeze width")
+            i = inputs[args[0]]
+            source[x] = ("true", f"(if d{i} then x{i} else s{len(coins)})")
+            coins.append(i)
+        else:
+            raise Unsupported("packed freeze source " + op)
+
+    values, choices, bindings, follow = {}, [], [], {}
+    def operand(a):
+        if isinstance(a, list):
+            n = int(a[2], 16)
+            if n and n & (n + 1) == 0:
+                return a[1], f"((BitVec.allOnes {n.bit_length()}).setWidth {a[1]})"
+            return a[1], f"({n}#{a[1]})"
+        if a not in values:
+            raise Unsupported("packing requires defined operands")
+        return values[a]
+
+    def bind(x, width, term):
+        expect(0 < width <= 256, "packed width")
+        var = f"r{len(bindings)}"
+        bindings.append(f"let {var} : BitVec {width} := {term}")
+        values[x] = width, var
+
+    for x, op, widths, args in obj["target"]:
+        k = widths[0]
+        if op in ("G_FREEZE", "G_IMPLICIT_DEF"):
+            expect(widths == [w], "packed lane width")
+            c = f"c{len(choices)}"
+            choices.append(c)
+            if op == "G_IMPLICIT_DEF":
+                # Undef may appear directly at an observation, never in arithmetic.
+                if any(x in refs for _, _, _, refs in obj["target"]) or sum(b == x for _, b in obj["outputs"]) != 1:
+                    raise Unsupported("shared packed undef")
+                bind(x, w, c)
+            else:
+                expect(len(args) == 1 and isinstance(args[0], str) and args[0] in inputs, "freeze live-in")
+                i = inputs[args[0]]
+                follow.setdefault(i, c)
+                bind(x, w, f"if d{i} then x{i} else {c}")
+            continue
+        operands = [operand(a) for a in args]
+        sizes = [size for size, _ in operands]
+        terms = [term for _, term in operands]
+        if op == "G_UNMERGE_VALUES":
+            expect(sizes == [sum(widths)] and len(widths) > 1 and len(set(widths)) == 1, "unmerge widths")
+            for j in range(len(widths)):
+                bind(x if not j else f"{x}.{j}", k, f"({terms[0]} >>> {j*k}).setWidth {k}")
+            continue
+        expect(len(widths) == 1, "packed result count")
+        if op == "G_MERGE_VALUES":
+            expect(len(sizes) >= 2 and len(set(sizes)) == 1 and sum(sizes) == k, "merge widths")
+            term = " ++ ".join(reversed(terms))
+        elif op == "G_TRUNC":
+            expect(len(sizes) == 1 and sizes[0] > k, "truncation width")
+            term = f"{terms[0]}.setWidth {k}"
+        elif op in ("G_AND", "G_OR"):
+            expect(sizes == [k, k], "logical widths")
+            term = (" &&& " if op == "G_AND" else " ||| ").join(terms)
+        elif op in ("G_SHL", "G_LSHR"):
+            expect(len(sizes) == 2 and sizes[0] == k, "shift widths")
+            if not isinstance(args[1], list) or int(args[1][2], 16) >= k:
+                raise Unsupported("variable or out-of-range packed shift")
+            term = terms[0] + (" <<< " if op == "G_SHL" else " >>> ") + str(int(args[1][2], 16))
+        else:
+            raise Unsupported("packed freeze target " + op)
+        bind(x, k, term)
+
+    goals = []
+    for a, b in obj["outputs"]:
+        if not isinstance(a, str) or a not in source or not isinstance(b, str) or b not in values:
+            raise Unsupported("packed freeze output")
+        defined, bits = source[a]
+        size, result = values[b]
+        expect(size == w, "packed output width")
+        goals.append(f"({defined} = true → {bits} = {result})")
+    if not choices or not goals:
+        raise Unsupported("missing packed choices or results")
+    defined = " ".join(f"d{i}" for i in inputs.values())
+    variables = " ".join([*(f"x{i}" for i in inputs.values()), *choices])
+    text = f"import GMIR\nset_option linter.unusedVariables false\nset_option linter.unusedSimpArgs false\n\ndef proposition : Prop :=\n  ∀ ({defined} : Bool) ({variables} : BitVec {w}),\n"
+    if coins:
+        names = " ".join(f"s{i}" for i in range(len(coins)))
+        text += f"  ∃ {names} : BitVec {w},\n"
+    text += "  " + "\n  ".join(bindings) + "\n  " + " ∧ ".join(goals) + "\n"
+    if prove:
+        text += f"\ntheorem verified : proposition := by\n  intro {defined} {variables}\n"
+        for i in coins:
+            text += f"  refine ⟨{follow.get(i, '0')}, ?_⟩\n"
+        text += """  simp only [Bool.false_eq_true, false_implies, true_implies, and_true, true_and]
+  all_goals repeat' apply And.intro
+  all_goals
+    intros
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_allOnes, BitVec.getLsbD_zero, BitVec.getLsbD_append, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft,
+      BitVec.getLsbD_setWidth, BitVec.getLsbD_and, BitVec.getLsbD_or]
+    all_goals grind only [BitVec.getLsbD_of_ge]
+"""
+    return text

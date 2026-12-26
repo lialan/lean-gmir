@@ -3,6 +3,7 @@ import re
 import bank_legalize
 import policies
 import selection
+import target_slices
 
 from mir import AARCH64, DIVFIX, INTRINSIC, REGISTER, TYPE, Unsupported, literal
 
@@ -943,6 +944,12 @@ def asm(lines):
 
 
 def match(obj):
+    if "stackpair" in obj:
+        return target_slices.stack_pair(obj["stackpair"])
+    if "rvvcast" in obj:
+        return target_slices.rvv(obj["rvvcast"])
+    if "narrow" in obj:
+        return target_slices.narrow(obj["narrow"])
     if "select" in obj:
         return selection.build_bytes(obj["select"])
     if "policy" in obj:
@@ -954,6 +961,8 @@ def match(obj):
     if "ds" in obj:
         return ds(obj["ds"])
     if "mips" in obj:
+        if obj["mips"][0].startswith("mips msa "):
+            return target_slices.msa(obj["mips"])
         return mips(obj["mips"])
     if "banks" in obj:
         return (bank_legalize.match(obj["banks"]) or constant_bank(obj["banks"]) or neon_banks(obj["banks"]) or

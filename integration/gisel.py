@@ -257,6 +257,7 @@ def runs(text, mir=False, *, filecheck=False):
 COMBINERS = {owner + suffix: stage for stage, owner in combiner_rules.OWNERS.items()
              for suffix in ("-only-enable-rule", "-disable-rule")}
 RUN_RULES = {
+    "aarch64-prelegalizer-combiner": {"load_and_mask"},
     "aarch64-postlegalizer-combiner": {"simplify_demanded_bits", "bitfield_extract_from_and"},
     "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits"},
 }
@@ -284,7 +285,7 @@ def rule_target(stage, arch, rule):
     if stage.lower().startswith("x86-"):
         return check_backend(arch) == "x86"
     return arch in ("aarch64", "arm64") or (
-        rule == "load_or_combine" and arch in ("arm64eb", "aarch64_be"))
+        rule in ("load_or_combine", "load_and_mask") and arch in ("arm64eb", "aarch64_be"))
 
 
 # Target and pipeline controls exercised by the LLVM GlobalISel tests.
@@ -585,7 +586,7 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         if (expectation or not mir) and (stream := re.fullmatch(r"--?([ox])(?:=(.*))?", arg)):
             value = stream[2] if stream[2] is not None else next(it, None)
             if stream[1] == "o":
-                allowed = ("-",) if mir else ("-", "/dev/null", "%t.out")
+                allowed = ("-",) if mir else ("-", "/dev/null", "%t.out", "%t.le", "%t.be")
                 require(not output and value in allowed,
                         "expected one stdout destination" if mir else "unsupported output")
                 output = True
@@ -1049,7 +1050,9 @@ def machine_functions(docs, cut, *, forward=False, banked=False):
                 expected.pop("legalized")
                 if "legalizer" in cut.partition("=")[2].split(","):
                     expected["legalized"] = "true"
-            if banked or cut in BANKED_CUTS:
+            if cut == "after-instruction-select":
+                expected.update(legalized="true", regBankSelected="true", selected="true")
+            if banked or cut in BANKED_CUTS or cut == "instruction-select":
                 expected.update(legalized="true", regBankSelected="true")
             valid = all(flags.get(k, "false" if cut == "dump" else None) == v
                         for k, v in expected.items()) and flags.get("isSSA") != "false"

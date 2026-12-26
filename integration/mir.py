@@ -449,6 +449,11 @@ def check_pointers(op, defs, types):
         valid = dst and ps == [True,False] and shape(types[1]) == shape(defs[0][1])
     elif op in ("G_INTTOPTR", "G_PTRTOINT"):
         valid = dst == (op == "G_INTTOPTR") and ps == [not dst]
+    elif op == "G_BITCAST":
+        # Equal-width integral pointer lanes preserve their representation.
+        valid = (len(types) == 1 and ps == [not dst] and
+                 {element(types[0]), element(defs[0][1])} in ({"p0", "i64"}, {"p0", "s64"}) and
+                 types[0].startswith("<") and defs[0][1].startswith("<"))
     elif op.startswith("G_ASSERT_ALIGN:"):
         valid = dst and ps == [True]
     elif op.startswith("G_ICMP:"):
@@ -949,7 +954,7 @@ def read_rewrite(text, *, reverse=False):
         obj = parse(text)
     else:
         from models import match
-        if text.lstrip().startswith(("policy ", "select ", "asm ", "x86 ", "ds ", "mips ", "wave ", "stack ", "volatile ", "interleave ", "banks ")):
+        if text.lstrip().startswith(("stackpair ", "rvvcast ", "narrow ", "policy ", "select ", "asm ", "x86 ", "ds ", "mips ", "wave ", "stack ", "volatile ", "interleave ", "banks ")):
             kind = text.split(None, 1)[0]
             obj = {kind: [line.strip() for line in text.splitlines() if line.strip()]}
             if hit := match(obj):
@@ -1020,7 +1025,7 @@ def read_rewrite(text, *, reverse=False):
             raise Unsupported(("division that can trap" if trapping else "premise") + " in a statement with vectors or pointers")
         frozen = "G_FREEZE" in ops
         if frozen:
-            allowed = {"G_TRUNC", "G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",
+            allowed = {"G_BITCAST", "G_LSHR", "G_SHL", "G_AND", "G_OR", "G_TRUNC", "G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",
                        "G_UNMERGE_VALUES", "G_CONCAT_VECTORS", "G_SHUFFLE_VECTOR",
                        "G_SPLAT_VECTOR", "G_INSERT_VECTOR_ELT", "G_EXTRACT_VECTOR_ELT",
                        "G_INSERT_SUBVECTOR", "G_EXTRACT_SUBVECTOR"}

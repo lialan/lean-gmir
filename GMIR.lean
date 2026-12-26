@@ -6,6 +6,7 @@ import GMIR.AArch64
 import GMIR.InlineAsm
 import GMIR.X86
 import GMIR.Mips
+import GMIR.TargetSlices
 import GMIR.BitTest
 import GMIR.AMDGPUState
 import GMIR.AMDGPUGMIR

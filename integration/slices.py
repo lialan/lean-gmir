@@ -407,6 +407,23 @@ def lower_instructions(lines, triple):
     arch = triple.partition("-")[0]
     for line in lines:
         tmp = prefix + str(len(code))
+        if arch in ("aarch64", "arm64") and re.fullmatch(
+                rf"{REGISTER}:gpr\((?:[si](?:1|8|16|32|64)|p0)\) = (?:COPY|G_\w+) .+", line):
+            line = line.replace(":gpr(", ":_(", 1)
+            expanded.append("typed general-purpose register")
+        if arch in ("aarch64", "arm64"):
+            if m := re.fullmatch(rf"({REGISTER}):_\(p0\) = G_CONSTANT i64 0", line):
+                line = f"{m[1]}:_(p0) = G_INTTOPTR i64 0"
+                expanded.append("integral null pointer")
+            # AArch64 vector comparisons return all ones for a true lane.
+            if m := re.fullmatch(rf"({REGISTER}):_\((<(\d+) x [is](?:8|16|32|64)>)\) = (G_ICMP .+)", line):
+                code.append(f"{tmp}:_(<{m[3]} x i1>) = {m[4]}")
+                line = f"{m[1]}:_({m[2]}) = G_SEXT {tmp}"
+                expanded.append("vector comparison mask")
+            elif m := re.fullmatch(rf"(.+ = G_SELECT )({REGISTER})\((<(\d+) x [is](?:8|16|32|64)>)\)(, .+)", line):
+                code.append(f"{tmp}:_(<{m[4]} x i1>) = G_TRUNC {m[2]}({m[3]})")
+                line = f"{m[1]}{tmp}{m[5]}"
+                expanded.append("vector condition low bit")
         if m := re.fullmatch(rf"({REGISTER}):_\(i(\d+)\) = G_INTRINSIC intrinsic\(@llvm\.(pext|pdep)\), "
                               rf"({REGISTER})\(i\2\), ({REGISTER})\(i\2\)", line):
             op = "G_" + m[3].upper()

@@ -572,7 +572,7 @@ def turned(layout):
 def direct(names, dag, layout=None):
     """Instantiate proof rules from the parsed statement."""
     if "freeze" in dag:
-        return frozen.search(dag["outputs"])
+        return dict(packed=True) if "packed" in dag else frozen.search(dag["outputs"])
     if "model" in dag:
         return dict(model=dag["model"])
     if more_results(layout):
@@ -1582,6 +1582,8 @@ def prove_batch(items, traces=None):
                 event(traces[i], strategy(proof), "selected", "kernel checked")
                 results[i] = (source, dict(body=body, sha256=digest(body)))
                 del choices[i]
+            elif "packed" in proof and "grind` has failed" in error:
+                event(traces[i], "packed", "open", "choice mapping did not establish refinement")
             elif error == "time limit":
                 event(traces[i], strategy(proof), "budget", "verifier-timeout")
             elif "witness" in proof:
@@ -1656,6 +1658,8 @@ def reordered(old, outputs):
 
 
 def reverse_dag(dag, trapping=False):
+    if "packed" in dag:
+        raise Unsupported("directional packed freeze refinement")
     if "model" in dag:
         # Only these closed whole-block models prove equality. Re-parse
         # the swapped bodies, including the original bank and store types.
