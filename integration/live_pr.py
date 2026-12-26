@@ -30,7 +30,10 @@ def file_changes(item, text):
     added, old = set(), []
     pos = 1
     old_left = new_left = 0
-    for line in item["patch"].splitlines():
+    # Git uses LF as its record separator. Form feeds, NEL and other Unicode
+    # line separators are ordinary bytes in comments and quoted strings.
+    for line in item["patch"].removesuffix("\n").split("\n"):
+        line = line.removesuffix("\r")
         if m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
             require(old_left == new_left == 0, "incomplete file diff")
             old_left, new_left = int(m[2] or 1), int(m[4] or 1)
@@ -66,7 +69,11 @@ def new_commands(text, previous, *, mir):
     old = set(gisel.runs(previous, mir=mir, filecheck=mir))
     fresh = current - old
     fields = gisel.target_fields(text, indicators=mir)
-    prior = gisel.target_fields(previous, indicators=mir)
+    try:
+        prior = gisel.target_fields(previous, indicators=mir)
+    except ValueError:
+        # A repaired module can make any old pipeline newly usable.
+        return current
     if fields != prior:
         for command in current & old:
             try:
@@ -204,17 +211,6 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
     current = dict(changed_documents(docs, added, directive))
     selected = set(current.values())
     before = "\n".join(line for _, line in old)
-    embedded = modules(text, indicators=True)
-    earlier = modules(before, indicators=True)
-    if embedded != earlier:
-        for name, lines in functions.items():
-            if any("G_VSCALE" in line for line in lines or ()):
-                try:
-                    if vscale_bound(embedded, name) != vscale_bound(earlier, name):
-                        selected.add(name)
-                except ValueError:
-                    # Extraction diagnoses ambiguous or missing owners per function.
-                    selected.add(name)
     previous = gisel.machine_functions(prior, "dump", banked=banked)
     for start, name in changed_documents(prior, {None}, directive):
         # A deleted line belongs to its original document, never to the next line.
@@ -234,6 +230,17 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
     fresh = new_commands(text, before, mir=True)
     if fresh and (command is None or command in fresh):
         return functions
+    embedded = modules(text, indicators=True)
+    earlier = modules(before, indicators=True)
+    if embedded != earlier:
+        for name, lines in functions.items():
+            if any("G_VSCALE" in line for line in lines or ()):
+                try:
+                    if vscale_bound(embedded, name) != vscale_bound(earlier, name):
+                        selected.add(name)
+                except ValueError:
+                    # Extraction diagnoses ambiguous or missing owners per function.
+                    selected.add(name)
     if fresh and not selected and not removed:
         # An unchanged sibling of a RUN-only edit has no work.
         return None
@@ -553,12 +560,12 @@ def current_main():
 def apply_patch(report, files, directory):
     main, head = report["main"], report["head"]
     comparison = gisel.github(f'compare/{report["base"]}...{head}?per_page=1')
-    ancestor = comparison["merge_base_commit"]["sha"]
-    require(re.fullmatch("[0-9a-f]{40}", ancestor), "invalid merge base")
+    ancestor = gisel.revision(comparison, "merge_base_commit")
     report["mergeBase"] = ancestor
     with fetch_lock():
         git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", ancestor, head)
-    diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary"]
+    diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary",
+            "--src-prefix=a/", "--dst-prefix=b/"]
     paths = {item["filename"] for item in files}
     paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
     actual = git(*diff, "--name-only", "-z", ancestor, head).decode().split("\0")[:-1]
@@ -582,9 +589,11 @@ def apply_patch(report, files, directory):
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp)/"index"))
         git("read-tree", main, env=env)
         try:
-            git("apply", "--cached", "--check", env=env, input=patch, stderr=subprocess.PIPE)
-            git("apply", "--cached", env=env, input=patch, stderr=subprocess.PIPE)
+            git("apply", "--cached", "--whitespace=nowarn", "--check", env=env, input=patch, stderr=subprocess.PIPE)
+            git("apply", "--cached", "--whitespace=nowarn", env=env, input=patch, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as exc:
+            if exc.returncode != 1:
+                raise
             report.update(status="PATCH_CONFLICT", reason=exc.stderr.decode(errors="replace"))
             return []
         tree = git("write-tree", env=env).decode().strip()
@@ -597,13 +606,13 @@ def patch_changes(diff, main, tree, actual):
     for path in actual:
         raw = git(*diff, main, tree, "--", ":(literal)" + path).decode(errors="replace")
         require(raw, "missing change after application")
-        lines = raw.splitlines()
+        lines = raw.split("\n", 2)
         status = "added" if lines[1].startswith("new file mode") else (
             "removed" if lines[1].startswith("deleted file mode") else "modified")
         hunk = raw[raw.index("\n@@ ")+1:] if "\n@@ " in raw else ""
         changes.append(dict(filename=path, status=status, patch=hunk,
-                            additions=sum(s.startswith("+") for s in hunk.splitlines()),
-                            deletions=sum(s.startswith("-") for s in hunk.splitlines())))
+                            additions=sum(s.startswith("+") for s in hunk.split("\n")),
+                            deletions=sum(s.startswith("-") for s in hunk.split("\n"))))
     return changes
 
 

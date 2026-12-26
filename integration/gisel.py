@@ -42,19 +42,43 @@ def github(endpoint, raw=False):
     return data if raw else json.loads(data)
 
 
+def revision(data, key):
+    node = data.get(key) if isinstance(data, dict) else None
+    sha = node.get("sha") if isinstance(node, dict) else None
+    require(isinstance(sha, str) and re.fullmatch("[a-f0-9]{40}", sha), "invalid SHA for " + key)
+    return sha
+
+
+def pr_header(data):
+    head, base = revision(data, "head"), revision(data, "base")
+    count = data.get("changed_files")
+    require(type(count) is int and count >= 0, "invalid changed_files")
+    return head, base, count
+
+
 def pr_files(number, report):
     endpoint = "pulls/" + number
-    pr = github(endpoint)
-    head, base = pr["head"]["sha"], pr["base"]["sha"]
-    require(all(re.fullmatch("[a-f0-9]{40}", s) for s in (head, base)), "invalid SHA")
+    head, base, count = pr_header(github(endpoint))
     report.update(pr=int(number), head=head, base=base)
-    files = []
-    for page in range(1, 1 + (pr["changed_files"] + 99)//100):
-        files.extend(github(f"{endpoint}/files?per_page=100&page={page}"))
-    again = github(endpoint)
-    require(len(files) == pr["changed_files"] and head == again["head"]["sha"]
-            and base == again["base"]["sha"], "incomplete or changing PR file list")
-    report["passHints"] = pass_hints(item["filename"] for item in files)
+    files, paths = [], set()
+    for page in range(1, 1 + (count + 99)//100):
+        entries = github(f"{endpoint}/files?per_page=100&page={page}")
+        require(isinstance(entries, list), "invalid PR file page")
+        for entry in entries:
+            require(isinstance(entry, dict) and isinstance(entry.get("status"), str)
+                    and entry["status"], "invalid PR file entry")
+            name = entry.get("filename")
+            require(isinstance(name, str) and name, "invalid PR filename")
+            require(name not in paths, "duplicate PR filename " + name)
+            paths.add(name)
+            if entry["status"] == "renamed":
+                old = entry.get("previous_filename")
+                require(isinstance(old, str) and old, "missing previous filename")
+            files.append(entry)
+    again = pr_header(github(endpoint))
+    require(len(files) == count and (head, base, count) == again, "incomplete or changing PR file list")
+    paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
+    report["passHints"] = pass_hints(paths)
     return files
 
 
