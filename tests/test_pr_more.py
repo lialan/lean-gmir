@@ -658,3 +658,91 @@ class DiagnosticEvidence(unittest.TestCase):
         data = b"'foo-cpu' is not a recognized processor for this target"
         row = self.diagnostic(self.legal, output=[subprocess.CompletedProcess([], 0, data, None)])
         self.assertIn("foo-cpu", row["reason"])
+
+
+class BitfieldEvidence(unittest.TestCase):
+    constant = "%2:_(s32) = G_CONSTANT i32 0"
+    extract = "%3:_(s32) = G_UBFX %0, %1(s32), %2"
+
+    def detected(self, definition=None, field=None):
+        for opcode in ("G_UBFX", "G_SBFX"):
+            code = [definition or self.constant, (field or self.extract).replace("G_UBFX", opcode)]
+            self.assertEqual(live_checks.invalid_field(code), opcode + " has zero width")
+            self.assertIsNone(live_checks.invalid_field([code[0].replace("i32 0", "i32 1"), code[1]]))
+
+    def test_p1165_padded_numeric_binding(self):
+        self.detected(self.constant.replace("%2", "%002"))
+
+    def test_p1166_unspaced_assignment(self):
+        self.detected(self.constant.replace(" = ", "="))
+
+    def test_p1167_split_bank_and_type(self):
+        self.detected(self.constant.replace(":_", " : _ "))
+
+    def test_p1168_dead_extraction(self):
+        self.detected(field="dead " + self.extract)
+
+    def test_p1169_killed_width(self):
+        self.detected(field=self.extract.replace(", %2", ", killed %2"))
+        self.assertIsNone(live_checks.invalid_field([self.constant, self.extract.replace("%2", "undef %2")]))
+
+    def test_p1170_numbered_instruction(self):
+        self.detected(field=self.extract + ", debug-instr-number 3")
+
+    def test_p1171_fpr_constant(self):
+        self.detected(self.constant.replace(":_", ":fpr"))
+
+    def test_p1172_constrained_register_class(self):
+        self.detected(self.constant.replace(":_", ":gpr32"))
+
+    def test_p1173_stale_compact_redefinition(self):
+        self.assertIsNone(live_checks.invalid_field([self.constant, "%2:_(s32)=COPY $w0", self.extract]))
+
+    def test_p1174_killed_copy_operand(self):
+        body = [self.constant, "%4:_(s32) = COPY killed %2", self.extract.replace("%2", "%4")]
+        self.assertIn("zero width", live_checks.invalid_field(body))
+        body[1] = body[1].replace("killed", "undef")
+        self.assertIsNone(live_checks.invalid_field(body))
+
+
+class DebugChanges(unittest.TestCase):
+    pseudo = "DBG_VALUE %0, $noreg, !2, !DIExpression()"
+
+    def classify(self, patch):
+        return live_checks.non_value(dict(status="modified", patch=patch), "")
+
+    def only(self, patch):
+        self.assertEqual(self.classify(patch), "debug metadata only")
+        self.assertIsNone(self.classify(patch + "\n-  G_STORE %0, %1"))
+
+    def test_p1175_instruction_reference(self):
+        self.only("+  DBG_INSTR_REF !2, !DIExpression(), dbg-instr-ref(1, 0)")
+
+    def test_p1176_debug_phi(self):
+        self.only("-  DBG_PHI $w0, 1")
+
+    def test_p1177_debug_label(self):
+        self.only("+  DBG_LABEL !8, debug-location !9")
+
+    def test_p1178_location_record(self):
+        self.only("+ " + self.pseudo + "\n+ !3 = !DILocation(line: 4, column: 9, scope: !1)")
+
+    def test_p1179_expression_record(self):
+        self.only("+ " + self.pseudo + "\n- !4 = !DIExpression(DW_OP_stack_value)")
+
+    def test_p1180_local_variable_spacing(self):
+        self.only("+ " + self.pseudo + '\n+ !2=!DILocalVariable(name: "x", scope: !1)')
+
+    def test_p1181_debug_check_dag(self):
+        self.only("+ " + self.pseudo + "\n-  ; CHECK-DAG: " + self.pseudo)
+
+    def test_p1182_hash_check(self):
+        self.only("+ " + self.pseudo + "\n+  # CHECK: " + self.pseudo)
+
+    def test_p1183_cr_value_sibling(self):
+        self.assertIsNone(self.classify("+ " + self.pseudo + "\r  G_STORE %0, %1\r\n"))
+
+    def test_p1184_carriage_return_after_legalizer_check(self):
+        item = dict(status="modified", patch="+# DEBUG: foo\r  G_STORE %0, %1")
+        flags = "-debug-only=legalizer-info -verbose-gisel-verify-legalizer-info"
+        self.assertIsNone(live_checks.non_value(item, flags))

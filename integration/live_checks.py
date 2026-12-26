@@ -65,17 +65,24 @@ def link_reports(reports):
                 oldRefutations=sorted(refuted))
 
 
+DEBUG_OP = r"DBG_(?:VALUE(?:_LIST)?|INSTR_REF|PHI|LABEL)[ \t]+"
+DEBUG_METADATA = r"![0-9]+[ \t]*=[ \t]*!DI(?:LocalVariable|Location|Expression)\(.*\)"
+CHECK_SUFFIX = r"(?:-(?:NEXT|SAME|NOT|DAG|LABEL|EMPTY))?:"
+
+
 def non_value(item, text):
     """Recognize edits confined to debug records or LegalizerInfo diagnostics."""
-    changed = [s[1:].strip() for s in item.get("patch", "").split("\n") if s.startswith(("+", "-"))]
+    # A single Git patch record may span several LLVM lines on CR-only input.
+    changed = [line.strip() for s in item.get("patch", "").split("\n") if s.startswith(("+", "-"))
+               for line in s[1:].removesuffix("\r").split("\r")]
     if not changed or item["status"] != "modified":
         return None
-    if (all(re.match(r"#[ \t]*DEBUG(?:-(?:NEXT|SAME|NOT|DAG|LABEL|EMPTY))?:", s) for s in changed)
+    if (all(re.match(r"#[ \t]*DEBUG" + CHECK_SUFFIX, s) for s in changed)
             and "-debug-only=legalizer-info" in text and "-verbose-gisel-verify-legalizer-info" in text):
         return "LegalizerInfo diagnostics only"
-    if (any(re.match(r"DBG_VALUE(?:_LIST)?\s+", s) for s in changed) and
-            all(re.match(r"(?:;\s*CHECK(?:-NEXT)?:\s+)?DBG_VALUE(?:_LIST)?\s+|!\d+ = !DILocalVariable\(", s)
-                for s in changed)):
+    if (any(re.match(DEBUG_OP, s) for s in changed) and
+            all(re.match(r"(?:[;#][ \t]*CHECK" + CHECK_SUFFIX + r"[ \t]*)?" + DEBUG_OP, s)
+                or re.fullmatch(DEBUG_METADATA, s) for s in changed)):
         return "debug metadata only"
     return None
 
@@ -197,8 +204,9 @@ def unit_tests(item, report, directory, *, selection=None):
 # Diagnostic-only def-use tracking. Do not change any proof inputs here.
 VREG = r"%(?:[a-zA-Z_][\w$-]*|[0-9]+)"
 WIDTH = r"[1-9][0-9]{0,2}"
-DEFINITION = re.compile(rf"({VREG}):(?:_|gpr)\([is]({WIDTH})\) = (.*)")
-USE = re.compile(rf"({VREG})(?::(?:_|gpr))?(?:\([is]({WIDTH})\))?")
+BANK = r"(?:_|gpr|fpr|gpr32|gpr64)"
+DEFINITION = re.compile(rf"(?:dead )?({VREG}) *: *{BANK} *\([is]({WIDTH})\) *= *(.*)")
+USE = re.compile(rf"(?:killed )?({VREG})(?: *: *{BANK})?(?: *\([is]({WIDTH})\))?")
 
 
 def invalid_field(body):
@@ -214,9 +222,10 @@ def invalid_field(body):
 
     for raw in body:
         line = re.sub(r"[ \t]+", " ", raw.partition(";")[0].strip())
-        line = re.sub(r", debug-location ![0-9]+$", "", line)
-        if " = " in line:
-            for reg in re.findall(VREG, line.partition(" = ")[0]):
+        line = re.sub(r"(?: *, *(?:debug-location !|debug-instr-number )[0-9]+)+$", "", line)
+        line = re.sub(r"%0+(?=[0-9])", "%", line)
+        if "=" in line:
+            for reg in re.findall(VREG, line.partition("=")[0]):
                 constants.pop(reg, None)
         if not (definition := DEFINITION.fullmatch(line)):
             continue
