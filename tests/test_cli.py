@@ -33,6 +33,7 @@ ret %r
         header = "fp32 ieee\ninputs %x:_(f32)\n"
         for old, new, status in [
                 (maximum, select.replace("olt", "ole"), "PROVED"),
+                (select.replace("olt", "ole"), maximum, "REFUTED"),
                 (select, maximum, "REFUTED"),
                 (select.replace("G_SELECT", "nsz G_SELECT"), maximum, "REFUTED"),
                 (select.replace("olt", "ult"), maximum, "REFUTED")]:
@@ -43,6 +44,13 @@ ret %r
             self.assertEqual(self.cli("replay", self.path)["status"], status)
             if old == select:
                 self.assertEqual(body["proof"]["witness"][1], 0x80000000)
+            if old == select.replace("olt", "ole"):
+                # An unordered input passes through SELECT, but maximum quiets it.
+                _, x, _, lhs, rhs = body["proof"]["witness"]
+                self.assertEqual(lhs, x)
+                self.assertEqual(x & 0x7fc00000, 0x7f800000)
+                self.assertNotEqual(x & 0x003fffff, 0)
+                self.assertTrue(rhs & 0x00400000)
             body["dag"]["outputs"][0][0][0] = 1
             self.reject(body)
 
