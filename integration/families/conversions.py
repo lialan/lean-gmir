@@ -1,6 +1,7 @@
 """Conversions between integers and floating point. integration/region_convert.py has the rules and the sources.
 
-The types of a graph do not name a floating-point format, so only the family `floats` writes these keys (`derived`).
+For original MIR, `floats.project` checks formats and the environment before emitting these derived keys.
+The checked UBYTE expansion in _expansion.py also emits G_UITOFP with an i32 result. `ubyte_steps` fixes binary32.
 """
 import region_convert
 from family import Family, Operation, Step, Strategy

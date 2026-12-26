@@ -22,8 +22,8 @@ from float_format import DOUBLE, HALF, SINGLE, rounded
 FROM_INTEGER = ("G_SITOFP", "G_UITOFP")
 TO_INTEGER = ("G_FPTOSI", "G_FPTOUI")
 SATURATING = ("G_FPTOSI_SAT", "G_FPTOUI_SAT")
-# The meaning of these keys does not depend on the LLVM revision. families/conversions.py declares them as
-# `derived`, because the types of a graph do not name a floating-point format: only families/floats.py writes them.
+# These revision-independent keys are derived. For original MIR, floats.project checks formats and the environment.
+# Among these keys, families/_expansion.py admits only G_UITOFP with an i32 result. The theorem fixes binary32.
 KEYS = (*FROM_INTEGER, *TO_INTEGER, *SATURATING)
 # The constructors of `GMIR.Expr`, as (operands, `Operation.lean`).
 SHAPES = {

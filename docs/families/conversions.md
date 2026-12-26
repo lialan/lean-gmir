@@ -21,8 +21,21 @@ The conversions between two formats, `G_FPEXT` and `G_FPTRUNC`, are in the famil
 
 ## Reading
 
-The types of a graph do not name a floating-point format. So these operations are `derived`: only the function `lower` of the
-family `floats` writes them, after it read the declared types and the environment. A graph from another place has no meaning.
+These conversion keys are `derived` because graph widths alone cannot distinguish all floating-point formats.
+For conversions in the original MIR, the [floats](floats.md) family's `project` hook checks the declared types and the
+floating-point environment before emitting the keys.
+The [format rules](../phase29/formats.md#formats) allow `s32` or `i32` for `f32` and `s64` or `i64` for `f64`.
+At 16 bits the MIR must distinguish `f16` from `bf16`.
+
+The [checked expansion](../../integration/families/_expansion.py) also emits `G_UITOFP` for
+[`G_AMDGPU_CVT_F32_UBYTE0` through `G_AMDGPU_CVT_F32_UBYTE3`](amdgpu_ubyte.md) on gfx1250 Wave32 before selection.
+The frozen cases use scalar `s32` input and output. The importer also accepts `i32` → `i32` and `i32` → `f32`.
+It rejects floating-point inputs, vectors and any floating-point result other than `f32` before erasing formats.
+Of the derived conversions, only `G_UITOFP` with a single `i32` result can appear in the expansion.
+Generation and strict replay use [`ubyte_steps`](../../GMIR/AMDGPUUByte.lean) to check the actual logical shift, mask
+and exact unsigned byte conversion to binary32 against each original instruction.
+A following `G_FPTRUNC` still needs its own format and environment checks.
+For example, an `s16` result still gives `fp-format-unknown`.
 
 The Lean evaluator selects a format by its width, and 16 bits are `f16`. So `bf16` has its own reading:
 

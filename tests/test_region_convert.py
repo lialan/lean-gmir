@@ -324,11 +324,38 @@ class Import(unittest.TestCase):
         return set(floats.unknowns(body(lines)))
 
     def test_only_the_reader_of_the_formats_writes_a_conversion(self):
-        """A graph has no FP types, so a conversion that families/floats.py did not read has no meaning."""
+        """Original MIR conversions require floats.project. The checked UBYTE expansion runs after projection."""
         for key in rc.KEYS:
+            self.assertEqual(families.split(key)[0].derived, "floats")
             self.assertFalse(families.modeled(key))
             self.assertTrue(families.exact(key))
             self.assertNotIn(key, families.listed())
+
+    def test_documented_conversion_paths(self):
+        """Keep the original MIR format checks distinct from the checked binary32 expansion."""
+        doc = fx.ROOT / families.conversions.FAMILY.document
+        reading = doc.read_text().split("## Reading\n", 1)[1].partition("\n## ")[0]
+        original, expansion = reading.split("\n\n")[:2]
+        expansion = " ".join(expansion.split())
+        for term in ("floats", "`project`", "environment", "`f16`", "`bf16`", "`f32`", "`f64`"):
+            self.assertIn(term, original)
+        for term in ("G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE3", "only `G_UITOFP`",
+                     "single `i32` result", "`f32`", "binary32", "ubyte_steps", "strict replay", "fp-format-unknown"):
+            self.assertIn(term, expansion)
+        for link in re.findall(r"\]\(([^)]+)\)", reading):
+            self.assertTrue((doc.parent / link.partition("#")[0]).is_file(), link)
+
+        for selector in range(4):
+            op = families.target_operation(f"G_AMDGPU_CVT_F32_UBYTE{selector}")
+            self.assertEqual(op.signatures, ((("i32",), ("i32",)), (("f32",), ("i32",))))
+            self.assertEqual(op.steps[-1][0], "G_UITOFP")
+            self.assertEqual(op.theorem, f"GMIR.AMDGPUGMIR.ubyte_steps {selector}")
+
+        before_keys = Path(rc.__file__).read_text().split("\nKEYS =", 1)[0]
+        comment = "\n".join(line for line in before_keys.splitlines() if line.startswith("#"))
+        for path, text in ((families.conversions.__file__, families.conversions.__doc__), (rc.__file__, comment)):
+            for term in ("floats.project", "_expansion.py", "G_UITOFP", "i32", "binary32"):
+                self.assertIn(term, text, path)
 
     def test_the_operation_of_each_format(self):
         """29C06: an integer that binary32 does not hold has one site for bf16. No other conversion has a site."""

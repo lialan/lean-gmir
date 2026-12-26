@@ -106,7 +106,7 @@ class ByteBoundary(unittest.TestCase):
         for key in ("D1-B", "D2-B"):
             with self.subTest(case=key), self.assertRaisesRegex(mir.Unsupported, "unsupported operand shape"):
                 self.graph(key)
-        for src, dst in (("f32", "f32"), ("i32", "f16")):
+        for src, dst in (("f32", "f32"), ("i32", "f16"), ("i32", "bf16"), ("i32", "f64")):
             text = fx.module({"typed": fx.number([f"%x:_({src}) = COPY $vgpr0", f"%f:_({dst}) = {BYTE}0 %x"])})
             with self.subTest(src=src, dst=dst), self.assertRaisesRegex(mir.Unsupported, "unsupported operand shape"):
                 project(text, "typed", "new")
