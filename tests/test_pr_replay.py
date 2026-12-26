@@ -99,6 +99,20 @@ class SnapshotTests(unittest.TestCase):
             self.assertTrue(live_checks.unit_tests(item, r, Path(root)))
             self.assertEqual(r["runs"][0]["status"], "TOOL_ERROR")
 
+    def test_debug_regression_cannot_run_arbitrary_pipeline(self):
+        report = dict(patchedTree="rev", _tools={"rev": {"FileCheck": {}}})
+        old = "llc -global-isel=1 -O0 -run-pass=aarch64-O0-prelegalizer-combiner %s -o -"
+        run = dict(reason="debug metadata only", status="SKIPPED",
+                   command=old + " | FileCheck %s --check-prefix=CHECK")
+        output = subprocess.CompletedProcess([], 0, b"ok", b"")
+        with patch.object(live_ir, "trusted_tool", return_value=dict(path="/tool")), \
+                patch.object(subprocess, "run", return_value=output) as invoke:
+            live_checks.diagnostic_test(report, run, Path("/test.mir"))
+            self.assertEqual((invoke.call_count, run["status"], run["regression"]), (2, "SKIPPED", "PASSED"))
+            invalid = dict(run, command=run["command"].replace("-O0", "-O0 -extra"))
+            live_checks.diagnostic_test(report, invalid, Path("/test.mir"))
+            self.assertEqual((invoke.call_count, invalid["status"]), (2, "TOOL_ERROR"))
+
     def test_zero_field_is_old_diagnostic(self):
         code = ["%w:_(i32) = G_CONSTANT i32 0", "%r:_(i32) = G_UBFX %x, %s(i32), %w"]
         self.assertIn("zero width", live_checks.invalid_field(code))
@@ -156,6 +170,25 @@ class Slices(unittest.TestCase):
         for layout in ("E-p1:64:64", "e-p1:32:32", "e-p1:64:64-ni:1"):
             with self.assertRaises(ValueError):
                 live_slices.pointer_payload(a, b, layout)
+
+    def test_contracted_subtraction(self):
+        pre = ["bb.0:", "%x:_(f32) = COPY $vgpr0", "%y:_(f32) = COPY $vgpr1", "%z:_(f32) = COPY $vgpr2"]
+        post = ["$vgpr0 = COPY %r(f32)", "SI_RETURN implicit $vgpr0"]
+        old = pre + ["%m:_(f32) = contract G_FMUL %x, %y", "%a:_(f32) = G_FABS %m",
+                     "%r:_(f32) = contract G_FSUB %z, %a"] + post
+        new = pre + ["%a:_(f32) = G_FABS %x", "%b:_(f32) = G_FABS %y", "%c:_(f32) = G_FNEG %a",
+                     "%r:_(f32) = contract G_FMA %c, %b, %z"] + post
+        text, boundary = live_slices.contraction_signs(old, new)
+        self.assertIn("signs only", boundary["scope"])
+        self.assertIn("G_XOR %s0, i1 1", text)
+        mir.read_rewrite(text)
+        wrong = [s.replace("FMA %c", "FMA %a") for s in new]
+        self.assertNotEqual(live_slices.contraction_signs(old, wrong)[0], text)
+        for source in ([s.replace("contract G_FMUL", "G_FMUL") for s in old],
+                       [s.replace("contract G_FSUB", "G_FSUB") for s in old],
+                       [s.replace("COPY $vgpr1", "COPY $vgpr4") for s in old]):
+            with self.assertRaises(ValueError):
+                live_slices.contraction_signs(source, new)
 
     def test_vector_round_trip(self):
         from families import fields

@@ -8,7 +8,7 @@ import subprocess
 import compilers
 import gisel
 from ir import header, source_tokens
-from live_slices import call_argument, interleave, lane_arguments, riscv_select, riscv_splat
+from live_slices import call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of
 from worker import require
@@ -310,6 +310,14 @@ def compare_function(definition, old, new, directory, target):
               and prefix[2].startswith("@") and prefix[3] == "(")
     triple = target["triple"]
     arch = triple.partition("-")[0]
+    if (old and new and old != new and gisel.is_amdgpu(arch)
+            and any("contract G_FMUL " in line for line in old)
+            and any("G_FMA " in line or "G_FMAD " in line for line in new)):
+        try:
+            text, boundary = contraction_signs(old, new)
+            return dict(status="SLICE_PENDING", obligation=text, boundary=boundary)
+        except ValueError:
+            pass  # Keep general comparison available for other forms.
     if old and new and old != new and arch in ("riscv32", "riscv64"):
         try:
             if any(" = G_SPLAT_VECTOR " in s for s in old) and any(

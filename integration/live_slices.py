@@ -736,3 +736,71 @@ def pointer_payload(left, right, layout):
                  sourceBytes=8 * lanes, readBytes=4 * size, storedBytes=4 * stored,
                  requires="integral 64-bit AMDGPU p1, valid aligned accesses including widened read, "
                           "same source bytes, poison per pointer lane and defined pointer additions"))
+
+
+def contraction_signs(left, right):
+    """Compare the two signs at a finite contracted product/addend boundary."""
+    # Bind the product to the actual producer, not just to any earlier FMUL.
+    def match(lines, pattern):
+        hits = [(i, m) for i, line in enumerate(lines) if (m := re.fullmatch(pattern, line))]
+        require(len(hits) == 1, "expected one contracted expression")
+        return hits[0]
+
+    reg = REGISTER
+    i, mul = match(left, rf"({reg}):_\((f16|bf16|f32|f64)\) = contract G_FMUL ({reg}), ({reg})")
+    product, ty, a, b = mul.groups()
+    j, absolute = match(left, rf"({reg}):_\({ty}\) = G_FABS {product}")
+    k, add = match(left, rf"({reg}):_\({ty}\) = contract G_(FADD|FSUB) ({reg}), ({reg})")
+    require(i < j and j + 1 == k and (add[3], add[4]).count(absolute[1]) == 1, "unrelated addend")
+    first = add[3] == absolute[1]
+    c = add[4] if first else add[3]
+    require(len({a, b, c, product, absolute[1], add[1]}) == 6, "aliasing contraction inputs")
+    # Physical inputs, conversion to the three scalar operands and any retained
+    # store of the multiply must agree. Only the two signs below are observed.
+    prefix = left[:i]
+    require(prefix and prefix[0].startswith("bb.") and not any(t.startswith("bb.") for t in prefix[1:]),
+            "expected one block")
+    for name in (a, b, c):
+        require(sum(t.startswith(f"{name}:_({ty}) = ") for t in prefix) == 1, "missing scalar operand")
+    if i + 1 < j:
+        require(j == i + 2 and left[i+1].startswith(f"G_STORE {product}({ty}), "), "unexpected multiply use")
+        prefix = left[:j]
+    require(right[:len(prefix)] == prefix, "different input producers")
+    last, fma = match(right, rf"({reg}):_\({ty}\) = (?:contract )?G_(FMA|FMAD) ({reg}), ({reg}), ({reg})")
+    require(last > len(prefix) and k + 1 < len(left), "missing contraction or consumer")
+    def suffix(lines, pos, name):
+        tail = lines[pos+1:]
+        token = re.compile(re.escape(name) + r"(?!\w)")
+        require(tail and token.search(tail[0]) and tail[-1].startswith("SI_RETURN "), "unobserved result")
+        return [token.sub("%result", s) for s in tail]
+    require(suffix(left, k, add[1]) == suffix(right, last, fma[1]), "different result consumers")
+
+    def unary(result, source, negate):
+        return f"{result}:_(i1) = " + ("G_XOR " + source + ", i1 1" if negate else "G_AND " + source + ", i1 0")
+
+    before = ["%mul:_(i1) = G_XOR %x, %y", unary("%abs", "%mul", False)]
+    acc, term = "%z", "%abs"
+    if add[2] == "FSUB":
+        before.append(unary("%minus", acc if first else term, True))
+        if first:
+            acc = "%minus"
+        else:
+            term = "%minus"
+    before.append(f"ret {term}, {acc}")
+    values = {a: (a, "%x"), b: (b, "%y"), c: (c, "%z")}
+    after = []
+    for line in right[len(prefix):last]:
+        m = re.fullmatch(rf"({reg}):_\({ty}\) = G_(FABS|FNEG) ({reg})", line)
+        require(m and m[3] in values and m[1] not in values, "unsupported FMA operand")
+        base, source = values[m[3]]
+        dst = "%s" + str(len(after))
+        after.append(unary(dst, source, m[2] == "FNEG"))
+        values[m[1]] = base, dst
+    require(all(r in values for r in fma.groups()[2:]), "unknown FMA input")
+    x, y, z = [values[r] for r in fma.groups()[2:]]
+    require({x[0], y[0]} == {a, b} and z[0] == c, "changed FMA operands")
+    after.extend([f"%mul:_(i1) = G_XOR {x[1]}, {y[1]}", "ret %mul, " + z[1]])
+    return ("\n".join(["inputs %x:_(i1), %y:_(i1), %z:_(i1)", *before, "=>", *after, ""]),
+            dict(scope="finite product and addend signs only, assuming permitted contraction",
+                 excludes="rounding, exceptional values, numerical equality and memory effects",
+                 format=ty, source=add[2], target=fma[2]))

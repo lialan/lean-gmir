@@ -619,7 +619,10 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
         result = dict(file=item["filename"], command=command, functions={})
         bodies = {}
         if diagnostic:
-            yield dict(result, status="SKIPPED", reason=diagnostic)
+            result.update(status="SKIPPED", reason=diagnostic)
+            if report is not None and path is not None:
+                live_checks.diagnostic_test(report, result, path)
+            yield result
             continue
         try:
             if gisel.expected_failure(command):

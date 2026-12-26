@@ -199,3 +199,52 @@ def compare_outputs(report, run, path, text, bodies, compare):
         for key, body in (("oldDiagnostic", old), ("newDiagnostic", new)):
             if reason := invalid_field(body):
                 row["compilerComparison"][key] = reason
+
+
+def diagnostic_test(report, run, path):
+    """Replay allowlisted non-value fixtures if trusted FileCheck tools are supplied."""
+    import shlex
+
+    revision = report["patchedTree"]
+    manifest = report.get("_tools")
+    targets = manifest.get(revision) if isinstance(manifest, dict) else None
+    if not isinstance(targets, dict) or "FileCheck" not in targets:
+        return
+    try:
+        cmd = run["command"]
+        tokens = gisel.llc_tokens(cmd)
+        checks = shlex.split(cmd.partition("|")[2])
+        require(len(checks) == 3 and checks[:2] == ["FileCheck", "%s"]
+                and re.fullmatch(r"--?check-prefix(?:es)?=[a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+)*", checks[2]),
+                "unsupported diagnostic FileCheck")
+        if run["reason"] == "debug metadata only":
+            target = "AArch64"
+            stage = "aarch64-O0-prelegalizer-combiner"
+            require(len(tokens) == 7 and tokens[:3] == ["llc", "-global-isel=1", "-O0"]
+                    and tokens[3] in ("-run-pass=" + stage, "-passes=" + gisel.LIBCALL.format(stage))
+                    and tokens[4:] == ["%s", "-o", "-"], "unsupported debug pass")
+        else:
+            triples = {"-mtriple=aarch64--": ("AArch64-assert", "-mcpu=cortex-a75"),
+                       "-mtriple=riscv32--": ("RISCV-assert", "-mattr=+m,+zbb,+zfh,+v"),
+                       "-mtriple=riscv64--": ("RISCV-assert", "-mattr=+m,+zbb,+zfh,+v")}
+            require(len(tokens) >= 8 and tokens[1] in triples, "unsupported diagnostic target")
+            target, cpu = triples[tokens[1]]
+            require(tokens[:4] == ["llc", tokens[1], "-run-pass=legalizer", "%s"]
+                    and tokens[4:-4] in ([], ["-debug-only=legalizer-info", "-verbose-gisel-verify-legalizer-info"])
+                    and tokens[-4:] == [cpu, "-o", "-", "2>&1"], "unsupported legalizer flags")
+            if target not in targets:
+                run["regression"] = "NO_ASSERT_BUILD"
+                return
+        binary = live_ir.trusted_tool(report, revision, target)
+        checker = live_ir.trusted_tool(report, revision, "FileCheck")
+        run.update(compiler=binary, fileCheck=checker)
+        args = [str(path) if s == "%s" else s for s in tokens[1:] if s != "2>&1"]
+        output = subprocess.run([binary["path"], *args], stdout=subprocess.PIPE, timeout=90,
+                                stderr=subprocess.STDOUT if "2>&1" in tokens else subprocess.PIPE, cwd=path.parent)
+        require(output.returncode == 0, "diagnostic llc failed")
+        result = subprocess.run([checker["path"], str(path), checks[2]], input=output.stdout,
+                                capture_output=True, cwd=path.parent, timeout=90)
+        require(result.returncode == 0, "FileCheck failed: " + result.stderr.decode(errors="replace")[:600])
+        run["regression"] = "PASSED"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=str(exc))

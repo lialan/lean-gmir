@@ -1100,7 +1100,11 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   distinct compiler comparisons. A prevented rewrite is a diagnostic.
   The FP extremum slice checks both signs of zero per lane, excluding
   other inputs. Pure debug metadata and LegalizerInfo diagnostics are
-  skipped. For MIPS32r2
+  skipped for proofs. Supply a trusted `FileCheck` entry at the patched
+  revision to replay supported debug-only O0 combiner commands. Legalizer
+  diagnostics also require an `AArch64-assert` or `RISCV-assert` entry.
+  Their concrete results appear under `regression`.
+  For MIPS32r2
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path
   excludes microMIPS, release 6 and halfword accesses.
@@ -1157,6 +1161,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   A RISC-V scalar splat slice stops at the broadcast input. It tracks
   index zero through insert/extract and VLMAX moves. The frame cast
   slice checks only the bits passed in `$x10` given the same frame address.
+  For scalar AMDGPU `fabs(fmul)` contracted into FMA or FMAD, a slice
+  checks the finite product and addend signs, including both subtraction
+  orders. It assumes contraction is permitted. It excludes rounding,
+  exceptions, the numerical result, and memory effects.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
   stores compare lane order with the IRTranslator output on each revision.
