@@ -20,7 +20,7 @@ def link_reports(reports):
     prevented, invalid, patched_invalid, refuted = set(), set(), set(), set()
     prevented_runs = []
     for r in reports:
-        parents = sorted(heads.get(r.get("base"), set()) - {r["pr"]})
+        parents = [] if r.get("stage") == "metadata" else sorted(heads.get(r.get("base"), set()) - {r["pr"]})
         r.pop("basePR", None)
         r.pop("basePRs", None)
         if len(parents) == 1:
@@ -282,28 +282,36 @@ def compare_outputs(report, run, path, text, bodies, compare):
     if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
            not gisel.replay_rule(a.partition("=")[0].lstrip("-"), a.partition("=")[2]) for a in flags):
         return
-    requirements = re.findall(r"^[ \t]*#[ \t]*REQUIRES:(.*)",
+    requirements = re.findall(r"^[ \t]*[#;][ \t]*REQUIRES:(.*)",
                               gisel.yaml_breaks(text.removeprefix("\ufeff")), re.M)
     assertions = any(part.strip() == "asserts" for line in requirements for part in line.split(","))
     pair = live_ir.builds(report, "AArch64", path.parent, assertions=assertions)
     embedded = gisel.target_fields(text, indicators=True)["layout"]
-    outputs, errors = {}, []
+    outputs, errors, invalid_targets = {}, [], []
     for side, tool in pair.items():
         dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{side}.mir')
-        args = compiler_flags(flags, tool)
         try:
+            args = compiler_flags(flags, tool)
             info, outputs[side] = gisel.compile_side(tool["path"], args, path, stage, dest,
                                                       isolated=not tool.get("trustedLocal"))
         except (ValueError, subprocess.SubprocessError) as exc:
             info, outputs[side] = dict(error=str(exc)), {}
+        if "error" not in info:
+            try:
+                require(info["triple"].partition("-")[0] in ("arm64", "aarch64"), "unexpected MIR target")
+                require(gisel.byte_order(info["layout"]) is True, "expected little-endian AArch64")
+                gisel.check_p0_layout(info["layout"])
+                require(not embedded or embedded == info["layout"], "inconsistent fixture and compiler layouts")
+            except ValueError as exc:
+                invalid_targets.append(side)
+                info = dict(info, error=str(exc))
         run[side] = info
         if "error" in info:
+            outputs[side] = {}
             errors.append(side + ": " + info["error"])
-            continue
-        require(info["triple"].partition("-")[0] in ("arm64", "aarch64"), "unexpected MIR target")
-        require(gisel.byte_order(info["layout"]) is True, "expected little-endian AArch64")
-        gisel.check_p0_layout(info["layout"])
-        require(not embedded or embedded == info["layout"], "inconsistent fixture and compiler layouts")
+    # Never compare a rejected dump. An independently valid sibling can
+    # still be compared to the input, retaining the failed RUN status.
+    require(len(invalid_targets) < 2, "; ".join(errors))
     if errors:
         run.update(status="TOOL_ERROR", stage="MIR comparison", reason="; ".join(errors))
     else:

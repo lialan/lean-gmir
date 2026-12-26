@@ -99,8 +99,17 @@ def dependencies_in_body(data, number):
     require(body is None or isinstance(body, str), "invalid PR body")
     found = {}
     fence = ""
-    reference = re.compile(r"(?:#|https://github\.com/llvm/llvm-project/pull/)([1-9][0-9]{0,18})\b", re.I)
+    project = r"llvm/llvm-project"
+    url = rf"https://github\.com/{project}/pull/([1-9][0-9]{{0,18}})/?(?:[?#][^\s,)>]*)?"
+    reference = re.compile(
+        rf"(?:\[[^\]\n]*\]\({url}\)|<{url}>|{url}|(?:{project})?#([1-9][0-9]{{0,18}}))"
+        r"(?=$|[\s,;:!)]|\.(?=\s|$))", re.I)
+    comment = False
     for line in (body or "").splitlines():
+        if comment:
+            if "-->" in line:
+                comment = False
+            continue
         if fence:
             if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
                 fence = ""
@@ -108,13 +117,17 @@ def dependencies_in_body(data, number):
         if mark := re.match(r"^ {0,3}(\x60{3,}|~{3,})", line):
             fence = mark[1]
             continue
-        start = re.match(r"^ {0,3}(?:[-*+]\s+)?depends\s+on\b:?\s+", line, re.I)
+        if line.lstrip().startswith("<!--"):
+            comment = "-->" not in line
+            continue
+        start = re.match(r"^ {0,3}(?:[-*+]\s+)?depends(?:\s+on\b:?|-on:)\s+", line, re.I)
         if not start:
             continue
         pos = start.end()
         while match := reference.match(line, pos):
-            if match[1] != number:
-                found[int(match[1])] = None
+            dependency = next(group for group in match.groups() if group)
+            if dependency != number:
+                found[int(dependency)] = None
             sep = re.match(r"\s*(?:,\s*(?:and\s+)?|and\s+)", line[match.end():], re.I)
             if not sep:
                 break
@@ -126,6 +139,8 @@ def pr_files(number, report):
     endpoint = "pulls/" + number
     header = github(endpoint)
     head, base, count = pr_header(header)
+    for field in ("mergeCommit", "baseRef", "declaredDependencies"):
+        report.pop(field, None)
     report.update(pr=int(number), head=head, base=base)
     files, paths, sources = [], set(), set()
     for page in range(1, 1 + (count + 99)//100):

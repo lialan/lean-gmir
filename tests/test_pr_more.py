@@ -746,3 +746,89 @@ class DebugChanges(unittest.TestCase):
         item = dict(status="modified", patch="+# DEBUG: foo\r  G_STORE %0, %1")
         flags = "-debug-only=legalizer-info -verbose-gisel-verify-legalizer-info"
         self.assertIsNone(live_checks.non_value(item, flags))
+
+
+class ReplayIsolation(unittest.TestCase):
+    from tests.test_pr_pipeline import Replay
+    compare_dumps, command, pair = Replay.compare_dumps, Replay.command, Replay.pair
+    body, target = Replay.body, Replay.target
+
+    def independent(self, row):
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        data = row["functions"]["f"]["compilerComparison"]
+        good = "inputToNew" if "error" in row["main"] else "inputToOld"
+        self.assertEqual(set(data), {good})
+        self.assertEqual(data[good]["status"], "NO_GMIR_CHANGE")
+
+    def test_p1185_wrong_main_architecture(self):
+        dump = dict(self.target, triple="arm"), {"f": self.body}
+        self.independent(self.compare_dumps(old=dump))
+
+    def test_p1186_patched_byte_order(self):
+        dump = dict(self.target, layout="E"), {"f": self.body}
+        self.independent(self.compare_dumps(new=dump))
+
+    def test_p1187_main_pointer_width(self):
+        dump = dict(self.target, layout="e-p:32:32"), {"f": self.body}
+        self.independent(self.compare_dumps(old=dump))
+
+    def test_p1188_patched_layout_differs_from_fixture(self):
+        dump = dict(self.target, layout="e-i64:64"), {"f": self.body}
+        self.independent(self.compare_dumps(new=dump, source='--- |\n  target datalayout = "e"\n...\n'))
+
+    def test_p1189_bad_build_rule_number(self):
+        command = self.command.replace("prelegalizer", "postlegalizer").replace(
+            " %s", " --aarch64postlegalizercombiner-only-enable-rule=simplify_demanded_bits %s", 1)
+        self.pair = dict(self.pair, main=dict(path="old", rules=dict(simplify_demanded_bits=True)))
+        self.independent(self.compare_dumps(command))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_p1190_failed_dump_must_not_feed_old_to_new(self):
+        old = dict(error="incomplete"), {"f": ["bb.0:", "stray"]}
+        self.independent(self.compare_dumps(old=old))
+
+    def test_p1191_embedded_ir_assertion_directive(self):
+        self.compare_dumps(source="--- |\n  ; REQUIRES: asserts\n...\n")
+        self.assertTrue(self.build.call_args.kwargs["assertions"])
+
+    def test_p1192_failed_metadata_child(self):
+        child = dict(pr=2, base="h", stage="metadata", status="TOOL_ERROR", runs=[])
+        live_checks.link_reports([child, dict(pr=1, head="h", runs=[])])
+        self.assertNotIn("basePR", child)
+
+
+class DeclaredDependencies(unittest.TestCase):
+    def links(self, body):
+        return gisel.dependencies_in_body(dict(body=body), "7")
+
+    def test_p1193_qualified_llvm_number(self):
+        self.assertEqual(self.links("Depends on llvm/llvm-project#31, LLVM/LLVM-PROJECT#32"), [31, 32])
+        self.assertFalse(self.links("Depends on llvm/other#31"))
+
+    def test_p1194_git_trailer(self):
+        self.assertEqual(self.links("Depends-on: #44"), [44])
+
+    def test_p1195_markdown_destination_controls_reference(self):
+        link = "https://github.com/llvm/llvm-project/pull/45"
+        self.assertEqual(self.links(f"Depends on [base]({link}), #46"), [45, 46])
+        self.assertFalse(self.links("Depends on [#45](https://github.com/other/repo/pull/45)"))
+
+    def test_p1196_hidden_template_comment(self):
+        self.assertEqual(self.links("<!-- example\nDepends on #5\n-->\nDepends on #6"), [6])
+
+    def test_p1197_url_fragment_followed_by_number(self):
+        body = "Depends on https://github.com/llvm/llvm-project/pull/2#issuecomment-1, #4"
+        self.assertEqual(self.links(body), [2, 4])
+        self.assertEqual(self.links(body.replace("#issuecomment-1", "/")), [2, 4])
+
+    def test_p1198_autolink(self):
+        self.assertEqual(self.links("Depends on <https://github.com/llvm/llvm-project/pull/8>"), [8])
+
+    def test_p1199_malformed_qualified_reference(self):
+        self.assertFalse(self.links("Depends on https://github.com/llvm/llvm-project/pull/12-invalid"))
+
+    def test_p1200_reused_report_landed_state(self):
+        report = dict(mergeCommit="c"*40, baseRef="main", declaredDependencies=[1])
+        with patch.object(gisel, "github", side_effect=[PR, [FILE], PR]):
+            gisel.pr_files("7", report)
+        self.assertTrue({"mergeCommit", "baseRef", "declaredDependencies"}.isdisjoint(report))
