@@ -1,4 +1,5 @@
 """Evidence beyond MIR expectations. Diagnostic rows never count as proofs."""
+import hashlib
 import re
 import subprocess
 
@@ -60,9 +61,40 @@ def non_value(item, text):
     return None
 
 
-def unit_tests(item, report, directory):
-    """Run new GlobalISel gtests in the patched tree. No C++ or shell text is evaluated here."""
-    names = re.findall(r"^\+TEST_F\((\w+),\s*(\w+)\)\s*\{", item.get("patch", ""), re.M | re.ASCII)
+# Keep source offsets stable while ignoring braces and macros in C++ literals.
+CPP_TRIVIA = re.compile(
+    r'//[^\n]*|/\*.*?(?:\*/|\Z)|R"([^\s()\\]{0,16})\(.*?\)\1"|'
+    r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
+GTEST = re.compile(r"^[ \t]*TEST(?:_F)?\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{", re.M | re.ASCII)
+
+
+def changed_cases(lines, edits):
+    """Associate changed lines with their enclosing fixture on either side."""
+    from bisect import bisect_right
+    source = "\n".join(line for _, line in lines)
+    starts = [0, *(m.end() for m in re.finditer("\n", source))]
+    clean = CPP_TRIVIA.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
+    for match in GTEST.finditer(clean):
+        depth = 1
+        for brace in re.compile("[{}]").finditer(clean, match.end()):
+            depth += 1 if brace[0] == "{" else -1
+            if depth == 0:
+                break
+        first = bisect_right(starts, match.start()) - 1
+        end = len(lines) if depth else bisect_right(starts, brace.start())
+        yield match.groups(), any(pos in edits for pos, _ in lines[first:end])
+
+
+def unit_tests(item, report, directory, *, selection=None):
+    """Run concrete changed GlobalISel gtests in the patched tree."""
+    if selection is None:
+        names = GTEST.findall("\n".join(line[1:] for line in item.get("patch", "").split("\n")
+                                       if line.startswith("+")))
+    else:
+        added, lines, old = selection
+        deleted = {case for case, edited in changed_cases(old, {None}) if edited}
+        names = [case for case, edited in changed_cases(list(enumerate(lines, 1)), added)
+                 if edited or case in deleted]
     if not names:
         return False
     for suite, test in dict.fromkeys(names):
@@ -76,17 +108,22 @@ def unit_tests(item, report, directory):
                 tool = live_ir.trusted_tool(report, revision, "GlobalISelTests")
                 cmd = [tool["path"]]
             else:
-                binary = compilers.compiler(revision, "AArch64", directory, tests=True)
+                backend = "AMDGPU" if suite.startswith("AMDGPU") else "AArch64"
+                binary = compilers.compiler(revision, backend, directory, tests=True)
                 tool = dict(revision=revision, sha256=gisel.sha(binary))
                 cmd = [*compilers.sandbox(), "--ro-bind", str(binary), "/test", "--chdir", "/tmp", "--", "/test"]
             row["tool"] = tool
             proc = subprocess.run([*cmd, "--gtest_color=no", "--gtest_filter=" + case],
                                   capture_output=True, timeout=90, cwd=directory)
-            log = directory/f'{report["pr"]}-{case}.log'
+            tag = hashlib.sha256(item["filename"].encode()).hexdigest()[:16]
+            log = directory/f'{report["pr"]}-{tag}-{case}.log'
             log.write_bytes(proc.stdout + proc.stderr)
             row["log"] = log.name
             require(proc.returncode == 0, "GlobalISelTests failed")
-            require(b"[       OK ] " + case.encode() + b" " in proc.stdout, "test missing or skipped")
+            events = [m.groups() for line in proc.stdout.splitlines()
+                      if (m := re.fullmatch(rb"\[ +(RUN|OK|FAILED|SKIPPED) +\] (\S+)(?: .*)?", line))]
+            require(events == [(b"RUN", case.encode()), (b"OK", case.encode())],
+                    "test missing, skipped or unexpected gtest transcript")
             row["regression"] = "PASSED"
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             row.update(status="TOOL_ERROR", stage="GlobalISelTests", reason=str(exc))

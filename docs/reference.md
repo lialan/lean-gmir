@@ -1044,9 +1044,9 @@ A failure to fetch the common main revision still stops the entire batch.
 No prior PR models, expected verdicts or manual replay are required.
 
 The CLI extracts obligations only from changed `.mir` and `.ll` files under
-`llvm/test/CodeGen/`. It also runs newly introduced `TEST_F` cases in
-GlobalISel unit test sources using the patched AArch64 `GlobalISelTests`
-binary. The report records their logs and a separate regression result.
+`llvm/test/CodeGen/`. It also runs changed `TEST` and `TEST_F` cases in GlobalISel C++ unit
+test sources, including edits within existing bodies. Local builds of
+`GlobalISelTests` select AMDGPU for AMDGPU fixtures and AArch64 otherwise. The report records their logs and a separate regression result.
 Missing, skipped and failed executions are errors. Even a passing concrete
 test contributes no proof. Other files participate in the full patch check
 and appear in `skipped`. An implementation-only patch makes no proof attempt.

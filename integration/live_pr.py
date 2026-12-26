@@ -832,10 +832,9 @@ def inspect(number, directory, batch, main, *, tools=None):
     report["skipped"] = []
     for item in files:
         path = item["filename"]
-        if (path.startswith("llvm/unittests/CodeGen/GlobalISel/") and path.endswith("Test.cpp")
-                and live_checks.unit_tests(item, report, directory)):
-            continue
-        if not (path.startswith("llvm/test/CodeGen/") and path.endswith((".mir", ".ll"))):
+        unit = (path.startswith("llvm/unittests/CodeGen/GlobalISel/") and path.endswith(".cpp")
+                and item["status"] != "removed" and item.get("patch"))
+        if not unit and not (path.startswith("llvm/test/CodeGen/") and path.endswith((".mir", ".ll"))):
             report["skipped"].append(path)
             continue
         try:
@@ -849,7 +848,10 @@ def inspect(number, directory, batch, main, *, tools=None):
             saved = hashlib.sha256(raw).hexdigest() + ".input." + path.rsplit(".", 1)[1]
             (directory/saved).write_bytes(raw)
             text = raw.decode()
-            if path.endswith(".ll"):
+            if unit:
+                if not live_checks.unit_tests(item, report, directory, selection=file_changes(item, text)):
+                    report["skipped"].append(path)
+            elif path.endswith(".ll"):
                 removed = set()
                 changed, fresh = ir_selection(item, text, removed=removed)
                 for name in sorted(removed):
