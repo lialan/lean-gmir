@@ -985,3 +985,72 @@ class SiblingIR(unittest.TestCase):
                 gisel.options(f"llc -global-isel -filetype={value} %s")
         with self.assertRaises(ValueError):
             live_pr.pipeline("llc -passes=legalizer -filetype=obj %s | FileCheck %s")
+
+
+class ModuleUsers(unittest.TestCase):
+    bodies = ("define ptr @a() { ret ptr @g }\n"
+              "define ptr @b() { ret ptr null } ; @g\n")
+
+    def test_p193_global_initializer(self):
+        old = "@g = internal constant [2 x i32]\n  [i32 1, i32 2], align 4\n" + self.bodies
+        self.assertEqual(selected(old, old.replace("i32 2", "i32 3")), ["a"])
+        self.assertEqual(selected(old, old.replace("align 4", "align 8")), ["a"])
+        self.assertEqual(selected(old, old.replace("  [i32", " ; comment\n [i32")), [])
+
+    def test_p194_alias_chain(self):
+        old = ("@g = alias i32, ptr @alias\n@alias = alias i32, ptr @x\n"
+               "@x = global i32 3\n@y = global i32 4\n" + self.bodies)
+        self.assertEqual(selected(old, old.replace("ptr @x", "ptr @y")), ["a"])
+        self.assertEqual(selected(old, old.replace("i32 3", "i32 7")), ["a"])
+        self.assertEqual(selected(old, old.replace("i32 4", "i32 7")), [])
+
+    def test_p195_cyclic_constants(self):
+        old = "@g = global ptr @h\n@h = global ptr @g, align 8\n" + self.bodies
+        self.assertEqual(selected(old, old.replace("align 8", "align 16")), ["a"])
+
+    def test_p196_global_metadata(self):
+        old = "@g = global i32 0, !type !0\n!0 = !{i64 0, !1}\n!1 = !{!\"foo\"}\n" + self.bodies
+        self.assertEqual(selected(old, old.replace("foo", "bar")), ["a"])
+
+    def test_p197_global_attributes(self):
+        old = '@g = global i32 0 #0\nattributes #0 = { "foo" }\n' + self.bodies
+        self.assertEqual(selected(old, old.replace("foo", "bar")), ["a"])
+        self.assertEqual(selected(old, old.replace("#0", "#1")), [])
+
+    def test_p198_comdat(self):
+        old = "$c = comdat any\n" + self.bodies.replace("@a()", "@a() comdat($c)")
+        self.assertIn("a", selected(old, old.replace("any", "largest")))
+
+    def test_p199_module_assembly(self):
+        old = 'module asm ".globl g"\n' + self.bodies
+        self.assertEqual(selected(old, old.replace(".globl", ".weak")), ["a", "b"])
+        self.assertFalse(selected(old, old + '; module asm "unused"\n'))
+
+    def test_p200_named_module_metadata(self):
+        old = '!nvvm.annotations = !{!0}\n!0 = !{ptr @a, !"kernel", i32 1}\n' + self.bodies
+        self.assertIn("a", selected(old, old.replace("i32 1", "i32 0")))
+
+    def test_p201_header_personality(self):
+        old = ("define i32 @p(...) { ret i32 0 }\n"
+               "define void @a() personality ptr @p { ret void }\n"
+               "define void @b() { ret void }\n")
+        self.assertEqual(selected(old, old.replace("i32 @p", "hidden i32 @p")), ["p", "a"])
+
+    def test_p202_metadata_symbol_reference(self):
+        old = ("@g = global i32 0\n!0 = !{ptr @g}\n"
+               "define void @a() !associated !0 { ret void }\ndefine void @b() { ret void }\n")
+        self.assertEqual(selected(old, old.replace("i32 0", "i32 1")), ["a"])
+
+    def test_p203_global_attribute_errors(self):
+        for suffix in ("@g = global i32 0\n", '@"g" = global i32 1\n', "@x = global i32 0 #2\n"):
+            with self.assertRaises(ValueError):
+                live_ir.module_index("@g = global i32 0\n" + suffix + self.bodies)
+
+    def test_p204_declaration_metadata(self):
+        old = "declare !type !0 void @ext()\n!0 = !{i64 1, !\"x\"}\n" + self.bodies
+        self.assertEqual(selected(old, old.replace("i64 1", "i64 2")), ["a", "b"])
+
+    def test_p205_llvm_used(self):
+        old = ('@llvm.used = appending global [1 x ptr] [ptr @a], section "llvm.metadata"\n'
+               + self.bodies)
+        self.assertEqual(selected(old, old.replace("[ptr @a]", "[ptr @b]")), ["a", "b"])

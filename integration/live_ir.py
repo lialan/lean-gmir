@@ -93,7 +93,33 @@ def metadata_nodes(words):
     return nodes
 
 
-def changed_metadata(left, right):
+def global_nodes(words, groups):
+    """Keep global dependencies in the same graph as metadata, across line breaks."""
+    nodes, shared = {}, []
+    for i, key in enumerate(words):
+        if key == "module" and words[i+1:i+2] == ["asm"]:
+            shared.append(tuple(words[i:i+3]))
+        if not key.startswith(("@", "$")) or words[i+1:i+2] != ["="]:
+            continue
+        name = key[0] + name_of(key)
+        require(name not in nodes, "duplicate IR global " + key)
+        body = []
+        for j in range(i + 2, len(words)):
+            token = words[j]
+            if token in ("declare", "define", "attributes", "module", "uselistorder", "uselistorder_bb"):
+                break
+            if token.startswith(("@", "%", "!", "$")) and words[j+1:j+2] == ["="]:
+                break
+            if token.startswith("#"):
+                require(token in groups, "undefined IR attribute group " + token)
+                token = groups[token]
+            body.append(token)
+        require(body, "incomplete IR global " + key)
+        nodes[name] = tuple(body)
+    return nodes, tuple(shared)
+
+
+def changed_nodes(left, right):
     changed = {key for key in left.keys() | right.keys() if left.get(key) != right.get(key)}
     if not changed:
         return changed
@@ -102,7 +128,9 @@ def changed_metadata(left, right):
     for nodes in (left, right):
         for name, body in nodes.items():
             for token in body:
-                if token in nodes:
+                if isinstance(token, str) and token.startswith("@"):
+                    token = "@" + name_of(token)
+                if token in left or token in right:
                     users[token].add(name)
     todo = list(changed)
     while todo:
@@ -120,17 +148,23 @@ class ModuleIndex:
     interfaces: dict
     uses: dict
     shared: set
-    metadata: dict
+    nodes: dict
     attachments: dict
+    shared_metadata: set
 
     def affected_users(self, old):
         changed = {name for name in self.interfaces.keys() | old.interfaces.keys()
                    if self.interfaces.get(name) != old.interfaces.get(name)}
-        affected = changed_metadata(self.metadata, old.metadata)
+        affected = changed_nodes(self.nodes, old.nodes)
+        # Named metadata, comdats and LLVM's special globals can affect
+        # functions that never mention the corresponding symbol directly.
+        shared_input = any(key.startswith(("$", "@llvm.")) or
+                           (key.startswith("!") and not key[1:].isdecimal()) for key in affected)
         if (self.module != old.module or not changed.isdisjoint(self.shared | old.shared)
-                or "!llvm.module.flags" in affected):
+                or shared_input or not affected.isdisjoint(self.shared_metadata | old.shared_metadata)):
             # Layouts and call attributes can propagate through aliases and globals.
             return self.definitions.keys()
+        changed.update(key[1:] for key in affected if key.startswith("@"))
         return (name for name, refs in self.uses.items()
                 if not changed.isdisjoint(refs) or not changed.isdisjoint(old.uses.get(name, ()))
                 or not affected.isdisjoint(self.attachments[name])
@@ -166,7 +200,7 @@ def module_index(text):
             name, refs, signature = header(tokens, pos)
             require(name not in result, "duplicate IR function")
             signatures[name] = signature
-            uses[name] = set()
+            uses[name] = {name_of(t) for t in signature if t.startswith("@")} - {name}
             attachments[name] = {t for t in signature if t.startswith("!")}
             depth = 1
             for token, end, offset in tokens:
@@ -200,8 +234,12 @@ def module_index(text):
                   for name, signature in signatures.items()}
     # A function referenced by an alias or a global can have indirect users.
     shared = {name_of(word) for word in top_level if word.startswith("@")}
-    module = named_types(top_level), declarations(top_level, groups)
-    return ModuleIndex(result, resolved, module, interfaces, uses, shared, metadata_nodes(top_level), attachments)
+    nodes, assembly = global_nodes(top_level, groups)
+    nodes.update(metadata_nodes(top_level))
+    decls = declarations(top_level, groups)
+    shared_metadata = {t for body in decls.values() for t in body if isinstance(t, str) and t.startswith("!")}
+    module = named_types(top_level), decls, assembly
+    return ModuleIndex(result, resolved, module, interfaces, uses, shared, nodes, attachments, shared_metadata)
 
 
 def definitions(text):
