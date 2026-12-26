@@ -271,6 +271,31 @@ class Chunk:
         return True
 
 
+def choose(pairs, mem, old, site, news, traps):
+    """Match the preserved bits of an old extension to a new load sequence."""
+    if not mem.done or not news or news[0][0] != "access":
+        return
+    chunk = Chunk(pairs, mem, old)
+    _, v, w, _, a = site
+    source = chunk.first.weave(v, a)
+    for size, x in enumerate(news[:CHUNK], 1):
+        if x[0] == "anyext":
+            _, low, high, dst, arg = x
+            bits = chunk.bits(low, arg)
+            if not bits or low > high:
+                return
+            chunk.fresh[high, dst] = None, (bits[0], bits[1] + ("?",) * (high - low))
+        elif x[0] == "access":
+            if x[1]["kind"] != "load" or not chunk.run(x):
+                return
+        elif isinstance(x[0], str) or x[1] >= LOCATIONS or traps(x):
+            return
+        else:
+            chunk.run(x)
+            if x[0] == w and (f := chunk.bits(w, x[1])) and same(source, (f[0], f[1][:v])):
+                yield size, x[1]
+
+
 def same(f, g):
     """`Weave.same`."""
     return g is not None and set(g[0]) <= set(f[0]) and f[1] == g[1] and "?" not in f[1]

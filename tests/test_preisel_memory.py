@@ -114,6 +114,31 @@ def masks():
 
 @fx.real_library_check
 class Production(unittest.TestCase):
+    def test_aligned_load_extent(self):
+        # Strong alignment alone cannot supply the high byte of a zero extension.
+        pairs = {}
+        for name in ("zero_extend", "overread"):
+            old, new, _ = cases()[name]
+            pairs[name] = [[s.replace("align 1", "align 4") for s in side] for side in (old, new)]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, answers = test_choice_production.run_pairs(Path(tmp) / "aligned", pairs)
+            self.assertEqual({k: (r["scope"], r["status"]) for k, r in rows.items()},
+                             {"zero_extend": ("Function", PROVED), "overread": ("Function", REFUTED)})
+            self.assertEqual([a["status"] for a in answers], ["ACCEPTED", "ACCEPTED"])
+
+    def test_widened_load(self):
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        for space in ("constant", "global"):
+            name = f"test_load_{space}_v3s64_align32"
+            capture, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+                        r["path"].endswith(f"legalize-load-{space}.mir"))
+            texts = [preisel.split(capture[side]["text"])[name] for side in preisel.SIDES]
+            with self.subTest(space), tempfile.TemporaryDirectory() as tmp:
+                rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "widen", texts)
+                self.assertEqual(rows[name]["status"], "UNKNOWN")
+                self.assertIn("widened vector load 24 to 32 bytes", rows[name]["reason"])
+                self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", "UNKNOWN"))
+
     def test_frozen_legalizer_load(self):
         """The pinned pass changes an i128 load to four i32 lanes and a bitcast."""
         name = "test_load_global_s128_align16"
@@ -174,6 +199,57 @@ class Production(unittest.TestCase):
                 test_memory.Forged.seal(path)
                 with self.assertRaisesRegex((RegionError, region_replay.proof.Rejected), "Lean rejected"):
                     region_replay.strict(path)
+
+    def test_inbounds_split(self):
+        captures = preisel.unpack(preisel.HERE / "captures.json.xz")
+        pairs = {}
+        groups = {
+            "load-constant": ["test_load_constant_s24_align1", "test_load_constant_s24_align2"],
+            "load-global": [f"test_{kind}_align{align}" for kind in ("load_global_s24", "ext_load_global_s32_from_s24")
+                            for align in (1, 2)],
+            "sextload-global": ["test_sextload_global_i32_i24"],
+            "zextload-global": ["test_zextload_global_i32_i24"],
+            "store-global": [f"test_store_global_s{width}_align{align}"
+                             for width, aligns in [(24, (1, 2, 4)), (48, (1, 2)), (160, (1, 2, 4, 8, 16))]
+                             for align in aligns],
+        }
+        for kind, names in groups.items():
+            record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
+                       r["path"].endswith(f"legalize-{kind}.mir"))
+            sides = [preisel.split(record[side]["text"]) for side in preisel.SIDES]
+            for name in names:
+                pairs[name] = [side[name] for side in sides]
+        for name, texts in pairs.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "split", texts)
+                self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
+                self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", PROVED))
+        for kind in ("load", "store"):
+            name = f"test_{kind}_global_s24_align1"
+            old, new = pairs[name]
+            wrong = new.replace("G_CONSTANT i32 16", "G_CONSTANT i32 15")
+            self.assertNotEqual(wrong, new)
+            with self.subTest(kind), tempfile.TemporaryDirectory() as tmp:
+                rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "wrong", [old, wrong])
+                self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", REFUTED))
+                self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", REFUTED))
+
+    def test_subaccess_bounds(self):
+        old, new, _ = cases()["split"]
+        def graph(body, side):
+            return region_graph.graph_of(fx.module({"split": body}), "split", side).doc
+
+        left = graph(old, "old")
+        split = [line.replace("G_PTR_ADD", "nuw inbounds G_PTR_ADD") for line in new]
+        right = graph(split, "new")
+        program = region_memory.MemoryProgram(left, region_memory.memory_contract([left, right], ()), whole=True)
+        _, bounds = region_memory.subaccesses(program, right)
+        self.assertEqual(len(bounds), 1)
+        for before, after in (("i64 2", "i64 3"), ("i64 2", "i64 -1"), ("$vgpr0_vgpr1", "$vgpr6_vgpr7"),
+                              ("addrspace 1", "addrspace 4"), ("(load ", "(volatile load "),
+                              ("(load ", "(load monotonic ")):
+            with self.subTest(after), self.assertRaises(region_memory.Unsupported):
+                region_memory.subaccesses(program, graph([line.replace(before, after) for line in split], "new"))
 
     def test_access_shape(self):
         pairs = cases()

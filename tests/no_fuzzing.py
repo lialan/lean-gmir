@@ -28,6 +28,10 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("GMIR/Region.lean", "maskedBits", "fc926cbb433feed5981e3ef0"): "visit each bit of the supplied PEXT or PDEP mask in rank order",
+    ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "a80735a13ba30090734e2bde"): "set one operand of a fixed bit permutation test row to poison",
+    ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "15e9b0cf0e32bfd5368619bc"): "append the explicit poison regression row",
+    ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "996a470da9ca331edac26dce"): "compare Lean with the interpreter on fixed bit patterns and poison operands",
     ("tests/test_region_float.py", "Semantics.test_the_expected_verdicts", "21e7d4e615d473c02629fa59"): "fixed vector signaling NaN regression of the independent interpreter",
     ("integration/symbolic_memory.py", "query", "c71dee90bc7ec19c61c8e19b"): "check the submitted joint solver model with its registers, coins and bytes",
     ("GMIR/FPWide.lean", "run", "cb61a702bee81622239a7a66"): "the semantics of one instruction with its supplied operands and choice",
@@ -71,6 +75,8 @@ EXCEPTIONS = {
     ("GMIR/FPFusedSite.lean", "siteRegs\u2083", "f38fb6503baa6d463ec15ea4"): "apply floating semantics to the certificate registers and choice",
     ("GMIR/FPGuard.lean", "", "b3083371c4b481638c61dc20"): "tactic on the supplied proof goal using fpGuardSplit",
     ("GMIR/FPMemory.lean", "step", "b12c091697f0b6d2b3b83649"): "apply a user instruction to the certificate world and choice",
+    ("GMIR/FPSelect.lean", "eval", "e4df649bd73fa31e37da4766"): "evaluate the supplied binary32 lane and its choice",
+    ("GMIR/FPSelect.lean", "Refines", "3f9bf37978246fdcef427802"): "quantified lane refinement over all inputs and choices",
     ("GMIR/FPProgram.lean", "step", "69c30cca9e580ecca47e35d3"): "apply a user floating instruction to the certificate registers and choice",
     ("GMIR/FPProgram.lean", "Holds", "82a3c81004f946a5dcf3dee9"): "predicate on certificate register facts and quantified choices",
     ("GMIR/FPProgram.lean", "compile", "f2907f350ecb00107b7831b6"): "compile user floating instruction and mode into a choice operation",
@@ -303,6 +309,7 @@ EXCEPTIONS = {
     ("integration/region_semantics.py", "compile_operation", "1fc10de787d32e2dda7ec9c1"): "compile instruction semantics for the bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "traps", "ab95a5e67b2b37c85d69196b"): "trap semantics for a bound user input, solver model or certificate row",
     ("integration/region_semantics.py", "Semantics", "54909032ee67feb6bab27a65"): "trap semantics for a bound user input, solver model or certificate row",
+    ("integration/region_weave_search.py", "choose", "66a86bac6c278cdc361f8b05"): "trap predicate for a user-supplied instruction signature",
     ("integration/region_weave_search.py", "steps", "a753535eb3b01a501d22e20b"): "trap predicate for a user-supplied instruction signature",
     ("integration/regions.py", "Case.refute", "cca106e532217f44c1af93b3"): "check one returned solver model on the two original programs under evaluate_for",
     ("integration/regions.py", "Case.refute", "65218abda31ab8881ff9cba0"): "check one returned solver model on the two original programs under evaluate_for",
@@ -437,6 +444,8 @@ EXCEPTIONS = {
     ("tests/test_arith_sites.py", "Execution.test_cases", "9e46c0b80d1946cca8d30f9a"): "one declared arithmetic witness per instruction pair",
     ("tests/test_bits.py", "Semantics.test_the_executor_agrees_with_the_bit_strings", "8a36968227c3c4aae259a016"): "typed bit operation semantics",
     ("tests/test_bits.py", "Semantics.test_one_poison_operand_poisons_each_result", "b4e920a507a18cfb743a860b"): "typed bit operation semantics",
+    ("tests/test_cli.py", "Commands.test_split_insert", "f2aacffba64c9f41fc8a7f4c"): "explicit --inputs for the wrapped split index",
+    ("tests/test_cli.py", "Commands.test_dynamic_element_poison", "dfb86d9da172cc8d97026d2e"): "asserted lane results for fixed boundary indices and poison",
     ("tests/test_cli.py", "Commands.test_scalar_profile", "5925917cb9ad5b19b52c61b9"): "explicit --inputs fixture for scalar profile",
     ("tests/test_cli.py", "Commands.test_narrow_division", "7c8827e07893c140832e80dd"): "explicit --inputs fixture for narrow division",
     ("tests/test_cli.py", "Commands.test_narrow_division", "57ad32b53d58dec7591f780c"): "explicit --inputs fixture for narrow division",

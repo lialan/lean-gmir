@@ -124,11 +124,40 @@ class SnapshotTests(unittest.TestCase):
 
 
 class Slices(unittest.TestCase):
+    def test_maximum_expectation_keeps_nan_inputs(self):
+        text = """# RUN: llc -mtriple=aarch64 -run-pass=aarch64-prelegalizer-combiner %s -o - | FileCheck %s
+---
+name: maximum
+body: |
+  bb.0:
+    ; CHECK-LABEL: name: maximum
+    ; CHECK: bb.0:
+    ; CHECK-NEXT: %0:_(f32) = COPY $s0
+    ; CHECK-NEXT: %1:_(f32) = G_FCONSTANT float 0.0
+    ; CHECK-NEXT: %2:_(f32) = G_FMAXIMUM %0, %1
+    ; CHECK-NEXT: $s0 = COPY %2(f32)
+    ; CHECK-NEXT: RET_ReallyLR implicit $s0
+    %0:_(f32) = COPY $s0
+    %1:_(f32) = G_FCONSTANT float 0.0
+    %2:_(i1) = G_FCMP floatpred(ole), %0, %1
+    %3:_(f32) = G_SELECT %2, %1, %0
+    $s0 = COPY %3(f32)
+    RET_ReallyLR implicit $s0
+...
+"""
+        run, = live_pr.analyze(dict(filename="f.mir", status="added"), text, None, {})
+        row = run["functions"]["maximum"]
+        self.assertTrue(row.get("obligation", "").startswith("fp32 ieee\n"), row)
+        self.assertIn("G_FCMP floatpred(ole)", row["obligation"])
+        self.assertIn("G_FMAXIMUM", row["obligation"])
+
     def test_signed_zeros(self):
         pre = ["bb.0:", "%x:_(f32) = COPY $s0", "%z:_(f32) = G_FCONSTANT float 0.000000e+00"]
         post = ["$s0 = COPY %v(f32)", "RET_ReallyLR implicit $s0"]
         old = pre + ["%c:_(i1) = G_FCMP floatpred(olt), %x, %z", "%v:_(f32) = G_SELECT %c, %z, %x"] + post
         new = pre + ["%v:_(f32) = G_FMAXIMUM %x, %z"] + post
+        limited = live_pr.local_comparison(old, new, None, {}, "e", "aarch64")
+        self.assertEqual(limited["boundary"]["inputBits"], [0, 2**31])
         _, scope = live_slices.signed_zero(old, new)
         self.assertEqual(scope["beforeBits"], (0, 2**31))
         self.assertEqual(scope["afterBits"], (0, 0))

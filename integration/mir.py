@@ -467,7 +467,7 @@ def check_pointers(op, defs, types):
     expect(valid, "invalid pointer signature for " + op)
 
 
-def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None):
+def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None, fp_select=False):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, t) for x, t in inputs.items()}
     count = 0
@@ -535,6 +535,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None, unnamed=None
             expect(op not in flags, f"duplicate flag {op}")
             flags.add(op)
             op, arguments = array(arguments.split(None, 1), 2)
+        if fp_select and op == "nsz" and arguments.startswith("G_SELECT "):
+            op, arguments = "nsz G_SELECT", arguments[9:]
         if op in ("nsz", "arcp", "contract", "afn", "reassoc", "nofpexcept"):
             raise Unsupported("unmodeled floating-point flag " + op)
         for flag in flags:
@@ -694,7 +696,7 @@ def partial_text(text):
     return header(text)[1]
 
 
-def parse_text(text, *, input_types=None, unnamed=None):
+def parse_text(text, *, input_types=None, unnamed=None, fp_select=False):
     lines = statement_lines(text)
     profile = None
     if lines and lines[0][1].startswith("target "):
@@ -710,13 +712,13 @@ def parse_text(text, *, input_types=None, unnamed=None):
     guards = []
     while lines and lines[0][1].startswith("pre "):
         guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
-    source, src, src_types, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards, unnamed=unnamed)
+    source, src, src_types, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards, unnamed=unnamed, fp_select=fp_select)
     if input_types is not None:
         input_types.update(types)
     inputs = [[x, shape(t)] for x, t in types.items()]
     condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst, dst_types, dst_p8 = parse_side(lines, types, profile, unnamed=unnamed)
+    target, dst, dst_types, dst_p8 = parse_side(lines, types, profile, unnamed=unnamed, fp_select=fp_select)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
     for a, b in zip(src_types, dst_types, strict=True):
@@ -939,6 +941,9 @@ def read_rewrite(text, *, reverse=False):
     expect(not reverse or any(conditions(text)), "only a conditional statement has its own reverse encoding")
     expect(len(text.encode()) <= 65536, "rewrite too large")
     layout, trapping, partial = None, False, False
+    if text.startswith("fp32 ieee\n"):
+        import float_select
+        return float_select.decode(text.split("\n", 1)[1])
     numeric_json = text.lstrip().startswith("{")
     if numeric_json:
         obj = parse(text)

@@ -68,6 +68,24 @@ def candidate(dag, layout):
 
 def theorem(dag):
     cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    powers = set()
+    for op, _, args in dag["nodes"]:
+        if op == "G_SHL" and args[0][0] == "lit":
+            _, w, bits = args[0]
+            p = int(bits, 16)
+            if p.bit_count() == 1:
+                powers.add(f"{p.bit_length()-1} {p}#{w} (by rfl)")
+    normalize = ""
+    if powers:
+        bounds = ", ".join(f"power_shift {p}" for p in sorted(powers))
+        folds = ", ".join(f"power_div {p}" for p in sorted(powers))
+        normalize = f"""
+  all_goals try
+    simp only [← ne_eq, {bounds}] at *
+    try simp (disch := assumption) only [{folds}]
+    simp +ground only [BitVec.toNat_add, BitVec.toNat_ofNat] at *
+    all_goals first | omega | (congr 1 <;> omega) | (congr 2 <;> omega)
+    done"""
     return f"""
 set_option linter.all false in
 open GMIR.DivisionFolds in
@@ -79,7 +97,7 @@ theorem verified : rewrite.Valid := by
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases}
-  all_goals divisionCases
+  all_goals divisionCases{normalize}
   all_goals divisionFold
 """
 

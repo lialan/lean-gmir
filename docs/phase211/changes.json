@@ -482,6 +482,102 @@
     "legalize-store-global-6/test_store_global_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
       "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
       "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-1/test_load_constant_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-2/test_load_constant_s224_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector loads still lack a composition for the padded 224-bit result."
+    },
+    "legalize-load-global-1/test_load_global_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-1/test_load_global_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-2/test_load_global_s224_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector loads still lack a composition for the padded 224-bit result."
+    },
+    "legalize-load-global-9/test_ext_load_global_s32_from_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-9/test_ext_load_global_s32_from_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-sextload-global-0/test_sextload_global_i32_i24/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-0/test_store_global_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-0/test_store_global_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-0/test_store_global_s24_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-1/test_store_global_s48_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-1/test_store_global_s48_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s256_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align2/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align32/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-zextload-global-0/test_zextload_global_i32_i24/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
     }
   },
   "before": {
@@ -967,6 +1063,102 @@
     "legalize-store-global-6/test_store_global_s96_align8/new_refines_old/UNSUPPORTED/PROVED": {
       "reason": "The reader admits the 96-bit store. The legalized writes preserve all twelve bytes at their original addresses.",
       "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-constant-1/test_load_constant_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-1/test_load_constant_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-2/test_load_constant_s224_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector loads still lack a composition for the padded 224-bit result."
+    },
+    "legalize-load-global-1/test_load_global_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-1/test_load_global_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-2/test_load_global_s224_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector loads still lack a composition for the padded 224-bit result."
+    },
+    "legalize-load-global-9/test_ext_load_global_s32_from_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-9/test_ext_load_global_s32_from_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-sextload-global-0/test_sextload_global_i32_i24/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-0/test_store_global_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-0/test_store_global_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-0/test_store_global_s24_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-1/test_store_global_s48_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-1/test_store_global_s48_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s160_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The stores reproduce the original bytes without changing adjacent memory.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s256_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align16/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align2/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align32/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-store-global-9/test_store_global_s256_align8/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The vector stores still lack a composition with the scalar input."
+    },
+    "legalize-zextload-global-0/test_zextload_global_i32_i24/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
     }
   },
   "performance": {

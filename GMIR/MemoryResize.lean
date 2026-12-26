@@ -444,10 +444,29 @@ theorem MemRel.trim_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.
 
 /-! ## One new instruction -/
 
+/-- Only the preserved bits of an extension are determined. High bits may depend on
+the execution, but all subsequent reads still refer to the same register. -/
+def Weave.extend (f : Weave) (v w : Nat) : Weave :=
+  .make f.roots w fun i => if i < v then f.bit i else .any
+
+theorem Weave.extend_down {v w : Nat} {f : Weave} {s : Regs} {x : Value v}
+    (h : f.Down s x) (c : BitVec w) : (f.extend v w).Down s (anyext x c) := by
+  intro live
+  obtain ⟨a, rfl, bits⟩ := h live
+  refine ⟨_, rfl, ?_⟩
+  intro i hi
+  rw [extend, bit_make hi]
+  split
+  · rename_i low
+    simpa [low, hi] using bits i low
+  · trivial
+
 /-- What is known after one new instruction. `none` has no rule. Only the dirty ranges of `J` change. -/
 def fuseOne (D : Rel) (n : Nat) (E : List Fresh) (J : MemRel) : MemoryInst → Option (List Fresh × MemRel)
   | .pure (.det i) => if i.e.canTrap then none else
       some (⟨i.w, i.dst, i.e.root (rootAt D J E), i.e.weave (bitsAt D J n E)⟩ :: E, J)
+  | .pure (.anyext v w d a) =>
+    some (⟨w, d, none, (bitsAt D J n E v a).map (·.extend v w)⟩ :: E, J)
   | .pure _ => none
   | .access e =>
     match e.spot (rootAt D J E) with
@@ -485,6 +504,12 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
       · show (i.exec t).map _ = _
         rw [run]; rfl
       · exact hk.push (fun a ea v hv => Expr.root_sound look ea hv) fun g eg => Expr.weave_sound (up := false) bits i.e g eg
+  · rename_i v w d a
+    cases e
+    refine ⟨⟨t.set w d (anyext (t v a) (BitVec.ofNat w c)), mn⟩, rfl, ?_, hj⟩
+    refine hk.push (by simp) fun g eg => ?_
+    obtain ⟨f, ef, rfl⟩ := Option.map_eq_some_iff.1 eg
+    exact Weave.extend_down (bits _ _ f ef) _
   · cases e
   · rename_i a
     split at e
@@ -638,5 +663,83 @@ theorem MemorySim.split {D : Rel} {J J' : MemRel} (d : Span)
     rw [show x.at so + (a - x.at so) = a by omega, ← p] at b
     exact clean _ (List.mem_append_left _ (List.mem_map.2 ⟨a - x.at so, List.mem_range.2 (by omega), rfl⟩)) b
   · exact clean x (List.mem_append_right _ (List.mem_filter.2 ⟨m, by simpa using e⟩)) has
+
+/-- A single old extension takes the high bits of a result assembled from
+several new loads. The target's extension choices are universally quantified. -/
+theorem MemorySim.weaveChoose {D D' : Rel} {J J' : MemRel} {B : List MemoryInst}
+    {v w d a : Nat} (n b : Nat)
+    (ok : (match fuse D n B [] J with
+      | none => false
+      | some (E, J₁) => match bitsAt D J n E w b with
+        | none => false
+        | some f => (J.weave n v a).same f v && decide (v ≤ w) &&
+            frameOK D [(w, d)] (E.map fun k => (k.w, k.q)) [(w, d, b)] [] [] D' &&
+            J₁.free (w, d) && (J₁.forget (w, d)).implies J') = true) :
+    MemorySim D J [.pure (.anyext v w d a)] B D' J' := by
+  split at ok
+  · cases ok
+  rename_i E J₁ e
+  split at ok
+  · cases ok
+  rename_i f ef
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨⟨same, wide⟩, fo⟩, free⟩, im⟩ := ok
+  intro so sn mo mn hd hj r run
+  obtain ⟨y, rfl, hk, hj'⟩ := fuse_sound hd hj (.start so sn) e run
+  have up : (J.weave n v a).Up so (so v a) := MemRel.weave_of hj true n v a
+  have down := bitsAt_sound hd hj hk ef
+  have pick : ∃ c, GMIR.Refines (anyext (so v a) (BitVec.ofNat w c)) (y.regs w b) := by
+    simp only [Weave.same, Weave.agree, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq,
+      List.mem_range, beq_iff_eq, bne_iff_ne, ne_eq, Nat.zero_add] at same
+    cases x : so v a with
+    | poison => exact ⟨0, trivial⟩
+    | val u =>
+      obtain ⟨live, ha⟩ := up u x
+      obtain ⟨z, hz, hb⟩ := down fun r m => live r (same.1 r m)
+      refine ⟨z.toNat, ?_⟩
+      rw [hz, BitVec.ofNat_toNat, BitVec.setWidth_eq, anyext_choice]
+      · exact .refl _
+      · intro i hi low
+        obtain ⟨eq, no⟩ := same.2 i low
+        exact ((ha i low).same (by rw [eq]; exact hb i hi) no).symm
+  obtain ⟨c, good⟩ := pick
+  let val := anyext (so v a) (BitVec.ofNat w c)
+  have keep := Regs.keep_one so w d val
+  refine .inr ⟨⟨so.set w d val, mo⟩, y, MemoryRuns.one (n := c) rfl, rfl, ?_,
+    (hj'.forget (fun u q h => keep u q (by simpa using h)) free).weaken im⟩
+  refine hd.frame fo keep (fun w q no => hk.keep w q ?_) (fun w' p q m => ?_) (by simp) (by simp)
+  · refine List.find?_eq_none.2 fun k m is => no ?_
+    simp only [Fresh.is, Bool.and_eq_true, beq_iff_eq] at is
+    exact List.mem_map.2 ⟨k, m, by rw [is.1, is.2]⟩
+  · simp only [List.mem_singleton, Prod.mk.injEq] at m
+    obtain ⟨rfl, rfl, rfl⟩ := m
+    change Refines (so.set _ _ val w' p) _
+    rw [Regs.set_same]
+    exact good
+
+/-- Every live object containing a non-wrapping source access also contains
+its subaccess. The address computation cannot wrap even for the last byte.
+The interval quantifies over all placements, without assuming extra padding. -/
+def MemoryEffect.Subaccess (e : MemoryEffect) (offset size : Nat) : Prop :=
+  ∀ s a, e.cell s = some a → ∀ lo hi, lo ≤ a → a + e.size ≤ hi →
+    lo ≤ a + offset ∧ a + offset + size ≤ hi ∧ a + offset < 2 ^ e.aw ∧
+    (BitVec.ofNat e.aw a + BitVec.ofNat e.aw offset).toNat = a + offset
+
+theorem MemoryEffect.subaccess (e : MemoryEffect) (offset size : Nat)
+    (h : 0 < size ∧ offset + size ≤ e.size ∧ offset < 2 ^ (e.aw - 1))
+    (space : ∃ k, e.place = .space k) : e.Subaccess offset size := by
+  intro s a cell lo hi left right
+  obtain ⟨k, hk⟩ := space
+  unfold MemoryEffect.cell at cell
+  rw [hk] at cell
+  split at cell
+  · cases cell
+  split at cell
+  · rename_i ok
+    cases cell
+    have bound : _ + offset < 2 ^ e.aw := Nat.lt_of_lt_of_le
+      (Nat.add_lt_add_left (show offset < e.size by omega) _) ok.2
+    exact ⟨by omega, by omega, bound, by simp [BitVec.toNat_add, Nat.mod_eq_of_lt bound]⟩
+  · cases cell
 
 end GMIR

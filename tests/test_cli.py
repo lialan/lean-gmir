@@ -19,6 +19,86 @@ EX = ROOT / "examples"
 
 
 class Commands(unittest.TestCase):
+    @real_library_check
+    def test_maximum_select(self):
+        select = """%c:_(f32) = G_CONSTANT i32 0
+%p:_(i1) = G_FCMP floatpred(olt), %x, %c
+%r:_(f32) = G_SELECT %p, %c, %x
+ret %r
+"""
+        maximum = """%c:_(f32) = G_CONSTANT i32 0
+%r:_(f32) = G_FMAXIMUM %x, %c
+ret %r
+"""
+        header = "fp32 ieee\ninputs %x:_(f32)\n"
+        for old, new, status in [
+                (maximum, select.replace("olt", "ole"), "PROVED"),
+                (select, maximum, "REFUTED"),
+                (select.replace("G_SELECT", "nsz G_SELECT"), maximum, "REFUTED"),
+                (select.replace("olt", "ult"), maximum, "REFUTED")]:
+            self.path.write_text(header + old + "=>\n" + new)
+            body = self.cli("prove", self.path)["certificate"]["body"]
+            self.assertEqual(body["status"], status)
+            self.package(body)
+            self.assertEqual(self.cli("replay", self.path)["status"], status)
+            if old == select:
+                self.assertEqual(body["proof"]["witness"][1], 0x80000000)
+            body["dag"]["outputs"][0][0][0] = 1
+            self.reject(body)
+
+        vector = """%a:_(f32) = G_CONSTANT i32 0
+%b:_(f32) = G_CONSTANT i32 0x3f800000
+%c:_(<2 x f32>) = G_BUILD_VECTOR %a, %b
+%r:_(<2 x f32>) = G_FMAXIMUM %x, %c
+ret %r
+"""
+        self.path.write_text(header.replace("f32)", "<2 x f32>)") + vector + "=>\n" +
+                             vector.replace("0x3f800000", "0x40000000"))
+        body = self.cli("prove", self.path)["certificate"]["body"]
+        self.assertEqual(body["proof"]["witness"][0], 1)
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+
+    @real_library_check
+    def test_split_insert(self):
+        text = """inputs %v:_(<2 x i16>), %x:_(i16), %i:_(i32)
+%a:_(<2 x i16>) = G_INSERT_VECTOR_ELT %v, %x, %i
+ret %a
+=>
+%b:_(<4 x i8>) = G_BITCAST %v
+%lo:_(i8), %hi:_(i8) = G_UNMERGE_VALUES %x
+%j:_(i32) = G_MUL %i, i32 2
+%k:_(i32) = G_ADD %j, i32 1
+%c:_(<4 x i8>) = G_INSERT_VECTOR_ELT %b, %lo, %j
+%d:_(<4 x i8>) = G_INSERT_VECTOR_ELT %c, %hi, %k
+%e:_(<2 x i16>) = G_BITCAST %d
+ret %e
+"""
+        self.path.write_text(text)
+        self.assertEqual(self.cli("prove", self.path)["certificate"]["body"]["status"], "PROVED")
+        inputs = self.work / "inputs.json"
+        inputs.write_text(json.dumps({"%v": ["0000", "ffff"], "%x": "4321", "%i": "80000000"}))
+        self.assertEqual(self.cli("eval", self.path, "--inputs", inputs)["outputs"],
+                         [["poison", "4321"], ["poison", "ffff"]])
+        self.path.write_text(text.replace("%lo, %j", "%hi, %j").replace("%hi, %k", "%lo, %k"))
+        self.assertEqual(self.cli("prove", self.path)["certificate"]["body"]["status"], "REFUTED")
+
+    def test_dynamic_element_poison(self):
+        assignment = self.work / "inputs.json"
+        for op, ty, args in [("G_EXTRACT_VECTOR_ELT", "i8", "%v"),
+                             ("G_INSERT_VECTOR_ELT", "<3 x i8>", "%v, i8 42")]:
+            side = f"%r:_({ty}) = {op} {args}, %i\nret %r\n"
+            text = "inputs %v:_(<3 x i8>), %i:_(i32)\n" + side + "=>\n" + side
+            self.path.write_text(text)
+            for index in ["00000000", "00000002", "00000003", "ffffffff", "poison"]:
+                lanes = ["poison", "01", "02"]
+                assignment.write_text(json.dumps({"%v": lanes, "%i": index}))
+                values = ["poison"] * (1 if ty == "i8" else 3)
+                if index in ("00000000", "00000002"):
+                    k = int(index, 16)
+                    values = [lanes[k]] if ty == "i8" else lanes[:k] + ["2a"] + lanes[k+1:]
+                self.assertEqual(self.cli("eval", self.path, "--inputs", assignment)["outputs"], [[v, v] for v in values])
+
     def test_narrow_division(self):
         case = EX/"narrow-sdivrem.mir"
         for x,y,expected in [

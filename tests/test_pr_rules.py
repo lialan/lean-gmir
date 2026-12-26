@@ -5,6 +5,10 @@ from pathlib import Path
 
 from tests.test_pr_infra import FILE, MIR, gisel, live_pr, live_ir
 import live_checks
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 # Frozen independently of the parser. A case is a named leaf rule, not a
@@ -245,6 +249,7 @@ class RuleScope(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         live_pr.pipeline(run.replace("=" + stage, "=" + (new if flag == "-run-pass" else old)))
 
+    @real_library_check
     def test_assertions_do_not_enable_rule_replay(self):
         command = ("llc -mtriple=aarch64 -run-pass=aarch64-postlegalizer-combiner "
                    "--aarch64postlegalizercombiner-disable-rule=simplify_demanded_bits %s | FileCheck %s")

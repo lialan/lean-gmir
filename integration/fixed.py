@@ -1,4 +1,5 @@
 """Expand vectors, integral pointers and poison flags to scalar SSA."""
+from indexed import dynamic_element
 from mir import ASSERTIONS, COPIES, DIVFIX, GUARD_ARITY, MINMAX3, Unsupported, array, conjunction, expect
 
 
@@ -72,16 +73,14 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
         v = groups[0]
         if insert and 1 << iw < len(v):
             raise Unsupported("index type cannot represent every lane")
-        # Out-of-range indices poison the result, including every lane of
-        # an insertion. Keep this local to the operation, not a rewrite guard.
-        valid = None
         if bound > len(v):
-            size = ["lit", iw, f"{len(v):0{(iw+3)//4}x}"]
-            valid, = emit("G_ICMP:ult", [1], [index, size])
+            # At the model pin an invalid index poisons the entire result.
+            # Guard the index once so every lane sees the same poison, even
+            # when an insertion would otherwise keep the old lane.
             bound = len(v)
-
-        def checked(ref):
-            return ref if valid is None else emit("require", [w], [valid, ref])[0]
+            limit = ["lit", iw, f"{bound:0{(iw+3)//4}x}"]
+            inside, = emit("G_ICMP:ult", [1], [index, limit])
+            index, = emit("require", [iw], [inside, index])
 
         def select(j, x, y):
             literal = ["lit", iw, f"{j:0{(iw+3)//4}x}"]
@@ -89,14 +88,8 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
             result, = emit("G_SELECT", [w], [bit, x, y])
             return result
 
-        if insert:
-            return [[checked(select(j,groups[1][0],old)) for j,old in enumerate(v)]]
-        # One equality must hold for any defined index. Keep a select
-        # even when the bound is one, to propagate poison.
-        result = v[0]
-        for j in reversed(range(bound)):
-            result = select(j, v[j], result)
-        return [[checked(result)]]
+        # Keep a comparison even at bound one, for a poison index.
+        return [dynamic_element(v, groups[1][0] if insert else None, select, v[0], bound)]
 
     def flagged(op, flags, w, iw, args):
         unary = op in ("G_TRUNC", "G_ZEXT", "G_UITOFP", "G_FNEG", "G_FABS", "G_FPEXT", "G_FPTRUNC")

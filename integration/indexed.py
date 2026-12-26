@@ -20,6 +20,19 @@ MEANING = ("choose, compareVal, requireBit, shift, strict, add, sub, band, bor, 
            "Refines.refl, Indexed.poison_refines, BitVec.ofBool")
 
 
+def dynamic_element(vector, replacement, select, otherwise, bound):
+    """Lane order for both MIR front ends. A poison index poisons every
+    comparison. For out-of-range indices the caller must either poison
+    the index first or supply poison as the fallback and guard each write.
+    A proven bound can shorten the extraction chain, never the result.
+    """
+    if replacement is not None:
+        return [select(k, replacement, old) for k, old in enumerate(vector)]
+    for k in reversed(range(min(len(vector), bound))):
+        otherwise = select(k, vector[k], otherwise)
+    return [otherwise]
+
+
 def literal(ref):
     return int(ref[2], 16) if ref[0] == "lit" else None
 
@@ -127,6 +140,8 @@ def atoms(dag):
 
 
 def candidate(dag, layout):
+    if layout and layout.keys() == {"inputs", "outputs"} and lane_bound(dag):
+        return True
     # A statement with a copy or a premise has a layout. The strategy needs one value for each input and output.
     if layout and (layout.keys() != {"inputs", "outputs"} or any(n != 1 for _, n, _ in layout["inputs"])
                    or any(n != 1 for n, _ in layout["outputs"])):
@@ -268,6 +283,8 @@ def inputs_of(script, inputs, rows, pad):
 
 
 def theorem(dag):
+    if bound := lane_bound(dag):
+        return lane_theorem(dag, *bound)
     _, inputs = conditions(dag)
     head = f"""
 set_option linter.unusedSimpArgs false in
@@ -281,3 +298,52 @@ theorem verified : rewrite.Valid := by
     simp only [Expr.eval, Pieces.eval, Op.eval]
 """
     return head + "\n".join(inputs_of(Script(dag), inputs, atoms(dag), "    ")) + "\n"
+
+
+def lane_bound(dag):
+    """Split on the original index only. The derived indices may wrap independently."""
+    if dag.get("guard") != ["true"] or len(dag["nodes"]) > MAX_NODES:
+        return None
+    _, inputs = conditions(dag)
+    if len(inputs) != 1 or len(dag["inputs"]) > 12:
+        return None
+    for op, _, args in dag["nodes"]:
+        if op == "G_ICMP:ult" and args[0][0] == "in" and args[0][1] == inputs[0]:
+            n = literal(args[1])
+            if n and n <= 16 and (n + 2) * len(dag["outputs"]) <= MAX_CASES:
+                return inputs[0], args[0][2], n
+    return None
+
+
+def lane_theorem(dag, index, width, n):
+    # After evaluating the selectors, split only reads still used in each
+    # result. A bitcast through smaller pieces preserves poison as well as bits.
+    positions = " ∨ ".join(f"x = {j}#{width}" for j in range(n))
+    reads = "\n".join(f"        all_goals try ((conv => pattern e.read {w} {j}); cases e.read {w} {j})"
+                      for j, w in enumerate(dag["inputs"]) if j != index)
+    return f"""
+set_option linter.unusedSimpArgs false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Pieces.eval, Op.eval]
+    cases e.read {width} {index} with
+    | poison => simp [{MEANING}, extractBits]
+    | val x =>
+      by_cases h : x.toNat < {n}
+      · have : {positions} := by simp only [← BitVec.toNat_inj, BitVec.toNat_ofNat]; omega
+        rcases this with {" | ".join(["rfl"] * n)} <;> simp [{MEANING}, extractBits]
+{reads}
+        all_goals simp [Refines]
+        all_goals
+          apply BitVec.eq_of_getLsbD_eq
+          intro k hk
+          simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft,
+            BitVec.getLsbD_ushiftRight]
+          grind only [BitVec.getLsbD_of_ge]
+      · have u : x.ult {n}#{width} = false := by simp [BitVec.ult, h]
+        simp [u, {MEANING}, extractBits]
+"""
