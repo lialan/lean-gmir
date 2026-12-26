@@ -60,7 +60,7 @@ def prefix_edit(relative, src, line):
     return change_run("llvm/test/CodeGen/" + relative, src, item)
 
 
-def replay(report, path, src, command):
+def analyze_command(report, path, src, command):
     with patch.object(gisel, "runs", return_value=[command]):
         if path.suffix == ".mir":
             item = dict(filename=path.name, status="added")
@@ -93,7 +93,7 @@ class ReplayProfiles(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=ok) as proc:
             path = Path(d)/Path(relative).name
             path.write_text(src)
-            row = replay(report, path, src, cmd)
+            row = analyze_command(report, path, src, cmd)
             self.assertEqual(row.get("regression"), "PASSED", (relative, cmd, row.get("reason")))
             if mir:
                 self.assertEqual(row.get("status") or row["functions"]["f"]["status"], "UNSUPPORTED")
@@ -186,9 +186,9 @@ class PinnedProfiles(unittest.TestCase):
                     self.assertIn(cmd, gisel.runs(src, mir=mir, filecheck=mir))
                     if triple:
                         self.assertEqual(gisel.target_fields(src, indicators=mir)["triple"], triple)
-                    old = replay(dict(main="base", patchedTree=rev, runs=[], passHints=[], _tools={}),
-                                 path, src, cmd)
-                    row = replay(dict(report, main="base", runs=[], passHints=[]), path, src, cmd)
+                    old = analyze_command(dict(main="base", patchedTree=rev, runs=[], passHints=[], _tools={}),
+                                          path, src, cmd)
+                    row = analyze_command(dict(report, main="base", runs=[], passHints=[]), path, src, cmd)
                     self.assertEqual(row.get("regression"), "PASSED", row.get("reason"))
                     for key in ("status", "stage", "reason", "failureKind", "functions"):
                         self.assertEqual(row.get(key), old.get(key))
@@ -353,7 +353,7 @@ class ReplayBoundaries(unittest.TestCase):
             path = Path(d)/"f.ll"
             src = "define void @f() { ret void }\n"
             path.write_text(src)
-            row = replay(report, path, src, self.cmd)
+            row = analyze_command(report, path, src, self.cmd)
         self.assertIn("missing baseline", row["reason"])
         self.assertEqual((row["status"], row["stage"], row["failureKind"]), ("TOOL_ERROR", "build", "TOOLCHAIN"))
         self.assertEqual(row["diagnosticFailureKind"], "FILECHECK_MISMATCH")
