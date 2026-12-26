@@ -133,8 +133,7 @@ jobs:
           sha256sum "$GMIR_LLC" "$GMIR_TEST_FLOAT_LLC" > .build/phase29-ci/compilers-${{ matrix.shard }}
           PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs > .build/ci.jobs
           python3.13 -B docs/phase211/accept.py --check .build/ci.jobs
-          # Heavy groups first, so that each part has the same number of them.
-          { grep -- '-heavy ' .build/ci.jobs; grep -v -- '-heavy ' .build/ci.jobs; } | awk 'NR % 16 == ${{ matrix.shard }}' > .build/part.jobs
+          python3 -B -S tests/matrix.py shard ${{ matrix.shard }} < .build/ci.jobs > .build/part.jobs
           test -s .build/part.jobs
           if grep -Eq 'test_phase211\.(Corpus|Legalizer)\.' .build/part.jobs; then
             echo "phase211=true" >> "$GITHUB_ENV"

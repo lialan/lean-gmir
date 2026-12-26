@@ -2,6 +2,7 @@
 """The consolidated regression matrix of Phase 2.6 (spec section 11): 16 groups, their test groups and their results.
 
     PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py jobs [REGEX]   the job list for run_groups.py
+    python3 -B -S tests/matrix.py shard N < JOBS                                   one CI shard (0 to 15)
     PYTHONPATH=tests:region-core/tests python3 -B -S tests/matrix.py report LOGS..  one Markdown row for each group
 
 Each test of `tests/` and `region-core/tests/` belongs to exactly one job, and each job to one of the groups 1 to 12, 14
@@ -219,6 +220,24 @@ def jobs():
             yield f"g{g:02d}-{module}-{part}", " ".join(sorted(found))
 
 
+def partition(lines):
+    """Keep the heavy-first round robin, reserving shard 1 for the Phase 2.11 corpus."""
+    parts = [[] for _ in range(16)]
+    for index, line in enumerate(sorted(lines, key=lambda row: "-heavy " not in row), 1):
+        cycle, shard = divmod(index, 16)
+        if line.split()[0] == "g02-test_phase211-corpus-heavy":
+            shard = 1
+        elif shard == 1:
+            # Spread only the displaced jobs across shards 0, 2, ..., 15.
+            shard = cycle % 15
+            if shard:
+                shard += 1
+        parts[shard].append(line)
+    if len(parts[1]) != 1:
+        raise ValueError("expected exactly one Phase 2.11 corpus group")
+    return parts
+
+
 def report(folders):
     """Print the results of the logs. A group without a log is not run, and a skipped test is not a pass."""
     rows = {g: Counter() for g in GROUPS}
@@ -253,6 +272,10 @@ def report(folders):
 
 
 def main():
+    if sys.argv[1:2] == ["shard"] and len(sys.argv) == 3:
+        for line in partition(sys.stdin.read().splitlines())[int(sys.argv[2])]:
+            print(line)
+        return 0
     if sys.argv[1:2] == ["report"] and sys.argv[2:]:
         return report(sys.argv[2:])
     if sys.argv[1:2] != ["jobs"] or len(sys.argv) > 3:
