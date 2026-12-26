@@ -184,6 +184,9 @@
       "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
       "regression": "test_preisel_memory.Production.test_functions"
     },
+    "legalize-load-constant-6/test_load_constant_v3s64_align32/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The reader now accepts the 24-byte load and projects the aligned G_INSERT by lane. LLVM widens the load to 32 bytes at alignment 32, but the memory proof lacks read permission for bytes 24 through 31."
+    },
     "legalize-load-constant-7/test_load_constant_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
       "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
       "regression": "test_preisel_memory.Production.test_functions"
@@ -276,6 +279,9 @@
     "legalize-load-global-8/test_load_global_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
       "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
       "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-8/test_load_global_v3s64_align32/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The reader now accepts the 24-byte load and projects the aligned G_INSERT by lane. LLVM widens the load to 32 bytes at alignment 32, but the memory proof lacks read permission for bytes 24 through 31."
     },
     "legalize-load-global-9/test_ext_load_global_s32_from_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
       "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."
@@ -663,6 +669,9 @@
       "reason": "The memory proof traces all 8 bytes of the load through legalization in little-endian order and preserves the returned bits.",
       "regression": "test_preisel_memory.Production.test_functions"
     },
+    "legalize-load-constant-6/test_load_constant_v3s64_align32/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The reader now accepts the 24-byte load and projects the aligned G_INSERT by lane. LLVM widens the load to 32 bytes at alignment 32, but the memory proof lacks read permission for bytes 24 through 31."
+    },
     "legalize-load-constant-7/test_load_constant_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
       "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
       "regression": "test_preisel_memory.Production.test_functions"
@@ -755,6 +764,9 @@
     "legalize-load-global-8/test_load_global_v2s128_align32/new_refines_old/UNKNOWN/PROVED": {
       "reason": "The memory proof traces all 32 bytes of the load through legalization in little-endian order and preserves the returned bits.",
       "regression": "test_preisel_memory.Production.test_functions"
+    },
+    "legalize-load-global-8/test_load_global_v3s64_align32/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The reader now accepts the 24-byte load and projects the aligned G_INSERT by lane. LLVM widens the load to 32 bytes at alignment 32, but the memory proof lacks read permission for bytes 24 through 31."
     },
     "legalize-load-global-9/test_ext_load_global_s32_from_s24_align4/new_refines_old/UNSUPPORTED/UNKNOWN": {
       "reason": "The memory reader now admits the exact 3-byte access. Composition cannot prove the legalized block under the original access bounds."

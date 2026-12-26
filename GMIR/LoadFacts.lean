@@ -39,13 +39,26 @@ structure Fact where
   bits : List Bit
   deriving DecidableEq, Repr
 
-def Fact.bit (f : Fact) (i : Nat) : Bit := f.bits.getD i .any
+/-- Computing suffix i+1 from suffix i lets kernel reduction share the traversal
+    when checking every bit of a wide load. -/
+def bitAt {α : Type} (xs : List α) (i : Nat) (fallback : α) : α :=
+  (Nat.repeat List.tail i xs).headD fallback
+
+theorem bitAt_eq_getD {α : Type} (xs : List α) (i : Nat) (fallback : α) :
+    bitAt xs i fallback = xs.getD i fallback := by
+  have suffix : Nat.repeat List.tail i xs = xs.drop i := by
+    induction i with
+    | zero => simp [Nat.repeat]
+    | succ i ih => rw [Nat.repeat, ih, List.tail_drop]
+  simp [bitAt, suffix, List.getD]
+
+def Fact.bit (f : Fact) (i : Nat) : Bit := bitAt f.bits i .any
 
 def Fact.make (root : Option (Nat × Nat)) (w : Nat) (g : Nat → Bit) : Fact := ⟨root, (List.range w).map g⟩
 
 theorem Fact.bit_make {root : Option (Nat × Nat)} {w : Nat} {g : Nat → Bit} {i : Nat} (h : i < w) :
     (Fact.make root w g).bit i = g i := by
-  simp [Fact.bit, Fact.make, List.getD, h]
+  simp [Fact.bit, Fact.make, bitAt_eq_getD, List.getD, h]
 
 /-- The bits of the root. `none` if the root is poison. -/
 def Fact.source (f : Fact) (s : Regs) : Option (Nat → Bool) :=

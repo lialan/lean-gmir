@@ -59,13 +59,13 @@ structure Weave where
 
 namespace Weave
 
-def bit (f : Weave) (i : Nat) : Strand := f.bits.getD i .any
+def bit (f : Weave) (i : Nat) : Strand := bitAt f.bits i .any
 
 def make (roots : List (Nat × Nat)) (w : Nat) (g : Nat → Strand) : Weave := ⟨roots, (List.range w).map g⟩
 
 theorem bit_make {roots : List (Nat × Nat)} {w : Nat} {g : Nat → Strand} {i : Nat} (h : i < w) :
     (make roots w g).bit i = g i := by
-  simp [bit, make, List.getD, h]
+  simp [bit, make, bitAt_eq_getD, List.getD, h]
 
 def Live (f : Weave) (s : Regs) : Prop := ∀ r ∈ f.roots, s r.1 r.2 ≠ .poison
 

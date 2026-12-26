@@ -228,10 +228,19 @@ def markdown(suite, summaries, comparisons):
     return "\n".join(lines) + "\n"
 
 
+def history_root(build, suite):
+    root = build / "ci" / suite
+    if root.is_dir():
+        # Preserve the previous inputs and captures outside the current CI artifact.
+        previous = Path(tempfile.mkdtemp(dir=build, prefix="previous-"))
+        root.rename(previous / suite)
+    (root / "inputs").mkdir(parents=True)
+    return root
+
+
 def run_history(suite, prepare):
-    root = BUILD / "ci" / suite
+    root = history_root(BUILD, suite)
     source = root / "inputs"
-    source.mkdir(parents=True)
     jobs = prepare(source)
     save(source / "jobs.json", jobs)
     pins = load(DOCS / "baseline.json")
@@ -285,6 +294,23 @@ def run_history(suite, prepare):
 
 @fx.real_library_check
 class Comparisons(unittest.TestCase):
+    def test_history_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            first = history_root(build, "legalizer")
+            (first / "inputs/jobs.json").write_text("{}")
+            (first / "after/cold/out").mkdir(parents=True)
+            (first / "report.md").write_text("previous report")
+
+            second = history_root(build, "legalizer")
+            self.assertEqual(second, build / "ci/legalizer")
+            self.assertTrue((second / "inputs").is_dir())
+            self.assertEqual(list(second.rglob("*")), [second / "inputs"])
+            saved, = build.glob("previous-*/legalizer")
+            self.assertEqual((saved / "inputs/jobs.json").read_text(), "{}")
+            self.assertTrue((saved / "after/cold/out").is_dir())
+            self.assertEqual((saved / "report.md").read_text(), "previous report")
+
     def test_mixed_report(self):
         failed = dict(status="UNSUPPORTED", base=True, head=False, reason="target: unsupported stage: failedISel")
         missing = dict(status="NO_COMPARABLE_GMIR", base=False, head=True, reason="missing function or body in snapshot")
@@ -439,3 +465,11 @@ class Legalizer(unittest.TestCase):
         self.assertEqual((rows[failed]["status"], rows[failed]["direction"]), ("UNSUPPORTED", None))
         self.assertIn("failedISel", rows[failed]["reason"])
         self.assertTrue(any(row["direction"] == DIRECTION for row in rows.values()))
+
+        # The 24-byte source load does not grant the widened load its last eight bytes.
+        for space in ("global", "constant"):
+            name = f"test_load_{space}_v3s64_align32"
+            part, = (p for p in files[f"legalize-load-{space}"]["parts"] if name in p["functions"])
+            row = results[part["name"]][name]
+            self.assertEqual((row["status"], row["direction"], row["scope"], row["theorem"]),
+                             ("UNKNOWN", DIRECTION, "ValueSlice", None), name)
