@@ -78,6 +78,19 @@ class RecentFixtures(unittest.TestCase):
             with self.assertRaises(ValueError):
                 amdgpu_sext_inreg(left, [s.replace("I64 %x", "I64 " + bad) for s in right])
 
+    def test_embedded_vscale_indicators(self):
+        left = ["bb.0:", "%x:_(i64) = COPY $x0", "%s:_(i64) = G_VSCALE i64 9",
+                "%r:_(i64) = G_SUB %x, %s", "$x0 = COPY %r(i64)"]
+        right = [s.replace("i64 9", "i64 -9").replace("G_SUB", "G_ADD") for s in left]
+        mod = "--- |\n  define void @f() vscale_range(1,16) { ret void }\n...\n"
+        expected = vscale_values(left, right, "f", mod)
+        self.assertEqual(expected[1]["vscaleRange"], [1, 16])
+        for flag in ("|-", "|+", "|2", "|-2", "|2+ # module"):
+            text = mod.replace("--- |", "--- " + flag)
+            self.assertEqual(vscale_values(left, right, "f", text), expected)
+            with self.assertRaises(ValueError):
+                vscale_values(left, right, "f", text + mod)
+
     def test_vscale_shared_input_and_flags(self):
         left = ["bb.0:", "%x:_(i64) = COPY $x0", "%s:_(i64) = G_VSCALE i64 9",
                 "%r:_(i64) = nuw nsw G_SUB %x, %s", "$x0 = COPY %r(i64)"]

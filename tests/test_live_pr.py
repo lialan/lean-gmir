@@ -275,12 +275,119 @@ class Frontend(unittest.TestCase):
         find = live_pr.check_directive(["CHECK", "CHECK-B"])
         for inactive in ("COM: ", "RUN: ", "OTHER-", "X", "_"):
             self.assertIsNone(find("; " + inactive + "CHECK-NEXT: text"))
-        self.assertEqual(find(";; CHECK-B-NEXT: text")[1], "-NEXT")
-        self.assertEqual(find("; CHECK: CHECK-NOT: text")[3], "CHECK-NOT: text")
+        self.assertEqual(find(";; CHECK-B-NEXT: text")["kind"], "-NEXT")
+        self.assertEqual(find("; CHECK: CHECK-NOT: text")["value"], "CHECK-NOT: text")
         for comment in ("; COM: CHECK-NEXT: text", "; OTHER-CHECK: value", "; CHECK-A-NEXT: text"):
             text = MIR.replace("  bb.0:", "  bb.0:\n    " + comment)
             run, = live_pr.analyze(FILE, text, None, {})
             self.assertIn("obligation", run["functions"]["identity"])
+
+    def test_defined_callee_users(self):
+        callee = 'define i8 @"f.1"(i8 %v) #0 { ret i8 %v }\n'
+        caller = 'define i8 @a() {\n %x = call i8 @f.1(i8 0)\n ret i8 %x\n}\n'
+        other = 'define i32 @other() { ret i32 1 } ; @f.1\n'
+        old = callee + caller + other + 'attributes #0 = { nounwind }\n'
+
+        def selected(new, base=old):
+            lines = live_pr.changed_lines(self.change(base, new), new)
+            return list(live_ir.selected(live_ir.definitions(new), lines))
+
+        for new in (old.replace("define i8", "define signext i8", 1),
+                    old.replace("(i8 %v)", "(i8 zeroext %v)"),
+                    old.replace("nounwind", "nounwind noreturn")):
+            self.assertEqual(selected(new), ["f.1", "a"])
+            self.assertEqual(selected(new.replace("i32 1", "i32 2")), ["f.1", "a", "other"])
+        self.assertEqual(selected(old.replace("ret i8 %v", "ret i8 0")), ["f.1"])
+        self.assertEqual(selected(old.replace("i8 @", "i8  @", 1)), ["f.1"])
+        self.assertEqual(selected(old.replace("#0", "#13")), [])
+        self.assertEqual(selected(old.removeprefix(callee)), ["a"])
+        alias = "@alias = alias i8 (i8), ptr @f.1\n"
+        self.assertEqual(selected(alias + old.replace("nounwind", "noreturn"), alias + old),
+                         ["f.1", "a", "other"])
+
+    def test_call_site_attributes(self):
+        body = "define void @a() #1 {\n call void @foo() #0\n call void @foo() #0\n ret void\n}\n"
+        old = ("declare void @foo()\n" + body + body.replace("@a", "@b") +
+               'define void @c() { ret void } ; #0\nattributes #1 = { "note"="#0" }\n'
+               "attributes #0 = { nounwind }\n")
+
+        def selected(new):
+            lines = live_pr.changed_lines(self.change(old, new), new)
+            return list(live_ir.selected(live_ir.definitions(new), lines))
+
+        changed = old.replace("nounwind", "nounwind noreturn")
+        self.assertEqual(selected(changed), ["a", "b"])
+        self.assertEqual(selected(changed.replace("@c()", "@c() nounwind")), ["a", "b", "c"])
+        self.assertEqual(selected(old.replace("() #0", "() #5").replace("#0 =", "#5 =")), [])
+        with self.assertRaisesRegex(ValueError, "undefined IR attribute group"):
+            selected(old.replace("#0 =", "#5 ="))
+
+    def test_required_prefixes_across_documents(self):
+        text = MIR.replace("FileCheck %s", "FileCheck %s --check-prefix=CHECK,CHECK-B")
+        extra = text.split("\n", 1)[1].replace("identity", "other").replace("CHECK", "CHECK-B")
+        both = text + extra
+        row, = live_pr.analyze(FILE, both, None, {})
+        self.assertTrue(all("obligation" in fn for fn in row["functions"].values()))
+        changed = both.replace("i32 0", "i32 1", 1)
+        row, = live_pr.analyze(self.change(both, changed), changed, None, {})
+        self.assertEqual(list(row["functions"]), ["identity"])
+        for t in (text, text + "# COM: CHECK-B: nope\n", text + "# RUN: CHECK-B: nope\n",
+                  text.replace("CHECK: liveins", "CHECK: CHECK-B: liveins")):
+            row, = live_pr.analyze(self.change(both, t), t, None, {})
+            self.assertIn("unused FileCheck prefixes: CHECK-B", row["reason"])
+            self.assertFalse(row["functions"])
+        head, rest = text.split("\n", 1)
+        bad, good = live_pr.analyze(FILE, head + "\n" + head + " --allow-unused-prefixes\n" + rest, None, {})
+        self.assertEqual(bad["status"], "UNSUPPORTED")
+        self.assertIn("obligation", good["functions"]["identity"])
+
+    def test_embedded_ir_indicators(self):
+        from target import modules
+        command, body = MIR.split("\n", 1)
+        module = '--- |\n  target triple = "aarch64"\n  define void @identity() { ret void }\n...\n'
+        base = command + "\n" + module + body
+        expected, = live_pr.analyze(FILE, base, None, {})
+        self.assertIn("obligation", expected["functions"]["identity"])
+        for flag in ("|-", "|+", "|2", "|+2", "|2-", "|2+ # note"):
+            text = base.replace("--- |", "--- " + flag)
+            row, = live_pr.analyze(FILE, text, None, {})
+            self.assertEqual(row["functions"], expected["functions"])
+            self.assertEqual(gisel.target_fields(text, indicators=True)["triple"], "aarch64")
+            with self.assertRaisesRegex(ValueError, "YAML block form"):
+                modules(text)  # Keep the pinned machine reader strict.
+            changed = text.replace("i32 0", "i32 1")
+            self.assertEqual(list(live_pr.changed_functions(self.change(text, changed), changed)), ["identity"])
+        for flag in (">", "|0", "|3", "|12", "|++", "|-2+", "|2bad"):
+            row, = live_pr.analyze(FILE, base.replace("--- |", "--- " + flag), None, {})
+            self.assertEqual(row["status"], "UNSUPPORTED")
+        for bad in (base.replace("  define", " define"), base.replace("  define", "\tdefine"),
+                    base + module.replace("aarch64", "arm64")):
+            row, = live_pr.analyze(FILE, bad, None, {})
+            self.assertEqual(row["status"], "UNSUPPORTED")
+
+    def test_primary_compiler_failure(self):
+        import subprocess
+        target = dict(triple="aarch64-unknown-linux-gnu", layout="e")
+        text = '; RUN: llc -global-isel %s\ntarget triple = "' + target["triple"] + '"\ndefine void @a() { ret void }\n'
+        binaries = {side: dict(path=side) for side in ("main", "patchedTree")}
+        ok = (target, {"a": ["bb.0:", "RET_ReallyLR"]})
+        for error, side in ((subprocess.TimeoutExpired("llc", 30), "main"), (OSError("no llc"), "patchedTree")):
+            with patch("compilers.invocation", return_value=["llc"]), patch("subprocess.run", side_effect=error):
+                failure = gisel.compile_side("llc", [], Path("test.ll"), "ir-translator", Path("out.mir"),
+                                             isolated=True)
+            self.assertEqual(failure[0]["status"], "TOOL_ERROR")
+            report = dict(pr=1, runs=[], passHints=[])
+            dumps = [failure if key == side else ok for key in binaries] + [ok, ok]
+            with patch.object(live_ir, "builds", return_value=binaries), \
+                    patch.object(gisel, "cuts", return_value=["ir-translator", "legalizer"]), \
+                    patch.object(gisel, "compile_side", side_effect=dumps):
+                live_ir.analyze(report, "test.ll", Path("test.ll"), text, None)
+            bad, good = report["runs"]
+            self.assertEqual((bad["status"], bad["stage"]), ("TOOL_ERROR", "ir-translator"))
+            self.assertIn(side, bad["reason"])
+            self.assertEqual(good["functions"]["a"]["status"], "NO_GMIR_CHANGE")
+            summary = gisel.summary(live_pr.collect(report), "test")
+            self.assertEqual((summary["errors"], summary["verdict"]), (1, "TOOL_ERROR"))
 
     def test_declaration_selection(self):
         declaration = 'declare void @"callee.name"(\n i8) #0\n'
@@ -1007,7 +1114,7 @@ class LivePR(unittest.TestCase):
         same = second.replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
         initial, changes = {}, {}
         flags = ("--check-prefix=ALT", '"--check-prefix=""ALT"""', '--check-prefix="ALT"',
-                 "--check-prefixes='ALT,POST'")
+                 "--check-prefixes='ALT,POST' --allow-unused-prefixes")
         for i, flag in enumerate(flags):
             path = FILE["filename"].replace("identity", f"case{i}")
             initial[path] = (first + second).replace("FileCheck %s", "FileCheck %s " + flag)

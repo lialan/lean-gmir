@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported, read_rewrite
 from slices import check_p0_layout, check_vector_indices, is_amdgpu, lower_instructions, memory_change, project
-from target import byte_order, same_target, subtargets, target_fields, yaml_breaks
+from target import DOCUMENT, LITERAL, literal_indent, byte_order, same_target, subtargets, target_fields, yaml_breaks
 from worker import BIN, require
 from verdict import summary
 
@@ -292,7 +292,7 @@ def mir_documents(rows):
     indent = None
     for pos, line in rows:
         if line.startswith(("---", "...")):
-            marker = re.fullmatch(r"(---|\.\.\.)([ \t]+\|)?(?:[ \t]+(?:#.*)?)?", line)
+            marker = DOCUMENT.fullmatch(line)
             require(marker and not (marker[1] == "..." and marker[2]), "invalid MIR document marker")
             if doc is not None:
                 require(doc.body is None or doc.name, "missing MachineFunction name")
@@ -333,10 +333,8 @@ def mir_documents(rows):
         elif key == "body":
             # Chomping affects trailing newlines only. An explicit indentation
             # digit sets the minimum even if the first line is indented further.
-            literal = re.fullmatch(r"\|(?:[+-]?([1-9])?|([1-9])[+-])", value)
-            require(doc.body is None and literal, "expected a single literal MIR body")
-            digit = literal[1] or literal[2]
-            indent = int(digit) if digit else None
+            require(doc.body is None and LITERAL.fullmatch(value), "expected a single literal MIR body")
+            indent = literal_indent(value)
             doc.body = []
             in_body = True
         else:
@@ -404,11 +402,11 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
         try:
             proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
         except subprocess.TimeoutExpired:
-            return dict(info, error="timeout"), {}
+            return dict(info, error="timeout", status="TOOL_ERROR"), {}
         except OSError as exc:
             if not isolated:
                 raise
-            return dict(info, error=str(exc)), {}
+            return dict(info, error=str(exc), status="TOOL_ERROR"), {}
         code, errors, output = proc.returncode, proc.stderr, proc.stdout
         dest.write_bytes(output)
     info.update(sha256=sha(dest), exit=code)

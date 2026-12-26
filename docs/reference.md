@@ -1052,10 +1052,13 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   active prefix, a RUN appears as `unaffected` in the report and contributes
   no verdict or coverage unit. Shared prefixes still select every matching
   RUN. FileCheck prefixes can use separate values, equals signs or repeated
-  options. An active directive with an unsupported modifier such as
+  options. Both `--check-prefix` and `--check-prefixes` accept comma-separated
+  lists. Required prefixes must occur across the file unless the RUN
+  specifies `--allow-unused-prefixes`. An active directive with an unsupported modifier such as
   `CHECK-NEXT{LITERAL}` makes its function `UNSUPPORTED`. The checker also
   diagnoses directives in unexpected positions. If it cannot identify
-  an owning function, the RUN is `UNSUPPORTED`. Literal MIR bodies accept
+  an owning function, the RUN is `UNSUPPORTED`. In this PR frontend,
+  literal MIR bodies and embedded IR modules accept
   explicit indentation and chomping indicators such as `|2`, `|-` and `|+`.
   They end at the next document, an explicit end marker or the end of the file.
   The checker tests whether the expected MIR refines the test input.
@@ -1075,7 +1078,9 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   both on the same patched IR at the recorded pass boundary. Selection
   tracks multiline headers and quoted function names. Changes to shared
   attribute groups select the functions that reference them directly in
-  their headers. Renumbering an otherwise identical group alone does not.
+  their headers or call sites. Renumbering an otherwise identical group
+  alone does not. Changes to a defined function’s interface also select
+  its users. A shared global reference triggers a full module check.
   Changes to named types or external function declarations select all
   surviving definitions because layout and call attributes can affect
   indirect users too.
@@ -1084,7 +1089,9 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   shallow bare LLVM repository and binaries keyed by revision and target.
   The report records compiler identities and dump hashes. Cold builds
   also produce build logs in the output directory. Compiler setup and build
-  failures appear as `TOOL_ERROR` at stage `build`. The IR path recognizes
+  failures appear as `TOOL_ERROR` at stage `build`. A timeout or launch
+  failure during primary compilation reports `TOOL_ERROR` with the side
+  and pass boundary. Other cuts continue. The IR path recognizes
   both `mips` and `mipsel` as LLVM target `Mips`. A negative `not llc` RUN
   contributes a skipped unit. Use lit to verify its expected diagnostic.
   If main has no post-legalizer output for a function, a separate

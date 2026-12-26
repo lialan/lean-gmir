@@ -64,8 +64,8 @@ def new_commands(text, previous, *, mir):
     current = set(gisel.runs(text, mir=mir, filecheck=mir))
     old = set(gisel.runs(previous, mir=mir, filecheck=mir))
     fresh = current - old
-    fields = gisel.target_fields(text)
-    prior = gisel.target_fields(previous)
+    fields = gisel.target_fields(text, indicators=mir)
+    prior = gisel.target_fields(previous, indicators=mir)
     if fields != prior:
         for command in current & old:
             try:
@@ -92,23 +92,20 @@ def ir_selection(item, text, *, removed=None):
     added, _, old = file_changes(item, text)
     before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
-    current, resolved, module = live_ir.module_index(text)
-    previous, prior, old_module = live_ir.module_index(before)
-    for name, (span, body) in previous.items():
-        if name not in current:
+    current, previous = live_ir.module_index(text), live_ir.module_index(before)
+    for name, (span, body) in previous.definitions.items():
+        if name not in current.definitions:
             if removed is not None and not deleted.isdisjoint(span):
                 removed.add(name)
             continue
-        new_span, new_body = current[name]
-        if name in prior and prior[name] == resolved.get(name) and body != new_body:
+        new_span, new_body = current.definitions[name]
+        prior, resolved = previous.resolved.get(name), current.resolved.get(name)
+        if prior is not None and prior == resolved and body != new_body:
             # Only the group numbers changed. Keep any edits outside this definition.
             added.difference_update(new_span)
-        elif not deleted.isdisjoint(span) or prior.get(name) != resolved.get(name):
+        elif not deleted.isdisjoint(span) or prior != resolved:
             added.add(new_span.start)
-    if module != old_module:
-        # Type layouts and call attributes can propagate through aliases and globals.
-        # Revisit all surviving definitions, even on otherwise unchanged RUNs.
-        added.update(span.start for span, _ in current.values())
+    added.update(current.definitions[name][0].start for name in current.affected_users(previous))
     return added, new_commands(text, before, mir=False)
 
 
@@ -129,7 +126,7 @@ def changed_documents(docs, changed, directive):
                 break
 
 
-def filecheck_prefixes(run):
+def filecheck_prefixes(run, text=None):
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
     flags = iter(tail[1:])
@@ -142,29 +139,36 @@ def filecheck_prefixes(run):
             unused = True
             continue
         key, sep, value = flag.partition("=")
-        option = re.fullmatch(r"--?check-prefix(es)?", key)
-        require(option, "invalid check prefixes")
+        require(re.fullmatch(r"--?check-prefix(es)?", key), "invalid check prefixes")
         if not sep:
             value = next(flags, "")
             require(not value.startswith("-"), "invalid check prefixes")
-        require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value) and (option[1] or "," not in value),
+        require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value),
                 "invalid check prefixes")
         prefixes.extend(value.split(","))
     require(len(set(prefixes)) == len(prefixes), "duplicate check prefix")
     require(not {"COM", "RUN"}.intersection(prefixes), "reserved FileCheck comment prefix")
+    # A chain can be complete under only one of several prefixes. FileCheck
+    # still requires every requested prefix somewhere in the entire file.
+    if text is not None and len(prefixes) > 1 and not unused:
+        find = check_directive(prefixes)
+        used = {m["prefix"] for line in gisel.yaml_breaks(text).split("\n") if (m := find(line))}
+        missing = [name for name in prefixes if name not in used]
+        require(not missing, "unused FileCheck prefixes: " + ", ".join(missing))
     return ",".join(prefixes) or "CHECK"
 
 
 def check_directive(prefixes):
     """Find the first active directive. FileCheck scans the whole input line."""
     names = "|".join(map(re.escape, sorted(prefixes, key=len, reverse=True)))
-    pattern = re.compile(r"(?<![A-Za-z0-9_-])(?:(?:COM|RUN):|(?:" + names +
-                         r")(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?(\{[^:]*\})?:\s*(.*))")
+    pattern = re.compile(r"(?<![A-Za-z0-9_-])(?:(?:COM|RUN):|(?P<prefix>" + names +
+                         r")(?P<kind>-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?"
+                         r"(?P<modifier>\{[^:]*\})?:\s*(?P<value>.*))")
 
     def find(line):
         # COM and RUN consume the line, as does a pattern containing another prefix.
         match = pattern.search(line)
-        return match if match and match[3] is not None else None
+        return match if match and match["prefix"] is not None else None
 
     return find
 
@@ -242,7 +246,7 @@ def expected(lines, prefix, name):
     for line in lines:
         if m := pattern(line):
             require(line[:m.start()].strip() in (";", "#"), "unsupported FileCheck directive position")
-            kind, modifier, value = m.groups()
+            _, kind, modifier, value = m.groups()
             if modifier:
                 raise ValueError("unsupported FileCheck modifier " + modifier)
             checks.append((kind, value))
@@ -318,10 +322,10 @@ def extract(name, lines, prefix, *, arch=""):
 
 def pipeline(run, text=""):
     # We only read the expectation here. Do not translate pipelines for llc.
-    fields = gisel.target_fields(text)
+    fields = gisel.target_fields(text, indicators=True)
     embedded = fields["triple"].partition("-")[0]
     args = gisel.options(run, mir=True, expectation=True, embedded_arch=embedded)
-    prefix = filecheck_prefixes(run)
+    prefix = filecheck_prefixes(run, text or None)
     command = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
     arch = command.partition("-")[0]
     aliases = {"arm64", "aarch64"}
@@ -432,8 +436,8 @@ def unsupported_checks(source, docs, prefix):
             match = checks.pop(pos, None)
             if not match:
                 continue
-            if match[2]:
-                unsupported[doc.name] = "unsupported FileCheck modifier " + match[2]
+            if match["modifier"]:
+                unsupported[doc.name] = "unsupported FileCheck modifier " + match["modifier"]
             elif pos not in body or line[:match.start()].strip() not in (";", "#"):
                 unsupported[doc.name] = f"unsupported FileCheck directive position at line {pos}"
     if checks:

@@ -1,4 +1,5 @@
 """Extract IR test obligations using isolated builds of the two LLVM trees."""
+from dataclasses import dataclass
 from itertools import islice
 import re
 import subprocess
@@ -13,12 +14,13 @@ from worker import require
 
 def header(tokens, start):
     """Read through the opening body brace, balancing aggregate types and arguments."""
-    stack, refs = [], []
+    stack, refs, signature = [], [], []
     name = None
     arguments = False
     for word, _, pos in tokens:
         require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
                 "unsupported IR function header")
+        signature.append(word)
         if not stack:
             if name is None and word.startswith("@"):
                 name = name_of(word)
@@ -29,7 +31,7 @@ def header(tokens, start):
                 arguments = True
             elif arguments:
                 if word == "{":
-                    return name, refs
+                    return name, refs, signature
                 # A prefix or prologue constant can itself start with a brace.
                 require(word not in ("prefix", "prologue", "!"), "ambiguous IR function header")
                 if word.startswith("#"):
@@ -93,12 +95,32 @@ def declarations(words, groups):
     return result
 
 
+@dataclass
+class ModuleIndex:
+    definitions: dict
+    resolved: dict
+    module: tuple
+    interfaces: dict
+    uses: dict
+    shared: set
+
+    def affected_users(self, old):
+        changed = {name for name in self.interfaces.keys() | old.interfaces.keys()
+                   if self.interfaces.get(name) != old.interfaces.get(name)}
+        if self.module != old.module or not changed.isdisjoint(self.shared | old.shared):
+            # Layouts and call attributes can propagate through aliases and globals.
+            return self.definitions.keys()
+        return (name for name, refs in self.uses.items()
+                if not changed.isdisjoint(refs) or not changed.isdisjoint(old.uses.get(name, ())))
+
+
 def module_index(text):
-    """Index definitions, resolved header references and shared module inputs."""
+    """Index definitions, resolved attributes, shared inputs and function dependencies."""
     text = gisel.yaml_breaks(text)
     lines = text.split("\n")
     tokens = source_tokens(text)
     result, groups, references = {}, {}, {}
+    signatures, uses = {}, {}
     top_level = []
     end = 0
     for word, start, pos in tokens:
@@ -118,11 +140,17 @@ def module_index(text):
             groups[key] = tuple(values)
         elif word == "define":
             require(start > end, "overlapping IR definitions")
-            name, refs = header(tokens, pos)
+            name, refs, signature = header(tokens, pos)
             require(name not in result, "duplicate IR function")
+            signatures[name] = signature
+            uses[name] = set()
             depth = 1
-            for token, end, _ in tokens:
+            for token, end, offset in tokens:
                 require(token != "define", "incomplete IR function")
+                if token.startswith("#"):
+                    refs.append((offset, token))
+                elif token.startswith("@"):
+                    uses[name].add(name_of(token))
                 depth += (token == "{") - (token == "}")
                 if depth == 0:
                     break
@@ -142,11 +170,16 @@ def module_index(text):
             parts.extend((body[last:at], groups[key]))
             last = at + len(key)
         resolved[name] = (*parts, body[last:])
-    return result, resolved, (named_types(top_level), declarations(top_level, groups))
+    interfaces = {name: tuple(groups.get(token, token) for token in signature)
+                  for name, signature in signatures.items()}
+    # A function referenced by an alias or a global can have indirect users.
+    shared = {name_of(word) for word in top_level if word.startswith("@")}
+    module = named_types(top_level), declarations(top_level, groups)
+    return ModuleIndex(result, resolved, module, interfaces, uses, shared)
 
 
 def definitions(text):
-    return module_index(text)[0]
+    return module_index(text).definitions
 
 
 def selected(index, changed):
@@ -269,6 +302,12 @@ def compare(run, path, flags, cut, names, binaries, report):
     for side in binaries:
         compile_dump(side, cut, side)
     a, b = run["main"], run["patchedTree"]
+    failures = [f"{side}: {run[side]['error']}" for side in binaries
+                if run[side].get("status") == "TOOL_ERROR" or run[side].get("error") == "timeout"]
+    if failures:
+        run.update(status="TOOL_ERROR", stage=cut, reason="; ".join(failures))
+        if "error" in b:
+            return
     require("error" not in b and b["triple"] and b["layout"], "missing patched llc output or target")
     if "error" not in a:
         require(a["triple"] == b["triple"] and a["layout"] == b["layout"],

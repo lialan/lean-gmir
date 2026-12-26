@@ -3,6 +3,7 @@ import re
 
 from mir import REGISTER, TYPE, literal
 from slices import OUTPUT, USE, fresh_prefix, project
+from target import modules
 from worker import require
 
 
@@ -349,12 +350,12 @@ def vscale_values(left, right, name, text):
     ty = matches[0][2]
     # Read only simple embedded definitions. Do not infer a range from a
     # neighbouring function, a comment, or an unresolved attribute group.
-    modules = re.findall(r"^--- \|\n(.*?)^\.\.\.$", text, re.M | re.S)
-    require(len(modules) <= 1, "ambiguous embedded module")
+    embedded = modules(text, indicators=True)
+    require(len(embedded) <= 1, "ambiguous embedded module")
     bound = None
-    if modules:
-        lines = [s for s in modules[0].splitlines() if s.strip()]
-        defs = [re.fullmatch(r" +define void @(\w+)\(\)(?: vscale_range\(1,([1-9][0-9]{0,3})\))?"
+    if embedded:
+        lines = [s for s in embedded[0].split("\n") if s.strip()]
+        defs = [re.fullmatch(r" *define void @(\w+)\(\)(?: vscale_range\(1,([1-9][0-9]{0,3})\))?"
                              r" \{ ret void \}", s) for s in lines]
         require(all(defs), "unsupported embedded vscale definition")
         refs = [m[2] for m in defs if m[1] == name]
