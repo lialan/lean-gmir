@@ -28,6 +28,8 @@ GENERATORS = set("random _random secrets urandom getrandom rand randbits randbyt
 # One normalized statement per entry. Only the concrete site (or a data
 # field with a forbidden spelling) can match, never an import or generator.
 EXCEPTIONS = {
+    ("integration/reduction_slice.py", "summary", "b70bd375e7284e04ee7c1fa7"): "track the lane indices and width of the supplied reduction instruction",
+    ("tests/test_pr_boundaries.py", "Boundaries.test_undefined_mask_and_index", "44684d0e1b1d04ea07e1d670"): "check the fixed out-of-range index and undefined shuffle lane for poison",
     ("GMIR/Region.lean", "maskedBits", "fc926cbb433feed5981e3ef0"): "visit each bit of the supplied PEXT or PDEP mask in rank order",
     ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "a80735a13ba30090734e2bde"): "set one operand of a fixed bit permutation test row to poison",
     ("tests/test_pr_replay.py", "Slices.test_bit_permutation_lean", "15e9b0cf0e32bfd5368619bc"): "append the explicit poison regression row",
