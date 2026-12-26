@@ -121,18 +121,32 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
     tokens = llc_tokens(line)
     require(tokens and tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out, rules = [], []
+    output = language = simple = False
     it = iter(tokens[1:])
     for arg in it:
         # Some lit commands merge stderr into the FileCheck stream. Keep
         # diagnostics separate from the MIR we parse.
         if arg in ("<", "%s", "2>&1"):
             continue
-        if arg == "-o":
+        if expectation and (stream := re.fullmatch(r"--?([ox])(?:=(.*))?", arg)):
+            value = stream[2] if stream[2] is not None else next(it, None)
+            if stream[1] == "o":
+                require(not output and value == "-", "expected one stdout destination")
+                output = True
+            else:
+                require(not language and value == "mir", "expected MIR input language")
+                language = True
+            continue
+        if not expectation and arg == "-o":
             require(next(it, None) in ("-", "/dev/null"), "unsupported output")
             continue
         match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
         require(match, "unsupported RUN argument " + arg)
         key, value = match.groups()
+        if expectation and key == "simplify-mir":
+            require(not simple and value is None, "expected one bare simplify-mir")
+            simple = True
+            continue
         if key in ("stop-before", "stop-after", "simplify-mir"):
             require(not mir, "unexpected cut on MIR input")
             if key != "simplify-mir":
@@ -284,6 +298,19 @@ class MIRDocument:
     body: list | None = None
 
 
+def mir_name(raw):
+    """Read LLVM's single-quoted scalar before interpreting a YAML comment."""
+    if quoted := re.fullmatch(r"'((?:[^']|'')+)'[ \t]*(?:[ \t]#.*)?", raw):
+        value = quoted[1].replace("''", "'")
+        require(value.isprintable(), "ambiguous MIR name")
+        return value
+    value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
+    if quoted := re.fullmatch(r'"([\w.$-]+)"', value):
+        return quoted[1]
+    require(value and not value.startswith(("#", "'", '"')), "ambiguous MIR name")
+    return value
+
+
 def mir_documents(rows):
     """Scan the restricted MIR YAML stream, keeping embedded IR out of function bodies."""
     doc = MIRDocument(0)  # The first mapping can have an implicit start.
@@ -324,9 +351,7 @@ def mir_documents(rows):
         key, raw = m.groups()
         value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
         if key == "name":
-            if quoted := re.fullmatch(r"""(['"])([\w.$-]+)\1""", value):
-                value = quoted[2]
-            require(value and not value.startswith(("#", "'", '"')), "ambiguous MIR name")
+            value = mir_name(raw)
             require(doc.name is None and value not in seen, "duplicate MachineFunction")
             doc.name = value
             seen.add(value)

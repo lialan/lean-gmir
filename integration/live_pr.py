@@ -15,8 +15,9 @@ from compilers import REPO, git
 
 import gisel
 import live_ir
-from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_values
+from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_bound, vscale_values
 from mir import REGISTER, TYPE, bindings, shape
+from target import modules
 from worker import digest, require
 
 
@@ -203,6 +204,17 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
     current = dict(changed_documents(docs, added, directive))
     selected = set(current.values())
     before = "\n".join(line for _, line in old)
+    embedded = modules(text, indicators=True)
+    earlier = modules(before, indicators=True)
+    if embedded != earlier:
+        for name, lines in functions.items():
+            if any("G_VSCALE" in line for line in lines or ()):
+                try:
+                    if vscale_bound(embedded, name) != vscale_bound(earlier, name):
+                        selected.add(name)
+                except ValueError:
+                    # Extraction diagnoses ambiguous or missing owners per function.
+                    selected.add(name)
     previous = gisel.machine_functions(prior, "dump", banked=banked)
     for start, name in changed_documents(prior, {None}, directive):
         # A deleted line belongs to its original document, never to the next line.
@@ -250,7 +262,8 @@ def expected(lines, prefix, name):
             if modifier:
                 raise ValueError("unsupported FileCheck modifier " + modifier)
             checks.append((kind, value))
-    require(len(checks) >= 2 and checks[0] == ("-LABEL", "name: " + name),
+    require(len(checks) >= 2 and checks[0][0] == "-LABEL"
+            and re.fullmatch(r"name:[ \t]+" + re.escape(name), checks[0][1]),
             "missing MIR CHECK label")
     result = []
     for i, (kind, value) in enumerate(checks[1:]):

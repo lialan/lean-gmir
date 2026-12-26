@@ -1061,6 +1061,9 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   literal MIR bodies and embedded IR modules accept
   explicit indentation and chomping indicators such as `|2`, `|-` and `|+`.
   They end at the next document, an explicit end marker or the end of the file.
+  MIR expectations require stdout when an output is specified. They
+  accept explicit MIR input and simplified output. Single-quoted MachineFunction
+  names use YAML apostrophe escaping. Label separators accept spaces and tabs.
   The checker tests whether the expected MIR refines the test input.
   This does not establish what LLVM emits. For MIPS32r2
   instruction selection it can check left/right word pairs on either
@@ -1070,7 +1073,8 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   AArch64 scalar `G_VSCALE` slices share one defined scale across both sides.
   A simple embedded `vscale_range(1,N)` with a representable power-of-two
   upper bound uses `1 + (input & (N-1))`. An unconstrained scale covers all
-  bit patterns. Check the scale against the target before interpreting a
+  bit patterns. An edit to the embedded range selects its user even when
+  the machine body is unchanged. Check the scale against the target before interpreting a
   refutation. For AMDGPU, a direct `G_SEXT_INREG` to zero-offset `S_BFE_I64`
   slice compares the value of one SGPR pair and excludes SCC and other state.
 - For supported CodeGen IR tests with explicit GlobalISel RUN lines,
@@ -1081,7 +1085,8 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   their headers or call sites. Renumbering an otherwise identical group
   alone does not. Changes to a defined function’s interface also select
   its users. A shared global reference triggers a full module check.
-  Changes to named types or external function declarations select all
+  Edits to attached metadata select its direct and transitive users.
+  Changes to module flags, named types or external function declarations select all
   surviving definitions because layout and call attributes can affect
   indirect users too.
   See the [Linux prerequisites](install.md#live-llvm-prs). The cache under

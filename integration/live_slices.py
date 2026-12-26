@@ -341,18 +341,10 @@ def amdgpu_sext_inreg(left, right):
                          outputs=[phys], sourceWidth=width, selectedWidth=bits)
 
 
-def vscale_values(left, right, name, text):
-    """Expand same-width G_VSCALEs using one shared symbolic scale per pair."""
-    pattern = re.compile(rf"({REGISTER}):_\((i(?:8|16|32|64))\) = G_VSCALE \2 (-?[0-9]{{1,20}})")
-    matches = [pattern.fullmatch(s) for s in left + right if "G_VSCALE" in s]
-    require(matches and all(matches) and len({m[2] for m in matches}) == 1,
-            "expected unflagged same-width G_VSCALE")
-    ty = matches[0][2]
+def vscale_bound(embedded, name):
     # Read only simple embedded definitions. Do not infer a range from a
     # neighbouring function, a comment, or an unresolved attribute group.
-    embedded = modules(text, indicators=True)
     require(len(embedded) <= 1, "ambiguous embedded module")
-    bound = None
     if embedded:
         lines = [s for s in embedded[0].split("\n") if s.strip()]
         defs = [re.fullmatch(r" *define void @(\w+)\(\)(?: vscale_range\(1,([1-9][0-9]{0,3})\))?"
@@ -360,10 +352,21 @@ def vscale_values(left, right, name, text):
         require(all(defs), "unsupported embedded vscale definition")
         refs = [m[2] for m in defs if m[1] == name]
         require(len(refs) == 1, "missing or ambiguous vscale definition")
-        if refs[0]:
-            bound = int(refs[0])
-            require(bound < 1 << int(ty[1:]) and bound & (bound - 1) == 0,
-                    "unsupported vscale range")
+        return int(refs[0]) if refs[0] else None
+    return None
+
+
+def vscale_values(left, right, name, text):
+    """Expand same-width G_VSCALEs using one shared symbolic scale per pair."""
+    pattern = re.compile(rf"({REGISTER}):_\((i(?:8|16|32|64))\) = G_VSCALE \2 (-?[0-9]{{1,20}})")
+    matches = [pattern.fullmatch(s) for s in left + right if "G_VSCALE" in s]
+    require(matches and all(matches) and len({m[2] for m in matches}) == 1,
+            "expected unflagged same-width G_VSCALE")
+    ty = matches[0][2]
+    bound = vscale_bound(modules(text, indicators=True), name)
+    if bound is not None:
+        require(bound < 1 << int(ty[1:]) and bound & (bound - 1) == 0,
+                "unsupported vscale range")
     key = "$vscale_input"
     require(all(key not in s for s in left + right), "reserved vscale input")
     tmp = fresh_prefix(left + right, "%scale")

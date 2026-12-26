@@ -1,4 +1,5 @@
 """Extract IR test obligations using isolated builds of the two LLVM trees."""
+from collections import defaultdict
 from dataclasses import dataclass
 from itertools import islice
 import re
@@ -95,6 +96,52 @@ def declarations(words, groups):
     return result
 
 
+def metadata_nodes(words):
+    """Index top-level metadata tuples and specialized nodes, including cycles."""
+    nodes = {}
+    for i, key in enumerate(words):
+        if not key.startswith("!") or words[i+1:i+2] != ["="]:
+            continue
+        require(key not in nodes, "duplicate IR metadata node")
+        start = j = i + 2
+        if words[j:j+1] == ["distinct"]:
+            j += 1
+        require(j < len(words) and words[j].startswith("!"), "invalid IR metadata node")
+        j += 1
+        stack = []
+        while j < len(words):
+            token = words[j]
+            if token in OPEN:
+                stack.append(CLOSE[OPEN.index(token)])
+            elif token in CLOSE:
+                require(stack and stack.pop() == token, "unbalanced IR metadata node")
+            j += 1
+            if not stack:
+                break
+        require(not stack and words[j-1] in CLOSE, "incomplete IR metadata node")
+        nodes[key] = tuple(words[start:j])
+    return nodes
+
+
+def changed_metadata(left, right):
+    changed = {key for key in left.keys() | right.keys() if left.get(key) != right.get(key)}
+    if not changed:
+        return changed
+    # Propagate through both versions once per edge, including deleted nodes.
+    users = defaultdict(set)
+    for nodes in (left, right):
+        for name, body in nodes.items():
+            for token in body:
+                if token in nodes:
+                    users[token].add(name)
+    todo = list(changed)
+    while todo:
+        for user in users[todo.pop()] - changed:
+            changed.add(user)
+            todo.append(user)
+    return changed
+
+
 @dataclass
 class ModuleIndex:
     definitions: dict
@@ -103,15 +150,21 @@ class ModuleIndex:
     interfaces: dict
     uses: dict
     shared: set
+    metadata: dict
+    attachments: dict
 
     def affected_users(self, old):
         changed = {name for name in self.interfaces.keys() | old.interfaces.keys()
                    if self.interfaces.get(name) != old.interfaces.get(name)}
-        if self.module != old.module or not changed.isdisjoint(self.shared | old.shared):
+        affected = changed_metadata(self.metadata, old.metadata)
+        if (self.module != old.module or not changed.isdisjoint(self.shared | old.shared)
+                or "!llvm.module.flags" in affected):
             # Layouts and call attributes can propagate through aliases and globals.
             return self.definitions.keys()
         return (name for name, refs in self.uses.items()
-                if not changed.isdisjoint(refs) or not changed.isdisjoint(old.uses.get(name, ())))
+                if not changed.isdisjoint(refs) or not changed.isdisjoint(old.uses.get(name, ()))
+                or not affected.isdisjoint(self.attachments[name])
+                or not affected.isdisjoint(old.attachments.get(name, ())))
 
 
 def module_index(text):
@@ -120,7 +173,7 @@ def module_index(text):
     lines = text.split("\n")
     tokens = source_tokens(text)
     result, groups, references = {}, {}, {}
-    signatures, uses = {}, {}
+    signatures, uses, attachments = {}, {}, {}
     top_level = []
     end = 0
     for word, start, pos in tokens:
@@ -144,11 +197,14 @@ def module_index(text):
             require(name not in result, "duplicate IR function")
             signatures[name] = signature
             uses[name] = set()
+            attachments[name] = {t for t in signature if t.startswith("!")}
             depth = 1
             for token, end, offset in tokens:
                 require(token != "define", "incomplete IR function")
                 if token.startswith("#"):
                     refs.append((offset, token))
+                elif token.startswith("!"):
+                    attachments[name].add(token)
                 elif token.startswith("@"):
                     uses[name].add(name_of(token))
                 depth += (token == "{") - (token == "}")
@@ -175,7 +231,7 @@ def module_index(text):
     # A function referenced by an alias or a global can have indirect users.
     shared = {name_of(word) for word in top_level if word.startswith("@")}
     module = named_types(top_level), declarations(top_level, groups)
-    return ModuleIndex(result, resolved, module, interfaces, uses, shared)
+    return ModuleIndex(result, resolved, module, interfaces, uses, shared, metadata_nodes(top_level), attachments)
 
 
 def definitions(text):
