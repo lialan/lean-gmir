@@ -59,8 +59,10 @@ class SharedSemantics(unittest.TestCase):
                 self.assertEqual(row["status"], "PENDING", row)
                 batch.local(row["obligation"], name, name, rows.setdefault(name, {}).update)
             batch.finish()
-            self.assertEqual({k: r["status"] for k, r in rows.items()}, expected)
+            self.assertEqual({k: (r["scope"], r["status"]) for k, r in rows.items()},
+                             {k: ("ValueSlice", v) for k, v in expected.items()})
             answer = region_replay.strict(root)
+            self.assertEqual(answer["summary"]["skipped"], 0)
             self.assertEqual([x["status"] for x in answer["manifests"]], ["ACCEPTED"] * len(expected))
             texts = [fx.module({k: p[i] for k, p in pairs()}) for i in (0, 1)]
             functions, manifests = run_texts(root / "functions", texts)
