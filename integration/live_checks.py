@@ -482,6 +482,80 @@ def negative_flags(command, mir):
     return target, flags + ["-filetype=null"] * null, True
 
 
+# Single-pass FileCheck diagnostics observed in pinned MIR tests. Keep the
+# actual pass manager and backend together. These never select a proof cut.
+MIR_SNAPSHOTS = {
+    ("AArch64", "passes"): frozenset("""
+        aarch64-condopt aarch64-copyelim aarch64-expand-pseudo aarch64-mi-peephole-opt
+        aarch64-post-select-optimize aarch64-postlegalizer-combiner aarch64-postlegalizer-lowering
+        early-machinelicm greedy load-store-opt localizer localstackalloc machine-cp machine-cse
+        machine-scheduler peephole-opt post-ra-pseudos postmisched postra-machine-sink regallocfast
+    """.split()),
+    ("AArch64", "run-pass"): frozenset("""
+        aarch64-condopt aarch64-copyelim aarch64-expand-pseudo aarch64-machine-sme-abi aarch64-mi-peephole-opt
+        aarch64-post-select-optimize aarch64-postlegalizer-combiner aarch64-postlegalizer-lowering
+        aarch64-prelegalizer-combiner block-placement early-machinelicm early-tailduplication finalize-isel
+        greedy load-store-opt localizer localstackalloc machine-combiner machine-cp machine-cse machine-outliner
+        machine-scheduler peephole-opt post-ra-pseudos postra-machine-sink prolog-epilog register-coalescer
+        two-address-instruction
+    """.split()),
+    ("AMDGPU", "passes"): frozenset("""
+        amdgpu-pre-ra-optimizations amdgpu-prelegalizer-combiner amdgpu-regbank-combiner early-machinelicm
+        early-tailduplication finalize-isel gcn-dpp-combine machine-cp machine-cse machine-scheduler
+        post-RA-hazard-rec post-RA-sched post-ra-pseudos postmisched postra-machine-sink prolog-epilog
+        regallocfast si-fix-sgpr-copies si-fold-operands si-form-memory-clauses si-i1-copies
+        si-insert-hard-clauses si-insert-waitcnts si-late-branch-lowering si-load-store-opt
+        si-opt-vgpr-liverange si-optimize-exec-masking si-optimize-exec-masking-pre-ra si-peephole-sdwa
+        si-post-ra-bundler si-pre-allocate-wwm-regs si-pre-emit-peephole si-shrink-instructions si-wqm
+    """.split()),
+    ("AMDGPU", "run-pass"): frozenset("""
+        amdgpu-global-isel-divergence-lowering amdgpu-lower-vgpr-encoding amdgpu-postlegalizer-combiner
+        amdgpu-pre-ra-optimizations amdgpu-prelegalizer-combiner amdgpu-regbank-combiner block-placement
+        early-machinelicm early-tailduplication finalize-isel gcn-create-vopd gcn-dpp-combine greedy localizer
+        localstackalloc machine-cp machine-cse machine-scheduler machine-sink peephole-opt post-RA-hazard-rec
+        post-RA-sched post-ra-pseudos postmisched postra-machine-sink prolog-epilog regallocfast
+        register-coalescer si-fix-sgpr-copies si-fold-operands si-form-memory-clauses si-i1-copies
+        si-insert-hard-clauses si-insert-waitcnts si-late-branch-lowering si-load-store-opt si-lower-sgpr-spills
+        si-opt-vgpr-liverange si-optimize-exec-masking si-optimize-exec-masking-pre-ra si-peephole-sdwa
+        si-post-ra-bundler si-pre-allocate-wwm-regs si-pre-emit-peephole si-shrink-instructions si-wqm
+        two-address-instruction
+    """.split()),
+    ("ARM", "passes"): frozenset("""
+        arm-ldst-opt machine-cp machine-sink postmisched regallocfast
+    """.split()),
+    ("ARM", "run-pass"): frozenset("""
+        arm-ldst-opt block-placement if-converter machine-cp machine-outliner machine-sink peephole-opt
+        postmisched prolog-epilog regallocfast
+    """.split()),
+    ("Mips", "run-pass"): frozenset("""
+        block-placement greedy machine-cp mips-prelegalizer-combiner
+    """.split()),
+    ("RISCV", "passes"): frozenset("""
+        finalize-isel machine-sink post-ra-pseudos riscv-expand-pseudo-atomics riscv-expand-pseudo-post-ra
+        riscv-expand-pseudo-pre-emit riscv-opt-w-instrs riscv-vector-peephole riscv-vl-optimizer
+    """.split()),
+    ("RISCV", "run-pass"): frozenset("""
+        early-machinelicm finalize-isel machine-combiner machine-cp machine-outliner machine-scheduler
+        machine-sink peephole-opt post-ra-pseudos prolog-epilog register-coalescer riscv-expand-pseudo-atomics
+        riscv-expand-pseudo-post-ra riscv-expand-pseudo-pre-emit riscv-make-compressible riscv-move-merge
+        riscv-opt-w-instrs riscv-vector-peephole riscv-vl-optimizer
+    """.split()),
+    ("X86", "passes"): frozenset("""
+        break-false-deps machine-combiner machine-cse post-RA-sched post-ra-pseudos postra-machine-sink
+        regallocfast x86-avoid-sfb x86-compress-evex x86-expand-pseudo x86-fast-pre-tile-config
+        x86-flags-copy-lowering x86-wineh-unwindv2 xray-instrumentation
+    """.split()),
+    ("X86", "run-pass"): frozenset("""
+        block-placement break-false-deps early-machinelicm early-tailduplication finalize-isel greedy
+        machine-combiner machine-cp machine-outliner machine-scheduler machine-sink peephole-opt post-RA-sched
+        post-ra-pseudos postra-machine-sink prolog-epilog regallocfast register-coalescer
+        two-address-instruction x86-avoid-sfb x86-compress-evex x86-expand-pseudo x86-fast-pre-tile-config
+        x86-fixup-inst-tuning x86-flags-copy-lowering x86-prelegalizer-combiner x86-wineh-unwindv2
+        xray-instrumentation
+    """.split()),
+}
+
+
 def snapshot_flags(tokens, mir):
     """Recognize diagnostic-only LLVM pipelines. No free-form pass lists."""
     require(tokens[:1] == ["llc"] and tokens.count("%s") == 1, "expected llc fixture")
@@ -508,7 +582,7 @@ def snapshot_flags(tokens, mir):
             value = next(args, "")
             flags.append(value)
         require(key not in options or key == "mattr", "duplicate snapshot argument")
-        if key in ("mtriple", "mcpu", "mattr", "O0", "global-isel", "global-isel-abort"):
+        if key in ("mtriple", "mcpu", "mattr", "O0", "O1", "O3", "global-isel", "global-isel-abort"):
             gisel.codegen_option(key, value, iter(()))
         elif key == "relocation-model":
             require(value in ("pic", "ropi", "static"), "unsupported relocation model")
@@ -530,12 +604,20 @@ def snapshot_flags(tokens, mir):
                     (options.get("filetype") == "null" and not output or output and "filetype" not in options)
                     and options.keys() <= base | {"passes", "filetype"}, "unsupported analysis printer")
         else:
-            stage = options.get("run-pass")
-            allowed = base | {"O0", "run-pass", "mcpu", "relocation-model", "simplify-mir"}
-            if stage in ("legalizer", "reg-bank-select", "regbankselect"):
+            manager = "passes" if "passes" in options else "run-pass"
+            stage = options.get(manager)
+            allowed = base | {"O0", manager, "mcpu", "relocation-model", "simplify-mir"}
+            if manager == "run-pass" and stage in ("legalizer", "reg-bank-select", "regbankselect"):
                 allowed.update(("global-isel", "global-isel-abort"))
-            else:
-                require(stage == "instruction-select", "unsupported snapshot pass")
+            elif manager != "run-pass" or stage != "instruction-select":
+                require(stage in MIR_SNAPSHOTS.get((target, manager), ()), "unsupported snapshot pass")
+                if stage in ("aarch64-prelegalizer-combiner", "aarch64-postlegalizer-lowering", "load-store-opt"):
+                    allowed.update(("global-isel", "global-isel-abort"))
+                if stage == "block-placement":
+                    allowed.add("O3")
+                if stage == "machine-cp":
+                    allowed.add("O1")
+                require(len(options.keys() & {"O0", "O1", "O3"}) <= 1, "multiple optimization levels")
             require(output and not merged and options.keys() <= allowed, "unsupported MIR snapshot")
     else:
         cuts = options.keys() & {"stop-after", "stop-before"}
