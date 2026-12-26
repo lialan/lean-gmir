@@ -684,3 +684,135 @@ class Replay(unittest.TestCase):
         body = ["bb.0:", "%3:_(f32) = G_FMAXIMUM %1, %2", "RET_ReallyLR"]
         row = live_pr.local_comparison(body, body, None, {}, "e", "aarch64")
         self.assertEqual(row["status"], "NO_GMIR_CHANGE")
+
+
+class Diagnostics(unittest.TestCase):
+    base = "llc -global-isel=1 -O0 -run-pass=aarch64-O0-prelegalizer-combiner %s -o -"
+    legal = ("llc -mtriple=aarch64-- -run-pass=legalizer %s -debug-only=legalizer-info "
+             "-verbose-gisel-verify-legalizer-info -mcpu=cortex-a75 -o - 2>&1")
+    check = "FileCheck %s --check-prefix=CHECK"
+    ok = subprocess.CompletedProcess([], 0, b"MIR", b"")
+
+    def diagnostic(self, llc=None, check=None, *, old=None, output=None, reason=None):
+        run = dict(old or {})
+        run.update(command=(llc or self.base) + " | " + (check or self.check), status="SKIPPED",
+                   reason=reason or ("LegalizerInfo diagnostics only" if llc and "legalizer-info" in llc
+                                     else "debug metadata only"))
+        report = dict(patchedTree="tree", _tools={"tree": {"FileCheck": {}, "AArch64-assert": {}}})
+        with patch.object(live_ir, "trusted_tool", return_value=dict(path="/tool")), \
+                patch.object(subprocess, "run", side_effect=output or [self.ok, self.ok]) as invoke:
+            live_checks.diagnostic_test(report, run, Path("/tmp/case.mir"))
+            self.calls = invoke.call_args_list
+        return run
+
+    def accepted(self, llc=None, check=None):
+        run = self.diagnostic(llc, check)
+        self.assertEqual(run.get("regression"), "PASSED")
+        self.assertEqual(self.calls[1].kwargs["input"], b"MIR")
+        self.assertNotIn("%s", self.calls[0].args[0])
+        self.assertEqual(self.calls[0].args[0].count("/tmp/case.mir"), 1)
+        self.assertNotIn("2>&1", self.calls[0].args[0])
+        self.assertEqual(self.diagnostic((llc or self.base) + " -extra", check)["status"], "TOOL_ERROR")
+        self.assertFalse(self.calls)
+
+    def test_p439_default_prefix(self):
+        self.accepted(check="FileCheck %s")
+
+    def test_p440_preceding_prefix(self):
+        self.accepted(check="FileCheck -check-prefix=CHECK %s")
+
+    def test_p441_separated_prefix(self):
+        self.accepted(check="FileCheck %s --check-prefix CHECK")
+
+    def test_p442_combined_prefixes(self):
+        self.accepted(check="FileCheck --check-prefix=ABC %s --check-prefix=DEF")
+
+    def test_p443_unused_prefixes(self):
+        self.accepted(check=self.check + " --allow-unused-prefixes")
+
+    def test_p444_variable_scope(self):
+        self.accepted(check=self.check + " --enable-var-scope")
+
+    def test_p445_illegal_duplicate(self):
+        result = self.diagnostic(check="FileCheck %s --check-prefixes=A,A")
+        self.assertEqual(result["status"], "TOOL_ERROR")
+        self.assertFalse(self.calls)
+
+    def test_p446_reserved_prefix(self):
+        self.assertEqual(self.diagnostic(check="FileCheck %s --check-prefix=RUN")["status"], "TOOL_ERROR")
+        self.assertFalse(self.calls)
+
+    def test_p447_output_position(self):
+        self.accepted(self.base.replace("%s -o -", "-o - %s"))
+
+    def test_p448_global_selection_spelling(self):
+        for switch in ("-global-isel", "--global-isel=true"):
+            self.accepted(self.base.replace("-global-isel=1", switch))
+
+    def test_p449_debug_stdin(self):
+        self.accepted(self.base.replace("%s", "<%s"))
+
+    def test_p450_assertion_option_order(self):
+        self.accepted(self.legal.replace("-mcpu=cortex-a75 ", "").replace("llc ", "llc -mcpu=cortex-a75 "))
+
+    def test_p451_triple_spelling(self):
+        self.accepted(self.legal.replace("-mtriple=", "--mtriple "))
+
+    def test_p452_literal_pass_tokens(self):
+        self.accepted(self.base.replace("-run-pass=", "-run-pass "))
+
+    def test_p453_explicit_mir_language(self):
+        self.accepted(self.base.replace("%s", "-x mir %s"))
+        self.assertEqual(self.diagnostic(self.base.replace("%s", "-x ir %s"))["status"], "TOOL_ERROR")
+
+    def test_p454_output_alias(self):
+        self.accepted(self.base.replace("-o -", "--o=-"))
+
+    def test_p455_unknown_reason(self):
+        row = self.diagnostic(self.legal, reason="something else")
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        self.assertFalse(self.calls)
+
+    def test_p456_stale_passed_result(self):
+        run = self.diagnostic()
+        retried = self.diagnostic(self.base + " -extra", old=run)
+        self.assertNotIn("regression", retried)
+        self.assertNotIn("compiler", retried)
+
+    def test_p457_compiler_exit_context(self):
+        failed = subprocess.CompletedProcess([], 1, b"", b"bad argument")
+        row = self.diagnostic(output=[failed])
+        self.assertIn("bad argument", row["reason"])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_p458_ignored_subtarget(self):
+        warning = subprocess.CompletedProcess([], 0, b"MIR", b"not a recognized processor")
+        row = self.diagnostic(output=[warning, self.ok])
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_p459_signal(self):
+        row = self.diagnostic(output=[self.ok, subprocess.CompletedProcess([], -9, b"", b"")])
+        self.assertIn("signal 9", row["reason"])
+
+    def test_p460_negative_diagnostic(self):
+        old = "# RUN: " + self.legal.replace("llc", "not llc") + " | " + self.check + "\n# DEBUG: old\n"
+        new = old.replace("old", "new")
+        with patch.object(live_checks, "diagnostic_test") as replay:
+            row, = live_pr.analyze(test_live_pr.Frontend.change(old, new), new, None, {},
+                                   report={}, path=Path("f.mir"))
+        self.assertEqual(row["status"], "SKIPPED")
+        replay.assert_not_called()
+
+    def test_p461_debug_comment_boundary(self):
+        item = dict(status="modified", patch="+# DEBUGGER-NEXT: important")
+        self.assertIsNone(live_checks.non_value(item, "# RUN: " + self.legal))
+
+    def test_p462_indented_dbg_value(self):
+        item = dict(status="modified", patch="+    DBG_VALUE\t%1, $noreg, !0, !DIExpression()")
+        self.assertEqual(live_checks.non_value(item, ""), "debug metadata only")
+
+    def test_p463_debug_list(self):
+        item = dict(status="modified", patch="+    DBG_VALUE_LIST !1, !DIExpression(), %0, %1")
+        self.assertEqual(live_checks.non_value(item, ""), "debug metadata only")
+        self.assertIsNone(live_checks.non_value(dict(item, patch=item["patch"] + "\n-  G_STORE %1, %2"), ""))

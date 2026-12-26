@@ -51,11 +51,11 @@ def non_value(item, text):
     changed = [s[1:].strip() for s in item.get("patch", "").split("\n") if s.startswith(("+", "-"))]
     if not changed or item["status"] != "modified":
         return None
-    if (all(s.startswith("# DEBUG") for s in changed)
+    if (all(re.match(r"#[ \t]*DEBUG(?:-(?:NEXT|SAME|NOT|DAG|LABEL|EMPTY))?:", s) for s in changed)
             and "-debug-only=legalizer-info" in text and "-verbose-gisel-verify-legalizer-info" in text):
         return "LegalizerInfo diagnostics only"
-    if (any(s.startswith("DBG_VALUE ") for s in changed) and
-            all(re.match(r"(?:;\s*CHECK(?:-NEXT)?:\s+)?DBG_VALUE |!\d+ = !DILocalVariable\(", s)
+    if (any(re.match(r"DBG_VALUE(?:_LIST)?\s+", s) for s in changed) and
+            all(re.match(r"(?:;\s*CHECK(?:-NEXT)?:\s+)?DBG_VALUE(?:_LIST)?\s+|!\d+ = !DILocalVariable\(", s)
                 for s in changed)):
         return "debug metadata only"
     return None
@@ -233,10 +233,62 @@ def compare_outputs(report, run, path, text, bodies, compare):
                 comparison[key] = reason
 
 
+def diagnostic_command(tokens, reason):
+    """Rebuild the two fixed diagnostic commands after checking their full argv."""
+    from collections import Counter
+    require(tokens[:1] == ["llc"] and tokens.count("%s") == 1, "expected one llc input")
+    merged = tokens[-1:] == ["2>&1"]
+    it = iter(tokens[1:-1] if merged else tokens[1:])
+    flags = []
+    for arg in it:
+        if arg == "<":
+            require(next(it, "") == "%s", "expected stdin from fixture")
+            continue
+        if arg == "%s":
+            continue
+        require(arg.startswith("-") and not arg.startswith("---"), "unexpected argument")
+        flag = "-" + arg.lstrip("-")
+        if flag in ("-run-pass", "-passes", "-mtriple", "-mcpu", "-mattr", "-o", "-x"):
+            flag += "=" + next(it, "")
+        if flag in ("-global-isel", "-global-isel=true"):
+            flag = "-global-isel=1"
+        flags.append(flag)
+    if "-x=mir" in flags:
+        flags.remove("-x=mir")
+    require("-o=-" in flags, "expected diagnostic output on stdout")
+    flags.remove("-o=-")
+    if reason == "debug metadata only":
+        stage = "aarch64-O0-prelegalizer-combiner"
+        allowed = ("-run-pass=" + stage, "-passes=" + gisel.LIBCALL.format(stage))
+        require(not merged and any(Counter(flags) == Counter(("-global-isel=1", "-O0", p))
+                                   for p in allowed), "unsupported debug pass")
+        return "AArch64", flags, False
+    require(reason == "LegalizerInfo diagnostics only" and merged, "unsupported diagnostic")
+    triples = {"-mtriple=aarch64--": ("AArch64-assert", "-mcpu=cortex-a75"),
+               "-mtriple=riscv32--": ("RISCV-assert", "-mattr=+m,+zbb,+zfh,+v"),
+               "-mtriple=riscv64--": ("RISCV-assert", "-mattr=+m,+zbb,+zfh,+v")}
+    for triple, (target, cpu) in triples.items():
+        base = [triple, "-run-pass=legalizer", cpu]
+        extra = ["-debug-only=legalizer-info", "-verbose-gisel-verify-legalizer-info"]
+        if Counter(flags) in (Counter(base), Counter(base + extra)):
+            return target, flags, True
+    raise ValueError("unsupported legalizer flags")
+
+
+def check_exit(proc, tool):
+    reason = f"signal {-proc.returncode}" if proc.returncode < 0 else f"exit {proc.returncode}"
+    if proc.returncode:
+        detail = (proc.stderr or proc.stdout or b"")[:600].decode(errors="replace")
+        raise ValueError(f"{tool} failed ({reason}): {detail}")
+
+
 def diagnostic_test(report, run, path):
     """Replay allowlisted non-value fixtures if trusted FileCheck tools are supplied."""
     import shlex
+    from live_pr import filecheck_prefixes
 
+    for field in ("regression", "compiler", "fileCheck"):
+        run.pop(field, None)
     revision = report["patchedTree"]
     manifest = report.get("_tools")
     targets = manifest.get(revision) if isinstance(manifest, dict) else None
@@ -244,39 +296,24 @@ def diagnostic_test(report, run, path):
         return
     try:
         cmd = run["command"]
-        tokens = gisel.llc_tokens(cmd)
-        checks = shlex.split(cmd.partition("|")[2])
-        require(len(checks) == 3 and checks[:2] == ["FileCheck", "%s"]
-                and re.fullmatch(r"--?check-prefix(?:es)?=[a-zA-Z0-9_-]+(?:,[a-zA-Z0-9_-]+)*", checks[2]),
-                "unsupported diagnostic FileCheck")
-        if run["reason"] == "debug metadata only":
-            target = "AArch64"
-            stage = "aarch64-O0-prelegalizer-combiner"
-            require(len(tokens) == 7 and tokens[:3] == ["llc", "-global-isel=1", "-O0"]
-                    and tokens[3] in ("-run-pass=" + stage, "-passes=" + gisel.LIBCALL.format(stage))
-                    and tokens[4:] == ["%s", "-o", "-"], "unsupported debug pass")
-        else:
-            triples = {"-mtriple=aarch64--": ("AArch64-assert", "-mcpu=cortex-a75"),
-                       "-mtriple=riscv32--": ("RISCV-assert", "-mattr=+m,+zbb,+zfh,+v"),
-                       "-mtriple=riscv64--": ("RISCV-assert", "-mattr=+m,+zbb,+zfh,+v")}
-            require(len(tokens) >= 8 and tokens[1] in triples, "unsupported diagnostic target")
-            target, cpu = triples[tokens[1]]
-            require(tokens[:4] == ["llc", tokens[1], "-run-pass=legalizer", "%s"]
-                    and tokens[4:-4] in ([], ["-debug-only=legalizer-info", "-verbose-gisel-verify-legalizer-info"])
-                    and tokens[-4:] == [cpu, "-o", "-", "2>&1"], "unsupported legalizer flags")
-            if target not in targets:
-                run["regression"] = "NO_ASSERT_BUILD"
-                return
+        filecheck_prefixes(cmd)
+        checks = [s for s in shlex.split(cmd.partition("|")[2])[1:] if s != "%s"]
+        target, flags, merged = diagnostic_command(gisel.llc_tokens(cmd), run["reason"])
+        if target.endswith("-assert") and target not in targets:
+            run["regression"] = "NO_ASSERT_BUILD"
+            return
         binary = live_ir.trusted_tool(report, revision, target)
         checker = live_ir.trusted_tool(report, revision, "FileCheck")
         run.update(compiler=binary, fileCheck=checker)
-        args = [str(path) if s == "%s" else s for s in tokens[1:] if s != "2>&1"]
-        output = subprocess.run([binary["path"], *args], stdout=subprocess.PIPE, timeout=90,
-                                stderr=subprocess.STDOUT if "2>&1" in tokens else subprocess.PIPE, cwd=path.parent)
-        require(output.returncode == 0, "diagnostic llc failed")
-        result = subprocess.run([checker["path"], str(path), checks[2]], input=output.stdout,
+        output = subprocess.run([binary["path"], *flags, str(path), "-o", "-"],
+                                stdout=subprocess.PIPE, timeout=90,
+                                stderr=subprocess.STDOUT if merged else subprocess.PIPE, cwd=path.parent)
+        check_exit(output, "diagnostic llc")
+        require(b"not a recognized" not in (output.stdout if merged else output.stderr or b""),
+                "unrecognized llc subtarget")
+        result = subprocess.run([checker["path"], str(path), *checks], input=output.stdout,
                                 capture_output=True, cwd=path.parent, timeout=90)
-        require(result.returncode == 0, "FileCheck failed: " + result.stderr.decode(errors="replace")[:600])
+        check_exit(result, "FileCheck")
         run["regression"] = "PASSED"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         run.update(status="TOOL_ERROR", stage="diagnostic regression", reason=str(exc))

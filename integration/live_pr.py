@@ -620,15 +620,15 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
         bodies = {}
-        if diagnostic:
-            result.update(status="SKIPPED", reason=diagnostic)
-            if report is not None and path is not None:
-                live_checks.diagnostic_test(report, result, path)
-            yield result
-            continue
         try:
             if gisel.expected_failure(command):
                 yield dict(result, status="SKIPPED", reason="expected llc failure, diagnostic not checked")
+                continue
+            if diagnostic:
+                result.update(status="SKIPPED", reason=diagnostic)
+                if report is not None and path is not None:
+                    live_checks.diagnostic_test(report, result, path)
+                yield result
                 continue
             prefix, triple, layout, banked = pipeline(command, text)
             if docs is None:
