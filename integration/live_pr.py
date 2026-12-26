@@ -160,32 +160,35 @@ def filecheck_prefixes(run, text=None):
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
     flags = iter(tail[1:])
-    prefixes, unused, scoped = [], False, False
+    prefixes, switches = [], {}
     for flag in flags:
         if flag == "%s":
             continue
-        if flag in ("-enable-var-scope", "--enable-var-scope"):
-            # Captures already have to be bound within this label.
-            require(not scoped, "duplicate enable-var-scope")
-            scoped = True
-            continue
-        if flag in ("-allow-unused-prefixes", "--allow-unused-prefixes"):
-            require(not unused, "duplicate allow-unused-prefixes")
-            unused = True
-            continue
         key, sep, value = flag.partition("=")
+        switch = re.fullmatch(r"--?(enable-var-scope|allow-unused-prefixes|allow-empty|dump-input)", key)
+        if switch:
+            # Only diagnostic and input acceptance switches. Still require
+            # a complete pattern and all captures bound within this label.
+            option = switch[1]
+            require(option not in switches, "duplicate " + option)
+            if option == "dump-input":
+                require(value in ("always", "fail", "never"), "invalid dump-input")
+            else:
+                require(not sep or value in ("true", "false"), "invalid " + option)
+            switches[option] = value != "false"
+            continue
         require(re.fullmatch(r"--?check-prefix(es)?", key), "invalid check prefixes")
         if not sep:
             value = next(flags, "")
             require(not value.startswith("-"), "invalid check prefixes")
-        require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value),
+        require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value, re.ASCII),
                 "invalid check prefixes")
         prefixes.extend(value.split(","))
     require(len(set(prefixes)) == len(prefixes), "duplicate check prefix")
     require(not {"COM", "RUN"}.intersection(prefixes), "reserved FileCheck comment prefix")
     # A chain can be complete under only one of several prefixes. FileCheck
     # still requires every requested prefix somewhere in the entire file.
-    if text is not None and len(prefixes) > 1 and not unused:
+    if text is not None and len(prefixes) > 1 and not switches.get("allow-unused-prefixes"):
         find = check_directive(prefixes)
         used = {m["prefix"] for line in gisel.yaml_breaks(text).split("\n") if (m := find(line))}
         missing = [name for name in prefixes if name not in used]
@@ -196,9 +199,14 @@ def filecheck_prefixes(run, text=None):
 def check_directive(prefixes):
     """Find the first active directive. FileCheck scans the whole input line."""
     names = "|".join(map(re.escape, sorted(prefixes, key=len, reverse=True)))
-    pattern = re.compile(r"(?<![A-Za-z0-9_-])(?:(?:COM|RUN):|(?P<prefix>" + names +
-                         r")(?P<kind>-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?"
-                         r"(?P<modifier>\{[^:]*\})?:\s*(?P<value>.*))")
+    # FileCheck commits to the longest matching prefix before parsing
+    # the suffix. Error directives must participate in edit selection too.
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9_-])(?:(?:COM|RUN):|(?P<prefix>(?>" + names + r"))"
+        r"(?:(?P<kind>-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-[0-9]+))?"
+        r"(?P<modifier>\{[^:]*\})?:\s*(?P<value>.*)|"
+        r"(?P<invalid>[-_]COUNT-|_(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY)(?=[:{])|"
+        r"-(?:NOT-(?:DAG|NEXT|SAME|EMPTY)|(?:DAG|NEXT|SAME|EMPTY)-NOT):)))")
 
     def find(line):
         # COM and RUN consume the line, as does a pattern containing another prefix.
@@ -306,6 +314,7 @@ def expected(lines, prefix, name):
 
     regs = {}
     def capture(m):
+        require(not re.match(r"[\w$-]", m.string[m.end():m.end()+1]), "ambiguous capture suffix")
         key = m[1]
         if m[2]:
             require(key not in regs, "redefined capture")
@@ -320,7 +329,10 @@ def expected(lines, prefix, name):
     for line in lines:
         if m := pattern(line):
             require(line[:m.start()].strip() in (";", "#"), "unsupported FileCheck directive position")
-            _, kind, modifier, value = m.groups()
+            require(not m["invalid"], "invalid FileCheck directive")
+            kind, modifier, value = m["kind"], m["modifier"], m["value"]
+            if kind == "-COUNT-1":
+                kind = None
             if modifier:
                 raise ValueError("unsupported FileCheck modifier " + modifier)
             checks.append((kind, value))
@@ -560,7 +572,7 @@ def only_check_edits(item, text, commands):
 def unsupported_checks(source, docs, prefix):
     """Never compare a shortened pattern when an active directive lies outside a body."""
     find = check_directive(prefix.split(","))
-    checks = {i: m for i, line in enumerate(source, 1) if ":" in line and (m := find(line))}
+    checks = {i: m for i, line in enumerate(source, 1) if (m := find(line))}
     unsupported = {}
     for doc in docs:
         body = {pos for pos, _ in doc.body or []}
@@ -568,7 +580,9 @@ def unsupported_checks(source, docs, prefix):
             match = checks.pop(pos, None)
             if not match:
                 continue
-            if match["modifier"]:
+            if match["invalid"]:
+                unsupported[doc.name] = "invalid FileCheck directive " + match["invalid"]
+            elif match["modifier"]:
                 unsupported[doc.name] = "unsupported FileCheck modifier " + match["modifier"]
             elif pos not in body or line[:match.start()].strip() not in (";", "#"):
                 unsupported[doc.name] = f"unsupported FileCheck directive position at line {pos}"

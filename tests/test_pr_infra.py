@@ -1494,3 +1494,79 @@ class PatchCoordinates(unittest.TestCase):
         marker = "\n\\ No newline at end of file"
         with self.assertRaises(ValueError):
             live_pr.file_changes(dict(patch="@@ -1 +1 @@\n-a\n+b" + marker*2, additions=1), "b")
+
+
+class FileCheckSyntax(unittest.TestCase):
+    def invalid(self, directive):
+        insertion = "    ; " + directive + " extra\n"
+        new = MIR.replace("    ; CHECK: liveins", insertion + "    ; CHECK: liveins")
+        for old in (None, MIR):
+            row, = analyze(new, old)
+            self.assertEqual(row["functions"]["identity"]["status"], "UNSUPPORTED")
+            self.assertNotIn("obligation", row["functions"]["identity"])
+        self.assertIn("obligation", analyze(MIR, new)[0]["functions"]["identity"])
+        inactive = new.replace(insertion, "    ; COM: " + directive + " extra\n")
+        self.assertEqual(analyze(inactive)[0]["functions"], analyze(MIR)[0]["functions"])
+
+    def test_p282_misspelled_directives(self):
+        for suffix in ("_NEXT:", "_NOT:", "_COUNT-1:", "_LABEL{LITERAL}:"):
+            self.invalid("CHECK" + suffix)
+
+    def test_p283_combined_not(self):
+        for kind in ("DAG", "NEXT", "SAME", "EMPTY"):
+            self.invalid(f"CHECK-NOT-{kind}:")
+            self.invalid(f"CHECK-{kind}-NOT:")
+
+    def test_p284_non_numeric_count(self):
+        for suffix in ("COUNT-x:", "COUNT-3z:", "COUNT-"):
+            self.invalid("CHECK-" + suffix)
+
+    def test_p285_prefix_character_set(self):
+        with self.assertRaises(ValueError):
+            live_pr.filecheck_prefixes("llc %s | FileCheck %s --check-prefix=CHÉCK")
+
+    def test_p286_single_count(self):
+        expected = analyze(MIR)[0]["functions"]
+        self.assertEqual(analyze(MIR.replace("CHECK: liveins", "CHECK-COUNT-1: liveins"))[0]["functions"],
+                         expected)
+        for count in ("2", "0", "2147483648"):
+            self.invalid(f"CHECK-COUNT-{count}:")
+
+    def options(self, flag):
+        def add(arg):
+            return analyze(MIR.replace("FileCheck %s", "FileCheck %s " + arg))[0]
+        self.assertEqual(add(flag)["functions"], analyze(MIR)[0]["functions"])
+        self.assertEqual(add(flag + " " + flag)["status"], "UNSUPPORTED")
+        self.assertEqual(add(flag.split("=")[0] + "=bogus")["status"], "UNSUPPORTED")
+
+    def test_p287_explicit_scope_toggle(self):
+        for flag in ("--enable-var-scope=true", "-enable-var-scope=false"):
+            self.options(flag)
+
+    def test_p288_explicit_unused_toggle(self):
+        head = MIR.replace("FileCheck %s", "FileCheck %s --check-prefixes=CHECK,OTHER --allow-unused-prefixes=")
+        self.assertEqual(analyze(head)[0].get("status"), "UNSUPPORTED")
+        self.assertEqual(analyze(head.replace("prefixes=\n", "prefixes=true\n"))[0]["functions"],
+                         analyze(MIR)[0]["functions"])
+        self.assertIn("unused", analyze(head.replace("prefixes=\n", "prefixes=false\n"))[0]["reason"])
+
+    def test_p289_allow_empty_keeps_labels_required(self):
+        self.options("--allow-empty")
+        row, = analyze(MIR.replace("FileCheck %s", "FileCheck %s --allow-empty").replace("CHECK-LABEL", "OFF"))
+        self.assertEqual(row["functions"]["identity"]["status"], "UNSUPPORTED")
+
+    def test_p290_diagnostic_output(self):
+        for mode in ("always", "fail", "never"):
+            self.options("--dump-input=" + mode)
+
+    def test_p291_no_partial_prefix_fallback(self):
+        find = live_pr.check_directive(["CHECK", "CHECK-N"])
+        self.assertIsNone(find("; CHECK-NEXT: not a directive for the longest prefix"))
+        self.assertEqual(find("; CHECK-NEXT: ignored CHECK-N: active")["prefix"], "CHECK-N")
+
+    def test_p292_capture_suffix_alias(self):
+        lines = ["; CHECK-LABEL: name: f", "; CHECK: [[R:%[0-9]+]]:_(i32) = COPY $w0",
+                 "; CHECK-NEXT: [[R0:%[0-9]+]]:_(i32) = COPY $w1",
+                 "; CHECK-NEXT: $w0 = COPY [[R]]0(i32)"]
+        with self.assertRaises(ValueError):
+            live_pr.expected(lines, "CHECK", "f")
