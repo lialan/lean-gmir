@@ -24,7 +24,7 @@ a claim means. [architecture.md](architecture.md) defines `observation`, `alias`
 | `aliases` | Ranges can overlap unless their addresses show the opposite. Only a frame object without an escape is separate. |
 | `objects` | Both sides start with equal permissions. An access without a permission is undefined. |
 | `copies` | A copy with a partly undefined source makes its complete destination undefined, and no claim depends on equal ranges of an inline copy ([bulk.md](bulk.md)) |
-| `layout` | From the data layout of both modules. A claim needs `little-endian` |
+| `layout` | From the data layout of both modules. A claim needs matching `little-endian` or `big-endian` layouts |
 
 The contract also has `spaces`, `pointers` (the width of the pointers of each space), `frames` and
 `premises`. The target configuration is in `target` and in the digests of the two profiles.

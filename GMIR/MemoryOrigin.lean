@@ -171,16 +171,16 @@ theorem partAt_sound {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds 
   · cases e
 
 /-- One byte of a load that is not poison. -/
-theorem MemoryState.load_byte {m : MemoryState} {st a n w : Nat} {x : BitVec w} (h : m.load st a n false w = .val x)
+theorem MemoryState.load_byte_order {big : Bool} {m : MemoryState} {st a n w : Nat} {x : BitVec w} (h : m.load st a n big w = .val x)
     (hw : w = 8 * n) {k : Nat} (hk : k < n) :
-    ∃ y : BitVec 8, m.bytes st (a + k) = .val y ∧ ∀ t, t < 8 → y.getLsbD t = x.getLsbD (8 * k + t) := by
+    ∃ y : BitVec 8, m.bytes st (a + k) = .val y ∧ ∀ t, t < 8 → y.getLsbD t = x.getLsbD (8 * slot big n k + t) := by
   unfold MemoryState.load at h
   split at h
   · cases h
   · rename_i N e
     cases h
-    have at' : ((List.range n).map fun i => m.bytes st (a + slot false n i))[k]? = some (m.bytes st (a + k)) := by
-      simp [hk, slot]
+    have at' : ((List.range n).map fun i => m.bytes st (a + slot big n i))[slot big n k]? = some (m.bytes st (a + k)) := by
+      simp [slot_lt (big := big) hk, slot_slot hk]
     have no := joinBytes_some e _ (List.mem_of_getElem? at')
     cases b : m.bytes st (a + k) with
     | poison => exact absurd b no
@@ -188,7 +188,13 @@ theorem MemoryState.load_byte {m : MemoryState} {st a n w : Nat} {x : BitVec w} 
       rw [b] at at'
       refine ⟨y, rfl, fun t ht => ?_⟩
       rw [← joinBytes_bits e at' t ht, BitVec.getLsbD_ofNat]
-      simp [show 8 * k + t < w by omega]
+      have bound := slot_lt (big := big) hk
+      simp [show 8 * slot big n k + t < w by omega]
+
+theorem MemoryState.load_byte {m : MemoryState} {st a n w : Nat} {x : BitVec w} (h : m.load st a n false w = .val x)
+    (hw : w = 8 * n) {k : Nat} (hk : k < n) :
+    ∃ y : BitVec 8, m.bytes st (a + k) = .val y ∧ ∀ t, t < 8 → y.getLsbD t = x.getLsbD (8 * k + t) := by
+  exact MemoryState.load_byte_order h hw hk
 
 def allOf {α : Type} (f : Nat → Option α) : List Nat → Option (List α)
   | [] => some []
@@ -213,8 +219,8 @@ theorem allOf_get {α : Type} {f : Nat → Option α} : ∀ {l : List Nat} {xs :
 
 /-- The registers and the bytes that the old value of a load has, if stores wrote all bytes of its range. -/
 def MemRel.inside (J : MemRel) (w q : Nat) : Option (List (Nat × Nat × Nat)) :=
-  (J.held.find? fun h => h.w == w && h.v == q && !h.big && h.w == 8 * h.span.size && J.ready h.span 1).bind fun h =>
-    (allOf (J.partAt h.span) (List.range h.span.size)).bind fun xs =>
+  (J.held.find? fun h => h.w == w && h.v == q && h.w == 8 * h.span.size && J.ready h.span 1).bind fun h =>
+    (allOf (fun i => J.partAt h.span (slot h.big h.span.size i)) (List.range h.span.size)).bind fun xs =>
       if xs.any (fun o => o.1 == w && o.2.1 == q) then none else some xs
 
 /-- The bits of a range whose byte `i` is the byte `ys[i].2` of a value with the weave `ys[i].1`. -/
@@ -223,29 +229,29 @@ def Weave.join (ys : List (Weave × Nat)) (w : Nat) : Weave :=
     | some (f, q) => f.bit (8 * q + b % 8)
     | none => .any
 
-theorem Weave.join_of {up : Bool} {s : Regs} {m : MemoryState} {st a n w : Nat} (hw : w = 8 * n) {ys : List (Weave × Nat)}
-    (len : ys.length = n) (byte : ∀ i g q, ys[i]? = some (g, q) → ∃ (v : Nat) (x : Value v), m.bytes st (a + i) = byteOf x q ∧
-      8 * q + 8 ≤ v ∧ g.Of up s x) : (Weave.join ys w).Of up s (m.load st a n false w) := by
+theorem Weave.join_of {up big : Bool} {s : Regs} {m : MemoryState} {st a n w : Nat} (hw : w = 8 * n) {ys : List (Weave × Nat)}
+    (len : ys.length = n) (byte : ∀ i g q, ys[i]? = some (g, q) → ∃ (v : Nat) (x : Value v), m.bytes st (a + slot big n i) = byteOf x q ∧
+      8 * q + 8 ≤ v ∧ g.Of up s x) : (Weave.join ys w).Of up s (m.load st a n big w) := by
   have here : ∀ i, i < n → ∃ g q, ys[i]? = some (g, q) := fun i hi =>
     ⟨(ys[i]'(by omega)).1, (ys[i]'(by omega)).2, by rw [List.getElem?_eq_getElem (by omega)]⟩
   -- The bits, if the load gives a value and each byte has its bits.
-  have bits : ∀ b : BitVec w, m.load st a n false w = .val b →
-      (∀ i g q, ys[i]? = some (g, q) → ∀ y : BitVec 8, m.bytes st (a + i) = .val y →
+  have bits : ∀ b : BitVec w, m.load st a n big w = .val b →
+      (∀ i g q, ys[i]? = some (g, q) → ∀ y : BitVec 8, m.bytes st (a + slot big n i) = .val y →
         ∀ t, t < 8 → (g.bit (8 * q + t)).Is (y.getLsbD t) s) → (Weave.join ys w).Bits s b := by
     intro b e ok i hi
     unfold Weave.join
     rw [Weave.bit_make hi]
     obtain ⟨g, q, e1⟩ := here (i / 8) (by omega)
-    obtain ⟨y, ey, by'⟩ := MemoryState.load_byte e hw (k := i / 8) (by omega)
+    obtain ⟨y, ey, by'⟩ := MemoryState.load_byte_order e hw (k := slot big n (i / 8)) (slot_lt (by omega))
     have t := by' (i % 8) (Nat.mod_lt _ (by omega))
-    rw [show 8 * (i / 8) + i % 8 = i by omega] at t
+    rw [slot_slot (by omega), show 8 * (i / 8) + i % 8 = i by omega] at t
     simp only [e1]
     rw [← t]
     exact ok _ g q e1 y ey _ (Nat.mod_lt _ (by omega))
   cases up with
   | true =>
     intro b e
-    have each : ∀ i g q, ys[i]? = some (g, q) → ∀ y : BitVec 8, m.bytes st (a + i) = .val y →
+    have each : ∀ i g q, ys[i]? = some (g, q) → ∀ y : BitVec 8, m.bytes st (a + slot big n i) = .val y →
         g.Live s ∧ ∀ t, t < 8 → (g.bit (8 * q + t)).Is (y.getLsbD t) s := by
       intro i g q ei y ey
       obtain ⟨v, x, bx, wide, up⟩ := byte i g q ei
@@ -259,25 +265,25 @@ theorem Weave.join_of {up : Bool} {s : Regs} {m : MemoryState} {st a n w : Nat} 
     refine ⟨fun r m' => ?_, bits b e fun i g q ei y ey => (each i g q ei y ey).2⟩
     obtain ⟨y', my, mr⟩ := List.mem_flatMap.1 m'
     obtain ⟨i, hi, gi⟩ := List.getElem_of_mem my
-    obtain ⟨y, ey, _⟩ := MemoryState.load_byte e hw (k := i) (by omega)
+    obtain ⟨y, ey, _⟩ := MemoryState.load_byte_order e hw (k := slot big n i) (slot_lt (by omega))
     exact (each i y'.1 y'.2 (by rw [List.getElem?_eq_getElem hi, gi]) y ey).1 r mr
   | false =>
     intro live
-    have each : ∀ i g q, ys[i]? = some (g, q) → ∃ y : BitVec 8, m.bytes st (a + i) = .val y ∧
+    have each : ∀ i g q, ys[i]? = some (g, q) → ∃ y : BitVec 8, m.bytes st (a + slot big n i) = .val y ∧
         ∀ t, t < 8 → (g.bit (8 * q + t)).Is (y.getLsbD t) s := by
       intro i g q ei
       obtain ⟨v, x, bx, wide, down⟩ := byte i g q ei
       obtain ⟨c, rfl, hc⟩ := down fun r mr => live r (List.mem_flatMap.2 ⟨_, List.mem_of_getElem? ei, mr⟩)
       exact ⟨_, bx, fun t ht => by rw [byteOf_bits c q t ht]; exact hc _ (by omega)⟩
-    have some' : ∃ b, m.load st a n false w = .val b := by
+    have some' : ∃ b, m.load st a n big w = .val b := by
       unfold MemoryState.load
-      obtain ⟨N, eN⟩ : ∃ N, joinBytes ((List.range n).map fun i => m.bytes st (a + slot false n i)) = some N := by
+      obtain ⟨N, eN⟩ : ∃ N, joinBytes ((List.range n).map fun i => m.bytes st (a + slot big n i)) = some N := by
         apply joinBytes_defined
         intro b mb
         obtain ⟨i, hi, rfl⟩ := List.mem_map.1 mb
         obtain ⟨g, q, e1⟩ := here i (List.mem_range.1 hi)
         obtain ⟨y, ey, _⟩ := each i g q e1
-        show m.bytes st (a + i) ≠ .poison
+        show m.bytes st (a + slot big n i) ≠ .poison
         rw [ey]
         exact fun z => by cases z
       rw [eN]
@@ -332,10 +338,9 @@ theorem MemRel.weave_of {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Hol
             · cases ex
             · cases ex
               have c := List.find?_some el
-              simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at c
-              obtain ⟨⟨⟨⟨rfl, rfl⟩, big⟩, wd⟩, rd⟩ := c
+              simp only [Bool.and_eq_true, beq_iff_eq] at c
+              obtain ⟨⟨⟨rfl, rfl⟩, wd⟩, rd⟩ := c
               have g := (h.held l (List.mem_of_find?_eq_some el)).1
-              rw [big] at g
               rw [← g]
               obtain ⟨len, get⟩ := allOf_get ez
               simp only [List.length_range] at len
@@ -348,7 +353,7 @@ theorem MemRel.weave_of {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Hol
               obtain ⟨o, eo, ep⟩ := get i i (by simp [hi])
               rw [ei] at eo
               cases eo
-              obtain ⟨b, wide⟩ := partAt_sound h (h.ready rd).1 hi ep
+              obtain ⟨b, wide⟩ := partAt_sound h (h.ready rd).1 (slot_lt hi) ep
               exact ⟨v', s v' r', b, wide, ih v' r'⟩
           · exact Fact.weave_of f fun v' x' e => by rw [r] at e; cases e; exact Weave.self_of up s _ _
         · exact Fact.weave_of f fun v' x' e => by rw [r] at e; cases e; exact ih _ _
@@ -372,8 +377,8 @@ theorem MemRel.weave_of {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Hol
 def MemRel.heldAt (J : MemRel) (l : Span) (j : Nat) : Option (Nat × Nat × Nat) := J.held.findSome? fun h =>
   let k := l.index h.span j
   if h.span.store = l.store ∧ h.span.root = l.root ∧ (l.root = none → h.span.off ≤ l.off + j) ∧ k < h.span.size ∧
-      h.big = false ∧ h.w = 8 * h.span.size ∧ J.ready h.span 1 = true then
-    some (h.w, h.v, k) else none
+      h.w = 8 * h.span.size ∧ J.ready h.span 1 = true then
+    some (h.w, h.v, slot h.big h.span.size k) else none
 
 theorem heldAt_sound {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds s mo mn) {l : Span} (fits : l.Fits s)
     {j : Nat} (hj : j < l.size) {w v q : Nat} (e : J.heldAt l j = some (w, v, q)) {x : BitVec w} (val : s w v = .val x) :
@@ -382,28 +387,28 @@ theorem heldAt_sound {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds 
   dsimp only at e
   split at e
   · rename_i c
-    obtain ⟨es, er, low, lt, big, wd, rd⟩ := c
+    obtain ⟨es, er, low, lt, wd, rd⟩ := c
     cases e
     have g := (h.held _ m).1
     dsimp only at g
-    rw [val, big] at g
-    obtain ⟨y, ey, bits⟩ := MemoryState.load_byte g wd lt
+    rw [val] at g
+    obtain ⟨y, ey, bits⟩ := MemoryState.load_byte_order g wd lt
     refine ⟨y, ?_, bits⟩
     rw [← ey, es, Span.index_at fits (h.ready rd).1 er low hj lt]
   · cases e
 
 /-- The bits of a load of the range, if each byte comes from an old register. -/
-def MemRel.gather (J : MemRel) (n : Nat) (l : Span) : Option Weave :=
-  (allOf (fun i => (J.partAt l i).or (J.heldAt l i)) (List.range l.size)).map fun xs =>
+def MemRel.gather (J : MemRel) (n : Nat) (l : Span) (big : Bool) : Option Weave :=
+  (allOf (fun i => (J.partAt l (slot big l.size i)).or (J.heldAt l (slot big l.size i))) (List.range l.size)).map fun xs =>
     let ys := xs.map fun o => (J.weave n o.1 o.2.1, o.2.2)
     .make (ys.flatMap fun y => y.1.roots) (8 * l.size) fun b => match ys[b / 8]? with
       | some (f, q) => f.bit (8 * q + b % 8)
       | none => .any
 
 theorem gather_sound {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds s mo mn) {l : Span} (fits : l.Fits s)
-    {n w : Nat} (hw : w = 8 * l.size) {f : Weave} (e : J.gather n l = some f)
+    {n w : Nat} {big : Bool} (hw : w = 8 * l.size) {f : Weave} (e : J.gather n l big = some f)
     (clean : ∀ i, i < l.size → GMIR.Refines (mo.bytes l.store (l.at s + i)) (mn.bytes l.store (l.at s + i))) :
-    f.Down s (mn.load l.store (l.at s) l.size false w) := by
+    f.Down s (mn.load l.store (l.at s) l.size big w) := by
   simp only [MemRel.gather, Option.map_eq_some_iff] at e
   obtain ⟨xs, ex, rfl⟩ := e
   obtain ⟨len, get⟩ := allOf_get ex
@@ -411,43 +416,45 @@ theorem gather_sound {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds 
   intro live
   -- Each byte is defined and has its bits.
   have byte : ∀ i, i < l.size → ∃ g q, (xs.map fun o => (J.weave n o.1 o.2.1, o.2.2))[i]? = some (g, q) ∧ ∃ y : BitVec 8,
-      mn.bytes l.store (l.at s + i) = .val y ∧ ∀ t, t < 8 → (g.bit (8 * q + t)).Is (y.getLsbD t) s := by
+      mn.bytes l.store (l.at s + slot big l.size i) = .val y ∧ ∀ t, t < 8 → (g.bit (8 * q + t)).Is (y.getLsbD t) s := by
     intro i hi
+    have hs := slot_lt (big := big) hi
     obtain ⟨⟨v, r, q⟩, eo, eb⟩ := get i i (by simp [hi])
     have el : (xs.map fun o => (J.weave n o.1 o.2.1, o.2.2))[i]? = some (J.weave n v r, q) := by simp [eo]
     refine ⟨_, q, el, ?_⟩
     have good : (J.weave n v r).Live s := fun x m => live x (List.mem_flatMap.2 ⟨_, List.mem_of_getElem? el, m⟩)
     obtain ⟨a, ea, ha⟩ := MemRel.weave_of h false n v r good
-    have old : ∃ y : BitVec 8, mo.bytes l.store (l.at s + i) = .val y ∧ 8 * q + 8 ≤ v ∧
+    have old : ∃ y : BitVec 8, mo.bytes l.store (l.at s + slot big l.size i) = .val y ∧ 8 * q + 8 ≤ v ∧
         ∀ t, t < 8 → y.getLsbD t = a.getLsbD (8 * q + t) := by
-      cases p : J.partAt l i with
+      cases p : J.partAt l (slot big l.size i) with
       | some o =>
         rw [p] at eb
         cases eb
-        obtain ⟨b, wide⟩ := partAt_sound h fits hi p
+        obtain ⟨b, wide⟩ := partAt_sound h fits hs p
         rw [ea] at b
         exact ⟨_, b, wide, fun t ht => byteOf_bits a q t ht⟩
       | none =>
         rw [p] at eb
-        have eb : J.heldAt l i = some (v, r, q) := by simpa using eb
-        obtain ⟨y, ey, bits⟩ := heldAt_sound h fits hi eb ea
+        have eb : J.heldAt l (slot big l.size i) = some (v, r, q) := by simpa using eb
+        obtain ⟨y, ey, bits⟩ := heldAt_sound h fits hs eb ea
         refine ⟨y, ey, ?_, bits⟩
         obtain ⟨k, _, c⟩ := List.exists_of_findSome?_eq_some eb
         dsimp only at c
         split at c
         · rename_i c'
-          obtain ⟨_, _, _, lt, _, wd, _⟩ := c'
+          obtain ⟨_, _, _, lt, wd, _⟩ := c'
+          have := slot_lt (big := k.big) lt
           cases c
           omega
         · cases c
     obtain ⟨y, ey, wide, bits⟩ := old
-    have r := clean i hi
+    have r := clean _ hs
     rw [ey] at r
     exact ⟨y, r.eq_of_val, fun t ht => by rw [bits t ht]; exact ha _ (by omega)⟩
   unfold MemoryState.load
-  generalize eb : ((List.range l.size).map fun i => mn.bytes l.store (l.at s + slot false l.size i)) = bs
-  have bget : ∀ i, i < l.size → bs[i]? = some (mn.bytes l.store (l.at s + i)) := by
-    intro i hi; rw [← eb]; simp [hi, slot]
+  generalize eb : ((List.range l.size).map fun i => mn.bytes l.store (l.at s + slot big l.size i)) = bs
+  have bget : ∀ i, i < l.size → bs[i]? = some (mn.bytes l.store (l.at s + slot big l.size i)) := by
+    intro i hi; rw [← eb]; simp [hi]
   have len' : bs.length = l.size := by rw [← eb]; simp
   obtain ⟨N, eN⟩ : ∃ N, joinBytes bs = some N := by
     apply joinBytes_defined

@@ -99,6 +99,7 @@ import GMIR.FPRoundTrip
 import GMIR.Vector
 import GMIR.VectorLanes
 import GMIR.VectorCast
+import GMIR.Endian
 import GMIR.VectorPairs
 import GMIR.VectorComposition
 import GMIR.Reorder

@@ -135,9 +135,16 @@ def spaces(arch, layout):
     """The address spaces that the data layout states as this model needs them: space -> (width, index width).
 
     A space that the layout omits, changes or lists as non-integral is not supported. No other
-    architecture has a model.
+    architecture beyond AMDGPU and the explicit big-endian AArch64 AS0 subset has a model.
     """
-    if not (arch or "").startswith(ARCHITECTURES):
+    # Non-AMDGPU verification here is limited to integral, explicitly
+    # declared 64-bit AS0. No target-specific address spaces are imported.
+    flat_only = arch in ("aarch64_be", "arm64eb")
+    if flat_only:
+        from target import byte_order
+        if byte_order(layout) is not False:
+            return {}
+    elif not (arch or "").startswith(ARCHITECTURES):
         return {}
     stated, opaque = {}, set()
     for part in (layout or "").split("-"):
@@ -151,7 +158,7 @@ def spaces(arch, layout):
             if not numbers or not all(x.isdecimal() for x in numbers):
                 return {}
             opaque.update(map(int, numbers))
-    return {k: v for k, v in SPACES.items() if stated.get(k) == v and k not in opaque}
+    return {k: v for k, v in SPACES.items() if stated.get(k) == v and k not in opaque and (not flat_only or k == 0)}
 
 
 def size_of(ty):

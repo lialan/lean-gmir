@@ -138,7 +138,7 @@ class Origins:
         """`MemRel.partAt`."""
         for d, w, v, keep in self.mem.parts:
             if d[:2] == span[:2] and (k := self.index(span, d, j)) in keep and k < d[3] and 8 * k + 8 <= w:
-                return w, v, k
+                return w, v, d[3] - 1 - k if self.mem.big else k
         return None
 
     def held(self, span, j):
@@ -146,7 +146,7 @@ class Origins:
         for d, w, v, _ in self.mem.held:
             if d[:2] == span[:2] and 0 <= (k := self.index(span, d, j)) < d[3] and w == 8 * d[3] and \
                     alias.ready(self.mem, self.old, d, 1):
-                return w, v, k
+                return w, v, d[3] - 1 - k if self.mem.big else k
         return None
 
     def inside(self, w, q):
@@ -154,6 +154,8 @@ class Origins:
         span = next((d for d, v, r, _ in self.mem.held if (v, r) == (w, q) and w == 8 * d[3] and
                      alias.ready(self.mem, self.old, d, 1)), None)
         parts = [self.part(span, i) for i in range(span[3])] if span else [None]
+        if self.mem.big:
+            parts.reverse()
         return None if None in parts or any(p[:2] == (w, q) for p in parts) else parts
 
     @staticmethod
@@ -166,6 +168,8 @@ class Origins:
         found = [self.part(span, i) or self.held(span, i) for i in range(span[3])]
         if None in found:
             return None
+        if self.mem.big:
+            found.reverse()
         return self.join([(self.weave(w, v), k) for w, v, k in found])
 
     def repeats(self, span, f):
@@ -174,7 +178,8 @@ class Origins:
             at = self.part(span, i)
             if at is None:
                 return False
-            g, mine = self.weave(*at[:2]), f[1][8 * i:8 * i + 8]
+            j = span[3] - 1 - i if self.mem.big else i
+            g, mine = self.weave(*at[:2]), f[1][8 * j:8 * j + 8]
             if not set(f[0]) <= set(g[0]) or mine != g[1][8 * at[2]:8 * at[2] + 8] or "?" in mine:
                 return False
         return True

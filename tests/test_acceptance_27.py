@@ -299,8 +299,9 @@ class Cache(unittest.TestCase):
         with slot():
             run("diff", *big, "--forward", "--output", self.root / "big", env=self.warm)
         row = self.report("big")["functions"]["f"]
-        self.assertEqual(row["status"], "UNSUPPORTED")
-        self.assertIn("vector-layout", row["reason"])
+        self.assertEqual(row["status"], PROVED)
+        self.assertNotEqual(claims(self.root / "big")["f", FORWARD]["semanticKey"],
+                            claims(self.root / "little")["f", FORWARD]["semanticKey"])
 
     def test_another_checker_does_not_read_the_cache(self):
         found, dag = {}, dict(rewrite="x")

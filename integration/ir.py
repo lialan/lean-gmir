@@ -3,7 +3,7 @@ import re
 
 from mir import REGISTER, Unsupported, bit_pattern
 from slices import check, check_p0_layout
-from target import CLOSE, OPEN, name_of, yaml_breaks
+from target import CLOSE, OPEN, byte_order, name_of, yaml_breaks
 from worker import require
 
 SCALAR = r"(?:i(?:8|16|32|64)|ptr)"
@@ -197,10 +197,7 @@ def abi_alignments(target):
     check(check_p0_layout(data) == (64, 64), "unsupported p0 alignment")
     alignments = dict(i8=1, i16=2, i32=4, i64=4, ptr=8)
     aggregate = 1
-    little = None
     for part in data.split("-"):
-        if part in ("e", "E"):
-            little = part == "e"
         if not part.startswith(("a", "i")):
             continue
         # Aggregate size may be omitted or zero. Only its ABI alignment
@@ -223,7 +220,7 @@ def abi_alignments(target):
             if ty in alignments:
                 alignments[ty] = abi_bits // 8
     # Validate each spec above, then check support for the effective layout.
-    check(target["triple"].split("-")[0] == "aarch64" and data.startswith("e-") and little,
+    check(target["triple"].split("-")[0] == "aarch64" and data.startswith("e-") and byte_order(data) is True,
           "expected little-endian AArch64 with DataLayout")
     check(aggregate == 1, "unsupported aggregate alignment")
     check(all(n in (1, 2, 4, 8, 16) for n in alignments.values()), "unsupported integer alignment")

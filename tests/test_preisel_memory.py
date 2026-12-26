@@ -315,7 +315,7 @@ class Production(unittest.TestCase):
         left = graph(old, "old")
         split = [line.replace("G_PTR_ADD", "nuw inbounds G_PTR_ADD") for line in new]
         right = graph(split, "new")
-        program = region_memory.MemoryProgram(left, region_memory.memory_contract([left, right], ()), whole=True)
+        program = region_memory.MemoryProgram(left, dict(region_memory.memory_contract([left, right], ()), layout="little-endian"), whole=True)
         _, bounds = region_memory.subaccesses(program, right)
         self.assertEqual(len(bounds), 1)
         for before, after in (("i64 2", "i64 3"), ("i64 2", "i64 -1"), ("$vgpr0_vgpr1", "$vgpr6_vgpr7"),

@@ -62,12 +62,13 @@ class WholeMemory(memory.Memory):
         if load:
             staged.writes = self.writes
         allowed, loaded = [], []
-        for i in range(size):
+        for i in (reversed(range(size)) if effect["big"] else range(size)):
             addr, wrap = c.add(base, bits(aw, i))
             byte = dict(effect, size=1, w=8, addr=0, reg=1, align=effect["align"] if not i else 1)
             local = {(aw, 0): Value(addr, c.either(poison, wrap))}
             if not load:
-                local[8, 1] = Value(data.word[8*i:8*i+8], data.poison)
+                j = size - 1 - i if effect["big"] else i
+                local[8, 1] = Value(data.word[8*j:8*j+8], data.poison)
             allowed.append(staged.access(local, byte, 1))
             if load:
                 loaded.append(local[8, 1])

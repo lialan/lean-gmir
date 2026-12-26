@@ -241,6 +241,7 @@ class Refusals(unittest.TestCase):
                 for x, s in zip(memory()["value_outside"], ("old", "new"))]
         part = dict(region_memory.memory_contract(rows, ()), layout=region_memory.LAYOUT, addressSpaces=[])
         both, request = dict(old=rows[0], new=rows[1]), dict(conclusion=REFINES, memory=part, entry=contract["entry"])
+        request["machines"] = {s: dict(abi="abstract-physical-copies") for s in both}
         calls = dict(
             float_claim=lambda: region_program.render(doc, sides, {}),
             float_refutation=lambda: region_program.render_refutation(sides, {f"$vgpr{k}": 1 for k in range(3)}, ends, contract),

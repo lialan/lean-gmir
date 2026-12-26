@@ -108,8 +108,8 @@ def payload_use(ins, ty, bits):
         op = f"G_STORE :: (store ({bits})" + op[len(prefix):]
     elif (op == "G_BITCAST" and len(reads) == len(ins["defs"]) == 1
           and ins["effects"] == effects(unknowns=["unmodeled-type"])):
-        # Each result lane comes from exactly one pointer. Cast.lower_sound covers
-        # the little-endian split, including poison on every piece of a poison lane.
+        # Each result lane comes from exactly one pointer. Cast.lower_sound_endian covers
+        # the lane split, including poison on every piece of a poison lane.
         out = ins["defs"][0]
         shape = region_vector.shape(out)
         if not shape or region_vector.lane_type(out) in region_vector.FLOATS or region_vector.shape(bits)[1] % shape[1]:
@@ -172,7 +172,7 @@ def lower(doc, little=None, index=region_vector.INDEX_WIDTH, pinned=True, truth=
     """The options are those of `region_vector.lower`, because the lanes of a function with memory get their values here."""
     if not any(ins["effects"] and ins["effects"]["events"] for ins in doc["instrs"]):
         return doc
-    if little and source and any(i["opKey"].startswith("G_STORE ") for i in doc["instrs"]) and any(
+    if little is not None and source and any(i["opKey"].startswith("G_STORE ") for i in doc["instrs"]) and any(
             i["defs"] and POINTER_VECTOR.fullmatch(i["defs"][0]) for i in doc["instrs"]):
         doc = pointer_payloads(doc, source)
     return region_vector.lower(rewrite(doc, indexed, "1"), index, little, pinned, truth)

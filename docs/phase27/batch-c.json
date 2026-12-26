@@ -11306,7 +11306,7 @@
    ],
    "outcomes": "PRGTI",
    "refusals": [
-    "test_vector_ops.Production.test_a_big_endian_module_has_no_claim"
+    "test_vector_ops.Production.test_big_endian_cast_claims"
    ],
    "scope": "production function",
    "state": "PASS",

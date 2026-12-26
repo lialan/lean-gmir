@@ -344,18 +344,18 @@ theorem MemorySim.distant {D : Rel} {J J' : MemRel} (x : CopyTest)
 /-- **The old side writes a value back.** Each byte keeps its value, or the value is poison and each byte of the range becomes
     poison. So no byte of the new side becomes a different one. -/
 theorem MemorySim.rewrite {D : Rel} {J J' : MemRel} {eo : MemoryEffect}
-    (ok : (eo.kind == .store && eo.supported && !eo.big &&
+    (ok : (eo.kind == .store && eo.supported &&
       (match eo.locate J.facts with
-        | some l => J.held.any (fun h => h.span == l && !h.big && h.w == eo.w && h.v == eo.reg) &&
+        | some l => J.held.any (fun h => h.span == l && h.big == eo.big && h.w == eo.w && h.v == eo.reg) &&
             (J.stored eo J.dirty J.lost).implies J'
         | none => false)) = true) :
     MemorySim D J [.access eo] [] D J' := by
-  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at ok
-  obtain ⟨⟨⟨ko, sup⟩, little⟩, ok⟩ := ok
+  simp only [Bool.and_eq_true, beq_iff_eq] at ok
+  obtain ⟨⟨ko, sup⟩, ok⟩ := ok
   split at ok
   case h_2 => cases ok
   rename_i l el
-  simp only [Bool.and_eq_true, List.any_eq_true, beq_iff_eq, Bool.not_eq_true'] at ok
+  simp only [Bool.and_eq_true, List.any_eq_true, beq_iff_eq] at ok
   obtain ⟨⟨⟨hs, hb, hw, hv, hx⟩, m, ⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, im⟩ := ok
   intro so sn mo mn hd hj r run
   cases run
@@ -381,20 +381,20 @@ theorem MemorySim.rewrite {D : Rel} {J J' : MemRel} {eo : MemoryEffect}
     · obtain ⟨rfl, low, high⟩ := inside
       have here := mo.store_byte (st := eo.place.store) (at' := a) (n := eo.size) eo.big (so eo.w eo.reg) (i := b - a) (by omega)
       rw [show a + (b - a) = b by omega] at here
-      rw [here, little]
+      rw [here]
       cases ev : so eo.w eo.reg with
       | poison => trivial
       | val v =>
         rw [ev] at g
-        obtain ⟨y, ey, bits⟩ := MemoryState.load_byte g size (k := b - a) (by omega)
+        obtain ⟨y, ey, bits⟩ := MemoryState.load_byte_order g size (k := b - a) (by omega)
         rw [show a + (b - a) = b by omega] at ey
-        have eq : byteOf (.val v) (slot false eo.size (b - a)) = mo.bytes eo.place.store b := by
+        have eq : byteOf (.val v) (slot eo.big eo.size (b - a)) = mo.bytes eo.place.store b := by
           rw [ey]
           show Value.val _ = .val y
           congr 1
           apply BitVec.eq_of_getLsbD_eq
           intro t ht
-          rw [show slot false eo.size (b - a) = b - a from rfl, byteOf_bits v _ t ht, bits t ht]
+          rw [byteOf_bits v _ t ht, bits t ht]
         rw [eq]
         exact hj.bytes _ _ no clean
     · rw [mo.store_other _ _ inside]

@@ -70,7 +70,7 @@ LEDGER = {
     "27C14": dict(cases=r"c14_\w+ wide_\w+", theorems="GMIR.Reduction.lower_sound GMIR.Lanes.reduce_perm GMIR.Lanes.reduce_poison"),
     "27C15": dict(cases=r"c15_\w+ vector_to_integer\w* integer_to_vector\w*",
                   theorems="GMIR.Cast.lower_sound GMIR.Lanes.round_trip GMIR.Lanes.round_trip_poison"),
-    "27C16": dict(cases=r"c16_\w+", theorems="GMIR.Cast.lower_sound", refusals=OPS + "test_a_big_endian_module_has_no_claim"),
+    "27C16": dict(cases=r"c16_\w+", theorems="GMIR.Cast.lower_sound", refusals=OPS + "test_big_endian_cast_claims"),
     "27C17": dict(cases=r"fact_\w+ choice_\w+ both_\w+ two_exits\w*",
                   theorems="GMIR.ChoiceProgram.refines_of_factBlocks GMIR.ChoiceProgram.Refines.reorder RegionVectors.splat_lanes_equal "
                            "RegionVectors.split_lanes_differ", refusals="test_vector_flow.Production"),

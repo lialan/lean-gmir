@@ -116,8 +116,13 @@ null values are in it. The optional part `placement` names the assumptions about
 | `layout` | `little-endian`, `big-endian`, `unknown` | From the data layout of both modules |
 | `addressSpaces` | Space, pointer width, index width, null value, spaces that can name one byte | Only the spaces 0, 1, 3, 4 and 5, and only if the layout states the expected widths |
 
-A pair with `modeled` accesses also has the observation. The model of the accesses is little-endian, so another `layout` gives no
-observation. Without it no function claim is possible.
+A pair with `modeled` accesses also has the observation. Both modules must agree on a known byte order.
+The importer binds it to the two machine summaries and to every stated and expanded access, including FP and
+vector accesses. Vector lanes stay in address order. Within a lane or scalar word, byte offset `i` selects
+significance slot `i` for little endian and `size - 1 - i` for big endian.
+The search, Lean execution, proof relations and witness replay use that same map.
+On `aarch64_be` and `arm64eb`, only explicitly specified integral AS0 with 64-bit pointer and index is modeled.
+No AMDGPU-specific address spaces are inferred there. The AMDGPU packing shortcut remains little-endian only.
 
 | Field | Meaning |
 | --- | --- |

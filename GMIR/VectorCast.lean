@@ -6,7 +6,7 @@ Bit conversions of fixed-length vectors (Phase 2.7, C6).
 `G_BITCAST` between a vector and an integer, or between two vectors, puts the same
 bits in lanes of another width. `G_UNMERGE_VALUES` of a vector does the same with
 one result for each part. This file states them for a little-endian layout: lane 0
-has the lowest bits. The importer gives no program for another layout.
+has the lowest bits. GMIR.Endian adapts this tree to either lane order.
 
 `Lanes.regroup` is the typed operation. A lane of the result is poison if one of
 its bits comes from a poison lane, and else it has exactly the bits at its place.

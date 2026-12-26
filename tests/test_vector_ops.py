@@ -288,7 +288,7 @@ class Meaning(unittest.TestCase):
     def test_the_theorems(self):
         """The theorems use the standard axioms only, and the files have no unproved part."""
         names = []
-        for file in ("VectorLanes", "VectorCast", "VectorPairs", "VectorComposition"):
+        for file in ("VectorLanes", "VectorCast", "Endian", "VectorPairs", "VectorComposition"):
             source = (fx.ROOT / f"GMIR/{file}.lean").read_text()
             self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", source))
             space = []
@@ -300,7 +300,8 @@ class Meaning(unittest.TestCase):
                 else:
                     names.append(".".join([*filter(None, space), m[2]]))
         for name in ("LaneOp.lower_sound", "LaneOp.lower_traps", "LaneOp.eval_local", "LanePair.lower_sound", "LanePair.lower_traps",
-                     "Reduction.lower_sound", "Lanes.reduce_perm", "Lanes.reduce_poison", "Lanes.reduce_neutral", "Cast.lower_sound", "Lanes.round_trip", "Lanes.round_trip_poison"):
+                     "Reduction.lower_sound", "Lanes.reduce_perm", "Lanes.reduce_poison", "Lanes.reduce_neutral", "Cast.lower_sound", "Cast.lower_sound_endian", "Lanes.regroupEndian_lane",
+                     "Lanes.round_trip_endian", "Lanes.round_trip", "Lanes.round_trip_poison"):
             self.assertIn("GMIR." + name, names)
         text = lean("\n".join(f"#print axioms {n}" for n in names))
         for name in names:
@@ -308,9 +309,12 @@ class Meaning(unittest.TestCase):
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
 
-    def instructions(self, lines, results):
+    def instructions(self, lines, results, big=False):
         """The new instructions of the last operation, and the registers of the results. The entry has the registers from 0."""
         doc = graph(lines)
+        if big:
+            module = fx.module({"f": lines}).replace('datalayout = "e-', 'datalayout = "E-')
+            doc = region_graph.graph_of(module, "f", "old").doc
         order = [f"{i['id']}#{j}" for i in doc["instrs"] for j in range(len(i["defs"]))]
         first = sum(i["opKey"] == "COPY" and any("loc" in r for r in i["reads"]) for i in doc["instrs"])
         names = {i: k if k < first else self.BASE + k - first for k, i in enumerate(order)}
@@ -378,7 +382,15 @@ class Meaning(unittest.TestCase):
                      f"example : Cast.results {self.BASE} {term} = {seen} := by rfl",
                      f"example : Cast.width {term} = {lanes_of(to[0])[1]} := by rfl",
                      f"example : Cast.Formed {term} := by simp [Cast.Formed, Cast.Levels] <;> decide"]
-        self.assertGreater(len(body), 80)
+            if len(to) > 1:
+                with self.assertRaisesRegex(Unsupported, "vector-layout"):
+                    self.instructions(cast_code(source, to), len(to), big=True)
+                continue
+            big = f"(Cast.ordered true {term})"
+            insts, seen = self.instructions(cast_code(source, to), (lanes_of(to[0])[0] or 1) * len(to), big=True)
+            body += [f"example : Cast.lower {self.BASE} {big} = {insts} := by rfl",
+                     f"example : Lanes.inOrder true (Cast.results {self.BASE} {big}) = {seen} := by rfl"]
+        self.assertGreater(len(body), 120)
         lean("\n".join(body))
 
     def test_the_typed_operations_agree_with_langref(self):
@@ -401,6 +413,11 @@ class Meaning(unittest.TestCase):
                 body.append(f"#eval IO.println (shown (Lanes.regroup {w} {(m or 1) * len(to)} (lanes {v} {text(row)})))")
                 found = operation("G_UNMERGE_VALUES", [], to, [row if n else row[0]], [source])
                 want.append(numbers([x for part in found for x in flat(part)]))
+                # Independent MSB-first bit stream. A missing bit poisons its destination lane.
+                stream = "".join("p" * v if x is None else format(x, f"0{v}b") for x in row)
+                groups = [stream[i:i+w] for i in range(0, len(stream), w)]
+                want.append(numbers([None if "p" in bits else int(bits, 2) for bits in groups]))
+                body.append(f"#eval IO.println (shown (Lanes.regroupEndian true {w} {len(groups)} (lanes {v} {text(row)})))")
             for name in vector_ops_cases.REDUCTIONS:
                 for n, v in ((2, 1), (3, 32), (4, 8), (5, 16)):
                     row = [None if poison else 1 << (v - 1)] + [1] * (n - 1)
@@ -589,7 +606,7 @@ class Import(unittest.TestCase):
         return region_graph.Source(text, "f", "old", None)
 
     def test_the_layout(self):
-        """27C16: the byte order comes from the data layout of the module. No other order has a program."""
+        """27C16: the byte order comes from the data layout of the module. Changing the order reverses the input lanes of the merge."""
         lines = cast_code("<4 x i8>", ["i32"])
         text = fx.module({"f": lines})
         self.assertIs(region_graph.little_endian(text), True)
@@ -598,8 +615,10 @@ class Import(unittest.TestCase):
         function = region_graph.read_functions(text)["f"]
         keys = [i["opKey"] for i in region_graph.build_graph(function, "old", source=self.source(text))["instrs"]]
         self.assertIn("G_MERGE_VALUES", keys)
-        with self.assertRaisesRegex(Unsupported, "vector-layout"):
-            region_graph.build_graph(function, "old", source=self.source(big))
+        def operands(module):
+            doc = region_graph.build_graph(function, "old", source=self.source(module))
+            return next(i["reads"] for i in doc["instrs"] if i["opKey"] == "G_MERGE_VALUES")
+        self.assertEqual(operands(big), operands(text)[::-1])
         with self.assertRaises(region_program.Unsupported):
             region_program.Program(region_graph.build_graph(function, "old"))
         # A lane-wise operation and a conversion without another lane width do not depend on it.
@@ -711,8 +730,8 @@ class Production(test_vector.Production):
         found = self.unclaimed(vector_ops_cases.unmodeled())
         self.assertEqual(set(found), set(vector_ops_cases.unmodeled()))
 
-    def test_a_big_endian_module_has_no_claim(self):
-        """27C16: the conversion fails with its reason. A pair without one does not depend on the byte order."""
+    def test_big_endian_cast_claims(self):
+        """27C16: the two conversion verdicts switch. A pair without one does not depend on the byte order."""
         names = ("c16_little_endian", "c16_big_endian", "c10_add")
         for which in ("before", "after"):
             text = self.MODULE({n: self.cases[n][which == "after"] for n in names})
@@ -722,9 +741,8 @@ class Production(test_vector.Production):
                                "--output", self.root / "big", env=test_flags.environment({}))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         rows = json.loads((self.root / "big/report.json").read_text())["functions"]
-        for name in names[:2]:
-            self.assertEqual(rows[name]["status"], "UNSUPPORTED")
-            self.assertIn("vector-layout", rows[name]["reason"])
+        self.assertEqual(rows[names[0]]["status"], "REFUTED")
+        self.assertEqual(rows[names[1]]["status"], "PROVED")
         self.assertEqual(rows["c10_add"]["status"], "PROVED")
 
     def test_an_opcode_without_a_fixed_meaning_has_no_proof(self):

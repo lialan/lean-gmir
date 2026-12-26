@@ -84,7 +84,7 @@ from region_core.storage import clashing
 from region_float import floating, is_fp
 from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
                             check_entry, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
-from target import byte_order
+from target import COPY_ABI, byte_order
 
 ACCESS = re.compile(
     r"(G_LOAD|G_ZEXTLOAD|G_SEXTLOAD|G_STORE|G_INDEXED_STORE [01]) :: \((load|store) \(([spi])(0|[1-9][0-9]*)\)"
@@ -136,8 +136,9 @@ MODEL = dict(
 # The name of the model in the semantic profile. The profile is in each region pair and in each statement key.
 PROFILE = f"+{MODEL['model']}-memory-v{MODEL['modelVersion']}"
 OBSERVED = "each byte of each address space at a return"
-# The only byte order that `lean_effect` and `echo_effect` give an access.
 LAYOUT = "little-endian"
+BIG = "big-endian"
+ORDERS = {LAYOUT: False, BIG: True}
 # Address space: the widths of the pointer and of the index, and the null value.
 SPACES = {0: (64, 64, 0), 1: (64, 64, 0), 3: (32, 32, -1), 4: (64, 64, 0), 5: (32, 32, -1)}
 MAY_ALIAS = {0: (0, 1, 3, 4, 5), 1: (0, 1, 4), 3: (0, 3), 4: (0, 1, 4), 5: (0, 5)}
@@ -413,9 +414,13 @@ def pointers(layout):
 
 def interpretation(layout, triple):
     """The address spaces with an accepted interpretation. A space that the layout omits or changes has none."""
-    if triple.partition("-")[0].rstrip("0123456789.") not in ARCHITECTURES:
+    arch = triple.partition("-")[0]
+    if arch in ("aarch64_be", "arm64eb"):
+        stated = region_pointer.spaces(arch, layout)
+    elif arch.rstrip("0123456789.") in ARCHITECTURES:
+        stated = pointers(layout)
+    else:
         return []
-    stated = pointers(layout)
     known = [n for n, (pointer, index, _) in SPACES.items() if stated.get(n) == (pointer, index)]
     return [dict(space=n, pointer=SPACES[n][0], index=SPACES[n][1], null=str(SPACES[n][2]),
                  mayAlias=[k for k in MAY_ALIAS[n] if k in known]) for n in known]
@@ -502,7 +507,7 @@ def memory_contract(graphs, profiles):
         raise Unsupported("mixed-address-spaces: a flat pointer can name local or private memory")
     if profiles:
         target = described(profiles)
-        if target["layout"] != LAYOUT:
+        if target["layout"] not in ORDERS:
             raise Unsupported("unmodeled-byte-order: " + target["layout"])
         # A pointer payload also needs its declared width, even for an integer register.
         payloads = {e["payloadSpace"] for part in rows for e in part if "payloadSpace" in e}
@@ -569,6 +574,9 @@ class MemoryProgram(ChoiceProgram):
 
     def __init__(self, graph, memory, whole=False):
         self.whole = whole
+        if memory.get("layout") not in ORDERS:
+            raise Unsupported("unmodeled-byte-order")
+        self.big = ORDERS[memory["layout"]]
         self.graph, self.found = graph, effects(graph)
         self.objects = [f["object"] for f in memory["frames"]]
         super().__init__(graph)
@@ -597,11 +605,11 @@ class MemoryProgram(ChoiceProgram):
         size, rows = e["size"] // count, []
         for k, value in enumerate(e["lanes"]):
             w, reg = self.register(value)
-            rows.append((dict(kind=e["kind"], place=place, aw=aw, addr=own(f"{name}!a{k}", aw), size=size,
+            rows.append((dict(kind=e["kind"], big=self.big, place=place, aw=aw, addr=own(f"{name}!a{k}", aw), size=size,
                               align=math.gcd(e["align"], k * size), w=w, reg=reg, origin=origin), k * size))
         if self.whole or place[0] == "frame" or e["align"] < e["size"] or 2 ** aw % e["align"]:
             w = 8 * e["size"]
-            rows.append((dict(kind="load", place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
+            rows.append((dict(kind="load", big=self.big, place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
                               reg=own(name + "!vector", w), origin=origin, vectorParts=count), None))
         return addr, rows
 
@@ -633,7 +641,7 @@ class MemoryProgram(ChoiceProgram):
             more = [("anyext", v, w, dst, t) if e["extend"] == "any" else
                     (w, dst, ("op", "G_SEXT" if e["extend"] == "sign" else "G_ZEXT", w, [("in", t, v)]))]
         (aw, addr), (w, reg), place = self.register(e["address"]), self.register(e["value"]), self.placed(e)
-        return [*first, ("access", dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"],
+        return [*first, ("access", dict(kind=e["kind"], big=self.big, place=place, aw=aw, addr=addr, size=e["size"], align=e["align"],
                                 w=w, reg=reg, origin=self.index[ins["id"]])), *more]
 
     def stated(self):
@@ -656,7 +664,7 @@ class MemoryProgram(ChoiceProgram):
                 w, reg = self.register(e["value"])
                 if e["extend"] != "none":
                     bytes_, w, reg = reg, self.types[name + "#0"], self.names[name + "#0"]
-                rows.append((dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
+                rows.append((dict(kind=e["kind"], big=self.big, place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
                                   reg=reg, extend=e["extend"], origin=self.index[name]), bytes_))
             out.append(rows)
         return out
@@ -671,14 +679,14 @@ class MemoryProgram(ChoiceProgram):
 
 def echo_effect(e):
     return dict(kind=e["kind"], place=list(e["place"]), address=[e["aw"], e["addr"]], size=e["size"], align=e["align"],
-                value=[e["w"], e["reg"]], bigEndian=False, lanes=1, extend=e.get("extend", "none"), order="plain", guard=None, update=None,
+                value=[e["w"], e["reg"]], bigEndian=e["big"], lanes=1, extend=e.get("extend", "none"), order="plain", guard=None, update=None,
                 source=None, origin=e["origin"])
 
 
 def lean_effect(e):
     place = " ".join(map(str, e["place"]))
     return (f"{{ kind := .{e['kind']}, place := .{place}, aw := {e['aw']}, addr := {e['addr']}, size := {e['size']}, "
-            f"align := {e['align']}, w := {e['w']}, reg := {e['reg']}, "
+            f"align := {e['align']}, w := {e['w']}, reg := {e['reg']}, big := {str(e['big']).lower()}, "
             + (f"extend := .{e['extend']}, " if e.get("extend", "none") != "none" else "") + f"origin := {e['origin']} }}")
 
 
@@ -749,8 +757,14 @@ def programs(graphs, request, refute=False):
     # The premises, the byte order and the address spaces come from the profiles, which the contract binds. Everything
     # else is here again from the graphs.
     memory, given = memory_contract([graphs["old"], graphs["new"]], ()), request.get("memory")
-    require(memory and given and given.get("layout") == LAYOUT and "addressSpaces" in given, "contract.memory")
-    require(dict(given, premises=[]) == dict(memory, layout=LAYOUT, addressSpaces=given["addressSpaces"]), "contract.memory")
+    require(memory and given and given.get("layout") in ORDERS and "addressSpaces" in given, "contract.memory")
+    layout = given["layout"]
+    # Strict replay also regenerates both profiles from raw MIR. A mutated
+    # memory section alone must never switch the order of either program.
+    require(all(request.get("machines", {}).get(s, {}).get("abi") == COPY_ABI[not ORDERS[layout]]
+                for s in ("old", "new")), "contract.memory byte order")
+    memory["layout"] = layout
+    require(dict(given, premises=[]) == dict(memory, addressSpaces=given["addressSpaces"]), "contract.memory")
     kind = MemoryProgram
     if any(floating(graphs[s]) for s in ("old", "new")):
         from region_float_memory import FPMemoryProgram as kind
@@ -853,7 +867,7 @@ def lean_conditions(rows):
     return [(names(r["register"], "memory conditions"), str(r["value"]).lower()) for r in rows]
 
 
-def lean_memory(row, instruction, fact):
+def lean_memory(row, instruction, fact, big):
     """A `MemRel`. `instruction` gives the name of an instruction of the old side, and `fact` the name of a `Fact`."""
     require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs", "bits", "conds", "parts", "aparts"},
             "memory relation")
@@ -863,12 +877,12 @@ def lean_memory(row, instruction, fact):
     held = []
     for h in row["held"]:
         require(h.keys() == {"span", "w", "v", "exact"} and type(h["exact"]) is bool, "memory held")
-        held.append(f"⟨{lean_span(h['span'])}, false, {names(h['w'], 'held')}, {names(h['v'], 'held')}, "
+        held.append(f"⟨{lean_span(h['span'])}, {big}, {names(h['w'], 'held')}, {names(h['v'], 'held')}, "
                     f"{str(h['exact']).lower()}⟩")
     parts, aparts = [], []
     for p in row["parts"]:
         require(p.keys() == {"span", "w", "v", "keep"}, "memory part")
-        parts.append(f"⟨{lean_span(p['span'])}, false, {names(p['w'], 'part')}, {names(p['v'], 'part')}, "
+        parts.append(f"⟨{lean_span(p['span'])}, {big}, {names(p['w'], 'part')}, {names(p['v'], 'part')}, "
                      f"{lean_list(str(names(x, 'part')) for x in p['keep'])}⟩")
     for a in row["aparts"]:
         require(a.keys() == {"l", "la", "d", "da"}, "memory alias fact")
@@ -913,7 +927,7 @@ def template(inst):
     return w, 0, (*e[:3], [("in", next(count), a[2]) if a[0] == "in" else a for a in e[3]])
 
 
-def lean_step(rule, step, old, new, at):
+def lean_step(rule, step, old, new, at, big):
     """The proof term of one step. `old` and `new` are the names of the instructions. `at` names the relations."""
     before, memory, target, after = at
 
@@ -940,7 +954,7 @@ def lean_step(rule, step, old, new, at):
         require(before == target, "memory step relation")
         require(len(step["same"]) == 1 and len(step["same"][0]) == 2, "memory held")
         (w, v), = step["same"]
-        return (f"MemorySim.fade (D := {before}) {known} ⟨{lean_span(step['span'])}, false, {names(w, 'held')}, {names(v, 'held')}, "
+        return (f"MemorySim.fade (D := {before}) {known} ⟨{lean_span(step['span'])}, {big}, {names(w, 'held')}, {names(v, 'held')}, "
                 f"true⟩ {DECIDE}")
     if rule == "poison":
         return f"MemorySim.poison (D := {before}) (D' := {target}) {known} {triples(step['outs'], 3, 'outs')} {DECIDE}"
@@ -1238,7 +1252,8 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
     for k, (pairs, constants) in enumerate(zip(doc["relations"], doc["constants"])):
         out.append(f"def R{k} : Rel := ⟨K, {triples(pairs, 3, 'pairs')}, [], {triples(constants, 3, 'constants')}, []⟩")
     facts = {}
-    relations = [lean_memory(row, instruction, lambda x: facts.setdefault(x, f"F{len(facts)}")) for row in doc["memories"]]
+    big = str(sides["old"].big).lower()
+    relations = [lean_memory(row, instruction, lambda x: facts.setdefault(x, f"F{len(facts)}"), big) for row in doc["memories"]]
     out += [f"def {name} : Fact := {x}" for x, name in facts.items()]
     out += [f"def J{k} : MemRel := {x}" for k, x in enumerate(relations)]
 
@@ -1320,7 +1335,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
                 insts = {s: sides[s].blocks[b][0][at[s] - take[s]:at[s]] for s in lists}
                 body, then = region_float_memory.site_step(row, insts, lists, facts, (*now, *to))
             else:
-                body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to))
+                body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to), big)
             if each:
                 span = {s: sides[s].blocks[b][0][at[s] - take[s]:at[s]] for s in lists}
                 body = in_each_reading(rule, body, span, " ".join([row.get("template", ""), *(

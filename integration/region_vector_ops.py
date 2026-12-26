@@ -36,7 +36,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
   result is wider, its high bits are unspecified, as for G_ANYEXT. A narrower result has no
   rule. The order of the lanes does not matter (`Lanes.reduce_perm`).
 * LangRef.md, vector type and bitcast: in a little-endian layout lane 0 has the lowest bits,
-  and in a big-endian layout the highest. Only little endian is modeled.
+  and in a big-endian layout the highest. The split/merge tree always works low bits first.
 * LangRef.md, bitcast: "as if the value had been stored to memory and read back". So a result
   lane is poison if one of its bits comes from a poison lane.
 
@@ -355,8 +355,16 @@ def fans(count):
 
 def regroup(out, known, lanes, v, w, m, place):
     """Put the bits of `lanes`, which have the width `v`, in `m` lanes of the width `w`. `place` writes one result."""
-    if known.little is not True:
+    if known.little is None:
         raise Unsupported("vector-layout")
+    if not known.little:
+        # GMIR.Cast.lower_sound_endian. Reverse whole source lanes, then
+        # name the result slots in logical order. Keep each piece LSB first.
+        lanes = lanes[::-1]
+        emit = place
+
+        def place(k, key, *reads):
+            return emit(m - 1 - k, key, *reads)
     if len(lanes) > 1 and m > 1 and (v % 8 or w % 8):
         raise Unsupported("bitcast-poison")
     g = gcd(v, w)

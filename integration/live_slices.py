@@ -4,7 +4,7 @@ import re
 from ir import header, source_tokens
 from mir import REGISTER, TYPE, literal
 from slices import OUTPUT, USE, fresh_prefix, project
-from target import modules
+from target import byte_order, modules
 from worker import require
 
 
@@ -765,7 +765,7 @@ def pointer_payload(left, right, layout):
     from slices import check_p0_layout
 
     if layout:
-        require(layout.startswith("e") and not re.search(r"(?:^|-)ni:(?:\d+:)*0*1(?:-|:|$)", layout),
+        require(byte_order(layout) is True and not re.search(r"(?:^|-)ni:(?:\d+:)*0*1(?:-|:|$)", layout),
                 "nonintegral p1 or wrong byte order")
         specs = [s for s in layout.split("-") if re.match(r"p[euzo]*0*1[:(]", s)]
         require(len(specs) == 1 and re.fullmatch(r"p1:64:64(?::64){0,2}", specs[0]), "unknown p1 layout")

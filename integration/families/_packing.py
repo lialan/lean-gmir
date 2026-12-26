@@ -105,7 +105,7 @@ def plan(sides, request):
     from region_unread import unread
 
     old, new = sides["old"], sides["new"]
-    if old.FLOATS or any(len(p.blocks) != 1 or len(p.found) != 1 for p in (old, new)):
+    if old.big or old.FLOATS or any(len(p.blocks) != 1 or len(p.found) != 1 for p in (old, new)):
         return None
     left, term = old.blocks[0]
     right, end = new.blocks[0]

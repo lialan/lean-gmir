@@ -833,6 +833,13 @@ def unsupported_checks(source, docs, prefix):
 
 
 def local_comparison(left, right, directory, cache, layout, triple, *, expectation=False):
+    if layout and left != right:
+        order = gisel.byte_order(layout)
+        arch = triple.partition("-")[0]
+        if order is None:
+            return dict(status="UNSUPPORTED", reason="ambiguous or missing byte order")
+        if arch in ("aarch64", "arm64", "aarch64_be", "arm64eb") and order != (arch in ("aarch64", "arm64")):
+            return dict(status="UNSUPPORTED", reason="conflicting AArch64 byte order")
     if left and right and triple.partition("-")[0] in ("aarch64", "arm64") and reduction_slice.wide_load(left):
         try:
             return reduction_slice.compare(left, right)

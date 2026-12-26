@@ -59,9 +59,9 @@ theorem joinBytes_poison : ∀ {bs : List (Value 8)}, joinBytes bs = none → Va
       · exact .head _
       · cases h
 
-theorem MemoryState.load_bytes (m : MemoryState) (st a n i : Nat) (hi : i < n) :
-    byteOf (m.load st a n false (8 * n)) i = if m.defined st a n = true then m.bytes st (a + i) else .poison := by
-  cases e : m.load st a n false (8 * n) with
+theorem MemoryState.load_bytes (m : MemoryState) (big : Bool) (st a n i : Nat) (hi : i < n) :
+    byteOf (m.load st a n big (8 * n)) (slot big n i) = if m.defined st a n = true then m.bytes st (a + i) else .poison := by
+  cases e : m.load st a n big (8 * n) with
   | poison =>
     have bad : m.defined st a n = false := by
       unfold MemoryState.load at e
@@ -69,8 +69,7 @@ theorem MemoryState.load_bytes (m : MemoryState) (st a n i : Nat) (hi : i < n) :
       · rename_i j
         obtain ⟨k, hk, ek⟩ := List.mem_map.1 (joinBytes_poison j)
         refine Bool.eq_false_iff.2 fun all => ?_
-        have g := List.all_eq_true.1 all k hk
-        rw [show slot false n k = k from rfl] at ek
+        have g := List.all_eq_true.1 all (slot big n k) (List.mem_range.2 (slot_lt (List.mem_range.1 hk)))
         rw [ek] at g
         cases g
       · cases e
@@ -79,10 +78,10 @@ theorem MemoryState.load_bytes (m : MemoryState) (st a n i : Nat) (hi : i < n) :
   | val v =>
     have good : m.defined st a n = true := by
       refine List.all_eq_true.2 fun k hk => ?_
-      obtain ⟨y, ey, _⟩ := MemoryState.load_byte e rfl (List.mem_range.1 hk)
+      obtain ⟨y, ey, _⟩ := MemoryState.load_byte_order e rfl (List.mem_range.1 hk)
       rw [ey]
       rfl
-    obtain ⟨y, ey, bits⟩ := MemoryState.load_byte e rfl hi
+    obtain ⟨y, ey, bits⟩ := MemoryState.load_byte_order e rfl hi
     rw [good, ey]
     show Value.val _ = .val y
     congr 1
@@ -91,13 +90,13 @@ theorem MemoryState.load_bytes (m : MemoryState) (st a n i : Nat) (hi : i < n) :
     rw [byteOf_bits v _ t ht, bits t ht]
 
 /-- A load of the complete range and a store of its value. -/
-theorem MemoryState.moved_spec (m : MemoryState) (st' b st a n : Nat) :
-    m.store st' b n false (m.load st a n false (8 * n)) = m.moved st' b st a n := by
+theorem MemoryState.moved_spec (m : MemoryState) (big : Bool) (st' b st a n : Nat) :
+    m.store st' b n big (m.load st a n big (8 * n)) = m.moved st' b st a n := by
   refine MemoryState.same rfl fun t c => ?_
   simp only [MemoryState.store, MemoryState.moved]
   split
   · rename_i k
-    exact m.load_bytes st a n (c - b) (by omega)
+    exact m.load_bytes big st a n (c - b) (by omega)
   · rfl
 
 /-- The store of a copy, with the load `e` of the source. -/
@@ -106,13 +105,13 @@ def MemoryEffect.target (e : MemoryEffect) (dst : Place) (aw addr align : Nat) :
 
 /-- **G_MEMMOVE.** The result is undefined exactly if one of the two ranges has a wrong address or a byte without its
     permission. Otherwise the bytes move, and no other byte changes. -/
-theorem move_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .load) (hs : e.size = n) (hb : e.big = false) (dst : Place)
+theorem move_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .load) (hs : e.size = n) (dst : Place)
     (aw addr align : Nat) (x : World) (hw : e.w = 8 * n)
     (keep : ∀ v, (e.target dst aw addr align).cell (x.regs.set e.w e.reg v) = (e.target dst aw addr align).cell x.regs) :
     runFixed [.access e, .access (e.target dst aw addr align)] x =
       match e.cell x.regs, (e.target dst aw addr align).cell x.regs with
       | some a, some b => if x.mem.allows 1 e.place.view a n = true ∧ x.mem.allows 2 dst.view b n = true then
-          some ⟨x.regs.set e.w e.reg (x.mem.load e.place.store a n false e.w), x.mem.moved dst.store b e.place.store a n⟩ else none
+          some ⟨x.regs.set e.w e.reg (x.mem.load e.place.store a n e.big e.w), x.mem.moved dst.store b e.place.store a n⟩ else none
       | _, _ => none := by
   subst hs
   simp only [runFixed, MemoryInst.run]
@@ -120,18 +119,18 @@ theorem move_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .load) (hs : e.siz
   | none => simp [MemoryEffect.run, c]
   | some a =>
     by_cases p : x.mem.allows 1 e.place.view a e.size = true
-    · have one : e.run x = some ⟨x.regs.set e.w e.reg (x.mem.load e.place.store a e.size false e.w), x.mem⟩ := by
-        simp [MemoryEffect.run, c, he, MemoryEffect.level, p, hb]
+    · have one : e.run x = some ⟨x.regs.set e.w e.reg (x.mem.load e.place.store a e.size e.big e.w), x.mem⟩ := by
+        simp [MemoryEffect.run, c, he, MemoryEffect.level, p]
       rw [one, Option.bind_some]
       unfold MemoryEffect.run
       rw [keep]
       cases d : (e.target dst aw addr align).cell x.regs with
       | none => rfl
       | some b =>
-        have same : x.mem.store dst.store b e.size false (x.mem.load e.place.store a e.size false e.w) =
-            x.mem.moved dst.store b e.place.store a e.size := by rw [hw]; exact x.mem.moved_spec _ _ _ _ _
+        have same : x.mem.store dst.store b e.size e.big (x.mem.load e.place.store a e.size e.big e.w) =
+            x.mem.moved dst.store b e.place.store a e.size := by rw [hw]; exact x.mem.moved_spec e.big _ _ _ _ _
         by_cases q : x.mem.allows 2 dst.view b e.size = true
-        · simp [MemoryEffect.target, MemoryEffect.level, p, q, hb, Regs.set_same, same]
+        · simp [MemoryEffect.target, MemoryEffect.level, p, q, Regs.set_same, same]
         · simp [MemoryEffect.target, MemoryEffect.level, q]
     · have none' : e.run x = none := by simp [MemoryEffect.run, c, he, MemoryEffect.level, p]
       rw [none', Option.bind_none]
@@ -340,13 +339,13 @@ theorem fillValue_byte {n i : Nat} (x : Value 8) (hi : i < n) : byteOf (fillValu
       Nat.mod_eq_of_lt (a := ones n) (by omega), Nat.mod_eq_of_lt bound]
     exact ones_digit lt hi
 
-theorem MemoryState.filled_spec (m : MemoryState) (st b n : Nat) (x : Value 8) :
-    m.store st b n false (fillValue n x) = m.filled st b n x := by
+theorem MemoryState.filled_spec (m : MemoryState) (big : Bool) (st b n : Nat) (x : Value 8) :
+    m.store st b n big (fillValue n x) = m.filled st b n x := by
   refine MemoryState.same rfl fun t c => ?_
   simp only [MemoryState.store, MemoryState.filled]
   split
   · rename_i k
-    exact fillValue_byte (i := c - b) x (by omega)
+    exact fillValue_byte (i := slot big n (c - b)) x (slot_lt (by omega))
   · rfl
 
 /-- The instructions of the importer before the store give this value. -/
@@ -361,7 +360,7 @@ theorem fillValue_eval (n b i k : Nat) (s : Regs) (h : s (8 * n) i = .val (BitVe
 
 /-- **G_MEMSET.** The result is undefined exactly if the range has a wrong address or a byte without a permission. Otherwise
     each byte of the range gets the byte, and no other byte changes. -/
-theorem fill_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .store) (hs : e.size = n) (hb : e.big = false) (hw : e.w = 8 * n)
+theorem fill_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .store) (hs : e.size = n) (hw : e.w = 8 * n)
     (b : Value 8) (x : World) (hv : ∀ i, i < n → byteOf (x.regs e.w e.reg) i = b) :
     e.run x = match e.cell x.regs with
       | some a => if x.mem.allows 2 e.place.view a n = true then some ⟨x.regs, x.mem.filled e.place.store a n b⟩ else none
@@ -371,12 +370,12 @@ theorem fill_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .store) (hs : e.si
   cases c : e.cell x.regs with
   | none => rfl
   | some a =>
-    have same : x.mem.store e.place.store a e.size false (x.regs e.w e.reg) = x.mem.filled e.place.store a e.size b := by
+    have same : x.mem.store e.place.store a e.size e.big (x.regs e.w e.reg) = x.mem.filled e.place.store a e.size b := by
       refine MemoryState.same rfl fun t c => ?_
       simp only [MemoryState.store, MemoryState.filled]
       split
-      · exact hv (c - a) (by omega)
+      · exact hv (slot e.big e.size (c - a)) (slot_lt (by omega))
       · rfl
-    simp only [he, MemoryEffect.level, reduceCtorEq, ite_false, hb, same]
+    simp only [he, MemoryEffect.level, reduceCtorEq, ite_false, same]
 
 end GMIR

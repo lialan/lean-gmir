@@ -107,6 +107,8 @@ class Memory:
             _, read, write = self.entry.cell(store, addr)
             permission = c.both(read, -write) if space == 4 else read if load else write
             allowed.extend((-wrap, permission))
+        if effect["big"]:
+            addresses.reverse()  # enumerate bytes in register significance order
         ok = c.all(allowed)
         key = effect["w"], effect["reg"]
         if load:

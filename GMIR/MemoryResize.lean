@@ -382,16 +382,16 @@ theorem MemRel.grants_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : 
 
 /-- The store writes the bytes that the old memory has. `f` describes the stored value. Each root of `f` is also a root of the
     old value of each byte. So if the complete new value is poison, no byte of the old memory is defined. -/
-def MemRel.repeats (J : MemRel) (n : Nat) (l : Span) (f : Weave) : Bool := (List.range l.size).all fun i =>
+def MemRel.repeats (J : MemRel) (n : Nat) (l : Span) (f : Weave) (big : Bool) : Bool := (List.range l.size).all fun i =>
   match J.partAt l i with
   | none => false
   | some (w, v, q) =>
     let g := J.weave n w v
-    f.roots.all (fun r => decide (r ∈ g.roots)) && f.agree g (8 * i) (8 * q) 8
+    f.roots.all (fun r => decide (r ∈ g.roots)) && f.agree g (8 * slot big l.size i) (8 * q) 8
 
 theorem MemRel.repeats_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {l : Span} (fits : l.Fits so)
-    {n : Nat} {f : Weave} (ok : J.repeats n l f = true) {w : Nat} (hw : w = 8 * l.size) {x : Value w} (hx : f.Down so x)
-    {i : Nat} (hi : i < l.size) : GMIR.Refines (mo.bytes l.store (l.at so + i)) (byteOf x i) := by
+    {n : Nat} {f : Weave} {big : Bool} (ok : J.repeats n l f big = true) {w : Nat} (hw : w = 8 * l.size) {x : Value w} (hx : f.Down so x)
+    {i : Nat} (hi : i < l.size) : GMIR.Refines (mo.bytes l.store (l.at so + i)) (byteOf x (slot big l.size i)) := by
   simp only [MemRel.repeats, List.all_eq_true, List.mem_range] at ok
   have ok := ok i hi
   split at ok
@@ -402,19 +402,20 @@ theorem MemRel.repeats_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h :
     obtain ⟨roots, bits⟩ := ok
     obtain ⟨b, wide⟩ := partAt_sound h fits hi e
     rw [b]
+    have bound := slot_lt (big := big) hi
     cases ea : so v r with
     | poison => trivial
     | val a =>
       obtain ⟨live, ha⟩ := MemRel.weave_of h true n v r a ea
       obtain ⟨c, rfl, hc⟩ := hx fun x m => live x (roots x m)
-      have eq : BitVec.ofNat 8 (a.toNat / 256 ^ q) = BitVec.ofNat 8 (c.toNat / 256 ^ i) := by
+      have eq : BitVec.ofNat 8 (a.toNat / 256 ^ q) = BitVec.ofNat 8 (c.toNat / 256 ^ slot big l.size i) := by
         apply BitVec.eq_of_getLsbD_eq
         intro t ht
-        rw [byteOf_bits a q t ht, byteOf_bits c i t ht]
+        rw [byteOf_bits a q t ht, byteOf_bits c (slot big l.size i) t ht]
         obtain ⟨eq, no⟩ := bits t ht
         have p := ha (8 * q + t) (by omega)
         rw [← eq] at p
-        exact p.same (hc (8 * i + t) (by omega)) no
+        exact p.same (hc (8 * slot big l.size i + t) (by omega)) no
       show GMIR.Refines (Value.val _) (Value.val _)
       rw [eq]
       exact .refl _
@@ -472,12 +473,12 @@ def fuseOne (D : Rel) (n : Nat) (E : List Fresh) (J : MemRel) : MemoryInst → O
     match e.spot (rootAt D J E) with
     | none => none
     | some (r, l) =>
-      if J.steady e r && e.w == 8 * e.size && !e.big then
+      if J.steady e r && e.w == 8 * e.size then
         match e.kind with
-        | .load => if (List.range e.size).all (J.grants e l true) then some (⟨e.w, e.reg, none, J.gather n l⟩ :: E, J) else none
+        | .load => if (List.range e.size).all (J.grants e l true) then some (⟨e.w, e.reg, none, J.gather n l e.big⟩ :: E, J) else none
         | .store => if (List.range e.size).all (J.grants e l false) then
             match bitsAt D J n E e.w e.reg with
-            | some f => if J.repeats n l f then some (E, { J with dirty := J.trim l })
+            | some f => if J.repeats n l f e.big then some (E, { J with dirty := J.trim l })
                 else some (E, { J with dirty := l :: J.dirty })
             | none => some (E, { J with dirty := l :: J.dirty })
           else none
@@ -517,8 +518,8 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
     · rename_i r l es
       split at e
       · rename_i good
-        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at good
-        obtain ⟨⟨steady, wide⟩, little⟩ := good
+        simp only [Bool.and_eq_true, beq_iff_eq] at good
+        obtain ⟨steady, wide⟩ := good
         obtain ⟨v, hv, al, fit⟩ := J.steady_sound hj.facts hj.done steady
         obtain ⟨cell, st, sz, fits⟩ := MemoryEffect.spot_cell look es hv al fit
         have allow : ∀ {b}, (List.range a.size).all (J.grants a l b) = true → mn.allows a.level a.place.view (l.at so) a.size = true := by
@@ -535,7 +536,7 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
             refine ⟨⟨t.set a.w a.reg (mn.load a.place.store (l.at so) a.size a.big a.w), mn⟩, ?_, ?_, hj⟩
             · simp only [MemoryInst.run, MemoryEffect.run, cell, allow g, kind, ite_true]
             · refine hk.push (fun _ e => nomatch e) fun f ef => ?_
-              rw [little, ← st, ← sz]
+              rw [← st, ← sz]
               refine gather_sound hj fits (by rw [sz]; exact wide) ef fun i hi => ?_
               simp only [List.all_eq_true, List.mem_range] at g
               exact (J.grants_sound hj fits hi (g i (by omega))).2 rfl
@@ -568,7 +569,8 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
                   obtain ⟨rfl, low, high⟩ := inside
                   have p := J.repeats_sound hj fits rep (by rw [sz]; exact wide) (bits _ _ f ef) (i := b - l.at so) (by omega)
                   rw [show l.at so + (b - l.at so) = b by omega, st] at p
-                  simp only [MemoryState.store, cond, and_self, ite_true, little, slot, Bool.false_eq_true, ite_false]
+                  simp only [MemoryState.store, cond, and_self, ite_true]
+                  rw [sz] at p
                   exact p
                 · rw [mn.store_other _ _ inside]
                   refine hj.bytes st' b no fun d m has => ?_

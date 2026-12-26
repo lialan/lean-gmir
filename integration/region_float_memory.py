@@ -20,7 +20,7 @@ import float_env
 from float_format import Gap
 import region_float
 import region_memory
-from region_graph import architecture, graph_of
+from region_graph import architecture, graph_of, little_endian
 from region_choice import is_site, lean_site
 from region_core.canon import require
 from region_float import FPProgram, echo_fp, fp_step, is_fp, lean_fp
@@ -78,6 +78,10 @@ def pair_of(texts, name):
     memory = region_memory.memory_contract(graphs, ())
     if memory is None:
         raise Unsupported("no memory effect")
+    order = little_endian(old)
+    if order is None or little_endian(new) != order:
+        raise Unsupported("unmodeled-byte-order")
+    memory["layout"] = region_memory.LAYOUT if order else region_memory.BIG
     return [FPMemoryProgram(g, memory) for g in graphs], memory
 
 

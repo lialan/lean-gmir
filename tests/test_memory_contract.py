@@ -215,8 +215,8 @@ class Contract(unittest.TestCase):
         self.assertEqual([(x["space"], x["mayAlias"]) for x in no_local["addressSpaces"]], [(0, [0, 1, 4, 5]), (1, [0, 1, 4]), (4, [0, 1, 4]), (5, [0, 5])])
         self.assertEqual([x["space"] for x in non_integral["addressSpaces"]], [0, 3, 4, 5])
         self.assertEqual((big["layout"], big["addressSpaces"]), ("big-endian", PART["addressSpaces"]))
-        # The model of the accesses is little-endian, and a load in space 1 needs its width. So these two have no observation.
-        self.assertEqual(["observed" in x for x in (no_local, non_integral, big)], [True, False, False])
+        # Either byte order is modeled. The load in space 1 still needs its pointer width.
+        self.assertEqual(["observed" in x for x in (no_local, non_integral, big)], [True, False, True])
         # `gmir diff` refuses two targets. Each other caller of the contract gets no interpretation, from no side.
         graphs, _, _ = documents("after_a_load")
         sides = graphs["old"], graphs["new"]
@@ -314,7 +314,7 @@ class Model(unittest.TestCase):
                         region_memory.check_refutation(graphs, *memory_cases.word_witness(inputs), made)
 
     def test_no_claim_for_another_byte_order(self):
-        """The effects of a program are little-endian. A contract with another order is no premise of a claim."""
+        """Changing only the memory order must not override the two target profiles."""
         graphs, _, made = documents("store_removed")
         region_memory.programs(graphs, made)
         for change in (dict(layout="big-endian"), dict(layout="unknown")):

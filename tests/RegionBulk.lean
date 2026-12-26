@@ -32,14 +32,14 @@ example : after ((List.range 4).flatMap fun k => [use .load k 1 20, use .store (
 example : after [use .load 0 4 20, use .store 2 4 20] = none := by decide +kernel
 
 -- 28D02: what the load and the store of the importer do, for each length, each memory and each pair of addresses.
-example {n : Nat} (e : MemoryEffect) (he : e.kind = .load) (hs : e.size = n) (hb : e.big = false) (dst : Place) (aw addr align : Nat)
+example {n : Nat} (e : MemoryEffect) (he : e.kind = .load) (hs : e.size = n) (dst : Place) (aw addr align : Nat)
     (x : World) (hw : e.w = 8 * n)
     (keep : ∀ v, (e.target dst aw addr align).cell (x.regs.set e.w e.reg v) = (e.target dst aw addr align).cell x.regs) :
     runFixed [.access e, .access (e.target dst aw addr align)] x =
       match e.cell x.regs, (e.target dst aw addr align).cell x.regs with
       | some a, some b => if x.mem.allows 1 e.place.view a n = true ∧ x.mem.allows 2 dst.view b n = true then
-          some ⟨x.regs.set e.w e.reg (x.mem.load e.place.store a n false e.w), x.mem.moved dst.store b e.place.store a n⟩ else none
-      | _, _ => none := move_runs e he hs hb dst aw addr align x hw keep
+          some ⟨x.regs.set e.w e.reg (x.mem.load e.place.store a n e.big e.w), x.mem.moved dst.store b e.place.store a n⟩ else none
+      | _, _ => none := move_runs e he hs dst aw addr align x hw keep
 
 -- 28D01: each byte outside the destination keeps its value, and a byte inside gets the byte at the same place of the source.
 example (m : MemoryState) (st' b st a n t c : Nat) (out : ¬ (t = st' ∧ b ≤ c ∧ c < b + n)) :
@@ -76,10 +76,10 @@ example {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → MemRel} {D : Rel} 
   .cases x ok same far
 
 -- 28D04: each byte of the filled range is the byte, for each length, and the neighbors stay.
-example {n : Nat} (e : MemoryEffect) (he : e.kind = .store) (hs : e.size = n) (hb : e.big = false) (hw : e.w = 8 * n) (b : Value 8)
+example {n : Nat} (e : MemoryEffect) (he : e.kind = .store) (hs : e.size = n) (hw : e.w = 8 * n) (b : Value 8)
     (x : World) (hv : ∀ i, i < n → byteOf (x.regs e.w e.reg) i = b) : e.run x = match e.cell x.regs with
       | some a => if x.mem.allows 2 e.place.view a n = true then some ⟨x.regs, x.mem.filled e.place.store a n b⟩ else none
-      | none => none := fill_runs e he hs hb hw b x hv
+      | none => none := fill_runs e he hs hw b x hv
 example {n i : Nat} (x : Value 8) (hi : i < n) : byteOf (fillValue n x) i = x := fillValue_byte x hi
 example (m : MemoryState) (st b n t c : Nat) (x : Value 8) (out : ¬ (t = st ∧ b ≤ c ∧ c < b + n)) :
     (m.filled st b n x).bytes t c = m.bytes t c := by simp [MemoryState.filled, out]

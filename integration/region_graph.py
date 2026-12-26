@@ -30,7 +30,7 @@ from region_core import profiles, schema  # noqa: E402
 from region_core.canon import RegionError
 from region_core.graph.model import Graph, full_write  # noqa: E402
 from region_core.storage import ALIAS, overlapping, units, view  # noqa: E402
-from target import Unknown, byte_order, describe  # noqa: E402
+from target import COPY_ABI, Unknown, byte_order, describe  # noqa: E402
 from worker import HEADER, digest  # noqa: E402
 
 RETURNS = ("S_ENDPGM", "SI_RETURN", "SI_RETURN_TO_EPILOG", "RET_ReallyLR", "PseudoRET", "RetRA")
@@ -1029,7 +1029,7 @@ def build_profile(function, snapshot_text, name, compiler, *, selected=False):
     return schema.check(dict(
         schema="TargetProfile/v1", revision=schema.load("TargetProfile/v1")[0],
         targetId=f"{target['triple']}/{attributes.get('target-cpu', 'unspecified')}", isaRevision=na, waveSize=wave, features=features,
-        representation=stage, abi="abstract-physical-copies",
+        representation=stage, abi=COPY_ABI[byte_order(target["layout"])],
         entry="physical copies at entry", observations="observationRule",
         semantics=dict(profile=HEADER["profile"], llvm=HEADER["llvm"], protocol=HEADER["protocol"]), decoder=na,
         effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],

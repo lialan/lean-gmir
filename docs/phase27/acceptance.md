@@ -581,7 +581,7 @@ The owner of the tracker decides if an issue closes. `form_evidence.py check` re
 | --- | --- | --- | --- | --- | --- |
 | A01 | Contextual integer assertions and the constant barrier | 19 PASS | 3 and 3 of 3 | G_ASSERT_ALIGN on a pointer needs the pointer model. Phase 2.8 (28A) has its records in `memory`. | Close the integer part. Keep the part with pointers open or split it. |
 | I03 | Dynamic fields, bit insertion, fixed point | 6 PASS | 7 and 7 of 7 | A field or a scale without a proof of its range has no result in the pin, so it has no claim. | Close. |
-| V01 | Fixed-length integer vectors | 20 PASS | 29 and 29 of 29 | Scalable vectors, vectors of pointers and floating-point lanes. A byte order other than little-endian is refused. | Close for fixed-length integer vectors. Keep DEF.SCALABLE open. |
+| V01 | Fixed-length integer vectors | 20 PASS | 29 and 29 of 29 | Scalable vectors, vectors of pointers and floating-point lanes. Both byte orders are supported for fixed-vector bitcasts. | Close for fixed-length integer vectors. Keep DEF.SCALABLE open. |
 | X02 | The pin, the upstream difference and G_ORC_B | - | 0 and 0 of 10 | None. `upstream` and `outsideUniverse` have the records: G_SMULL and G_UMULL are not in the pin, and G_ORC_B is no generic opcode there. | Close. test_forms.Pinned checks the LLVM revision. |
 | D01 | Memory | - | 0 and 0 of 4 | Phase 2.8 owns it. | Keep open. |
 | D02 | Memory in historical combines | - | 0 and 0 of 2 | Phase 2.8 owns it. | Keep open. |
@@ -602,7 +602,7 @@ A correct pair without a verdict is a limit and no error. No acceptance ID and n
   `c15_same_group_is_poison_back`.
   In a function with memory the search uses defined input registers only. A lane that an arithmetic flag makes poison is not
   examined there.
-- **Scalable vectors, vectors of pointers and big-endian lanes** have no model.
+- **Scalable vectors and general vectors of pointers** remain outside this batch. See [bit conversions](vector-operations.md#bit-conversions) for the endian-aware extension.
 - **Free lanes and wide types of the Legalizer** are most of the [open reasons](#forms-without-a-verdict).
 
 ## Illegal test inputs

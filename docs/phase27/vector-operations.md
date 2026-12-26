@@ -67,10 +67,15 @@ chain of the scalar operation, first lane first (`Reduction.lower_sound`).
 each lane into equal pieces and joins them with `G_MERGE_VALUES`. `Cast.lower_sound` in
 [VectorCast.lean](../../GMIR/VectorCast.lean) proves that this computes `Lanes.regroup`.
 
-- **Layout.** Lane 0 has the lowest bits. This is the rule for a little-endian data
-  layout. The byte order comes from the data layout of the module and not from the host.
-  With a big-endian layout, the result is `UNSUPPORTED` with the reason `vector-layout`.
-  An operation that does not change the lane width does not depend on the layout.
+- **Layout.** The module DataLayout determines which bits belong to lane 0.
+  It holds the low bits on little-endian targets and the high bits on big-endian targets.
+  [Endian.lean](../../GMIR/Endian.lean) proves the lane mapping, including poison
+  (`Lanes.regroupEndian_lane`), the result of the split/merge tree
+  (`Cast.lower_sound_endian`) and the defined round trip (`Lanes.round_trip_endian`).
+  A shuffle still addresses logical lanes. Scalar merges always start at the low bits.
+  A missing or ambiguous order cannot authorize a regrouping. Big-endian
+  vector unmerge to different-width scalar results remains unsupported
+  (AMB.UNMERGE_BIG_ENDIAN). The pin does not resolve the result ordering.
 - **Poison in bitcasts and lane merges.** The model makes a result lane poison if any of
   its bits comes from a poison lane. Other result lanes stay defined. For bitcasts and
   vector regrouping through `G_MERGE_VALUES`, the pin leaves mixed lanes open
@@ -143,7 +148,7 @@ nothing of the pipeline.
 | 27C13 | `c13_*`. In `c13_*_one_bad_*` only lane 2 has a shift amount that is too large |
 | 27C14 | `c14_*`, `wide_*` |
 | 27C15 | `c15_*`, `Lanes.round_trip`, `Lanes.round_trip_poison` |
-| 27C16 | `c16_*`, `test_the_layout`, `test_a_big_endian_module_has_no_claim` |
+| 27C16 | `c16_*`, `test_the_layout`, `test_big_endian_cast_claims` |
 
 ```sh
 lake build

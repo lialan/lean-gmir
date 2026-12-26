@@ -228,7 +228,8 @@ def narrow(pairs, mem, value, access, insts):
     rows += [r for r in [(*value, wide)] if r not in rows]
 
     def first(root):
-        found = (wide[0], wide[1][:own[0]]) if wide[0] in (None, root) else None
+        bits = wide[1][-own[0]:] if mem.big else wide[1][:own[0]]
+        found = (wide[0], bits) if wide[0] in (None, root) else None
         return write(related_facts(pairs, mem.bits, root), own, found)
     for size in range(len(insts) + 1):
         part = insts[:size]

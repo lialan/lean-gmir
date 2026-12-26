@@ -135,9 +135,10 @@ def root(facts, inst):
 class Memory:
     """`MemRel`. `done` and `defs` hold positions (block, index) of old instructions. `conds` has the equations of branch
     conditions, (register, value), which are a part of `MemRel.defs`."""
-    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts", "conds", "sites")
+    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts", "conds", "sites", "big")
 
-    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=(), conds=(), sites=()):
+    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=(), conds=(), sites=(), big=False):
+        self.big = big
         self.sites = tuple(sites)
         self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits, self.parts, self.aparts, self.conds = map(
             tuple, (facts, held, dirty, lost, done, defs, bits, parts, aparts, conds))
@@ -229,7 +230,7 @@ class Memory:
         lost = {*self.lost, *other.lost}
         keep = {p[:3]: p[3] for p in reversed(other.parts)}
         parts = [(*p[:3], tuple(i for i in p[3] if i in keep.get(p[:3], ()))) for p in self.parts]
-        return Memory(dirty=[d for d in dict.fromkeys((*self.dirty, *other.dirty)) if d[0] not in lost], lost=sorted(lost),
+        return Memory(big=self.big, dirty=[d for d in dict.fromkeys((*self.dirty, *other.dirty)) if d[0] not in lost], lost=sorted(lost),
                       parts=[p for p in parts if p[3]],
                       **{f: [x for x in getattr(self, f) if x in getattr(other, f)]
                          for f in ("facts", "held", "done", "defs", "bits", "aparts", "conds")})
@@ -881,7 +882,7 @@ class Planner:
         size = len(self.old.blocks)
         gamma, entry, plans, rounds = [None] * size, [None] * size, [None] * size, [0] * size
         again = [self.written_after(b) for b in range(size)]
-        gamma[0], entry[0], work = frozenset(), Memory(), [0]
+        gamma[0], entry[0], work = frozenset(), Memory(big=self.old.big), [0]
         self.reached = gamma, plans
 
         def old(at):
@@ -901,7 +902,7 @@ class Planner:
                     after = frozenset(p for p in self.cross(pairs, xs, ys) if (p[0], p[2]) in live)
                     if target == 0 or not carry:
                         # Nothing is known at the entry of the function, also if an edge leads there.
-                        facts = Memory(lost=mem.coarse(lambda d: True).lost)
+                        facts = Memory(big=self.old.big, lost=mem.coarse(lambda d: True).lost)
                     else:
                         facts = flow.cross(mem.taken(*condition) if condition else mem, xs, old, root)
                         # After some rounds, take the complete stores: then the rounds have an end.
@@ -920,7 +921,7 @@ class Planner:
         for b in range(size):
             if plans[b] is None:
                 # No path leads to this block, but the theorem has a proof for each block.
-                gamma[b], entry[b] = frozenset(), Memory()
+                gamma[b], entry[b] = frozenset(), Memory(big=self.old.big)
                 plans[b] = self.block(b, gamma[b], entry[b])
         return gamma, entry, plans
 
@@ -1219,9 +1220,10 @@ class World(Transfer):
         initial = tuple(bit for k in range(0, 8 * size, self.lane)
                         for bit in self.fresh(min(self.lane, 8 * size - k))[1])
         loaded = []
-        for i in range(size):
+        for i in (reversed(range(size)) if e["big"] else range(size)):
             address = self.add(addr, self.lit(w, i)[1])[0]
-            span = slice(8 * i, 8 * (i + 1))
+            j = size - 1 - i if e["big"] else i
+            span = slice(8 * j, 8 * (j + 1))
             if store < 16:
                 _, (_, (r, wr)) = self.initial(store, address, (1, initial[span]))
                 valid.append(self.both(r, self.neg(wr)) if place[1] == 4 else r if loading else wr)

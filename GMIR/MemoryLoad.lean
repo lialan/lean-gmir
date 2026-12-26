@@ -323,11 +323,11 @@ theorem MemorySim.known {D D' : Rel} {J J' : MemRel} {B : List ChoiceInst} (outs
   refine hd.frame fo (fun _ _ _ => rfl) (fun w i no => rb.keep no) (fun w a b mem => ?_) (by simp) (by simp)
   exact knownOut_sound (sums _ mem) hj.bits (fun r live w q f e => seed_sound hd hj.bits live e) rb
 
-/-- The low bits of an old value that the memory holds. -/
+/-- The bits at the lowest addresses of an old value that the memory holds. -/
 def narrowLook (D : Rel) (J : MemRel) (g en : MemoryEffect) (v : Nat) (r : Option (Nat × Nat)) (w q : Nat) : Option Fact :=
   if w = en.w ∧ q = en.reg then
     if (rowFact J.bits g.w v).root = none ∨ (rowFact J.bits g.w v).root = r then
-      some (.make (rowFact J.bits g.w v).root w fun i => (rowFact J.bits g.w v).bit i) else none
+      some (.make (rowFact J.bits g.w v).root w fun i => (rowFact J.bits g.w v).bit (i + if g.big then g.w - en.w else 0)) else none
   else seed D J.bits r w q
 
 theorem joinBytes_prefix : ∀ {A B : List (Value 8)} {N : Nat}, joinBytes (A ++ B) = some N →
@@ -374,24 +374,75 @@ theorem MemoryState.load_prefix {m : MemoryState} {st a n k w u : Nat} {x : BitV
     simp only [BitVec.getLsbD_ofNat, pw, Nat.testBit_mod_two_pow, hi, decide_true, Bool.true_and,
       show i < w by omega]
 
+/-- Discarding a prefix of the significance-ordered bytes divides the value
+    by the corresponding power of 256. -/
+theorem joinBytes_suffix : ∀ {A B : List (Value 8)} {N : Nat}, joinBytes (A ++ B) = some N →
+    joinBytes B = some (N / 256 ^ A.length)
+  | [], _, _, h => by simpa using h
+  | b :: A, B, N, h => by
+    rw [List.cons_append, joinBytes] at h
+    cases e : joinBytes (A ++ B) with
+    | none => rw [e] at h; cases h
+    | some M =>
+      rw [e] at h
+      cases b with
+      | poison => cases h
+      | val x =>
+        simp only [Option.some.injEq] at h
+        subst N
+        have lt := x.isLt
+        rw [List.length_cons, Nat.pow_succ', ← Nat.div_div_eq_div_mul,
+            show (x.toNat + 256 * M) / 256 = M by omega]
+        exact joinBytes_suffix e
+
+/-- At the same address a shorter big-endian load observes the high bits. -/
+theorem MemoryState.load_prefix_order {m : MemoryState} {st a n k w u : Nat} {big : Bool} {x : BitVec w}
+    (h : m.load st a n big w = .val x) (le : k ≤ n) (hw : w = 8 * n) (hu : u = 8 * k) :
+    ∃ y : BitVec u, m.load st a k big u = .val y ∧
+      ∀ i, i < u → y.getLsbD i = x.getLsbD (i + if big then w - u else 0) := by
+  cases big
+  · simpa using MemoryState.load_prefix h le hw hu
+  unfold MemoryState.load at h ⊢
+  have split' : List.range n = List.range (n - k) ++ (List.range k).map (n - k + ·) := by
+    rw [← List.range_add, Nat.sub_add_cancel le]
+  rw [split', List.map_append, List.map_map] at h
+  have eq : (fun i => m.bytes st (a + slot true n (n - k + i))) =
+      (fun i => m.bytes st (a + slot true k i)) := by
+    funext i
+    have e : slot true n (n - k + i) = slot true k i := by simp [slot]; omega
+    rw [e]
+  simp only [Function.comp_def, eq] at h
+  split at h
+  · cases h
+  · rename_i N e
+    cases h
+    have p := joinBytes_suffix e
+    simp only [List.length_map, List.length_range] at p
+    rw [p]
+    refine ⟨_, rfl, fun i hi => ?_⟩
+    have pw : (256 : Nat) ^ (n - k) = 2 ^ (w - u) := by
+      rw [show (256 : Nat) = 2 ^ 8 from rfl, ← Nat.pow_mul, Nat.mul_sub, hw, hu]
+    simp only [BitVec.getLsbD_ofNat, pw, Nat.testBit_div_two_pow, hi, decide_true, Bool.true_and,
+      ite_true, show i + (w - u) < w by omega]
+
 /-- **Only the new side loads, and it reads fewer bytes** than the load `g` of the old side, which has the same address.
-    The old memory still holds the register `v` there. The narrow value has the low bits of `v`, and it can be
+    The old memory still holds the register `v` there. The narrow value has the corresponding bits of `v`, and it can be
     defined although `v` is poison. The new side does not read a byte that the old side has not read. -/
 theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v : Nat} {B : List ChoiceInst}
     (outs : List (Nat × Nat × Nat))
     (ok : (en.kind == .load && decide (g ∈ J.done) && g.aw == en.aw && D.related g.aw g.addr en.addr &&
-      g.align % en.align == 0 && decide (en.size ≤ g.size) && !g.big && !en.big && g.w == 8 * g.size && en.w == 8 * en.size &&
+      g.align % en.align == 0 && decide (en.size ≤ g.size) && g.big == en.big && g.w == 8 * g.size && en.w == 8 * en.size &&
       (match g.place, en.place with
         | .space n, .space m => n == m
         | .frame k b, .frame j c => k == j && D.related g.aw b c
         | _, _ => false) &&
       J.clean g &&
-      (J.held.any fun h => some h.span == g.locate J.facts && h.big == false && h.w == g.w && h.v == v) &&
+      (J.held.any fun h => some h.span == g.locate J.facts && h.big == g.big && h.w == g.w && h.v == v) &&
       totalList B && outs.all (knownOut J (narrowLook D J g en v) B) &&
       frameOK D [] ((en.w, en.reg) :: B.map ChoiceInst.def) outs [] [] D' && J.implies J') = true) :
     MemorySim D J [] (.access en :: B.map .pure) D' J' := by
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.any_eq_true, List.all_eq_true, Bool.not_eq_true'] at ok
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨kn, gm⟩, ea⟩, ra⟩, al⟩, le⟩, bg⟩, bn⟩, wg⟩, wn⟩, pl⟩, cl⟩, ⟨hs, hb, hw, hv, hx⟩, hm, ⟨⟨e1, e2⟩, e3⟩, e4⟩,
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.any_eq_true, List.all_eq_true] at ok
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨kn, gm⟩, ea⟩, ra⟩, al⟩, le⟩, bg⟩, wg⟩, wn⟩, pl⟩, cl⟩, ⟨hs, hb, hw, hv, hx⟩, hm, ⟨⟨e1, e2⟩, e3⟩, e4⟩,
     safe⟩, sums⟩, fo⟩, im⟩ := ok
   dsimp only at e1 e2 e3 e4
   intro so sn mo mn hd hj r run
@@ -400,7 +451,7 @@ theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v :
   have cn : en.cell sn = some a ∧ en.place.store = g.place.store ∧ en.place.view = g.place.view := by
     have t : twin D g { en with size := g.size, w := g.w } = true := by
       simp only [twin, Bool.and_eq_true, beq_iff_eq]
-      exact ⟨⟨⟨⟨⟨⟨ea, trivial⟩, by rw [bg, bn]⟩, trivial⟩, ra⟩, al⟩, pl⟩
+      exact ⟨⟨⟨⟨⟨⟨ea, trivial⟩, bg⟩, trivial⟩, ra⟩, al⟩, pl⟩
     obtain ⟨c', s1, s2, _⟩ := twin_cell t hd c
     refine ⟨?_, s1, s2⟩
     obtain ⟨x, ex, ax, fx, px⟩ := MemoryEffect.cell_some c'
@@ -461,7 +512,7 @@ theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v :
             · simp [Fact.source, q] at z
             · exact absurd (by rw [← z]; simp only [Fact.source, q]) live
         obtain ⟨src, es⟩ := src
-        have es' : (Fact.make (rowFact J.bits g.w v).root en.w fun i => (rowFact J.bits g.w v).bit i).source so = some src := by
+        have es' : (Fact.make (rowFact J.bits g.w v).root en.w fun i => (rowFact J.bits g.w v).bit (i + if g.big then g.w - en.w else 0)).source so = some src := by
           rw [← es]; rfl
         unfold Fact.Of at fv ⊢
         rw [es] at fv
@@ -472,14 +523,14 @@ theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v :
         dsimp only at val
         subst e2 e3 e4
         rw [s1, s2, s3, ex] at val
-        have wide : GMIR.Refines (mo.load g.place.store a g.size false g.w) (mn.load g.place.store a g.size false g.w) :=
+        have wide : GMIR.Refines (mo.load g.place.store a g.size g.big g.w) (mn.load g.place.store a g.size g.big g.w) :=
           MemoryState.load_mono fun i hi => hj.clean c perm cl hi
         rw [val] at wide
-        obtain ⟨y, ey, bits⟩ := MemoryState.load_prefix wide.eq_of_val le wg wn
+        obtain ⟨y, ey, bits⟩ := MemoryState.load_prefix_order wide.eq_of_val le wg wn
         refine ⟨y, ?_, fun i hi => ?_⟩
-        · rw [Regs.set_same, st, bn]; exact ey
+        · rw [Regs.set_same, st, ← bg]; exact ey
         · rw [Fact.bit_make hi, bits i hi]
-          exact hx i (by omega)
+          exact hx _ (by split <;> omega)
       · cases ef
     · rename_i other
       rw [Regs.set_other _ _ _ _ _ _ other]

@@ -192,7 +192,7 @@ def byte_at(mem, span, j):
         if (store, root) == span[:2] and k in keep and k < size and 8 * k + 8 <= w:
             found = loads.row_fact(mem.bits, w, v)
             if found[0] is not None or all(type(b) is str for b in found[1]):
-                return found, k
+                return found, size - 1 - k if mem.big else k
     return None
 
 
@@ -201,6 +201,8 @@ def joined(mem, span, w):
     if w != 8 * span[3]:
         return None
     parts = [byte_at(mem, span, i) for i in range(span[3])]
+    if mem.big:
+        parts.reverse()
     if None in parts:
         return None
     root = next((f[0] for f, _ in parts if f[0]), None)

@@ -565,8 +565,15 @@ def lower(doc, index=INDEX_WIDTH, little=None, pinned=True, truth=False):
         if any(map(shape, types(ins))):
             how = kind(ins)
             plans[ins["id"]] = "opaque" if how == "structure" and any(r.get("def") in partial for r in ins["reads"]) else how
-            if little is False and (region_vector_ops.reinterprets(ins) or region_float_lanes.reinterprets(ins)):
-                raise Unsupported(f"vector-layout: {ins['opKey']} needs a little-endian data layout at {ins['id']}")
+            if little is not True and (region_vector_ops.reinterprets(ins) or region_float_lanes.reinterprets(ins)):
+                if little is None:
+                    plans[ins["id"]] = "opaque"
+                elif ins["opKey"] == "G_UNMERGE_VALUES":
+                    # AMB.UNMERGE_BIG_ENDIAN. The pin does not specify the
+                    # mapping of different-width scalar results to vector lanes.
+                    raise Unsupported(f"vector-layout: ambiguous big-endian vector unmerge at {ins['id']}")
+            if little is not True and ins["opKey"].startswith(("G_INSERT:", "G_EXTRACT:")):
+                raise Unsupported(f"vector-layout: unsupported vector field at {ins['id']}")
             if not pinned and how == "structure" and revision_dependent(ins, known):
                 raise Unsupported(f"opcode-not-revision-stable: {ins['opKey']} at {ins['id']}")
     # The names of all lanes come first, because a PHI reads forward.

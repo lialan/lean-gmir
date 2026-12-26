@@ -271,12 +271,17 @@ def subtargets(text):
         return {}
 
 
+# Both machine summaries in ComparisonContract/v3 bind the ABI.
+# Keep the little-endian spelling for existing captures.
+COPY_ABI = {True: "abstract-physical-copies", False: "abstract-physical-copies-big-endian"}
+
+
 def byte_order(layout):
     """True for little endian. A layout without exactly one `e` or `E` part gives None.
 
     llvm-as can add parts to an old layout (UpgradeDataLayoutString), so the order part need not come first.
     """
-    found = {x for x in layout.split("-") if x in ("e", "E")}
+    found = [x for x in (layout or "").split("-") if x in ("e", "E")]
     return {"e": True, "E": False}[found.pop()] if len(found) == 1 else None
 
 

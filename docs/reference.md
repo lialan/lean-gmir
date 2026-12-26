@@ -752,6 +752,21 @@ branch UB, divergence, EXEC masks or speculative effects. Loops,
 non-entry physical inputs, memory and division on expanded paths are
 rejected. Expansion is bounded at 64 blocks and 128 block visits.
 
+#### Byte order in region verification
+
+The MIR module must identify one byte order in its LLVM DataLayout. For example,
+the bytes `01 23 45 67` at increasing addresses load as `0x67452301` under `e`
+and `0x01234567` under `E`. A truncation of that load to eight bits reads
+the byte at offset zero or three, respectively. The same distinction applies to
+a bitcast of four i8 lanes to i32. A shuffle mask still uses logical lane indices.
+
+The region importer records the order in the target profile. Memory claims
+also bind the order in the contract, the Lean effects and their replay.
+Mixing orders or omitting a required order blocks a function claim.
+[Memory model](phase28/architecture.md) and [lane conversions](phase27/vector-operations.md)
+describe the supported shapes. Target-specific shortcuts and the separate
+value-slice adapter retain their own restrictions.
+
 #### Regions of a changed function
 
 `gmir diff`, `gmir review`, `gmir pass` and `gmir offline` split each changed

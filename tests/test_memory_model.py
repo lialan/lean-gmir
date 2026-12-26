@@ -116,7 +116,7 @@ class Model(ModelPairs, unittest.TestCase):
         made = self.read("forward_apart", "contract.json")
         schema.check(made, "ComparisonContract/v3")
         for key, value in OTHER.items():
-            # The contract of a big-endian target names its byte order, and no claim is possible (test_memory_contract.py).
+            # The contract of a big-endian target names its byte order, as does a little-endian one.
             with self.assertRaises(RegionError, msg=key):
                 schema.check(dict(made, memory=dict(made["memory"], **{key: "other" if key == "layout" else value})), "ComparisonContract/v3")
             less = dict(made, memory={k: v for k, v in made["memory"].items() if k != key})

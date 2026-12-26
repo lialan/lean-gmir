@@ -28,7 +28,7 @@ MachineVerifier accepts every input except the 8 illegal pairs of 27C19. `batch_
 | 27C13 | PASS | PRTI | 44 | 25 | 0 | `GMIR.LaneOp.lower_sound`, `GMIR.Program.refines_of_factBlocks` | - |
 | 27C14 | PASS | PRTI | 88 | 48 | 0 | `GMIR.Reduction.lower_sound`, `GMIR.Lanes.reduce_perm`, `GMIR.Lanes.reduce_poison` | - |
 | 27C15 | PASS | PRTI | 12 | 3 | 4 | `GMIR.Cast.lower_sound`, `GMIR.Lanes.round_trip`, `GMIR.Lanes.round_trip_poison` | - |
-| 27C16 | PASS | PRGTI | 13 | 4 | 1 | `GMIR.Cast.lower_sound` | `test_vector_ops.Production.test_a_big_endian_module_has_no_claim` |
+| 27C16 | PASS | PRGTI | 13 | 4 | 1 | `GMIR.Cast.lower_sound` | `test_vector_ops.Production.test_big_endian_cast_claims` |
 | 27C17 | PASS | PRGTI | 8 | 10 | 0 | `GMIR.ChoiceProgram.refines_of_factBlocks`, `GMIR.ChoiceProgram.Refines.reorder`, `RegionVectors.splat_lanes_equal`, `RegionVectors.split_lanes_differ` | `test_vector_flow.Production` |
 | 27C18 | PASS | PRGTI | 9 | 9 | 4 | `GMIR.Program.refines_of_factBlocks` | `test_vector_flow.Passes` |
 | 27C19 | PASS | PGI | 1 | 0 | 27 | - | `test_vector.Import`, `test_vector_ops.Import` |
