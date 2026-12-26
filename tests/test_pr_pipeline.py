@@ -1473,3 +1473,110 @@ class HistoryInputs(unittest.TestCase):
         with patch.object(live_pr, "REPO", self.root), patch("live_pr.subprocess.run"), \
                 patch.object(live_pr, "git", return_value=b"short"), self.assertRaises(ValueError):
             live_pr.current_main()
+
+
+class MirReader(unittest.TestCase):
+    from tests.test_pr_infra import MirSyntax
+    source = MirSyntax.source
+
+    def row(self, text, name="identity"):
+        run, = live_pr.analyze(FILE, text, None, {})
+        return run.get("functions", {}).get(name, run)
+
+    def same(self, text, name="identity"):
+        self.assertEqual(self.row(text, name)["status"], "NO_GMIR_CHANGE")
+
+    def reject(self, text):
+        self.assertEqual(self.row(text)["status"], "UNSUPPORTED")
+
+    def test_p581_partial_bank_spacing(self):
+        self.same(self.source.replace("%0:_", "%0 : gpr ").replace("]]:_", "]]:gpr"))
+        self.reject(self.source.replace("%0:_", "%0 : fpr "))
+
+    def test_p582_quote_in_comment(self):
+        for line in ("bb.0:", "    %0:_(i32) = COPY $w0"):
+            self.same(self.source.replace(line, line + " ; don't remove \"x\""))
+        self.assertEqual(live_pr.mir_instruction('COPY @"a;b"'), 'COPY @"a;b"')
+
+    def test_p583_duplicate_obligations_from_commas(self):
+        for comma in (",", " , ", " ,\t"):
+            self.assertEqual(self.row(MIR.replace("%x, i32", "%x" + comma + "i32"))["obligation"],
+                             self.row(MIR)["obligation"])
+        self.assertEqual(live_pr.mir_instruction("G_LOAD %1 :: (a,b)"), "G_LOAD %1 :: (a,b)")
+
+    def test_p584_padded_register_with_type(self):
+        self.same(self.source.replace("%0:_", "%000 : _ "))
+        self.reject(self.source.replace("%0:_", "%001 : _ "))
+
+    def test_p585_arm64eb_partial_constraint(self):
+        text = self.source.replace("aarch64", "arm64eb")
+        self.same(text.replace("%0:_", "%0:gpr").replace("]]:_", "]]:gpr"))
+        self.reject(text.replace("%0:_", "%0:fpr"))
+
+    def test_p586_invalid_block_number(self):
+        self.reject(self.source.replace("bb.0:", "bb.invalid:"))
+
+    def test_p587_invalid_block_alignment(self):
+        self.same(self.source.replace("bb.0:", "bb.0 (align 4):"))
+        for n in (0, 3):
+            self.reject(self.source.replace("bb.0:", f"bb.0 (align {n}):"))
+
+    def test_p588_literal_quoted_label(self):
+        for name in ("abc#hi", "abc+hi", "it's", "true"):
+            label = "'" + name.replace("'", "''") + "'"
+            text = self.source.replace("name: identity", "name: " + label)
+            self.same(text, name)
+            mismatch = text.replace("LABEL: name: " + label, "LABEL: name: 'other'")
+            self.assertEqual(self.row(mismatch, name)["status"], "UNSUPPORTED")
+
+    def test_p589_yaml_escaped_space(self):
+        text = self.source.replace("name: identity", r'name: "foo\ bar"', 1)
+        self.same(text.replace("LABEL: name: identity", "LABEL: name: foo bar"), "foo bar")
+
+    def test_p590_tagged_anchor(self):
+        for tags in ("!!str &fn", "&fn !!str"):
+            self.same(self.source.replace("name: identity", "name: " + tags + " identity", 1))
+        self.reject(self.source.replace("name: identity", "name: &a &b identity", 1))
+
+    def test_p591_key_anchor(self):
+        self.same(self.source.replace("name: identity", "&key name: identity", 1))
+
+    def test_p592_anchored_stage_flag(self):
+        self.reject(self.source.replace("body:", "&key selected: true\nbody:"))
+        self.reject(self.source.replace("body:", "&key isSSA: false\nbody:"))
+
+    def test_p593_anchored_body(self):
+        for anchor in ("&program", "&program !!str", "!!str &program"):
+            self.same(self.source.replace("body: |", "body: " + anchor + " |"))
+
+    def test_p594_literal_comment(self):
+        self.same(self.source.replace("body: |", "body: |+2# note"))
+        self.reject(self.source.replace("body: |", "body: |0# note"))
+
+    def test_p595_missing_yaml_separator(self):
+        self.reject(self.source.replace("name: identity", "name:identity", 1))
+        self.reject(self.source.replace("body: |", "body:|"))
+        self.reject(self.source.replace("body:", "isSSA:true\nbody:"))
+
+    def test_p596_missing_explicit_separator(self):
+        self.reject(self.source.replace("name: identity", "? name\n:identity", 1))
+
+    def test_p597_indented_property_after_name(self):
+        self.reject(self.source.replace("name: identity", "name: identity\n  selected: true", 1))
+
+    def test_p598_tab_after_explicit_key(self):
+        self.same(self.source.replace("name: identity", "?\tname\n:\tidentity", 1))
+
+    def test_p599_document_local_bool_alias(self):
+        text = self.source.replace("body:", "selected: &off false\nfailedISel: *off\nbody:")
+        self.same(text)
+        self.reject(text.replace("&off false", "&off true"))
+        self.reject(text.replace("*off", "*undefined"))
+        self.reject(text.replace("failedISel:", "tracksRegLiveness: &off true\nfailedISel:"))
+        other = self.source.replace("identity", "other").replace("body:", "selected: *off\nbody:")
+        with self.assertRaises(ValueError):
+            gisel.functions(text + other, "dump")
+
+    def test_p600_multiline_boolean(self):
+        self.reject(self.source.replace("body:", "isSSA: true\n  false\nbody:"))
+        self.same(self.source.replace("body:", "isSSA:\n  true\nbody:"))

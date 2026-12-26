@@ -311,13 +311,21 @@ def horizontal_space(line):
 
 def mir_instruction(line):
     """Canonicalize only MIR input. Literal FileCheck punctuation stays exact."""
-    if '"' in line or "'" in line:
+    instruction = line.partition(";")[0].rstrip()
+    if '"' in instruction or "'" in instruction:
         return line
-    code, sep, metadata = horizontal_space(line.partition(";")[0].rstrip()).partition(" :: ")
+    code, sep, metadata = horizontal_space(instruction).partition(" :: ")
+    if code.startswith("bb.") and code.endswith(":"):
+        require(re.match(r"bb\.[0-9]+(?=[. (:])", code), "invalid MIR block number")
+        for value in re.findall(r"\balign ([0-9]+)\b", code):
+            n = int(value)
+            require(n and not n & (n-1), "invalid MIR block alignment")
     code = re.sub(r" *= *", " = ", code, count=1)
+    code = re.sub(r" *, *", ", ", code)
     code = re.sub(r"^liveins +:", "liveins:", code)
-    code = re.sub(rf"({REGISTER}) *: *_", r"\1:_", code)
-    code = re.sub(rf"({REGISTER}(?::_)?)[ ]*\( *{TYPE} *\)", r"\1(\2)", code)
+    reg = r"%(?:[A-Za-z_][\w$-]*|[0-9]+)"
+    code = re.sub(rf"({reg}) *: *(_|gpr|sgpr|vgpr|fpr)\b", r"\1:\2", code)
+    code = re.sub(rf"({reg}(?::(?:_|gpr|sgpr|vgpr|fpr))?) *\( *{TYPE} *\)", r"\1(\2)", code)
     return code + sep + metadata
 
 
@@ -349,9 +357,15 @@ def expected(lines, prefix, name):
             if modifier:
                 raise ValueError("unsupported FileCheck modifier " + modifier)
             checks.append((kind, value))
-    require(len(checks) >= 2 and checks[0][0] == "-LABEL"
-            and re.fullmatch(r"name:[ \t]+" + re.escape(name), checks[0][1]),
-            "missing MIR CHECK label")
+    require(len(checks) >= 2 and checks[0][0] == "-LABEL", "missing MIR CHECK label")
+    label = re.fullmatch(r"name:[ \t]+(.+)", checks[0][1])
+    require(label and "{{" not in label[1] and "[[" not in label[1], "invalid MIR CHECK label")
+    literal = label[1]
+    if literal.startswith(("'", '"')):
+        quoted = r"'(?:[^']|'')*'" if literal[0] == "'" else r'"(?:[^"\\]|\\.)*"'
+        require(re.fullmatch(quoted, literal), "invalid quoted MIR label")
+        literal = gisel.yaml_scalar(literal)
+    require(literal == name, "missing MIR CHECK label")
     result = []
     blank = False
     for i, (kind, value) in enumerate(checks[1:]):
@@ -468,7 +482,7 @@ def extract(name, lines, prefix, *, arch="", scope=None):
     before = canonical_registers([mir_instruction(s) for s in lines if not s.startswith((";", "#"))])
     require(before and before[0].startswith("bb."), "missing input block")
     after = canonical_registers(expected(lines, prefix, name))
-    if arch in ("aarch64", "arm64", "aarch64_be"):
+    if arch in ("aarch64", "arm64", "aarch64_be", "arm64eb"):
         before, after = (generic_defs(body, "gpr", "[is](?:1|8|16|32|64)") for body in (before, after))
     elif gisel.is_amdgpu(arch) and scope is not None and (bank := amd_bank(before, after)):
         scope.update(registerBank=bank, scope="typed SSA values within one register bank")
