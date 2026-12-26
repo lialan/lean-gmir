@@ -234,7 +234,7 @@ EXCEPTIONS = {
     ("integration/family.py", "Operation.__post_init__.scoped", "de788b1b5b10779beff32bf3"): "register the evaluator that consumes a user input, solver model or certificate row",
     ("integration/family.py", "check", "2de6d85afa468190c3446f29"): "register the evaluator that consumes a user input, solver model or certificate row",
     ("integration/gisel.py", "review", "2cf6089663c7b69c85e3569c"): "user-supplied --run pass pipeline",
-    ("integration/gisel.py", "review", "62b007963ca3e541faaf6191"): "user-supplied --run pass pipeline",
+    ("integration/gisel.py", "review", "004fb72b0fa522ba1197d3c8"): "user-supplied --run pass pipeline",
     ("integration/historical.py", "main", "f4b3ffb458759d8a1c040854"): "replay the archived certificate row against its regenerated constraint",
     ("integration/history.py", "attempt", "eb4ed00e8bffef4c903449b4"): "registry certificate rows and explicit XOR or mask model certificates, legacy jobs in Guard.requests",
     ("integration/history.py", "attempt", "885466c17e971f16e76872f4"): "registry certificate rows and explicit XOR or mask model certificates, legacy jobs in Guard.requests",

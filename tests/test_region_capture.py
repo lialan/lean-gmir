@@ -353,6 +353,53 @@ class Directory(unittest.TestCase):
 
 @unittest.skipUnless(LLC, "llc is not on PATH")
 class Compiler(unittest.TestCase):
+    @real_library_check
+    def test_llvm_ir_legalizer_refinement(self):
+        """Capture real rewrites, require function proofs and reject a wrong mask."""
+        if "aarch64" not in rc.compiler_identity(LLC)["targets"]:
+            self.skipTest("need an AArch64-enabled llc")
+        src = fx.ROOT / "tests/gmir/legalize-i8.ll"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "proof"
+            result = gmir("pass", src, "--llc", LLC, "--pass", "legalizer", "--no-cache",
+                          "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            report = json.loads((out / "report.json").read_text())
+            self.assertEqual(report["counts"], {"PROVED": 2})
+            run, = report["runs"]
+            self.assertEqual(set(run["functions"]), {"and_zext", "narrow"})
+            self.assertIn("-stop-before=legalizer", run["base"]["argv"])
+            self.assertIn("-stop-after=legalizer", run["head"]["argv"])
+            for key in ("base", "head", "log"):
+                self.assertEqual(Path(run[key]["argv"][0]), Path(LLC).resolve())
+            for row in run["functions"].values():
+                self.assertEqual(row["pairCheck"], "pass")
+                self.assertEqual(row["captureSource"], "paired-replay")
+                self.assertEqual(row["comparison"], "base.after_refines_base.before")
+                self.assertEqual(row["direction"], "new_refines_old")
+                self.assertEqual(row["conclusion"], "behavioral_refinement")
+                self.assertEqual((row["scope"], row["basis"], row["status"]),
+                                 ("Function", "function-theorem", "PROVED"))
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            checked = json.loads(replay.stdout)
+            self.assertEqual(checked["status"], "ACCEPTED")
+            self.assertEqual(checked["summary"]["proven"], 2)
+            self.assertGreater(checked["libraryChecks"], 0)
+
+            # Mutate the actual post-pass program outside the original evidence.
+            # Clearing the low bit must yield a counterexample for each function.
+            before = out / run["base"]["dump"]
+            after = (out / run["head"]["dump"]).read_text()
+            self.assertEqual(after.count("G_CONSTANT i32 255"), 2)
+            bad = root / "incorrect.mir"
+            bad.write_text(after.replace("G_CONSTANT i32 255", "G_CONSTANT i32 254"))
+            result = gmir("diff", before, bad, "--forward", "--strict-ci", "--no-cache",
+                          "--output", root / "negative", timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(result.returncode, 4, (result.stdout, result.stderr))
+            self.assertEqual(json.loads(result.stdout)["counts"], {"REFUTED": 2})
+
     def test_three_entries_agree(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, found, claims = Path(tmp), [], []

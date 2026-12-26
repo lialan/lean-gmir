@@ -1523,6 +1523,21 @@ def save(directory, report, cache):
     return dict(output=str(directory), counts=counts, uniqueDirections=len(cache), summary=report["summary"])
 
 
+def ir_pass_flags(flags, text, stage):
+    """Keep one compiler configuration for both endpoints and the paired dump."""
+    require(stage in PRE_LEGALIZER | POST_LEGALIZER | {"legalizer", BANK_SELECT, BANK_LEGALIZE,
+                                                       "reg-bank-select", "instruction-select"},
+            "expected a supported GlobalISel machine pass for --pass")
+    for flag in flags:
+        if flag.startswith("-stop-"):
+            require(flag.partition("=")[2] == stage, "RUN boundary conflicts with --pass")
+    args = [flag for flag in flags if not flag.startswith("-stop-")]
+    require(ir_backend(ir_triple(args, text).partition("-")[0]), "expected an explicit GlobalISel target")
+    # Reuse target checks without redirecting late boundaries to an earlier comparison.
+    cuts([*args, "-stop-before=" + stage], text)
+    return args
+
+
 def printed(flags):
     """Print the machine code around a pass list in the run that changes it."""
     passes = next(a for a in flags if a.startswith("-run-pass=")).partition("=")[2].split(",")
@@ -1534,7 +1549,12 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
     """Check the snapshot pair of each function, then queue it."""
     import region_capture
     from regions import pairing
-    passes, argv = printed(flags)
+    if path.suffix == ".ll":
+        stage = run["cut"]
+        passes = [stage]
+        argv = [*flags, "-print-before=" + stage, "-print-after=" + stage, "-stop-after=" + stage]
+    else:
+        passes, argv = printed(flags)
     argv = [str(llc), *argv, "-o", "/dev/null", str(path)]
     log, sink = stem.with_suffix(".log"), stem.with_suffix(".out")
     code = region_capture.run_llc(argv, sink, log, cwd=path.parent)
@@ -1543,8 +1563,12 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
     texts = [(batch.directory/run[s]["dump"]).read_text() for s in ("base", "head")]
     hashes = [region_capture.store(batch.directory, t.encode()) for t in (*texts, text)]
     run["log"] = dict(file=log.name, sha256=hashes[2], argv=argv, exit=code)
-    names = sorted(sides["base"].keys() | sides["head"].keys())
-    for fn in names:
+    names = sides["base"].keys() | sides["head"].keys()
+    if path.suffix == ".ll":
+        # A function present only in the actual pass log must not disappear
+        # from the verdict if both stop-point captures omitted it.
+        names.update(frame["function"] for frame in region_capture.frames(text) if frame["function"])
+    for fn in sorted(names):
         left, right = sides["base"].get(fn), sides["head"].get(fn)
         check = region_capture.pair_check(*texts, text, fn, passes=passes)
         if code:
@@ -1600,18 +1624,30 @@ def review(args):
         except (UnicodeDecodeError, Invalid) as exc:
             diagnostic(i, "INVALID_INPUT", str(exc), stage="input")
             continue
-        commands = [] if forward and not mir else [explicit] if explicit else list(runs(text, mir))
+        pass_name = getattr(args, "pass_name", None)
+        if forward and mir and pass_name:
+            diagnostic(i, "NO_COMPARABLE_GMIR", "--pass requires .ll input")
+            continue
+        if forward and not mir and not pass_name:
+            diagnostic(i, "NO_COMPARABLE_GMIR", "specify --pass for .ll input")
+            continue
+        commands = [explicit] if explicit else list(runs(text, mir))
+        if forward and not mir and not commands and not any(run_lines(text)):
+            # Standalone .ll input. Require a target from the IR itself.
+            commands = ["llc -global-isel %s"]
         if not commands:
-            counts["NO_COMPARABLE_GMIR"] += 1
-            reason = "expected a MIR pass test" if forward and not mir else "no RUN"
-            report["runs"].append(dict(test=i, status="NO_COMPARABLE_GMIR", reason=reason))
+            diagnostic(i, "NO_COMPARABLE_GMIR", "no RUN")
         for line in commands:
             try:
                 if expected_failure(line):
                     diagnostic(i, "SKIPPED", "expected llc failure, diagnostic not checked", run=line)
                     continue
                 flags = options(line, mir)
-                stages = cuts(flags, text, report.get("passHints", ()))
+                if forward and not mir:
+                    flags = ir_pass_flags(flags, text, pass_name)
+                    stages = [pass_name]
+                else:
+                    stages = cuts(flags, text, report.get("passHints", ()))
             except ValueError as exc:
                 counts["UNSUPPORTED"] += 1
                 report["runs"].append(dict(test=i, run=line, status="UNSUPPORTED", reason=str(exc)))
@@ -1622,8 +1658,12 @@ def review(args):
                 report["runs"].append(run)
                 sides = {}
                 for side, binary in builds.items():
-                    stage = "-run-pass=none" if forward and side == "base" else cut
-                    argv = [stage if flag == cut else flag for flag in flags]
+                    stage, argv = cut, flags
+                    if forward and mir and side == "base":
+                        stage = "-run-pass=none"
+                        argv = [stage if flag == cut else flag for flag in flags]
+                    elif forward and not mir and side == "head":
+                        stage = "after-" + cut
                     try:
                         run[side], sides[side] = compile_side(
                             binary, argv, path, stage, directory/f"{index}-{side}.mir", forward=forward)

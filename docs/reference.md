@@ -867,8 +867,27 @@ Replay recomputes `summary` from the claims in `run.json` and does not read
 `report.json`.
 
 `gmir offline DIRECTORY` reads a saved `capture.json` and the snapshots that
-it names. It needs no compiler and no network. `gmir pass` accepts
-`--run "llc ..."` for a `.mir` file without a RUN line. Set `GMIR_CACHE` to a
+it names. It needs no compiler and no network.
+
+For LLVM IR, choose one GlobalISel machine pass. For example, from the repository root:
+
+```sh
+gmir pass tests/gmir/legalize-i8.ll --pass legalizer --llc "$LLC" --no-cache --strict-ci --output result
+gmir replay --strict --evidence result
+```
+
+The same llc and target options produce both MIR snapshots. A third invocation
+prints adjacent before and after frames for the named pass. Each pair must
+match its snapshots before the function can be proved. The claim is that
+the result refines the input under the recorded entry contract. An unchanged
+function alone cannot satisfy `--strict-ci`. Check `report.json` for the
+per-function status and `run.json` for the replayable evidence.
+
+Each explicit GlobalISel RUN selects one configuration. Without RUN lines,
+a standalone `.ll` supplies its target triple in the IR. Use `--run "llc ..."`
+to specify one command for either input format. A `.mir` input names its
+pipeline with `-run-pass` in the command and takes no `--pass`.
+Set `GMIR_CACHE` to a
 directory to reuse certificates, and add `--no-cache` to ignore it. Replay
 checks a reused certificate in the same way as a new one.
 
