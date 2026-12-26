@@ -228,12 +228,37 @@ def markdown(suite, summaries, comparisons):
     return "\n".join(lines) + "\n"
 
 
+def archive_commands(source, saved):
+    # verdicts resolves job paths under inputs. The standalone Legalizer
+    # runner executes commands.json from the checkout instead.
+    for name, field in (("jobs.json", "command"), ("mixed.json", "command"), ("commands.json", "argv")):
+        path = saved / name
+        if not path.is_file():
+            continue
+        try:
+            commands = load(path)
+        except json.JSONDecodeError:
+            # Preserve a truncated file from an interrupted run as it was.
+            continue
+        changed = False
+        for entry in commands.values():
+            argv = entry[field]
+            for i, arg in enumerate(argv):
+                if arg.endswith(".mir") and Path(arg).is_relative_to(source):
+                    relative = Path(arg).relative_to(source)
+                    argv[i] = str(saved / relative if field == "argv" else relative)
+                    changed = True
+        if changed:
+            path.write_text(json.dumps(commands, indent=1) + "\n")
+
+
 def history_root(build, suite):
     root = build / "ci" / suite
     if root.is_dir():
         # Preserve the previous inputs and captures outside the current CI artifact.
         previous = Path(tempfile.mkdtemp(dir=build, prefix="previous-"))
-        root.rename(previous / suite)
+        saved = root.rename(previous / suite)
+        archive_commands(root / "inputs", saved / "inputs")
     (root / "inputs").mkdir(parents=True)
     return root
 
@@ -295,10 +320,26 @@ def run_history(suite, prepare):
 @fx.real_library_check
 class Comparisons(unittest.TestCase):
     def test_history_rerun(self):
+        name = "legalize-store-0"
+
+        def prepare(root, fixture):
+            source = root / "inputs"
+            folder = source / "captures/legalize-store"
+            folder.mkdir(parents=True)
+            paths = []
+            for side in ("before", "after"):
+                path = folder / f"{name}.{side}.mir"
+                path.write_bytes((history.FIXTURES / "memory/packing" / f"{fixture}.{side}.mir").read_bytes())
+                paths.append(path)
+            jobs = {name: dict(command=["diff", *map(str, paths), "--forward"])}
+            save(source / "jobs.json", jobs)
+            save(source / "commands.json", verdicts.plan(jobs, source, True))
+            return [path.read_bytes() for path in paths]
+
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp)
             first = history_root(build, "legalizer")
-            (first / "inputs/jobs.json").write_text("{}")
+            original = prepare(first, "real")
             (first / "after/cold/out").mkdir(parents=True)
             (first / "report.md").write_text("previous report")
 
@@ -306,10 +347,25 @@ class Comparisons(unittest.TestCase):
             self.assertEqual(second, build / "ci/legalizer")
             self.assertTrue((second / "inputs").is_dir())
             self.assertEqual(list(second.rglob("*")), [second / "inputs"])
+            replacement = prepare(second, "controls")
+            self.assertNotEqual(original, replacement)
             saved, = build.glob("previous-*/legalizer")
-            self.assertEqual((saved / "inputs/jobs.json").read_text(), "{}")
             self.assertTrue((saved / "after/cold/out").is_dir())
             self.assertEqual((saved / "report.md").read_text(), "previous report")
+            for root, expected in ((saved, original), (second, replacement)):
+                source = root / "inputs"
+                jobs = load(source / "jobs.json")
+                self.assertEqual(verdicts.sources(jobs[name], source), expected)
+                self.assertEqual(verdicts.plan(jobs, source, True), load(source / "commands.json"))
+
+            source = saved / "inputs"
+            jobs = load(source / "jobs.json")
+            out = build / "repeat"
+            capture(fx.ROOT, source, jobs, out, build / "cache")
+            result = read(source, jobs, out)
+            self.assertEqual(result["errors"], {})
+            self.assertEqual(result["replayErrors"], {})
+            self.assertEqual(verdicts.last(verdicts.finished(out / (name + ".replay")))["status"], "ACCEPTED")
 
     def test_mixed_report(self):
         failed = dict(status="UNSUPPORTED", base=True, head=False, reason="target: unsupported stage: failedISel")
