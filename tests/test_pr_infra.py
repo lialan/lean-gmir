@@ -898,3 +898,90 @@ class TypedRegisters(unittest.TestCase):
         self.assertIn("%y:_(i32), %carry:_(i1) = G_UADDO %x, %x", left)
         with self.assertRaises(ValueError):
             live_pr.extract("identity", lines, "CHECK", arch="riscv64")
+
+
+class SiblingIR(unittest.TestCase):
+    """GlobalISel RUNs outside the GlobalISel/ subdirectories."""
+    control = CompilerRuns.control
+
+    def test_p171_aarch64_elf_ldtls_generation(self):
+        self.control("arm64-none-linux-gnu", "-aarch64-elf-ldtls-generation=1")
+
+    def test_p172_aarch64_enable_ccmp(self):
+        self.control("aarch64", "-aarch64-enable-ccmp")
+
+    def test_p173_aarch64_stress_ccmp(self):
+        self.control("aarch64", "-aarch64-stress-ccmp")
+
+    def test_p174_aarch64_enable_collect_loh(self):
+        self.control("aarch64-apple-darwin", "-aarch64-enable-collect-loh=false")
+
+    def test_p175_aarch64_redzone(self):
+        self.control("arm64-apple-ios", "-aarch64-redzone")
+
+    def test_p176_amdgpu_codegenprepare_fdiv_expansion(self):
+        self.control("amdgpu7.01", "-amdgpu-codegenprepare-fdiv-expansion=1")
+
+    def test_p177_amdgpu_enable_object_linking(self):
+        self.control("amdgpu12.50-amd-amdhsa", "-amdgpu-enable-object-linking")
+
+    def test_p178_amdgpu_enable_uniform_intrinsic_combine(self):
+        self.control("amdgpu12.00-amd-amdhsa", "-amdgpu-enable-uniform-intrinsic-combine=0")
+
+    def test_p179_amdgpu_sdwa_peephole(self):
+        self.control("amdgpu11.50", "-amdgpu-sdwa-peephole=0")
+
+    def test_p180_arm64ec_generate_thunks(self):
+        self.control("arm64ec-pc-windows-msvc", "-arm64ec-generate-thunks=false")
+
+    def test_p181_asm_verbose(self):
+        self.control("arm64-eabi", "-asm-verbose=false")
+
+    def test_p182_disable_strictnode_mutation(self):
+        self.control("aarch64", "-disable-strictnode-mutation")
+
+    def test_p183_enable_ipra(self):
+        self.control("amdgpu7.01-amd-amdhsa", "-enable-ipra=0")
+
+    def test_p184_enable_post_misched(self):
+        self.control("aarch64", "-enable-post-misched=false")
+
+    def test_p185_misched_cluster(self):
+        self.control("amdgpu9.0a", "-misched-cluster=0")
+
+    def test_p186_tailcallopt(self):
+        self.control("aarch64-none-linux-gnu", "-tailcallopt")
+
+    def test_p187_trap_unreachable(self):
+        self.control("x86_64-linux-gnu", "-trap-unreachable")
+
+    def test_p188_arm64ec_build(self):
+        CompilerRuns.route(self, "arm64ec-pc-windows-msvc", "AArch64")
+
+    def test_p189_global_without_fast(self):
+        self.control("x86_64", "-fast-isel=0")
+        for flag in ("-fast-isel", "--fast-isel=true", "-fast-isel=1"):
+            with self.assertRaises(ValueError):
+                gisel.options(f"llc -global-isel {flag} %s")
+
+    def test_p190_tls_offset(self):
+        for bits in (12, 24, 32, 48):
+            self.control("arm64-none-linux-gnu", f"-tls-size={bits}")
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel -tls-size=17 %s")
+
+    def test_p191_register_pressure(self):
+        self.control("amdgpu9.00-amd-amdhsa", "--stress-regalloc=10")
+        for value in ("-1", "4294967296"):
+            with self.assertRaises(ValueError):
+                gisel.options(f"llc -global-isel -stress-regalloc={value} %s")
+
+    def test_p192_ir_file_type(self):
+        self.control("arm64-none-linux-gnu", "-filetype=obj")
+        args = gisel.options("llc -mtriple aarch64-windows -filetype asm -o - -global-isel %s")
+        self.assertIn("-filetype=asm", args)
+        for value in ("null", "obj -filetype=asm"):
+            with self.assertRaises(ValueError):
+                gisel.options(f"llc -global-isel -filetype={value} %s")
+        with self.assertRaises(ValueError):
+            live_pr.pipeline("llc -passes=legalizer -filetype=obj %s | FileCheck %s")

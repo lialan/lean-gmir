@@ -174,10 +174,18 @@ enable-arm-gisel-bigendian emulated-tls disable-expand-reductions cgp-delete-phi
 aarch64-postlegalizer-consecutive-memops amdgpu-dpp-combine amdgpu-mfma-vgpr-form
 amdgpu-ir-lower-kernel-arguments amdgpu-enable-remove-incompatible-functions
 amdgpu-xnack amdgpu-vgpr-index-mode
+aarch64-elf-ldtls-generation aarch64-enable-ccmp aarch64-stress-ccmp
+aarch64-enable-collect-loh aarch64-redzone arm64ec-generate-thunks
+amdgpu-codegenprepare-fdiv-expansion amdgpu-enable-object-linking
+amdgpu-enable-uniform-intrinsic-combine amdgpu-sdwa-peephole
+asm-verbose disable-strictnode-mutation enable-ipra enable-post-misched
+misched-cluster tailcallopt trap-unreachable
 """.split())
 CONTROL_VALUES = {
     "relocation-model": {"static", "pic", "ropi", "rwpi", "ropi-rwpi"},
     "code-model": {"tiny", "small", "medium", "large"},
+    "fast-isel": {"0", "false"},
+    "tls-size": {"12", "24", "32", "48"},
     "float-abi": {"hard", "soft"},
     "amdgpu-atomic-optimizer-strategy": {"None", "DPP"},
     "amdhsa-code-object-version": {"4", "6"},
@@ -191,7 +199,7 @@ def control_option(key, value, seen):
         valid = value in (None, "true", "false", "0", "1")
     elif key in CONTROL_VALUES:
         valid = value in CONTROL_VALUES[key]
-    elif key == "amdgpu-assume-dynamic-stack-object-size":
+    elif key in ("amdgpu-assume-dynamic-stack-object-size", "stress-regalloc"):
         valid = value and re.fullmatch("[0-9]{1,10}", value) and int(value) < 2**32
     else:
         return False
@@ -247,6 +255,12 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
         require(match, "unsupported RUN argument " + arg)
         key, value = match.groups()
+        if not mir and key == "filetype":
+            value = value or next(it, "")
+            require(value in ("asm", "obj") and key not in controls, "invalid or repeated filetype")
+            controls.add(key)
+            out.append("-filetype=" + value)
+            continue
         if control_option(key, value, controls):
             out.append("-" + arg.lstrip("-"))
             continue

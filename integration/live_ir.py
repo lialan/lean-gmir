@@ -402,7 +402,8 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             flags = gisel.options(command)
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
-            target = {"aarch64": "AArch64", "arm64": "AArch64", "riscv32": "RISCV",
+            target = {"aarch64": "AArch64", "arm64": "AArch64", "arm64ec": "AArch64",
+                      "riscv32": "RISCV",
                       "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM",
                       "mips": "Mips", "mipsel": "Mips", "mips64": "Mips", "mips64el": "Mips"}.get(arch)
             if re.fullmatch(r"i[3-6]86", arch):
