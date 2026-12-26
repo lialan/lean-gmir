@@ -1070,6 +1070,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   endianness under the [word model](../GMIR/Mips.lean). This path
   excludes microMIPS, release 6 and halfword accesses.
   Pre-bank AArch64 scalar GPR definitions retain their integer type.
+  For AMDGPU generic instructions, a typed slice may project SSA values
+  in a single SGPR or VGPR bank. The boundary records the bank. It covers
+  the scalar value or one lane, and excludes bank allocation, cross-lane
+  behavior, memory and special registers.
   AArch64 scalar `G_VSCALE` slices share one defined scale across both sides.
   A simple embedded `vscale_range(1,N)` with a representable power-of-two
   upper bound uses `1 + (input & (N-1))`. An unconstrained scale covers all

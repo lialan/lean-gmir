@@ -824,3 +824,77 @@ class MirSyntax(unittest.TestCase):
 
     def test_p161_label_scope(self):
         self.same("FileCheck %s", "FileCheck --enable-var-scope %s")
+
+
+class TypedRegisters(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import json
+        import lzma
+        fixture = Path(__file__).resolve().parents[1]/"docs/pre-isel/captures.json.xz"
+        with lzma.open(fixture) as stream:
+            cls.files = json.load(stream)["sources"]
+
+    def archived(self, filename, name, bank):
+        path = "llvm/test/CodeGen/AMDGPU/GlobalISel/" + filename + ".mir"
+        text = self.files[path]
+
+        def get(text):
+            return next(live_pr.analyze(dict(FILE, filename=path), text, None, {}))["functions"][name]
+
+        row = get(text)
+        control = get(text.replace(":" + bank + "(", ":_("))
+        self.assertEqual(row["obligation"], control["obligation"])
+        self.assertEqual(row["boundary"]["registerBank"], bank)
+        self.assertEqual(row["status"], "SLICE_PENDING")
+        self.assertNotIn("obligation", get(text.replace(":" + bank + "(", ":vcc(")))
+
+    def test_p162_shift_amount_on_sgpr(self):
+        self.archived("combine-shift-amount-zext", "lshr_zext_i16", "sgpr")
+
+    def test_p163_lane_freeze_on_vgpr(self):
+        self.archived("regbankselect-freeze", "test_freeze_s32_vgpr_to_vgpr", "vgpr")
+
+    def test_p164_register_tuple(self):
+        self.archived("regbankselect-implicit-def", "test_implicit_def_s64_sgpr_use", "sgpr")
+
+    def test_p165_multi_result_vector(self):
+        self.archived("regbankselect-insert-vector-elt", "insert_vector_elt_v4i32_s_s_s", "sgpr")
+
+    def test_p166_minmax_typed_registers(self):
+        for op in ("smin", "smax", "umin", "umax"):
+            self.archived("regbankselect-" + op, op + "_s16_ss", "sgpr")
+
+    def test_single_bank_guards(self):
+        text = MirSyntax.source.replace("aarch64", "amdgpu9.00").replace("$w0", "$sgpr0")
+        text = text.replace(":_(i32)", ":sgpr(i32)")
+        for bad in (text.replace(":sgpr", ":vgpr", 1), text.replace("$sgpr0", "$exec"),
+                    text.replace("$sgpr0", "$vgpr1"), text.replace("i32", "p0"),
+                    text.replace("COPY $sgpr0", "G_INTRINSIC intrinsic(@llvm.foo)")):
+            self.assertEqual(analyze(bad)[0]["functions"]["identity"]["status"], "UNSUPPORTED")
+
+    def test_p167_virtual_register_alphabet(self):
+        for name in ("%name-1", "%name$", "%symbol$2", "%with-hyphen"):
+            text = MirSyntax.source.replace("%0", name)
+            self.assertEqual(analyze(text)[0]["functions"]["identity"]["status"], "NO_GMIR_CHANGE")
+
+    def test_p168_numeric_slot_spelling(self):
+        text = MirSyntax.source.replace("%0:_", "%000:_")
+        self.assertEqual(analyze(text)[0]["functions"]["identity"]["status"], "NO_GMIR_CHANGE")
+        dup = text.replace("    $w0 = COPY %0", "    %0:_(i32) = COPY $w0\n    $w0 = COPY %0")
+        self.assertEqual(analyze(dup)[0]["functions"]["identity"]["status"], "UNSUPPORTED")
+
+    def test_p169_legacy_gpr_width(self):
+        plain = MirSyntax.source.replace("i32", "s32")
+        typed = plain.replace(":_(s32)", ":gpr(s32)")
+        self.assertEqual(analyze(typed)[0]["functions"], analyze(plain)[0]["functions"])
+        self.assertEqual(analyze(typed)[0]["functions"]["identity"]["status"], "NO_GMIR_CHANGE")
+
+    def test_p170_aarch64_multi_definition(self):
+        text = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0",
+                           "    %y:gpr(i32), %carry:gpr(i1) = G_UADDO %x, %x")
+        lines = gisel.functions(text, "dump")["identity"]
+        left, _ = live_pr.extract("identity", lines, "CHECK", arch="aarch64")
+        self.assertIn("%y:_(i32), %carry:_(i1) = G_UADDO %x, %x", left)
+        with self.assertRaises(ValueError):
+            live_pr.extract("identity", lines, "CHECK", arch="riscv64")

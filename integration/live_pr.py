@@ -17,6 +17,7 @@ import gisel
 import live_ir
 from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_bound, vscale_values
 from mir import REGISTER, TYPE, bindings, shape
+from slices import fresh_prefix
 from target import modules
 from worker import digest, require
 
@@ -366,18 +367,67 @@ def normalize(lines):
         yield (lhs + sep if sep else "") + operands + line[len(code):]
 
 
-def extract(name, lines, prefix, *, arch=""):
+def canonical_registers(lines):
+    """Rebind LLVM virtual identifiers outside the rewrite grammar to fresh names."""
+    mapping = {}
+    prefix = fresh_prefix(lines, "%mir")
+
+    def replace(match):
+        name = match[1]
+        if name.isdecimal():
+            return "%" + (name.lstrip("0") or "0")
+        if "-" in name or "$" in name:
+            return mapping.setdefault(name, prefix + str(len(mapping)))
+        return match[0]
+
+    result = []
+    for line in lines:
+        code, sep, metadata = line.partition(" :: ")
+        if '"' not in code and "'" not in code:
+            code = re.sub(r"(?<![\w.])%([a-zA-Z_][\w$-]*|[0-9]+)(?![\w.$-])", replace, code)
+        result.append(code + sep + metadata)
+    return result
+
+
+def generic_defs(lines, bank, types):
+    """Keep the original types and instructions. Only remove a definition constraint."""
+    pattern = re.compile(rf"({REGISTER}):{bank}\(({types})\)")
+    for line in lines:
+        lhs, sep, rhs = line.partition(" = ")
+        yield pattern.sub(r"\1:_(\2)", lhs) + sep + rhs if sep else line
+
+
+def amd_bank(before, after):
+    pair = before + after
+    banks = set(re.findall(r":(sgpr|vgpr)\(", "\n".join(pair)))
+    if not banks:
+        return None
+    require(len(banks) == 1, "cross-bank computation")
+    bank, = banks
+    # Restrict value projection to a single register file. Reject cross-lane
+    # operations, memory, control flow and special physical registers.
+    for body in (before, after):
+        require(not any(s.startswith("bb.") for s in body[1:]), "expected one block")
+        for line in body:
+            require(not re.search(r"::|G_(?:INTRINSIC|AMDGPU|LOAD|STORE|BR)|\bp\d+\b", line),
+                    "unsupported banked operation")
+            for reg in re.findall(r"\$[\w.]+", line):
+                require(re.fullmatch(rf"[$]{bank}\d+(?:_{bank}\d+)*", reg),
+                        "inconsistent physical bank")
+    return bank
+
+
+def extract(name, lines, prefix, *, arch="", scope=None):
     require(lines, "missing SSA body")
-    before = [mir_instruction(s) for s in lines if not s.startswith((";", "#"))]
+    before = canonical_registers([mir_instruction(s) for s in lines if not s.startswith((";", "#"))])
     require(before and before[0].startswith("bb."), "missing input block")
-    after = expected(lines, prefix, name)
+    after = canonical_registers(expected(lines, prefix, name))
     if arch in ("aarch64", "arm64", "aarch64_be"):
-        # Pre-bank fixtures may already constrain individual scalar virtual
-        # defs. The generic proof observes typed values, not register banks.
-        def generic(body):
-            return [re.sub(rf"^({REGISTER}):gpr\((i(?:1|8|16|32|64))\) = ",
-                           r"\1:_(\2) = ", line) for line in body]
-        before, after = generic(before), generic(after)
+        before, after = (generic_defs(body, "gpr", "[is](?:1|8|16|32|64)") for body in (before, after))
+    elif gisel.is_amdgpu(arch) and scope is not None and (bank := amd_bank(before, after)):
+        scope.update(registerBank=bank, scope="typed SSA values within one register bank")
+        ty = r"(?:[is](?:1|8|16|32|64)|<[1-9][0-9]* x [is](?:8|16|32|64)>)"
+        before, after = (generic_defs(body, bank, ty) for body in (before, after))
     return list(normalize(before)), list(normalize(after))
 
 
@@ -542,6 +592,7 @@ def analyze(item, text, directory, cache):
                     raise ValueError(unsupported[name])
                 arch = triple.partition("-")[0]
                 sliced = banked
+                scope = {}
                 if banked and arch in ("aarch64", "arm64") and any(":fpr(" in s for s in lines or []):
                     rewrite, boundary = fpr_slice(name, lines, prefix)
                 else:
@@ -550,7 +601,7 @@ def analyze(item, text, directory, cache):
                         left = [s for s in lines if not s.startswith((";", "#"))]
                         right = expected(lines, prefix, name)
                     else:
-                        left, right = extract(name, lines, prefix, arch=arch)
+                        left, right = extract(name, lines, prefix, arch=arch, scope=scope)
                     if banked and arch in ("mips", "mipsel"):
                         order = "LE" if arch == "mipsel" else "BE"
                         rewrite = "\n".join(["mips " + order, *left, "=>", *right, ""])
@@ -576,6 +627,10 @@ def analyze(item, text, directory, cache):
                 else:
                     row = gisel.compare(left, right, directory, cache, False, layout,
                                         fixture=True, triple=triple, forward=True)
+                    if scope and row["status"] in ("PENDING", "NO_GMIR_CHANGE"):
+                        row.setdefault("boundary", {}).update(scope)
+                        if row["status"] == "PENDING":
+                            row["status"] = "SLICE_PENDING"
             result["functions"][name] = row
         yield result
 
