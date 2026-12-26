@@ -140,7 +140,7 @@ def inputs(sources, report, *, recover=False):
 
 def llc_tokens(line):
     # Parse only the compiler side. The FileCheck options have their own parser.
-    return shlex.split(re.sub(r"<(?=%s)", " < ", line.partition("|")[0]))
+    return shlex.split(re.sub(r"<(?=[ \t]*%s)", " < ", line.partition("|")[0]))
 
 
 def expected_failure(command):
@@ -324,7 +324,8 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             value = stream[2] if stream[2] is not None else next(it, None)
             if stream[1] == "o":
                 allowed = ("-",) if mir else ("-", "/dev/null", "%t.out")
-                require(not output and value in allowed, "unsupported output")
+                require(not output and value in allowed,
+                        "expected one stdout destination" if mir else "unsupported output")
                 output = True
             else:
                 require(not language and value == ("mir" if mir else "ir"), "unexpected input language")
@@ -448,7 +449,7 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
 def pass_hints(paths):
     stages = set()
     for path in paths:
-        if not path.startswith("llvm/lib/"):
+        if not path.startswith(("llvm/lib/", "llvm/include/llvm/CodeGen/GlobalISel/")):
             continue
         name = Path(path).name.lower()
         if "irtranslator" in name:
@@ -457,7 +458,9 @@ def pass_hints(paths):
             stages.add("legalizer")
         elif "postlegalizer" in name:
             stages.add("post")
-        elif "legalizer" in name:
+        elif "legalizer" in name or name in ("legalizemutations.cpp", "legalizationartifactcombiner.h"):
+            # The artifact combiner runs inside Legalizer, before the
+            # independent post-legalizer combiner and register bank selection.
             stages.update(("legalizer", "after-legalizer"))
         elif "combiner" in name:
             stages.update(("legalizer", "post"))

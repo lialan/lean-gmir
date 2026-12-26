@@ -1016,10 +1016,11 @@ Run `gmir verify --pr <number>` with an authenticated GitHub CLI.
 The checker fetches LLVM main and pins the PR head and base. It reconstructs
 the full binary diff from the merge base to the head, checks the file list
 against GitHub and applies the patch to main in a temporary Git index.
-For a PR that only adds or modifies LLVM test files (`.mir` or `.ll`),
-the checker first compares all changed entries at head and main. If their
-Git modes and blob IDs match, it records `TESTS_ALREADY_PRESENT`, uses
-the main tree as patched output and selects tests from the original diff.
+For changes confined to LLVM test files (`.mir` or `.ll`), the checker
+compares all affected paths at head and main, including both names of a
+rename. If the same paths are absent and all remaining modes and blob IDs
+match, it records `TESTS_ALREADY_PRESENT`, uses the main tree as patched
+output and selects tests from the original diff.
 A conflict in any file stops verification for that PR with `PATCH_CONFLICT`
 and a nonzero exit. The report includes the revisions and the Git error.
 After a clean application the checker records `main` and `patchedTree`
@@ -1090,10 +1091,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   their headers or call sites. Renumbering an otherwise identical group
   alone does not. Changes to a defined function’s interface also select
   its users. A shared global reference triggers a full module check.
-  Edits to attached metadata select its direct and transitive users.
-  Changes to module flags, named types or external function declarations select all
-  surviving definitions because layout and call attributes can affect
-  indirect users too.
+  Changes to initializers, aliases and metadata select direct and transitive
+  users. Module assembly, comdats, named metadata, LLVM special globals,
+  named types and external function declarations can affect all
+  surviving definitions, so the checker revisits the entire module.
   See the [Linux prerequisites](install.md#live-llvm-prs). The cache under
   `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
   shallow bare LLVM repository and binaries keyed by revision and target.
@@ -1103,7 +1104,8 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   failure during primary compilation reports `TOOL_ERROR` with the side
   and pass boundary. Other cuts continue. The IR path recognizes
   32-bit X86, ARM and Thumb subarchitectures, and both widths and byte
-  orders of Mips. The compiler still receives the requested triple.
+  orders of Mips. ARM64EC, arm64e and arm64_32 tests select the AArch64
+  backend. The compiler still receives the requested triple.
   Target and pipeline controls use a restricted list of values, including
   relocation, code model, float ABI and register bank selection.
   A negative `not llc` or `not --crash llc` RUN
@@ -1115,6 +1117,8 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
   stores compare lane order with the IRTranslator output on each revision.
+  Explicit pass boundaries apply to the primary comparison. An auxiliary
+  dump uses its own boundary and retains all other code generation options.
   An auxiliary dump failure is recorded for each dependent check. Other
   functions and independent checks continue. A tool failure gives a nonzero
   exit, while an unsupported dump format is reported as `UNSUPPORTED`.

@@ -1124,6 +1124,8 @@ class EmbeddedScale(unittest.TestCase):
 class LitPipelines(unittest.TestCase):
     def test_p220_explicit_stdin(self):
         self.assertEqual(gisel.options("llc -global-isel - < %s"), ["-global-isel"])
+        self.assertEqual(gisel.options("llc -global-isel -mattr=+harden-sls-blr< %s"),
+                         ["-global-isel", "-mattr=+harden-sls-blr"])
         for inputs in ("- %s", "- - <%s"):
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel " + inputs)
@@ -1570,3 +1572,70 @@ class FileCheckSyntax(unittest.TestCase):
                  "; CHECK-NEXT: $w0 = COPY [[R]]0(i32)"]
         with self.assertRaises(ValueError):
             live_pr.expected(lines, "CHECK", "f")
+
+
+class AuxiliaryCoverage(unittest.TestCase):
+    target = dict(triple="aarch64-unknown-linux-gnu", layout="e")
+    common = ["bb.0:", "%p:_(p0) = COPY $x0", "%a:_(<2 x i32>) = COPY $d2", "%b:_(<2 x i32>) = COPY $d3"]
+    suffix = ", %p(p0) :: (store (<4 x i32>))"
+    store = common + ["%c:_(<4 x i32>) = G_SHUFFLE_VECTOR %a(<2 x i32>), %b, shufflemask(0, 2, 1, 3)",
+                      "G_STORE %c(<4 x i32>)" + suffix, "RET_ReallyLR"]
+    neon = common + ["G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.aarch64.neon.st2), "
+                     "%a(<2 x i32>), %b(<2 x i32>)" + suffix, "RET_ReallyLR"]
+
+    def compare(self, cut, flags, *snapshots):
+        run = dict(target="AArch64")
+        binaries = dict(main=dict(path="main"), patchedTree=dict(path="patched"))
+        dumps = [(self.target, {"f": body} if body else {}) for body in snapshots]
+        with patch.object(gisel, "compile_side", side_effect=dumps) as compile_side:
+            live_ir.compare(run, Path("a.ll"), flags, cut, {"f": ""}, binaries, dict(pr=1, runs=[]))
+        calls = [call.args for call in compile_side.call_args_list]
+        self.assertEqual([c[1] for c in calls[:2]], [flags, flags])
+        for call in calls[2:]:
+            self.assertEqual(call[1], ["-global-isel", "-O2"])
+        return run["functions"]["f"], [(c[0], c[3]) for c in calls[2:]]
+
+    def test_p293_explicit_after_legalizer(self):
+        body = PrimaryDump.body
+        before = [s.replace("i32 1", "i32 2") for s in body]
+        flags = ["-global-isel", "-stop-after=legalizer", "-O2"]
+        row, calls = self.compare("after-legalizer", flags, None, body, before)
+        self.assertEqual(calls, [("patched", "legalizer")])
+        self.assertIn("obligation", row["reference"])
+
+    def test_p294_explicit_store_boundary(self):
+        flags = ["-global-isel", "-O2", "-stop-before=legalizer"]
+        row, calls = self.compare("legalizer", flags, self.neon, self.neon, self.store, self.store)
+        self.assertEqual(calls, [("main", "ir-translator"), ("patched", "ir-translator")])
+        self.assertEqual(row["mainStore"]["obligation"], row["patchedTreeStore"]["obligation"])
+
+    def test_p295_unavailable_store_endpoint(self):
+        row, calls = self.compare("legalizer", ["-global-isel", "-O2"], None, self.neon, self.store)
+        self.assertEqual(calls, [("patched", "ir-translator")])
+        self.assertEqual(row["mainStore"]["status"], "NO_COMPARABLE_GMIR")
+        self.assertIn("obligation", row["patchedTreeStore"])
+
+
+class BuildSelection(unittest.TestCase):
+    def test_p296_translator_header(self):
+        path = "llvm/include/llvm/CodeGen/GlobalISel/IRTranslator.h"
+        hints = gisel.pass_hints([path, "llvm/lib/CodeGen/GlobalISel/Combiner.cpp"])
+        self.assertEqual(gisel.cuts([], "", hints), ["ir-translator", "legalizer", "reg-bank-select"])
+        self.assertFalse(gisel.pass_hints(["llvm/test/CodeGen/GlobalISel/IRTranslator.mir"]))
+
+    def test_p297_legalize_mutations(self):
+        hints = gisel.pass_hints(["llvm/lib/CodeGen/GlobalISel/LegalizeMutations.cpp"])
+        self.assertEqual(gisel.cuts([], "", hints), ["legalizer", "after-legalizer"])
+        self.assertEqual(gisel.cuts(["-stop-before=legalizer"], "", hints), ["legalizer"])
+
+    def test_p298_artifact_combiner(self):
+        hints = gisel.pass_hints(["llvm/include/llvm/CodeGen/GlobalISel/LegalizationArtifactCombiner.h"])
+        self.assertEqual(gisel.cuts([], "", hints), ["legalizer", "after-legalizer"])
+
+    def test_p299_arm64e(self):
+        CompilerRuns.route(self, "arm64e-apple-darwin", "AArch64")
+
+    def test_p300_apple_ilp32(self):
+        CompilerRuns.route(self, "arm64_32-apple-watchos", "AArch64")
+        with self.assertRaises(ValueError):
+            live_pr.pipeline("llc -mtriple=arm64_32 -run-pass=instruction-select %s | FileCheck %s")

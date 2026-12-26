@@ -336,9 +336,12 @@ def compare(run, path, flags, cut, names, binaries, report):
     sides = {}
     def compile_dump(side, stage, label):
         dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{label}.mir')
+        # Keep the requested cut on both primary invocations. A reference
+        # needs its own cut, with all other compiler options unchanged.
+        args = flags if label == side else [f for f in flags if not f.startswith("-stop-")]
         try:
             run[label], sides[label] = gisel.compile_side(
-                binaries[side]["path"], flags, path, stage, dest, isolated=True)
+                binaries[side]["path"], args, path, stage, dest, isolated=True)
         except (ValueError, subprocess.SubprocessError) as exc:
             status = "UNSUPPORTED" if isinstance(exc, ValueError) else "TOOL_ERROR"
             run[label] = dict(error=str(exc), status=status)
@@ -395,8 +398,7 @@ def compare(run, path, flags, cut, names, binaries, report):
             continue
         # A new legalization can leave main without a post-pass dump.
         # Compare the patched compiler with its own input independently.
-        if (cut == "after-legalizer" and not old
-                and not any(f.startswith("-stop-") for f in flags)):
+        if cut == "after-legalizer" and not old:
             row["reference"] = auxiliary(
                 "patchedTree", "legalizer", "preLegalizer", name, "patched llc before vs after legalizer",
                 lambda before: compare_function(definition, before, new, path.parent, b))
@@ -409,15 +411,19 @@ def compare(run, path, flags, cut, names, binaries, report):
             except ValueError as exc:
                 row.update(reference=dict(status="UNSUPPORTED", reason=str(exc), source="IR vs patched llc"))
         if (run["target"] == "AArch64" and cut == "legalizer" and b["layout"].startswith("e")
-                and any("@llvm.aarch64.neon.st" in line for line in (old or []) + new)
-                and not any(f.startswith("-stop-") for f in flags)):
+                and any("@llvm.aarch64.neon.st" in line for line in (old or []) + new)):
             def store(before, body):
                 rewrite, boundary = interleave(before, body)
                 return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
 
             for side, body in (("main", old), ("patchedTree", new)):
+                source = f"{side} IRTranslator vs pre-legalizer"
+                if not body:
+                    row[side + "Store"] = dict(status="NO_COMPARABLE_GMIR", source=source,
+                                              reason="missing pre-legalizer endpoint")
+                    continue
                 row[side + "Store"] = auxiliary(
-                    side, "ir-translator", side + "Translator", name, f"{side} IRTranslator vs pre-legalizer",
+                    side, "ir-translator", side + "Translator", name, source,
                     lambda before: store(before, body))
 
 
@@ -444,6 +450,7 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
             target = {"aarch64": "AArch64", "arm64": "AArch64", "arm64ec": "AArch64",
+                      "arm64e": "AArch64", "arm64_32": "AArch64",
                       "riscv32": "RISCV",
                       "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM",
                       "mips": "Mips", "mipsel": "Mips", "mips64": "Mips", "mips64el": "Mips"}.get(arch)
