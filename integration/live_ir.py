@@ -2,6 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import islice
+import os
 import re
 import subprocess
 
@@ -276,30 +277,42 @@ def trusted_tool(report, revision, target):
     require(isinstance(entry.get("path"), str) and Path(entry["path"]).is_absolute()
             and isinstance(entry.get("rules", {}), dict), "invalid trusted tool entry")
     binary = Path(entry["path"]).resolve(strict=True)
+    require(binary.is_file(), "expected a regular file for " + target)
+    require(binary.stat().st_size, "empty trusted tool " + target)
     actual = gisel.sha(binary)
     require(entry.get("sha256") == actual, "trusted tool hash mismatch")
+    require(os.access(binary, os.X_OK), "trusted tool is not executable: " + target)
     return dict(revision=revision, path=str(binary), sha256=actual, trustedLocal=True,
                 rules=entry.get("rules", {}))
 
 
 def builds(report, target, directory, *, assertions=False):
     cache = report.setdefault("assertCompilers" if assertions else "compilers", {})
-    if target not in cache:
-        cache[target] = {}
-        try:
-            for side in ("main", "patchedTree"):
-                revision = report[side]
-                if "_tools" in report:
-                    cache[target][side] = trusted_tool(report, revision, target)
-                    continue
-                binary = (compilers.compiler(revision, target, directory, assertions=True) if assertions
-                          else compilers.compiler(revision, target, directory))
-                cache[target][side] = dict(revision=revision, path=str(binary), sha256=gisel.sha(binary))
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            cache[target]["error"] = str(exc)
-    if "error" in cache[target]:
-        raise ValueError(cache[target]["error"])
-    return cache[target]
+    trusted = "_tools" in report
+    key = target + ("-assert" if assertions else "")
+    revisions = {side: report[side] for side in ("main", "patchedTree")}
+    pair = cache.get(target, {})
+    if "error" in pair:
+        if pair.get("revisions") == revisions and pair.get("trustedLocal") == trusted:
+            raise ValueError(pair["error"])
+    elif all(pair.get(side, {}).get("revision") == revision and
+             bool(pair[side].get("trustedLocal")) == trusted for side, revision in revisions.items()):
+        return pair
+    pair = cache[target] = {}
+    try:
+        for side, revision in revisions.items():
+            if side == "patchedTree" and revision == revisions["main"]:
+                pair[side] = dict(pair["main"])
+            elif trusted:
+                pair[side] = trusted_tool(report, revision, key)
+            else:
+                binary = compilers.compiler(revision, target, directory, assertions=assertions)
+                pair[side] = dict(revision=revision, path=str(binary), sha256=gisel.sha(binary))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        message = f"{side} {key} {revision}: {exc}"
+        pair.update(error=message, revisions=revisions, trustedLocal=trusted)
+        raise ValueError(message) from exc
+    return pair
 
 
 def compare_function(definition, old, new, directory, target):

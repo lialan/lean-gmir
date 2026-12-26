@@ -569,7 +569,7 @@ class Replay(unittest.TestCase):
     target = dict(triple="aarch64", layout="e")
     pair = dict(main=dict(path="old"), patchedTree=dict(path="new"))
 
-    def replay(self, command=None, source="", old=None, new=None, check=None):
+    def compare_dumps(self, command=None, source="", old=None, new=None, check=None):
         run = dict(command=command or self.command, triple="aarch64", functions={"f": {}})
         ok = self.target, {"f": self.body}
         results = [old or ok, new or ok]
@@ -584,85 +584,85 @@ class Replay(unittest.TestCase):
         return run
 
     def test_p420_legacy_separated_pass(self):
-        self.replay(self.command.replace("-run-pass=", "-run-pass "))
+        self.compare_dumps(self.command.replace("-run-pass=", "-run-pass "))
         self.assertEqual(len(self.calls), 2)
         self.assertIn("-run-pass=aarch64-prelegalizer-combiner", self.calls[0].args[1])
 
     def test_p421_new_pm_separated_pass(self):
-        self.replay(self.command.replace("-run-pass=", "--passes "))
+        self.compare_dumps(self.command.replace("-run-pass=", "--passes "))
         self.assertEqual(len(self.calls), 2)
         self.assertIn("-passes=aarch64-prelegalizer-combiner", self.calls[0].args[1])
-        self.replay(self.command.replace("-run-pass=aarch64-prelegalizer-combiner",
+        self.compare_dumps(self.command.replace("-run-pass=aarch64-prelegalizer-combiner",
             "-passes='require<libcall-lowering-info>,function(machine-function(aarch64-prelegalizer-combiner))'"))
         self.assertFalse(self.calls)
 
     def test_p422_assertion_spacing(self):
         for directive in ("  # REQUIRES: asserts", "#REQUIRES: asserts", "#\tREQUIRES: asserts"):
-            self.replay(source=directive)
+            self.compare_dumps(source=directive)
             self.assertTrue(self.build.call_args.kwargs["assertions"])
 
     def test_p423_assertion_negation(self):
-        self.replay(source="# REQUIRES: !asserts")
+        self.compare_dumps(source="# REQUIRES: !asserts")
         self.assertFalse(self.build.call_args.kwargs["assertions"])
 
     def test_p424_assertion_bom(self):
-        self.replay(source="\ufeff# REQUIRES: asserts")
+        self.compare_dumps(source="\ufeff# REQUIRES: asserts")
         self.assertTrue(self.build.call_args.kwargs["assertions"])
 
     def test_p425_feature_substring(self):
-        self.replay(source="# REQUIRES: tool-asserts-mode")
+        self.compare_dumps(source="# REQUIRES: tool-asserts-mode")
         self.assertFalse(self.build.call_args.kwargs["assertions"])
 
     def test_p426_missing_main_function(self):
-        data = self.replay(old=(self.target, {}))["functions"]["f"]["compilerComparison"]
+        data = self.compare_dumps(old=(self.target, {}))["functions"]["f"]["compilerComparison"]
         self.assertEqual(data["inputToNew"]["status"], "NO_GMIR_CHANGE")
         self.assertNotIn("oldToNew", data)
 
     def test_p427_missing_patch_function(self):
-        data = self.replay(new=(self.target, {}))["functions"]["f"]["compilerComparison"]
+        data = self.compare_dumps(new=(self.target, {}))["functions"]["f"]["compilerComparison"]
         self.assertEqual(data["inputToOld"]["status"], "NO_GMIR_CHANGE")
         self.assertEqual(data["inputToNew"]["status"], "UNSUPPORTED")
 
     def test_p428_unusable_stage(self):
-        data = self.replay(new=(self.target, {"f": None}))["functions"]["f"]["compilerComparison"]
+        data = self.compare_dumps(new=(self.target, {"f": None}))["functions"]["f"]["compilerComparison"]
         self.assertIn("stage", data["inputToNew"]["reason"])
 
     def test_p429_unavailable_old_compiler(self):
-        row = self.replay(old=(dict(error="timeout", status="TOOL_ERROR"), {}))
+        row = self.compare_dumps(old=(dict(error="timeout", status="TOOL_ERROR"), {}))
         self.assertEqual(row["status"], "TOOL_ERROR")
         self.assertEqual(row["functions"]["f"]["compilerComparison"]["inputToNew"]["status"], "NO_GMIR_CHANGE")
 
     def test_p430_malformed_old_output(self):
-        row = self.replay(old=ValueError("bad dump"))
+        row = self.compare_dumps(old=ValueError("bad dump"))
         self.assertEqual(row["functions"]["f"]["compilerComparison"]["inputToNew"]["status"], "NO_GMIR_CHANGE")
         self.assertIn("bad dump", row["main"]["error"])
 
     def test_p431_collect_both_errors(self):
-        row = self.replay(old=(dict(error="A failure"), {}), new=(dict(error="B failure"), {}))
+        row = self.compare_dumps(old=(dict(error="A failure"), {}), new=(dict(error="B failure"), {}))
         self.assertIn("A failure", row["reason"])
         self.assertIn("B failure", row["reason"])
 
     def test_p432_conflicting_byte_order(self):
         dump = dict(self.target, layout="E"), {"f": self.body}
         with self.assertRaises(ValueError):
-            self.replay(old=dump, new=dump)
+            self.compare_dumps(old=dump, new=dump)
 
     def test_p433_conflicting_pointer_width(self):
         dump = dict(self.target, layout="e-p:32:32"), {"f": self.body}
         with self.assertRaises(ValueError):
-            self.replay(old=dump, new=dump)
+            self.compare_dumps(old=dump, new=dump)
 
     def test_p434_embedded_layout_disagreement(self):
         text = '--- |\n  target datalayout = "e-i64:64"\n...\n'
         with self.assertRaises(ValueError):
-            self.replay(source=text)
+            self.compare_dumps(source=text)
 
     def test_p435_bad_old_comparison(self):
         def compare(a, b):
             if b != self.body:
                 raise ValueError("unsupported old data")
             return dict(status="NO_GMIR_CHANGE")
-        row = self.replay(old=(self.target, {"f": ["bad"]}), check=compare)
+        row = self.compare_dumps(old=(self.target, {"f": ["bad"]}), check=compare)
         c = row["functions"]["f"]["compilerComparison"]
         self.assertEqual(c["inputToNew"]["status"], "NO_GMIR_CHANGE")
         self.assertEqual(c["inputToOld"]["status"], "UNSUPPORTED")
@@ -1169,3 +1169,161 @@ class TargetConsistency(unittest.TestCase):
     def test_p540_apple_version_conflict(self):
         self.pipeline("aarch64-apple-macosx13.0", "arm64-apple-macosx")
         self.rejects("aarch64-apple-macosx13.0", "arm64-apple-macosx14.0")
+
+
+class CompilerProducts(unittest.TestCase):
+    revision = "a" * 40
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.logs = self.root / "logs"
+        self.logs.mkdir()
+        self.binary = self.root / "trees" / self.revision / "AArch64" / "llc"
+        self.binary.parent.mkdir(parents=True)
+        self.enterContext(patch("compilers.CACHE", self.root))
+        self.enterContext(patch("compilers.sandbox", side_effect=lambda: ["box"]))
+        self.archive = self.enterContext(patch("compilers.git"))
+        self.cmake = self.enterContext(patch("compilers.subprocess.check_output", return_value="/usr/bin/cmake\n"))
+        self.payload = b"built"
+        self.export_error = False
+
+        def execute(argv, **opts):
+            if "cat" in argv:
+                if self.export_error:
+                    raise subprocess.CalledProcessError(1, argv)
+                opts["stdout"].write(self.payload)
+            return subprocess.CompletedProcess(argv, 0)
+        self.enterContext(patch("compilers.subprocess.run", side_effect=execute))
+
+    def build(self, **kwargs):
+        return live_ir.compilers.compiler(self.revision, "AArch64", self.logs, **kwargs)
+
+    def test_p541_truncated_cache(self):
+        self.binary.touch(mode=0o700)
+        self.assertEqual(self.build().read_bytes(), self.payload)
+        self.assertEqual(self.build(), self.binary)
+        self.archive.assert_called_once()
+
+    def test_p542_unusable_permissions(self):
+        self.binary.write_bytes(b"broken")
+        self.binary.chmod(0o600)
+        self.assertTrue(self.build().stat().st_mode & 0o100)
+
+    def test_p543_empty_export(self):
+        self.payload = b""
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.build()
+        self.assertFalse(self.binary.exists())
+
+    def test_p544_cache_directory_collision(self):
+        self.binary.mkdir()
+        with self.assertRaisesRegex(ValueError, "cache"):
+            self.build()
+        self.archive.assert_not_called()
+
+    def test_p545_assertion_log(self):
+        self.build()
+        self.build(assertions=True)
+        self.assertEqual(len(list(self.logs.glob("*.log"))), 2)
+
+    def test_p546_gtest_log(self):
+        self.build()
+        self.build(tests=True)
+        self.assertEqual(len(list(self.logs.glob("*.log"))), 2)
+
+    def test_p547_new_log_directory(self):
+        self.logs /= "run"
+        self.build()
+        self.assertEqual(len(list(self.logs.glob("*.log"))), 1)
+
+    def test_p548_export_diagnostic(self):
+        self.export_error = True
+        with self.assertRaisesRegex(ValueError, r"llc.*\.log"):
+            self.build()
+        self.assertFalse(self.binary.exists())
+
+    def test_p549_cmake_directory_discovery(self):
+        self.cmake.return_value = "/usr/bin\n"
+        with self.assertRaisesRegex(ValueError, "CMake"):
+            self.build()
+
+    def test_p550_cmake_diagnostic_before_path(self):
+        self.cmake.return_value = "CMake Warning: older configuration\n\n/usr/bin/cmake\n"
+        self.assertEqual(self.build().read_bytes(), self.payload)
+
+
+class ToolSelection(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tool = self.root / "llc"
+        self.tool.write_bytes(b"fixture")
+        self.tool.chmod(0o700)
+        self.debug = self.root / "debug"
+        self.debug.write_bytes(b"debug fixture")
+        self.debug.chmod(0o700)
+        self.targets = {"AArch64": self.entry(self.tool)}
+        self.report = dict(main="base", patchedTree="tip",
+                           _tools={"base": self.targets, "tip": self.targets})
+
+    def entry(self, path):
+        return dict(path=str(path), sha256=gisel.sha(path))
+
+    def pair(self, **kwargs):
+        return live_ir.builds(self.report, "AArch64", self.root, **kwargs)
+
+    def test_p551_tool_directory(self):
+        self.targets["AArch64"]["path"] = str(self.root)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            live_ir.trusted_tool(self.report, "base", "AArch64")
+
+    def test_p552_empty_manifest_binary(self):
+        self.tool.write_bytes(b"")
+        self.targets["AArch64"] = self.entry(self.tool)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.pair()
+
+    def test_p553_nonexecutable_manifest_binary(self):
+        self.tool.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "executable"):
+            self.pair()
+
+    def test_p554_attribute_failure_to_side(self):
+        self.report["_tools"]["tip"] = {"AArch64": dict(self.entry(self.tool), sha256="bad")}
+        with self.assertRaisesRegex(ValueError, "patchedTree.*hash mismatch"):
+            self.pair()
+
+    def test_p555_assertion_build_key(self):
+        self.targets["AArch64-assert"] = self.entry(self.debug)
+        self.assertEqual(self.pair(assertions=True)["main"]["path"], str(self.debug.resolve()))
+        self.assertEqual(self.pair()["main"]["path"], str(self.tool.resolve()))
+
+    def test_p556_missing_assertion_build(self):
+        with self.assertRaisesRegex(ValueError, "AArch64-assert"):
+            self.pair(assertions=True)
+
+    def test_p557_changed_tree(self):
+        self.pair()
+        self.report["patchedTree"] = "new"
+        self.report["_tools"]["new"] = {"AArch64": self.entry(self.debug)}
+        self.assertEqual(self.pair()["patchedTree"]["path"], str(self.debug.resolve()))
+
+    def test_p558_failed_old_revision(self):
+        self.report["main"] = "unavailable"
+        with self.assertRaises(ValueError):
+            self.pair()
+        self.report["main"] = "base"
+        self.assertEqual(self.pair()["main"]["revision"], "base")
+
+    def test_p559_identical_revisions(self):
+        self.report["main"] = "tip"
+        with patch.object(gisel, "sha", wraps=gisel.sha) as digest:
+            pair = self.pair()
+            self.assertEqual(pair["main"], pair["patchedTree"])
+            digest.assert_called_once()
+
+    def test_p560_cache_execution_mode(self):
+        self.pair()
+        del self.report["_tools"]
+        with patch("compilers.compiler", return_value=self.debug) as build:
+            self.assertFalse(self.pair()["main"].get("trustedLocal"))
+            self.assertTrue(build.called)

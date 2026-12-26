@@ -1056,7 +1056,9 @@ For local builds on a machine without bubblewrap, use
 `gmir verify --pr NUMBER ... --pr-tools tools.json` only with trusted binaries
 and trusted test inputs. The manifest maps each full comparison revision
 to a target such as `AArch64`, `RISCV`, `AMDGPU` or `GlobalISelTests`.
-Each target entry must give an absolute `path` and its `sha256`. A release
+Each target entry must give an absolute `path` to a nonempty executable
+file and its `sha256`. MIR comparisons requiring assertions use a separate
+`AArch64-assert` entry for each revision. A release
 build can additionally supply a `rules` object mapping a named combiner rule
 to the integer ID from that build's generated table. These tools run directly
 on the host. Hashes detect changes to listed binaries. The caller is responsible

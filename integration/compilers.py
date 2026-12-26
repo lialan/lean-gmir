@@ -33,10 +33,12 @@ def compiler(revision, target, directory, *, tests=False, assertions=False):
     executable = "unittests/CodeGen/GlobalISel/GlobalISelTests" if tests else "bin/llc"
     binary = CACHE/"trees"/revision/(target + ("-assert" if assertions else ""))/product
     box = sandbox()
-    if binary.is_file():
+    require(not binary.exists() or binary.is_file(), f"invalid compiler cache entry {binary}")
+    if binary.is_file() and binary.stat().st_size and os.access(binary, os.X_OK):
         return binary
     binary.parent.mkdir(parents=True, exist_ok=True)
-    log = directory/f"{revision}-{target}.log"
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory/f"{revision}-{binary.parent.name}-{product}.log"
     with tempfile.TemporaryDirectory(dir=binary.parent) as tmp, log.open("wb") as output:
         root = Path(tmp)
         work = root/"work"
@@ -46,8 +48,11 @@ def compiler(revision, target, directory, *, tests=False, assertions=False):
         # pip installs CMake outside /usr. Mount only the CMake distribution.
         script = root/"locate.cmake"
         script.write_text('message("${CMAKE_COMMAND}")\n')
-        cmake = Path(subprocess.check_output(["cmake", "-P", script], stderr=subprocess.STDOUT,
-                                            text=True).strip()).resolve()
+        lines = subprocess.check_output(["cmake", "-P", script], stderr=subprocess.STDOUT,
+                                        text=True).strip().splitlines()
+        paths = [Path(s) for s in lines if Path(s).is_absolute() and Path(s).name == "cmake"]
+        require(len(paths) == 1, "cannot locate CMake executable")
+        cmake = paths[0].resolve()
         if not cmake.is_relative_to("/usr"):
             require((cmake.parents[1]/"share").is_dir() and cmake.parent.name == "bin",
                     "cannot locate CMake distribution")
@@ -69,8 +74,12 @@ def compiler(revision, target, directory, *, tests=False, assertions=False):
             require(not result.returncode, f"LLVM build failed, see {log.name}")
         # Resolve any paths created by the build inside the sandbox too.
         with (root/"llc").open("wb") as out:
-            subprocess.run([*prefix, "--", "cat", "out/" + executable], stdout=out,
-                           stderr=output, check=True, timeout=60)
+            try:
+                subprocess.run([*prefix, "--", "cat", "out/" + executable], stdout=out,
+                               stderr=output, check=True, timeout=60)
+            except subprocess.SubprocessError as exc:
+                raise ValueError(f"cannot export {product}, see {log.name}") from exc
+            require(out.tell(), f"empty {product}, see {log.name}")
         (root/"llc").chmod(0o700)
         (root/"llc").replace(binary)
     return binary
