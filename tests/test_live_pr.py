@@ -250,6 +250,139 @@ class Frontend(unittest.TestCase):
         bad = dict(self.change(old, changed), additions=42)
         self.assertTrue(all(row["status"] == "UNSUPPORTED" for row in live_pr.analyze(bad, changed, None, {})))
 
+    def test_modified_check_directives(self):
+        other = MIR.split("\n", 1)[1].replace("identity", "other")
+        insert = "    ; CHECK-NEXT{LITERAL}: $w0 = COPY $w1\n"
+        literal = MIR.replace("    ; CHECK-NEXT: RET", insert + "    ; CHECK-NEXT: RET")
+        for new in (literal, MIR.replace("CHECK-LABEL:", "CHECK-LABEL{LITERAL}:"),
+                    MIR.replace("body: |", "# CHECK-NEXT{LITERAL}: $w0 = COPY $w1\nbody: |"),
+                    MIR.replace("CHECK: liveins", "CHECK{LITERAL}: liveins"),
+                    literal.replace("{LITERAL}", "{UNKNOWN}")):
+            for item in (FILE, self.change(MIR, new)):
+                run, = live_pr.analyze(item, new, None, {})
+                fn = run["functions"]["identity"]
+                self.assertEqual(fn["status"], "UNSUPPORTED")
+                self.assertIn("modifier", fn["reason"])
+                self.assertNotIn("obligation", fn)
+        mixed = literal + other.replace("i32 0", "i32 1")
+        run, = live_pr.analyze(self.change(MIR + other, mixed), mixed, None, {})
+        self.assertEqual(run["functions"]["identity"]["status"], "UNSUPPORTED")
+        self.assertIn("obligation", run["functions"]["other"])
+        restored, = live_pr.analyze(self.change(literal, MIR), MIR, None, {})
+        self.assertIn("obligation", restored["functions"]["identity"])
+        first = MIR.splitlines()[0]
+        both = first + " --check-prefixes CHECK,CHECK-B"
+        base = MIR.replace(first, first + "\n" + both)
+        changed = base.replace("    ; CHECK-NEXT: RET", insert.replace("CHECK-", "CHECK-B-") +
+                               "    ; CHECK-NEXT: RET")
+        inactive, active = live_pr.analyze(self.change(base, changed), changed, None, {})
+        self.assertIn("unaffected", inactive)
+        self.assertIn("modifier", active["functions"]["identity"]["reason"])
+        inactive, active = live_pr.analyze(FILE, changed, None, {})
+        self.assertIn("obligation", inactive["functions"]["identity"])
+        self.assertEqual(active["functions"]["identity"]["status"], "UNSUPPORTED")
+
+    def test_mir_document_boundaries(self):
+        command, body = MIR.split("\n", 1)
+        other = body.replace("identity", "other")
+        embedded = '--- | # module\n  define void @other() { ret void }\n... # end\n'
+        base = command + "\n" + embedded + body + other
+        expected, = live_pr.analyze(FILE, base, None, {})
+        for separator in ("--- # note", "---\t", "---  \t# comment"):
+            second = other.replace("---", separator).replace("body: |", "body: | # literal")
+            second = second.replace("name: other", "name: 'other' # note", 1).removesuffix("...\n")
+            new = command + "\n" + embedded + body.removesuffix("...\n") + second
+            run, = live_pr.analyze(FILE, new, None, {})
+            self.assertEqual(run["functions"], expected["functions"])
+            mixed = new.replace("i32 0", "i32 1")
+            self.assertEqual(list(live_pr.changed_functions(self.change(new, mixed), mixed)),
+                             ["identity", "other"])
+            removed = set()
+            head = new.removesuffix(second)
+            self.assertFalse(live_pr.changed_functions(self.change(new, head), head, removed=removed))
+            self.assertEqual(removed, {"other"})
+        self.assertEqual(gisel.functions(MIR.replace("---\n", ""), "dump"), gisel.functions(MIR, "dump"))
+        for bad in (MIR + body.replace("---", "--- # duplicate"),
+                    MIR.replace("---", "--- extra"), MIR.replace("...", "... extra"),
+                    MIR.replace("body: |", "body: >"), MIR.replace("  bb.0:", "bb.0:"),
+                    MIR.replace("    %x:", " %x:"), MIR.replace("name: identity", "name: 'bad", 1),
+                    MIR.replace("name: identity\n", "", 1), MIR.replace("body:", "body: |\nbody:"),
+                    MIR.replace("body:", "isSSA: true\nisSSA: false\nbody:")):
+            with self.subTest(bad=bad[:125]), self.assertRaises(ValueError):
+                gisel.functions(bad, "dump")
+        for flag in ("isSSA: false", "regBankSelected: true", "failedISel: true", "selected: true"):
+            late = MIR.replace("body:", flag + " # stage\nbody:")
+            self.assertIsNone(gisel.functions(late, "dump")["identity"])
+
+    def test_archived_true16_checks(self):
+        import lzma
+        fixture = Path(__file__).resolve().parents[1]/"docs/pre-isel/captures.json.xz"
+        path = "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-store-s16-true16.mir"
+        with lzma.open(fixture) as stream:
+            text = json.load(stream)["sources"][path]
+
+        def first_run(source):
+            return next(live_pr.analyze(dict(FILE, filename=path), source, None, {}))["functions"]
+
+        expected = first_run(text)
+        self.assertEqual(len(expected), 14)
+        name = "test_load_global_s16_from_s16"
+        self.assertIn("obligation", expected[name])
+        annotated = text.replace("---\nname: " + name, "--- # note\nname: " + name)
+        self.assertNotEqual(annotated, text)
+        original = "--check-prefixes=GFX11,GFX11-TRUE16"
+        for flags in (original, "--check-prefixes GFX11,GFX11-TRUE16",
+                      "--check-prefix=GFX11 --check-prefix=GFX11-TRUE16"):
+            with self.subTest(flags=flags):
+                self.assertEqual(first_run(annotated.replace(original, flags)), expected)
+
+    def test_named_type_selection(self):
+        first = 'define ptr @addr(ptr %x) {\n %y = getelementptr %Node, ptr %x, i64 0, i32 1\n ret ptr %y\n}\n'
+        second = 'define i32 @other() { ret i32 0 }\n'
+        types = '%Node = type { %"inner.type", i32 }\n%"inner.type" = type <{\n i32, [2 x i16] }>\n'
+        old = '; RUN: llc -global-isel %s\n' + types + first + second
+
+        def select(text, removed=None):
+            lines, fresh = live_pr.ir_selection(self.change(old, text), text, removed=removed)
+            self.assertFalse(fresh)
+            return list(live_ir.selected(live_ir.definitions(text), lines))
+
+        changed = old.replace("i32, [", "i64, [")
+        for text in (changed, changed.replace("ret i32 0", "ret i32 1"),
+                     old.replace(types, ""), old + "%T = type opaque\n"):
+            self.assertEqual(select(text), ["addr", "other"])
+        removed = set()
+        self.assertEqual(select(changed.replace(first, ""), removed), ["other"])
+        self.assertEqual(removed, {"addr"})
+        for text in (old.replace("i32, [", "i32, ; type edit?\n ["),
+                     old + '; %T = type i32\n', old + '!0 = !{!"%T = type i32"}\n'):
+            self.assertEqual(select(text), [])
+        self.assertEqual(select(old.replace("ret ptr %y", "ret ptr %x")), ["addr"])
+        with self.assertRaisesRegex(ValueError, "duplicate IR type"):
+            select(old + "%Node = type opaque\n")
+        with self.assertRaisesRegex(ValueError, "unbalanced IR type"):
+            select(old.replace("i16]", "i16}"))
+
+    def test_filecheck_prefix_arguments(self):
+        command = MIR.splitlines()[0].partition("RUN: ")[2]
+        baseline = None
+        for flag in ("--check-prefixes=CHECK,POST", "--check-prefixes 'CHECK,POST'",
+                     "--check-prefix=CHECK -check-prefix=POST", "-check-prefix CHECK --check-prefix POST",
+                     "--check-prefixes CHECK --check-prefix POST"):
+            run = command + " " + flag + " --allow-unused-prefixes"
+            self.assertEqual(live_pr.filecheck_prefixes(run), "CHECK,POST")
+            row, = live_pr.analyze(FILE, MIR.replace(command, run), None, {})
+            self.assertIn("obligation", row["functions"]["identity"])
+            if baseline is None:
+                baseline = row["functions"]
+            self.assertEqual(row["functions"], baseline)
+        for bad in ("--check-prefix", "--check-prefixes=", "--check-prefixes CHECK,",
+                    "--check-prefix CHECK --check-prefix=CHECK", "--check-prefixes CHECK,A --check-prefix A",
+                    "--check-prefix --bogus", "--check-prefix=CHECK %s", "--check-prefix 'CHECK",
+                    "--check-prefix=CHECK -DNAME=x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                live_pr.filecheck_prefixes(command + " " + bad)
+
     def test_shared_ir_attributes(self):
         first = 'define i64 @a() #0 { ret i64 1 }\n'
         second = '  define i64 @"b.c"(\n i64 %x) #0 { ret i64 %x }\n'
@@ -561,7 +694,7 @@ define void @"not emitted"() { ret void }
         missing, unaffected = rows(valid.replace("GPU-A-NEXT: $w0", "GPU-A-NOT: $w0"))
         self.assertEqual(missing["functions"]["identity"]["status"], "UNSUPPORTED")
         self.assertIn("unaffected", unaffected)
-        for flag in ("--check-prefix=ALT", "-DVCCRC=x", "--allow-unused-prefixes=1"):
+        for flag in ("--check-prefix=GPU-A", "-DVCCRC=x", "--allow-unused-prefixes=1"):
             with self.assertRaises(ValueError):
                 live_pr.pipeline(first.split("RUN: ")[1] + " " + flag)
         for broken in (text.replace("GPU-LABEL", "OTHER-LABEL"), text.replace("GPU-LABEL: name: identity", "GPU-LABEL: name: other"),
@@ -669,6 +802,77 @@ class BatchFailures(unittest.TestCase):
                         self.assertIn("changing PR", row["reason"])
                     else:
                         self.assertEqual(row["runs"][0]["functions"]["identity"]["status"], "UNKNOWN")
+
+    def test_blob_read_isolation(self):
+        import contextlib
+        import proof
+        import subprocess
+        from types import SimpleNamespace
+
+        same = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
+        path = FILE["filename"]
+        good = dict(FILE, filename=path.replace("identity", "sibling"))
+
+        def files(number, report):
+            report.update(pr=int(number), head=PR["head"]["sha"])
+            if number == "4":
+                raise ValueError("changing PR")
+            return [FILE, good] if number == failed else [good]
+
+        def applied(report, items, directory):
+            if report["pr"] == 5:
+                report.update(status="PATCH_CONFLICT", reason="conflict")
+                return []
+            report["patchedTree"] = "0"*40
+            return items
+
+        def read(command, kind, spec):
+            self.assertEqual((command, kind), ("cat-file", "blob"))
+            if spec.endswith(":" + path):
+                raise error
+            return same.encode()
+
+        for failed, error in (("1", OSError("unavailable")), ("2", subprocess.TimeoutExpired("git", 600)),
+                              ("3", subprocess.CalledProcessError(1, "git"))):
+            with (self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(live_pr, "fetch_lock", contextlib.nullcontext),
+                  patch.object(live_pr, "current_main", return_value="0"*40),
+                  patch.object(gisel, "pr_files", side_effect=files),
+                  patch.object(live_pr, "apply_patch", applied),
+                  patch.object(live_pr, "git", side_effect=read),
+                  patch.object(proof, "dependencies", return_value={}),
+                  patch.object(proof, "checker_digest", return_value="0"*64)):
+                args = SimpleNamespace(output=Path(tmp)/"report", pr=["1", "2", "3"],
+                                       command="verify", equiv=False, explain=False)
+                if failed == "2":
+                    args.pr.extend(["4", "5"])
+                result = live_pr.run(args)
+                self.assertEqual(result["status"], "TOOL_ERROR")
+                self.assertEqual(result["summary"]["verdict"], "TOOL_ERROR")
+                self.assertEqual(result["counts"]["NO_GMIR_CHANGE"], 3)
+                self.assertTrue((args.output/"run.json").is_file())
+                report = json.loads((args.output/"report.json").read_text())
+                row = report["prs"][int(failed) - 1]
+                self.assertEqual(row["counts"], {"TOOL_ERROR": 1, "NO_GMIR_CHANGE": 1})
+                self.assertEqual(row["runs"][1]["file"], good["filename"])
+                self.assertIn(dict(pr=int(failed), file=path, stage="cat-file", reason=str(error)),
+                              result["errors"])
+                if failed == "2":
+                    self.assertEqual(result["conflicts"][0]["pr"], 5)
+                    self.assertEqual(result["summary"]["errors"], 3)
+                else:
+                    self.assertEqual(result["summary"]["errors"], 1)
+
+    def test_output_errors_are_not_blob_errors(self):
+        def apply(report, files, directory):
+            report["patchedTree"] = "0"*40
+            return files
+
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(gisel, "pr_files", return_value=[FILE]),
+              patch.object(live_pr, "apply_patch", apply), patch.object(live_pr, "git", return_value=MIR.encode()),
+              patch.object(Path, "write_bytes", side_effect=OSError("disk full"))):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                live_pr.inspect("1", Path(tmp), None, "0"*40)
 
     def test_patch_failure_boundary(self):
         import subprocess

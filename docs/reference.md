@@ -1023,8 +1023,10 @@ and derives changed lines from those trees. It accepts multiple numbers
 and shares certificates for identical rewrites within a run.
 If a PR's metadata or patch cannot be retrieved consistently, the checker
 records a `TOOL_ERROR` with the PR number, stage and reason. It finishes
-the other PRs and exits with code 1. A failure to fetch the common main
-revision still stops the entire batch.
+the other PRs and exits with code 1. If Git cannot read a patched test
+file, the report includes its path and the `cat-file` stage. Processing
+continues with the remaining files and PRs, with the same nonzero exit.
+A failure to fetch the common main revision still stops the entire batch.
 No prior PR models, expected verdicts or manual replay are required.
 
 The CLI extracts obligations only from changed `.mir` and `.ll` files under
@@ -1045,8 +1047,12 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   without running lit. When every edit is a recognized check under another
   active prefix, a RUN appears as `unaffected` in the report and contributes
   no verdict or coverage unit. Shared prefixes still select every matching
-  RUN. It checks whether the expected MIR refines the
-  test input. This does not establish what LLVM emits. For MIPS32r2
+  RUN. FileCheck prefixes can use separate values, equals signs or repeated
+  options. An active directive with an unsupported modifier such as
+  `CHECK-NEXT{LITERAL}` makes its function `UNSUPPORTED`. A MIR body may
+  end at the next document, an explicit end marker or the end of the file.
+  The checker tests whether the expected MIR refines the test input.
+  This does not establish what LLVM emits. For MIPS32r2
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path
   excludes microMIPS, release 6 and halfword accesses.
@@ -1056,6 +1062,8 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   tracks multiline headers and quoted function names. Changes to shared
   attribute groups select the functions that reference them directly in
   their headers. Renumbering an otherwise identical group alone does not.
+  A changed named type selects all surviving definitions in the file
+  because other types and global objects can depend on its layout.
   See the [Linux prerequisites](install.md#live-llvm-prs). The cache under
   `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
   shallow bare LLVM repository and binaries keyed by revision and target.

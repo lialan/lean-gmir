@@ -58,14 +58,42 @@ def header(tokens, start):
     raise ValueError("incomplete IR function header")
 
 
+def named_types(words):
+    """Fingerprint top-level type declarations without comments or source positions."""
+    types = {}
+    for i, name in enumerate(words):
+        if not name.startswith("%") or words[i+1:i+3] != ["=", "type"]:
+            continue
+        key = name_of(name)
+        require(key not in types, "duplicate IR type " + name)
+        # A struct may contain packed structs, arrays, vectors and function
+        # types. Keep suffixes such as addrspace(N) and parameter lists too.
+        start = end = i + 3
+        stack = []
+        while end < len(words):
+            word = words[end]
+            if not stack and end > start and word not in ("addrspace", "(", "*"):
+                break
+            if word in OPEN:
+                stack.append(CLOSE[OPEN.index(word)])
+            elif word in CLOSE:
+                require(stack and stack.pop() == word, "unbalanced IR type")
+            end += 1
+        require(not stack and end > start, "incomplete IR type")
+        types[key] = tuple(words[start:end])
+    return types
+
+
 def module_index(text):
-    """Return definition spans and the source with direct header groups resolved."""
+    """Index definitions, resolved header references and module-level types."""
     text = gisel.yaml_breaks(text)
     lines = text.split("\n")
     tokens = source_tokens(text)
     result, groups, references = {}, {}, {}
+    top_level = []
     end = 0
     for word, start, pos in tokens:
+        top_level.append(word)
         if word == "attributes":
             key, equal, brace = (next(tokens, ("",))[0] for _ in range(3))
             require(key.startswith("#") and equal == "=" and brace == "{", "invalid IR attribute group")
@@ -105,7 +133,7 @@ def module_index(text):
             parts.extend((body[last:at], groups[key]))
             last = at + len(key)
         resolved[name] = (*parts, body[last:])
-    return result, resolved
+    return result, resolved, named_types(top_level)
 
 
 def definitions(text):

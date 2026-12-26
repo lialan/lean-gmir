@@ -1,5 +1,6 @@
 """Compare GlobalISel snapshots across builds or pass boundaries."""
 from collections import Counter
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -273,18 +274,87 @@ def staged(lines, function, cut):
     return (lines, int(flags["legalized"]) + int(flags["regBankSelected"])) if lines else None
 
 
-def functions(text, cut, *, forward=False, banked=False):
-    result = {}
-    for doc in re.split(r"^--- *\n", yaml_breaks(text), flags=re.M)[1:]:
-        name = re.search(r"^name: +(.+?) *$", doc, re.M)
-        if not name:
+@dataclass
+class MIRDocument:
+    # Old lines retain head coordinates (None for deleted lines).
+    start: int | None
+    name: str | None = None
+    flags: dict = field(default_factory=dict)
+    rows: list = field(default_factory=list)
+    body: list | None = None
+
+
+def mir_documents(rows):
+    """Scan the restricted MIR YAML stream, keeping embedded IR out of function bodies."""
+    doc = MIRDocument(0)  # The first mapping can have an implicit start.
+    seen = set()
+    in_body = False
+    indent = None
+    for pos, line in rows:
+        if line.startswith(("---", "...")):
+            marker = re.fullmatch(r"(---|\.\.\.)([ \t]+\|)?(?:[ \t]+(?:#.*)?)?", line)
+            require(marker and not (marker[1] == "..." and marker[2]), "invalid MIR document marker")
+            if doc is not None:
+                require(doc.body is None or doc.name, "missing MachineFunction name")
+                if doc.name:
+                    yield doc
+            doc = MIRDocument(pos) if marker[1] == "---" and not marker[2] else None
+            in_body = False
+            indent = None
             continue
-        require(name[1] not in result, "duplicate MachineFunction")
-        flags = dict(re.findall(r"^(\w+): +(true|false) *$", doc, re.M))
-        body = re.search(r"^body: *\|\n(.*?)^\.\.\.", doc, re.M | re.S)
-        lines = [s.strip() for s in body[1].splitlines() if s.strip()] if body else []
+        if doc is None:
+            require(not line.startswith(("name:", "body:")), "missing MIR document marker")
+            continue
+        doc.rows.append((pos, line))
+        if not line.strip():
+            continue
+        if in_body:
+            if line.startswith(" "):
+                spaces = len(line) - len(line.lstrip(" "))
+                if indent is None:
+                    indent = spaces
+                require(spaces >= indent, "invalid MIR body indentation")
+                doc.body.append((pos, line))
+                continue
+            require(line.startswith("#") or re.match(r"\w+:", line), "invalid MIR body indentation")
+            in_body = False
+        m = re.fullmatch(r"(name|body|isSSA|failedISel|selected|legalized|regBankSelected):[ \t]*(.*)", line)
+        if not m:
+            continue
+        key, raw = m.groups()
+        value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip()
+        if key == "name":
+            if quoted := re.fullmatch(r"""(['"])([\w.$-]+)\1""", value):
+                value = quoted[2]
+            require(value and not value.startswith(("#", "'", '"')), "ambiguous MIR name")
+            require(doc.name is None and value not in seen, "duplicate MachineFunction")
+            doc.name = value
+            seen.add(value)
+        elif key == "body":
+            require(doc.body is None and value == "|", "expected a single literal MIR body")
+            doc.body = []
+            in_body = True
+        else:
+            require(key not in doc.flags and value in ("true", "false"), "invalid MIR flag " + key)
+            doc.flags[key] = value
+    if doc is not None:
+        require(doc.body is None or doc.name, "missing MachineFunction name")
+        if doc.name:
+            yield doc
+
+
+def functions(text, cut, *, forward=False, banked=False):
+    docs = mir_documents(enumerate(yaml_breaks(text).split("\n"), 1))
+    return machine_functions(docs, cut, forward=forward, banked=banked)
+
+
+def machine_functions(docs, cut, *, forward=False, banked=False):
+    result = {}
+    for doc in docs:
+        flags = doc.flags
+        lines = [line.strip() for _, line in doc.body or []]
         if forward:
-            result[name[1]] = staged(lines, dict(properties=flags), cut)
+            result[doc.name] = staged(lines, dict(properties=flags), cut)
         else:
             expected = dict(failedISel="false", selected="false", regBankSelected="false",
                             legalized="false" if cut in ("ir-translator", "legalizer") else "true")
@@ -297,7 +367,7 @@ def functions(text, cut, *, forward=False, banked=False):
                 expected.update(legalized="true", regBankSelected="true")
             valid = all(flags.get(k, "false" if cut == "dump" else None) == v
                         for k, v in expected.items()) and flags.get("isSSA") != "false"
-            result[name[1]] = lines if valid and lines else None
+            result[doc.name] = lines if valid and lines else None
     return result
 
 

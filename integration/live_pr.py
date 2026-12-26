@@ -92,8 +92,8 @@ def ir_selection(item, text, *, removed=None):
     added, _, old = file_changes(item, text)
     before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
-    current, resolved = live_ir.module_index(text)
-    previous, prior = live_ir.module_index(before)
+    current, resolved, types = live_ir.module_index(text)
+    previous, prior, old_types = live_ir.module_index(before)
     for name, (span, body) in previous.items():
         if name not in current:
             if removed is not None and not deleted.isdisjoint(span):
@@ -105,6 +105,10 @@ def ir_selection(item, text, *, removed=None):
             added.difference_update(new_span)
         elif not deleted.isdisjoint(span) or prior.get(name) != resolved.get(name):
             added.add(new_span.start)
+    if types != old_types:
+        # Layout changes can propagate through other types and global objects.
+        # Revisit all surviving definitions, even on otherwise unchanged RUNs.
+        added.update(span.start for span, _ in current.values())
     return added, new_commands(text, before, mir=False)
 
 
@@ -114,44 +118,47 @@ def changed_lines(item, text, *, removed=None):
     return None if fresh else lines
 
 
-def changed_documents(lines, changed, directive):
+def changed_documents(docs, changed, directive):
     """Track document starts in head coordinates, including across a name change."""
-    active = touched = False
-    for pos, line in lines:
-        if re.match(r"^(?:---|\.\.\.)(?:\s|$)", line):
-            if active and name and touched:
-                yield start, name
-            active = bool(re.fullmatch(r"--- *", line))
-            start, name, touched = pos, None, False
-        elif active:
-            if m := re.fullmatch(r"name: +(.+?) *", line):
-                name = m[1]
+    for doc in docs:
+        for pos, line in doc.rows:
             content = line.strip()
             if pos in changed and content and (
                     not content.startswith(("#", ";")) or directive.match(content)):
-                touched = True
-    if active and name and touched:
-        yield start, name
+                yield doc.start, doc.name
+                break
 
 
 def filecheck_prefixes(run):
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
-    flags = [s for s in tail[1:] if s != "%s"]
-    unused = [s for s in flags if s in ("-allow-unused-prefixes", "--allow-unused-prefixes")]
-    require(len(unused) <= 1, "duplicate allow-unused-prefixes")
-    if unused:
-        flags.remove(unused[0])
-    if not flags:
-        return "CHECK"
-    m = re.fullmatch(r"--?check-prefix(es)?=([\w-]+(?:,[\w-]+)*)", flags[0])
-    require(len(flags) == 1 and m and (m[1] or "," not in m[2]), "invalid check prefixes")
-    prefixes = m[2].split(",")
+    flags = iter(tail[1:])
+    prefixes, unused = [], False
+    for flag in flags:
+        if flag == "%s":
+            continue
+        if flag in ("-allow-unused-prefixes", "--allow-unused-prefixes"):
+            require(not unused, "duplicate allow-unused-prefixes")
+            unused = True
+            continue
+        key, sep, value = flag.partition("=")
+        option = re.fullmatch(r"--?check-prefix(es)?", key)
+        require(option, "invalid check prefixes")
+        if not sep:
+            value = next(flags, "")
+            require(not value.startswith("-"), "invalid check prefixes")
+        require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value) and (option[1] or "," not in value),
+                "invalid check prefixes")
+        prefixes.extend(value.split(","))
     require(len(set(prefixes)) == len(prefixes), "duplicate check prefix")
-    return m[2]
+    return ",".join(prefixes) or "CHECK"
 
 
-DIRECTIVE = r"(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?:"
+def check_directive(prefixes):
+    # Keep modifiers visible even when we cannot interpret their patterns.
+    names = "|".join(map(re.escape, sorted(prefixes, key=len, reverse=True)))
+    return re.compile(r"[;#]\s*(?:" + names + r")(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?"
+                      r"(\{[^:]*\})?:\s*(.*)")
 
 
 def check_prefixes(text):
@@ -165,18 +172,21 @@ def check_prefixes(text):
     return prefixes
 
 
-def changed_functions(item, text, *, banked=False, removed=None, prefix=None, command=None):
-    functions = gisel.functions(text, "dump", banked=banked)
+def changed_functions(item, text, *, banked=False, removed=None, prefix=None, command=None, docs=None):
+    if docs is None:
+        docs = list(gisel.mir_documents(enumerate(gisel.yaml_breaks(text).split("\n"), 1)))
+    functions = gisel.machine_functions(docs, "dump", banked=banked)
     if item["status"] == "added":
         return functions
-    added, lines, old = file_changes(item, text)
+    added, _, old = file_changes(item, text)
+    prior = list(gisel.mir_documents(old))
     prefixes = prefix.split(",") if prefix else check_prefixes(text)
-    directive = re.compile(r"[;#]\s*(?:" + "|".join(map(re.escape, prefixes)) + ")" + DIRECTIVE)
-    current = dict(changed_documents(enumerate(lines, 1), added, directive))
+    directive = check_directive(prefixes)
+    current = dict(changed_documents(docs, added, directive))
     selected = set(current.values())
     before = "\n".join(line for _, line in old)
-    previous = gisel.functions(before, "dump", banked=banked)
-    for start, name in changed_documents(old, {None}, directive):
+    previous = gisel.machine_functions(prior, "dump", banked=banked)
+    for start, name in changed_documents(prior, {None}, directive):
         # A deleted line belongs to its original document, never to the next line.
         if name in functions:
             selected.add(name)
@@ -213,11 +223,14 @@ def expected(lines, prefix, name):
         require(key in regs, "unknown capture")
         return regs[key]
 
-    # CHECK and CHECK-POST can both be active. Ignore other prefixes such as
-    # CHECK-PRE, but keep unsupported FileCheck directives visible to the parser.
-    prefixes = "|".join(map(re.escape, sorted(prefix.split(","), key=len, reverse=True)))
-    pattern = re.compile(r";\s*(?:" + prefixes + ")" + DIRECTIVE + r"\s*(.*)")
-    checks = [m.groups() for line in lines if (m := pattern.fullmatch(line))]
+    pattern = check_directive(prefix.split(","))
+    checks = []
+    for line in lines:
+        if m := pattern.fullmatch(line):
+            kind, modifier, value = m.groups()
+            if modifier:
+                raise ValueError("unsupported FileCheck modifier " + modifier)
+            checks.append((kind, value))
     require(len(checks) >= 2 and checks[0] == ("-LABEL", "name: " + name),
             "missing MIR CHECK label")
     result = []
@@ -375,37 +388,46 @@ def only_check_edits(item, text, commands):
             continue  # This RUN keeps its own diagnostic.
     if not prefixes:
         return False
-    directive = re.compile(r";\s*(?:" + "|".join(map(re.escape, prefixes)) + ")" + DIRECTIVE)
+    directive = check_directive(prefixes)
     added, lines, old = file_changes(item, text)
-    found = False
+    total = len(added) + sum(pos is None for pos, _ in old)
+    matched = 0
     for source, changed in ((enumerate(lines, 1), added), (old, {None})):
-        document = named = body = False
-        for pos, line in source:
-            if re.match(r"^(?:---|\.\.\.)(?:\s|$)", line):
-                document = bool(re.fullmatch(r"--- *", line))
-                named = body = False
-            elif document and re.fullmatch(r"name: +.+", line):
-                named = True
-            elif line and not line[0].isspace():
-                body = named and bool(re.fullmatch(r"body: *\|", line))
-            if pos in changed:
-                if not body or not directive.match(line.lstrip()):
-                    return False
-                found = True
-    return found
+        for doc in gisel.mir_documents(source):
+            matched += sum(1 for pos, line in doc.body or [] if pos in changed and directive.match(line.lstrip()))
+    return total > 0 and matched == total
+
+
+def modified_checks(source, docs, prefix):
+    """FileCheck also sees YAML comments outside the literal body."""
+    pattern = check_directive(prefix.split(","))
+    modifiers = {i: m[2] for i, line in enumerate(source, 1)
+                 if "}:" in line and (m := pattern.match(line.lstrip())) and m[2]}
+    unsupported = {}
+    if modifiers:
+        for doc in docs:
+            for pos, _ in doc.rows:
+                if pos in modifiers:
+                    unsupported[doc.name] = modifiers.pop(pos)
+        require(not modifiers, "FileCheck modifier outside a MachineFunction")
+    return unsupported
 
 
 def analyze(item, text, directory, cache):
     commands = list(gisel.runs(text, mir=True, filecheck=True))
     require(commands, "no MIR pass RUN")
-    checks_only = None
+    checks_only = docs = None
+    source = gisel.yaml_breaks(text).split("\n")
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
         try:
             prefix, triple, layout, banked = pipeline(command, text)
+            if docs is None:
+                docs = list(gisel.mir_documents(enumerate(source, 1)))
+            unsupported = modified_checks(source, docs, prefix)
             removed = set()
             functions = changed_functions(item, text, banked=banked, removed=removed,
-                                          prefix=prefix, command=command)
+                                          prefix=prefix, command=command, docs=docs)
             if functions is None:
                 continue
             if not functions and not removed:
@@ -423,6 +445,8 @@ def analyze(item, text, directory, cache):
             continue
         for name, lines in functions.items():
             try:
+                if name in unsupported:
+                    raise ValueError("unsupported FileCheck modifier " + unsupported[name])
                 arch = triple.partition("-")[0]
                 sliced = banked
                 if banked and arch in ("aarch64", "arm64") and any(":fpr(" in s for s in lines or []):
@@ -542,7 +566,12 @@ def inspect(number, directory, batch, main):
             continue
         try:
             require(item["status"] != "removed", "file removed")
-            raw = git("cat-file", "blob", report["patchedTree"] + ":" + path)
+            try:
+                raw = git("cat-file", "blob", report["patchedTree"] + ":" + path)
+            except (OSError, subprocess.SubprocessError) as exc:
+                report["runs"].append(dict(pr=int(number), file=path, status="TOOL_ERROR",
+                                           stage="cat-file", reason=str(exc)))
+                continue
             saved = hashlib.sha256(raw).hexdigest() + ".input." + path.rsplit(".", 1)[1]
             (directory/saved).write_bytes(raw)
             text = raw.decode()
@@ -652,6 +681,8 @@ def run(args):
     if conflicts:
         result.update(status="PATCH_CONFLICT", conflicts=conflicts)
     errors = [{k: r[k] for k in ("pr", "stage", "reason")} for r in reports if r.get("status") == "TOOL_ERROR"]
+    errors.extend({k: run[k] for k in ("pr", "file", "stage", "reason")}
+                  for r in reports for run in r["runs"] if run.get("stage") == "cat-file")
     if errors:
         result.update(status="TOOL_ERROR", errors=errors)
     return result
