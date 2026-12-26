@@ -72,7 +72,9 @@ NOT RUN denotes an unexecuted check. A missing CI result earns no acceptance cre
 * **Expanded C fails.** [Obligation results](limitations.md#expanded-opcode-obligations)
   cover 16 opcodes, 26 triplets and four companions. The first missed duty
   is G1-R at K=6107. Of the 43 duties outside the original CI check,
-  12 meet their frozen outcomes and 31 fail. Require
+  12 meet their frozen outcomes and 31 fail. [By opcode](limitations.md#which-opcode-obligations-ci-enforces),
+  nine have a real pass proof and eight meet every assigned outcome.
+  SMIN3 has both real proofs but lacks both required refutations. Require
   the full list, the specified refusal levels, both operand extension facts,
   [separate MAD sum and carry checks](limitations.md#which-target-result-reaches-the-return),
   and a real pass proof for every opcode. The

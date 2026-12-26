@@ -631,6 +631,52 @@ real pass proof. None of the added prelegalizer positives proves.
 K=6152–6153 remain UNKNOWN for the two missed byte folds.
 Complete tamper, cache, cross-region and multi-output controls remain necessary.
 
+### Which opcode obligations CI enforces
+
+Both merged tables give the following results. Group by the opcode assigned
+in [cases.json](../gfx1250/cases.json), even when a mutant substitutes another
+operation. The [metrics table](metrics-H.tsv) counts each function pair once
+per distinct target opcode on either side. The first four columns of fractions partition the 82
+duties. The last column overlaps them and counts only positive pairs produced
+by running the assigned pass on the same input. All names omit `G_AMDGPU_`.
+
+| Assigned opcode | Core P | Core R | Core B | Companion | Real pass P |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FFBH_U32 | 2/2 | 2/2 | 2/2 | — | 2/2 |
+| FFBL_B32 | 2/2 | 2/2 | 2/2 | — | 2/2 |
+| CVT_F32_UBYTE0 | 1/1 | 1/1 | 1/1 | — | 1/1 |
+| CVT_F32_UBYTE1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
+| CVT_F32_UBYTE2 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
+| CVT_F32_UBYTE3 | 1/1 | 1/1 | 1/1 | 1/1 | 2/2 |
+| SMED3 | 2/2 | 2/2 | 2/2 | — | 2/2 |
+| UMED3 | 2/2 | 2/2 | 2/2 | — | 2/2 |
+| SMIN3 | 2/2 | 0/2 | 2/2 | — | 2/2 |
+| SMAX3 | 0/2 | 2/2 | 1/2 | — | 0/2 |
+| UMIN3 | 0/2 | 2/2 | 1/2 | — | 0/2 |
+| UMAX3 | 0/2 | 0/2 | 1/2 | — | 0/2 |
+| CVT_PK_I16_I32 | 0/2 | 0/2 | 1/2 | — | 0/1 |
+| S_MUL_U64_U32 | 0/1 | 0/1 | 0/1 | — | 0/1 |
+| S_MUL_I64_I32 | 0/1 | 0/1 | 0/1 | — | 0/1 |
+| MAD_U64_U32 | 0/2 | 0/2 | 0/2 | 0/1 | 0/1 |
+| Total | 14/26 | 16/26 | 18/26 | 3/4 | 15/25 |
+
+The [collector](benchmark.py#L232-L267) requires the first eight rows.
+The [matrix](../../tests/test_gfx1250.py#L210-L220) checks refusals and
+expects UNSUPPORTED for core cases whose target operation lacks a model.
+That includes 22 cases requiring a decision for release. For example, at
+K=6107 the G1-R mutant replaces SMIN3 with UMIN3. Its refusal satisfies
+that matrix condition while missing the required function refutation.
+The separate `wide-P` companion brings the missing decision count to 23.
+
+The [reader test](../../tests/test_preisel.py#L127-L148) assumes a single
+target instruction per core positive. Ten positive duties in the addendum
+need more than one. G1–G8 each return two results from separate instructions.
+H2-P uses both packed conversion and median. The three MADs in `wide-P`
+share an opcode but have distinct definitions. Check every occurrence
+and result before deduplicating operation names for the extension dependency.
+The [offline counts](report-H.md#regenerate-the-two-tables) cannot enforce
+these duties in CI or recover missing proof evidence.
+
 ### Which target result reaches the return
 
 The [offline ledger check](report-H.md#assemble-the-release-ledger) binds

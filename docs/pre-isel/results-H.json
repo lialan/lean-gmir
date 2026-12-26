@@ -1436,6 +1436,13 @@
     },
     "observed": {
       "outsideOriginalCICheck": {"PASS": 12, "FAIL": 31},
+      "opcodesMeetingAllAssignedOutcomes": 8,
+      "realPassPairs": 25,
+      "realPassPairsProved": 15,
+      "coreDecisionsBlockedByUnmodeledTarget": 22,
+      "positivesWithMultipleTargetInstructions": [
+        "G1-P", "G2-P", "G3-P", "G4-P", "G5-P", "G6-P", "G7-P", "G8-P", "H2-P", "wide-P"
+      ],
       "coreVerdicts": {
         "PROVED": 14,
         "REFUTED": 16,

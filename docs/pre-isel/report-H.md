@@ -312,7 +312,8 @@ It counts [frozen verdicts](limitations.md#decisions-with-and-without-a-frozen-e
 and named assumptions of every function decision and checks that
 each metric has the same population, group and denominator in the two tables.
 It checks the population fractions in [acceptance](acceptance.md#decisions-and-thresholds)
-and the [opcode duties by pass](limitations.md#expanded-opcode-obligations) against both runs.
+and the opcode duties by [pass](limitations.md#expanded-opcode-obligations)
+and [assigned opcode](limitations.md#which-opcode-obligations-ci-enforces) against both runs.
 It also counts the [combined deficit](limitations.md#combined-effect-on-the-four-targets)
 and checks which missing target models occur in the undecided opcode cases.
 It reconstructs both single-function load comparisons, checks the source hashes
@@ -755,6 +756,38 @@ for stage, counts in by_pass.items():
     columns.append(f"{sum(n for (_, ok), n in counts.items() if ok)}/{counts.total()}")
     assert "| " + " | ".join([stage, *columns]) + " |" in (p.HERE / "limitations.md").read_text()
 batch = record["expandedOpcodeBatch"]
+observed = batch["observed"]
+by_opcode = defaultdict(Counter)
+multiple = []
+for pair in cases:
+    name = pair["id"]
+    ok = duties[name] == "PASS"
+    counts = by_opcode[pair["opcode"]]
+    counts[name[-1] if pair in b.OPCODES["cases"] else "companion", ok] += 1
+    if pair["expected"] == "PROVED":
+        ops = pair["operations"]
+        if len(ops) > 1:
+            multiple.append(name)
+        left, right = [b.OPCODES["snapshots"][pair[s]] for s in p.SIDES]
+        if right["runPass"] != "none":
+            assert left["inputSHA256"] == right["inputSHA256"]
+            assert [left["runPass"], right["runPass"]] == ["none", pair["stage"]]
+            assert pair["opcode"] in {op["opcode"] for op in ops}
+            counts["real", ok] += 1
+assert multiple == observed["positivesWithMultipleTargetInstructions"]
+assert len(by_opcode) == batch["required"]["operations"]
+assert sum(all(ok for _, ok in c) for c in by_opcode.values()) == observed["opcodesMeetingAllAssignedOutcomes"]
+total = sum(by_opcode.values(), Counter())
+assert total["real", True] == observed["realPassPairsProved"] == sum(map(len, real.values()))
+assert total["real", True] + total["real", False] == observed["realPassPairs"]
+lines = (p.HERE / "limitations.md").read_text().splitlines()
+for op, counts in (by_opcode | {"Total": total}).items():
+    cells = [op.removeprefix("G_AMDGPU_")]
+    for kind in ("P", "R", "B", "companion", "real"):
+        met = counts[kind, True]
+        n = met + counts[kind, False]
+        cells.append(f"{met}/{n}" if n else "—")
+    assert "| " + " | ".join(cells) + " |" in lines, op
 assert len(b.OPCODES["companions"]) == batch["required"]["companions"]
 original = {name for _, name in b.PACKAGE_C}
 assert len(original) == 39 and all(duties[name] == "PASS" for name in original)
@@ -803,6 +836,10 @@ for r in misses:
     assert r["firstBlocker"] == f"target-model: {op}: {families.target_operation(op).gap}"
     by_model[op].append(r["origin"])
 assert by_model == batch["missingDecisionsByTargetModel"]
+blocked = [c["id"] for c in b.OPCODES["cases"] if not c["refusal"]
+           and any(not families.target_operation(op["opcode"]).lean for op in c["operations"])]
+assert len(blocked) == observed["coreDecisionsBlockedByUnmodeledTarget"]
+assert blocked == [name for name in batch["missingDecisions"] if pairs[name] in b.OPCODES["cases"]]
 assert sum(all(duties[f"{k}-{s}"] == "PASS" for s in "PRB") for k in core) == batch["observed"]["completeTriplets"]
 assert real == batch["realPassProofs"] and len({x["opcode"] for x in cases}) == 16
 assert [r["origin"] for r in after if r["population"] in ("opcode-cases", "opcode-companions")
