@@ -304,3 +304,120 @@ class CheckOptions(unittest.TestCase):
         self.assertEqual(result["functions"]["identity"]["status"], "NO_GMIR_CHANGE")
         for value in ("%check1", "{{.*}}", "w0,w1", "[[A]]"):
             self.assertEqual(self.run_check("-DREG=" + value, text)["status"], "UNSUPPORTED")
+
+
+class UnitEvidence(unittest.TestCase):
+    from tests.test_pr_pipeline import GTests
+    basic, path, ok = GTests.basic, GTests.path, GTests.ok
+    setUp, inspect, passes = GTests.setUp, GTests.inspect, GTests.passes
+
+    def test_p1095_cpp_bom(self):
+        self.passes("\ufeff" + self.basic)
+
+    def test_p1096_alternative_macro(self):
+        self.passes(self.basic.replace("TEST_F", "GTEST_TEST"))
+
+    def test_p1097_namespace_block(self):
+        self.passes("namespace { " + self.basic + "}\n")
+
+    def test_p1098_same_line_declarations(self):
+        text = "TEST(A, First) {} " + self.basic
+        self.passes(text, text.replace("  EXPECT", "  ASSERT"))
+
+    def test_p1099_spliced_identifier(self):
+        self.passes(self.basic.replace("TEST_F", "TEST_\\\nF"))
+
+    def test_p1100_spliced_comment(self):
+        self.assertFalse(self.inspect("// example \\\n" + self.basic))
+
+    def test_p1101_deferred_macro(self):
+        self.assertFalse(self.inspect("#define MAKE(A,B) \\\n  TEST_F(A, B) {}\n"))
+
+    def test_p1102_inactive_preprocessor(self):
+        self.assertFalse(self.inspect("#if 0\n" + self.basic + "#endif\n"))
+        self.passes("#if 0\n" + self.basic.replace("A, B", "A, C") + "#else\n" + self.basic + "#endif\n")
+
+    def test_p1103_token_after_directive(self):
+        self.assertFalse(self.inspect("#if 1\nint dummy;\n#else\n" + self.basic + "#endif\n"))
+
+    def test_p1104_digit_separator(self):
+        text = self.basic.replace("  EXPECT", "  int x = 1'000; if (x) { int y = 2'000; }\n  EXPECT")
+        self.passes(text, text.replace("  EXPECT", "  ASSERT"))
+
+    def test_p1105_renamed_unit_extension(self):
+        for ext in (".cc", ".cxx"):
+            self.passes(self.basic, path=self.path.replace(".cpp", ext))
+
+    def test_p1106_included_unit_case(self):
+        self.passes(self.basic, path=self.path.replace(".cpp", ".inc"))
+
+    def test_p1107_invalid_suite_token(self):
+        self.assertFalse(self.inspect(self.basic.replace("(A,", "(12A,")))
+
+    def test_p1108_patch_only_comments(self):
+        report = dict(pr=1, patchedTree="rev", _tools={}, runs=[])
+        item = dict(filename=self.path, patch="+/*\n+TEST(A, B) {}\n+*/")
+        self.assertFalse(live_checks.unit_tests(item, report, self.root))
+        self.proc.assert_not_called()
+
+    def test_p1109_duplicate_case_definition(self):
+        row, = self.inspect(self.basic * 2)
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        self.proc.assert_not_called()
+
+    def test_p1110_long_case_log(self):
+        name = "LongName" * 32
+        self.proc.return_value = subprocess.CompletedProcess([], 0, self.ok.replace(b"A.B", b"A." + name.encode()), b"")
+        row, = self.inspect(self.basic.replace("A, B", "A, " + name))
+        self.assertEqual(row["regression"], "PASSED")
+        self.assertTrue((self.root / row["log"]).is_file())
+
+    def test_p1111_timeout_partial_log(self):
+        self.proc.side_effect = subprocess.TimeoutExpired("gtest", 90, output=b"started", stderr=b"warning")
+        row, = self.inspect(self.basic)
+        self.assertEqual(row["status"], "TOOL_ERROR")
+        self.assertEqual((self.root / row["log"]).read_bytes(), b"startedwarning")
+
+    def test_p1112_signal(self):
+        self.proc.return_value = subprocess.CompletedProcess([], -6, b"", b"aborted")
+        row, = self.inspect(self.basic)
+        self.assertIn("signal 6", row["reason"])
+
+    def test_p1113_failing_exit(self):
+        self.proc.return_value = subprocess.CompletedProcess([], 2, self.ok, b"")
+        row, = self.inspect(self.basic)
+        self.assertEqual(row["exit"], 2)
+        self.assertNotIn("regression", row)
+
+    def test_p1114_nonterminal_success(self):
+        self.proc.return_value = subprocess.CompletedProcess([], 0, self.ok.replace(b" (0 ms)", b" no match"), b"")
+        row, = self.inspect(self.basic)
+        self.assertEqual(row["status"], "TOOL_ERROR")
+
+    def test_p1115_missing_execution_end(self):
+        self.proc.return_value = subprocess.CompletedProcess([], 0, self.ok + b"[ RUN      ]\n", b"")
+        row, = self.inspect(self.basic)
+        self.assertEqual(row["status"], "TOOL_ERROR")
+
+    def test_p1116_gtest_log_digest(self):
+        row, = self.inspect(self.basic)
+        self.assertEqual(row["logSHA256"], gisel.sha(self.root / row["log"]))
+
+    def backend(self, suite, expected):
+        item = dict(filename=self.path, patch=f"+TEST_F({suite}, B) {{")
+        report = dict(pr=1, patchedTree="a"*40, runs=[])
+        with patch("compilers.sandbox", return_value=[]), patch("compilers.compiler", return_value=Path(__file__)) as build:
+            live_checks.unit_tests(item, report, self.root)
+        self.assertEqual(build.call_args.args[1], expected)
+
+    def test_p1117_riscv_fixture(self):
+        self.backend("RISCVGISelMITest", "RISCV")
+
+    def test_p1118_x86_fixture(self):
+        self.backend("X86GISelMITest", "X86")
+
+    def test_p1119_arm_fixture(self):
+        self.backend("ARMGISelMITest", "ARM")
+
+    def test_p1120_mips_fixture(self):
+        self.backend("MipsGISelMITest", "Mips")

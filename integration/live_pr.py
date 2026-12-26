@@ -894,7 +894,7 @@ def patch_changes(diff, main, tree, actual):
     for path in actual:
         data = git(*diff, main, tree, "--", ":(literal)" + path)
         source = path.startswith(("llvm/test/CodeGen/", "llvm/unittests/CodeGen/GlobalISel/"))
-        raw = data.decode(errors="strict" if source and path.endswith((".ll", ".mir", ".cpp")) else "replace")
+        raw = data.decode(errors="strict" if source and path.endswith((".ll", ".mir", ".cpp", ".cc", ".cxx", ".inc")) else "replace")
         require(raw, "missing change after application")
         # Git emits a deletion followed by an addition on a file type change.
         if "\ndiff --git " in raw:
@@ -937,7 +937,7 @@ def inspect(number, directory, batch, main, *, tools=None):
     report["skipped"] = []
     for item in files:
         path = item["filename"]
-        unit = (path.startswith("llvm/unittests/CodeGen/GlobalISel/") and path.endswith(".cpp")
+        unit = (path.startswith("llvm/unittests/CodeGen/GlobalISel/") and path.endswith((".cpp", ".cc", ".cxx", ".inc"))
                 and item["status"] != "removed" and item.get("patch"))
         if not unit and not (path.startswith("llvm/test/CodeGen/") and path.endswith((".mir", ".ll"))):
             report["skipped"].append(path)

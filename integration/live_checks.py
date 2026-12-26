@@ -1,4 +1,5 @@
 """Evidence beyond MIR expectations. Diagnostic rows never count as proofs."""
+from collections import Counter
 import hashlib
 import re
 import subprocess
@@ -82,16 +83,47 @@ def non_value(item, text):
 # Keep source offsets stable while ignoring braces and macros in C++ literals.
 CPP_TRIVIA = re.compile(
     r'//[^\n]*|/\*.*?(?:\*/|\Z)|R"([^\s()\\]{0,16})\(.*?\)\1"|'
-    r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
-GTEST = re.compile(r"^[ \t]*TEST(?:_F)?\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{", re.M | re.ASCII)
+    r'''\b[0-9][0-9a-fA-FxX]*(?:'[0-9a-fA-F]+)+|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' ''',
+    re.S | re.X)
+GTEST = re.compile(r"(?:^|(?<=[{};]))[ \t]*(?:TEST(?:_F)?|GTEST_TEST)\s*\(\s*"
+                   r"([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)\s*\{", re.M | re.ASCII)
+
+
+def unit_source(lines):
+    # Splice before lexing // comments and preprocessor directives. Retain
+    # physical line offsets so body-only and deletion edits map back correctly.
+    parts, starts, offset = [], [], 0
+    for _, line in lines:
+        starts.append(offset)
+        part = line[:-1] if line.endswith("\\") else line + "\n"
+        parts.append(part)
+        offset += len(part)
+    source = "".join(parts).removeprefix("\ufeff")
+    if parts and parts[0].startswith("\ufeff"):
+        starts = [max(0, start-1) for start in starts]
+    clean = CPP_TRIVIA.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
+    # Fold only literal conditions. Both arms of a build-dependent guard
+    # remain candidates until the selected binary reports what actually ran.
+    stack, output = [], []
+    for line in clean.split("\n"):
+        if directive := re.match(r"\s*#\s*(\w+)\b(.*)", line):
+            key, value = directive[1], directive[2].strip()
+            if key in ("if", "ifdef", "ifndef"):
+                stack.append(value if key == "if" and value in ("0", "1") else None)
+            elif stack and key == "else":
+                stack[-1] = {"1": "0", "0": "1"}.get(stack[-1])
+            elif stack and key == "elif":
+                stack[-1] = None
+            elif stack and key == "endif":
+                stack.pop()
+        output.append(" " * len(line) if directive or "0" in stack else line)
+    return "\n".join(output), starts
 
 
 def changed_cases(lines, edits):
     """Associate changed lines with their enclosing fixture on either side."""
     from bisect import bisect_right
-    source = "\n".join(line for _, line in lines)
-    starts = [0, *(m.end() for m in re.finditer("\n", source))]
-    clean = CPP_TRIVIA.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
+    clean, starts = unit_source(lines)
     for match in GTEST.finditer(clean):
         depth = 1
         for brace in re.compile("[{}]").finditer(clean, match.end()):
@@ -106,8 +138,8 @@ def changed_cases(lines, edits):
 def unit_tests(item, report, directory, *, selection=None):
     """Run concrete changed GlobalISel gtests in the patched tree."""
     if selection is None:
-        names = GTEST.findall("\n".join(line[1:] for line in item.get("patch", "").split("\n")
-                                       if line.startswith("+")))
+        lines = [(None, line[1:]) for line in item.get("patch", "").split("\n") if line.startswith("+")]
+        names = GTEST.findall(unit_source(lines)[0])
     else:
         added, lines, old = selection
         deleted = {case for case, edited in changed_cases(old, {None}) if edited}
@@ -115,32 +147,46 @@ def unit_tests(item, report, directory, *, selection=None):
                  if edited or case in deleted]
     if not names:
         return False
-    for suite, test in dict.fromkeys(names):
+    for (suite, test), count in Counter(names).items():
         case = suite + "." + test
         row = dict(file=item["filename"], test=case, source="LLVM unit test",
                    status="SKIPPED", reason="concrete regression check only")
         report["runs"].append(row)
         try:
+            require(count == 1, "duplicate gtest declaration " + case)
             revision = report["patchedTree"]
             if "_tools" in report:
                 tool = live_ir.trusted_tool(report, revision, "GlobalISelTests")
                 cmd = [tool["path"]]
             else:
-                backend = "AMDGPU" if suite.startswith("AMDGPU") else "AArch64"
+                backend = next((arch for arch in ("AMDGPU", "X86", "RISCV", "ARM", "Mips")
+                                if suite.startswith(arch)), "AArch64")
                 binary = compilers.compiler(revision, backend, directory, tests=True)
                 tool = dict(revision=revision, sha256=gisel.sha(binary))
                 cmd = [*compilers.sandbox(), "--ro-bind", str(binary), "/test", "--chdir", "/tmp", "--", "/test"]
             row["tool"] = tool
-            proc = subprocess.run([*cmd, "--gtest_color=no", "--gtest_filter=" + case],
-                                  capture_output=True, timeout=90, cwd=directory)
-            tag = hashlib.sha256(item["filename"].encode()).hexdigest()[:16]
-            log = directory/f'{report["pr"]}-{tag}-{case}.log'
-            log.write_bytes(proc.stdout + proc.stderr)
-            row["log"] = log.name
-            require(proc.returncode == 0, "GlobalISelTests failed")
-            events = [m.groups() for line in proc.stdout.splitlines()
-                      if (m := re.fullmatch(rb"\[ +(RUN|OK|FAILED|SKIPPED) +\] (\S+)(?: .*)?", line))]
-            require(events == [(b"RUN", case.encode()), (b"OK", case.encode())],
+            tag = hashlib.sha256((item["filename"] + "\0" + case).encode()).hexdigest()[:24]
+            log = directory/f'{report["pr"]}-{tag}.log'
+
+            def save(stdout, stderr):
+                log.write_bytes((stdout or b"") + (stderr or b""))
+                row.update(log=log.name, logSHA256=gisel.sha(log))
+
+            try:
+                proc = subprocess.run([*cmd, "--gtest_color=no", "--gtest_filter=" + case],
+                                      capture_output=True, timeout=90, cwd=directory)
+            except subprocess.TimeoutExpired as exc:
+                save(exc.output, exc.stderr)
+                raise
+            save(proc.stdout, proc.stderr)
+            row["exit"] = proc.returncode
+            require(proc.returncode >= 0, f"GlobalISelTests terminated by signal {-proc.returncode}")
+            require(proc.returncode == 0, f"GlobalISelTests failed with exit {proc.returncode}")
+            events = [line for line in proc.stdout.splitlines()
+                      if re.match(rb"\[ +(RUN|OK|FAILED|SKIPPED) +\]", line)]
+            name = re.escape(case.encode())
+            require(len(events) == 2 and re.fullmatch(rb"\[ +RUN +\] " + name, events[0])
+                    and re.fullmatch(rb"\[ +OK +\] " + name + rb"(?: \([0-9]+ ms\))?", events[1]),
                     "test missing, skipped or unexpected gtest transcript")
             row["regression"] = "PASSED"
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
