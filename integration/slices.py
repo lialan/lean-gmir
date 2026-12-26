@@ -326,7 +326,8 @@ def integer_output(lines):
         if op == "G_CONSTANT":
             if not re.fullmatch(r"i[1-9]\d* (?:-?\d+|0x[\da-fA-F]+)", args):
                 return False
-        elif op not in {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_AND", "G_MUL"}:
+        elif op not in {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_AND", "G_MUL",
+                        "G_UBFX", "G_SBFX"}:
             return False
         computed.update(reg for reg, _ in defs)
     return True

@@ -128,6 +128,44 @@ def new_commands(text, previous, *, mir):
     return fresh
 
 
+def leading_checks(text, index, changed):
+    """Associate edits in a leading lit comment block with its named definition."""
+    if not changed:
+        return
+    directive = check_directive(check_prefixes(text, mir=False))
+    lines = gisel.yaml_breaks(text).split("\n")
+    # Global fallback warnings are grouped before the first definition.
+    # They name their own function and have no enclosing CHECK-LABEL.
+    for number in changed:
+        if not 1 <= number <= len(lines):
+            continue
+        line = lines[number - 1].lstrip()
+        match = directive(line) if line.startswith(";") else None
+        if match and match["kind"] in (None, "-NEXT", "-DAG"):
+            warning = re.fullmatch(r"warning: Instruction selection used fallback path for ([-\w.$]+)",
+                                   match["value"].strip())
+            if warning and warning[1] in index.definitions:
+                yield warning[1]
+    for name, (span, _) in index.definitions.items():
+        pending = set()
+        for number in range(span.start - 1, 0, -1):
+            line = lines[number - 1].lstrip()
+            if line and not line.startswith(";"):
+                break
+            match = directive(line)
+            if not match:
+                continue
+            prefix = match["prefix"]
+            if number in changed:
+                pending.add(prefix)
+            if match["kind"] == "-LABEL" and prefix in pending:
+                label = match["value"].strip().removesuffix(":")
+                if label == name or (label == "_" + name and label not in index.definitions):
+                    yield name
+                    break
+                pending.remove(prefix)
+
+
 def ir_selection(item, text, *, removed=None):
     """Return changed IR lines for existing RUNs and the RUNs covering all definitions."""
     if item["status"] == "added":
@@ -138,6 +176,9 @@ def ir_selection(item, text, *, removed=None):
     common = live_ir.unresolved_ids(text) & live_ir.unresolved_ids(before)
     current = live_ir.module_index(text, unresolved=common)
     previous = live_ir.module_index(before, unresolved=common)
+    owners = set(leading_checks(text, current, added))
+    owners.update(leading_checks(before, previous, deleted))
+    added.update(current.definitions[name][0].start for name in owners if name in current.definitions)
     endpoints = Counter(i for span, _ in current.definitions.values() for i in {span.start, span.stop - 1})
     for name, (span, body) in previous.definitions.items():
         if name not in current.definitions:
@@ -254,9 +295,9 @@ def check_directive(prefixes):
     return find
 
 
-def check_prefixes(text):
+def check_prefixes(text, *, mir=True):
     prefixes = {"CHECK"}
-    for run in gisel.runs(text, mir=True, filecheck=True):
+    for run in gisel.runs(text, mir=mir, filecheck=mir):
         try:
             prefixes.update(filecheck_prefixes(run, discover=True).split(","))
         except ValueError:
@@ -492,7 +533,13 @@ def normalize(lines, *, global_payload=False, wide_sum=False):
             require(m.end() == len(operands) or operands[m.end()] in ", \t",
                     "malformed virtual operand " + reg)
             ty = types.get(reg)
-            require(ty and explicit in (None, ty), "unknown or mistyped operand " + reg)
+            # LLVM can print an integer definition as iN and its COPY use
+            # as sN (or vice versa). Keep the definition's spelling. A
+            # width comparison alone would also accept pointers and floats.
+            if explicit and ty and re.fullmatch(r"[is][1-9][0-9]{0,2}", ty):
+                require(explicit in ("i" + ty[1:], "s" + ty[1:]), "mistyped integer operand " + reg)
+            else:
+                require(ty and explicit in (None, ty), "unknown or mistyped operand " + reg)
             return f"{reg}({ty})" if annotate or explicit else reg
 
         # Resolve uses against earlier instructions, never a partial LHS.
@@ -501,7 +548,7 @@ def normalize(lines, *, global_payload=False, wide_sum=False):
         for reg, ty in defs:
             require(reg not in types, "duplicate definition " + reg)
             if ty.startswith("<") and not (wide_sum and re.fullmatch(r"<[1-9]\d{1,2} x i(?:8|16|32)>", ty)):
-                shape(ty.replace(' x p1>', ' x i64>') if global_payload else ty)
+                shape(ty.replace(' x p1>', ' x i64>').replace(' x p3>', ' x i32>') if global_payload else ty)
             types[reg] = ty
         yield (lhs + sep if sep else "") + operands + line[len(code):]
 
@@ -561,6 +608,9 @@ def extract(name, lines, prefix, *, arch="", scope=None, definitions=None):
     before = canonical_registers([mir_instruction(s) for s in lines if not s.startswith((";", "#"))])
     require(before and before[0].startswith("bb."), "missing input block")
     after = canonical_registers(expected(lines, prefix, name, definitions=definitions))
+    if gisel.is_amdgpu(arch) and any(re.search(r"\$exec(?:_lo|_hi)?\b", line)
+                                    for line in before + after):
+        raise ValueError("explicit AMDGPU EXEC dependencies require wave control-flow semantics")
     if arch in ("aarch64", "arm64", "aarch64_be", "arm64eb"):
         before, after = (generic_defs(body, "gpr", "[is](?:1|8|16|32|64)") for body in (before, after))
     elif gisel.is_amdgpu(arch) and scope is not None and (bank := amd_bank(before, after)):
@@ -572,9 +622,21 @@ def extract(name, lines, prefix, *, arch="", scope=None, definitions=None):
             s.startswith("S_ENDPGM 0, implicit ") for s in (before[-1], after[-1])):
         before, after = (live_slices.endpgm_value(body) for body in (before, after))
         scope["scope"] = "single implicit S_ENDPGM value within one register bank"
-    payload = gisel.is_amdgpu(arch) and any(" x p1>" in s for s in before)
+    if gisel.is_amdgpu(arch) and scope is not None and before and before[-1].startswith("S_NOP 0, implicit "):
+        before, after = (live_slices.virtual_observations(body, "S_NOP 0, ") for body in (before, after))
+        scope["scope"] = "ordered S_NOP virtual operands"
+    if (arch in ("aarch64", "arm64") and scope is not None and before and
+            before[-1].startswith("RET_ReallyLR implicit %")):
+        before, after = (live_slices.virtual_observations(body, "RET_ReallyLR ") for body in (before, after))
+        scope["scope"] = "ordered virtual return operands"
+    payload = gisel.is_amdgpu(arch) and any(" x p1>" in s or " x p3>" in s for s in before)
     wide = arch in ("aarch64", "arm64") and reduction_slice.wide_load(before)
     a, b = (list(normalize(lines, global_payload=payload, wide_sum=wide)) for lines in (before, after))
+    if (arch in ("aarch64", "arm64") and scope is not None and
+            sum(s.startswith("$w0 = COPY ") for s in a) == 2 and
+            any(re.search(r" = G_[SU]MULO ", s) for s in a)):
+        a, b = live_slices.overflow_return(a, b)
+        scope["scope"] = "last w0 write, defined overflow bit only"
     return a, b
 
 
@@ -626,7 +688,10 @@ def pipeline(run, text="", *, definitions=None):
             require(order == (not big), "conflicting target byte order")
     stages = next(a.partition("=")[2].split(",") for a in args if a.startswith(("-run-pass=", "-passes=")))
     banked = "instruction-select" in stages
-    require(not banked or stages in (["instruction-select"], ["instruction-select", "machineverifier"]),
+    # A leading RegBankSelect is admissible only on the banked path.
+    # machine_functions still requires legalized, regBankSelected SSA.
+    require(not banked or stages in (["instruction-select"], ["instruction-select", "machineverifier"],
+                                     ["reg-bank-select", "instruction-select"]),
             "unsupported instruction selection sequence")
     if banked:
         require(command, "expected one target triple")
@@ -759,9 +824,42 @@ def local_comparison(left, right, directory, cache, layout, triple, *, expectati
         except ValueError as exc:
             return dict(status="UNSUPPORTED", reason=str(exc))
     result = compare()
+    if result["status"] == "PENDING" and gisel.is_amdgpu(triple.partition("-")[0]) and "G_INTTOPTR" in result["obligation"]:
+        live_slices.integral_round_trip(result, layout)
+    if result["status"] == "PENDING" and triple.partition("-")[0] in ("aarch64", "arm64"):
+        live_slices.select_masks(result)
+    if result["status"] == "PENDING" and "nofpexcept G_IS_FPCLASS" in result["obligation"]:
+        live_slices.class_predicate(result)
     if result["status"] == "PENDING" and "G_IMPLICIT_DEF" in result["obligation"]:
         live_slices.widened_extract(result)
+        if result["status"] == "PENDING":
+            live_slices.defined_shuffle_lanes(result)
+        if result["status"] == "PENDING" and "G_ANYEXT" in result["obligation"]:
+            live_slices.packed_extension(result)
     return result
+
+
+def check_fixture_environment(text, name, arch, lines):
+    """Do not issue a default-mode value claim for an explicit FP environment."""
+    if not lines or not re.search(r"denormal[_-]|strictfp|fp(?:32|64-fp16)-(?:input|output)-denormals", text):
+        return
+    if not any(re.search(r"\bG_(?:F[A-Z0-9_]+|[SU]ITOFP)\b", s) for s in lines):
+        return
+    try:
+        modes = float_env.read(text, name, check_machine=gisel.is_amdgpu(arch))
+    except (float_env.Gap, KeyError) as exc:
+        raise ValueError(f"unsupported FP environment for {name}: {exc}") from exc
+    if gap := float_env.other_mode(modes):
+        raise ValueError(f"{gap} ({name}, {modes})")
+
+
+def selection_reason(arch, lines, reason):
+    """Identify the actual input to a failed target-specific matcher."""
+    ops = dict.fromkeys(op for line in lines or [] if not line.startswith((";", "#"))
+                        for op in re.findall(r"\bG_[A-Z0-9_]+\b", re.split(r"[;#]", line)[0]))
+    if not ops:
+        return reason
+    return f"{arch} instruction selection ({', '.join(list(ops)[:6])}): {reason}"
 
 
 def analyze(item, text, directory, cache, *, report=None, path=None):
@@ -778,8 +876,16 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                 live_checks.negative_test(report, result, path)
                 yield result
                 continue
-            if diagnostic:
-                result.update(status="SKIPPED", reason=diagnostic)
+            reason = diagnostic
+            if "-passes=print<gisel-value-tracking>" in gisel.llc_tokens(command):
+                live_checks.snapshot_flags(gisel.llc_tokens(command), mir=True)
+                filecheck_prefixes(command)
+                result.update(status="SKIPPED", reason="GlobalISel value tracking diagnostics")
+                live_checks.snapshot_test(report, result, path)
+                yield result
+                continue
+            if reason:
+                result.update(status="SKIPPED", reason=reason)
                 if report is not None and path is not None:
                     live_checks.diagnostic_test(report, result, path)
                 yield result
@@ -814,6 +920,7 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                 if name in unsupported:
                     raise ValueError(unsupported[name])
                 arch = triple.partition("-")[0]
+                check_fixture_environment(text, name, arch, lines)
                 sliced = banked
                 scope = {}
                 if banked and arch in ("aarch64", "arm64") and any(":fpr(" in s for s in lines or []):
@@ -847,7 +954,10 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                         rewrite, boundary = riscv_insert(left, right, arch)
                         sliced = True
             except ValueError as e:
-                row = dict(status="UNSUPPORTED", reason=str(e))
+                reason = str(e)
+                if banked:
+                    reason = selection_reason(triple.partition("-")[0], lines, reason)
+                row = dict(status="UNSUPPORTED", reason=reason)
             else:
                 if sliced:
                     row = gisel.refinement(directory, cache, rewrite)

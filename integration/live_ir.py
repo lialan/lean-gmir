@@ -290,6 +290,10 @@ def module_index(text, *, unresolved=(), bodies=None):
                 if bodies is not None:
                     bodies[name].append(token)
                 require(token != "define", "incomplete IR function")
+                # Debug records are instructions, not numeric attribute
+                # references. Keep scanning their operands for metadata.
+                if token == "#" and re.match(r"#dbg_(?:value|declare|assign|label)\s*\(", text[offset:offset+80]):
+                    continue
                 if token.startswith("#"):
                     refs.append((offset, token))
                 elif token.startswith("!"):
@@ -637,6 +641,10 @@ def analyze(report, file, path, text, changed, *, fresh=()):
                 report["runs"].append(run)
                 continue
             flags = gisel.options(command)
+            # A patched-only manifest can check the original target output.
+            # Comparing an earlier generic cut requires two revisions.
+            if gisel.LATE_STOPS.intersection(flags) and not report.get("main"):
+                raise ValueError("post-isel diagnostic without a base compiler")
             triple = gisel.ir_triple(flags, text)
             arch = triple.split("-")[0]
             target = gisel.ir_backend(arch)

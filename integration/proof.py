@@ -650,11 +650,17 @@ def candidates(names, dag, layout, *, resolved=None, index=0, trace=None):
         yield hit
         if not hit.get("steps") or hit["steps"][0] not in ("binaryBoolean", "closed"):
             return
+    # Avoid bit-blasting a 64-bit division before trying linear arithmetic.
+    division = not layout and signed_division_parameters(dag)
+    if division:
+        yield dict(semantics=True)
     if witness := model_witness(names, dag, layout, trace):
         yield witness
     if more_results(layout):
         return
-    yield from tactics(dag, layout, trace)
+    for tactic in tactics(dag, layout, trace):
+        if not division or "semantics" not in tactic:
+            yield tactic
 
 
 def adapt(proof, layout):
@@ -695,7 +701,7 @@ def tactics(dag, layout, trace):
     else:
         event(trace, "facts", "ineligible", "no applicable value facts")
     yield from family_tactics(dag, layout, range(50, 100))
-    if semantic_scope(dag):
+    if observation_scope(dag):
         yield dict(semantics=True)
     else:
         event(trace, "semantics", "budget", "DAG exceeds node or poison case budget")
@@ -711,11 +717,181 @@ def family_tactics(dag, layout, orders):
             yield {name: True}
 
 
+def signed_division_parameters(dag):
+    """Recognize a positive signed divisor and multiply-high approximation."""
+    if dag.get("inputs") != [64] or dag.get("guard") != ["true"]:
+        return None
+    nodes = dag.get("nodes", [])
+    if len(nodes) not in (5, 7):
+        return None
+    ops = [op for op, _, _ in nodes]
+    suffix = ["G_SMULH", "G_ASHR", "G_LSHR", "G_ADD"]
+    if ops not in (["G_SDIV", *suffix], ["G_SREM", *suffix, "G_MUL", "G_ADD"]):
+        return None
+    if any(args[1][0] != "lit" for _, _, args in nodes[:4]):
+        return None
+    d, m, shift, sign = (int(args[1][2], 16) for _, _, args in nodes[:4])
+    if 1 < d < 2**63 and 0 < m < 2**63 and 0 < shift < 63 and sign == 63:
+        return d, m, shift
+    return None
+
+
+def signed_division_tactic(d, m, shift):
+    # The constants only instantiate the proof. Omega must establish the
+    # exact rounded quotient on both signed intervals. Reuse that equality
+    # for x + q * (-d), with the actual final multiplier checked by rfl.
+    return f"""
+  all_goals
+    rename_i x
+    have hx := BitVec.le_toInt x
+    have hx' := BitVec.toInt_lt (x := x)
+    let a := (BitVec.ofInt 64 (x.toInt * {m} / {1 << 64})).sshiftRight {shift}
+    have ha : a.toInt = x.toInt * {m} / {1 << 64} / {1 << shift} := by
+      unfold a
+      rw [BitVec.toInt_sshiftRight, Int.shiftRight_eq_div_pow, BitVec.toInt_ofInt_eq_self] <;> first | rfl | omega
+    have corr : (a >>> 63).toInt = if a.toInt < 0 then 1 else 0 := by
+      clear ha
+      rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow,
+          BitVec.toInt_eq_toNat_cond]
+      have := a.isLt
+      split <;> split <;> split <;> omega
+    have q : BitVec.ofInt 64 (x.toInt.tdiv {d}) = a + (a >>> 63) := by
+      have h : x.toInt.tdiv {d} = a.toInt + (a >>> 63).toInt := by
+        rw [corr]
+        by_cases h : 0 ≤ x.toInt
+        · rw [Int.tdiv_eq_ediv_of_nonneg h]
+          split <;> omega
+        · have hn := Int.tdiv_eq_ediv_of_nonneg (b := {d}) (a := -x.toInt) (by omega)
+          rw [Int.neg_tdiv] at hn
+          split <;> omega
+      rw [h, BitVec.ofInt_add, BitVec.ofInt_toInt, BitVec.ofInt_toInt]
+    simp only [divRem, ite_true]
+    rw [← q]
+    first
+    | rw [← BitVec.ofInt_toInt (x := x.sdiv _), BitVec.toInt_sdiv_of_ne_or_ne _ _ (Or.inr (by decide))]
+      rfl
+    | rw [← BitVec.ofInt_toInt (x := x.srem _), BitVec.toInt_srem]
+      have h : x.toInt.tmod {d} = x.toInt + x.toInt.tdiv {d} * (-{d}) := by
+        have := Int.tdiv_mul_add_tmod x.toInt {d}
+        omega
+      change BitVec.ofInt 64 (x.toInt.tmod {d}) = _
+      rw [h, BitVec.ofInt_add, BitVec.ofInt_mul, BitVec.ofInt_toInt]
+      rfl
+"""
+
+
+# A sign-extended product fits in twice the input width, so the high
+# word can be compared in Int before narrowing back to BitVec.
+SIGNED_HIGH = """
+  all_goals
+    rename_i x y
+    have lo := BitVec.le_toInt_mul_toInt (x := x) (y := y)
+    have hi := BitVec.toInt_mul_toInt_le (x := x) (y := y)
+    rw [← BitVec.signExtend_eq_setWidth_of_le _ (by decide), ← BitVec.toInt_inj,
+        BitVec.toInt_signExtend_eq_toInt_bmod_of_le _ (by decide), BitVec.toInt_sshiftRight,
+        BitVec.toInt_mul, BitVec.toInt_signExtend_of_le (by decide),
+        BitVec.toInt_signExtend_of_le (by decide), Int.bmod_eq_of_le (n := x.toInt * y.toInt) (by omega) (by omega),
+        Int.shiftRight_eq_div_pow, BitVec.toInt_ofInt]
+    rfl
+"""
+
+
+# For narrowing legalization, use the product of the low operands
+# modulo their width. The full-width product fits in the doubled width.
+def overflow_tactic(width):
+    return f"""
+  all_goals simp [Overflow.eval, BitVec.umulOverflow, BitVec.smulOverflow, BitVec.ofBool]
+  all_goals
+    rename_i x y
+    have lo := BitVec.le_toInt_mul_toInt (x := x) (y := y)
+    have hi := BitVec.toInt_mul_toInt_le (x := x) (y := y)
+    have hu := Nat.mul_lt_mul_of_lt_of_lt x.isLt y.isLt
+    have hu' := Nat.mul_lt_mul_of_lt_of_lt (Nat.mod_lt x.toNat (by decide : 0 < {1 << width}))
+      (Nat.mod_lt y.toNat (by decide : 0 < {1 << width}))
+    have mask (a : Nat) : a &&& {(1 << width) - 1} = a % {1 << width} := Nat.and_two_pow_sub_one_eq_mod a {width}
+    repeat' first | rfl | split
+    all_goals first
+      | (rename_i _ h
+         simp only [← BitVec.toInt_inj, ← BitVec.signExtend_eq_setWidth_of_le _ (by decide : 32 ≤ 64),
+           BitVec.toInt_signExtend_eq_toInt_bmod_of_le _ (by decide : 32 ≤ 64), BitVec.toInt_sshiftRight,
+           BitVec.toInt_mul, BitVec.toInt_signExtend_of_le (by decide : 32 ≤ 64), Int.shiftRight_eq_div_pow,
+           Int.bmod_def] at h
+         repeat' split at h
+         all_goals omega)
+      | (simp only [BitVec.toNat_eq, BitVec.toNat_setWidth, BitVec.toNat_mul, BitVec.toNat_and,
+           BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, BitVec.toNat_ofNat] at *
+         simp [mask, Nat.mod_eq_of_lt (show x.toNat < 18446744073709551616 by omega),
+            Nat.mod_eq_of_lt (show y.toNat < 18446744073709551616 by omega)] at *
+         have := Nat.mul_mod x.toNat y.toNat {1 << width}
+         omega)
+"""
+
+
+def observation_inputs(dag):
+    """Reachable input indices for each pair of outputs of an unguarded DAG."""
+    deps = []
+
+    def reads(args):
+        found = set()
+        for ref in args:
+            if ref[0] == "in":
+                found.add(ref[1])
+            elif ref[0] == "n":
+                found.update(deps[ref[1]])
+        return found
+
+    for _, _, args in dag["nodes"]:
+        deps.append(reads(args))
+    return [sorted(reads(pair)) for pair in dag["outputs"]]
+
+
+def observation_scope(dag):
+    """Only the semantic tactic can split inputs separately per observation."""
+    if semantic_scope(dag):
+        return True
+    if ("nodes" not in dag or len(dag["nodes"]) > 32 or
+            len(dag["inputs"]) > 16 or dag["guard"] != ["true"]):
+        return False
+    deps = observation_inputs(dag)
+    return all(len(xs) <= 4 for xs in deps) and sum(2**len(xs) for xs in deps) <= 64
+
+
+def observation_theorem(dag):
+    """Split only reads used by this output. Lean still checks the original rewrite."""
+    steps = []
+    for indices in observation_inputs(dag):
+        cases = "".join(f"cases h{i} : e.read {dag['inputs'][i]} {i} <;> " for i in indices)
+        steps.append(f"""
+  · simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
+    {cases}simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift,
+      choose, extractBits, insertBits, requireBit, compareVal, BitVec.ofBool] at hg ⊢
+    all_goals first | rfl | grind""")
+    return f"""
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 400000 in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(steps))}
+{"".join(steps)}
+"""
+
+
 def semantic_theorem(dag):
     # Expr.eval selects the equations for the reachable constructors. Split each
     # shared read once per observation, including reads mentioned by the guard.
     cases = " <;> ".join(f"cases h{i} : e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
     ops = {op.partition(":")[0] for op, _, _ in dag["nodes"]}
+    if not semantic_scope(dag):
+        return observation_theorem(dag)
+    params = signed_division_parameters(dag)
+    finish = signed_division_tactic(*params) if params else "  all_goals first | rfl | grind"
+    if not params and {"G_SMULH", "G_MUL", "G_ASHR", "G_SEXT"} <= ops and len(dag["inputs"]) == 2:
+        finish = SIGNED_HIGH
+    if dag["inputs"] == [32, 32] and ops & {"G_SMULO", "G_UMULO"} and "G_MUL" in ops:
+        width = next(ws[0] for op, ws, _ in dag["nodes"] if op in ("G_SMULO", "G_UMULO"))
+        if width in (24, 32):
+            finish = overflow_tactic(width)
     # The carry out of a doubled word is its sign bit. Normalize both
     # comparisons before discharging an overflow guard on their XOR.
     carries = ""
@@ -758,7 +934,7 @@ theorem verified : rewrite.Valid := by
         extractBits, insertBits, requireBit, compareVal, FPBits.signOp, FPBits.copySign, FPBits.classify,
         FPBits.compare, FPBits.orderBit, BitVec.ult, BitVec.ule, BitVec.slt,
         BitVec.sle, BitVec.ofBool] at hg ⊢{carries}{saturation}
-  all_goals first | rfl | grind
+{finish}
 """
 
 
@@ -992,7 +1168,7 @@ theorem verified : rewrite.Valid :=
   WordSym.{WORDSYM_THEOREMS[kind]} rewrite (by decide)
 """
     elif proof.keys() == {"semantics"}:
-        demand(proof["semantics"] is True and semantic_scope(dag))
+        demand(proof["semantics"] is True and observation_scope(dag))
         source += semantic_theorem(dag)
     elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))

@@ -254,6 +254,7 @@ RUN_RULES = {
 # The only observed multi-rule filters. Do not infer arbitrary lists
 # from the presence of individual names.
 CHECK_RULES = {
+    "amdgpu-postlegalizer-combiner": {"simplify_demanded_bits,intrinsic_demanded_bits"},
     "aarch64-prelegalizer-combiner": {
         "match_addos_saddo,match_addos_uaddo", "mulo_by_0_umulo,mulo_by_0_smulo",
         "mulo_by_2_umulo,mulo_by_2_smulo",
@@ -536,6 +537,9 @@ def validate_mir_control(key, arch, stage):
         require(check_backend(arch) == backend, "unexpected target for " + key)
 
 
+LATE_STOPS = {"-stop-after=finalize-isel", "-stop-after=instruction-select"}
+
+
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
     tokens = llc_tokens(line)
@@ -612,7 +616,7 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
                 simple = True
             else:
                 value = value or next(it, "")
-                require(value in PRE_LEGALIZER | POST_LEGALIZER
+                require(f"-{key}={value}" in LATE_STOPS or value in PRE_LEGALIZER | POST_LEGALIZER
                         or (key, value) in {
                     ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
                     ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
@@ -663,7 +667,15 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             require(decimal_value(value, bits), "expected integer for " + key)
             out.append(arg)
             continue
+        if not mir and key == "M":
+            alias = next(it, "") if value is None else value
+            require(alias == "no-aliases" and "-M=no-aliases" not in out, "invalid assembly alias option")
+            out.append("-M=no-aliases")
+            continue
         out.append(codegen_option(key, value, it))
+    if "-M=no-aliases" in out:
+        require(any(re.fullmatch(r"-mtriple=riscv(?:32|64)(?:-.*)?", a) for a in out),
+                "expected RISC-V assembly aliases")
     if mir:
         passes = [a for a in out if a.startswith(("-run-pass=", "-passes="))]
         arches = [a.split("=")[1].partition("-")[0] for a in out if a.startswith("-mtriple=")]
@@ -699,6 +711,8 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
             }, "unsupported verify-each pipeline")
         if rules:
             owner, name = rules[0]
+            if owner.startswith("amdgpu-") and "," in name:
+                require(arches, "expected explicit AMDGPU triple for combined rule names")
             expected = combiner_rules.NEW_PM.get(owner, owner) if passes[0].startswith("-passes=") else owner
             require(len(rules) == 1 and expected == stage, "expected one matching combiner rule")
             # Only the existing demanded-bits replay may infer the target from the file.
@@ -758,6 +772,11 @@ def ir_triple(args, text):
 
 
 def cuts(args, text, hints=()):
+    # A lit test may inspect selected instructions. The generic comparison
+    # must stop earlier, and its report must identify that earlier cut.
+    if LATE_STOPS.intersection(args):
+        bank = BANK_SELECT if is_amdgpu(ir_triple(args, text).partition("-")[0]) else "reg-bank-select"
+        return [bank]
     for flag in args:
         if flag.startswith(("-stop-before=", "-stop-after=")):
             stage = flag.partition("=")[2]
@@ -1029,6 +1048,9 @@ def ignored_subtarget(errors):
 
 
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
+    if LATE_STOPS.intersection(args):
+        require(cut in ("reg-bank-select", BANK_SELECT), "expected pre-bank capture")
+        args = [x for x in args if x not in LATE_STOPS]
     stop = []
     if not cut.startswith(("-run-pass=", "-passes=")) and not any(x.startswith("-stop-") for x in args):
         if cut == "ir-translator" or cut.startswith("after-"):

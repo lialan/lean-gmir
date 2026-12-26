@@ -990,8 +990,13 @@ def read_rewrite(text, *, reverse=False):
             for x in obj["inputs"]:
                 x[1] = payload_width(x[1])
             for _, op, ws, _ in obj["source"] + obj["target"]:
-                if op not in {"G_BITCAST", "G_UNMERGE_VALUES", "G_MERGE_VALUES", "COPY",
-                              "G_TRUNC", "G_AND", "G_OR", "G_SHL", "G_ANYEXT", "G_IMPLICIT_DEF"}:
+                # The integer producers may precede a truncation and a
+                # payload bitcast. Never treat a bf16 addition as integer.
+                producer = op in {"G_SPLAT_VECTOR", "G_ADD", "G_LSHR"} and all(
+                    isinstance(t, tuple) and t[1] == 32 for t in ws)
+                if not producer and op not in {
+                        "G_BITCAST", "G_UNMERGE_VALUES", "G_MERGE_VALUES", "COPY", "G_CONCAT_VECTORS",
+                        "G_TRUNC", "G_AND", "G_OR", "G_SHL", "G_ANYEXT", "G_IMPLICIT_DEF"}:
                     raise Unsupported("expected bit operations on bfloat lanes")
                 ws[:] = map(payload_width, ws)
             types = list(map(payload_width, types))

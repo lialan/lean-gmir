@@ -97,6 +97,16 @@ class FrontendSlices(unittest.TestCase):
             row = self.compare(constant(f"s{width}"), constant(f"i{width}"))
             self.assertEqual(row["status"], "UNSUPPORTED" if width == 16 else "PENDING")
 
+    def test_bitfield_integer_output(self):
+        start = ["%x:_(i64) = COPY $vgpr0_vgpr1"]
+        left = start + ["%a:_(i32) = G_CONSTANT i32 0", "%b:_(i32) = G_CONSTANT i32 8",
+                        "%y:_(i64) = G_UBFX %x, %a(i32), %b", "$vgpr0_vgpr1 = COPY %y(i64)"]
+        right = start + ["%c:_(s64) = G_CONSTANT i64 255", "%z:_(s64) = G_AND %x, %c",
+                         "$vgpr0_vgpr1 = COPY %z(s64)"]
+        row = self.compare(left, right)
+        self.assertEqual(row["status"], "PENDING")
+        mir.read_rewrite(row["obligation"])
+
     def test_adjacent_identical_live_ins(self):
         first = "%x:_(s64) = COPY $vgpr0_vgpr1"
         second = "%y:_(s64) = COPY $vgpr0_vgpr1"

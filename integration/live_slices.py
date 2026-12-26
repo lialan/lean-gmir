@@ -1060,3 +1060,361 @@ def bf16_fma_signs(before, after):
             raise ValueError("unknown BF16 sign producer")
         tags[dst] = tag
     raise ValueError("missing BF16 FMA")
+
+
+def routed_words(lines, inputs, high):
+    """Trace unflagged integer bit routing, low bit first, for defined inputs.
+
+    Keep unknown bits distinct from zeros. Reject all combinations except
+    masking by constants and disjoint OR. Only emit complete low prefixes
+    of input words, never a guess for an unrecognized bit or undef.
+    """
+    values = {x: [(x, i) for i in range(64)] for x in inputs}
+    constants = {}
+    require(0 < len(lines) <= 1024, "packing sequence length")
+
+    def read(arg):
+        m = re.fullmatch(rf"({REGISTER})(?:\(i([1-9][0-9]?)\))?", arg)
+        require(m and m[1] in values, "unknown packing operand")
+        bits = values[m[1]]
+        require(not m[2] or int(m[2]) == len(bits), "packing operand width")
+        return bits
+
+    for line in lines[:-1]:
+        m = re.fullmatch(rf"({REGISTER}):_\(i([1-9][0-9]?)\) = (G_[A-Z_]+)(?: (.+))?", line)
+        require(m and m[1] not in values and int(m[2]) <= 64, "invalid packing definition")
+        reg, width, op, args = m[1], int(m[2]), m[3], (m[4] or "").split(", ")
+        if op == "G_IMPLICIT_DEF" and not m[4]:
+            bits = [None] * width
+        elif op == "G_CONSTANT":
+            c = re.fullmatch(rf"i{width} ([0-9]{{1,20}})", m[4] or "")
+            require(c and int(c[1]) < 1 << width, "invalid packing constant")
+            constants[reg] = int(c[1])
+            bits = [constants[reg] >> i & 1 for i in range(width)]
+        elif op == "G_TRUNC" and len(args) == 1:
+            a = read(args[0])
+            require(width < len(a), "invalid packing truncation")
+            bits = a[:width]
+        else:
+            require(len(args) == (3 if op == "G_INSERT" else 2), "packing arity")
+            a, b = map(read, args[:2])
+            if op == "G_MERGE_VALUES":
+                require(len(a) == len(b) and len(a) + len(b) == width, "invalid packing merge")
+                bits = a + b
+            elif op == "G_INSERT":
+                require(args[2] == "0" and len(a) == width > len(b), "invalid packing insert")
+                bits = b + a[len(b):]
+            else:
+                require(len(a) == len(b) == width, "packing width")
+                if op == "G_OR":
+                    require(all(x == 0 or y == 0 for x, y in zip(a, b)), "overlapping packing OR")
+                    bits = [y if x == 0 else x for x, y in zip(a, b)]
+                else:
+                    c = constants.get(args[1].partition("(")[0])
+                    require(c is not None, "nonconstant packing operand")
+                    if op == "G_AND":
+                        bits = [x if mask else 0 for x, mask in zip(a, b)]
+                    else:
+                        require(op in ("G_SHL", "G_LSHR") and c < width, "invalid packing shift")
+                        bits = ([0] * c + a)[:width] if op == "G_SHL" else a[c:] + [0] * c
+        values[reg] = bits
+    out = re.fullmatch(rf"ret ({REGISTER}), ({REGISTER})", lines[-1])
+    require(out and len(read(out[1])) == len(read(out[2])) == 64, "expected two words")
+
+    def prefix(arg, width):
+        bits = read(arg)[:width]
+        require(isinstance(bits[0], tuple), "undefined packing output")
+        name = bits[0][0]
+        require(bits == values[name][:width], "not a contiguous input prefix")
+        return name
+
+    return prefix(out[1], 64), prefix(out[2], high)
+
+
+def packed_extension(row):
+    """Compare the defined bits of a terminal ANYEXT split into two words."""
+    text = row["obligation"]
+    src, sep, dst = text.partition("\n=>\n")
+    lines = src.splitlines()
+    if not sep or len(lines) < 5 or not lines[0].startswith("inputs ") or len(text) > 100000:
+        return
+    ext = re.fullmatch(rf"({REGISTER}):_\(i128\) = G_ANYEXT ({REGISTER})\(i(65|96)\)", lines[-3])
+    if not ext:
+        return
+    pair = re.fullmatch(rf"({REGISTER}):_\(i64\), ({REGISTER}):_\(i64\) = G_UNMERGE_VALUES {re.escape(ext[1])}",
+                        lines[-2])
+    if not pair or lines[-1] != f"ret {pair[1]}, {pair[2]}":
+        return
+    from mir import bindings, parse_text
+    high = int(ext[3]) - 64
+    fresh = fresh_prefix(lines, "%payload")
+    try:
+        inputs = dict(bindings(lines[0][7:]))
+        require(inputs and set(inputs.values()) == {"i64"}, "expected word inputs")
+        low, top = routed_words(dst.strip().splitlines(), inputs, high)
+        # The only use of the arbitrary fill is the truncated high output.
+        # Choosing zero here cannot affect any observed bit.
+        lines[-3] = lines[-3].replace("G_ANYEXT", "G_ZEXT")
+        lines[-1:] = [f"{fresh}:_(i{high}) = G_TRUNC {pair[2]}(i64)", f"ret {pair[1]}, {fresh}",
+                      "=>", f"{fresh}:_(i{high}) = G_TRUNC {top}(i64)", f"ret {low}, {fresh}"]
+        rewrite = "\n".join(lines) + "\n"
+        parse_text(rewrite)
+    except ValueError:
+        return
+    row.update(status="SLICE_PENDING", obligation=rewrite)
+    row["boundary"].update(scope="defined integer inputs, low payload bits only",
+                           payloadBits=int(ext[3]), targetWordSources=[low, top])
+
+
+def class_predicate(row):
+    """Project the defined bit of ANYEXT(IS_FPCLASS) and a final widened ICMP."""
+    src, sep, dst = row["obligation"].partition("\n=>\n")
+    lines, target = src.splitlines(), dst.splitlines()
+    if not sep or len(lines) != 4 or len(target) < 2:
+        return
+    pred = re.fullmatch(rf"({REGISTER}):_\(i1\) = nofpexcept G_IS_FPCLASS (.+)", lines[1])
+    if not pred:
+        return
+    ext = re.fullmatch(rf"({REGISTER}):_\(i(32|64)\) = G_ANYEXT {re.escape(pred[1])}\(i1\)", lines[2])
+    if not ext or lines[3] != "ret " + ext[1]:
+        return
+    if ext[2] == "64":
+        hi = re.fullmatch(rf"({REGISTER}):_\(i64\) = G_ANYEXT ({REGISTER})\(i32\)", target[-2])
+        if not hi or target[-1] != "ret " + hi[1]:
+            return
+        target[-2:] = ["ret " + hi[2]]
+    if len(target) < 2:
+        return
+    cmp = re.fullmatch(rf"({REGISTER}):_\(i32\) = G_ICMP (intpred\(.+)", target[-2])
+    if not cmp or target[-1] != "ret " + cmp[1]:
+        return
+    # Neither the unused high bits nor floating point exception state is
+    # an observation. Preserve the predicate, mask, operands and constants.
+    target[-2] = f"{cmp[1]}:_(i1) = G_ICMP {cmp[2]}"
+    src = re.fullmatch(rf"({REGISTER})\(f(32|64)\), (3|96|264)", pred[2])
+    if not src or lines[0] != f"inputs {src[1]}:_(f{src[2]})" or src[1] == pred[1]:
+        return
+    w, mask = int(src[2]), int(src[3])
+    # IEEE binary32/64. Both signs are included. Classify via exponent
+    # and fraction fields independently of the selected instruction sequence.
+    frac = {32: 23, 64: 52}[w]
+    mag = (1 << (w - 1)) - 1
+    exponent = mag ^ ((1 << frac) - 1)
+    var = fresh_prefix(lines, "%fp")
+    source = [lines[0], f"{var}:_(i{w}) = G_BITCAST {src[1]}(f{w})",
+              f"{var}exp:_(i{w}) = G_AND {var}, i{w} {exponent}"]
+    if mask == 96:
+        source[2] = f"{var}mag:_(i{w}) = G_AND {var}, i{w} {mag}"
+        source.append(f"{pred[1]}:_(i1) = G_ICMP intpred(eq), {var}mag, i{w} 0")
+    else:
+        rel = "eq" if mask == 3 else "ne"
+        source.append(f"{var}test:_(i1) = G_ICMP intpred({rel}), {var}exp, i{w} {exponent}")
+        field = var + "exp"
+        if mask == 3:
+            field = var + "frac"
+            source.append(f"{field}:_(i{w}) = G_AND {var}, i{w} {(1 << frac) - 1}")
+        source.extend([f"{var}nz:_(i1) = G_ICMP intpred(ne), {field}, i{w} 0",
+                       f"{pred[1]}:_(i1) = G_AND {var}test, {var}nz"])
+    rewrite = "\n".join([*source, "ret " + pred[1], "=>", *target, ""])
+    row.update(status="SLICE_PENDING", obligation=rewrite)
+    row["boundary"].update(scope="IEEE class predicate bit only, excluding exception state", classMask=mask)
+
+
+def virtual_observations(lines, marker):
+    """Expose ordered virtual uses, without interpreting the marker as a return ABI."""
+    require(lines and lines[-1].startswith(marker + "implicit ") and
+            all(not line.startswith(("$", "S_NOP", "RET_ReallyLR")) and "$implicit" not in line
+                for line in lines[:-1]), "expected terminal virtual observations")
+    types = dict(re.findall(rf"({REGISTER}):_\({TYPE}\)", "\n".join(lines[:-1])))
+    result = lines[:-1]
+    for index, arg in enumerate(lines[-1][len(marker):].split(", ")):
+        use = re.fullmatch(rf"implicit ({REGISTER})(?:\({TYPE}\))?", arg)
+        require(use and use[1] in types and use[2] in (None, types[use[1]]), "invalid implicit use")
+        result.append(f"$implicit{index} = COPY {use[1]}({types[use[1]]})")
+    return result
+
+
+def defined_shuffle_lanes(row):
+    """Compare only lanes where a build and a shuffle both specify a value."""
+    from mir import parse_text
+    text = row["obligation"]
+    if "G_SHUFFLE_VECTOR" not in text or "G_BUILD_VECTOR" not in text:
+        return
+    try:
+        obj = parse_text(text)
+    except ValueError:
+        return
+    src, dst = obj["source"], obj["target"]
+    if not src or not dst or obj["outputs"] != [[src[-1][0], dst[-1][0]]]:
+        return
+    name, op, shape, args = src[-1]
+    other, shuffle, result, _ = dst[-1]
+    if (op != "G_BUILD_VECTOR" or not shuffle.startswith("G_SHUFFLE_VECTOR:") or
+            shape != result or len(shape) != 1 or not isinstance(shape[0], tuple)):
+        return
+    n, width = shape[0]
+    if not isinstance(width, int) or n != len(args) or width > 256:
+        return
+    undef = {x for x, key, widths, _ in src if key == "G_IMPLICIT_DEF" and widths == [width]}
+    mask = shuffle.partition(":")[2].split(".")
+    skip = [isinstance(a, str) and a in undef for a in args]
+    if not any(skip) or all(skip) or skip != [m == "undef" for m in mask]:
+        return
+    keep = [i for i in range(n) if not skip[i]]
+    prefix = fresh_prefix(text.splitlines(), "%lane")
+    defs = ", ".join(f"{prefix}{i}:_(i{width})" for i in range(n))
+    ret = "ret " + ", ".join(f"{prefix}{i}" for i in keep)
+    for root in (name, other):
+        line = f"ret {root}\n"
+        if line not in text:
+            return
+        text = text.replace(line, f"{defs} = G_UNMERGE_VALUES {root}\n{ret}\n", 1)
+    row.update(status="SLICE_PENDING", obligation=text)
+    row["boundary"].update(scope="jointly defined build and shuffle lanes", observedLanes=keep)
+
+
+def select_masks(row):
+    """AArch64 legalizer fixtures with a final select and promoted booleans."""
+    from mir import parse_text
+    text = row["obligation"]
+    if "G_ICMP" not in text or text.count("G_SELECT") != 2:
+        return
+    src, _, dst = text.partition("\n=>\n")
+    if not all(len(s.splitlines()) >= 2 and " = G_SELECT " in s.splitlines()[-2] for s in (src, dst)):
+        return
+    ptr = "p0)" in text or "p0>" in text
+    if ptr:
+        if not set(re.findall(r" = (G_\w+)", text)) <= {
+                "G_CONSTANT", "G_BUILD_VECTOR", "G_ICMP", "G_SELECT", "G_ANYEXT",
+                "G_AND", "G_SEXT_INREG", "G_IMPLICIT_DEF", "G_INSERT_VECTOR_ELT", "G_SHUFFLE_VECTOR"}:
+            return
+        text = re.sub(r"(?<=[ (])p0(?=[)>])", "i64", text)
+    try:
+        original = parse_text(text)
+    except ValueError:
+        return
+    if len(original["outputs"]) != 1 or original["guard"] != ["true"]:
+        return
+    prefix = fresh_prefix(text.splitlines(), "%condition")
+    output = []
+    lanes = None
+    # A purely pointwise compare against a splat can use one arbitrary
+    # lane. Require the same shape and the same operand in every position.
+    pointwise = set(re.findall(r" = (G_\w+)", text)) == {
+        "G_CONSTANT", "G_BUILD_VECTOR", "G_ICMP", "G_SELECT"}
+    if pointwise:
+        counts = set(re.findall(r"<(\d+) x i\d+>", text))
+        if len(counts) != 1:
+            return
+        lanes = int(counts.pop())
+        if not 2 <= lanes <= 64:
+            return
+        for side in ("source", "target"):
+            if any(not isinstance(t, tuple) or t[0] != lanes
+                   for _, _, widths, _ in original[side] for t in widths):
+                return
+    for i, line in enumerate(text.splitlines()):
+        if pointwise:
+            if " = G_BUILD_VECTOR " in line:
+                lhs, _, ops = line.partition(" = G_BUILD_VECTOR ")
+                args = ops.split(", ")
+                if len(args) != lanes or len(set(args)) != 1:
+                    return
+                line = lhs + " = COPY " + args[0]
+            line = re.sub(r"<\d+ x (i\d+)>", r"\1", line)
+        if m := re.fullmatch(rf"({REGISTER}):_\(i(8|16|32|64)\) = (G_ICMP .+)", line):
+            v = prefix + str(i)
+            output.append(f"{v}:_(i1) = {m[3]}")
+            line = f"{m[1]}:_(i{m[2]}) = G_ZEXT {v}(i1)"
+        if " = G_SELECT " in line:
+            lhs, _, args = line.partition(" = G_SELECT ")
+            cond, _, rest = args.partition(", ")
+            m = re.fullmatch(rf"({REGISTER})\((<(\d+) x )?i(8|16|32|64)(>?)\)", cond)
+            if m and bool(m[2]) == bool(m[5]):
+                v = prefix + str(i)
+                ty = f"<{m[3]} x i1>" if m[3] else "i1"
+                output.append(f"{v}:_({ty}) = G_TRUNC {cond}")
+                line = lhs + f" = G_SELECT {v}({ty}), " + rest
+        output.append(line)
+    rewrite = "\n".join(output) + "\n"
+    if rewrite == row["obligation"]:
+        return
+    try:
+        parse_text(rewrite)
+    except ValueError:
+        return
+    row.update(status="SLICE_PENDING", obligation=rewrite)
+    row["boundary"].update(scope="AArch64 low select bit, zero-extended scalar predicates",
+                           pointwiseLanes=lanes, integralP0Payload=ptr)
+
+
+def integral_round_trip(row, layout):
+    """Pure AMDGPU int -> global/LDS pointer -> int. No address use or provenance claim."""
+    from mir import bindings
+    src, _, dst = row["obligation"].partition("\n=>\n")
+    lines = src.splitlines()
+    if len(lines) != 4 or not src.startswith("inputs ") or row["boundary"].get("memory"):
+        return
+    args = bindings(lines[0][7:])
+    if len(args) != 1 or "G_INTTOPTR" in dst or "G_PTRTOINT" in dst:
+        return
+    x, ty = args[0]
+    a = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = G_INTTOPTR {re.escape(x)}(?:\({re.escape(ty)}\))?", lines[1])
+    if not a:
+        return
+    b = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = G_PTRTOINT {re.escape(a[1])}(?:\({re.escape(a[2])}\))?", lines[2])
+    if not b or lines[3] != "ret " + b[1] or len({x, a[1], b[1]}) != 3:
+        return
+    vec = ty.startswith("<2 x ")
+
+    def element(t):
+        return f"<2 x {t}>" if vec else t
+
+    types = {element(f"{kind}{w}"): w for kind in "si" for w in (32, 64, 128)}
+    if ty not in types or b[2] not in types or a[2] not in (element("p1"), element("p3")):
+        return
+    space = "1" if a[2] == element("p1") else "3"
+    width = 64 if space == "1" else 32
+    if layout:
+        fields = [s for s in layout.split("-") if s.startswith(f"p{space}:")]
+        if fields != [f"p{space}:{width}:{width}"] or any(
+                s.startswith("ni:") and space in s.split(":") for s in layout.split("-")):
+            return
+    result = [lines[0]]
+    old, reg = types[ty], x
+    kind = ty.removeprefix("<2 x ")[0]
+    for new, name, out in ((width, a[1], element(kind + str(width))), (types[b[2]], b[1], b[2])):
+        if new != old:
+            op = "G_TRUNC" if new < old else "G_ZEXT"
+            result.append(f"{name}:_({out}) = {op} {reg}")
+            reg, old = name, new
+    row.update(status="SLICE_PENDING", obligation="\n".join([*result, "ret " + reg, "=>", dst]))
+    row["boundary"].update(scope="integral AMDGPU pointer round-trip payload", addressSpace=int(space),
+                           pointerBits=width)
+
+
+def overflow_return(left, right):
+    """The last w0 write is observable. Retain the defined bit of the ANYEXT."""
+    def last(body):
+        require(body[-1] == "RET_ReallyLR implicit $w0", "expected w0 return")
+        writes = [i for i, line in enumerate(body) if line.startswith("$")]
+        require(len(writes) == 2 and writes[-1] == len(body) - 2 and all(
+            re.fullmatch(rf"\$w0 = COPY {REGISTER}\(i32\)", body[i]) for i in writes),
+            "expected two w0 writes")
+        require(not any("$" in line for line in body[writes[0]+1:writes[1]]), "intervening physical use")
+        return body[:writes[0]] + body[writes[0]+1:writes[1]], OUTPUT.fullmatch(body[-2])[2]
+
+    src, x = last(left)
+    dst, y = last(right)
+    ext = re.fullmatch(rf"{re.escape(x)}:_\(i32\) = G_ANYEXT ({REGISTER})(?:\(i1\))?", src[-1])
+    require(ext and any(re.search(rf", {re.escape(ext[1])}:_\(i1\) = G_[SU]MULO ", s) for s in src),
+            "expected extended multiplication overflow")
+    prefix = fresh_prefix(left + right, "%ov")
+    target = []
+    for i, line in enumerate(dst):
+        if cmp := re.fullmatch(rf"({REGISTER}):_\(i32\) = (G_ICMP intpred\(ne\), .+)", line):
+            target.append(f"{prefix}{i}:_(i1) = {cmp[2]}")
+            line = f"{cmp[1]}:_(i32) = G_ZEXT {prefix}{i}(i1)"
+        target.append(line)
+    return (src[:-1] + [f"$implicit0 = COPY {ext[1]}(i1)"],
+            target + [f"{prefix}:_(i1) = G_TRUNC {y}(i32)", f"$implicit0 = COPY {prefix}(i1)"])

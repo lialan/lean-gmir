@@ -148,7 +148,7 @@ def machine(function):
     return found
 
 
-def read(text, name, *, target=False):
+def read(text, name, *, target=False, check_machine=True):
     """The denormal modes of one function. Each other property must have its default value."""
     # These modules read the families, and a family reads this file.
     from region_graph import read_functions
@@ -179,10 +179,14 @@ def read(text, name, *, target=False):
             raise Gap("fp-environment: " + key)
         if key in FREE_ATTRIBUTES and words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
             raise Gap("fp-environment: " + key)
+    modes = attribute(words)
+    # Other architectures do not have SIMachineFunctionInfo. Their MIR
+    # fixtures carry denormal modes solely in the embedded IR.
+    if not check_machine and not target:
+        return modes
     fields = machine(read_functions(text)[name])
     if target and fields["dx10-clamp"] != "true":
         raise Gap("fp-environment: dx10-clamp")
-    modes = attribute(words)
     if fields["ieee"] != "true" or SHADERS & set(words) and '"amdgpu-ieee"' not in words:
         raise Gap("fp-environment: ieee")
     stated = {"fp32-input-denormals": modes.single.input, "fp32-output-denormals": modes.single.output,
