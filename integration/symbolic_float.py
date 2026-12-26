@@ -416,8 +416,11 @@ def overflow_cancellation(c, program, other, entry):
             return [-c.all(a), -c.all(b), c.equal(total + (carry,), bits(len(a)+1, f.top + f.bias)),
                     c.equal(d, bits(len(d), f.top-1)), c.xor(c.xor(x[-1], y[-1]), z[-1]),
                     -c.any(x[:f.frac]), -y[f.frac-1], z[f.frac-1]]
-        if not rp.is_site(inst) and inst[2][0] == "in" and operands[0] in regs:
-            regs[rp.target(inst)] = regs[operands[0]]
+        if (not rp.is_site(inst) and len(operands) == 1 and operands[0] in regs
+                and (inst[2][0] == "in" or inst[2][:2] == ("op", "G_TRUNC"))):
+            # COPY keeps the word. G_TRUNC keeps its low bits and the same poison flag.
+            src = regs[operands[0]]
+            regs[rp.target(inst)] = Value(src.word[:inst[0]], src.poison)
         else:
             regs.pop(rp.target(inst), None)
     return []

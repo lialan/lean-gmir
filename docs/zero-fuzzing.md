@@ -117,13 +117,21 @@ regressions and quantified Lean proofs replace input sampling.
 | Function | Source | Constraint or check |
 | --- | --- | --- |
 | `integration/symbolic_program.propose` | b, c | Prefer target UB with defined inputs, then defined inputs alone, before unrestricted separation. |
-| `integration/symbolic_float.overflow_cancellation` | b, c | Constrain the exponent sum, signs and significands so only the intermediate multiply overflows. |
+| `integration/symbolic_float.overflow_cancellation` | b, c | Follow copies and plain `G_TRUNC` from entry, retaining the low bits and poison flag. Constrain the exponent sum, signs and significands so only the intermediate multiply overflows. |
 | `integration/region_program.wide_anyext`, `symbolic_float.clash` | b, f | Represent arbitrary high bits by shared symbolic literals when a source extension exceeds the enumeration budget. |
 | `GMIR.ChoiceProgram.not_refinesOn_of_symbolic` | a | Check the original integer programs via base instructions and prove that compilation recovers each program. |
 | `integration/region_program.render_refutation` | a, g | For a wide source extension, try the symbolic theorem first. If it fails, check the same entry, fuel and target choices against every source execution with `ChoiceProgram.refutes`. |
 
 Both solver preferences retain the unrestricted query on a miss or conflict
 limit. Lean checks the legal entry and the full function counterexample.
+
+`FloatSearch.test_overflow_cancellation` checks satisfiability on direct
+symbolic operands in four formats. `test_truncated_overflow_preference`
+requires the preferred branch on the projected f16 and bf16 MIR pairs.
+`test_region_fused.Production.test_29b10` checks the function verdicts
+and strictly replayed witnesses for fusion and splitting. Each narrow
+operand comes from the low 16 bits of an i32 live-in. The separate product
+overflows and the fused result stays finite under both bf16 readings.
 
 ## Phase 2.10 C
 

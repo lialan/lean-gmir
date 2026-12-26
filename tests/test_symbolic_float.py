@@ -10,6 +10,7 @@ import symbolic_float
 
 class FloatSearch(unittest.TestCase):
     def test_overflow_cancellation(self):
+        """Format-level satisfiability with direct operands, independent of MIR lowering."""
         from types import SimpleNamespace
         from float_format import FORMATS
         from symbolic_bits import Circuit
@@ -32,6 +33,28 @@ class FloatSearch(unittest.TestCase):
                 # Require the preference itself, so an unrestricted retry cannot hide a miss.
                 goal = c.all([*prefer, -bad_mul, inf(c, f, product), -bad_fma, -inf(c, f, result)])
                 self.assertIsNotNone(c.solve(goal, 50000))
+
+    def test_truncated_overflow_preference(self):
+        """Require the preferred branch of the actual function separation query."""
+        from float_minmax_cases import texts
+        from symbolic_bits import Circuit
+        from test_region_fused import CASES
+        from test_symbolic import pair
+
+        solve = Circuit.solve
+
+        def preferred(c, goal, budget, *, prefer=()):
+            self.assertTrue(prefer)
+            return solve(c, c.all([goal, *prefer]), budget)
+
+        for name in ("fuse_f16", "split_f16", "fuse_bf16", "split_bf16"):
+            with self.subTest(name), patch.object(Circuit, "solve", preferred):
+                graphs, contract = pair(texts({name: CASES[name]}), name)
+                self.assertEqual([x["type"] for x in contract["entry"]["inputs"]], ["i32"] * 3)
+                for graph in graphs.values():
+                    self.assertEqual(sum(i["opKey"] == "G_TRUNC" for i in graph["instrs"]), 3)
+                result = symbolic_float.propose(rp.programs(graphs), contract, 50000)
+                self.assertEqual(result["status"], "candidate", result)
 
     def test_search_review_regressions(self):
         from symbolic_float_cases import additional, check
