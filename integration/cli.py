@@ -204,7 +204,7 @@ if __name__ == "__main__":
     try:
         result = run()
         print(result if isinstance(result, str) else json.dumps(result))
-        if isinstance(result, dict) and result.get("status") in ("INVALID_INPUT", "UNSUPPORTED", "PATCH_CONFLICT"):
+        if isinstance(result, dict) and result.get("status") in ("INVALID_INPUT", "UNSUPPORTED", "PATCH_CONFLICT", "TOOL_ERROR"):
             from verdict import EXIT
             sys.exit(EXIT[result["status"]])
     except (Invalid, UnicodeError) as e:

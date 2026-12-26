@@ -250,6 +250,86 @@ class Frontend(unittest.TestCase):
         bad = dict(self.change(old, changed), additions=42)
         self.assertTrue(all(row["status"] == "UNSUPPORTED" for row in live_pr.analyze(bad, changed, None, {})))
 
+    def test_shared_ir_attributes(self):
+        first = 'define i64 @a() #0 { ret i64 1 }\n'
+        second = '  define i64 @"b.c"(\n i64 %x) #0 { ret i64 %x }\n'
+        other = 'define i64 @other() #1 { ret i64 2 } ; #0\n'
+        group = 'attributes #0 = {\n "target-features"="+lse" "target-cpu"="generic"\n}\n'
+        old = first + second + other + group + 'attributes #1 = { "note"="#0" }\n'
+
+        def select(new, removed=None):
+            lines, fresh = live_pr.ir_selection(self.change(old, new), new, removed=removed)
+            self.assertFalse(fresh)
+            return list(live_ir.selected(live_ir.definitions(new), lines))
+
+        for old_value, new_value in (("+lse", "-lse"), ("generic", "cortex-a55")):
+            changed = old.replace(old_value, new_value)
+            self.assertEqual(select(changed), ["a", "b.c"])
+            self.assertEqual(select(changed.replace("ret i64 2", "ret i64 3")), ["a", "b.c", "other"])
+            removed = set()
+            self.assertEqual(select(changed.removeprefix(first), removed), ["b.c"])
+            self.assertEqual(removed, {"a"})
+        self.assertEqual(select(old.replace("#0 {", "#1 {", 1)), ["a"])
+        self.assertEqual(select(old.replace("#0 {", "#12 {").replace("#0 =", "#12 =")), [])
+        self.assertEqual(select(old.replace("+lse\"", "+lse\" ; comment #1\n")), [])
+        self.assertEqual(select(old.replace(group, group + 'attributes #2 = { nounwind }\n')), [])
+        with self.assertRaisesRegex(ValueError, "undefined IR attribute"):
+            select(old.replace(group, ""))
+        with self.assertRaisesRegex(ValueError, "duplicate IR attribute"):
+            select(old + group)
+
+    def test_ir_definition_spans(self):
+        wrapped = ('  define { i32, i32 } @"a\\2Eb"(\n'
+                   '  { i32, i32 } %x ; } #7\n'
+                   ') "note"="; { #4" {\n  ; }\n  ret { i32, i32 } %x\n} ; }\n')
+        other = 'define i32 @other() { ret i32 3 }\n'
+        old = wrapped + other
+        self.assertEqual(live_ir.definitions(old)["a.b"], (range(1, 7), wrapped.rstrip()))
+        self.assertEqual(list(live_ir.functions(old, {2})), ["a.b"])
+        edited = old.replace("ret i32 3", "ret i32 4")
+        self.assertEqual(list(live_ir.functions(edited, live_pr.changed_lines(
+            self.change(old, edited), edited))), ["other"])
+        removed = set()
+        lines = live_pr.changed_lines(self.change(old, other), other, removed=removed)
+        self.assertEqual(removed, {"a.b"})
+        self.assertFalse(live_ir.selected(live_ir.definitions(other), lines))
+        self.assertEqual(list(live_ir.definitions('/* define void @bad() {} */\n' + old)),
+                         ["a.b", "other"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            live_ir.definitions(old + 'define void @a.b() { ret void }')
+        for broken in ('define void @bad(\n', 'define void @bad() {\n', 'define void @"bad() {}\n'):
+            with self.assertRaises(ValueError):
+                live_ir.definitions(broken + other)
+
+    def test_ir_name_binding(self):
+        ir = """define void @"a.b"() { ret void }
+define void @"'a.b'"() { ret void }
+define void @"not emitted"() { ret void }
+"""
+        names = live_ir.functions(ir, None)
+        target = dict(triple="aarch64", layout="e")
+        dumps = {"a.b": ["bb.0:", "RET_ReallyLR"], "'a.b'": ["bb.0:", "RET_ReallyLR"]}
+        binaries = dict(main=dict(path="base"), patchedTree=dict(path="head"))
+        run = dict(target="AArch64")
+        with patch.object(gisel, "compile_side", return_value=(target, dumps)):
+            live_ir.compare(run, Path("input.ll"), [], "legalizer", names, binaries, dict(pr=1, runs=[]))
+        rows = run["functions"]
+        self.assertEqual(rows["a.b"]["status"], "NO_GMIR_CHANGE")
+        self.assertEqual(rows["'a.b'"]["status"], "UNSUPPORTED")
+        self.assertIn("no matching MachineFunction", rows["not emitted"]["reason"])
+
+    def test_quoted_pass_discovery(self):
+        first, body = MIR.split("\n", 1)
+        second = first.replace("-run-pass=legalizer", '"-passes=legalizer"').replace("aarch64", "arm64")
+        new = first + "\n" + second + "\n" + body
+        run, = live_pr.analyze(self.change(MIR, new), new, None, {})
+        self.assertIn('"-passes=legalizer"', run["command"])
+        self.assertIn("obligation", run["functions"]["identity"])
+        bad = second.replace('legalizer"', 'legalizer')
+        invalid, valid = live_pr.analyze(FILE, bad + "\n" + second + "\n" + body, None, {})
+        self.assertEqual(invalid["status"], "UNSUPPORTED")
+        self.assertIn("obligation", valid["functions"]["identity"])
+
     def test_ir_module_target_selection(self):
         inherited = "llc -global-isel %s"
         fixed = inherited + " -mtriple=aarch64"
@@ -384,8 +464,9 @@ class Frontend(unittest.TestCase):
             select(two)
         with self.assertRaisesRegex(ValueError, "duplicate"):
             select(old + two)
+        self.assertEqual(list(select(old, old.replace("@drop(", "@drop(\n"))), ["drop"])
         with self.assertRaisesRegex(ValueError, "header"):
-            select(old, old.replace("@drop(", "@drop(\n"))
+            select(old, old.replace("@drop(", "@drop((\n"))
         with self.assertRaisesRegex(ValueError, "incomplete"):
             live_pr.changed_lines(dict(self.change(old, two), deletions=1), two)
 
@@ -455,6 +536,31 @@ class Frontend(unittest.TestCase):
         a, invalid, b = live_pr.analyze(self.change(text, changed), changed, None, {})
         self.assertIn("identity", a["functions"])
         self.assertEqual(b["functions"], {})
+        self.assertIn("unaffected", b)
+        self.assertEqual(invalid["status"], "UNSUPPORTED")
+        report = dict(runs=[a, invalid, b])
+        self.assertEqual(len(live_pr.collect(report)), 2)
+        self.assertEqual(report["counts"]["UNSUPPORTED"], 2)  # bad RUN and changed output register
+        valid = text.replace(bad + "\n", "")
+
+        def rows(new):
+            return list(live_pr.analyze(self.change(valid, new), new, None, {}))
+
+        # A private prefix contributes one case. Shared checks and body edits affect both.
+        private = valid.replace("GPU-A-NEXT: $w0", "GPU-A-NEXT:  $w0")
+        one, unrelated = rows(private)
+        self.assertIn("obligation", one["functions"]["identity"])
+        one["functions"]["identity"]["status"] = "PROVED"
+        cases = live_pr.collect(dict(runs=[one, unrelated]))
+        self.assertEqual(gisel.summary(cases, "test")["verdict"], "PROVED")
+        for new in (valid.replace("GPU: liveins", "GPU:  liveins"), valid.replace("i32 0", "i32 1")):
+            self.assertTrue(all("identity" in run["functions"] for run in rows(new)))
+        for new in (valid + "# ordinary note\n", private + "; STRAY: unowned\n",
+                    valid + "; GPU-A: outside\n"):
+            self.assertTrue(all("unaffected" not in run for run in rows(new)))
+        missing, unaffected = rows(valid.replace("GPU-A-NEXT: $w0", "GPU-A-NOT: $w0"))
+        self.assertEqual(missing["functions"]["identity"]["status"], "UNSUPPORTED")
+        self.assertIn("unaffected", unaffected)
         for flag in ("--check-prefix=ALT", "-DVCCRC=x", "--allow-unused-prefixes=1"):
             with self.assertRaises(ValueError):
                 live_pr.pipeline(first.split("RUN: ")[1] + " " + flag)
@@ -512,6 +618,67 @@ class Frontend(unittest.TestCase):
                     run.replace("llc", "llc -load=plugin"), run.replace("llc", "llc -mtriple=amdgcn")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 live_pr.pipeline(bad, target)
+
+
+class BatchFailures(unittest.TestCase):
+    def test_metadata_isolation(self):
+        import contextlib
+        import proof
+        import verify as verifier
+        import verdict
+        from types import SimpleNamespace
+
+        def files(number, report):
+            report.update(pr=int(number), head=PR["head"]["sha"])
+            if number in failed:
+                raise ValueError("incomplete or changing PR file list")
+            return [FILE]
+
+        def applied(report, items, directory):
+            report["patchedTree"] = "0"*40
+            return items
+
+        for failed in ({"1"}, {"2"}, {"3"}, {"1", "2", "3"}):
+            with (self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(live_pr, "fetch_lock", contextlib.nullcontext),
+                  patch.object(live_pr, "current_main", return_value="0"*40),
+                  patch.object(gisel, "pr_files", side_effect=files) as fetch,
+                  patch.object(live_pr, "apply_patch", applied),
+                  patch.object(live_pr, "git", return_value=MIR.encode()),
+                  patch.object(proof, "dependencies", return_value={}),
+                  patch.object(proof, "checker_digest", return_value="0"*64),
+                  patch.object(verifier, "verify_batch", return_value=[
+                      dict(status="UNKNOWN", rewrite="fixture.mir")]) as prove):
+                args = SimpleNamespace(output=Path(tmp)/"report", pr=["1", "2", "3", "1"],
+                                       command="verify", equiv=False, explain=False)
+                result = live_pr.run(args)
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], ["1", "2", "3"])
+                self.assertEqual(prove.call_count, int(len(failed) < 3))
+                index = json.loads((args.output/"run.json").read_text())
+                self.assertEqual(len(index["manifests"]), 3 - len(failed))
+                self.assertEqual(result["status"], "TOOL_ERROR")
+                self.assertEqual(verdict.EXIT[result["summary"]["verdict"]], 1)
+                self.assertEqual(result["summary"]["errors"], len(failed))
+                self.assertEqual(result["counts"].get("UNKNOWN", 0), 3 - len(failed))
+                report = json.loads((args.output/"report.json").read_text())
+                self.assertEqual(report["summary"], result["summary"])
+                for row in report["prs"]:
+                    if str(row["pr"]) in failed:
+                        self.assertEqual(row["counts"], {"TOOL_ERROR": 1})
+                        self.assertEqual(row["stage"], "metadata")
+                        self.assertIn("changing PR", row["reason"])
+                    else:
+                        self.assertEqual(row["runs"][0]["functions"]["identity"]["status"], "UNKNOWN")
+
+    def test_patch_failure_boundary(self):
+        import subprocess
+        with patch.object(gisel, "pr_files", return_value=[FILE]):
+            with patch.object(live_pr, "apply_patch", side_effect=subprocess.TimeoutExpired("git", 60)):
+                report = live_pr.inspect("7", None, None, "0"*40)
+                self.assertEqual((report["pr"], report["stage"], report["status"]), (7, "patch", "TOOL_ERROR"))
+            with patch.object(live_pr, "apply_patch", side_effect=RuntimeError("internal")):
+                with self.assertRaisesRegex(RuntimeError, "internal"):
+                    live_pr.inspect("7", None, None, "0"*40)
 
 
 class LivePR(unittest.TestCase):

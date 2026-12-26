@@ -48,6 +48,26 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel %s " + value)
 
+    def test_discover_compiler_flags(self):
+        for option in ('"-global-isel=1"', "'--global-isel'", '-global-isel="true"'):
+            command = f"llc {option} %s | FileCheck %s"
+            self.assertEqual(list(gisel.runs("; RUN: " + command)), [command])
+            self.assertTrue(gisel.options(command))
+        for option in ('"-global-isel=0"', '-global-isel-abort=1', '| FileCheck %s -global-isel'):
+            self.assertEqual(list(gisel.runs("; RUN: llc %s " + option)), [])
+        tail = " %s | FileCheck %s"
+        for flag in ('"-run-pass=legalizer"', "'--run-pass' legalizer", '"-passes=legalizer"'):
+            command = "llc " + flag + tail
+            text = "# RUN: " + command
+            self.assertEqual(list(gisel.runs(text, True, filecheck=True)), [command])
+            self.assertEqual(list(gisel.runs(text, True)), [] if "-passes=" in flag else [command])
+        self.assertFalse(list(gisel.runs("# RUN: llc" + tail + " -run-pass=legalizer", True)))
+        bad = 'llc "-global-isel %s'
+        good = "llc -global-isel %s"
+        self.assertEqual(list(gisel.runs(f"; RUN: {bad}\n; RUN: {good}")), [bad, good])
+        with self.assertRaises(ValueError):
+            gisel.options(bad)
+
     def test_ir_target_for_pass_boundary(self):
         amdgpu = 'source_filename = "x"\ntarget triple="amdgcn-amd-amdhsa"'
         for text in (amdgpu, 'target /* gap */ triple = "amdgpu9.0a"',

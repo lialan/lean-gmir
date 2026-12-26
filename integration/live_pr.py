@@ -92,16 +92,19 @@ def ir_selection(item, text, *, removed=None):
     added, _, old = file_changes(item, text)
     before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
-    if deleted:
-        current = live_ir.definitions(text)
-        previous = live_ir.definitions(before)
-        for name, (span, _) in previous.items():
-            if deleted.isdisjoint(span):
-                continue
-            if name in current:
-                added.add(current[name][0].start)
-            elif removed is not None:
+    current, resolved = live_ir.module_index(text)
+    previous, prior = live_ir.module_index(before)
+    for name, (span, body) in previous.items():
+        if name not in current:
+            if removed is not None and not deleted.isdisjoint(span):
                 removed.add(name)
+            continue
+        new_span, new_body = current[name]
+        if name in prior and prior[name] == resolved.get(name) and body != new_body:
+            # Only the group numbers changed. Keep any edits outside this definition.
+            added.difference_update(new_span)
+        elif not deleted.isdisjoint(span) or prior.get(name) != resolved.get(name):
+            added.add(new_span.start)
     return added, new_commands(text, before, mir=False)
 
 
@@ -360,9 +363,42 @@ def fpr_slice(name, lines, prefix):
     return rewrite, dict(scope="FPR lane extraction only", source=names, target=outputs)
 
 
+def only_check_edits(item, text, commands):
+    """Every changed line must belong to an active prefix inside a named MIR body."""
+    if item["status"] == "added":
+        return False
+    prefixes = set()
+    for command in commands:
+        try:
+            prefixes.update(pipeline(command, text)[0].split(","))
+        except ValueError:
+            continue  # This RUN keeps its own diagnostic.
+    if not prefixes:
+        return False
+    directive = re.compile(r";\s*(?:" + "|".join(map(re.escape, prefixes)) + ")" + DIRECTIVE)
+    added, lines, old = file_changes(item, text)
+    found = False
+    for source, changed in ((enumerate(lines, 1), added), (old, {None})):
+        document = named = body = False
+        for pos, line in source:
+            if re.match(r"^(?:---|\.\.\.)(?:\s|$)", line):
+                document = bool(re.fullmatch(r"--- *", line))
+                named = body = False
+            elif document and re.fullmatch(r"name: +.+", line):
+                named = True
+            elif line and not line[0].isspace():
+                body = named and bool(re.fullmatch(r"body: *\|", line))
+            if pos in changed:
+                if not body or not directive.match(line.lstrip()):
+                    return False
+                found = True
+    return found
+
+
 def analyze(item, text, directory, cache):
     commands = list(gisel.runs(text, mir=True, filecheck=True))
     require(commands, "no MIR pass RUN")
+    checks_only = None
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
         try:
@@ -372,7 +408,13 @@ def analyze(item, text, directory, cache):
                                           prefix=prefix, command=command)
             if functions is None:
                 continue
-            require(functions or removed, "no changed MIR functions")
+            if not functions and not removed:
+                if checks_only is None:
+                    checks_only = only_check_edits(item, text, commands)
+                require(checks_only, "no changed MIR functions")
+                # Keep the RUN for audit without adding a verdict unit in collect.
+                yield dict(result, unaffected="only other FileCheck prefixes changed")
+                continue
             for name in sorted(removed):
                 result["functions"][name] = dict(status="UNSUPPORTED",
                                                  reason="deleted MachineFunction " + name)
@@ -477,9 +519,18 @@ def apply_patch(report, files, directory):
 
 def inspect(number, directory, batch, main):
     report = dict(main=main, source="live LLVM PR", forwardOnly=False, runs=[])
-    files = gisel.pr_files(number, report)
-    report["files"] = [item["filename"] for item in files]
-    files = apply_patch(report, files, directory)
+    # Contain retrieval and snapshot errors before any obligations are queued.
+    # Extraction, proof and replay failures must not be caught here.
+    stage = "metadata"
+    try:
+        files = gisel.pr_files(number, report)
+        report["files"] = [item["filename"] for item in files]
+        stage = "patch"
+        files = apply_patch(report, files, directory)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        report.update(pr=int(number), status="TOOL_ERROR", stage=stage, reason=str(exc),
+                      counts={"TOOL_ERROR": 1})
+        return report
     if "patchedTree" not in report:
         report["counts"] = {"PATCH_CONFLICT": 1}
         return report
@@ -539,7 +590,7 @@ def inspect(number, directory, batch, main):
 
 
 def collect(report):
-    if report.get("status") == "PATCH_CONFLICT":
+    if report.get("status") in ("PATCH_CONFLICT", "TOOL_ERROR"):
         return [report]
     cases = []
     for run in report["runs"]:
@@ -600,4 +651,7 @@ def run(args):
     conflicts = [{k: r[k] for k in ("pr", "head", "reason")} for r in reports if r.get("status") == "PATCH_CONFLICT"]
     if conflicts:
         result.update(status="PATCH_CONFLICT", conflicts=conflicts)
+    errors = [{k: r[k] for k in ("pr", "stage", "reason")} for r in reports if r.get("status") == "TOOL_ERROR"]
+    if errors:
+        result.update(status="TOOL_ERROR", errors=errors)
     return result

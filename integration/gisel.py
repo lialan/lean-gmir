@@ -72,13 +72,26 @@ def inputs(sources, report):
             yield name, Path(name).read_bytes()
 
 
+def llc_tokens(line):
+    # Parse only the compiler side. The FileCheck options have their own parser.
+    return shlex.split(line.partition("|")[0].replace("<", " < "))
+
+
 def runs(text, mir=False, *, filecheck=False):
     commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", yaml_breaks(text), re.M))
+    if mir:
+        key = r"(?:run-pass|passes)" if filecheck else "run-pass"
+        pattern = re.compile(r"--?" + key + r"(?:=.*)?")
+    else:
+        pattern = re.compile(r"--?global-isel(?:=(?:true|1))?")
     for line in re.sub(r"\\[ \t]*\n", " ", commands).splitlines():
-        pattern = r"run-pass(?==|\s)" if mir else r"global-isel(?:=(?:true|1))?(?=\s|$)"
-        if mir and filecheck:
-            pattern = r"(?:run-pass|passes)(?==|\s)"
-        if re.search(r"(?<!\S)--?" + pattern, line):
+        try:
+            tokens = llc_tokens(line)
+        except ValueError:
+            # Keep malformed candidates visible. options() will diagnose this
+            # RUN separately without discarding its well-formed siblings.
+            tokens = line.partition("|")[0].replace('"', '').replace("'", "").split()
+        if any(pattern.fullmatch(token) for token in tokens):
             yield line.strip()
 
 
@@ -104,8 +117,8 @@ CHECK_RULES = {
 
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
-    tokens = shlex.split(line.split("|", 1)[0].replace("<", " < "))
-    require(tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
+    tokens = llc_tokens(line)
+    require(tokens and tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out, rules = [], []
     it = iter(tokens[1:])
     for arg in it:

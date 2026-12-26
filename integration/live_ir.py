@@ -6,29 +6,110 @@ import compilers
 import gisel
 from live_slices import interleave, lane_arguments, riscv_select
 from slices import OUTPUT, fresh_prefix
+from target import CLOSE, OPEN, name_of
 from worker import require
 
 
-def definitions(text):
-    """Index supported IR definitions by name and one-based line range."""
-    result = {}
-    lines = gisel.yaml_breaks(text).split("\n")
-    active = None
-    for number, line in enumerate(lines, 1):
-        if re.match(r"\s*define\b", line):
-            m = re.match(r"define [^@]*@([-\w.]+)\(.*\)[^{]*\{", line)
-            require(m and active is None, "unsupported IR function header")
-            active, start = m[1], number
-            require(active not in result, "duplicate IR function")
-            # A one-line body has no separate closing line.
-            if not re.search(r"\}\s*$", line[m.end():].split(";", 1)[0]):
+# Index the original source, including its line numbers and FileCheck comments.
+# The compiler remains responsible for validating the IR. Keep strings and
+# comments opaque so braces and attribute references in them have no effect.
+TOKEN = re.compile(r';[^\n]*|/\*(?:[^*]|\*[^/])*+\*/|[@%!]?"[^"]*"|'
+                   r'[@%!]?[\w.$-]+|#\d+|/\*|\S')
+
+
+def source_tokens(text):
+    line, pos = 1, 0
+    for match in TOKEN.finditer(text):
+        line += text.count("\n", pos, match.start())
+        pos = match.start()
+        word = match[0]
+        require(word not in ('"', '/*'), "incomplete IR string or comment")
+        if not word.startswith((";", "/*")):
+            yield word, line, pos
+
+
+def header(tokens, start):
+    """Read through the opening body brace, balancing aggregate types and arguments."""
+    stack, refs = [], []
+    name = None
+    arguments = False
+    for word, _, pos in tokens:
+        require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
+                "unsupported IR function header")
+        if not stack:
+            if name is None and word.startswith("@"):
+                name = name_of(word)
+                require(name, "empty IR function name")
                 continue
-        elif active is None or not re.fullmatch(r"\s*\}\s*(?:;.*)?", line):
-            continue
-        result[active] = (range(start, number + 1), "\n".join(lines[start-1:number]))
-        active = None
-    require(active is None, "incomplete IR function")
-    return result
+            if name is not None and not arguments:
+                require(word == "(", "invalid IR function header")
+                arguments = True
+            elif arguments:
+                if word == "{":
+                    return name, refs
+                # A prefix or prologue constant can itself start with a brace.
+                require(word not in ("prefix", "prologue", "!"), "ambiguous IR function header")
+                if word.startswith("#"):
+                    refs.append((pos, word))
+        if word in OPEN:
+            stack.append(CLOSE[OPEN.index(word)])
+        elif word in CLOSE:
+            require(stack and stack.pop() == word, "unbalanced IR function header")
+    raise ValueError("incomplete IR function header")
+
+
+def module_index(text):
+    """Return definition spans and the source with direct header groups resolved."""
+    text = gisel.yaml_breaks(text)
+    lines = text.split("\n")
+    tokens = source_tokens(text)
+    result, groups, references = {}, {}, {}
+    end = 0
+    for word, start, pos in tokens:
+        if word == "attributes":
+            key, equal, brace = (next(tokens, ("",))[0] for _ in range(3))
+            require(key.startswith("#") and equal == "=" and brace == "{", "invalid IR attribute group")
+            require(key not in groups, "duplicate IR attribute group " + key)
+            values = []
+            for token, _, _ in tokens:
+                if token == "}":
+                    break
+                require(token not in ("{", "define", "attributes"), "invalid IR attribute group")
+                values.append(token)
+            else:
+                raise ValueError("incomplete IR attribute group")
+            groups[key] = tuple(values)
+        elif word == "define":
+            require(start > end, "overlapping IR definitions")
+            name, refs = header(tokens, pos)
+            require(name not in result, "duplicate IR function")
+            depth = 1
+            for token, end, _ in tokens:
+                require(token != "define", "incomplete IR function")
+                depth += (token == "{") - (token == "}")
+                if depth == 0:
+                    break
+            else:
+                raise ValueError("incomplete IR function")
+            result[name] = (range(start, end + 1), "\n".join(lines[start-1:end]))
+            if refs:
+                references[name] = (text.rfind("\n", 0, pos) + 1, refs)
+
+    resolved = {}
+    for name, (pos, refs) in references.items():
+        body = result[name][1]
+        parts, last = [], 0
+        for offset, key in refs:
+            require(key in groups, "undefined IR attribute group " + key)
+            at = offset - pos
+            parts.extend((body[last:at], groups[key]))
+            last = at + len(key)
+        resolved[name] = (*parts, body[last:])
+    return result, resolved
+
+
+def definitions(text):
+    return module_index(text)[0]
 
 
 def selected(index, changed):
@@ -38,7 +119,7 @@ def selected(index, changed):
 
 def functions(text, changed):
     names = selected(definitions(text), changed)
-    require(names, "no changed single-line IR function headers")
+    require(names, "no changed IR functions")
     return names
 
 
@@ -126,10 +207,17 @@ def compare(run, path, flags, cut, names, binaries, report):
                 "inconsistent compiler targets")
     run["functions"] = {}
     for name, definition in names.items():
+        # The MIR reader keeps YAML name scalars verbatim. A literal leading
+        # quote in an IR name could otherwise match a different, quoted scalar.
+        if name.startswith(("'", '"')):
+            run["functions"][name] = dict(status="UNSUPPORTED", reason="ambiguous MIR name binding")
+            continue
         old, new = (sides[k].get(name) for k in ("main", "patchedTree"))
         row = compare_function(definition, old, new, path.parent, b)
         run["functions"][name] = row
         if not new:
+            if name not in sides["patchedTree"]:
+                row["reason"] = "no matching MachineFunction in patched llc output"
             continue
         # A new legalization can leave main without a post-pass dump.
         # Compare the patched compiler with its own input independently.
@@ -171,7 +259,7 @@ def analyze(report, file, path, text, changed, *, fresh=()):
     index = definitions(text)
     edited = selected(index, changed)
     whole = selected(index, None) if fresh else {}
-    require(edited or whole, "no changed single-line IR function headers")
+    require(edited or whole, "no changed IR functions")
     for command in commands:
         names = whole if command in fresh else edited
         if not names:

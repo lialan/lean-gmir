@@ -1021,6 +1021,10 @@ and a nonzero exit. The report includes the revisions and the Git error.
 After a clean application the checker records `main` and `patchedTree`
 and derives changed lines from those trees. It accepts multiple numbers
 and shares certificates for identical rewrites within a run.
+If a PR's metadata or patch cannot be retrieved consistently, the checker
+records a `TOOL_ERROR` with the PR number, stage and reason. It finishes
+the other PRs and exits with code 1. A failure to fetch the common main
+revision still stops the entire batch.
 No prior PR models, expected verdicts or manual replay are required.
 
 The CLI extracts obligations only from changed `.mir` and `.ll` files under
@@ -1034,18 +1038,25 @@ the command’s effective triple or DataLayout. A command-line triple still
 overrides the module triple, subject to the MIR target checks. Other commands
 keep function-level selection. The checker compares joined RUN lines, so
 reordering them alone does not select extra functions. A removed command
-has no patched run to check.
+has no patched run to check. RUN discovery reads quoted options on the
+compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
 
 - For changed MIR tests, the checker reads concrete FileCheck sequences
-  without running lit. It checks whether the expected MIR refines the
+  without running lit. When every edit is a recognized check under another
+  active prefix, a RUN appears as `unaffected` in the report and contributes
+  no verdict or coverage unit. Shared prefixes still select every matching
+  RUN. It checks whether the expected MIR refines the
   test input. This does not establish what LLVM emits. For MIPS32r2
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path
   excludes microMIPS, release 6 and halfword accesses.
 - For supported CodeGen IR tests with explicit GlobalISel RUN lines,
   the checker builds `llc` for main and patched main, then compares
-  both on the same patched IR at the recorded pass boundary. See the
-  [Linux prerequisites](install.md#live-llvm-prs). The cache under
+  both on the same patched IR at the recorded pass boundary. Selection
+  tracks multiline headers and quoted function names. Changes to shared
+  attribute groups select the functions that reference them directly in
+  their headers. Renumbering an otherwise identical group alone does not.
+  See the [Linux prerequisites](install.md#live-llvm-prs). The cache under
   `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
   shallow bare LLVM repository and binaries keyed by revision and target.
   The report records compiler identities and dump hashes. Cold builds
