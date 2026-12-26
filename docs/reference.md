@@ -1097,7 +1097,11 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   failures appear as `TOOL_ERROR` at stage `build`. A timeout or launch
   failure during primary compilation reports `TOOL_ERROR` with the side
   and pass boundary. Other cuts continue. The IR path recognizes
-  both `mips` and `mipsel` as LLVM target `Mips`. A negative `not llc` RUN
+  32-bit X86, ARM and Thumb subarchitectures, and both widths and byte
+  orders of Mips. The compiler still receives the requested triple.
+  Target and pipeline controls use a restricted list of values, including
+  relocation, code model, float ABI and register bank selection.
+  A negative `not llc` or `not --crash llc` RUN
   contributes a skipped unit. Use lit to verify its expected diagnostic.
   If main has no post-legalizer output for a function, a separate
   `reference` check can compare the patched compiler’s input and output

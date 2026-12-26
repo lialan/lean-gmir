@@ -140,11 +140,49 @@ CHECK_RULES = {
 }
 
 
+# Target and pipeline controls exercised by the LLVM GlobalISel tests.
+# Preserve the exact option at the compiler boundary. Never forward paths,
+# pipeline fragments or arbitrary strings via these controls.
+BOOL_CONTROLS = frozenset("""
+debugify-and-strip-all-safe show-mc-encoding enable-cse-in-legalizer
+use-constant-int-for-fixed-length-splat use-constant-int-for-scalable-splat
+enable-arm-gisel-bigendian emulated-tls disable-expand-reductions cgp-delete-phis
+aarch64-postlegalizer-consecutive-memops amdgpu-dpp-combine amdgpu-mfma-vgpr-form
+amdgpu-ir-lower-kernel-arguments amdgpu-enable-remove-incompatible-functions
+amdgpu-xnack amdgpu-vgpr-index-mode
+""".split())
+CONTROL_VALUES = {
+    "relocation-model": {"static", "pic", "ropi", "rwpi", "ropi-rwpi"},
+    "code-model": {"tiny", "small", "medium", "large"},
+    "float-abi": {"hard", "soft"},
+    "amdgpu-atomic-optimizer-strategy": {"None", "DPP"},
+    "amdhsa-code-object-version": {"4", "6"},
+    "regbankselect-fast": {None},
+    "regbankselect-greedy": {None},
+}
+
+
+def control_option(key, value, seen):
+    if key in BOOL_CONTROLS:
+        valid = value in (None, "true", "false", "0", "1")
+    elif key in CONTROL_VALUES:
+        valid = value in CONTROL_VALUES[key]
+    elif key == "amdgpu-assume-dynamic-stack-object-size":
+        valid = value and re.fullmatch("[0-9]{1,10}", value) and int(value) < 2**32
+    else:
+        return False
+    group = "regbankselect" if key.startswith("regbankselect-") else key
+    require(valid and group not in seen, "invalid or repeated " + group)
+    seen.add(group)
+    return True
+
+
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
     require(mir or not expectation, "expected MIR input")
     tokens = llc_tokens(line)
     require(tokens and tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out, rules = [], []
+    controls = set()
     output = language = simple = False
     it = iter(tokens[1:])
     for arg in it:
@@ -167,6 +205,9 @@ def options(line, mir=False, *, expectation=False, embedded_arch=""):
         match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
         require(match, "unsupported RUN argument " + arg)
         key, value = match.groups()
+        if control_option(key, value, controls):
+            out.append("-" + arg.lstrip("-"))
+            continue
         if expectation and key == "simplify-mir":
             require(not simple and value is None, "expected one bare simplify-mir")
             simple = True

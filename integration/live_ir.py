@@ -275,7 +275,7 @@ def compare_function(definition, old, new, directory, target):
     scope = None
     defined = set()
     if (old and new and old != new
-            and re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", triple.partition("-")[0])
+            and gisel.is_amdgpu(triple.partition("-")[0])
             and any("@llvm.amdgcn.readfirstlane" in line for line in old + new)):
         try:
             require(old[-1] == new[-1], "different readfirstlane returns")
@@ -425,7 +425,8 @@ def analyze(report, file, path, text, changed, *, fresh=()):
         try:
             # An expected diagnostic has no successful output to compare.
             # Never strip the wrapper and run the failing command as a proof.
-            if gisel.llc_tokens(command)[:2] == ["not", "llc"]:
+            tokens = gisel.llc_tokens(command)
+            if tokens[:2] == ["not", "llc"] or tokens[:3] == ["not", "--crash", "llc"]:
                 report["runs"].append(dict(run, status="SKIPPED", source="negative LLVM test",
                                            reason="expected llc failure, diagnostic not checked"))
                 continue
@@ -434,8 +435,12 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             arch = triple.split("-")[0]
             target = {"aarch64": "AArch64", "arm64": "AArch64", "riscv32": "RISCV",
                       "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM",
-                      "mips": "Mips", "mipsel": "Mips"}.get(arch)
-            if arch.startswith(("amdgpu", "amdgcn")):
+                      "mips": "Mips", "mipsel": "Mips", "mips64": "Mips", "mips64el": "Mips"}.get(arch)
+            if re.fullmatch(r"i[3-6]86", arch):
+                target = "X86"
+            elif re.fullmatch(r"(?:arm|thumb)(?:eb)?(?:v[4-9][a-z0-9.]*)?", arch):
+                target = "ARM"
+            elif gisel.is_amdgpu(arch):
                 target = "AMDGPU"
             require(target, "unsupported compiler target " + triple)
             try:

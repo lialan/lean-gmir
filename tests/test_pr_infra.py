@@ -211,3 +211,130 @@ class Application(unittest.TestCase):
         self.git("config", "apply.whitespace", "fix")
         report, _ = self.apply()
         self.assertEqual(report["patchedTree"], self.git("rev-parse", "HEAD^{tree}"))
+
+
+class CompilerRuns(unittest.TestCase):
+    def route(self, triple, backend):
+        text = f"; RUN: llc -global-isel -mtriple={triple} %s\ndefine void @f() {{ ret void }}\n"
+        report = dict(runs=[], passHints=["legalizer"])
+        with patch.object(live_ir, "builds") as build, patch.object(live_ir, "compare") as compare:
+            live_ir.analyze(report, "f.ll", Path("f.ll"), text, None)
+            build.assert_called_once_with(report, backend, Path("."))
+            self.assertIn("-mtriple=" + triple, compare.call_args.args[2])
+            self.assertEqual(report["runs"][0]["target"], backend)
+
+    def test_p053_x86_32(self):
+        for arch in ("i386", "i586", "i686"):
+            self.route(arch + "-linux-gnu", "X86")
+
+    def test_p054_arm_subarchitectures(self):
+        for triple in ("thumb--", "thumbv7-linux", "armv7-darwin", "armeb-unknown"):
+            self.route(triple, "ARM")
+
+    def test_p055_mips64(self):
+        self.route("mips64el-linux-gnuabi64", "Mips")
+
+    def test_p056_amdgpu_hex_revision(self):
+        from tests.test_live_extraction import ReadFirstLane
+        case = ReadFirstLane()
+        lhs, rhs = case.body(), case.body(value=4)
+        target = dict(triple="amdgpu9.0a-amd-amdpal", layout="e")
+        actual = live_ir.compare_function("define void @f() {", lhs, rhs, None, target)
+        self.assertEqual(actual["obligation"], case.compare(lhs, rhs)["obligation"])
+        self.assertTrue(gisel.is_amdgpu("amdgpu9.0a"))
+        self.assertFalse(gisel.is_amdgpu("amdgpu9.abcd"))
+
+    def test_p057_crash_wrapper(self):
+        text = ("; RUN: not --crash llc -global-isel -mtriple aarch64_be %s -o - 2>&1 | FileCheck %s\n"
+                "define void @f() { ret void }\n")
+        report = dict(runs=[], passHints=[])
+        with patch.object(live_ir, "builds") as build:
+            live_ir.analyze(report, "f.ll", Path("f.ll"), text, None)
+            build.assert_not_called()
+        self.assertEqual(report["runs"][0]["status"], "SKIPPED")
+
+    def control(self, triple, flag, stage=None):
+        mode = "-run-pass=" + stage if stage else "-global-isel"
+        command = f"llc -mtriple={triple} {mode} {flag} %s -o - | FileCheck %s"
+        args = gisel.options(command, mir=bool(stage), expectation=bool(stage))
+        self.assertIn("-" + flag.lstrip("-"), args)
+        for invalid in (flag.partition("=")[0] + "=unknown", flag + " " + flag):
+            with self.assertRaises(ValueError):
+                gisel.options(command.replace(flag, invalid), mir=bool(stage), expectation=bool(stage))
+
+    def test_p058_bank_selection_policy(self):
+        self.control("i386-linux-gnu", "-regbankselect-greedy")
+        self.control("amdgpu8.03", "-regbankselect-fast", "reg-bank-select")
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel -regbankselect-fast -regbankselect-greedy %s")
+
+    def test_p059_relocation(self):
+        for mode in ("pic", "ropi", "rwpi", "ropi-rwpi", "static"):
+            self.control("armv7-linux", "-relocation-model=" + mode)
+
+    def test_p060_code_model(self):
+        self.control("aarch64-apple-darwin", "--code-model=tiny", "aarch64-prelegalizer-combiner")
+        self.control("riscv32", "-code-model=small")
+
+    def test_p061_float_abi(self):
+        for mode in ("hard", "soft"):
+            self.control("arm-linux-gnueabihf", "-float-abi=" + mode)
+
+    def test_p062_debugify(self):
+        self.control("aarch64", "-debugify-and-strip-all-safe", "legalizer")
+        self.control("thumbv7", "-debugify-and-strip-all-safe=0", "reg-bank-select")
+
+    def test_p063_encoding_annotation(self):
+        self.control("amdgpu8.02", "-show-mc-encoding")
+
+    def test_p064_atomic_strategy(self):
+        for mode in ("DPP", "None"):
+            self.control("amdgpu6.00-mesa-mesa3d", "-amdgpu-atomic-optimizer-strategy=" + mode)
+
+    def test_p065_code_object_version(self):
+        self.control("amdgpu11--amdhsa", "--amdhsa-code-object-version=6", "legalizer")
+
+    def test_p066_legalizer_cse(self):
+        self.control("aarch64", "-enable-cse-in-legalizer=1", "legalizer")
+
+    def test_p067_vector_splat(self):
+        self.control("aarch64", "-use-constant-int-for-fixed-length-splat=false")
+        self.control("aarch64", "-use-constant-int-for-scalable-splat")
+
+    def test_p068_dpp(self):
+        self.control("amdgpu8.02", "-amdgpu-dpp-combine=false")
+
+    def test_p069_arm_big_endian(self):
+        self.control("armeb-unknown", "-enable-arm-gisel-bigendian")
+
+    def test_p070_mfma(self):
+        self.control("amdgpu9.0a", "-amdgpu-mfma-vgpr-form=0", "amdgpu-reg-bank-select,amdgpu-reg-bank-legalize")
+
+    def test_p071_kernel_arguments(self):
+        self.control("amdgpu8.03--", "-amdgpu-ir-lower-kernel-arguments=0")
+
+    def test_p072_emulated_tls(self):
+        self.control("aarch64-apple-darwin", "-emulated-tls")
+
+    def test_p073_dynamic_stack(self):
+        self.control("amdgpu9.00-amd-amdhsa", "-amdgpu-assume-dynamic-stack-object-size=1024")
+        with self.assertRaises(ValueError):
+            gisel.options("llc -global-isel -amdgpu-assume-dynamic-stack-object-size=-1 %s")
+
+    def test_p074_incompatible_functions(self):
+        self.control("amdgpu7.00-amd-amdhsa", "-amdgpu-enable-remove-incompatible-functions=0")
+
+    def test_p075_consecutive_memops(self):
+        self.control("aarch64-apple-ios", "-aarch64-postlegalizer-consecutive-memops=0")
+
+    def test_p076_reduction_expansion(self):
+        self.control("aarch64-apple-ios", "-disable-expand-reductions")
+
+    def test_p077_xnack(self):
+        self.control("amdgpu9.00-mesa-mesa3d", "--amdgpu-xnack=false")
+
+    def test_p078_phi_deletion(self):
+        self.control("aarch64", "-cgp-delete-phis=0")
+
+    def test_p079_vgpr_indexing(self):
+        self.control("amdgpu8.03", "-amdgpu-vgpr-index-mode", "instruction-select")

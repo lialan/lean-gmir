@@ -389,7 +389,7 @@ def check_vector_indices(lines, triple):
 
 
 def is_amdgpu(arch):
-    return re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", arch) is not None
+    return re.fullmatch(r"amdgcn|amdgpu(?:9\.0a|[0-9]+(?:\.[0-9]+)?)?", arch) is not None
 
 
 def lower_instructions(lines, triple):
