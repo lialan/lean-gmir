@@ -3,22 +3,115 @@ import re
 
 from mir import REGISTER, Unsupported, bit_pattern
 from slices import check, check_p0_layout
+from target import CLOSE, OPEN, name_of, yaml_breaks
+from worker import require
 
 SCALAR = r"(?:i(?:8|16|32|64)|ptr)"
 TY = rf"(?:{SCALAR}|<(?:vscale x )?[1-9][0-9]? x {SCALAR}>)"
 
 
+# Index the original source, including its line numbers and FileCheck comments.
+# The compiler remains responsible for validating the IR. Keep strings and
+# comments opaque so braces and attribute references in them have no effect.
+TOKEN = re.compile(r';[^\n]*|/\*(?:[^*]|\*[^/])*+\*/|[@%!]?"[^"]*"|'
+                   r'[@%!]?[\w.$-]+|#\d+|/\*|\S')
+
+
+def source_tokens(text):
+    line, pos = 1, 0
+    for match in TOKEN.finditer(text):
+        line += text.count("\n", pos, match.start())
+        pos = match.start()
+        word = match[0]
+        require(word not in ('"', '/*'), "incomplete IR string or comment")
+        if not word.startswith((";", "/*")):
+            yield word, line, pos
+
+
+def header(tokens, start):
+    """Read through the opening body brace, balancing aggregate types and arguments."""
+    stack, refs, signature = [], [], []
+    name = None
+    arguments = False
+    for word, _, pos in tokens:
+        require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
+                "unsupported IR function header")
+        signature.append(word)
+        if not stack:
+            if name is None and word.startswith("@"):
+                name = name_of(word)
+                require(name, "empty IR function name")
+                continue
+            if name is not None and not arguments:
+                require(word == "(", "invalid IR function header")
+                arguments = True
+            elif arguments:
+                if word == "{":
+                    return name, refs, signature
+                # A prefix or prologue constant can itself start with a brace.
+                require(word not in ("prefix", "prologue", "!"), "ambiguous IR function header")
+                if word.startswith("#"):
+                    refs.append((pos, word))
+        if word in OPEN:
+            stack.append(CLOSE[OPEN.index(word)])
+        elif word in CLOSE:
+            require(stack and stack.pop() == word, "unbalanced IR function header")
+    raise ValueError("incomplete IR function header")
+
+
+def plain_definition(signature, body):
+    """Normalize spelling only. The reference decoder checks every instruction."""
+    at = next(i for i, word in enumerate(signature) if word.startswith("@"))
+    if signature[-2] != ")" or "(" in signature[at+2:-2] or ")" in signature[at+2:-2]:
+        return None  # Do not drop attributes, a calling convention or a nested signature.
+    names = {}
+
+    def render(words):
+        def local(word):
+            if not word.startswith("%"):
+                return word
+            # An unnamed numeric slot and a quoted numeric name are distinct.
+            key = word[1:].isdecimal(), name_of(word)
+            return names.setdefault(key, "%local" + str(len(names)))
+        text = " ".join(local(word) for word in words)
+        return re.sub(r" ([,>\]})])", r"\1", re.sub(r"([<\[{(]) ", r"\1", text))
+
+    result = render(signature[:at])
+    args = render(signature[at+2:-2])
+    if len(body) >= 2 and body[1] == ":":
+        body = body[2:]  # The only optional label is the entry label.
+    # LLVM does not use physical line breaks as instruction separators.
+    # Retain every token, including any unsupported or trailing instruction.
+    starts = [i for i, token in enumerate(body)
+              if token == "ret" or (token.startswith("%") and body[i+1:i+2] == ["="])]
+    if not starts or starts[0] != 0:
+        return None
+    return result, args, [render(body[a:b]) for a, b in zip(starts, starts[1:] + [len(body)])]
+
+
 def definitions(text):
+    """Bind complete source definitions to the same names as PR selection."""
     result = {}
-    for line in re.sub(r";[^\n]*", "", text).splitlines():
-        if line.lstrip().startswith("define "):
-            name = re.search(r"@([\w.$-]+)\(", line)
-            check(name and name[1] not in result, "expected unique, unquoted function names")
-            result[name[1]] = None
-    for match in re.finditer(r"^\s*define +(.+?) +@([\w.$-]+)\(([^()\n]*)\) *\{([^@]*?)^\s*\}",
-                             re.sub(r";[^\n]*", "", text), re.M):
-        ty, name, args, body = match.groups()
-        result[name] = ty, args, [x.strip() for x in body.splitlines() if x.strip()]
+    tokens = source_tokens(yaml_breaks(text))
+    try:
+        for word, _, start in tokens:
+            if word != "define":
+                continue
+            name, _, signature = header(tokens, start)
+            check(name not in result, "duplicate IR function " + name)
+            body = []
+            depth = 1
+            for token, _, _ in tokens:
+                check(token != "define", "incomplete IR function")
+                depth += (token == "{") - (token == "}")
+                if not depth:
+                    break
+                body.append(token)
+            else:
+                raise Unsupported("incomplete IR function")
+            result[name] = plain_definition(signature, body)
+    except ValueError as exc:
+        raise Unsupported(str(exc)) from exc
     return result
 
 

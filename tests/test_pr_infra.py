@@ -455,3 +455,77 @@ class Expectations(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gisel.options(f"llc -global-isel {redirection}")
         self.assertEqual(gisel.options("llc -global-isel <%s"), ["-global-isel"])
+
+
+class ReferenceSource(unittest.TestCase):
+    """Equivalent IR spellings must produce identical reference rewrites."""
+
+    source = "define i32 @f(i32 %x) {\n %a = add nsw i32 %x, 4\n ret i32 %a\n}\n"
+
+    def rewrite(self, text, name="f"):
+        import ir
+        signature = ("RET_ReallyLR implicit $w0", [("$w0", "i32")], [("$w0", "i32")])
+        target = dict(triple="aarch64", layout="e-i64:64")
+        return ir.reference(ir.definitions(text)[name], signature, target)
+
+    def same(self, old, new):
+        self.assertEqual(self.rewrite(self.source.replace(old, new)), self.rewrite(self.source))
+
+    def test_p101_quoted_function(self):
+        text = self.source.replace("@f", '@"f;v1"')
+        self.assertEqual(self.rewrite(text, "f;v1"), self.rewrite(self.source))
+
+    def test_p102_multiline_header(self):
+        self.same("define i32 @f(", "define\n i32\n @f (\n")
+
+    def test_p103_block_comment_definition(self):
+        import ir
+        text = "/*\ndefine i32 @ghost(i32 %x) {\nret i32 %x\n}\n*/\n" + self.source
+        self.assertEqual(list(ir.definitions(text)), ["f"])
+
+    def test_p104_inline_c_comment(self):
+        self.same("add nsw", "add /* ; } */ nsw")
+
+    def test_p105_close_on_return_line(self):
+        self.same("%a\n}", "%a }")
+
+    def test_p106_entry_block_label(self):
+        self.same(" %a =", ' "entry;point": %a =')
+
+    def test_p107_wrapped_instruction(self):
+        self.same("i32 %x, 4", "i32\n %x,\n 4")
+
+    def test_p108_adjacent_instructions(self):
+        self.same("4\n ret", "4 ret")
+
+    def test_p109_llvm_identifier_alphabet(self):
+        self.same("%a", "%a.4-foo$")
+
+    def test_p110_escaped_ssa_names(self):
+        self.same("%a", r'%"a\3Btmp"')
+
+    def test_p111_compact_punctuation(self):
+        self.same("%a = add nsw i32 %x, 4", "%a=add nsw i32 %x,4")
+
+    def test_p112_unsupported_sibling(self):
+        text = 'define void @"other name"() #0 { ret void }\n' + self.source
+        self.assertEqual(self.rewrite(text), self.rewrite(self.source))
+
+    def test_p113_quoted_name_collision(self):
+        import ir
+        with self.assertRaisesRegex(gisel.Unsupported, "duplicate"):
+            ir.definitions(self.source + self.source.replace("@f", r'@"\66"'))
+
+    def test_p114_no_borrowed_terminator(self):
+        import ir
+        # A closing brace on a later definition cannot terminate a broken function.
+        with self.assertRaises(gisel.Unsupported):
+            ir.definitions(self.source.replace("}\n", "") + self.source.replace("@f", "@g"))
+
+    def test_reject_unsupported_ir(self):
+        for new in ("define signext i32", "define fastcc i32", "define i64"):
+            with self.assertRaises(gisel.Unsupported):
+                self.rewrite(self.source.replace("define i32", new))
+        for bad in ("call void @g()", "unreachable", "br label %x", "ret i32 %x", "%x = freeze i32 %x"):
+            with self.assertRaises(gisel.Unsupported):
+                self.rewrite(self.source.replace(" ret", " " + bad + "\n ret"))

@@ -7,41 +7,11 @@ import subprocess
 
 import compilers
 import gisel
-from live_slices import interleave, lane_arguments, riscv_select, source_tokens
+from ir import header, source_tokens
+from live_slices import interleave, lane_arguments, riscv_select
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of
 from worker import require
-
-
-def header(tokens, start):
-    """Read through the opening body brace, balancing aggregate types and arguments."""
-    stack, refs, signature = [], [], []
-    name = None
-    arguments = False
-    for word, _, pos in tokens:
-        require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
-                "unsupported IR function header")
-        signature.append(word)
-        if not stack:
-            if name is None and word.startswith("@"):
-                name = name_of(word)
-                require(name, "empty IR function name")
-                continue
-            if name is not None and not arguments:
-                require(word == "(", "invalid IR function header")
-                arguments = True
-            elif arguments:
-                if word == "{":
-                    return name, refs, signature
-                # A prefix or prologue constant can itself start with a brace.
-                require(word not in ("prefix", "prologue", "!"), "ambiguous IR function header")
-                if word.startswith("#"):
-                    refs.append((pos, word))
-        if word in OPEN:
-            stack.append(CLOSE[OPEN.index(word)])
-        elif word in CLOSE:
-            require(stack and stack.pop() == word, "unbalanced IR function header")
-    raise ValueError("incomplete IR function header")
 
 
 def named_types(words):

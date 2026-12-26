@@ -1,28 +1,11 @@
 """Translate selected target instructions into scalar SSA proof obligations."""
 import re
 
+from ir import source_tokens
 from mir import REGISTER, TYPE, literal
 from slices import OUTPUT, USE, fresh_prefix, project
 from target import modules
 from worker import require
-
-
-# Index the original source, including its line numbers and FileCheck comments.
-# The compiler remains responsible for validating the IR. Keep strings and
-# comments opaque so braces and attribute references in them have no effect.
-TOKEN = re.compile(r';[^\n]*|/\*(?:[^*]|\*[^/])*+\*/|[@%!]?"[^"]*"|'
-                   r'[@%!]?[\w.$-]+|#\d+|/\*|\S')
-
-
-def source_tokens(text):
-    line, pos = 1, 0
-    for match in TOKEN.finditer(text):
-        line += text.count("\n", pos, match.start())
-        pos = match.start()
-        word = match[0]
-        require(word not in ('"', '/*'), "incomplete IR string or comment")
-        if not word.startswith((";", "/*")):
-            yield word, line, pos
 
 
 def lane_arguments(lines):
