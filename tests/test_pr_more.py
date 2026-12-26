@@ -421,3 +421,113 @@ class UnitEvidence(unittest.TestCase):
 
     def test_p1120_mips_fixture(self):
         self.backend("MipsGISelMITest", "Mips")
+
+
+class ModuleSelection(unittest.TestCase):
+    bodies = "define void @a() { ret void }\ndefine void @b() { ret void }\n"
+
+    def selected(self, before, after):
+        return test_pr_infra.selected(before, after)
+
+    def test_p1121_quoted_comdat(self):
+        before = '$"group x" = comdat any\n' + self.bodies.replace("@a()", '@a() comdat($"group x")')
+        self.assertEqual(self.selected(before, before.replace("any", "largest")), ["a", "b"])
+
+    def test_p1122_padded_attachment(self):
+        before = self.bodies.replace("@a()", "@a() !foo !0001") + "!1 = !{i32 1}\n"
+        self.assertEqual(self.selected(before, before.replace("i32 1", "i32 2")), ["a"])
+
+    def test_p1123_padded_group_resolution(self):
+        before = self.bodies.replace("@b()", "@b() #002") + "attributes #2 = { nounwind }\n"
+        self.assertEqual(self.selected(before, before.replace("nounwind", "noreturn")), ["b"])
+
+    def test_p1124_escaped_utf8_name(self):
+        self.assertEqual(list(live_ir.definitions(r'define void @"caf\C3\A9"() { ret void }')), ["café"])
+
+    def test_p1125_utf8_global_user(self):
+        before = '@"café" = global i32 1\n' + r'define ptr @a() { ret ptr @"caf\C3\A9" }' + "\n"
+        self.assertEqual(self.selected(before, before.replace("i32 1", "i32 2")), ["a"])
+
+    def test_p1126_nul_function_name(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions(r'define void @"a\00b"() { ret void }')
+
+    def test_p1127_undecodable_symbol(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions(r'define void @"a\FF"() { ret void }')
+
+    def test_p1128_inline_metadata_tuple(self):
+        old = self.bodies.replace("@a()", "@a() !custom !{i32 1, !2}") + "!2 = !{i64 4}\n"
+        self.assertEqual(self.selected(old, old.replace("i64 4", "i64 8")), ["a"])
+
+    def test_p1129_prefix_constant(self):
+        old = self.bodies.replace("@a()", "@a() prefix i32 42")
+        self.assertEqual(self.selected(old, old.replace("42", "43")), ["a"])
+
+    def test_p1130_prologue_array(self):
+        old = self.bodies.replace("@a()", "@a() prologue [2 x i8] [i8 1, i8 2]")
+        self.assertEqual(self.selected(old, old.replace("i8 2", "i8 3")), ["a"])
+
+    def test_p1131_struct_prefix_body_span(self):
+        body = "define void @a() prefix {i32, i32}\n {i32 0, i32 1} {\n ret void\n}\n"
+        self.assertEqual(live_ir.definitions(body)["a"][0], range(1, 5))
+        with self.assertRaises(ValueError):
+            live_ir.definitions(body.replace("i32 1}", "i32 1]"))
+
+    def test_p1132_shared_line(self):
+        index = live_ir.definitions(self.bodies.replace("}\n", "} "))
+        self.assertEqual(list(live_ir.selected(index, {1})), ["a", "b"])
+        self.assertNotIn("@b", index["a"][1])
+        self.assertNotIn("@a", index["b"][1])
+
+    def test_p1133_shared_attribute_line(self):
+        text = self.bodies.replace("@a()", "@a() #0").replace("}\ndefine", "} define")
+        old = text + "attributes #0 = { nounwind }\n"
+        new = old.replace("#0", "#1").replace("@b()", "@b() noinline")
+        self.assertIn("b", self.selected(old, new))
+
+    def test_p1134_declaration_definition_collision(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions('declare void @"a"()\n' + self.bodies)
+
+    def test_p1135_global_function_collision(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions('@a = global i32 0\n' + self.bodies)
+
+    def test_p1136_aliased_attribute_ids(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions("attributes #1 = { nounwind }\nattributes #01 = { noinline }\n")
+
+    def test_p1137_aliased_metadata_ids(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions("!00 = !{i32 0}\n!0 = !{i32 1}\n")
+
+    def test_p1138_escaped_comdat_collision(self):
+        with self.assertRaises(ValueError):
+            live_ir.module_index('$abc = comdat any\n$"ab\\63" = comdat any\n')
+
+    def test_p1139_module_source_identity(self):
+        old = 'source_filename = "a.c"\n' + self.bodies
+        self.assertEqual(self.selected(old, old.replace("a.c", "b.c")), ["a", "b"])
+        self.assertFalse(self.selected(old, old.replace("a.c", r"a\2Ec")))
+
+    def test_p1140_invalid_metadata_rhs(self):
+        with self.assertRaises(ValueError):
+            live_ir.definitions(self.bodies + "!0 = !1(i32 1)\n!1 = !{}\n")
+
+    def test_p1141_prefix_symbol(self):
+        old = "@g = global i32 1\n" + self.bodies.replace("@a()", "@a() prefix ptr @g")
+        self.assertEqual(self.selected(old, old.replace("i32 1", "i32 2")), ["a"])
+
+    def test_p1142_padded_callsite_attributes(self):
+        old = ("declare void @outside()\n" + self.bodies.replace("ret void", "call void @outside() #03\nret void", 1)
+               + "attributes #3 = { nounwind }\n")
+        self.assertEqual(self.selected(old, old.replace("nounwind", "noreturn")), ["a"])
+        self.assertFalse(self.selected(old, old.replace("#03", "#7").replace("#3 =", "#7 =")))
+
+    def test_p1143_unresolved_numeric_alias(self):
+        self.assertEqual(live_ir.unresolved_ids("declare void @a() #003\nattributes #3 = { nounwind }"), set())
+
+    def test_p1144_named_metadata_nested_reference(self):
+        before = self.bodies + "!llvm.module.flags = !{!001}\n!1 = !{i32 1, !\"x\", i32 2}\n"
+        self.assertEqual(self.selected(before, before.replace("i32 2", "i32 3")), ["a", "b"])

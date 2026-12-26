@@ -136,6 +136,7 @@ def ir_selection(item, text, *, removed=None):
     common = live_ir.unresolved_ids(text) & live_ir.unresolved_ids(before)
     current = live_ir.module_index(text, unresolved=common)
     previous = live_ir.module_index(before, unresolved=common)
+    endpoints = Counter(i for span, _ in current.definitions.values() for i in {span.start, span.stop - 1})
     for name, (span, body) in previous.definitions.items():
         if name not in current.definitions:
             if removed is not None and not deleted.isdisjoint(span):
@@ -145,7 +146,7 @@ def ir_selection(item, text, *, removed=None):
         prior, resolved = previous.resolved.get(name), current.resolved.get(name)
         if prior is not None and prior == resolved and body != new_body:
             # Only the group numbers changed. Keep any edits outside this definition.
-            added.difference_update(new_span)
+            added.difference_update(i for i in new_span if endpoints[i] <= 1)
         elif not deleted.isdisjoint(span) or prior != resolved:
             added.add(new_span.start)
     added.update(current.definitions[name][0].start for name in current.affected_users(previous))

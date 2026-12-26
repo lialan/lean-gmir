@@ -8,11 +8,74 @@ import subprocess
 
 import compilers
 import gisel
-from ir import header, source_tokens
+from ir import source_tokens
 from live_slices import bf16_fma_signs, call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
-from target import CLOSE, OPEN, name_of
+from target import CLOSE, OPEN, name_of as decode_name
 from worker import require
+
+
+def name_of(token):
+    """Match escaped LLVM bytes with the UTF-8 name from the MIR reader."""
+    raw = decode_name(token.encode("utf-8").decode("latin1"))
+    require("\0" not in raw, "NUL in IR identifier")
+    return raw.encode("latin1").decode("utf-8")
+
+
+def index_tokens(text):
+    """Normalize numeric references without losing original source offsets."""
+    pending = None
+    for word, line, offset in source_tokens(text):
+        if pending:
+            if word.startswith('"') and offset == pending[2] + 1:
+                word, offset = "$" + word, offset - 1
+            else:
+                yield pending
+            pending = None
+        if word == "$":
+            pending = word, line, offset
+            continue
+        if re.fullmatch(r"[!#]0[0-9]+", word):
+            word = word[0] + (word[1:].lstrip("0") or "0")
+        yield word, line, offset
+    if pending:
+        yield pending
+
+
+def definition_header(tokens, start):
+    """Find the body for live selection, including prefix data and inline metadata."""
+    stack, refs, signature = [], [], []
+    name = None
+    arguments = False
+    operands = 0
+    for word, _, pos in tokens:
+        require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
+                "unsupported IR function header")
+        signature.append(word)
+        if not stack:
+            if name is None and word.startswith("@"):
+                name = name_of(word)
+                require(name, "empty IR function name")
+                continue
+            if name is not None and not arguments:
+                require(word == "(", "invalid IR function header")
+                arguments = True
+            elif arguments:
+                if operands:
+                    operands -= 1
+                elif word == "{":
+                    return name, refs, signature
+                elif word in ("prefix", "prologue"):
+                    operands = 2  # type and constant, each possibly an aggregate
+                elif word == "!":
+                    operands = 1  # inline metadata tuple
+                elif word.startswith("#"):
+                    refs.append((pos, word))
+        if word in OPEN:
+            stack.append(CLOSE[OPEN.index(word)])
+        elif word in CLOSE:
+            require(stack and stack.pop() == word, "unbalanced IR function header")
+    raise ValueError("incomplete IR function header")
 
 
 def named_types(words):
@@ -77,7 +140,10 @@ def metadata_nodes(words):
         start = j = i + 2
         if words[j:j+1] == ["distinct"]:
             j += 1
-        require(j < len(words) and words[j].startswith("!"), "invalid IR metadata node")
+        require(j + 1 < len(words) and (
+            words[j:j+2] == ["!", "{"] or
+            re.fullmatch(r"![A-Za-z_][\w.]*", words[j]) and words[j+1] == "("),
+            "invalid IR metadata node")
         j += 1
         stack = []
         while j < len(words):
@@ -100,6 +166,9 @@ def global_nodes(words, groups):
     for i, key in enumerate(words):
         if key == "module" and words[i+1:i+2] == ["asm"]:
             shared.append(tuple(words[i:i+3]))
+        if key == "source_filename" and words[i+1:i+2] == ["="]:
+            require(i + 2 < len(words) and words[i+2].startswith('"'), "invalid source filename")
+            shared.append((key, name_of("@" + words[i+2])))
         if not key.startswith(("@", "$")) or words[i+1:i+2] != ["="]:
             continue
         name = key[0] + name_of(key)
@@ -175,12 +244,12 @@ class ModuleIndex:
 def module_index(text, *, unresolved=()):
     """Index definitions, resolved attributes, shared inputs and function dependencies."""
     text = gisel.yaml_breaks(text)
-    lines = text.split("\n")
-    tokens = source_tokens(text)
+    tokens = index_tokens(text)
     result, groups, references = {}, {}, {}
     signatures, uses, attachments = {}, {}, {}
     top_level = []
     end = 0
+    last_name = None
     for word, start, pos in tokens:
         top_level.append(word)
         if word == "attributes":
@@ -197,8 +266,14 @@ def module_index(text, *, unresolved=()):
                 raise ValueError("incomplete IR attribute group")
             groups[key] = tuple(values)
         elif word == "define":
-            require(start > end, "overlapping IR definitions")
-            name, refs, signature = header(tokens, pos)
+            begin = text.rfind("\n", 0, pos) + 1
+            if start == end:
+                # A changed line selects both functions. Keep each body
+                # and its attribute offsets separate.
+                span, _ = result[last_name]
+                result[last_name] = span, text[last_begin:last_close]
+                begin = pos
+            name, refs, signature = definition_header(tokens, pos)
             require(name not in result, "duplicate IR function")
             signatures[name] = signature
             uses[name] = {name_of(t) for t in signature if t.startswith("@")} - {name}
@@ -217,9 +292,11 @@ def module_index(text, *, unresolved=()):
                     break
             else:
                 raise ValueError("incomplete IR function")
-            result[name] = (range(start, end + 1), "\n".join(lines[start-1:end]))
+            finish = text.find("\n", offset)
+            result[name] = (range(start, end + 1), text[begin:finish if finish != -1 else None])
+            last_name, last_begin, last_close = name, begin, offset + 1
             if refs:
-                references[name] = (text.rfind("\n", 0, pos) + 1, refs)
+                references[name] = (begin, refs)
 
     # Retain opaque, *unchanged* unresolved IDs only for live test
     # selection. They never imply attributes, FP modes or preconditions.
@@ -233,7 +310,7 @@ def module_index(text, *, unresolved=()):
             require(key in groups, "undefined IR attribute group " + key)
             at = offset - pos
             parts.extend((body[last:at], groups[key]))
-            last = at + len(key)
+            last = re.compile(r"#[0-9]+").match(body, at).end()
         resolved[name] = (*parts, body[last:])
     interfaces = {name: tuple(groups.get(token, token) for token in signature)
                   for name, signature in signatures.items()}
@@ -242,13 +319,16 @@ def module_index(text, *, unresolved=()):
     nodes, assembly = global_nodes(top_level, groups)
     nodes.update(metadata_nodes(top_level))
     decls = declarations(top_level, groups)
+    require(result.keys().isdisjoint(decls), "duplicate IR declaration and definition")
+    require(all("@" + name not in nodes for name in result.keys() | decls.keys()),
+            "duplicate global and function name")
     shared_metadata = {t for body in decls.values() for t in body if isinstance(t, str) and t.startswith("!")}
     module = named_types(top_level), decls, assembly
     return ModuleIndex(result, resolved, module, interfaces, uses, shared, nodes, attachments, shared_metadata)
 
 
 def unresolved_ids(text):
-    words = [t for t, _, _ in source_tokens(text)]
+    words = [t for t, _, _ in index_tokens(text)]
     refs = {t for t in words if re.fullmatch(r"#[0-9]+", t)}
     return refs - {t for prev, t in zip(words, words[1:]) if prev == "attributes"}
 
