@@ -11,12 +11,16 @@ import region_fixtures as fx
 import families
 from mir import Unsupported
 import proof
+import region_capture
 import region_program
 from region_core import check
 from region_replay import project, strict
 from test_choice_production import run_texts
 from test_extension_reuse import seal
-from test_smin3 import TARGET
+from test_region_report import replay
+from test_regions import gmir
+from test_smin3 import PIN, TARGET
+import test_scalar_pairs
 from docs.gfx1250.capture import verify
 
 HIGH, LOW = "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"
@@ -39,6 +43,57 @@ def pairs():
                    [*source, f"%n = {op} %x", "%r = G_UMIN %n, #32"], "PROVED")
         yield ("wrong_" + count, ["%r = G_CONSTANT i32 0"],
                ["%x:vgpr_32(i32) = IMPLICIT_DEF", f"%r = {op} %x"], "REFUTED")
+
+
+def zero_poison_pairs():
+    for op, count in ((HIGH, "G_CTLZ_ZERO_POISON"), (LOW, "G_CTTZ_ZERO_POISON")):
+        for width, reg in ((32, "$vgpr0"), (64, "$vgpr0_vgpr1")):
+            live = f"%x:_(i{width}) = COPY {reg}"
+            generic = [live, f"%r = {count} %x(i{width})"]
+            scan = f"{op} %x(i{width})"
+            for kind, body in (("raw", [live, f"%r = {scan}"]),
+                               ("cap", [live, f"%n = {scan}", f"%r = G_UMIN %n, #{width}"])):
+                name = f"{kind}_{count}_{width}"
+                yield name, (generic, body), "PROVED", reg
+                yield name + "_back", (body, generic), "REFUTED", reg
+
+
+@fx.real_library_check
+class ZeroPoison(unittest.TestCase):
+    def test_both_directions_and_strict_replay(self):
+        # The synthetic capture names the commit required by revision-sensitive counts.
+        # The pinned llc checks both modules independently of that declaration.
+        compiler = test_scalar_pairs.Pinned.COMPILER
+        self.assertEqual(compiler["commit"], PIN)
+        self.assertEqual(region_capture.compiler_identity(fx.LLC)["vcsRevision"], PIN)
+        cases = list(zero_poison_pairs())
+        texts = {key: fx.module({name: fx.number(pair[side] + RETURN) for name, pair, _, _ in cases})
+                 for side, key in enumerate(("before", "after"))}
+        for text in texts.values():
+            verify(fx.LLC, TARGET, text.encode())
+        with tempfile.TemporaryDirectory() as tmp:
+            source = fx.offline(Path(tmp) / "pair", dict(base=texts), compiler=compiler, name="legalizer")
+            out = Path(tmp) / "out"
+            run = gmir("offline", source, "--output", out, "--no-cache", "--kernel-only")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = json.loads((out / "report.json").read_bytes())["functions"]
+            code, answer, error = replay(out)
+            self.assertEqual(code, 0, error)
+            self.assertEqual(answer["status"], "ACCEPTED")
+            checked = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in answer["manifests"]}
+            self.assertEqual(len(checked), 16)
+            for name, _, expected, reg in cases:
+                with self.subTest(name=name):
+                    row, again = rows["base.after_refines_base.before:" + name], checked[name]
+                    capture = json.loads((Path(again["evidence"]) / "capture.json").read_bytes())
+                    self.assertEqual(capture["captureCompiler"], compiler)
+                    self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
+                                     (expected, "Function", expected))
+                    self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                                     ("ACCEPTED", expected, expected))
+                    if expected == "REFUTED":
+                        self.assertEqual(row["function"]["inputs"], {reg: 0})
+                        self.assertEqual(again["function"]["inputs"], {reg: 0})
 
 
 @fx.real_library_check
