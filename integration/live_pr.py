@@ -25,28 +25,38 @@ from worker import digest, require
 def file_changes(item, text):
     """Validate both hunk ranges and recover the old lines with surviving head coordinates."""
     require(item.get("patch"), "missing file diff")
-    lines = gisel.yaml_breaks(text).split("\n")
+    # Count hunk records as Git does. Only convert the resulting coordinates
+    # to LLVM's logical lines after validating both sides of the patch.
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
     if not lines[-1]:
         lines.pop()
     added, old = set(), []
     pos = 1
     old_left = new_left = 0
+    hunk = changed = record = False
     # Git uses LF as its record separator. Form feeds, NEL and other Unicode
     # line separators are ordinary bytes in comments and quoted strings.
     for line in item["patch"].removesuffix("\n").split("\n"):
         line = line.removesuffix("\r")
         if m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
             require(old_left == new_left == 0, "incomplete file diff")
+            require(not hunk or changed, "unchanged diff hunk")
+            hunk, changed, record = True, False, False
             old_left, new_left = int(m[2] or 1), int(m[4] or 1)
+            require(old_left or new_left, "empty diff hunk")
             start = int(m[3]) + (new_left == 0)
             require(pos <= start <= len(lines)+1, "invalid diff range")
             old.extend((i, lines[i-1]) for i in range(pos, start))
             require(len(old)+1 == int(m[1]) + (old_left == 0), "inconsistent diff ranges")
             pos = start
         elif line == r"\ No newline at end of file":
+            require(record, "misplaced newline marker")
+            record = False
             continue
         else:
-            require(line.startswith((" ", "+", "-")), "invalid diff line")
+            require(hunk and line.startswith((" ", "+", "-")), "invalid diff line")
+            record = True
+            changed |= line[0] != " "
             if line[0] != "+":
                 old.append((pos if line[0] == " " else None, line[1:]))
                 old_left -= 1
@@ -61,7 +71,18 @@ def file_changes(item, text):
     deleted = sum(i is None for i, _ in old)
     require(old_left == new_left == 0 and len(added) == item["additions"]
             and deleted == item.get("deletions", deleted), "incomplete file diff")
-    return added, lines, old
+    require(hunk and changed, "missing diff change")
+    if "\r" not in text and "\r" not in item["patch"]:
+        return added, lines, old
+    expanded, starts, edits = [], {}, set()
+    for i, line in enumerate(lines, 1):
+        starts[i] = len(expanded) + 1
+        expanded.extend(line.split("\r"))
+        if i in added:
+            edits.update(range(starts[i], len(expanded) + 1))
+    previous = [(None if i is None else starts[i] + offset, part)
+                for i, line in old for offset, part in enumerate(line.split("\r"))]
+    return edits, expanded, previous
 
 
 def new_commands(text, previous, *, mir):
@@ -663,7 +684,7 @@ def apply_patch(report, files, directory):
     report["mergeBase"] = ancestor
     with fetch_lock():
         git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", ancestor, head)
-    diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary",
+    diff = ["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "-U3", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary",
             "--src-prefix=a/", "--dst-prefix=b/"]
     paths = {item["filename"] for item in files}
     paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
@@ -672,14 +693,18 @@ def apply_patch(report, files, directory):
     patch = git(*diff, ancestor, head)
     report["patch"] = f'{report["pr"]}.diff'
     (directory/report["patch"]).write_bytes(patch)
+    if not actual:
+        report.update(patchedTree=git("rev-parse", main + "^{tree}").decode().strip(), patchStatus="EMPTY_DIFF")
+        return []
     # A test-only PR may already be on main. Require exact identity of every
     # changed entry (mode and blob), including files outside CodeGen. Recover
     # selection from the original diff, never from reverse-applying a patch.
-    if actual and all(p.startswith("llvm/test/") and p.endswith((".ll", ".mir"))
-                      for p in actual) and all(item["status"] in ("added", "modified") for item in files):
+    if all(p.startswith("llvm/test/") and p.endswith((".ll", ".mir")) for p in actual):
         specs = [":(literal)" + p for p in actual]
         entries = git("ls-tree", "-z", head, "--", *specs)
-        if (entries.count(b"\0") == len(actual) and
+        remaining = {item["filename"] for item in files if item["status"] != "removed"}
+        present = {record.split(b"\t", 1)[1].decode() for record in entries.split(b"\0") if record}
+        if (present == remaining and
                 entries == git("ls-tree", "-z", main, "--", *specs)):
             report.update(patchedTree=git("rev-parse", main + "^{tree}").decode().strip(),
                           patchStatus="TESTS_ALREADY_PRESENT")
@@ -688,8 +713,8 @@ def apply_patch(report, files, directory):
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp)/"index"))
         git("read-tree", main, env=env)
         try:
-            git("apply", "--cached", "--whitespace=nowarn", "--check", env=env, input=patch, stderr=subprocess.PIPE)
-            git("apply", "--cached", "--whitespace=nowarn", env=env, input=patch, stderr=subprocess.PIPE)
+            git("-c", "apply.ignoreWhitespace=no", "apply", "--cached", "--whitespace=nowarn", "--check", env=env, input=patch, stderr=subprocess.PIPE)
+            git("-c", "apply.ignoreWhitespace=no", "apply", "--cached", "--whitespace=nowarn", env=env, input=patch, stderr=subprocess.PIPE)
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 1:
                 raise

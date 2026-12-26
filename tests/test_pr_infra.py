@@ -1401,3 +1401,96 @@ class PrimaryDump(unittest.TestCase):
         data = self.compare(self.ok, (dict(error="unable to legalize G_INTRINSIC"), {}))
         self.assertEqual(data["status"], "UNSUPPORTED")
         self.assertIn("G_INTRINSIC", data["reason"])
+
+
+class PatchInputs(unittest.TestCase):
+    setUp = Application.setUp
+    git = Application.git
+    commit = Application.commit
+    apply = Application.apply
+
+    def test_p270_color(self):
+        self.git("config", "color.diff", "always")
+        report, rows = self.apply()
+        self.assertEqual(report["patchedTree"], self.git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual(rows[0]["additions"], 1)
+
+    def test_p271_context(self):
+        self.base = self.commit("a\nb\nc\n")
+        self.head = self.commit("a\nnew\nc\n")
+        self.enterContext(patch.object(gisel, "github", return_value=dict(merge_base_commit=dict(sha=self.base))))
+        self.git("config", "diff.context", "0")
+        report, rows = self.apply()
+        self.assertEqual(report["patchedTree"], self.git("rev-parse", "HEAD^{tree}"))
+        self.assertIn(" a\n", rows[0]["patch"])
+
+    def test_p272_blank_context(self):
+        self.base = self.commit("a\n\nb\n")
+        self.head = self.commit("a\n\nchange\n")
+        self.enterContext(patch.object(gisel, "github", return_value=dict(merge_base_commit=dict(sha=self.base))))
+        self.git("config", "diff.suppressBlankEmpty", "true")
+        _, rows = self.apply()
+        self.assertEqual(live_pr.file_changes(rows[0], "a\n\nchange\n")[0], {3})
+
+    def test_p273_loose_application(self):
+        base = self.commit("a b\nx\ny\n")
+        head = self.commit("a b\nchange\ny\n")
+        main = self.commit("a  b\nx\ny\n")
+        self.git("config", "apply.ignoreWhitespace", "change")
+        report = dict(pr=1, main=main, head=head, base=base)
+        with patch.object(gisel, "github", return_value=dict(merge_base_commit=dict(sha=base))):
+            live_pr.apply_patch(report, [dict(filename="t", status="modified")], self.root)
+        self.assertEqual(report.get("status"), "PATCH_CONFLICT")
+
+    def test_p274_empty_diff(self):
+        report = dict(pr=1, main=self.head, head=self.base, base=self.base)
+        self.assertEqual(live_pr.apply_patch(report, [], self.root), [])
+        self.assertEqual(report["patchedTree"], self.git("rev-parse", "HEAD^{tree}"))
+
+    def test_p275_already_renamed(self):
+        old, new = FILE["filename"], FILE["filename"].replace("identity", "renamed")
+        (self.root/old).parent.mkdir(parents=True)
+        (self.root/old).write_text(MIR)
+        self.git("add", old)
+        self.git("commit", "-qm", "original")
+        base = self.git("rev-parse", "HEAD")
+        self.git("mv", old, new)
+        self.git("commit", "-qm", "renamed")
+        head = self.git("rev-parse", "HEAD")
+        report = dict(pr=1, main=head, head=head, base=base)
+        item = dict(filename=new, previous_filename=old, status="renamed")
+        with patch.object(gisel, "github", return_value=dict(merge_base_commit=dict(sha=base))):
+            changes = live_pr.apply_patch(report, [item], self.root)
+        self.assertEqual(report.get("patchStatus"), "TESTS_ALREADY_PRESENT")
+        self.assertEqual({r["filename"]: r["status"] for r in changes}, {old: "removed", new: "added"})
+
+
+class PatchCoordinates(unittest.TestCase):
+    def test_p276_carriage_return(self):
+        item = dict(patch="@@ -1 +1 @@\n-first\rold\n+first\rnew", additions=1, deletions=1)
+        added, lines, previous = live_pr.file_changes(item, "first\rnew\n")
+        self.assertEqual((added, lines), ({1, 2}, ["first", "new"]))
+        self.assertEqual(previous, [(None, "first"), (None, "old")])
+
+    def test_p277_mixed_surviving_coordinates(self):
+        item = dict(patch="@@ -2,2 +2,2 @@\n-old\n+new\n a\rb\r", additions=1, deletions=1)
+        added, _, previous = live_pr.file_changes(item, "i\rj\nnew\na\rb\r\n")
+        self.assertEqual(added, {3})
+        self.assertEqual(previous, [(1, "i"), (2, "j"), (None, "old"), (4, "a"), (5, "b")])
+
+    def test_p278_missing_hunks(self):
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(dict(patch="\\ No newline at end of file", additions=0), "x")
+
+    def test_p279_empty_range(self):
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(dict(patch="@@ -0,0 +0,0 @@", additions=0), "x")
+
+    def test_p280_unchanged_hunk(self):
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(dict(patch="@@ -1 +1 @@\n a\n@@ -2 +2 @@\n-b\n+c", additions=1), "a\nc\n")
+
+    def test_p281_duplicate_marker(self):
+        marker = "\n\\ No newline at end of file"
+        with self.assertRaises(ValueError):
+            live_pr.file_changes(dict(patch="@@ -1 +1 @@\n-a\n+b" + marker*2, additions=1), "b")
