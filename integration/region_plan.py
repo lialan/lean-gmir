@@ -304,6 +304,9 @@ class Logic:
             return ok, (self.ite(self.all(exp), top, self.ite(self.any(exp), signed(8, 256), tiny)),)
         if op == "G_MERGE_VALUES":
             return ok, tuple(bit for _, part in args for bit in part)
+        if op.startswith("G_EXTRACT:"):
+            offset = int(op.partition(":")[2])
+            return ok, a[offset:offset + w]
         if op == "G_UNMERGE_VALUES":
             return ok, a[w * slot:w * (slot + 1)]
         if op in ("G_UADDSAT", "G_USUBSAT"):

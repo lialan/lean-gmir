@@ -57,6 +57,33 @@ def run_texts(here, texts):
     return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
 
 
+class ExtractPlan(unittest.TestCase):
+    def test_observed_high_bits(self):
+        header = ["%x:_(i32) = COPY $vgpr0", "%lo:_(i31) = G_EXTRACT %x(i32), 0"]
+        choose = "%a:_(i32) = G_ANYEXT %lo(i31)"
+        output = "$vgpr0 = COPY %a(i32)"
+        source = [*header, choose, output]
+        cases = {}
+        for op in ("G_ZEXT", "G_SEXT"):
+            cases[op.lower()] = source, [*header, choose.replace("G_ANYEXT", op), output], PROVED
+        cases["identity"] = source, [header[0], "$vgpr0 = COPY %x(i32)"], PROVED
+        cases["shift"] = [s.replace(", 0", ", 1") for s in source], [
+            header[0], "%k:_(i32) = G_CONSTANT i32 1", "%a:_(i32) = G_LSHR %x, %k(i32)", output], PROVED
+        for name, mask, result in [("mask", 2147483647, PROVED), ("bad_low", 2147483646, REFUTED)]:
+            cases[name] = source, [header[0], f"%m:_(i32) = G_CONSTANT i32 {mask}",
+                                   "%a:_(i32) = G_AND %x, %m", output], result
+        other = "$vgpr1 = COPY %b(i32)"
+        different = [*header, "%a:_(i32) = G_ZEXT %lo(i31)", "%m:_(i32) = G_CONSTANT i32 -2147483648",
+                     "%b:_(i32) = G_OR %a, %m", output, other]
+        cases["shared"] = [*source, other.replace("%b", "%a")], different, REFUTED
+        cases["independent"] = [*header, choose, choose.replace("%a", "%b"), output, other], different, PROVED
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, _ = run_pairs(Path(tmp) / "extract", cases)
+            for name, (_, _, expected) in cases.items():
+                with self.subTest(name=name):
+                    self.assertEqual(rows[name]["status"], expected, rows[name]["function"])
+
+
 class Ledger(unittest.TestCase):
     def test_the_document_has_each_pair(self):
         """The table of Package C in choices.md names each pair once, in the column of its verdict."""
