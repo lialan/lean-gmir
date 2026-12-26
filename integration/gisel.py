@@ -537,7 +537,9 @@ def validate_mir_control(key, arch, stage):
         require(check_backend(arch) == backend, "unexpected target for " + key)
 
 
-LATE_STOPS = {"-stop-after=finalize-isel", "-stop-after=instruction-select"}
+LATE_TARGETS = {"-stop-after=si-memory-legalizer": "AMDGPU", "-stop-after=aarch64-expand-pseudo": "AArch64"}
+LATE_STOPS = {"-stop-after=finalize-isel", "-stop-after=instruction-select",
+              "-stop-before=instruction-select", "-stop-after=reg-bank-select", *LATE_TARGETS}
 
 
 def options(line, mir=False, *, expectation=False, embedded_arch=""):
@@ -774,9 +776,12 @@ def ir_triple(args, text):
 def cuts(args, text, hints=()):
     # A lit test may inspect selected instructions. The generic comparison
     # must stop earlier, and its report must identify that earlier cut.
-    if LATE_STOPS.intersection(args):
-        bank = BANK_SELECT if is_amdgpu(ir_triple(args, text).partition("-")[0]) else "reg-bank-select"
-        return [bank]
+    if late := LATE_STOPS.intersection(args):
+        arch = ir_triple(args, text).partition("-")[0]
+        for flag in late:
+            require(flag not in LATE_TARGETS or ir_backend(arch) == LATE_TARGETS[flag],
+                    "late pass boundary does not match target")
+        return [BANK_SELECT if is_amdgpu(arch) else "reg-bank-select"]
     for flag in args:
         if flag.startswith(("-stop-before=", "-stop-after=")):
             stage = flag.partition("=")[2]
@@ -1050,6 +1055,8 @@ def ignored_subtarget(errors):
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
     if LATE_STOPS.intersection(args):
         require(cut in ("reg-bank-select", BANK_SELECT), "expected pre-bank capture")
+        if any(x.startswith("-mtriple=") for x in args):
+            require(cuts(args, "") == [cut], "wrong target for pre-bank capture")
         args = [x for x in args if x not in LATE_STOPS]
     stop = []
     if not cut.startswith(("-run-pass=", "-passes=")) and not any(x.startswith("-stop-") for x in args):

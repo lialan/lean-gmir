@@ -653,8 +653,11 @@ def analyze(report, file, path, text, changed, *, fresh=()):
             try:
                 binaries = builds(report, target, path.parent)
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                report["runs"].append(dict(run, target=target, stage="build",
-                                           status="TOOL_ERROR", reason=str(exc)))
+                failure = dict(run, target=target, stage="build", status="TOOL_ERROR", reason=str(exc))
+                if gisel.LATE_STOPS.intersection(flags):
+                    from live_checks import snapshot_test
+                    snapshot_test(report, failure, path)
+                report["runs"].append(failure)
                 continue
             for cut in stages:
                 row = dict(run, cut=cut, target=target)

@@ -1121,6 +1121,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   change with a no-change expectation in a supported AArch64 pre- or
   post-legalizer combiner also triggers actual compiler comparisons.
   `compilerComparison` separates input-to-old, input-to-new and old-to-new.
+  When the manifest supplies both matching trusted compilers and a
+  library change includes an incomplete combiner expectation, the checker
+  may still compare a complete single-block AArch64 integer input with
+  the compiler outputs. The expectation remains unsupported.
   Only the patched comparison and expectation enter the requested verdict.
   `inventory` lists old refutations and invalid fields by PR, file and function,
   and counts unique inputs and forward rewrites. Shared fixtures retain
@@ -1141,6 +1145,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   file when an individual expectation cannot be extracted. The replay
   preserves stdin and merged output modes. A matching FileCheck result
   leaves each function's original verdict intact.
+  Late IR stops use a separately identified generic cut before register
+  bank selection for a paired comparison. If a base build fails, a
+  diagnostic run on the patched tool can still supply FileCheck evidence.
+  The report retains the original build failure.
   A failed tool or check produces a tool error. No replay of a free-form
   pass list or user-supplied output path is allowed.
   For MIPS32r2

@@ -285,6 +285,12 @@ def isolated_reduction(path, text, name, tool, flags, stage, dest):
     return info, outputs.get(name)
 
 
+def requires_assertions(text):
+    requirements = re.findall(r"^[ \t]*[#;][ \t]*REQUIRES:(.*)",
+                              gisel.yaml_breaks(text.removeprefix("\ufeff")), re.M)
+    return any(part.strip() == "asserts" for line in requirements for part in line.split(","))
+
+
 def compare_outputs(report, run, path, text, bodies, compare):
     """Replay a single supported pass on the same fixture in both builds."""
     command = run["command"]
@@ -307,9 +313,7 @@ def compare_outputs(report, run, path, text, bodies, compare):
     if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
            not gisel.replay_rule(a.partition("=")[0].lstrip("-"), a.partition("=")[2]) for a in flags):
         return
-    requirements = re.findall(r"^[ \t]*[#;][ \t]*REQUIRES:(.*)",
-                              gisel.yaml_breaks(text.removeprefix("\ufeff")), re.M)
-    assertions = any(part.strip() == "asserts" for line in requirements for part in line.split(","))
+    assertions = requires_assertions(text)
     pair = live_ir.builds(report, "AArch64", path.parent, assertions=assertions)
     embedded = gisel.target_fields(text, indicators=True)["layout"]
     outputs, errors, invalid_targets = {}, [], []
@@ -548,7 +552,12 @@ def snapshot_test(report, run, path):
     except ValueError:
         return
     if recipe[0] in targets:
+        reason, stage = run.get("reason"), run.get("stage")
         diagnostic_test(report, run, path, snapshot=recipe)
+        if run.get("stage") == "diagnostic regression" and reason:
+            run["reason"] = reason + "; " + run["reason"]
+            if stage:
+                run["stage"] = stage
 
 
 def diagnostic_test(report, run, path, *, negative=False, snapshot=None):

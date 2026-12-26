@@ -128,42 +128,76 @@ def new_commands(text, previous, *, mir):
     return fresh
 
 
+def check_owner(value, definitions):
+    """Resolve only literal assembly, IR and MIR labels."""
+    label = value.strip()
+    try:
+        if re.match(r"name:[ \t]+", label):
+            return gisel.yaml_scalar(label[5:].strip())
+        if label.startswith("@"):
+            symbol = label.removesuffix("(")
+            if re.fullmatch(r'@(?:[-\w.$]+|"(?:[^"\\]|\\.)*")', symbol):
+                return live_ir.name_of(symbol)
+            return None
+        label = label.removesuffix(":")
+        if label.startswith('"'):
+            label = gisel.yaml_scalar(label)
+        if label not in definitions and label.startswith("_"):
+            return label[1:]
+        return label
+    except ValueError:
+        return None
+
+
 def leading_checks(text, index, changed):
-    """Associate edits in a leading lit comment block with its named definition."""
-    if not changed:
+    """Follow labels within each RUN's active prefixes, including trailing blocks."""
+    if not changed or not index.definitions:
         return
-    directive = check_directive(check_prefixes(text, mir=False))
-    lines = gisel.yaml_breaks(text).split("\n")
-    # Global fallback warnings are grouped before the first definition.
-    # They name their own function and have no enclosing CHECK-LABEL.
-    for number in changed:
-        if not 1 <= number <= len(lines):
+    groups = set()
+    for run in gisel.runs(text):
+        try:
+            groups.add(filecheck_prefixes(run, discover=True))
+        except ValueError:
             continue
-        line = lines[number - 1].lstrip()
-        match = directive(line) if line.startswith(";") else None
-        if match and match["kind"] in (None, "-NEXT", "-DAG"):
-            warning = re.fullmatch(r"warning: Instruction selection used fallback path for ([-\w.$]+)",
-                                   match["value"].strip())
-            if warning and warning[1] in index.definitions:
-                yield warning[1]
+    lines = gisel.yaml_breaks(text).split("\n")
+    starts = {}
     for name, (span, _) in index.definitions.items():
+        starts.setdefault(span.start, set()).add(name)
+    last = max(span.stop for span, _ in index.definitions.values())
+    owners = set()
+    for group in groups or {"CHECK"}:
+        find = check_directive(group.split(","))
+        # A leading block belongs only to the immediately following definition.
+        # A trailing block needs its own explicit owner.
         pending = set()
-        for number in range(span.start - 1, 0, -1):
-            line = lines[number - 1].lstrip()
+        owner = None
+        for number, raw in enumerate(lines, 1):
+            line = raw.lstrip()
             if line and not line.startswith(";"):
-                break
-            match = directive(line)
+                if number in starts:
+                    owners.update(starts[number] & pending)
+                pending.clear()
+                owner = None
+                continue
+            match = find(line)
             if not match:
                 continue
-            prefix = match["prefix"]
-            if number in changed:
-                pending.add(prefix)
-            if match["kind"] == "-LABEL" and prefix in pending:
-                label = match["value"].strip().removesuffix(":")
-                if label == name or (label == "_" + name and label not in index.definitions):
-                    yield name
-                    break
-                pending.remove(prefix)
+            kind = match["kind"]
+            value = (match["value"] or "").strip()
+            if kind == "-LABEL":
+                owner = check_owner(value, index.definitions)
+            if number not in changed:
+                continue
+            if owner in index.definitions:
+                if number >= last:
+                    owners.add(owner)
+                else:
+                    pending.add(owner)
+            if kind in (None, "-NEXT", "-DAG") or re.fullmatch(r"-COUNT-0*1", kind):
+                warning = re.fullmatch(r"warning: Instruction selection used fallback path for ([-\w.$]+)", value)
+                if warning and warning[1] in index.definitions:
+                    owners.add(warning[1])
+    yield from sorted(owners)
 
 
 def ir_selection(item, text, *, removed=None):
@@ -178,7 +212,6 @@ def ir_selection(item, text, *, removed=None):
     previous = live_ir.module_index(before, unresolved=common)
     owners = set(leading_checks(text, current, added))
     owners.update(leading_checks(before, previous, deleted))
-    added.update(current.definitions[name][0].start for name in owners if name in current.definitions)
     endpoints = Counter(i for span, _ in current.definitions.values() for i in {span.start, span.stop - 1})
     for name, (span, body) in previous.definitions.items():
         if name not in current.definitions:
@@ -192,6 +225,7 @@ def ir_selection(item, text, *, removed=None):
             added.difference_update(i for i in new_span if endpoints[i] <= 1)
         elif not deleted.isdisjoint(span) or prior != resolved:
             added.add(new_span.start)
+    added.update(current.definitions[name][0].start for name in owners if name in current.definitions)
     added.update(current.definitions[name][0].start for name in current.affected_users(previous))
     return added, new_commands(text, before, mir=False)
 
@@ -862,6 +896,28 @@ def selection_reason(arch, lines, reason):
     return f"{arch} instruction selection ({', '.join(list(ops)[:6])}): {reason}"
 
 
+def scalar_input(lines):
+    """Recover a complete single-block integer input without parsing expectations."""
+    if not lines:
+        return None
+    try:
+        before = canonical_registers([mir_instruction(s) for s in lines if not s.startswith((";", "#"))])
+        body = list(normalize(before))
+        if not body or not body[-1].startswith("RET_ReallyLR "):
+            return None
+        for line in body:
+            if " = " in line:
+                lhs, rhs = line.split(" = ", 1)
+                if not lhs.startswith("$") and not re.fullmatch(rf"{REGISTER}:_\([is](?:1|8|16|32|64)\)", lhs):
+                    return None
+                if not re.match(r"(?:COPY|G_(?:ADD|SUB|MUL|AND|OR|XOR|CONSTANT|SHL|LSHR|ASHR|TRUNC|ZEXT|SEXT)) ", rhs):
+                    return None
+        gisel.computation(body)
+        return body
+    except ValueError:
+        return None
+
+
 def analyze(item, text, directory, cache, *, report=None, path=None):
     commands = list(gisel.runs(text, mir=True, filecheck=True))
     require(commands, "no MIR pass RUN")
@@ -976,9 +1032,24 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                             row["boundary"]["fp"] = "binary32 IEEE, independent lanes"
                             row["obligation"] = "fp32 ieee\n" + row["obligation"]
             result["functions"][name] = row
-        if (report is not None and bodies
-                and any(p.startswith(("llvm/lib/", "llvm/include/llvm/")) for p in report["files"])
-                and any(row["status"] == "NO_GMIR_CHANGE" for row in result["functions"].values())):
+        library = report is not None and any(
+            p.startswith(("llvm/lib/", "llvm/include/llvm/")) for p in report.get("files", ()))
+        unchanged = any(row["status"] == "NO_GMIR_CHANGE" for row in result["functions"].values())
+        # An incomplete expectation alone must not initiate any build.
+        # With both trusted compilers, reuse compare_outputs' pass and
+        # target checks on a complete, independently extracted input.
+        if not unchanged:
+            bodies = {}
+        if library and not banked and triple.partition("-")[0] in ("aarch64", "arm64"):
+            tools = report.get("_tools")
+            key = "AArch64-assert" if live_checks.requires_assertions(text) else "AArch64"
+            if isinstance(tools, dict) and all(side in report and isinstance(tools.get(report[side]), dict)
+                                               and key in tools[report[side]] for side in ("main", "patchedTree")):
+                for name, lines in functions.items():
+                    if name not in bodies and result["functions"][name]["status"] == "UNSUPPORTED":
+                        if body := scalar_input(lines):
+                            bodies[name] = body
+        if library and bodies:
             result["triple"] = triple
             try:
                 live_checks.compare_outputs(report, result, path, text, bodies,
