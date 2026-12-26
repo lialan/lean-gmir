@@ -38,6 +38,7 @@ def run():
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
     inputs.add_argument("--pr", nargs="+", metavar="NUMBER", help="check the full LLVM patch and verify changed CodeGen .mir and .ll tests")
+    p.add_argument("--pr-tools", type=Path, help="trusted local compiler manifest for --pr (runs listed tools outside bubblewrap)")
     p.add_argument("--base-llc", type=Path, help="compare actual output using a base build")
     p.add_argument("--head-llc", type=Path, help="compare actual output using a patched build")
     p.add_argument("--output", type=Path, help="new directory for report.json and evidence")
@@ -109,6 +110,8 @@ def dispatch(args, parser):
         from analysis import analyze
         return analyze(args)
     if args.command == "verify":
+        if args.pr_tools and (not args.pr or args.base_llc or args.head_llc):
+            parser.error("--pr-tools requires --pr without --base-llc or --head-llc")
         if args.base_llc or args.head_llc:
             if not (args.pr and len(args.pr) == 1 and args.base_llc and args.head_llc):
                 parser.error("supply both llc builds with one --pr")

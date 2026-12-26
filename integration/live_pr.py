@@ -15,6 +15,8 @@ from compilers import REPO, git
 
 import gisel
 import live_ir
+import live_checks
+import live_slices
 from live_slices import aarch64_gpr, amdgpu_sext_inreg, riscv_insert, vscale_bound, vscale_values
 from mir import REGISTER, TYPE, bindings, shape
 from slices import fresh_prefix
@@ -122,7 +124,9 @@ def ir_selection(item, text, *, removed=None):
     added, _, old = file_changes(item, text)
     before = "\n".join(line for _, line in old)
     deleted = {i for i, (pos, _) in enumerate(old, 1) if pos is None}
-    current, previous = live_ir.module_index(text), live_ir.module_index(before)
+    common = live_ir.unresolved_ids(text) & live_ir.unresolved_ids(before)
+    current = live_ir.module_index(text, unresolved=common)
+    previous = live_ir.module_index(before, unresolved=common)
     for name, (span, body) in previous.definitions.items():
         if name not in current.definitions:
             if removed is not None and not deleted.isdisjoint(span):
@@ -370,7 +374,7 @@ def expected(lines, prefix, name):
 OPERAND = re.compile(rf"(?<![^\s,])({REGISTER})(?![\w.])(?::_)?(?:\({TYPE}\))?")
 
 
-def normalize(lines):
+def normalize(lines, *, global_payload=False):
     types = {}
     for line in lines:
         code = re.split(r"::|;|#", line, maxsplit=1)[0]
@@ -395,7 +399,7 @@ def normalize(lines):
         for reg, ty in defs:
             require(reg not in types, "duplicate definition " + reg)
             if ty.startswith("<"):
-                shape(ty)
+                shape(ty.replace(' x p1>', ' x i64>') if global_payload else ty)
             types[reg] = ty
         yield (lhs + sep if sep else "") + operands + line[len(code):]
 
@@ -461,7 +465,9 @@ def extract(name, lines, prefix, *, arch="", scope=None):
         scope.update(registerBank=bank, scope="typed SSA values within one register bank")
         ty = r"(?:[is](?:1|8|16|32|64)|<[1-9][0-9]* x [is](?:8|16|32|64)>)"
         before, after = (generic_defs(body, bank, ty) for body in (before, after))
-    return list(normalize(before)), list(normalize(after))
+    before = list(before)
+    payload = gisel.is_amdgpu(arch) and any(" x p1>" in s for s in before)
+    return list(normalize(before, global_payload=payload)), list(normalize(after, global_payload=payload))
 
 
 def pipeline(run, text=""):
@@ -591,13 +597,30 @@ def unsupported_checks(source, docs, prefix):
     return unsupported
 
 
-def analyze(item, text, directory, cache):
+def local_comparison(left, right, directory, cache, layout, triple):
+    if (triple.partition("-")[0] in ("arm64", "aarch64") and
+            any(" = G_FMAXIMUM " in s or " = G_FMINIMUM " in s for s in left + right)):
+        try:
+            rewrite, boundary = live_slices.signed_zero(left, right)
+            return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
+        except ValueError as exc:
+            return dict(status="UNSUPPORTED", reason=str(exc))
+    return gisel.compare(left, right, directory, cache, False, layout,
+                         fixture=True, triple=triple, forward=True)
+
+
+def analyze(item, text, directory, cache, *, report=None, path=None):
     commands = list(gisel.runs(text, mir=True, filecheck=True))
     require(commands, "no MIR pass RUN")
     checks_only = docs = None
+    diagnostic = live_checks.non_value(item, text)
     source = gisel.yaml_breaks(text).split("\n")
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
+        bodies = {}
+        if diagnostic:
+            yield dict(result, status="SKIPPED", reason=diagnostic)
+            continue
         try:
             if gisel.expected_failure(command):
                 yield dict(result, status="SKIPPED", reason="expected llc failure, diagnostic not checked")
@@ -640,7 +663,12 @@ def analyze(item, text, directory, cache):
                         right = expected(lines, prefix, name)
                     else:
                         left, right = extract(name, lines, prefix, arch=arch, scope=scope)
-                    if banked and arch in ("mips", "mipsel"):
+                    if not banked:
+                        bodies[name] = left
+                    if not banked and gisel.is_amdgpu(arch) and any(" x p1>" in s for s in left):
+                        rewrite, boundary = live_slices.pointer_payload(left, right, layout)
+                        sliced = True
+                    elif banked and arch in ("mips", "mipsel"):
                         order = "LE" if arch == "mipsel" else "BE"
                         rewrite = "\n".join(["mips " + order, *left, "=>", *right, ""])
                         boundary = dict(scope="MIPS32r2 word byte merge and immediate encoding",
@@ -663,13 +691,20 @@ def analyze(item, text, directory, cache):
                     row = gisel.refinement(directory, cache, rewrite)
                     row.update(status="SLICE_" + row["status"], boundary=boundary)
                 else:
-                    row = gisel.compare(left, right, directory, cache, False, layout,
-                                        fixture=True, triple=triple, forward=True)
+                    row = local_comparison(left, right, directory, cache, layout, triple)
                     if scope and row["status"] in ("PENDING", "NO_GMIR_CHANGE"):
                         row.setdefault("boundary", {}).update(scope)
                         if row["status"] == "PENDING":
                             row["status"] = "SLICE_PENDING"
             result["functions"][name] = row
+        if (report is not None and bodies and any(p.startswith("llvm/lib/") for p in report["files"])
+                and any(row["status"] == "NO_GMIR_CHANGE" for row in result["functions"].values())):
+            result["triple"] = triple
+            try:
+                live_checks.compare_outputs(report, result, path, text, bodies,
+                    lambda a, b: local_comparison(a, b, directory, cache, layout, triple))
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                result.update(status="TOOL_ERROR", stage="MIR comparison", reason=str(exc))
         yield result
 
 
@@ -723,6 +758,23 @@ def apply_patch(report, files, directory):
             report.update(patchedTree=git("rev-parse", main + "^{tree}").decode().strip(),
                           patchStatus="TESTS_ALREADY_PRESENT")
             return patch_changes(diff, ancestor, head, actual)
+    if merge := report.get("mergeCommit"):
+        # Inspect the landed diff, including conflict resolutions. Reject a
+        # rebase tip containing just the last commit or unrelated changes.
+        with fetch_lock():
+            git("fetch", "--quiet", "--no-tags", "--depth=2", "origin", merge)
+        parent = git("rev-parse", merge + "^1").decode().strip()
+        landed = git(*diff, "--name-only", "-z", parent, merge).decode().split("\0")[:-1]
+        require(set(landed) == paths, "landed change set differs from PR")
+        report.update(currentMain=main, main=parent, patchedTree=merge, patchStatus="MERGED_HISTORY",
+                      landedPatch=f'{report["pr"]}.landed.diff')
+        (directory/report["landedPatch"]).write_bytes(git(*diff, parent, merge))
+        return patch_changes(diff, parent, merge, landed)
+    if report.get("baseRef") not in (None, "main"):
+        # The GitHub common ancestor already contains the prerequisite
+        # changes. Never construct a stack from arbitrary PR body text.
+        report.update(currentMain=main, main=ancestor, patchedTree=head, patchStatus="BRANCH_BASE")
+        return patch_changes(diff, ancestor, head, actual)
     with tempfile.TemporaryDirectory() as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp)/"index"))
         git("read-tree", main, env=env)
@@ -732,6 +784,10 @@ def apply_patch(report, files, directory):
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 1:
                 raise
+            if report.get("baseRef") == "main" and any(p.startswith("llvm/lib/") for p in paths):
+                report.update(currentMain=main, main=ancestor, patchedTree=head, patchStatus="PR_SNAPSHOT",
+                              mainConflict=exc.stderr.decode(errors="replace"))
+                return patch_changes(diff, ancestor, head, actual)
             report.update(status="PATCH_CONFLICT", reason=exc.stderr.decode(errors="replace"))
             return []
         tree = git("write-tree", env=env).decode().strip()
@@ -754,7 +810,7 @@ def patch_changes(diff, main, tree, actual):
     return changes
 
 
-def inspect(number, directory, batch, main):
+def inspect(number, directory, batch, main, *, tools=None):
     report = dict(main=main, source="live LLVM PR", forwardOnly=False, runs=[])
     # Contain retrieval and snapshot errors before any obligations are queued.
     # Extraction, proof and replay failures must not be caught here.
@@ -771,9 +827,14 @@ def inspect(number, directory, batch, main):
     if "patchedTree" not in report:
         report["counts"] = {"PATCH_CONFLICT": 1}
         return report
+    if tools is not None:
+        report["_tools"] = tools
     report["skipped"] = []
     for item in files:
         path = item["filename"]
+        if (path.startswith("llvm/unittests/CodeGen/GlobalISel/") and path.endswith("Test.cpp")
+                and live_checks.unit_tests(item, report, directory)):
+            continue
         if not (path.startswith("llvm/test/CodeGen/") and path.endswith((".mir", ".ll"))):
             report["skipped"].append(path)
             continue
@@ -797,14 +858,17 @@ def inspect(number, directory, batch, main):
                 if not removed or changed or fresh:
                     live_ir.analyze(report, path, directory/saved, text, changed, fresh=fresh)
             else:
-                rows = analyze(item, text, directory, None)
+                rows = analyze(item, text, directory, None, report=report, path=directory/saved)
                 report["runs"].extend(dict(row, input=saved, source="MIR input vs patched FileCheck expectation")
                                       for row in rows)
         except ValueError as e:
             report["runs"].append(dict(file=path, status="UNSUPPORTED", reason=str(e)))
+    report.pop("_tools", None)
     for run in report["runs"]:
         for name, fn in run.get("functions", {}).items():
-            for row in [fn, *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore") if k in fn)]:
+            extra = fn.get("compilerComparison", {})
+            for row in [fn, *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore") if k in fn),
+                        *(extra[k] for k in ("inputToOld", "inputToNew", "oldToNew") if k in extra)]:
                 if "obligation" not in row:
                     continue
 
@@ -841,6 +905,8 @@ def collect(report):
             cases.append((source, run))
         for fn in run.get("functions", {}).values():
             cases.append((source, fn))
+            if "inputToNew" in fn.get("compilerComparison", {}):
+                cases.append(("MIR input vs patched llc", fn["compilerComparison"]["inputToNew"]))
             cases.extend((fn[key]["source"], fn[key])
                          for key in ("reference", "mainStore", "patchedTreeStore") if key in fn)
     by_source = {}
@@ -867,8 +933,10 @@ def run(args):
     verifier = sources()
     with fetch_lock():
         main = current_main()
-    reports = [inspect(n, directory, batch, main) for n in dict.fromkeys(args.pr)]
+    tools = json.loads(args.pr_tools.read_text()) if getattr(args, "pr_tools", None) else None
+    reports = [inspect(n, directory, batch, main, tools=tools) for n in dict.fromkeys(args.pr)]
     batch.finish()
+    inventory = live_checks.link_reports(reports)
     rows = [row for r in reports for row in collect(r)]
     counts = sum((Counter(r["counts"]) for r in reports), Counter())
     report = reports[0] if len(reports) == 1 else dict(prs=reports, counts=counts)
@@ -880,9 +948,11 @@ def run(args):
                 for r in rows]
     goal = "equivalence" if args.equiv else "forward refinement"
     report["summary"] = summary(rows, f"changed test {goal} and skipped files, not PR correctness")
+    report["inventory"] = inventory
     report["verifierSHA256"] = verifier
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     result = dict(output=str(directory), counts=counts, uniqueDirections=len(gisel.directions(batch)), main=main, summary=report["summary"])
+    result["inventory"] = inventory
     result["checkedDirections"] = dict(Counter(
         answer[d]["status"] for group in batch.answers.values() for answer in group.values() for d in ("forward", "reverse")
         if answer.get(d, {}).get("replay") == "ACCEPTED"))

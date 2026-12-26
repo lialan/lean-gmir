@@ -8,7 +8,7 @@ import subprocess
 import compilers
 import gisel
 from ir import header, source_tokens
-from live_slices import interleave, lane_arguments, riscv_select
+from live_slices import call_argument, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of
 from worker import require
@@ -171,7 +171,7 @@ class ModuleIndex:
                 or not affected.isdisjoint(old.attachments.get(name, ())))
 
 
-def module_index(text):
+def module_index(text, *, unresolved=()):
     """Index definitions, resolved attributes, shared inputs and function dependencies."""
     text = gisel.yaml_breaks(text)
     lines = text.split("\n")
@@ -220,6 +220,10 @@ def module_index(text):
             if refs:
                 references[name] = (text.rfind("\n", 0, pos) + 1, refs)
 
+    # Retain opaque, *unchanged* unresolved IDs only for live test
+    # selection. They never imply attributes, FP modes or preconditions.
+    for key in unresolved:
+        groups.setdefault(key, ("unresolved", key))
     resolved = {}
     for name, (pos, refs) in references.items():
         body = result[name][1]
@@ -242,6 +246,12 @@ def module_index(text):
     return ModuleIndex(result, resolved, module, interfaces, uses, shared, nodes, attachments, shared_metadata)
 
 
+def unresolved_ids(text):
+    words = [t for t, _, _ in source_tokens(text)]
+    refs = {t for t in words if re.fullmatch(r"#[0-9]+", t)}
+    return refs - {t for prev, t in zip(words, words[1:]) if prev == "attributes"}
+
+
 def definitions(text):
     return module_index(text).definitions
 
@@ -257,14 +267,33 @@ def functions(text, changed):
     return names
 
 
-def builds(report, target, directory):
-    cache = report.setdefault("compilers", {})
+def trusted_tool(report, revision, target):
+    from pathlib import Path
+    tools = report["_tools"]
+    targets = tools.get(revision) if isinstance(tools, dict) else None
+    entry = targets.get(target) if isinstance(targets, dict) else None
+    require(isinstance(entry, dict), f"no trusted {target} for {revision}")
+    require(isinstance(entry.get("path"), str) and Path(entry["path"]).is_absolute()
+            and isinstance(entry.get("rules", {}), dict), "invalid trusted tool entry")
+    binary = Path(entry["path"]).resolve(strict=True)
+    actual = gisel.sha(binary)
+    require(entry.get("sha256") == actual, "trusted tool hash mismatch")
+    return dict(revision=revision, path=str(binary), sha256=actual, trustedLocal=True,
+                rules=entry.get("rules", {}))
+
+
+def builds(report, target, directory, *, assertions=False):
+    cache = report.setdefault("assertCompilers" if assertions else "compilers", {})
     if target not in cache:
         cache[target] = {}
         try:
             for side in ("main", "patchedTree"):
                 revision = report[side]
-                binary = compilers.compiler(revision, target, directory)
+                if "_tools" in report:
+                    cache[target][side] = trusted_tool(report, revision, target)
+                    continue
+                binary = (compilers.compiler(revision, target, directory, assertions=True) if assertions
+                          else compilers.compiler(revision, target, directory))
                 cache[target][side] = dict(revision=revision, path=str(binary), sha256=gisel.sha(binary))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             cache[target]["error"] = str(exc)
@@ -280,6 +309,18 @@ def compare_function(definition, old, new, directory, target):
     narrow = (len(prefix) == 4 and prefix[0] == "define" and prefix[1] in ("i8", "i16")
               and prefix[2].startswith("@") and prefix[3] == "(")
     triple = target["triple"]
+    arch = triple.partition("-")[0]
+    if old and new and old != new and arch in ("riscv32", "riscv64"):
+        try:
+            if any(" = G_SPLAT_VECTOR " in s for s in old) and any(
+                    " = G_VMV_S_X_VL " in s or " = G_INSERT_VECTOR_ELT " in s for s in old):
+                text, boundary = riscv_splat(old, new, arch)
+                return dict(status="SLICE_PENDING", obligation=text, boundary=boundary)
+            if arch == "riscv64" and any(" = G_PTRTOINT " in s for s in old):
+                text, boundary = call_argument(old, new, target["layout"])
+                return dict(status="SLICE_PENDING", obligation=text, boundary=boundary)
+        except ValueError:
+            pass  # Fall back to the general comparison.
     scope = None
     defined = set()
     if (old and new and old != new
@@ -341,7 +382,8 @@ def compare(run, path, flags, cut, names, binaries, report):
         args = flags if label == side else [f for f in flags if not f.startswith("-stop-")]
         try:
             run[label], sides[label] = gisel.compile_side(
-                binaries[side]["path"], args, path, stage, dest, isolated=True)
+                binaries[side]["path"], args, path, stage, dest,
+                isolated=not binaries[side].get("trustedLocal"))
         except (ValueError, subprocess.SubprocessError) as exc:
             status = "UNSUPPORTED" if isinstance(exc, ValueError) else "TOOL_ERROR"
             run[label] = dict(error=str(exc), status=status)
@@ -430,7 +472,10 @@ def compare(run, path, flags, cut, names, binaries, report):
 def analyze(report, file, path, text, changed, *, fresh=()):
     commands = list(gisel.runs(text))
     require(commands, "no explicit GlobalISel RUN")
-    index = definitions(text)
+    unresolved = unresolved_ids(text)
+    index = module_index(text, unresolved=unresolved).definitions
+    if unresolved:
+        report.setdefault("unresolvedAttributes", {})[file] = sorted(unresolved)
     edited = selected(index, changed)
     whole = selected(index, None) if fresh else {}
     require(edited or whole, "no changed IR functions")

@@ -1021,10 +1021,19 @@ compares all affected paths at head and main, including both names of a
 rename. If the same paths are absent and all remaining modes and blob IDs
 match, it records `TESTS_ALREADY_PRESENT`, uses the main tree as patched
 output and selects tests from the original diff.
-A conflict in any file stops verification for that PR with `PATCH_CONFLICT`
-and a nonzero exit. The report includes the revisions and the Git error.
-After a clean application the checker records `main` and `patchedTree`
-and derives changed lines from those trees. It accepts multiple numbers
+The per-PR fields `main` and `patchedTree` identify the exact comparison pair.
+When the baseline differs from today's LLVM main, `currentMain` retains the
+fetched revision. Check `patchStatus` before interpreting results.
+
+| Status | Pair |
+| --- | --- |
+| `MERGED_HISTORY` | First parent and actual merge commit, with the landed diff saved separately. A different changed-file set is an error. |
+| `BRANCH_BASE` | Merge base and head of a PR targeting a branch other than main. This retains the prerequisite changes. |
+| `PR_SNAPSHOT` | Merge base and head when a change to LLVM library sources conflicts with current main. `mainConflict` retains the diagnostic. |
+| `PATCH_CONFLICT` | No usable pair. The command returns a nonzero exit. |
+| Absent after successful application | Current main and the tree obtained by applying the diff. |
+
+The checker derives changed lines from the selected pair. It accepts multiple numbers
 and shares certificates for identical rewrites within a run.
 If a PR's metadata or patch cannot be retrieved consistently, the checker
 records a `TOOL_ERROR` with the PR number, stage and reason. It finishes
@@ -1035,9 +1044,24 @@ A failure to fetch the common main revision still stops the entire batch.
 No prior PR models, expected verdicts or manual replay are required.
 
 The CLI extracts obligations only from changed `.mir` and `.ll` files under
-`llvm/test/CodeGen/`. All other files participate in the full patch check
+`llvm/test/CodeGen/`. It also runs newly introduced `TEST_F` cases in
+GlobalISel unit test sources using the patched AArch64 `GlobalISelTests`
+binary. The report records their logs and a separate regression result.
+Missing, skipped and failed executions are errors. Even a passing concrete
+test contributes no proof. Other files participate in the full patch check
 and appear in `skipped`. An implementation-only patch makes no proof attempt.
 `counts` reports it as `UNSUPPORTED`, and `summary.verdict` is `EMPTY`.
+
+For local builds on a machine without bubblewrap, use
+`gmir verify --pr NUMBER ... --pr-tools tools.json` only with trusted binaries
+and trusted test inputs. The manifest maps each full comparison revision
+to a target such as `AArch64`, `RISCV`, `AMDGPU` or `GlobalISelTests`.
+Each target entry must give an absolute `path` and its `sha256`. A release
+build can additionally supply a `rules` object mapping a named combiner rule
+to the integer ID from that build's generated table. These tools run directly
+on the host. Hashes detect changes to listed binaries. The caller is responsible
+for matching a binary to its source revision. Without the flag, automatic
+compilation and execution still require the Linux sandbox.
 
 A new or edited GlobalISel RUN command selects all functions in the patched
 test for that command. The same applies when a module header edit changes
@@ -1066,7 +1090,17 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   accept explicit MIR input and simplified output. Single-quoted MachineFunction
   names use YAML apostrophe escaping. Label separators accept spaces and tabs.
   The checker tests whether the expected MIR refines the test input.
-  This does not establish what LLVM emits. For MIPS32r2
+  Expectation checks alone cannot establish what LLVM emits. A library
+  change with a no-change expectation in a supported AArch64 pre- or
+  post-legalizer combiner also triggers actual compiler comparisons.
+  `compilerComparison` separates input-to-old, input-to-new and old-to-new.
+  Only the patched comparison and expectation enter the requested verdict.
+  `inventory` lists old refutations and invalid fields by PR, file and function,
+  and counts unique inputs and forward rewrites. Shared fixtures retain
+  distinct compiler comparisons. A prevented rewrite is a diagnostic.
+  The FP extremum slice checks both signs of zero per lane, excluding
+  other inputs. Pure debug metadata and LegalizerInfo diagnostics are
+  skipped. For MIPS32r2
   instruction selection it can check left/right word pairs on either
   endianness under the [word model](../GMIR/Mips.lean). This path
   excludes microMIPS, release 6 and halfword accesses.
@@ -1083,8 +1117,12 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   the machine body is unchanged. Check the scale against the target before interpreting a
   refutation. For AMDGPU, a direct `G_SEXT_INREG` to zero-offset `S_BFE_I64`
   slice compares the value of one SGPR pair and excludes SCC and other state.
+  The AMDGPU p1 vector-copy slice compares the stored bits using a
+  little-endian integral 64-bit pointer carrier. Its boundary records
+  read and write sizes. It assumes valid accesses including any extra
+  bytes read and excludes provenance and memory safety.
 - For supported CodeGen IR tests with explicit GlobalISel RUN lines,
-  the checker builds `llc` for main and patched main, then compares
+  the checker builds `llc` for the selected pair, then compares
   both on the same patched IR at the recorded pass boundary. Selection
   tracks multiline headers and quoted function names. Changes to shared
   attribute groups select the functions that reference them directly in
@@ -1114,6 +1152,11 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   `reference` check can compare the patched compiler’s input and output
   at legalization when the target triple and layout agree. The comparison against main
   remains `NO_COMPARABLE_GMIR`.
+  Unresolved attribute IDs shared by both versions stay opaque during
+  selection and are reported. Both compilers still receive the original IR.
+  A RISC-V scalar splat slice stops at the broadcast input. It tracks
+  index zero through insert/extract and VLMAX moves. The frame cast
+  slice checks only the bits passed in `$x10` given the same frame address.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
   stores compare lane order with the IRTranslator output on each revision.

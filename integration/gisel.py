@@ -87,7 +87,8 @@ def pr_header(data):
 
 def pr_files(number, report):
     endpoint = "pulls/" + number
-    head, base, count = pr_header(github(endpoint))
+    header = github(endpoint)
+    head, base, count = pr_header(header)
     report.update(pr=int(number), head=head, base=base)
     files, paths = [], set()
     for page in range(1, 1 + (count + 99)//100):
@@ -104,7 +105,21 @@ def pr_files(number, report):
                 old = entry.get("previous_filename")
                 require(isinstance(old, str) and old, "missing previous filename")
             files.append(entry)
-    again = pr_header(github(endpoint))
+    final = github(endpoint)
+    again = pr_header(final)
+    for field in ("merged", "merge_commit_sha"):
+        if field == "merged" or header.get("merged"):
+            require(header.get(field) == final.get(field), "changing PR merge metadata")
+    if header.get("merged") is True:
+        merge = header.get("merge_commit_sha")
+        require(isinstance(merge, str) and re.fullmatch("[a-f0-9]{40}", merge), "invalid merge SHA")
+        report["mergeCommit"] = merge
+    ref = header["base"].get("ref")
+    require(ref == final["base"].get("ref"), "changing base ref")
+    if ref:
+        report["baseRef"] = ref
+    if linked := re.findall(r"(?im)^depends on #(\d+)\b", header.get("body") or ""):
+        report["declaredDependencies"] = list(dict.fromkeys(map(int, linked)))
     require(len(files) == count and (head, base, count) == again, "incomplete or changing PR file list")
     paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
     report["passHints"] = pass_hints(paths)
@@ -671,7 +686,7 @@ def machine_functions(docs, cut, *, forward=False, banked=False):
             early = cut in ("ir-translator", "legalizer") or cut in PRE_LEGALIZER
             expected = dict(failedISel="false", selected="false", regBankSelected="false",
                             legalized="false" if early else "true")
-            if cut == "dump" or cut.startswith("-run-pass="):
+            if cut == "dump" or cut.startswith(("-run-pass=", "-passes=")):
                 # MIR fixtures need not set legalized before invoking a combiner.
                 expected.pop("legalized")
                 if "legalizer" in cut.partition("=")[2].split(","):
@@ -691,7 +706,7 @@ def sha(path):
 
 def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
     stop = []
-    if not cut.startswith("-run-pass=") and not any(x.startswith("-stop-") for x in args):
+    if not cut.startswith(("-run-pass=", "-passes=")) and not any(x.startswith("-stop-") for x in args):
         after = {"ir-translator": "ir-translator", "after-legalizer": "legalizer"}
         stop = ["-stop-after=" + after[cut] if cut in after else "-stop-before=" + cut]
     argv = [str(binary), *args, *stop, "-o", "-", str(path)]

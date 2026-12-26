@@ -444,3 +444,295 @@ def vscale_values(left, right, name, text):
     info.update(scope="scalar result with shared symbolic vscale", vscaleInput=index,
                 vscaleRange=[1, bound] if bound else "all bit patterns, including zero")
     return decl + f"pre %in{index} defined\n" + a + "=>\n" + b, info
+
+
+def zero_projection(lines):
+    """Compute the two entries of a pointwise signed-zero truth table."""
+    import float_format
+    import float_wide
+
+    require(len(lines) >= 6 and re.fullmatch(r"bb\.\d+:", lines[0]), "expected one FP block")
+    body = lines[1:-2]
+    if body[0].startswith("liveins:"):
+        body = body[1:]
+    match = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = COPY (\$\w+)", body[0])
+    require(match, "expected FP live-in")
+    reg, ty, physical = match.groups()
+    carrier = ty
+    if ty == "<2 x i64>":
+        cast = re.fullmatch(rf"({REGISTER}):_\(<4 x f32>\) = G_BITCAST {reg}\(<2 x i64>\)", body[1])
+        require(cast and cast[1] != reg, "expected packed FP input")
+        reg, ty, body = cast[1], "<4 x f32>", body[1:]
+    require(len(body) >= 2, "missing FP computation")
+    dims = re.fullmatch(r"(?:<(\d+) x (f16|f32|f64)>|(f16|f32|f64))", ty)
+    require(dims, "expected an IEEE scalar or fixed vector")
+    n, elem = int(dims[1] or 1), dims[2] or dims[3]
+    f = float_format.format_of(elem)
+    require(1 <= n <= 64 and n * f.width in (16, 32, 64, 128), "invalid FP shape")
+    bits = {reg: (0, f.signbit)}
+    types = {reg: ty}
+    nsz = False
+    for line in body[1:]:
+        inst = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = (nsz )?(G_\w+) (.+)", line)
+        require(inst, "expected FP select or extremum")
+        dst, result, flag, op, args = inst.groups()
+        require(dst not in bits and not nsz, "invalid FP SSA or intermediate fast math")
+        nsz = bool(flag)
+        require(not nsz or op == "G_SELECT", "unsupported FP flag")
+        if op == "G_FCONSTANT":
+            keyword, _, value = args.partition(" ")
+            require(result == elem and keyword == f.keyword, "inconsistent FP type")
+            x = float_format.constant(f, value)
+            require(x in (0, f.signbit, f.bias << f.frac), "expected zero or one")
+            bits[dst] = (x, x)
+        else:
+            operands = args.split(", ")
+            pred = operands.pop(0) if op == "G_FCMP" else None
+            mask = ty.replace(elem, "i1")
+            expected = {"G_BUILD_VECTOR": [elem] * n, "G_SELECT": [mask, ty, ty],
+                        "G_FCMP": [ty, ty], "G_FMAXIMUM": [ty, ty], "G_FMINIMUM": [ty, ty]}.get(op)
+            require(expected and len(operands) == len(expected) and result == (mask if pred else ty),
+                    "unexpected signed-zero operation")
+            values = []
+            for arg, want in zip(operands, expected):
+                use = USE.fullmatch(arg)
+                require(use and types.get(use[1]) == want and use[2] in (None, want), "mistyped FP operand")
+                values.append(bits[use[1]])
+            if op == "G_BUILD_VECTOR":
+                require(n > 1 and len(set(values)) == 1, "expected a constant splat")
+                bits[dst] = values[0]
+            elif op == "G_FCMP":
+                require(pred in {"floatpred(olt)", "floatpred(ult)", "floatpred(ogt)", "floatpred(ole)"},
+                        "unsupported FP predicate")
+                def test(a, b):
+                    x, y = f.value(a), f.value(b)
+                    return x > y if pred == "floatpred(ogt)" else x <= y if pred == "floatpred(ole)" else x < y
+                bits[dst] = tuple(test(a, b) for a, b in zip(*values))
+            elif op == "G_SELECT":
+                bits[dst] = tuple(x if c else y for c, x, y in zip(*values))
+            else:
+                bits[dst] = tuple(float_wide.pick(f, op == "G_FMAXIMUM", x, y) for x, y in zip(*values))
+        types[dst] = result
+    out = OUTPUT.fullmatch(lines[-2])
+    require(out and out[2] == dst and out[3] == result == ty and
+            lines[-1] == "RET_ReallyLR implicit " + out[1], "unexpected FP return")
+    return (physical, out[1], carrier, ty, f.width), bits[dst], nsz
+
+
+def signed_zero(left, right):
+    signature, a, ignored = zero_projection(left)
+    other, b, relaxed = zero_projection(right)
+    require(signature == other and not relaxed, "different FP boundary or relaxed target")
+    width = signature[-1]
+    if ignored:
+        # Compare observations modulo the source's nsz permission.
+        a, b = (tuple(0 if x == 1 << (width-1) else x for x in pair) for pair in (a, b))
+    def side(pair):
+        return f"%out:_(i{width}) = G_SELECT %sign, i{width} {pair[1]}, i{width} {pair[0]}\nret %out\n"
+    return ("inputs %sign:_(i1)\n" + side(a) + "=>\n" + side(b),
+            dict(scope="per-lane +0 and -0 inputs only, IEEE, no NaNs", signature=signature,
+                 ignoreZeroSign=ignored, inputBits=[0, 1 << (width - 1)], beforeBits=a, afterBits=b))
+
+
+def call_argument(left, right, layout):
+    """A typed frame pointer cast at one call site, not a call/ABI equivalence."""
+    from slices import check_p0_layout
+
+    check_p0_layout(layout)
+    def project_cast(lines):
+        casts = [(i, m) for i, line in enumerate(lines) if
+                 (m := re.fullmatch(rf"({REGISTER}):_\(([is]64)\) = G_PTRTOINT ({REGISTER})\(p0\)", line))]
+        require(len(casts) == 1, "expected one frame pointer cast")
+        i, (reg, ty, ptr) = casts[0][0], casts[0][1].groups()
+        require(i + 2 < len(lines) and lines[i+1] == f"$x10 = COPY {reg}({ty})", "missing argument copy")
+        require(any(re.fullmatch(re.escape(ptr) + r":_\(p0\) = G_FRAME_INDEX %stack\.\d+", l)
+                    for l in lines[:i]), "expected frame address")
+        j = i + 2
+        while j < len(lines) and re.fullmatch(r"\$x1[1-7] = COPY %\w+\(i64\)", lines[j]):
+            j += 1
+        require(j < len(lines) and lines[j].startswith("PseudoCALL ") and
+                "implicit $x10" in lines[j].split(", "), "missing argument consumer")
+        normalized = [*lines[:i], *[s.replace("(s64)", "(i64)") for s in lines[i:i+2]], *lines[i+2:]]
+        return normalized, ty
+
+    a, x = project_cast(left)
+    b, y = project_cast(right)
+    require(a == b and {x, y} == {"i64", "s64"}, "more than a frame cast type change")
+    def side(t):
+        return f"%x:_({t}) = G_PTRTOINT %frame(p0)\nret %x\n"
+    return ("inputs %frame:_(p0)\n" + side(x) + "=>\n" + side(y),
+            dict(scope="bits passed in $x10 only, given the same frame address", types=[x, y]))
+
+
+def splat_operand(lines, xlen):
+    """Track lane zero only until the first broadcast. Other lanes are never read."""
+    from mir import bindings
+    require(lines and lines[0].startswith("bb."), "missing RVV block")
+    types, values, constants, inputs, body = {}, {}, {}, {}, []
+    for line in lines[1:]:
+        if not types and line.startswith("liveins:"):
+            continue
+        lhs, eq, rhs = line.partition(" = ")
+        require(eq, "expected a straight-line splat producer")
+        defs = bindings(lhs)
+        require(len(defs) == 1 and defs[0][0] not in types, "invalid RVV definition")
+        dst, ty = defs[0]
+        vec = re.fullmatch(r"<vscale x ([1-9]\d?) x ([if]32)>", ty)
+        require(vec or ty in ("f32", "i32", xlen), "unsupported splat type")
+        op, _, operands = rhs.partition(" ")
+        args = operands.split(", ")
+
+        def read(arg):
+            use = USE.fullmatch(arg)
+            require(use and use[1] in types and use[2] in (None, types[use[1]]), "invalid RVV operand")
+            return use[1]
+
+        name = "%r" + str(len(types))
+        if op == "COPY" and operands.startswith("$"):
+            require(re.fullmatch(r"\$\w+", operands), "invalid physical input")
+            if vec:
+                value = None
+            else:
+                require(operands not in inputs, "repeated scalar input")
+                value = "%arg" + str(len(inputs))
+                inputs[operands] = (value, ty)
+        elif op == "G_IMPLICIT_DEF" and vec and not operands:
+            value = None
+        elif op == "G_CONSTANT" and operands in (xlen + " 0", xlen + " -1") and ty == xlen:
+            constants[dst] = operands.split()[1]
+            value = None
+        elif op in ("G_INSERT_VECTOR_ELT", "G_VMV_S_X_VL") and vec and len(args) == 3:
+            base, scalar, index = map(read, args)
+            require(types[base] == ty and types[scalar] == vec[2] and values[scalar] and
+                    constants.get(index) == ("0" if op == "G_INSERT_VECTOR_ELT" else "-1"),
+                    "only lane zero or VL=VLMAX")
+            # A fixed two-lane carrier suffices for insert/extract of index zero.
+            body.append(f"{name}:_(<2 x i32>) = G_INSERT_VECTOR_ELT %tail, {values[scalar]}, i32 0")
+            value = name
+        elif op == "G_EXTRACT_SUBVECTOR" and vec and len(args) == 2 and args[1] == "0":
+            src = read(args[0])
+            require(types[src] == "<vscale x 4 x i32>" and ty == "<vscale x 2 x i32>", "invalid low subvector")
+            value = values[src]
+        elif op == "G_INSERT_SUBVECTOR" and vec and len(args) == 3 and args[2] == "0":
+            base, src = map(read, args[:2])
+            require(ty == types[base] == "<vscale x 4 x i32>" and types[src] == "<vscale x 2 x i32>",
+                    "invalid low subvector")
+            value = values[src]
+        elif op in ("G_EXTRACT_VECTOR_ELT", "G_VMV_X_S"):
+            src = read(args[0])
+            st = re.fullmatch(r"<vscale x \d+ x ([if]32)>", types[src])
+            require(st and values[src], "unknown lane zero")
+            if op == "G_VMV_X_S":
+                require(len(args) == 1 and st[1] == "i32" and ty == xlen, "invalid scalar move")
+            else:
+                require(len(args) == 2 and constants.get(read(args[1])) == "0" and st[1] == ty, "nonzero lane")
+            body.append(f"{name}:_(i32) = G_EXTRACT_VECTOR_ELT {values[src]}, i32 0")
+            value = name
+            if ty == "i64":
+                value = name + "ext"
+                body.append(f"{value}:_(i64) = G_SEXT {name}")
+        elif op in ("COPY", "G_TRUNC") and not vec and len(args) == 1:
+            src = read(operands)
+            require(values[src] and (types[src] == ty if op == "COPY" else (types[src], ty) == ("i64", "i32")),
+                    "invalid splat cast")
+            value = values[src]
+            if op == "G_TRUNC":
+                body.append(f"{name}:_(i32) = G_TRUNC {value}")
+                value = name
+        elif op == "G_SPLAT_VECTOR" and vec and len(args) == 1:
+            src = read(operands)
+            require(types[src] == vec[2] and values[src] and len(inputs) == 1, "missing splat scalar")
+            body.append("ret " + values[src])
+            return (list(inputs.items()), ty), body
+        else:
+            raise ValueError("unsupported splat producer " + line)
+        types[dst], values[dst] = ty, value
+    raise ValueError("missing RVV splat")
+
+
+def riscv_splat(left, right, arch):
+    xlen = "i" + arch.removeprefix("riscv")
+    source, a = splat_operand(left, xlen)
+    target, b = splat_operand(right, xlen)
+    require(source == target, "mismatched splat interface")
+    physical, (arg, ty) = source[0][0]
+    decl = f"inputs {arg}:_({ty.replace('f32', 'i32')}), %tail:_(<2 x i32>)"
+    return ("\n".join([decl, *a, "=>", *b, ""]),
+            dict(scope="first RVV splat operand bits only, vscale >= 1, VLMAX for VL=-1",
+                 physical=physical, vector=source[1]))
+
+
+def pointer_payload(left, right, layout):
+    """Little-endian AMDGPU global pointer payload. No memory-safety claim."""
+    from mir import bindings
+    from slices import check_p0_layout
+
+    if layout:
+        require(layout.startswith("e") and not re.search(r"(?:^|-)ni:(?:\d+:)*0*1(?:-|:|$)", layout),
+                "nonintegral p1 or wrong byte order")
+        specs = [s for s in layout.split("-") if re.match(r"p[euzo]*0*1[:(]", s)]
+        require(len(specs) == 1 and re.fullmatch(r"p1:64:64(?::64){0,2}", specs[0]), "unknown p1 layout")
+        check_p0_layout(layout)
+    def prefix(lines):
+        require(len(lines) >= 7 and lines[0] == "bb.0:" and lines[-1] == "S_ENDPGM 0" and
+                lines[1] == "liveins: $vgpr0_vgpr1, $vgpr2_vgpr3", "unexpected global copy block")
+        a = re.fullmatch(rf"({REGISTER}):_\(p1\) = COPY \$vgpr0_vgpr1", lines[2])
+        b = re.fullmatch(rf"({REGISTER}):_\(p1\) = COPY \$vgpr2_vgpr3", lines[3])
+        require(a and b and a[1] != b[1], "unknown global buffers")
+        load = re.fullmatch(rf"({REGISTER}):_\(<(\d+) x (p1|i32)>\) = G_LOAD {a[1]}\(p1\) :: "
+                            r"\(load \(<\2 x \3>\)(?:, align \d+)?, addrspace 1\)", lines[4])
+        require(load and load[1] not in (a[1], b[1]), "unsupported pointer load")
+        return a[1], b[1], load[1], int(load[2]), load[3]
+
+    _, out, src, lanes, kind = prefix(left)
+    require(kind == "p1" and len(left) == 7 and 2 <= lanes <= 16 and
+            re.fullmatch(rf"G_STORE {src}\(<{lanes} x p1>\), {out}\(p1\) :: "
+                         rf"\(store \(<{lanes} x p1>\)(?:, align \d+)?, addrspace 1\)", left[5]),
+            "expected an ordinary pointer vector copy")
+    inp, base, words, size, kind = prefix(right)
+    require(kind == "i32" and 2 * lanes <= size <= 32 and size % 2 == 0, "unsupported pointer load size")
+    seen, offsets, constants = {inp, base, words}, {base: 0}, {}
+    chunks, stored, body = [], 0, []
+    for line in right[5:-1]:
+        if m := re.fullmatch(rf"G_STORE ({REGISTER})\(<(\d+) x i32>\), ({REGISTER})\(p1\) :: "
+                             r"\(store \(<\2 x i32>\)(?: into unknown-address \+ (\d+))?"
+                             r"(?:, align \d+)?, addrspace 1\)", line):
+            count = int(m[2])
+            require(m[1] in seen and count in (2, 4, 8) and offsets.get(m[3]) == stored * 4
+                    and int(m[4] or 0) == stored * 4 and stored % count == 0, "non-contiguous store")
+            chunks.append((m[1], stored, count))
+            stored += count
+            continue
+        lhs, _, rhs = line.partition(" = ")
+        defs = bindings(lhs)
+        for reg, _ in defs:
+            require(reg not in seen, "duplicate pointer SSA")
+            seen.add(reg)
+        if m := re.fullmatch(r"G_CONSTANT i64 (\d+)", rhs):
+            require(len(defs) == 1 and defs[0][1] == "i64", "invalid offset")
+            constants[defs[0][0]] = int(m[1])
+        elif m := re.fullmatch(rf"(?:nuw inbounds )?G_PTR_ADD {base}(?:\(p1\))?, ({REGISTER})\(i64\)", rhs):
+            require(len(defs) == 1 and defs[0][1] == "p1" and m[1] in constants, "invalid address")
+            offsets[defs[0][0]] = constants[m[1]]
+        else:
+            require(rhs.split(" ", 1)[0] in ("G_UNMERGE_VALUES", "G_BITCAST", "G_INTTOPTR",
+                                            "G_PTRTOINT", "G_CONCAT_VECTORS") and
+                    all(t in ("p1", "i64", "<2 x i32>", "<4 x i32>", "<8 x i32>") for _, t in defs)
+                    and "p0" not in line, "unsupported global payload instruction")
+            # The SSA checker calls its integral 64-bit pointer carrier p0.
+            # Addresses and memory effects never enter this value-only DAG.
+            body.append(line.replace("(p1)", "(p0)"))
+    require(stored == lanes * 2, "different byte footprint")
+    ref = [f"%part{i}:_(<{n} x i32>) = G_EXTRACT_SUBVECTOR {words}, {start}"
+           for i, (_, start, n) in enumerate(chunks)]
+    ref.append("ret " + ", ".join(f"%part{i}" for i in range(len(chunks))))
+    body.append("ret " + ", ".join(reg for reg, _, _ in chunks))
+    # Poison granularity belongs to the source pointer lanes. Modeling
+    # independent i32 halves admits inputs that no i64 pointer can have.
+    payload = fresh_prefix(left + right, "%payload")
+    split = f"{words}:_(<{size} x i32>) = G_BITCAST {payload}(<{size//2} x i64>)"
+    return ("\n".join([f"inputs {payload}:_(<{size//2} x i64>)", split, *ref, "=>", split, *body, ""]),
+            dict(scope="stored payload bits only, excluding memory legality and pointer provenance",
+                 sourceBytes=8 * lanes, readBytes=4 * size, storedBytes=4 * stored,
+                 requires="integral 64-bit AMDGPU p1, valid aligned accesses including widened read, "
+                          "same source bytes, poison per pointer lane and defined pointer additions"))

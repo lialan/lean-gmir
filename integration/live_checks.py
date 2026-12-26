@@ -1,0 +1,162 @@
+"""Evidence beyond MIR expectations. Diagnostic rows never count as proofs."""
+import re
+import subprocess
+
+import compilers
+import gisel
+import live_ir
+from mir import REGISTER
+from worker import require
+
+
+def link_reports(reports):
+    """Expose shared test inputs without conflating distinct compiler pairs."""
+    heads = {r["head"]: r["pr"] for r in reports if "head" in r}
+    seen, obligations = {}, set()
+    prevented, invalid, refuted = [], [], []
+    for r in reports:
+        if r.get("base") in heads:
+            r["basePR"] = heads[r["base"]]
+        for run in r["runs"]:
+            if "input" in run:
+                key = (run["file"], run["input"])
+                first = seen.setdefault(key, r["pr"])
+                if first != r["pr"]:
+                    run["sharedInputWith"] = first
+            for name, fn in run.get("functions", {}).items():
+                comparison = fn.get("compilerComparison", {})
+                for row in [fn, *(comparison[k] for k in ("inputToOld", "inputToNew", "oldToNew")
+                                   if k in comparison), *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore")
+                                                        if k in fn)]:
+                    if sha := row.get("forward", {}).get("rewriteSHA256"):
+                        obligations.add(sha)
+                old, new = comparison.get("inputToOld", {}), comparison.get("inputToNew", {})
+                key = (r["pr"], run["file"], name)
+                if comparison.get("oldDiagnostic") and not comparison.get("newDiagnostic"):
+                    invalid.append(key)
+                if old.get("forward", {}).get("status") == "REFUTED":
+                    refuted.append(key)
+                if (new.get("status") == "NO_GMIR_CHANGE" and
+                        (comparison.get("oldDiagnostic") or old.get("forward", {}).get("status") == "REFUTED")):
+                    comparison["classification"] = "PREVENTED_REWRITE"
+                    prevented.append(key)
+    return dict(uniqueInputs=len(seen), uniqueForwardRewrites=len(obligations),
+                preventedRewrites=sorted(set(prevented)), oldInvalidFields=sorted(set(invalid)),
+                oldRefutations=sorted(set(refuted)))
+
+
+def non_value(item, text):
+    """Recognize edits confined to debug records or LegalizerInfo diagnostics."""
+    changed = [s[1:].strip() for s in item.get("patch", "").split("\n") if s.startswith(("+", "-"))]
+    if not changed or item["status"] != "modified":
+        return None
+    if (all(s.startswith("# DEBUG") for s in changed)
+            and "-debug-only=legalizer-info" in text and "-verbose-gisel-verify-legalizer-info" in text):
+        return "LegalizerInfo diagnostics only"
+    if (any(s.startswith("DBG_VALUE ") for s in changed) and
+            all(re.match(r"(?:;\s*CHECK(?:-NEXT)?:\s+)?DBG_VALUE |!\d+ = !DILocalVariable\(", s)
+                for s in changed)):
+        return "debug metadata only"
+    return None
+
+
+def unit_tests(item, report, directory):
+    """Run new GlobalISel gtests in the patched tree. No C++ or shell text is evaluated here."""
+    names = re.findall(r"^\+TEST_F\((\w+),\s*(\w+)\)\s*\{", item.get("patch", ""), re.M | re.ASCII)
+    if not names:
+        return False
+    for suite, test in dict.fromkeys(names):
+        case = suite + "." + test
+        row = dict(file=item["filename"], test=case, source="LLVM unit test",
+                   status="SKIPPED", reason="concrete regression check only")
+        report["runs"].append(row)
+        try:
+            revision = report["patchedTree"]
+            if "_tools" in report:
+                tool = live_ir.trusted_tool(report, revision, "GlobalISelTests")
+                cmd = [tool["path"]]
+            else:
+                binary = compilers.compiler(revision, "AArch64", directory, tests=True)
+                tool = dict(revision=revision, sha256=gisel.sha(binary))
+                cmd = [*compilers.sandbox(), "--ro-bind", str(binary), "/test", "--chdir", "/tmp", "--", "/test"]
+            row["tool"] = tool
+            proc = subprocess.run([*cmd, "--gtest_color=no", "--gtest_filter=" + case],
+                                  capture_output=True, timeout=90, cwd=directory)
+            log = directory/f'{report["pr"]}-{case}.log'
+            log.write_bytes(proc.stdout + proc.stderr)
+            row["log"] = log.name
+            require(proc.returncode == 0, "GlobalISelTests failed")
+            require(b"[       OK ] " + case.encode() + b" " in proc.stdout, "test missing or skipped")
+            row["regression"] = "PASSED"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            row.update(status="TOOL_ERROR", stage="GlobalISelTests", reason=str(exc))
+    return True
+
+
+def invalid_field(body):
+    constants = {}
+    for line in body:
+        if m := re.fullmatch(rf"({REGISTER}):_\((i\d+)\) = G_CONSTANT \2 (-?\d+)", line):
+            constants[m[1]] = int(m[3])
+        if m := re.fullmatch(rf"{REGISTER}:_\(i(\d+)\) = (G_[US]BFX) {REGISTER}(?:\(i\d+\))?, "
+                             rf"({REGISTER})(?:\(i\d+\))?, ({REGISTER})(?:\(i\d+\))?", line):
+            pos, width = constants.get(m[3]), constants.get(m[4])
+            if width == 0:
+                return m[2] + " has zero width"
+            if None not in (pos, width) and (min(pos, width) < 0 or pos + width > int(m[1])):
+                return m[2] + " range exceeds source width"
+
+
+def compiler_flags(args, tool):
+    """Use the build's explicit rule ID only for release binaries without rule names."""
+    result = []
+    for arg in args:
+        key, _, value = arg.partition("=")
+        if key.lstrip("-") in gisel.COMBINERS and value in tool.get("rules", {}):
+            number = tool["rules"][value]
+            require(type(number) is int and 0 <= number < 2**31, "invalid compiler rule ID")
+            arg = key + "=" + str(number)
+        result.append(arg)
+    return result
+
+
+def compare_outputs(report, run, path, text, bodies, compare):
+    """Replay a single supported pass on the same fixture in both builds."""
+    command = run["command"]
+    triple = run["triple"]
+    arch = triple.partition("-")[0]
+    flags = gisel.options(command, mir=True, expectation=True, embedded_arch=arch)
+    stage = next(x for x in flags if x.startswith(("-run-pass=", "-passes=")))
+    # Only execute the exact allowlisted pipelines. Expectation parsing is broader.
+    if stage not in {"-" + s.lstrip("-") for s in gisel.llc_tokens(command)}:
+        return
+    if arch not in ("aarch64", "arm64") or stage.split("=")[1] not in {
+            "aarch64-postlegalizer-combiner", "aarch64-prelegalizer-combiner"}:
+        return
+    if any(a.split("=")[0].lstrip("-") in gisel.COMBINERS and
+           a.partition("=")[2] not in gisel.RUN_RULES.get(stage.partition("=")[2], ()) for a in flags):
+        return
+    pair = live_ir.builds(report, "AArch64", path.parent,
+                         assertions=bool(re.search(r"(?m)^# REQUIRES:.*\basserts\b", text)))
+    outputs = {}
+    for side, tool in pair.items():
+        dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{side}.mir')
+        info, outputs[side] = gisel.compile_side(tool["path"], compiler_flags(flags, tool), path, stage,
+                                                 dest, isolated=not tool.get("trustedLocal"))
+        run[side] = info
+        require("error" not in info, side + ": " + info.get("error", ""))
+        require(info["triple"].partition("-")[0] in ("arm64", "aarch64"), "unexpected MIR target")
+    require(run["main"]["layout"] == run["patchedTree"]["layout"] and
+            run["main"]["triple"] == run["patchedTree"]["triple"], "inconsistent MIR targets")
+    for name, before in bodies.items():
+        old, new = (outputs[k].get(name) for k in ("main", "patchedTree"))
+        row = run["functions"][name]
+        if not old or not new:
+            row["compilerComparison"] = dict(status="UNSUPPORTED", reason="missing MIR output")
+            continue
+        row["compilerComparison"] = dict(
+            changed=old != new, inputToOld=compare(before, old), inputToNew=compare(before, new),
+            oldToNew=compare(old, new))
+        for key, body in (("oldDiagnostic", old), ("newDiagnostic", new)):
+            if reason := invalid_field(body):
+                row["compilerComparison"][key] = reason

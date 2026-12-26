@@ -26,10 +26,12 @@ def sandbox():
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
 
 
-def compiler(revision, target, directory):
+def compiler(revision, target, directory, *, tests=False, assertions=False):
     require(re.fullmatch("[a-f0-9]{40}", revision), "invalid compiler revision")
     require(target in ("AArch64", "AMDGPU", "RISCV", "X86", "ARM", "Mips"), "unsupported LLVM target")
-    binary = CACHE/"trees"/revision/target/"llc"
+    product = "GlobalISelTests" if tests else "llc"
+    executable = "unittests/CodeGen/GlobalISel/GlobalISelTests" if tests else "bin/llc"
+    binary = CACHE/"trees"/revision/(target + ("-assert" if assertions else ""))/product
     box = sandbox()
     if binary.is_file():
         return binary
@@ -57,16 +59,17 @@ def compiler(revision, target, directory):
             ["--", str(cmake), "-G", "Ninja", "-S", "llvm", "-B", "out",
              "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG",
              "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DLLVM_USE_LINKER=lld",
-             "-DLLVM_INCLUDE_TESTS=OFF", "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+             "-DLLVM_INCLUDE_TESTS=" + ("ON" if tests else "OFF"), "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+             "-DLLVM_ENABLE_ASSERTIONS=" + ("ON" if assertions else "OFF"),
              "-DLLVM_ENABLE_ZSTD=OFF", "-DLLVM_ENABLE_ZLIB=OFF", f"-DLLVM_TARGETS_TO_BUILD={target}"],
-            ["--", "ninja", "-C", "out", "-j", str(min(16, os.cpu_count() or 2)), "llc"]]
+            ["--", "ninja", "-C", "out", "-j", str(min(16, os.cpu_count() or 2)), product]]
         for cmd in commands:
             result = subprocess.run([*prefix, *cmd], stdin=subprocess.DEVNULL,
                                     stdout=output, stderr=output, timeout=7200)
             require(not result.returncode, f"LLVM build failed, see {log.name}")
         # Resolve any paths created by the build inside the sandbox too.
         with (root/"llc").open("wb") as out:
-            subprocess.run([*prefix, "--", "cat", "out/bin/llc"], stdout=out,
+            subprocess.run([*prefix, "--", "cat", "out/" + executable], stdout=out,
                            stderr=output, check=True, timeout=60)
         (root/"llc").chmod(0o700)
         (root/"llc").replace(binary)
@@ -74,5 +77,6 @@ def compiler(revision, target, directory):
 
 
 def invocation(binary, path, args):
-    return [*sandbox(), "--ro-bind", str(binary), "/llc", "--ro-bind", str(path), "/test.ll",
-            "--chdir", "/tmp", "--", "/llc", *args, "/test.ll"]
+    name = "/test.mir" if path.suffix == ".mir" else "/test.ll"
+    return [*sandbox(), "--ro-bind", str(binary), "/llc", "--ro-bind", str(path), name,
+            "--chdir", "/tmp", "--", "/llc", *args, name]
