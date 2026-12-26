@@ -7,6 +7,10 @@ from unittest.mock import patch
 
 from tests.test_pr_infra import FILE, MIR, PR, gisel, live_ir, live_pr, test_live_pr
 import live_checks
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class GTests(unittest.TestCase):
@@ -667,6 +671,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(c["inputToNew"]["status"], "NO_GMIR_CHANGE")
         self.assertEqual(c["inputToOld"]["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_p436_header_replay(self):
         from tests.test_pr_infra import MirSyntax
         text = MirSyntax.source.replace("run-pass=legalizer", "run-pass=aarch64-prelegalizer-combiner")
@@ -879,6 +884,7 @@ class Inventory(unittest.TestCase):
         self.inventory(comparison)
         self.assertNotIn("classification", comparison)
 
+    @real_library_check
     def test_p473_failed_replay(self):
         old = dict(forward=dict(status="REFUTED", replay="REJECTED"))
         inv = self.inventory(dict(inputToOld=old, inputToNew=dict(status="NO_GMIR_CHANGE")))

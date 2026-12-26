@@ -7,6 +7,10 @@ import unittest
 
 from tests import test_live_pr
 from tests.test_live_pr import FILE, MIR, PR, gisel, live_ir, live_pr
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 def analyze(text, old=None):
@@ -531,6 +535,7 @@ class ReferenceSource(unittest.TestCase):
                 self.rewrite(self.source.replace(" ret", " " + bad + "\n ret"))
 
 
+@real_library_check
 class LocalReview(unittest.TestCase):
     command = b"; RUN: llc -mtriple=aarch64 -global-isel -stop-before=legalizer %s\n"
     source = command + b"define void @f() { ret void }\n"
@@ -942,6 +947,7 @@ class SiblingIR(unittest.TestCase):
     def test_p181_asm_verbose(self):
         self.control("arm64-eabi", "-asm-verbose=false")
 
+    @real_library_check
     def test_p182_disable_strictnode_mutation(self):
         self.control("aarch64", "-disable-strictnode-mutation")
 
