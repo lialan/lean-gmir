@@ -222,7 +222,7 @@ class ModuleIndex:
     attachments: dict
     shared_metadata: set
 
-    def affected_users(self, old):
+    def changes(self, old):
         changed = {name for name in self.interfaces.keys() | old.interfaces.keys()
                    if self.interfaces.get(name) != old.interfaces.get(name)}
         affected = changed_nodes(self.nodes, old.nodes)
@@ -230,18 +230,23 @@ class ModuleIndex:
         # functions that never mention the corresponding symbol directly.
         shared_input = any(key.startswith(("$", "@llvm.")) or
                            (key.startswith("!") and not key[1:].isdecimal()) for key in affected)
-        if (self.module != old.module or not changed.isdisjoint(self.shared | old.shared)
-                or shared_input or not affected.isdisjoint(self.shared_metadata | old.shared_metadata)):
+        shared = (self.module != old.module or not changed.isdisjoint(self.shared | old.shared)
+                  or shared_input or not affected.isdisjoint(self.shared_metadata | old.shared_metadata))
+        changed.update(key[1:] for key in affected if key.startswith("@"))
+        return shared, changed, affected
+
+    def affected_users(self, old, *, changes=None):
+        shared, changed, affected = changes or self.changes(old)
+        if shared:
             # Layouts and call attributes can propagate through aliases and globals.
             return self.definitions.keys()
-        changed.update(key[1:] for key in affected if key.startswith("@"))
         return (name for name, refs in self.uses.items()
                 if not changed.isdisjoint(refs) or not changed.isdisjoint(old.uses.get(name, ()))
                 or not affected.isdisjoint(self.attachments[name])
                 or not affected.isdisjoint(old.attachments.get(name, ())))
 
 
-def module_index(text, *, unresolved=()):
+def module_index(text, *, unresolved=(), bodies=None):
     """Index definitions, resolved attributes, shared inputs and function dependencies."""
     text = gisel.yaml_breaks(text)
     tokens = index_tokens(text)
@@ -278,8 +283,12 @@ def module_index(text, *, unresolved=()):
             signatures[name] = signature
             uses[name] = {name_of(t) for t in signature if t.startswith("@")} - {name}
             attachments[name] = {t for t in signature if t.startswith("!")}
+            if bodies is not None:
+                bodies[name] = signature.copy()
             depth = 1
             for token, end, offset in tokens:
+                if bodies is not None:
+                    bodies[name].append(token)
                 require(token != "define", "incomplete IR function")
                 if token.startswith("#"):
                     refs.append((offset, token))
@@ -312,6 +321,9 @@ def module_index(text, *, unresolved=()):
             parts.extend((body[last:at], groups[key]))
             last = re.compile(r"#[0-9]+").match(body, at).end()
         resolved[name] = (*parts, body[last:])
+    if bodies is not None:
+        for name, words in bodies.items():
+            bodies[name] = tuple(groups.get(token, token) for token in words)
     interfaces = {name: tuple(groups.get(token, token) for token in signature)
                   for name, signature in signatures.items()}
     # A function referenced by an alias or a global can have indirect users.

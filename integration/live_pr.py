@@ -265,6 +265,50 @@ def check_prefixes(text):
     return prefixes
 
 
+def embedded_changes(embedded, earlier, docs, prior):
+    """Select changed IR owners and MIR users without inferring proof assumptions."""
+    names = {doc.name for doc in docs}
+    if len(embedded) > 1 or len(earlier) > 1:
+        return names
+    text, before = (a[0] if a else "" for a in (embedded, earlier))
+    current, old = {}, {}
+    try:
+        common = live_ir.unresolved_ids(text) & live_ir.unresolved_ids(before)
+        head = live_ir.module_index(text, unresolved=common, bodies=current)
+        base = live_ir.module_index(before, unresolved=common, bodies=old)
+        changes = head.changes(base)
+        shared, symbols, nodes = changes
+        if shared:
+            return names
+        affected = set(head.affected_users(base, changes=changes))
+        for name in names:
+            now, then = current.get(name), old.get(name)
+            # A file without an IR module supplies implicit void owners.
+            # Don't make a plain stub a change to every sibling when an
+            # entire module is added or removed for one function's attributes.
+            if (not embedded or not earlier) and (now or then) == (
+                    "void", "@" + name, "(", ")", "{", "ret", "void", "}"):
+                continue
+            if now != then:
+                affected.add(name)
+        # Machine instructions and YAML properties may be the only users
+        # of a symbol or metadata node. Include references in deleted lines.
+        if symbols or nodes:
+            refs = re.compile(r'@"(?:[^"\\]|\\.)*"|@[-\w.$]+|![0-9]+')
+            for doc in (*docs, *prior):
+                for _, line in doc.rows:
+                    if line.lstrip().startswith(("#", ";")):
+                        continue
+                    for word in refs.findall(line):
+                        if (word.startswith("@") and live_ir.name_of(word) in symbols or
+                                word.startswith("!") and "!" + (word[1:].lstrip("0") or "0") in nodes):
+                            affected.add(doc.name)
+        return names & affected
+    except ValueError:
+        # A partially indexed module cannot justify dropping a sibling.
+        return names
+
+
 def changed_functions(item, text, *, banked=False, removed=None, prefix=None, command=None, docs=None):
     if docs is None:
         docs = list(gisel.mir_documents(enumerate(gisel.yaml_breaks(text).split("\n"), 1)))
@@ -313,6 +357,7 @@ def changed_functions(item, text, *, banked=False, removed=None, prefix=None, co
     embedded = modules(text, indicators=True)
     earlier = modules(before, indicators=True)
     if embedded != earlier:
+        selected.update(embedded_changes(embedded, earlier, docs, prior))
         for name, lines in functions.items():
             if any("G_VSCALE" in line for line in lines or ()):
                 try:

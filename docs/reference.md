@@ -1104,6 +1104,10 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   literal MIR bodies and embedded IR modules accept
   explicit indentation and chomping indicators such as `|2`, `|-` and `|+`.
   They end at the next document, an explicit end marker or the end of the file.
+  Edits in embedded IR select the corresponding MachineFunctions, including
+  changes to function attributes and references to globals and metadata in
+  the MIR itself. Shared module inputs or an ambiguous index select all
+  owners. This indexing step supplies no additional proof assumptions.
   MIR expectations require stdout when an output is specified. They
   accept explicit MIR input and simplified output. Single-quoted MachineFunction
   names use YAML apostrophe escaping. Label separators accept spaces and tabs.
