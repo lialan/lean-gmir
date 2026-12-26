@@ -1007,14 +1007,18 @@ def lean_step(rule, step, old, new, at, big):
         return f"MemorySim.fill (D := {before}) (D' := {target}) {known} {step['site']} {high} {DECIDE}"
     if rule == "forgetChoice":
         return f"MemorySim.forgetChoice (D := {before}) (D' := {target}) {known} (i := {old[0]}) {DECIDE}"
+    # These rules end with J.implies J'. When the relation is unchanged,
+    # use reflexivity and ask the kernel to decide only the other conjunct.
+    keep = (f"(Bool.and_eq_true_iff.mpr ⟨{DECIDE}, MemRel.implies_refl {memory}⟩)"
+            if memory == after else DECIDE)
     if rule == "again":
         a, outs = step["of"], triples(step["outs"], 3, "outs")
         return (f"MemorySim.again {known} (D := {before}) (D' := {target}) (a := {a}) (b := {new[0]}) (D₁ := ⟨K, {outs}, [], [], []⟩) "
-                f"({same(a, new[0], f'⟨K, {outs}, [], [], []⟩')}) {DECIDE}")
+                f"({same(a, new[0], f'⟨K, {outs}, [], [], []⟩')}) {keep}")
     if rule == "merge":
         return f"MemorySim.merge (D := {before}) {known} (i := {step['of']}) {DECIDE}"
     if rule == "sums":
-        return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {DECIDE}"
+        return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {keep}"
     if rule == "oldLoad":
         return f"MemorySim.oldLoad (D := {before}) (D' := {target}) {known}{sides} {triples(step['same'], 2, 'same')} {DECIDE}"
     if rule == "weaveChoose":
@@ -1034,7 +1038,7 @@ def lean_step(rule, step, old, new, at, big):
             return f"MemorySim.forgetSite {relations} {step['site']} {DECIDE}"
         outs = triples(step["outs"], 3, "outs")
         if rule == "known":
-            return f"MemorySim.known {relations} (B := {step['insts']}) {outs} {DECIDE}"
+            return f"MemorySim.known {relations} (B := {step['insts']}) {outs} {keep}"
         if rule == "choose":
             return (f"MemorySim.choose {relations} {step['site']} (B := {step['insts']}) {names(step['value'], 'value')} {outs} "
                     f"{DECIDE}")

@@ -796,6 +796,14 @@ class AddressEnd(unittest.TestCase):
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
+    def test_memory_reflexivity_requires_the_same_relation(self):
+        def render(after):
+            return region_memory.lean_step("sums", {"outs": []}, [], [], ("R0", "J0", "R1", after), "false")
+
+        self.assertIn("MemRel.implies_refl J0", render("J0"))
+        self.assertNotIn("MemRel.implies_refl", render("J1"))
+        self.assertIn("by decide +kernel", render("J1"))
+
     def test_return_keeps_memory_differences(self):
         graphs, request = documents("frame_forward")
         doc = region_memory_search.compose(graphs, request)
