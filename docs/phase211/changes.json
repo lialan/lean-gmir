@@ -618,6 +618,248 @@
     "legalize-zextload-global-0/test_zextload_global_i32_i24/new_refines_old/UNSUPPORTED/PROVED": {
       "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
       "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-3/test_load_constant_v3s8_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The complete three-byte vector load contains both reads. Rebuilding the high byte from an implicit definition still lacks a choice proof against the original ANYEXT."
+    },
+    "legalize-load-constant-6/test_load_constant_v3s64_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-6/test_load_constant_v3s64_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-3/test_load_global_v3s8_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The complete three-byte vector load contains both reads. Rebuilding the high byte from an implicit definition still lacks a choice proof against the original ANYEXT."
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-8/test_load_global_v3s64_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-8/test_load_global_v3s64_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-1/test_load_local_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-1/test_load_local_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-5/test_load_local_v16s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Four groups of four words preserve all sixteen lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-5/test_load_local_v8s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two groups of four words preserve all eight lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-6/test_load_local_v3s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-6/test_load_local_v4s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two pairs of doublewords preserve all four lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-1/test_load_private_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-1/test_load_private_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-5/test_load_private_v16s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Four groups of four words preserve all sixteen lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-5/test_load_private_v3s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-5/test_load_private_v8s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two groups of four words preserve all eight lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-6/test_load_private_v4s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two pairs of doublewords preserve all four lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-6/test_store_global_v5s32_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s256_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v2s128_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Each four-word store writes one 128-bit lane in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_v8s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
     }
   },
   "before": {
@@ -1238,6 +1480,248 @@
     },
     "legalize-zextload-global-0/test_zextload_global_i32_i24/new_refines_old/UNSUPPORTED/PROVED": {
       "reason": "The original access contains the constant inbounds offset and proves no unsigned wrap. The split reads preserve all 24 bits and the required extension or the shared high-bit choice.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-3/test_load_constant_v3s8_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The complete three-byte vector load contains both reads. Rebuilding the high byte from an implicit definition still lacks a choice proof against the original ANYEXT."
+    },
+    "legalize-load-constant-6/test_load_constant_v3s64_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-constant-6/test_load_constant_v3s64_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-10/test_global_v2s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-3/test_load_global_v3s8_align1/new_refines_old/UNSUPPORTED/UNKNOWN": {
+      "reason": "The complete three-byte vector load contains both reads. Rebuilding the high byte from an implicit definition still lacks a choice proof against the original ANYEXT."
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-5/test_load_global_v5s16_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Five halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-6/test_load_global_v7s16_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Seven halfword reads recover the vector in lane order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-8/test_load_global_v3s64_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-global-8/test_load_global_v3s64_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-1/test_load_local_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-1/test_load_local_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-5/test_load_local_v16s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Four groups of four words preserve all sixteen lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-5/test_load_local_v8s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two groups of four words preserve all eight lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-6/test_load_local_v3s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-6/test_load_local_v4s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two pairs of doublewords preserve all four lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-local-7/test_load_local_v2s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-1/test_load_private_s24_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-1/test_load_private_s24_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The low halfword and the final byte preserve the 24 loaded bits.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-5/test_load_private_v16s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Four groups of four words preserve all sixteen lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-5/test_load_private_v3s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. The first two lanes and the last scalar rebuild all 24 bytes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-5/test_load_private_v8s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two groups of four words preserve all eight lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-6/test_load_private_v4s64_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Two pairs of doublewords preserve all four lanes.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-load-private-7/test_load_private_v2s96_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source load bounds the split reads and rules out unsigned wrap. Each three-word read reconstructs one 96-bit lane.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-6/test_store_global_v5s32_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5p3_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The four pointer words and final word preserve all five 32-bit local pointer representations.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-7/test_store_global_v5s32_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. The first four lanes and last scalar cover the same 20 bytes in order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_s256_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v2s128_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Each four-word store writes one 128-bit lane in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align1/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-8/test_store_global_v8s32_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align16/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align2/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align4/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_s256_align8/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-word stores write the low and high halves of the same 256-bit value.",
+      "regression": "test_preisel_memory.Production.test_inbounds_split"
+    },
+    "legalize-store-global-9/test_store_global_v8s32_align32/new_refines_old/UNSUPPORTED/PROVED": {
+      "reason": "The mandatory source store bounds each target write and rules out unsigned wrap. Two four-lane stores preserve the eight words in memory order.",
       "regression": "test_preisel_memory.Production.test_inbounds_split"
     }
   },

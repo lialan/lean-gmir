@@ -13,7 +13,7 @@ from region_alias_search import apart, covers, far, resolve, store_of
 from region_program import LOCATIONS
 
 # The largest number of new instructions in one step, and of old instructions between a value and its roots.
-CHUNK = 40
+CHUNK = 64
 DEPTH = 8
 # The largest dirty range that becomes its bytes.
 SPLIT = 64
@@ -330,7 +330,7 @@ def steps(pairs, mem, old, news, j, live, traps):
             continue
         outs = outputs(pairs, chunk, made)
         named = {(w, b) for w, _, b in outs}
-        if store or made[-1] in named:
+        if store or made[-1] in named or access and made[-1] not in live[j + size]:
             # The best step leaves no value without a partner.
             rows.append((sum(x in live[j + size] and x not in named for x in made), size, outs, chunk.now))
     for _, size, outs, after in sorted(rows, key=lambda r: r[:2]):

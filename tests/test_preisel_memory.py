@@ -278,13 +278,19 @@ class Production(unittest.TestCase):
         pairs = {}
         groups = {
             "load-constant": ["test_load_constant_s24_align1", "test_load_constant_s24_align2"],
+            "load-private": ["test_load_private_v2s96_align16", "test_load_private_v4s64_align32"],
+            "load-local": ["test_load_local_s24_align2", "test_load_local_v16s32_align32"],
+            "load-flat": ["test_load_flat_v3s64_align1"],
             "load-global": [f"test_{kind}_align{align}" for kind in ("load_global_s24", "ext_load_global_s32_from_s24")
-                            for align in (1, 2)],
+                            for align in (1, 2)] + ["test_load_global_v5s16_align2", "test_load_global_v7s16_align8"],
             "sextload-global": ["test_sextload_global_i32_i24"],
             "zextload-global": ["test_zextload_global_i32_i24"],
             "store-global": [f"test_store_global_s{width}_align{align}"
                              for width, aligns in [(24, (1, 2, 4)), (48, (1, 2)), (160, (1, 2, 4, 8, 16))]
-                             for align in aligns],
+                             for align in aligns] + [
+                                 "test_store_global_s256_align1", "test_store_global_v8s32_align8",
+                                 "test_store_global_v5s32_align2", "test_store_global_v5p3_align4",
+                                 "test_store_global_v2s128_align32"],
         }
         for kind, names in groups.items():
             record, = (r for r in captures["records"] if r["stage"] == "legalizer" and
@@ -297,6 +303,18 @@ class Production(unittest.TestCase):
                 rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "split", texts)
                 self.assertEqual((rows[name]["scope"], rows[name]["status"]), ("Function", PROVED))
                 self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", PROVED))
+        # The second private subload exactly reaches the end of the old vector.
+        # Moving it one byte farther leaves no source access covering it.
+        name = "test_load_private_v2s96_align16"
+        old, new = pairs[name]
+        outside = new.replace("G_CONSTANT i32 12", "G_CONSTANT i32 13")
+        self.assertNotEqual(outside, new)
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "outside", [old, outside])
+            self.assertEqual(rows[name]["status"], "UNSUPPORTED")
+            self.assertIn("no containing source access", rows[name]["reason"])
+            self.assertEqual(answer["status"], "ACCEPTED")
+
         for kind in ("load", "store"):
             name = f"test_{kind}_global_s24_align1"
             old, new = pairs[name]

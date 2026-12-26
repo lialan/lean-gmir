@@ -77,10 +77,13 @@ example {D : Rel} {J J' : MemRel} (d : Span) (ok : (J.whole d &&
 /-- 28C11: the old memory has the four bytes of register 3 at register 0. -/
 def word : MemRel := { parts := [⟨⟨0, some (64, 0), 0, 4⟩, false, 32, 3, [0, 1, 2, 3]⟩] }
 -- 28C11: the two bytes at register 0 plus 1 are the bits 8 to 23 of register 3.
-example : (word.gather 1 ⟨0, some (64, 0), 1, 2⟩).map Weave.bits =
+example : (word.gather 1 ⟨0, some (64, 0), 1, 2⟩ false).map Weave.bits =
     some ((List.range 16).map fun i => .bit 32 3 (8 + i)) := by decide +kernel
+-- A big-endian load of the same bytes swaps the two groups of eight bits.
+example : (word.gather 1 ⟨0, some (64, 0), 1, 2⟩ true).map Weave.bits =
+    some ((List.range 16).map fun i => .bit 32 3 (if i < 8 then 16 + i else i)) := by decide +kernel
 -- 28C11: one unknown byte, and nothing is known about the value.
-example : word.gather 1 ⟨0, some (64, 0), 3, 2⟩ = none := by decide +kernel
+example : word.gather 1 ⟨0, some (64, 0), 3, 2⟩ false = none := by decide +kernel
 
 /-! ## The summary of a region -/
 

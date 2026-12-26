@@ -735,11 +735,15 @@ def subaccesses(old, new):
             space = e["place"][1]
             source = next((name for name, g in old.found.items() if g["place"] == e["place"] and
                            left.get(g["address"].get("def")) == base and g["kind"] == e["kind"] and
-                           "update" not in g and "lanes" not in g and k + e["size"] <= g["size"]), None)
-            if space not in (1, 4) or base[1] != [f"p{space}"] or e["place"][0] != "space" or source is None or k >= 1 << 63 or \
-                    ins["opKey"] != f"G_PTR_ADD [p{space} <- p{space}, i64]":
+                           "update" not in g and k + e["size"] <= g["size"]), None)
+            aw, index = region_pointer.SPACES.get(space, (0, 0))
+            if not aw or aw != index or base[1] != [f"p{space}"] or e["place"][0] != "space" or source is None or \
+                    k >= 1 << (aw - 1) or ins["opKey"] != f"G_PTR_ADD [p{space} <- p{space}, i{index}]":
                 raise Unsupported("inbounds: no containing source access in this address space")
-            at = next(j for j, x in enumerate(old.blocks[0][0]) if x[0] == "access" and x[1]["origin"] == old.index[source])
+            # An old vector also has one mandatory check of the complete range.
+            # Its first lane alone does not justify offsets into later lanes.
+            at = next(j for j, x in enumerate(old.blocks[0][0]) if x[0] == "access" and
+                      x[1]["origin"] == old.index[source] and x[1]["size"] == old.found[source]["size"])
             bounds.append((at, k, e["size"], space))
     graph = copy.deepcopy(new)
     for i in graph["instrs"]:
