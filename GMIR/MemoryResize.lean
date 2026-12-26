@@ -744,4 +744,20 @@ theorem MemoryEffect.subaccess (e : MemoryEffect) (offset size : Nat)
     exact ⟨by omega, by omega, bound, by simp [BitVec.toNat_add, Nat.mod_eq_of_lt bound]⟩
   · cases cell
 
+/-- Extending an access requires permission for exactly the additional suffix.
+Alignment and the contents of those bytes are separate obligations. -/
+theorem MemoryState.allows_suffix (m : MemoryState) (level view a n extra : Nat)
+    (first : m.allows level view a n = true) :
+    m.allows level view a (n + extra) = true ↔ m.allows level view (a + n) extra = true := by
+  simp only [allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at *
+  constructor
+  · intro h i hi
+    rw [Nat.add_assoc]
+    exact h _ (by omega)
+  · intro h i hi
+    by_cases lt : i < n
+    · exact first i lt
+    · have tail := h (i - n) (by omega)
+      rwa [show a + n + (i - n) = a + i by omega] at tail
+
 end GMIR

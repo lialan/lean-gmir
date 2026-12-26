@@ -76,3 +76,16 @@ example (C : MemoryContract) (o o' : MemoryObs) (a : Nat) (x y : BitVec 8) (hx :
 
 -- The entry states of the contract exist, so no claim is vacuous for lack of an entry state.
 example (C : MemoryContract) : ∃ m, C.Entry m := ⟨_, entryMemory_entry C [] []⟩
+
+-- A 32-aligned address with exactly 24 readable bytes. This is a permission
+-- countermodel, independent of the stricter witness policy for AMDGPU.
+private def extent (n : Nat) : MemoryState where
+  bytes _ _ := .val 0
+  access _ a := if 32 ≤ a ∧ a < 32 + n then 1 else 0
+
+example (view : Nat) : (extent 24).allows 1 view 32 24 = true ∧
+    (extent 24).allows 1 view 32 32 = false := by
+  constructor <;> rfl
+
+example (view : Nat) : (extent 32).allows 1 view 32 (24 + 8) = true :=
+  ((extent 32).allows_suffix 1 view 32 24 8 rfl).mpr rfl

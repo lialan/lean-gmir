@@ -1003,7 +1003,8 @@ def compose(graphs, request, records=(), contexts=()):
             if (a["kind"] == b["kind"] == "load" and a["place"] == b["place"] and
                     "lanes" in a and "lanes" in b and a["size"] < b["size"] <= a["align"]):
                 raise Failure(f"{exc}; widened vector load {a['size']} to {b['size']} bytes: "
-                              "alignment does not establish defined padding") from exc
+                              f"alignment does not establish defined padding or read permission "
+                              f"for bytes [{a['size']}, {b['size']})") from exc
         raise
 
 

@@ -157,6 +157,7 @@ class Production(unittest.TestCase):
                 rows, (answer,) = test_choice_production.run_texts(Path(tmp) / "widen", texts)
                 self.assertEqual(rows[name]["status"], "UNKNOWN")
                 self.assertIn("widened vector load 24 to 32 bytes", rows[name]["reason"])
+                self.assertIn("read permission for bytes [24, 32)", rows[name]["reason"])
                 self.assertEqual((answer["status"], answer["claim"]["status"]), ("ACCEPTED", "UNKNOWN"))
 
     def test_frozen_legalizer_load(self):
