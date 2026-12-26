@@ -20,7 +20,7 @@ from region_choice import Exhausted, is_site
 from region_compose import Failure, fail, literal, reads
 from region_core.exec import POISON, Unsupported as NotExecutable
 from region_float import MARKS, covers, described, formats, is_conversion, is_fp, parts, relaxes, shape, trip
-from region_plan import Logic, PlannedComposer
+from region_plan import Logic, PlannedComposer, constant_result
 from region_program import LOCATIONS, can_trap, programs, target
 
 
@@ -731,6 +731,59 @@ def literal_arms(old, new, results, selection):
     return chosen
 
 
+class SelectComposer(PlannedComposer):
+    """A shared deterministic prefix followed by constant expressions under one i1."""
+
+    @staticmethod
+    def arms(body, condition):
+        # Propagate a pair of constants through each definition. The kernel also
+        # checks poison, every FP choice and all assignments to other registers.
+        values = [{(1, condition): bit} for bit in (0, 1)]
+        for inst in body:
+            operands = reads(inst)
+            if can_trap(inst) or any(key not in values[0] for key in operands):
+                fail("need-stronger-fact", "open operand or trap in FP select")
+            for known in values:
+                if is_fp(inst):
+                    result = number_of(inst, [known[x] for x in operands])
+                elif is_site(inst):
+                    result = None
+                elif inst[2][0] == "op":
+                    result = constant_result(inst, known)
+                else:
+                    result = known[operands[0]] if operands else literal(inst)
+                if type(result) is not int:
+                    fail("need-stronger-fact", "no unique constant on an FP select arm")
+                known[target(inst)] = result
+        return values
+
+    def arrange(self):
+        old, new = self.old.blocks[0][0], self.new.blocks[0][0]
+        prefix = []
+        for a, b in zip(old, new):
+            if a != b or is_site(a) or a[2][:2] == ("op", "G_SELECT"):
+                break
+            prefix.append(a)
+        while prefix and literal(prefix[-1]) is not None:
+            prefix.pop()
+        old, new = old[len(prefix):], new[len(prefix):]
+        if not prefix or target(prefix[-1])[0] != 1 or not any(map(is_fp, old)):
+            fail("try-other-cut", "no shared condition for FP select")
+        condition = target(prefix[-1])[1]
+        outs = sorted(self.ending(0, []))
+        if not outs:
+            fail("try-other-cut", "no observed FP select result")
+        left, right = self.arms(old, condition), self.arms(new, condition)
+        if any((w, a) not in x or x[w, a] != y.get((w, b)) for x, y in zip(left, right) for w, a, b in outs):
+            fail("need-stronger-fact", "different FP select arms")
+        units = [dict(kind="shared", old=1, new=1, inst=i) for i in prefix]
+        units.append(dict(kind="float", rule="selectFold", old=len(old), new=len(new),
+                          ins=[(1, condition, condition)], outs=outs, ca=[], cb=[],
+                          wo=list(map(target, old)), wn=list(map(target, new)),
+                          fields=dict(condition=condition, outs=list(map(list, outs)))))
+        return [units]
+
+
 def selected(graphs, attempt):
     """The first composition for a selection of the results of the flags of the old side (float_choice.py)."""
     sides, first = programs(graphs), None
@@ -766,6 +819,12 @@ def selected(graphs, attempt):
             except Failure as exc:
                 first = first or exc
                 break
+    if all(len(p.blocks) == 1 and p.blocks[0][1][0] == "ret" and
+           any(not is_site(i) and i[2][:2] == ("op", "G_SELECT") for i in p.blocks[0][0]) for p in sides.values()):
+        try:
+            return attempt(SelectComposer)
+        except (Failure, Exhausted, RecursionError):
+            pass
     raise first
 
 

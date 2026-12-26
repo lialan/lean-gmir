@@ -268,6 +268,42 @@ class Forgery(float_verdicts.Forged, unittest.TestCase):
         self.forged("canonical_lane", "composition.json", unrelated, lean=(unrelated,))
 
 
+def select_add(a, b, addend=None):
+    code = ["%0:_(i32) = COPY $vgpr0", "%1:_(i1) = G_TRUNC %0(i32)",
+            f"%2:_(f32) = G_FCONSTANT float f0x{a:08X}", f"%3:_(f32) = G_FCONSTANT float f0x{b:08X}",
+            "%4:_(f32) = G_SELECT %1(i1), %2, %3"]
+    if addend is not None:
+        code += [f"%5:_(f32) = G_FCONSTANT float f0x{addend:08X}", "%6:_(f32) = G_FADD %4, %5"]
+    return [*code, f"$vgpr1 = COPY %{4 if addend is None else 6}(f32)", "S_ENDPGM 0, implicit $vgpr1"]
+
+
+@fx.real_library_check
+class SelectFold(float_verdicts.Verdicts, unittest.TestCase):
+    # Adding half an ulp rounds down on the true arm and up on the false arm.
+    ties = select_add(0x3f800000, 0x3f800001, 0x33800000)
+    cases = {
+        "ties": ((), ties, select_add(0x3f800000, 0x3f800002), PROVED),
+        "wrong_arm": ((), ties, select_add(0x3f800000, 0x3f800001), REFUTED),
+        "signed_zero": ((), select_add(0x80000000, 0, 0x80000000), select_add(0x80000000, 0), PROVED),
+        "flush_input": ((), select_add(1, 0x40000000, 0), select_add(1, 0x40000000), None),
+        "extra_payload": ((), select_add(0x7fc00001, 0, 0), select_add(0x7fc00002, 0), None),
+    }
+    shards = 1
+
+    @staticmethod
+    def texts(cases):
+        modes = {"flush_input": "float: ieee|preservesign", "signed_zero": "float: positivezero"}
+        return [mode_cases.moded({n: (row[k], modes.get(n)) for n, row in cases.items()}) for k in (1, 2)]
+
+    def test_select(self):
+        self.decided(PROVED, "ties", "signed_zero")
+        self.decided(REFUTED, "wrong_arm")
+        # Only some input readings preserve the subnormal. A distinct NaN
+        # payload can depend on a target-specific permission.
+        self.refused("flush_input", "extra_payload")
+        self.assertIn("selectFold", self.steps("ties"))
+
+
 class Evidence(unittest.TestCase):
     def test_legalizer_capture(self):
         doc = preisel.unpack(preisel.HERE / "captures.json.xz")

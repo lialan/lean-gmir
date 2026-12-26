@@ -90,7 +90,7 @@ from region_choice import REASON, UNDEF, ChoiceProgram, is_site, lean_site, pure
 from region_convert import FROM_INTEGER, lean as flag, signed
 from region_core.canon import require
 from region_core.storage import view
-from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, width
+from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, triples, width
 
 # The operations that have a choice: a NaN result, the sign of a zero, or a result that a rewrite flag permits.
 ARITHMETIC = (*float_wide.ROUNDING, *CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, FLIP, HOLE, OTHER)
@@ -1224,6 +1224,12 @@ def kept(inst, facts):
 def fp_step(step, olds, news, facts):
     """The proof of a step with an FP site, and the facts after it."""
     kind, sizes = step["kind"], (len(olds), len(news))
+    if kind == "float" and step.get("rule") == "selectFold":
+        require(step.keys() == FIELDS | {"condition", "outs"} and olds and news and
+                any(map(is_fp, olds)) and step["outs"], "composition FP select fold")
+        c = number(step, "condition")
+        outs = triples(step["outs"], 3, "composition FP select outputs")
+        return f".selectFold {c} {c} {outs} {TEST} {TEST}", f"keepFacts {lean_list(map(lean_fp, olds))} {facts}"
     if kind == "float" and step.get("rule") in ("relax", "mark", "rewrite"):
         require(sizes == (1, 1) and step.keys() == FIELDS, "composition float step fields")
         return dict(relax=relax, mark=mark, rewrite=rewrite)[step["rule"]](olds, news, facts)
@@ -1260,7 +1266,7 @@ def lean_steps(b, rows, each=False, context=None, flows=()):
     last = max((k for k, row in enumerate(rows) if row[0].get("rule") in READERS), default=-1)
     for k, (step, before, after, olds, news, texts, proof) in enumerate(rows):
         if proof is None:
-            texts = [f"([{lean_fp(x[0])}] : List FPInst)" if x else "([] : List FPInst)" for x in (olds, news)]
+            texts = [f"({lean_list(map(lean_fp, x))} : List FPInst)" for x in (olds, news)]
             proof, then = fp_step(step, olds, news, facts)
             if each:
                 if not all(is_fp(x) for x in (*olds, *news)):

@@ -1696,13 +1696,20 @@ def symInsts (u : Bool) (k : SRegs → Nat → Bool) : List FPInst → Option (L
     (i.alts σ next (coins.map (·.headD 0))).all fun v =>
       v.force fun v => symInsts u k rest (coins.map List.tail) (σ.set i.def.1 i.def.2 v) (next + i.def.1)
 
-theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Nat → Bool} : ∀ {A : List FPInst} {coins : Option (List Nat)}
-    {ns : List Nat} {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs}, (coins = none ∨ coins = some ns) →
+/-- Only a mark uses the idle-environment premise of the refutation checker. -/
+private def unmarked : FPInst → Bool
+  | .mark .. => false
+  | _ => true
+
+private theorem symInsts_safe {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ {A : List FPInst} {coins : Option (List Nat)}
+    {ns : List Nat} {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs}, (env.Idle ∨ A.all unmarked = true) →
+    (coins = none ∨ coins = some ns) →
     St ρ next σ s → symInsts u k A coins σ next = true →
       (runWith (compileAll env A) ns s = none ∧ u = true) ∨
       ∃ t ρ' σ', runWith (compileAll env A) ns s = some t ∧ Grows ρ ρ' ∧ St ρ' ρ'.length σ' t ∧ k σ' ρ'.length = true
-  | [], coins, ns, ρ, next, σ, s, _, h, e => .inr ⟨s, ρ, σ, rfl, .refl ρ, h.size ▸ h, by rw [h.size]; exact e⟩
-  | i :: A, coins, ns, ρ, next, σ, s, hc, h, e => by
+  | [], coins, ns, ρ, next, σ, s, _, _, h, e => .inr ⟨s, ρ, σ, rfl, .refl ρ, h.size ▸ h, by rw [h.size]; exact e⟩
+  | i :: A, coins, ns, ρ, next, σ, s, safe, hc, h, e => by
+    simp only [List.all_cons, Bool.and_eq_true] at safe
     have tails : coins.map List.tail = none ∨ coins.map List.tail = some ns.tail := by
       rcases hc with rfl | rfl
       · exact .inl rfl
@@ -1722,7 +1729,7 @@ theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Na
         show runWith (i.compile env :: compileAll env A) ns s = _
         simp only [runWith, run]
       rw [split]
-      rcases symInsts_ok idle tails st e with x | ⟨t', ρ', σ', a, b, c, d⟩
+      rcases symInsts_safe (safe.imp_right And.right) tails st e with x | ⟨t', ρ', σ', a, b, c, d⟩
       · exact .inl x
       · exact .inr ⟨t', ρ', σ', a, g.trans b, c, d⟩
     -- A site: one result of the list describes the value.
@@ -1766,6 +1773,7 @@ theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Na
         (h.holds o.format.width b) (h.holds o.format.width c) _ heads) e.2
     | mark m d x =>
       simp only [symInsts, Bool.and_eq_true] at e
+      have idle := safe.resolve_right (by simp [unmarked])
       exact site rfl (markAlts_ok h.size h.zero (of_decide_eq_true e.1) idle (h.holds m.format.width x) _ heads) e.2
     | rewrite R d x a b =>
       simp only [symInsts, Bool.and_eq_true] at e
@@ -1794,6 +1802,97 @@ theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Na
         cases c with
         | det j => exact absurd rfl (no j)
         | _ => simp only [symInsts, Bool.and_eq_true] at e; exact e.2
+
+theorem symInsts_ok {env : FPEnv} (idle : env.Idle) {u : Bool} {k : SRegs → Nat → Bool} : ∀ {A : List FPInst} {coins : Option (List Nat)}
+    {ns : List Nat} {ρ : List Bool} {next : Nat} {σ : SRegs} {s : Regs}, (coins = none ∨ coins = some ns) →
+    St ρ next σ s → symInsts u k A coins σ next = true →
+      (runWith (compileAll env A) ns s = none ∧ u = true) ∨
+      ∃ t ρ' σ', runWith (compileAll env A) ns s = some t ∧ Grows ρ ρ' ∧ St ρ' ρ'.length σ' t ∧ k σ' ρ'.length = true :=
+  symInsts_safe (.inl idle)
+
+/-! ## Constant folds under a shared i1 condition
+
+Check every outcome on both sides. An unresolved payload cannot establish a known value.
+A poison source condition imposes no constraint on the target condition. -/
+
+namespace FPSelect
+
+def entry (c : Nat) (v : SVal) : SRegs := fun w i => if w = 1 ∧ i = c then v else .unknown
+
+private theorem entry_ok {c : Nat} {v : SVal} {s : Regs} (h : v.Holds [false] (s 1 c)) :
+    St [false] 1 (entry c v) s := by
+  refine ⟨rfl, rfl, fun w i => ?_⟩
+  unfold entry
+  split
+  · next e => obtain ⟨rfl, rfl⟩ := e; exact h
+  · trivial
+
+def outputRefines : SVal → SVal → Bool
+  | .poison, _ => true
+  | .known a, .known b => a == b
+  | _, _ => false
+
+private theorem outputRefines_ok {w : Nat} {a b : SVal} {x y : Value w} {ρ τ : List Bool}
+    (ha : a.Holds ρ x) (hb : b.Holds τ y) (h : outputRefines a b = true) : Refines x y := by
+  cases a with
+  | poison => rw [show x = .poison from ha]; trivial
+  | known n =>
+    cases b <;> simp [outputRefines] at h
+    rw [show x = _ from ha, show y = _ from hb, h]
+    exact .refl _
+  | _ => cases b <;> cases h
+
+def branch (A B : List FPInst) (c d : Nat) (outs : List (Nat × Nat × Nat)) (x y : SVal) : Bool :=
+  symInsts false (fun σ _ =>
+    symInsts false (fun τ _ => outs.all fun (w, a, b) => outputRefines (σ w a) (τ w b))
+      B none (entry d y) 1) A none (entry c x) 1
+
+def check (A B : List FPInst) (c d : Nat) (outs : List (Nat × Nat × Nat)) : Bool :=
+  (A ++ B).all unmarked &&
+    branch A B c d outs .poison .unknown &&
+    branch A B c d outs (.known 0) (.known 0) &&
+    branch A B c d outs (.known 1) (.known 1)
+
+private theorem inputs {so sn : Regs} {c d : Nat} (h : Refines (so 1 c) (sn 1 d))
+    {p : SVal → SVal → Bool} (a : p .poison .unknown = true) (b : p (.known 0) (.known 0) = true)
+    (e : p (.known 1) (.known 1) = true) :
+    ∃ x y, St [false] 1 (entry c x) so ∧ St [false] 1 (entry d y) sn ∧ p x y = true := by
+  cases ho : so 1 c with
+  | poison => exact ⟨.poison, .unknown, entry_ok ho, entry_ok True.intro, a⟩
+  | val v =>
+    rw [ho] at h
+    cases hn : sn 1 d with
+    | poison => rw [hn] at h; contradiction
+    | val u =>
+      rw [hn] at h
+      change v = u at h
+      subst u
+      have bits : ∀ x : BitVec 1, x = 0#1 ∨ x = 1#1 := by decide
+      rcases bits v with rfl | rfl
+      · exact ⟨.known 0, .known 0, entry_ok ho, entry_ok hn, b⟩
+      · exact ⟨.known 1, .known 1, entry_ok ho, entry_ok hn, e⟩
+
+end FPSelect
+
+theorem FPSim.selectFold {D D' : Rel} {F : List OldFact} {A B : List FPInst}
+    (c d : Nat) (outs : List (Nat × Nat × Nat))
+    (checked : FPSelect.check A B c d outs = true)
+    (ok : fpRegionOK D A B [(1, c, d)] outs D' = true) :
+    FPSim D F A B D' (keepFacts A F) := by
+  refine .region (.of_coins fun env so sn hin ns => ?_) ok
+  simp only [FPSelect.check, List.all_append, Bool.and_eq_true] at checked
+  obtain ⟨⟨⟨⟨ma, mb⟩, poison⟩, zero⟩, one⟩ := checked
+  obtain ⟨x, y, ho, hn, both⟩ := FPSelect.inputs (c := c) (d := d) (so := so) (sn := sn)
+    (p := FPSelect.branch A B c d outs) (hin _ (.head _)) poison zero one
+  unfold FPSelect.branch at both
+  obtain ⟨to, _, _, ro, _, sto, right⟩ :=
+    (symInsts_safe (env := env) (ns := []) (.inr ma) (.inl rfl) ho both).resolve_left (by simp)
+  obtain ⟨tn, _, _, rn, _, stn, result⟩ :=
+    (symInsts_safe (env := env) (ns := ns) (.inr mb) (.inl rfl) hn right).resolve_left (by simp)
+  refine ⟨[], ?_⟩
+  rw [fpRun_eq, ro]
+  exact ⟨tn, (fpRun_eq ..).trans rn, fun o m =>
+    FPSelect.outputRefines_ok (sto.holds _ _) (stn.holds _ _) (List.all_eq_true.1 result o m)⟩
 
 /-! ## The end of a block -/
 
