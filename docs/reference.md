@@ -935,12 +935,47 @@ reported instead of silently substituting another stage.
 
 Changes to AMDGPU register bank legalization select the boundaries before
 and after `amdgpu-reg-bank-select`, then after `amdgpu-reg-bank-legalize`.
-The last two require legalized, bank-selected, unselected MIR. When main
-fails to emit the last snapshot, the report retains the compiler failure
-and compares the patched compiler's own input and output separately.
-A scoped observation may cover the low 16 bits of a promoted add or
-the operands of a multiply or readfirstlane. It excludes the rest of
-the function, EXEC and cross-lane behavior.
+Changes to `AMDGPULegalizerInfo` retain the two Legalizer cuts and also
+capture the output of `amdgpu-reg-bank-legalize` on AMDGPU. An explicit
+test cut still takes precedence. A banked snapshot must be legalized,
+bank-selected and unselected.
+
+At the downstream cut, `reference` compares the patched compiler's
+`-stop-before=amdgpu-reg-bank-legalize` and `-stop-after=amdgpu-reg-bank-legalize`
+outputs. Check the primary row separately. A missing output from main
+still gives `NO_COMPARABLE_GMIR`, even when the reference proof succeeds.
+A timeout remains a tool error. For small sets of edited functions (up to
+eight), a timeout after Legalizer can also produce `isolatedLegalizer`
+evidence. Both compilers run on the same standalone, self-contained
+numeric vector freeze. This comparison does not cover sibling functions.
+
+#### AMDGPU banked blocks
+
+The `banks amdgpu legalize` statement contains both complete single-block
+bodies. Replay checks their typed SSA definitions, ordered operands,
+memory operands, register banks and terminators before using a theorem
+from [BankLegalize.lean](../GMIR/BankLegalize.lean). The supported
+observations assume common live-ins and fixed EXEC within a single wave.
+
+| Transformation | Observation and assumptions |
+| --- | --- |
+| Uniform pointer mask followed by readfirstlane | Every returned word through the SGPR-to-VGPR copies. EXEC must be nonempty. |
+| Uniform i64 truncation and promoted addition | Global store address and low 16 payload bits, for independent ANYEXT choices. The common kernarg read must be valid and invariant. |
+| Uniform i64 truncation and f16 multiply | The same store observation, with the same ordered multiplication, FP mode and NaN result policy. |
+| Seven 64-bit lanes through freeze | One choice per lane and 56 bytes of ordered writes. The matcher checks pointer conversions, offsets and split reads. Pointer lanes use integral p1 with one poison bit per lane. |
+
+The seven-lane widening reads **64 bytes** where the input reads **56**.
+The report records `extraReadBytes` and the memory assumptions. The proof
+requires a valid aligned input snapshot including all eight extra bytes,
+defined pointer offsets, a valid destination and no concurrent observers.
+It cannot establish that a particular allocation permits the wider read.
+No proof covers instruction selection or arbitrary EXEC changes.
+
+Run `gmir prove tests/mir/banks/splitFreeze.mir --equiv` to check a
+captured block pair. The fixtures under `tests/mir/banks` come from the
+LLVM tests in [#254867](https://github.com/llvm/llvm-project/pull/254867),
+[#254663](https://github.com/llvm/llvm-project/pull/254663) and
+[#254837](https://github.com/llvm/llvm-project/pull/254837).
 
 In [scalable-gep.mir](../examples/scalable-gep.mir), the source models
 index 3 with a four-byte stride. The target comes from the function's

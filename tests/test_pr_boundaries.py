@@ -198,19 +198,6 @@ ret %r
         with self.assertRaisesRegex(ValueError, "exactly once"):
             reduction_slice.summary([s.replace("%p0, %p1,", "%p1, %p1,") for s in body])
 
-    def test_bank_add_slice(self):
-        common = ["bb.0:", "%a:sgpr(i16) = G_TRUNC %0(i64)", "%b:sgpr(i16) = G_CONSTANT i16 1"]
-        left = common + ["%r:sgpr(i16) = G_ADD %a, %b"]
-        right = common + ["%x:sgpr(i32) = G_ANYEXT %a(i16)", "%y:sgpr(i32) = G_ANYEXT %b(i16)",
-                          "%z:sgpr(i32) = G_ADD %x, %y", "%r:sgpr(i16) = G_TRUNC %z(i32)"]
-        text, info = live_slices.bank_values(left, right)
-        self.assertEqual(info["output"], "%r")
-        dag = mir.read_rewrite(text)[1]
-        self.assertEqual(dag["inputs"], [32, 32])
-        self.assertEqual(dag["guard"], ["true"])
-        with self.assertRaises(ValueError):
-            live_slices.bank_values(left, right[:-1] + [right[-1].replace("%z", "%x")])
-
     def test_isolation(self):
         body = "---\nname: keep\nbody: |\n  bb.0:\n    RET_ReallyLR\n...\n"
         other = body.replace("keep", "drop")
@@ -235,3 +222,132 @@ ret %r
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(rc.CaptureLimit, "residentBytes"):
             rc.run_llc(["sleep", "1"], Path(tmp)/"out", Path(tmp)/"log",
                        limits=dict(rc.LIMITS, addressSpaceBytes=1))
+
+
+class BankLegalization(unittest.TestCase):
+    layout = "e-p:64:64-p1:64:64-p3:32:32-p4:64:64-ni:7:8:9"
+    models = ("maskReturn1", "maskReturn2", "addStore", "mulStore", "widenFreeze", "splitFreeze", "scalarFreeze")
+
+    def bodies(self, kind):
+        path = Path(__file__).parent / "mir" / "banks" / (kind + ".mir")
+        lines = path.read_text().splitlines()
+        pos = lines.index("=>")
+        return lines[1:pos], lines[pos+1:]
+
+    def test_downstream_cuts(self):
+        paths = ["llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp"]
+        hints = gisel.pass_hints(paths)
+        legal = ["legalizer", "after-legalizer"]
+        bank = "after-amdgpu-reg-bank-legalize"
+        self.assertEqual(gisel.cuts(["-mtriple=amdgpu6.00"], "", hints), legal + [bank])
+        self.assertEqual(gisel.cuts(["-mtriple=aarch64"], "", hints), legal)
+        self.assertEqual(gisel.cuts(["-mtriple=amdgcn", "-stop-after=legalizer"], "", hints), legal[1:])
+        paths.append("llvm/lib/Target/AMDGPU/AMDGPURegBankLegalizeRules.cpp")
+        combined = gisel.cuts(["-mtriple=amdgcn"], "", gisel.pass_hints(paths))
+        self.assertEqual(combined, legal + [gisel.BANK_SELECT, "after-" + gisel.BANK_SELECT, bank])
+
+    def test_complete_blocks(self):
+        texts = []
+        for model in self.models:
+            left, right = self.bodies(model)
+            row = gisel.compare(left, right, None, None, False, self.layout, triple="amdgpu9.42")
+            self.assertEqual(row["status"], "SLICE_PENDING", row)
+            self.assertEqual(row["boundary"]["model"], model)
+            if model.endswith("Freeze"):
+                self.assertEqual(row["boundary"]["storedBytes"], 56)
+                self.assertEqual(row["boundary"]["extraReadBytes"], 8 if model == "widenFreeze" else 0)
+            texts.append(row["obligation"])
+        with tempfile.TemporaryDirectory() as folder:
+            rows = verify_batch(Path(folder), texts, {}, reverse_diagnostics=True)
+        for model, row in zip(self.models, rows, strict=True):
+            self.assertEqual((row["status"], row["replay"]), ("PROVED", "ACCEPTED"))
+            self.assertEqual(row["forward"]["assumptions"]["model"], model)
+
+    def test_changed_tail_is_not_a_proof(self):
+        import bank_legalize
+        for model, old, new in [
+                ("maskReturn2", "COPY %10(i32)", "COPY %9(i32)"),
+                ("maskReturn2", "$sgpr1 = COPY %12", "$sgpr1 = COPY %11"),
+                ("maskReturn1", "vgpr(i32)", "sgpr(i32)"),
+                ("addStore", "G_TRUNC %25", "G_TRUNC %26"),
+                ("addStore", "G_INTTOPTR %24", "G_INTTOPTR %23"),
+                ("addStore", "G_STORE %28", "G_STORE %25"),
+                ("addStore", "store (i16)", "store (i32)"),
+                ("addStore", "i16 1", "i16 2"),
+                ("mulStore", "G_FMUL %31, %32", "G_FMUL %32, %31"),
+                ("mulStore", "G_ANYEXT %28", "G_ANYEXT %31"),
+                ("mulStore", "S_ENDPGM 0", "S_ENDPGM 0, implicit $exec"),
+                ("widenFreeze", "G_FREEZE %53", "G_FREEZE %54"),
+                ("scalarFreeze", "G_FREEZE %47", "G_FREEZE %48"),
+                ("splitFreeze", "G_CONSTANT i64 48", "G_CONSTANT i64 40"),
+                ("splitFreeze", "G_BITCAST %120", "G_BITCAST %121"),
+                ("splitFreeze", "G_LOAD", "G_SEXTLOAD"),
+                ("splitFreeze", "basealign 64", "basealign 128"),
+                ("splitFreeze", "G_STORE %53", "G_STORE %51")]:
+            with self.subTest(model=model, old=old):
+                a, b = self.bodies(model)
+                wrong = [line.replace(old, new) for line in b]
+                self.assertNotEqual(b, wrong)
+                with self.assertRaises(ValueError):
+                    bank_legalize.transition(a, wrong, self.layout)
+                with self.assertRaises(mir.Unsupported):
+                    mir.read_rewrite("\n".join([bank_legalize.HEADER, *a, "=>", *wrong]))
+        for kind in self.models:
+            a, b = self.bodies(kind)
+            for changed in (b[:-1], b + ["S_ENDPGM 0"], b[:3] + b[2:]):
+                with self.assertRaises(ValueError):
+                    bank_legalize.transition(a, changed, self.layout)
+            for layout in ("", "E" + self.layout[1:], self.layout + "-ni:1", self.layout + "-p1:32:32"):
+                with self.assertRaises(ValueError):
+                    bank_legalize.transition(a, b, layout)
+
+    def test_missing_main_keeps_primary_and_exact_reference(self):
+        import live_ir
+        before, after = self.bodies("maskReturn2")
+        for error in [dict(exit=1, error="no matching rule"),
+                      dict(status="TOOL_ERROR", error="timeout")]:
+            target = dict(triple="amdgpu9.42", layout=self.layout)
+            rows = [(error, {}), (target, {"f": after}), (target, {"f": before})]
+            pair = {k: dict(path=k, trustedLocal=True) for k in ("main", "patchedTree")}
+            run = dict(target="AMDGPU")
+            with patch.object(gisel, "compile_side", side_effect=rows) as compile_side:
+                live_ir.compare(run, Path("x.ll"), ["-stop-after=" + gisel.BANK_LEGALIZE],
+                                "after-" + gisel.BANK_LEGALIZE, {"f": "define void @f() {}"},
+                                pair, dict(pr=1, runs=[]))
+            row = run["functions"]["f"]
+            self.assertEqual(run["main"], error)
+            self.assertEqual(row["status"], "NO_COMPARABLE_GMIR")
+            self.assertEqual(row["reference"]["boundary"]["returnWords"], 2)
+            self.assertEqual(compile_side.call_args.args[:4], ("patchedTree", [], Path("x.ll"), gisel.BANK_LEGALIZE))
+            if "status" in error:
+                self.assertEqual(run["status"], "TOOL_ERROR")
+
+    def test_numeric_isolation_keeps_timeout(self):
+        import live_ir
+        old, new = self.bodies("scalarFreeze")
+        pre, _ = self.bodies("widenFreeze")
+        pre = [s.replace("i64>", "f64>") for s in pre]
+        definition = """define void @f(ptr addrspace(1) %ptra, ptr addrspace(1) %ptrb) {
+  %a = load <7 x double>, ptr addrspace(1) %ptra
+  %freeze = freeze <7 x double> %a
+  store <7 x double> %freeze, ptr addrspace(1) %ptrb
+  ret void
+}"""
+        target = dict(triple="amdgpu9.42", layout=self.layout)
+        rows = [(dict(status="TOOL_ERROR", error="timeout"), {}), (target, {"f": new}),
+                (target, {"f": pre}), (target, {"f": old}), (target, {"f": new})]
+        pair = {k: dict(path=k, trustedLocal=True) for k in ("main", "patchedTree")}
+        run = dict(target="AMDGPU", file="x.ll")
+        report = dict(pr=1, runs=[], passHints=["after-" + gisel.BANK_LEGALIZE])
+        flags = ["-global-isel", "-mtriple=amdgpu9.42"]
+        with tempfile.TemporaryDirectory() as folder, patch.object(gisel, "compile_side", side_effect=rows):
+            path = Path(folder) / "x.ll"
+            live_ir.compare(run, path, flags, "after-legalizer", {"f": definition}, pair, report)
+            for change in ("ptr addrspace(1)", "i32"):
+                self.assertIsNone(live_ir.isolated_freeze(definition.replace("double", change),
+                                                         "f", path, flags, pair, "test"))
+        fn = run["functions"]["f"]
+        self.assertEqual(run["status"], "TOOL_ERROR")
+        self.assertEqual(fn["reference"]["boundary"]["model"], "widenFreeze")
+        self.assertEqual(fn["isolatedLegalizer"]["boundary"]["model"], "scalarFreeze")
+        self.assertEqual(len(live_pr.collect(dict(runs=[run]))), 4)

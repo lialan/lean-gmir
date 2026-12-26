@@ -47,7 +47,7 @@ def link_reports(reports):
                 comparison = fn.get("compilerComparison", {})
                 rows = {"function": fn}
                 rows.update((k, comparison[k]) for k in ("inputToOld", "inputToNew", "oldToNew") if k in comparison)
-                rows.update((k, fn[k]) for k in ("reference", "mainStore", "patchedTreeStore") if k in fn)
+                rows.update((k, fn[k]) for k in ("reference", "mainStore", "patchedTreeStore", "isolatedLegalizer") if k in fn)
                 for comparison_name, row in rows.items():
                     for direction in ("forward", "reverse"):
                         answer = row.get(direction, {})

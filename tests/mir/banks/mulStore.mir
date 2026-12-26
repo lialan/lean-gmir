@@ -1,0 +1,32 @@
+banks amdgpu legalize
+bb.1 (%ir-block.0):
+liveins: $sgpr4_sgpr5
+%4:sgpr(p4) = COPY $sgpr4_sgpr5
+%11:sgpr(i64) = G_CONSTANT i64 36
+%12:sgpr(p4) = nuw nusw inbounds G_PTR_ADD %4, %11(i64)
+%13:sgpr(<2 x i64>) = G_LOAD %12(p4) :: (dereferenceable invariant load (<2 x i64>) from %ir.a.kernarg.offset, align 4, addrspace 4)
+%26:sgpr(i64), %27:sgpr(i64) = G_UNMERGE_VALUES %13(<2 x i64>)
+%20:sgpr(f16) = G_TRUNC %26(i64)
+%21:sgpr(f16) = G_FCONSTANT half 2.000000e+00
+%22:sgpr(f16) = G_FMUL %20, %21
+%18:sgpr(p1) = G_INTTOPTR %27(i64)
+%23:sgpr(i32) = G_ANYEXT %22(f16)
+G_STORE %23(i32), %18(p1) :: (store (f16) into %ir.2, addrspace 1)
+S_ENDPGM 0
+=>
+bb.1 (%ir-block.0):
+liveins: $sgpr4_sgpr5
+%4:sgpr(p4) = COPY $sgpr4_sgpr5
+%11:sgpr(i64) = G_CONSTANT i64 36
+%12:sgpr(p4) = nuw nusw inbounds G_PTR_ADD %4, %11(i64)
+%13:sgpr(<2 x i64>) = G_LOAD %12(p4) :: (dereferenceable invariant load (<2 x i64>) from %ir.a.kernarg.offset, align 4, addrspace 4)
+%26:sgpr(i64), %27:sgpr(i64) = G_UNMERGE_VALUES %13(<2 x i64>)
+%20:sgpr(f16) = G_TRUNC %26(i64)
+%21:sgpr(f16) = G_FCONSTANT half 2.000000e+00
+%31:vgpr(f16) = COPY %20(f16)
+%32:vgpr(f16) = COPY %21(f16)
+%28:vgpr(f16) = G_FMUL %31, %32
+%29:vgpr(i32) = G_ANYEXT %28(f16)
+%18:sgpr(p1) = G_INTTOPTR %27(i64)
+G_STORE %29(i32), %18(p1) :: (store (f16) into %ir.2, addrspace 1)
+S_ENDPGM 0

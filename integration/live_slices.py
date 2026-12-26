@@ -92,63 +92,6 @@ def widened_extract(row):
                            index=a[1], sourceLanes=n, targetLanes=len(b[3]))
 
 
-def bank_values(before, after):
-    """Project changed banked instructions, never equate whole waves or stores."""
-    # Same physical-register reads and SSA definitions up to the first edit.
-    common = next((i for i, (a, b) in enumerate(zip(before, after)) if a != b), None)
-    require(common and not any(s.startswith("bb.") for s in before[1:] + after[1:]),
-            "expected a single bank transition")
-    src, dst = before[common:], after[common:]
-    defs = dict(re.findall(rf"({REGISTER}):sgpr\({TYPE}\)", "\n".join(before[:common])))
-    add = re.fullmatch(rf"({REGISTER}):sgpr\(i16\) = G_ADD ({REGISTER}), ({REGISTER})", src[0])
-    if add:
-        # Quantify over the complete extended operands. Every ANYEXT
-        # choice has the original operand as its low half. This also
-        # preserves poison without inventing a poison high half.
-        require(len(dst) >= 4 and defs.get(add[2]) == defs.get(add[3]) == "i16",
-                "expected SGPR i16 arguments")
-        copies = [re.fullmatch(rf"({REGISTER}):sgpr\(i32\) = G_ANYEXT ({REGISTER})\(i16\)", s)
-                  for s in dst[:2]]
-        wide = re.fullmatch(rf"({REGISTER}):sgpr\(i32\) = G_ADD ({REGISTER}), ({REGISTER})", dst[2])
-        require(all(copies) and wide and tuple(m[2] for m in copies) == add.groups()[1:]
-                and tuple(m[1] for m in copies) == wide.groups()[1:]
-                and len({wide[1], add[1], copies[0][1], copies[1][1]}) == 4
-                and dst[3] == f"{add[1]}:sgpr(i16) = G_TRUNC {wide[1]}(i32)",
-                "unmatched promotion of SGPR addition")
-        text = ("inputs %x:_(i32), %y:_(i32)\n"
-                "%a:_(i16) = G_TRUNC %x\n%b:_(i16) = G_TRUNC %y\n"
-                "%r:_(i16) = G_ADD %a, %b\nret %r\n=>\n"
-                "%s:_(i32) = G_ADD %x, %y\n%r:_(i16) = G_TRUNC %s\nret %r\n")
-        return text, dict(scope="low 16 bits of the promoted SGPR add only", output=add[1])
-
-    # Only observe the operands reaching the same consumer in an active
-    # lane. Do not model FP evaluation, EXEC or readfirstlane itself.
-    copies = []
-    for line in dst:
-        match = re.fullmatch(rf"({REGISTER}):vgpr\((f16|i32)\) = COPY ({REGISTER})\(\2\)", line)
-        if not match:
-            break
-        require(defs.get(match[3]) == match[2], "expected a typed uniform operand")
-        copies.append(match)
-    require(1 <= len(copies) <= 2 and len(dst) > len(copies), "expected bank copies and consumer")
-    use = dst[len(copies)]
-    if len(copies) == 1:
-        reg, ty, original = copies[0].groups()
-        require(ty == "i32" and src[0].endswith(" = G_INTRINSIC_CONVERGENT "
-                f"intrinsic(@llvm.amdgcn.readfirstlane), {original}(i32)")
-                and use == src[0].removesuffix(original + "(i32)") + reg + "(i32)",
-                "expected readfirstlane of copied input")
-        return ("inputs %x:_(i32)\nret %x\n=>\n%y:_(i32) = COPY %x\nret %y\n",
-                dict(scope="first changed readfirstlane operand in an active lane", input=original))
-    require(all(m[2] == "f16" for m in copies) and copies[0][1] != copies[1][1]
-            and re.fullmatch(rf"{REGISTER}:sgpr\(f16\) = G_FMUL {copies[0][3]}, {copies[1][3]}", src[0])
-            and re.fullmatch(rf"{REGISTER}:vgpr\(f16\) = G_FMUL {copies[0][1]}, {copies[1][1]}", use),
-            "expected ordered uniform f16 product operands")
-    return ("inputs %x:_(f16), %y:_(f16)\nret %x, %y\n=>\n"
-            "%a:_(f16) = COPY %x\n%b:_(f16) = COPY %y\nret %a, %b\n",
-            dict(scope="ordered f16 product operands in an active lane", inputs=[m[3] for m in copies]))
-
-
 def endpgm_value(lines):
     """Expose one implicit virtual live-out as an ordered projection root."""
     end = re.fullmatch(rf"S_ENDPGM 0, implicit ({REGISTER})(?:\((i16|f16|s16)\))?", lines[-1])

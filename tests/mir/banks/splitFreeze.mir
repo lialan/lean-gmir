@@ -1,0 +1,105 @@
+banks amdgpu legalize
+bb.1 (%ir-block.0):
+liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3
+%10:vgpr(i32) = COPY $vgpr0
+%11:vgpr(i32) = COPY $vgpr1
+%0:vgpr(p1) = G_MERGE_VALUES %10(i32), %11(i32)
+%12:vgpr(i32) = COPY $vgpr2
+%13:vgpr(i32) = COPY $vgpr3
+%1:vgpr(p1) = G_MERGE_VALUES %12(i32), %13(i32)
+%69:vgpr(<16 x i32>) = G_LOAD %0(p1) :: (load (<16 x i32>) from %ir.ptra, addrspace 1)
+%114:vgpr(<2 x i32>), %115:vgpr(<2 x i32>), %116:vgpr(<2 x i32>), %117:vgpr(<2 x i32>), %118:vgpr(<2 x i32>), %119:vgpr(<2 x i32>), %120:vgpr(<2 x i32>), %121:vgpr(<2 x i32>) = G_UNMERGE_VALUES %69(<16 x i32>)
+%77:vgpr(i64) = G_BITCAST %114(<2 x i32>)
+%122:vgpr(i64) = G_FREEZE %77
+%79:vgpr(i64) = G_BITCAST %115(<2 x i32>)
+%123:vgpr(i64) = G_FREEZE %79
+%81:vgpr(i64) = G_BITCAST %116(<2 x i32>)
+%124:vgpr(i64) = G_FREEZE %81
+%83:vgpr(i64) = G_BITCAST %117(<2 x i32>)
+%125:vgpr(i64) = G_FREEZE %83
+%85:vgpr(i64) = G_BITCAST %118(<2 x i32>)
+%126:vgpr(i64) = G_FREEZE %85
+%87:vgpr(i64) = G_BITCAST %119(<2 x i32>)
+%127:vgpr(i64) = G_FREEZE %87
+%89:vgpr(i64) = G_BITCAST %120(<2 x i32>)
+%128:vgpr(i64) = G_FREEZE %89
+%41:vgpr(<2 x i32>) = G_BITCAST %122(i64)
+%43:vgpr(<2 x i32>) = G_BITCAST %123(i64)
+%45:vgpr(<2 x i32>) = G_BITCAST %124(i64)
+%47:vgpr(<2 x i32>) = G_BITCAST %125(i64)
+%49:vgpr(<2 x i32>) = G_BITCAST %126(i64)
+%51:vgpr(<2 x i32>) = G_BITCAST %127(i64)
+%53:vgpr(<2 x i32>) = G_BITCAST %128(i64)
+%24:vgpr(<4 x i32>) = G_CONCAT_VECTORS %41(<2 x i32>), %43(<2 x i32>)
+%25:vgpr(<4 x i32>) = G_CONCAT_VECTORS %45(<2 x i32>), %47(<2 x i32>)
+%26:vgpr(<4 x i32>) = G_CONCAT_VECTORS %49(<2 x i32>), %51(<2 x i32>)
+G_STORE %24(<4 x i32>), %1(p1) :: (store (<4 x i32>) into %ir.ptrb, align 64, addrspace 1)
+%28:sgpr(i64) = G_CONSTANT i64 16
+%27:vgpr(p1) = nuw inbounds G_PTR_ADD %1, %28(i64)
+G_STORE %25(<4 x i32>), %27(p1) :: (store (<4 x i32>) into %ir.ptrb + 16, basealign 64, addrspace 1)
+%30:sgpr(i64) = G_CONSTANT i64 32
+%29:vgpr(p1) = nuw inbounds G_PTR_ADD %1, %30(i64)
+G_STORE %26(<4 x i32>), %29(p1) :: (store (<4 x i32>) into %ir.ptrb + 32, align 32, basealign 64, addrspace 1)
+%32:sgpr(i64) = G_CONSTANT i64 48
+%31:vgpr(p1) = nuw inbounds G_PTR_ADD %1, %32(i64)
+G_STORE %53(<2 x i32>), %31(p1) :: (store (<2 x i32>) into %ir.ptrb + 48, align 16, basealign 64, addrspace 1)
+SI_RETURN
+=>
+bb.1 (%ir-block.0):
+liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3
+%10:vgpr(i32) = COPY $vgpr0
+%11:vgpr(i32) = COPY $vgpr1
+%0:vgpr(p1) = G_MERGE_VALUES %10(i32), %11(i32)
+%12:vgpr(i32) = COPY $vgpr2
+%13:vgpr(i32) = COPY $vgpr3
+%1:vgpr(p1) = G_MERGE_VALUES %12(i32), %13(i32)
+%129:vgpr(<4 x i32>) = G_LOAD %0(p1) :: (load (<4 x i32>) from %ir.ptra, align 64, addrspace 1)
+%130:vgpr(i64) = G_CONSTANT i64 16
+%131:vgpr(p1) = nuw inbounds G_PTR_ADD %0, %130(i64)
+%132:vgpr(<4 x i32>) = G_LOAD %131(p1) :: (load (<4 x i32>) from %ir.ptra + 16, basealign 64, addrspace 1)
+%133:vgpr(i64) = G_CONSTANT i64 32
+%134:vgpr(p1) = nuw inbounds G_PTR_ADD %0, %133(i64)
+%135:vgpr(<4 x i32>) = G_LOAD %134(p1) :: (load (<4 x i32>) from %ir.ptra + 32, align 32, basealign 64, addrspace 1)
+%136:vgpr(i64) = G_CONSTANT i64 48
+%137:vgpr(p1) = nuw inbounds G_PTR_ADD %0, %136(i64)
+%138:vgpr(<4 x i32>) = G_LOAD %137(p1) :: (load (<4 x i32>) from %ir.ptra + 48, basealign 64, addrspace 1)
+%69:vgpr(<16 x i32>) = G_CONCAT_VECTORS %129(<4 x i32>), %132(<4 x i32>), %135(<4 x i32>), %138(<4 x i32>)
+%114:vgpr(<2 x i32>), %115:vgpr(<2 x i32>), %116:vgpr(<2 x i32>), %117:vgpr(<2 x i32>), %118:vgpr(<2 x i32>), %119:vgpr(<2 x i32>), %120:vgpr(<2 x i32>), %121:vgpr(<2 x i32>) = G_UNMERGE_VALUES %69(<16 x i32>)
+%77:vgpr(i64) = G_BITCAST %114(<2 x i32>)
+%122:vgpr(i64) = G_FREEZE %77
+%79:vgpr(i64) = G_BITCAST %115(<2 x i32>)
+%123:vgpr(i64) = G_FREEZE %79
+%81:vgpr(i64) = G_BITCAST %116(<2 x i32>)
+%124:vgpr(i64) = G_FREEZE %81
+%83:vgpr(i64) = G_BITCAST %117(<2 x i32>)
+%125:vgpr(i64) = G_FREEZE %83
+%85:vgpr(i64) = G_BITCAST %118(<2 x i32>)
+%126:vgpr(i64) = G_FREEZE %85
+%87:vgpr(i64) = G_BITCAST %119(<2 x i32>)
+%127:vgpr(i64) = G_FREEZE %87
+%89:vgpr(i64) = G_BITCAST %120(<2 x i32>)
+%128:vgpr(i64) = G_FREEZE %89
+%41:vgpr(<2 x i32>) = G_BITCAST %122(i64)
+%43:vgpr(<2 x i32>) = G_BITCAST %123(i64)
+%45:vgpr(<2 x i32>) = G_BITCAST %124(i64)
+%47:vgpr(<2 x i32>) = G_BITCAST %125(i64)
+%49:vgpr(<2 x i32>) = G_BITCAST %126(i64)
+%51:vgpr(<2 x i32>) = G_BITCAST %127(i64)
+%53:vgpr(<2 x i32>) = G_BITCAST %128(i64)
+%24:vgpr(<4 x i32>) = G_CONCAT_VECTORS %41(<2 x i32>), %43(<2 x i32>)
+%25:vgpr(<4 x i32>) = G_CONCAT_VECTORS %45(<2 x i32>), %47(<2 x i32>)
+%26:vgpr(<4 x i32>) = G_CONCAT_VECTORS %49(<2 x i32>), %51(<2 x i32>)
+G_STORE %24(<4 x i32>), %1(p1) :: (store (<4 x i32>) into %ir.ptrb, align 64, addrspace 1)
+%28:sgpr(i64) = G_CONSTANT i64 16
+%139:vgpr(i64) = COPY %28(i64)
+%27:vgpr(p1) = nuw inbounds G_PTR_ADD %1, %139(i64)
+G_STORE %25(<4 x i32>), %27(p1) :: (store (<4 x i32>) into %ir.ptrb + 16, basealign 64, addrspace 1)
+%30:sgpr(i64) = G_CONSTANT i64 32
+%140:vgpr(i64) = COPY %30(i64)
+%29:vgpr(p1) = nuw inbounds G_PTR_ADD %1, %140(i64)
+G_STORE %26(<4 x i32>), %29(p1) :: (store (<4 x i32>) into %ir.ptrb + 32, align 32, basealign 64, addrspace 1)
+%32:sgpr(i64) = G_CONSTANT i64 48
+%141:vgpr(i64) = COPY %32(i64)
+%31:vgpr(p1) = nuw inbounds G_PTR_ADD %1, %141(i64)
+G_STORE %53(<2 x i32>), %31(p1) :: (store (<2 x i32>) into %ir.ptrb + 48, align 16, basealign 64, addrspace 1)
+SI_RETURN

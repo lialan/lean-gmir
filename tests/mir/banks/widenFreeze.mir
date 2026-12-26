@@ -1,0 +1,45 @@
+banks amdgpu legalize
+bb.1 (%ir-block.0):
+liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3
+%10:_(i32) = COPY $vgpr0
+%11:_(i32) = COPY $vgpr1
+%0:_(p1) = G_MERGE_VALUES %10(i32), %11(i32)
+%12:_(i32) = COPY $vgpr2
+%13:_(i32) = COPY $vgpr3
+%1:_(p1) = G_MERGE_VALUES %12(i32), %13(i32)
+%14:_(<7 x i64>) = G_LOAD %0(p1) :: (load (<7 x i64>) from %ir.ptra, align 64, addrspace 1)
+%15:_(<7 x i64>) = G_FREEZE %14
+G_STORE %15(<7 x i64>), %1(p1) :: (store (<7 x i64>) into %ir.ptrb, align 64, addrspace 1)
+SI_RETURN
+=>
+bb.1 (%ir-block.0):
+liveins: $vgpr0, $vgpr1, $vgpr2, $vgpr3
+%10:_(i32) = COPY $vgpr0
+%11:_(i32) = COPY $vgpr1
+%0:_(p1) = G_MERGE_VALUES %10(i32), %11(i32)
+%12:_(i32) = COPY $vgpr2
+%13:_(i32) = COPY $vgpr3
+%1:_(p1) = G_MERGE_VALUES %12(i32), %13(i32)
+%46:_(<8 x i64>) = G_LOAD %0(p1) :: (load (<8 x i64>) from %ir.ptra, addrspace 1)
+%47:_(i64), %48:_(i64), %49:_(i64), %50:_(i64), %51:_(i64), %52:_(i64), %53:_(i64), %54:_(i64) = G_UNMERGE_VALUES %46(<8 x i64>)
+%39:_(i64) = G_FREEZE %47
+%40:_(i64) = G_FREEZE %48
+%41:_(i64) = G_FREEZE %49
+%42:_(i64) = G_FREEZE %50
+%43:_(i64) = G_FREEZE %51
+%44:_(i64) = G_FREEZE %52
+%45:_(i64) = G_FREEZE %53
+%23:_(<2 x i64>) = G_BUILD_VECTOR %39(i64), %40(i64)
+%24:_(<2 x i64>) = G_BUILD_VECTOR %41(i64), %42(i64)
+%25:_(<2 x i64>) = G_BUILD_VECTOR %43(i64), %44(i64)
+G_STORE %23(<2 x i64>), %1(p1) :: (store (<2 x i64>) into %ir.ptrb, align 64, addrspace 1)
+%27:_(i64) = G_CONSTANT i64 16
+%26:_(p1) = nuw inbounds G_PTR_ADD %1, %27(i64)
+G_STORE %24(<2 x i64>), %26(p1) :: (store (<2 x i64>) into %ir.ptrb + 16, basealign 64, addrspace 1)
+%29:_(i64) = G_CONSTANT i64 32
+%28:_(p1) = nuw inbounds G_PTR_ADD %1, %29(i64)
+G_STORE %25(<2 x i64>), %28(p1) :: (store (<2 x i64>) into %ir.ptrb + 32, align 32, basealign 64, addrspace 1)
+%31:_(i64) = G_CONSTANT i64 48
+%30:_(p1) = nuw inbounds G_PTR_ADD %1, %31(i64)
+G_STORE %45(i64), %30(p1) :: (store (i64) into %ir.ptrb + 48, align 16, basealign 64, addrspace 1)
+SI_RETURN

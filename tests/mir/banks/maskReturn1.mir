@@ -1,0 +1,21 @@
+banks amdgpu legalize
+bb.1 (%ir-block.0):
+liveins: $sgpr2, $sgpr3
+%0:sgpr(p3) = COPY $sgpr2
+%1:sgpr(i32) = COPY $sgpr3
+%4:sgpr(p3) = G_PTRMASK %0, %1(i32)
+%5:sgpr(i32) = G_PTRTOINT %4(p3)
+%6:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %5(i32)
+$sgpr0 = COPY %6(i32)
+SI_RETURN_TO_EPILOG implicit $sgpr0
+=>
+bb.1 (%ir-block.0):
+liveins: $sgpr2, $sgpr3
+%0:sgpr(p3) = COPY $sgpr2
+%1:sgpr(i32) = COPY $sgpr3
+%4:sgpr(p3) = G_PTRMASK %0, %1(i32)
+%5:sgpr(i32) = G_PTRTOINT %4(p3)
+%7:vgpr(i32) = COPY %5(i32)
+%6:sgpr(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %7(i32)
+$sgpr0 = COPY %6(i32)
+SI_RETURN_TO_EPILOG implicit $sgpr0

@@ -759,6 +759,11 @@ def pass_hints(paths):
             stages.add("ir-translator")
         elif path.startswith("llvm/lib/Target/AMDGPU/") and "regbanklegaliz" in stem:
             stages.update(("post", "after-" + BANK_SELECT, "after-" + BANK_LEGALIZE))
+        elif path.startswith("llvm/lib/Target/AMDGPU/") and stem.startswith("amdgpulegalizerinfo"):
+            # A type accepted here can first fail during bank legalization.
+            # Keep the original legalizer cuts. The live path also captures
+            # the patched input to the downstream pass if main fails there.
+            stages.update(("legalizer", "after-legalizer", "after-" + BANK_LEGALIZE))
         elif "prelegalizer" in name:
             stages.add("legalizer")
         elif "postlegalizer" in name:
@@ -1245,6 +1250,15 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
         return dict(status="NO_GMIR_CHANGE")
     if diff_only:
         return dict(status="GMIR_CHANGE")
+    if is_amdgpu(triple.partition("-")[0]) and any(
+            " = G_FREEZE " in line or ":sgpr(" in line for line in left):
+        from bank_legalize import transition
+        try:
+            text, boundary = transition(left, right, layout)
+        except ValueError:
+            pass  # Preserve the general comparison for other block shapes.
+        else:
+            return dict(status="SLICE_PENDING", obligation=text, boundary=boundary)
     if change := memory_change(left, right):
         return change
     try:

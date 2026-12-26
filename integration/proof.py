@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import bank_legalize
 import bitwise
 import float_select
 import frozen
@@ -1474,6 +1475,15 @@ def certify(text, names, dag, proof, layout=None):
 
 
 def assumptions(names, dag):
+    rule = dag.get("mir", dag)
+    if rule.get("banks", [])[:1] == [bank_legalize.HEADER]:
+        model, _ = models.match(rule)
+        boundary = bank_legalize.boundary(model.removeprefix("bank."))
+        if model == "bank.widenFreeze":
+            lines = rule["banks"]
+            if any(" = G_UNMERGE_VALUES " in line for line in lines[1:lines.index("=>")]):
+                boundary.update(sourceReadBytes=64, targetReadBytes=56, extraReadBytes=0)
+        return dict(assumptions=dict(inputs=names, guard=["true"], **boundary))
     guard = dag.get("guard", ["true"])
     if guard == ["true"]:
         return {}
@@ -1647,6 +1657,15 @@ def reordered(old, outputs):
 
 def reverse_dag(dag, trapping=False):
     if "model" in dag:
+        # Only these closed whole-block models prove equality. Re-parse
+        # the swapped bodies, including the original bank and store types.
+        if dag["model"].startswith("bank."):
+            lines = dag["mir"]["banks"]
+            split = lines.index("=>")
+            swapped = dict(banks=[lines[0], *lines[split+1:], "=>", *lines[1:split]])
+            hit = models.match(swapped)
+            if hit and hit[0] == dag["model"]:
+                return dict(dag, mir=swapped)
         raise Unsupported("directional model has no reverse encoding")
     reverse = traps.reverse(dag) if trapping else dict(dag, outputs=[[b, a] for a, b in dag["outputs"]])
     dag = dict(dag, nodes=reverse["nodes"]) if trapping else dag

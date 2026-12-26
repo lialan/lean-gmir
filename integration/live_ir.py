@@ -445,6 +445,7 @@ def compare_function(definition, old, new, directory, target):
     defined = set()
     if (old and new and old != new
             and gisel.is_amdgpu(triple.partition("-")[0])
+            and not any(":sgpr(" in line for line in old + new)
             and any("@llvm.amdgcn.readfirstlane" in line for line in old + new)):
         try:
             require(old[-1] == new[-1], "different readfirstlane returns")
@@ -491,6 +492,50 @@ def compare_function(definition, old, new, directory, target):
 def has_vector_select(definition):
     words = [word for word, _, _ in source_tokens(definition)]
     return any(words[i:i+4] == ["=", "select", "<", "vscale"] for i, word in enumerate(words) if word == "=")
+
+
+def isolated_freeze(definition, name, path, flags, binaries, run_id):
+    """Recover a separate comparison for a self-contained numeric freeze.
+
+    Only retry leaf inputs that match the scalarization model. In particular,
+    do not retry a pointer-vector legalization loop. No edited whole-module
+    endpoint is replaced by the result of this smaller compilation.
+    """
+    if not any(flag.startswith("-mtriple=") for flag in flags):
+        return
+    body = "\n".join(line for line in definition.splitlines() if not line.lstrip().startswith(";"))
+    reg = r"%[A-Za-z_0-9.]+"
+    ptr = r"ptr addrspace\(1\) "
+    if not re.fullmatch(
+            rf"define void @{re.escape(name)}\({ptr}({reg}), {ptr}({reg})\) \{{\s+"
+            rf"({reg}) = load (<7 x (?:i64|double)>), {ptr}\1\s+"
+            rf"({reg}) = freeze \4 \3\s+store \4 \5, {ptr}\2\s+ret void\s+\}}\s*", body):
+        return
+    import hashlib
+    data = (body + "\n").encode()
+    tag = hashlib.sha256(data).hexdigest()
+    case = path.with_name(f"{run_id}-{tag}.ll")
+    row = dict(source="isolated numeric freeze, main vs patched after legalizer", input=case.name, sha256=tag)
+    sides = {}
+    try:
+        case.write_bytes(data)
+        for side, tool in binaries.items():
+            dest = case.with_suffix("." + side + ".mir")
+            info, functions = gisel.compile_side(tool["path"], flags, case, "after-legalizer", dest,
+                                                isolated=not tool.get("trustedLocal"))
+            row[side] = info
+            if "error" in info:
+                return dict(row, status=info.get("status", "COMPILATION_FAILURE"), reason=info["error"])
+            require(set(functions) == {name} and functions[name], "missing isolated function")
+            sides[side] = functions[name]
+        a, b = row["main"], row["patchedTree"]
+        require(a["triple"] == b["triple"] and a["layout"] == b["layout"], "different isolated targets")
+        row.update(compare_function(body, sides["main"], sides["patchedTree"], path.parent, b))
+    except ValueError as exc:
+        row.update(status="UNSUPPORTED", reason=str(exc))
+    except (OSError, subprocess.SubprocessError) as exc:
+        row.update(status="TOOL_ERROR", reason=str(exc))
+    return row
 
 
 def compare(run, path, flags, cut, names, binaries, report):
@@ -578,26 +623,26 @@ def compare(run, path, flags, cut, names, binaries, report):
             continue
         # A new legalization can leave main without a post-pass dump.
         # Compare the patched compiler with its own input independently.
-        if cut == "after-" + gisel.BANK_LEGALIZE and not old and a.get("exit") and "error" in a:
-            run["compilerTransition"] = "main failed, patched compiler emitted banked MIR"
-            def bank_change(before):
-                from live_slices import bank_values
-                result = compare_function(definition, before, new, path.parent, b)
-                if result["status"] == "UNSUPPORTED":
-                    try:
-                        text, boundary = bank_values(before, new)
-                    except ValueError:
-                        return result
-                    return dict(status="SLICE_PENDING", obligation=text, boundary=boundary, fullComparison=result)
-                return result
-
+        if cut == "after-" + gisel.BANK_LEGALIZE:
+            # A missing main endpoint is not a proof. Keep that row and
+            # record a separate comparison at the actual pass boundary,
+            # including when both compilers succeed or main times out.
+            if not old and a.get("exit") and "error" in a:
+                run["compilerTransition"] = "main failed, patched compiler emitted banked MIR"
             row["reference"] = auxiliary(
-                "patchedTree", "after-" + gisel.BANK_SELECT, "bankSelected", name,
-                "patched llc before vs after AMDGPU RegBankLegalize", bank_change)
+                "patchedTree", gisel.BANK_LEGALIZE, "bankSelected", name,
+                "patched llc before vs after AMDGPU RegBankLegalize",
+                lambda before: compare_function(definition, before, new, path.parent, b))
         if cut == "after-legalizer" and not old:
             row["reference"] = auxiliary(
                 "patchedTree", "legalizer", "preLegalizer", name, "patched llc before vs after legalizer",
                 lambda before: compare_function(definition, before, new, path.parent, b))
+            if (a.get("error") == "timeout" and run["target"] == "AMDGPU" and len(names) <= 8
+                    and "after-" + gisel.BANK_LEGALIZE in report.get("passHints", ())):
+                isolated = isolated_freeze(definition, name, path, flags, binaries,
+                                           f'{report["pr"]}-{len(report["runs"])}')
+                if isolated:
+                    row["isolatedLegalizer"] = isolated
         if (run["target"] == "RISCV" and cut in ("ir-translator", "legalizer")
                 and has_vector_select(definition)):
             try:

@@ -1267,7 +1267,7 @@ def inspect(number, directory, batch, main, *, tools=None):
     for run in report["runs"]:
         for name, fn in run.get("functions", {}).items():
             extra = fn.get("compilerComparison", {})
-            for row in [fn, *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore") if k in fn),
+            for row in [fn, *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore", "isolatedLegalizer") if k in fn),
                         *(extra[k] for k in ("inputToOld", "inputToNew", "oldToNew") if k in extra)]:
                 if "obligation" not in row:
                     continue
@@ -1310,7 +1310,7 @@ def collect(report):
             elif "status" in fn.get("compilerComparison", {}):
                 cases.append(("MIR input vs patched llc", fn["compilerComparison"]))
             cases.extend((fn[key]["source"], fn[key])
-                         for key in ("reference", "mainStore", "patchedTreeStore") if key in fn)
+                         for key in ("reference", "mainStore", "patchedTreeStore", "isolatedLegalizer") if key in fn)
     by_source = {}
     for source, row in cases:
         by_source.setdefault(source, Counter())[row["status"]] += 1

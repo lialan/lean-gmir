@@ -1,5 +1,6 @@
 """Closed instruction patterns with quantified semantics outside scalar Rule."""
 import re
+import bank_legalize
 import policies
 import selection
 
@@ -955,7 +956,7 @@ def match(obj):
     if "mips" in obj:
         return mips(obj["mips"])
     if "banks" in obj:
-        return (constant_bank(obj["banks"]) or neon_banks(obj["banks"]) or
+        return (bank_legalize.match(obj["banks"]) or constant_bank(obj["banks"]) or neon_banks(obj["banks"]) or
                 selection.selected(obj["banks"], neon_operands))
     if "interleave" in obj:
         return interleaved_store(obj["interleave"])
