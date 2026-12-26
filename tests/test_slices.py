@@ -428,8 +428,18 @@ ret %r
         with tempfile.TemporaryDirectory() as tmp:
             for good, bad in [(scalar, scalar.replace("65535", "32767")),
                               (lanes, lanes.replace("%e, %f", "%f, %e"))]:
-                self.assertEqual(check_slice(tmp, dict(obligation=good))["status"], "PROVED")
-                self.assertEqual(check_slice(tmp, dict(obligation=bad))["forward"]["status"], "REFUTED")
+                result = check_slice(tmp, dict(obligation=good))
+                self.assertEqual(result["status"], "PROVED")
+                self.assertEqual(result["forward"]["replay"], "ACCEPTED")
+                failed = check_slice(tmp, dict(obligation=bad))["forward"]
+                self.assertEqual((failed["status"], failed["replay"]), ("REFUTED", "ACCEPTED"))
+                outputs = failed["proof"]["observed"]["outputs"]
+                if good == scalar:
+                    self.assertTrue(int(failed["proof"]["witness"]["%x"][0], 16) & 0x8000)
+                else:
+                    (a, b), (c, d) = outputs
+                    self.assertNotEqual(a, b)
+                    self.assertEqual((a, b), (d, c))
 
     def test_bit_equalities(self):
         with tempfile.TemporaryDirectory() as tmp:
