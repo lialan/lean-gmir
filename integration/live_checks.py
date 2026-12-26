@@ -6,19 +6,28 @@ import subprocess
 import compilers
 import gisel
 import live_ir
-from mir import REGISTER
 from worker import require
 
 
 def link_reports(reports):
     """Expose shared test inputs without conflating distinct compiler pairs."""
-    heads = {r["head"]: r["pr"] for r in reports if "head" in r}
-    seen, obligations = {}, set()
-    prevented, invalid, refuted = [], [], []
+    heads = {}
     for r in reports:
-        if r.get("base") in heads:
-            r["basePR"] = heads[r["base"]]
+        if r.get("head") and r.get("stage") != "metadata":
+            heads.setdefault(r["head"], set()).add(r["pr"])
+    seen, obligations = {}, set()
+    prevented, invalid, patched_invalid, refuted = set(), set(), set(), set()
+    prevented_runs = []
+    for r in reports:
+        parents = sorted(heads.get(r.get("base"), set()) - {r["pr"]})
+        r.pop("basePR", None)
+        r.pop("basePRs", None)
+        if len(parents) == 1:
+            r["basePR"] = parents[0]
+        elif parents:
+            r["basePRs"] = parents
         for run in r["runs"]:
+            run.pop("sharedInputWith", None)
             if "input" in run:
                 key = (run["file"], run["input"])
                 first = seen.setdefault(key, r["pr"])
@@ -33,17 +42,26 @@ def link_reports(reports):
                         obligations.add(sha)
                 old, new = comparison.get("inputToOld", {}), comparison.get("inputToNew", {})
                 key = (r["pr"], run["file"], name)
-                if comparison.get("oldDiagnostic") and not comparison.get("newDiagnostic"):
-                    invalid.append(key)
-                if old.get("forward", {}).get("status") == "REFUTED":
-                    refuted.append(key)
-                if (new.get("status") == "NO_GMIR_CHANGE" and
-                        (comparison.get("oldDiagnostic") or old.get("forward", {}).get("status") == "REFUTED")):
+                if comparison.get("classification") == "PREVENTED_REWRITE":
+                    comparison.pop("classification")
+                if comparison.get("oldDiagnostic"):
+                    invalid.add(key)
+                if comparison.get("newDiagnostic"):
+                    patched_invalid.add(key)
+                witness = old.get("forward", {})
+                replayed = witness.get("status") == "REFUTED" and witness.get("replay") == "ACCEPTED"
+                if replayed:
+                    refuted.add(key)
+                if (new.get("status") == "NO_GMIR_CHANGE" and comparison.get("changed") is not False
+                        and not comparison.get("newDiagnostic") and (comparison.get("oldDiagnostic") or replayed)):
                     comparison["classification"] = "PREVENTED_REWRITE"
-                    prevented.append(key)
+                    prevented.add(key)
+                    prevented_runs.append(dict(pr=r["pr"], file=run["file"], function=name,
+                                               command=run.get("command")))
     return dict(uniqueInputs=len(seen), uniqueForwardRewrites=len(obligations),
-                preventedRewrites=sorted(set(prevented)), oldInvalidFields=sorted(set(invalid)),
-                oldRefutations=sorted(set(refuted)))
+                preventedRewrites=sorted(prevented), preventedRuns=prevented_runs,
+                oldInvalidFields=sorted(invalid), newInvalidFields=sorted(patched_invalid),
+                oldRefutations=sorted(refuted))
 
 
 def non_value(item, text):
@@ -130,18 +148,48 @@ def unit_tests(item, report, directory, *, selection=None):
     return True
 
 
+# Diagnostic-only def-use tracking. Do not change any proof inputs here.
+VREG = r"%(?:[a-zA-Z_][\w$-]*|[0-9]+)"
+WIDTH = r"[1-9][0-9]{0,2}"
+DEFINITION = re.compile(rf"({VREG}):(?:_|gpr)\([is]({WIDTH})\) = (.*)")
+USE = re.compile(rf"({VREG})(?::(?:_|gpr))?(?:\([is]({WIDTH})\))?")
+
+
 def invalid_field(body):
     constants = {}
-    for line in body:
-        if m := re.fullmatch(rf"({REGISTER}):_\((i\d+)\) = G_CONSTANT \2 (-?\d+)", line):
-            constants[m[1]] = int(m[3])
-        if m := re.fullmatch(rf"{REGISTER}:_\(i(\d+)\) = (G_[US]BFX) {REGISTER}(?:\(i\d+\))?, "
-                             rf"({REGISTER})(?:\(i\d+\))?, ({REGISTER})(?:\(i\d+\))?", line):
-            pos, width = constants.get(m[3]), constants.get(m[4])
+
+    def known(operand):
+        use = USE.fullmatch(operand)
+        if use and use[1] in constants:
+            bits, value = constants[use[1]]
+            if not use[2] or use[2] == bits:
+                return bits, value
+        return None, None
+
+    for raw in body:
+        line = re.sub(r"[ \t]+", " ", raw.partition(";")[0].strip())
+        line = re.sub(r", debug-location ![0-9]+$", "", line)
+        if " = " in line:
+            for reg in re.findall(VREG, line.partition(" = ")[0]):
+                constants.pop(reg, None)
+        if not (definition := DEFINITION.fullmatch(line)):
+            continue
+        dest, bits, rhs = definition.groups()
+        if literal := re.fullmatch(rf"G_CONSTANT i{bits} (-?[0-9]{{1,78}})", rhs):
+            constants[dest] = bits, int(literal[1])
+        elif rhs.startswith("COPY "):
+            source, value = known(rhs[5:])
+            if source == bits:
+                constants[dest] = bits, value
+        elif field := re.fullmatch(r"(G_[US]BFX) (.+)", rhs):
+            operands = re.split(r" *, *", field[2])
+            if len(operands) != 3 or not all(USE.fullmatch(op) for op in operands):
+                continue
+            pos, width = (known(op)[1] for op in operands[1:])
             if width == 0:
-                return m[2] + " has zero width"
-            if None not in (pos, width) and (min(pos, width) < 0 or pos + width > int(m[1])):
-                return m[2] + " range exceeds source width"
+                return field[1] + " has zero width"
+            if None not in (pos, width) and (min(pos, width) < 0 or pos + width > int(bits)):
+                return field[1] + " range exceeds source width"
 
 
 def compiler_flags(args, tool):

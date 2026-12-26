@@ -816,3 +816,128 @@ class Diagnostics(unittest.TestCase):
         item = dict(status="modified", patch="+    DBG_VALUE_LIST !1, !DIExpression(), %0, %1")
         self.assertEqual(live_checks.non_value(item, ""), "debug metadata only")
         self.assertIsNone(live_checks.non_value(dict(item, patch=item["patch"] + "\n-  G_STORE %1, %2"), ""))
+
+
+class Inventory(unittest.TestCase):
+    def report(self, pr=1, **extra):
+        return dict(pr=pr, runs=[], **extra)
+
+    def test_p464_self_base(self):
+        report = self.report(base="h", head="h")
+        live_checks.link_reports([report])
+        self.assertNotIn("basePR", report)
+
+    def test_p465_ambiguous_base(self):
+        parent = [self.report(pr=i, head="h") for i in (1, 2)]
+        child = self.report(3, base="h")
+        live_checks.link_reports([child, *parent])
+        self.assertNotIn("basePR", child)
+        self.assertEqual(child["basePRs"], [1, 2])
+
+    def test_p466_invalid_metadata_parent(self):
+        child = self.report(2, base="h")
+        live_checks.link_reports([self.report(head="h", status="TOOL_ERROR", stage="metadata"), child])
+        self.assertNotIn("basePR", child)
+
+    def test_p467_relinked_subset(self):
+        child = self.report(2, base="h")
+        run = dict(input="fixture", file="x")
+        child["runs"].append(run)
+        parent = self.report(head="h")
+        parent["runs"].append(run.copy())
+        live_checks.link_reports([parent, child])
+        live_checks.link_reports([child])
+        self.assertNotIn("basePR", child)
+        self.assertNotIn("sharedInputWith", run)
+
+    def inventory(self, comparison):
+        r = self.report()
+        r["runs"].append(dict(file="x", functions={"f": dict(compilerComparison=comparison)}))
+        return live_checks.link_reports([r])
+
+    def test_p468_persistent_invalid_field(self):
+        inv = self.inventory(dict(oldDiagnostic="old", newDiagnostic="also invalid"))
+        self.assertEqual(inv["oldInvalidFields"], [(1, "x", "f")])
+
+    def test_p469_patched_invalid_field(self):
+        inv = self.inventory(dict(newDiagnostic="new"))
+        self.assertEqual(inv["newInvalidFields"], [(1, "x", "f")])
+
+    def test_p470_invalid_replacement_not_prevented(self):
+        inv = self.inventory(dict(oldDiagnostic="width", newDiagnostic="width",
+                                  inputToNew=dict(status="NO_GMIR_CHANGE")))
+        self.assertFalse(inv["preventedRewrites"])
+
+    def test_p471_same_outputs(self):
+        inv = self.inventory(dict(oldDiagnostic="bad", changed=False, inputToNew=dict(status="NO_GMIR_CHANGE")))
+        self.assertFalse(inv["preventedRewrites"])
+
+    def test_p472_stale_prevention(self):
+        comparison = dict(oldDiagnostic="old", inputToNew=dict(status="NO_GMIR_CHANGE"))
+        self.inventory(comparison)
+        comparison["inputToNew"]["status"] = "REFUTED"
+        self.inventory(comparison)
+        self.assertNotIn("classification", comparison)
+
+    def test_p473_failed_replay(self):
+        old = dict(forward=dict(status="REFUTED", replay="REJECTED"))
+        inv = self.inventory(dict(inputToOld=old, inputToNew=dict(status="NO_GMIR_CHANGE")))
+        self.assertFalse(inv["oldRefutations"])
+        self.assertFalse(inv["preventedRewrites"])
+
+    def test_p474_unverified_refutation(self):
+        old = dict(forward=dict(status="REFUTED"))
+        self.assertFalse(self.inventory(dict(inputToOld=old))["oldRefutations"])
+        old["forward"]["replay"] = "ACCEPTED"
+        self.assertEqual(self.inventory(dict(inputToOld=old))["oldRefutations"], [(1, "x", "f")])
+
+    def test_p475_run_attribution(self):
+        r = self.report()
+        for cmd in ("old", "other"):
+            c = dict(oldDiagnostic="bad", inputToNew=dict(status="NO_GMIR_CHANGE"))
+            r["runs"].append(dict(file="x", command=cmd, functions={"f": dict(compilerComparison=c)}))
+        inv = live_checks.link_reports([r])
+        self.assertEqual(len(inv["preventedRewrites"]), 1)
+        self.assertEqual([row["command"] for row in inv["preventedRuns"]], ["old", "other"])
+
+
+class FieldDiagnostics(unittest.TestCase):
+    code = ["%w:_(i32) = G_CONSTANT i32 0", "%r:_(i32) = G_UBFX %x, %s(i32), %w"]
+
+    def check(self, code):
+        self.assertIn("zero width", live_checks.invalid_field(code))
+        self.assertIsNone(live_checks.invalid_field([s.replace("i32 0", "i32 1") for s in code]))
+
+    def test_p476_scalar_llt(self):
+        self.check([s.replace("(i32)", "(s32)") for s in self.code])
+
+    def test_p477_explicit_bank(self):
+        self.check([s.replace(":_", ":gpr") for s in self.code])
+
+    def test_p478_copy_chain(self):
+        self.check([self.code[0], "%n:_(i32) = COPY %w(i32)", "%sz:_(i32) = COPY %n",
+                    self.code[1].replace("%w", "%sz")])
+
+    def test_p479_untyped_register_bank_use(self):
+        self.check([self.code[0], self.code[1] + ":_"])
+
+    def test_p480_inline_comment(self):
+        self.check([s + " ; MIR" for s in self.code])
+
+    def test_p481_separators(self):
+        self.check([self.code[0], self.code[1].replace(", ", ",\t")])
+
+    def test_p482_lost_binding(self):
+        self.assertIsNone(live_checks.invalid_field([self.code[0], "%w:_(i32) = COPY $w0", self.code[1]]))
+
+    def test_p483_conflicting_annotation(self):
+        self.assertIsNone(live_checks.invalid_field([self.code[0], self.code[1] + "(i64)"]))
+
+    def test_p484_long_constant(self):
+        self.assertIsNone(live_checks.invalid_field([self.code[0] + "9"*5000, self.code[1]]))
+
+    def test_p485_register_punctuation(self):
+        self.check([s.replace("%w", "%my-width") for s in self.code])
+
+    def test_p486_debug_location(self):
+        self.check([s + ", debug-location !23" for s in self.code])
