@@ -15,7 +15,7 @@ CHECKER = (
     "integration/families/*.py",
     "lean-toolchain", "lakefile.toml", "lake-manifest.json",
     *(f"integration/{n}" for n in (
-        "analysis.py", "bitwise.py", "dependencies.py", "family.py", "fixed.py", "fixed_point.py", "float_boundary.py", "float_arith.py", "float_env.py", "float_flags.py", "float_format.py", "float_ops.py", "float_proof.py", "float_wide.py", "frozen.py", "indexed.py", "ir.py", "library_cache.py", "library_check.py", "mir.py", "models.py",
+        "analysis.py", "bitwise.py", "dependencies.py", "family.py", "fixed.py", "fixed_point.py", "float_boundary.py", "float_arith.py", "float_env.py", "float_flags.py", "float_format.py", "float_ops.py", "float_select.py", "float_proof.py", "float_wide.py", "frozen.py", "indexed.py", "ir.py", "library_cache.py", "library_check.py", "mir.py", "models.py",
         "opcodes.txt", "pairs.py", "policies.py", "proof.py", "region_asserts.py", "region_bulk.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_context.py", "region_convert.py", "region_edges.py", "region_float.py", "region_float_access.py", "region_float_lanes.py", "region_float_memory.py", "region_graph.py", "region_joins.py", "region_load.py", "region_memory.py", "region_partial.py", "region_pointer.py", "region_program.py", "region_replay.py",
         # region_partial.py runs these two in strict replay.
         "region_semantics.py", "region_traps.py", "region_reads.py", "region_schedule.py", "region_unread.py", "region_vector.py", "region_vector_ops.py", "region_ranges.py", "verdict.py",

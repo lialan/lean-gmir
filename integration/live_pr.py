@@ -658,18 +658,33 @@ def unsupported_checks(source, docs, prefix):
     return unsupported
 
 
-def local_comparison(left, right, directory, cache, layout, triple):
+def local_comparison(left, right, directory, cache, layout, triple, *, expectation=False):
     if left and left == right:
         return dict(status="NO_GMIR_CHANGE")
+
+    def compare():
+        return gisel.compare(left, right, directory, cache, False, layout,
+                             fixture=True, triple=triple, forward=True)
+
     if (triple.partition("-")[0] in ("arm64", "aarch64") and
             any(" = G_FMAXIMUM " in s or " = G_FMINIMUM " in s for s in left + right)):
+        # Prefer all binary32 inputs when the expectation has a complete FP model.
+        if expectation and any(" = G_FMAXIMUM " in s for s in left + right):
+            import float_select
+            row = compare()
+            if "obligation" in row:
+                try:
+                    float_select.decode(row["obligation"])
+                except ValueError:
+                    pass
+                else:
+                    return row
         try:
             rewrite, boundary = live_slices.signed_zero(left, right)
             return dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
         except ValueError as exc:
             return dict(status="UNSUPPORTED", reason=str(exc))
-    return gisel.compare(left, right, directory, cache, False, layout,
-                         fixture=True, triple=triple, forward=True)
+    return compare()
 
 
 def analyze(item, text, directory, cache, *, report=None, path=None):
@@ -758,11 +773,23 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
                     row = gisel.refinement(directory, cache, rewrite)
                     row.update(status="SLICE_" + row["status"], boundary=boundary)
                 else:
-                    row = local_comparison(left, right, directory, cache, layout, triple)
+                    row = local_comparison(left, right, directory, cache, layout, triple, expectation=True)
                     if scope and row["status"] in ("PENDING", "NO_GMIR_CHANGE"):
                         row.setdefault("boundary", {}).update(scope)
                         if row["status"] == "PENDING":
                             row["status"] = "SLICE_PENDING"
+                    if "G_FMAXIMUM" in row.get("obligation", ""):
+                        import float_env
+                        # A standalone AArch64 MIR document creates a function with no IR attributes.
+                        if re.search(r"(?m)^--- *\||^machineFunctionInfo:", text) or arch not in ("aarch64", "arm64"):
+                            reason = float_env.gap(text, name)
+                        else:
+                            reason = None
+                        if reason:
+                            row = dict(status="UNSUPPORTED", reason=reason)
+                        else:
+                            row["boundary"]["fp"] = "binary32 IEEE, independent lanes"
+                            row["obligation"] = "fp32 ieee\n" + row["obligation"]
             result["functions"][name] = row
         if (report is not None and bodies
                 and any(p.startswith(("llvm/lib/", "llvm/include/llvm/")) for p in report["files"])

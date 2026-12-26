@@ -178,6 +178,22 @@ class NaN(unittest.TestCase):
 
 
 class Lean(unittest.TestCase):
+    def test_maximum_select_lanes(self):
+        run_lean(self, text="""import GMIR.FPSelect
+open GMIR GMIR.FPSelect
+example : FPSelect.eval .none .poison 0 (.maximum 0) = .poison := rfl
+example : FPSelect.eval .none .poison 1 (.select 0 4 true) = .poison := rfl
+example : run .none 0xff800000 0 (.maximum 0) = 0 := by decide +kernel
+example : run .none 0x7f800000 0 (.maximum 0) = 0x7f800000 := by decide +kernel
+example : run .none 1 0 (.maximum 0) = 1 := by decide +kernel
+example : run .none 0x7fc00005 0 (.select 0 4 false) = 0x7fc00005 := by decide +kernel
+example : run .none 0x7fc00005 0 (.select 0 12 false) = 0 := by decide +kernel
+example : run .none 0x7fc00005 0 (.maximum 0) = 0x7fc00000 := by decide +kernel
+example : extremeRun .none .maxnum .single 0x7fc00005 0 0 = 0 := by decide +kernel
+example : run .none 0x7f800005 2 (.maximum 0) = 0x7fc00005 := by decide +kernel
+example : run .none 0x7f800005 4 (.maximum 0) = 0x7f800005 := by decide +kernel
+""")
+
     def test_the_python_results_are_the_lean_results(self):
         tests = []
         for f in FORMATS.values():

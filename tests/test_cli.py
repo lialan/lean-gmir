@@ -20,6 +20,46 @@ EX = ROOT / "examples"
 
 class Commands(unittest.TestCase):
     @real_library_check
+    def test_maximum_select(self):
+        select = """%c:_(f32) = G_CONSTANT i32 0
+%p:_(i1) = G_FCMP floatpred(olt), %x, %c
+%r:_(f32) = G_SELECT %p, %c, %x
+ret %r
+"""
+        maximum = """%c:_(f32) = G_CONSTANT i32 0
+%r:_(f32) = G_FMAXIMUM %x, %c
+ret %r
+"""
+        header = "fp32 ieee\ninputs %x:_(f32)\n"
+        for old, new, status in [
+                (maximum, select.replace("olt", "ole"), "PROVED"),
+                (select, maximum, "REFUTED"),
+                (select.replace("G_SELECT", "nsz G_SELECT"), maximum, "REFUTED"),
+                (select.replace("olt", "ult"), maximum, "REFUTED")]:
+            self.path.write_text(header + old + "=>\n" + new)
+            body = self.cli("prove", self.path)["certificate"]["body"]
+            self.assertEqual(body["status"], status)
+            self.package(body)
+            self.assertEqual(self.cli("replay", self.path)["status"], status)
+            if old == select:
+                self.assertEqual(body["proof"]["witness"][1], 0x80000000)
+            body["dag"]["outputs"][0][0][0] = 1
+            self.reject(body)
+
+        vector = """%a:_(f32) = G_CONSTANT i32 0
+%b:_(f32) = G_CONSTANT i32 0x3f800000
+%c:_(<2 x f32>) = G_BUILD_VECTOR %a, %b
+%r:_(<2 x f32>) = G_FMAXIMUM %x, %c
+ret %r
+"""
+        self.path.write_text(header.replace("f32)", "<2 x f32>)") + vector + "=>\n" +
+                             vector.replace("0x3f800000", "0x40000000"))
+        body = self.cli("prove", self.path)["certificate"]["body"]
+        self.assertEqual(body["proof"]["witness"][0], 1)
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+
+    @real_library_check
     def test_split_insert(self):
         text = """inputs %v:_(<2 x i16>), %x:_(i16), %i:_(i32)
 %a:_(<2 x i16>) = G_INSERT_VECTOR_ELT %v, %x, %i

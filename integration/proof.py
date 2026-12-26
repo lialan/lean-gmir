@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import bitwise
+import float_select
 import frozen
 import library_cache
 import models
@@ -464,6 +465,8 @@ def event(trace, candidate, outcome, reason):
 def search(items, traces):
     hits, queries = {}, []
     for i, (_, names, dag, layout) in enumerate(items):
+        if "fpSelect" in dag:
+            continue
         try:
             proof = direct(names, dag, layout)
         except subprocess.TimeoutExpired:
@@ -639,6 +642,9 @@ def candidates(names, dag, layout, *, resolved=None, index=0, trace=None):
         trace = []
     if resolved is None:
         resolved = search([(None, names, dag, layout)], [trace])
+    if "fpSelect" in dag:
+        yield from float_select.candidates(dag)
+        return
     if index in resolved:
         hit = resolved[index]
         yield hit
@@ -926,6 +932,8 @@ def lane_witness(layout, proof):
 
 
 def statement(dag, layout=None):
+    if "fpSelect" in dag:
+        return float_select.statement(dag)
     if "freeze" in dag:
         return frozen.statement(dag)
     if "model" in dag:
@@ -963,6 +971,8 @@ def demand(ok):
 def proof_source(names, dag, proof, layout=None):
     # No Lean snippets from the input or certificate are ever executed.
     demand(type(proof) is dict)
+    if "fpSelect" in dag:
+        return float_select.proof_source(dag, proof, demand) + AUDIT
     if "freeze" in dag:
         return frozen.proof_source(dag, proof, demand) + AUDIT
     if "model" in dag:
@@ -1523,7 +1533,7 @@ def freeze_observations(names, dag, proof):
 
 def describe(item, record):
     text, names, dag, layout = item
-    model = "freeze" if "freeze" in dag else "Rule.Valid"
+    model = "FPSelect.Refines" if "fpSelect" in dag else "freeze" if "freeze" in dag else "Rule.Valid"
     if layout and "scalable" in layout:
         model = "Rule.ScalableValid"
     rule = dag.get("mir", dag)
@@ -1624,7 +1634,7 @@ def decode_certificate(data, original, *, allow_pair=False):
 
         def restore(text, names, dag, proof, layout):
             result = certify(text, names, dag, proof, layout)
-            if "witness" in proof and "freeze" not in dag:
+            if "witness" in proof and "freeze" not in dag and "fpSelect" not in dag:
                 lane = lane_witness(layout, proof) if layout and "scalable" in layout else proof
                 observed, ambiguous = evaluate_for("replay-witness", proof["witness"], lambda: replay_input(
                     names, dag, proof["witness"], lane["witness"], observe))

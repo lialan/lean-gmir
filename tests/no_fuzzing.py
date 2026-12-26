@@ -75,6 +75,8 @@ EXCEPTIONS = {
     ("GMIR/FPFusedSite.lean", "siteRegs\u2083", "f38fb6503baa6d463ec15ea4"): "apply floating semantics to the certificate registers and choice",
     ("GMIR/FPGuard.lean", "", "b3083371c4b481638c61dc20"): "tactic on the supplied proof goal using fpGuardSplit",
     ("GMIR/FPMemory.lean", "step", "b12c091697f0b6d2b3b83649"): "apply a user instruction to the certificate world and choice",
+    ("GMIR/FPSelect.lean", "eval", "e4df649bd73fa31e37da4766"): "evaluate the supplied binary32 lane and its choice",
+    ("GMIR/FPSelect.lean", "Refines", "3f9bf37978246fdcef427802"): "quantified lane refinement over all inputs and choices",
     ("GMIR/FPProgram.lean", "step", "69c30cca9e580ecca47e35d3"): "apply a user floating instruction to the certificate registers and choice",
     ("GMIR/FPProgram.lean", "Holds", "82a3c81004f946a5dcf3dee9"): "predicate on certificate register facts and quantified choices",
     ("GMIR/FPProgram.lean", "compile", "f2907f350ecb00107b7831b6"): "compile user floating instruction and mode into a choice operation",
