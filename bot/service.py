@@ -184,7 +184,13 @@ def main():
         parser.error("expected owner/repo")
     os.umask(0o077)
     api = GitHub(args.repo, os.getenv("BOT_GITHUB_TOKEN"), args.publish)
-    with args.db.open("ab") as lock:
+    # On Darwin flock interacts with the byte-range locks taken by SQLite,
+    # even when the same process holds both through different descriptors.
+    lock_path = args.db
+    if sys.platform == "darwin":
+        db_path = args.db.resolve()
+        lock_path = db_path.with_name(db_path.name + ".lock")
+    with lock_path.open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with closing(sqlite3.connect(args.db)) as db:
             poll(db, api, set(args.allow), time.time())

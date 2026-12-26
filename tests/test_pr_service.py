@@ -165,6 +165,22 @@ class Service(unittest.TestCase):
 
 
 class Transport(unittest.TestCase):
+    def test_darwin_queue_lock_excludes_second_poller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "queue.db"
+            args = ["bot.service", "--repo", "test/fork", "--allow", "7", "--db", str(db)]
+            with (
+                patch("sys.argv", args),
+                patch("sys.platform", "darwin"),
+                patch("bot.service.GitHub"),
+                patch("bot.service.poll") as poll,
+                (Path(tmp) / "queue.db.lock").open("ab") as lock,
+            ):
+                service.fcntl.flock(lock, service.fcntl.LOCK_EX | service.fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    service.main()
+                poll.assert_not_called()
+
     def test_cli_across_restarts(self):
         revision = {"state": "open", "base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}
         calls = []
