@@ -1,7 +1,7 @@
 """Translate selected target instructions into scalar SSA proof obligations."""
 import re
 
-from ir import source_tokens
+from ir import header, source_tokens
 from mir import REGISTER, TYPE, literal
 from slices import OUTPUT, USE, fresh_prefix, project
 from target import modules
@@ -324,19 +324,88 @@ def amdgpu_sext_inreg(left, right):
                          outputs=[phys], sourceWidth=width, selectedWidth=bits)
 
 
+def scale_attributes(words, groups):
+    """Read only attributes of a verified void stub. Never search inside strings."""
+    tokens = iter(words)
+    bound = None
+    string_key = False
+    for word in tokens:
+        if word == "=":
+            require(string_key and next(tokens, "").startswith('"'), "expected string attribute")
+            string_key = False
+            continue
+        string_key = word.startswith('"')
+        if string_key or word in ("nounwind", "noinline", "willreturn", "mustprogress", "norecurse", "nofree",
+                    "nosync", "readnone", "uwtable", "optnone", "alwaysinline"):
+            continue
+        if word.startswith("#"):
+            require(word in groups, "unknown vscale attribute group")
+            value = groups[word]
+            if value is None:
+                continue
+        else:
+            require(word == "vscale_range" and next(tokens, "") == "(" and next(tokens, "") == "1",
+                    "unsupported embedded vscale attribute")
+            end = next(tokens, "")
+            value = 1
+            if end == ",":
+                raw = next(tokens, "")
+                require(re.fullmatch("[1-9][0-9]{0,3}", raw), "unsupported vscale maximum")
+                value, end = int(raw), next(tokens, "")
+            require(end == ")", "incomplete vscale attribute")
+        require(bound is None, "ambiguous vscale range")
+        bound = value
+    return bound
+
+
 def vscale_bound(embedded, name):
-    # Read only simple embedded definitions. Do not infer a range from a
-    # neighbouring function, a comment, or an unresolved attribute group.
     require(len(embedded) <= 1, "ambiguous embedded module")
-    if embedded:
-        lines = [s for s in embedded[0].split("\n") if s.strip()]
-        defs = [re.fullmatch(r" *define void @(\w+)\(\)(?: vscale_range\(1,([1-9][0-9]{0,3})\))?"
-                             r" \{ ret void \}", s) for s in lines]
-        require(all(defs), "unsupported embedded vscale definition")
-        refs = [m[2] for m in defs if m[1] == name]
-        require(len(refs) == 1, "missing or ambiguous vscale definition")
-        return int(refs[0]) if refs[0] else None
-    return None
+    if not embedded:
+        return None
+    tokens = source_tokens(embedded[0])
+    defs, groups = {}, {}
+    def take():
+        return next(tokens, ("",))[0]
+
+    for word, _, pos in tokens:
+        if word in ("target", "source_filename"):
+            if word == "target":
+                require(take() in ("triple", "datalayout"), "unsupported target field")
+            require(take() == "=" and take().startswith('"'), "invalid embedded header")
+        elif word == "attributes":
+            key = take()
+            require(key.startswith("#") and key not in groups and take() == "=" and take() == "{",
+                    "invalid vscale attribute group")
+            attrs = []
+            for token, _, _ in tokens:
+                if token == "}":
+                    break
+                attrs.append(token)
+            else:
+                raise ValueError("incomplete vscale attribute group")
+            groups[key] = scale_attributes(attrs, {})
+        else:
+            require(word == "define", "unsupported embedded vscale definition")
+            owner, _, signature = header(tokens, pos)
+            require(owner not in defs, "duplicate vscale definition")
+            body, depth = [], 1
+            for token, _, _ in tokens:
+                require(token != "define", "incomplete vscale definition")
+                depth += (token == "{") - (token == "}")
+                if not depth:
+                    break
+                body.append(token)
+            require(not depth, "incomplete vscale definition")
+            defs[owner] = signature, body
+    require(name in defs, "missing vscale definition")
+    signature, body = defs[name]
+    if signature[0] in ("internal", "private"):
+        signature = signature[1:]
+    if len(body) == 4 and body[1] == ":":
+        body = body[2:]
+    require(signature[0] == "void" and signature[1].startswith("@") and signature[2:4] == ["(", ")"]
+            and body == ["ret", "void"], "expected embedded void stub")
+    return scale_attributes(signature[4:-1], groups)
 
 
 def vscale_values(left, right, name, text):

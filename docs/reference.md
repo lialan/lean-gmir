@@ -1075,8 +1075,9 @@ compiler side of the pipe. FileCheck arguments cannot enable a compiler pass.
   the scalar value or one lane, and excludes bank allocation, cross-lane
   behavior, memory and special registers.
   AArch64 scalar `G_VSCALE` slices share one defined scale across both sides.
-  A simple embedded `vscale_range(1,N)` with a representable power-of-two
-  upper bound uses `1 + (input & (N-1))`. An unconstrained scale covers all
+  A void stub may specify `vscale_range(1,N)` inline or via an attribute
+  group. The single argument form `vscale_range(1)` sets N to 1. A representable
+  power-of-two upper bound uses `1 + (input & (N-1))`. An unconstrained scale covers all
   bit patterns. An edit to the embedded range selects its user even when
   the machine body is unchanged. Check the scale against the target before interpreting a
   refutation. For AMDGPU, a direct `G_SEXT_INREG` to zero-offset `S_BFE_I64`

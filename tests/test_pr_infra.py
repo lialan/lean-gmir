@@ -1054,3 +1054,63 @@ class ModuleUsers(unittest.TestCase):
         old = ('@llvm.used = appending global [1 x ptr] [ptr @a], section "llvm.metadata"\n'
                + self.bodies)
         self.assertEqual(selected(old, old.replace("[ptr @a]", "[ptr @b]")), ["a", "b"])
+
+
+class EmbeddedScale(unittest.TestCase):
+    stub = "define void @f() vscale_range(1,16) { ret void }\n"
+
+    def same(self, text, name="f", bound=16):
+        self.assertEqual(live_pr.vscale_bound([text], name), bound)
+        with self.assertRaises(ValueError):
+            live_pr.vscale_bound([text], "absent")
+
+    def test_p206_multiline(self):
+        self.same(self.stub.replace("() ", "(\n)\n").replace("1,16", " 1 ,\t16 "))
+
+    def test_p207_comments(self):
+        self.same("; define void @f() vscale_range(1,2) { ret void }\n" +
+                  self.stub.replace("void @", "void /* vscale_range(1,4) */ @"))
+
+    def test_p208_quoted_name(self):
+        self.same(self.stub.replace("@f", r'@"a\2Eb"'), "a.b")
+
+    def test_p209_symbol_punctuation(self):
+        self.same(self.stub.replace("@f", "@a-b.$1"), "a-b.$1")
+
+    def test_p210_group_reference(self):
+        module = self.stub.replace("vscale_range(1,16)", "#3") + "attributes #3 = { vscale_range(1,16) }\n"
+        self.same(module)
+        for bad in (module.replace("#3 =", "#2 ="), module + "attributes #3 = { nounwind }",
+                    module.replace("() #3", "() vscale_range(1,2) #3")):
+            with self.assertRaises(ValueError):
+                live_pr.vscale_bound([bad], "f")
+
+    def test_p211_attribute_order(self):
+        self.same(self.stub.replace("() ", "() nounwind ").replace(" {", " noinline {"))
+
+    def test_p212_string_attribute(self):
+        self.same(self.stub.replace("() ", '() "note"="vscale_range(1,4)" '))
+
+    def test_p213_target_header(self):
+        self.same('target triple = "aarch64"\ntarget datalayout = "e"\n' + self.stub)
+
+    def test_p214_source_filename(self):
+        self.same('source_filename = "f; vscale_range(1,2)"\n' + self.stub)
+
+    def test_p215_labelled_entry(self):
+        self.same(self.stub.replace("{ ret void }", "{\nentry:\n  ret void\n}"))
+
+    def test_p216_nonvoid_sibling(self):
+        self.same("define i32 @other() vscale_range(1,2) { ret i32 0 }\n" + self.stub)
+
+    def test_p217_single_argument_range(self):
+        self.same(self.stub.replace("1,16", "1"), bound=1)
+        with self.assertRaises(ValueError):
+            live_pr.vscale_bound([self.stub.replace("1,16", "8")], "f")
+
+    def test_p218_duplicate_sibling(self):
+        with self.assertRaises(ValueError):
+            live_pr.vscale_bound([self.stub + self.stub.replace("@f", "@g") * 2], "f")
+
+    def test_p219_internal_linkage(self):
+        self.same(self.stub.replace("define", "define internal"))
