@@ -70,8 +70,16 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
         # The width, AND mask, unsigned remainder or zero extension bounds
         # every defined index. A poison index poisons each select.
         v = groups[0]
-        if bound > len(v) or (insert and 1 << iw < len(v)):
-            raise Unsupported("unproved vector index range")
+        if insert and 1 << iw < len(v):
+            raise Unsupported("vector index too narrow for insertion")
+        if bound > len(v):
+            # At the model pin an invalid index poisons the entire result.
+            # Guard the index once so every lane sees the same poison, even
+            # when an insertion would otherwise keep the old lane.
+            bound = len(v)
+            limit = ["lit", iw, f"{bound:0{(iw+3)//4}x}"]
+            inside, = emit("G_ICMP:ult", [1], [index, limit])
+            index, = emit("require", [iw], [inside, index])
 
         def select(j, x, y):
             literal = ["lit", iw, f"{j:0{(iw+3)//4}x}"]

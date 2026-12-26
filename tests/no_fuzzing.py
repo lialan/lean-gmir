@@ -441,6 +441,8 @@ EXCEPTIONS = {
     ("tests/test_arith_sites.py", "Execution.test_cases", "9e46c0b80d1946cca8d30f9a"): "one declared arithmetic witness per instruction pair",
     ("tests/test_bits.py", "Semantics.test_the_executor_agrees_with_the_bit_strings", "8a36968227c3c4aae259a016"): "typed bit operation semantics",
     ("tests/test_bits.py", "Semantics.test_one_poison_operand_poisons_each_result", "b4e920a507a18cfb743a860b"): "typed bit operation semantics",
+    ("tests/test_cli.py", "Commands.test_split_insert", "f2aacffba64c9f41fc8a7f4c"): "explicit --inputs for the wrapped split index",
+    ("tests/test_cli.py", "Commands.test_dynamic_element_poison", "dfb86d9da172cc8d97026d2e"): "asserted lane results for fixed boundary indices and poison",
     ("tests/test_cli.py", "Commands.test_scalar_profile", "5925917cb9ad5b19b52c61b9"): "explicit --inputs fixture for scalar profile",
     ("tests/test_cli.py", "Commands.test_narrow_division", "7c8827e07893c140832e80dd"): "explicit --inputs fixture for narrow division",
     ("tests/test_cli.py", "Commands.test_narrow_division", "57ad32b53d58dec7591f780c"): "explicit --inputs fixture for narrow division",

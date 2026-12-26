@@ -19,6 +19,46 @@ EX = ROOT / "examples"
 
 
 class Commands(unittest.TestCase):
+    @real_library_check
+    def test_split_insert(self):
+        text = """inputs %v:_(<2 x i16>), %x:_(i16), %i:_(i32)
+%a:_(<2 x i16>) = G_INSERT_VECTOR_ELT %v, %x, %i
+ret %a
+=>
+%b:_(<4 x i8>) = G_BITCAST %v
+%lo:_(i8), %hi:_(i8) = G_UNMERGE_VALUES %x
+%j:_(i32) = G_MUL %i, i32 2
+%k:_(i32) = G_ADD %j, i32 1
+%c:_(<4 x i8>) = G_INSERT_VECTOR_ELT %b, %lo, %j
+%d:_(<4 x i8>) = G_INSERT_VECTOR_ELT %c, %hi, %k
+%e:_(<2 x i16>) = G_BITCAST %d
+ret %e
+"""
+        self.path.write_text(text)
+        self.assertEqual(self.cli("prove", self.path)["certificate"]["body"]["status"], "PROVED")
+        inputs = self.work / "inputs.json"
+        inputs.write_text(json.dumps({"%v": ["0000", "ffff"], "%x": "4321", "%i": "80000000"}))
+        self.assertEqual(self.cli("eval", self.path, "--inputs", inputs)["outputs"],
+                         [["poison", "4321"], ["poison", "ffff"]])
+        self.path.write_text(text.replace("%lo, %j", "%hi, %j").replace("%hi, %k", "%lo, %k"))
+        self.assertEqual(self.cli("prove", self.path)["certificate"]["body"]["status"], "REFUTED")
+
+    def test_dynamic_element_poison(self):
+        assignment = self.work / "inputs.json"
+        for op, ty, args in [("G_EXTRACT_VECTOR_ELT", "i8", "%v"),
+                             ("G_INSERT_VECTOR_ELT", "<3 x i8>", "%v, i8 42")]:
+            side = f"%r:_({ty}) = {op} {args}, %i\nret %r\n"
+            text = "inputs %v:_(<3 x i8>), %i:_(i32)\n" + side + "=>\n" + side
+            self.path.write_text(text)
+            for index in ["00000000", "00000002", "00000003", "ffffffff", "poison"]:
+                lanes = ["poison", "01", "02"]
+                assignment.write_text(json.dumps({"%v": lanes, "%i": index}))
+                values = ["poison"] * (1 if ty == "i8" else 3)
+                if index in ("00000000", "00000002"):
+                    k = int(index, 16)
+                    values = [lanes[k]] if ty == "i8" else lanes[:k] + ["2a"] + lanes[k+1:]
+                self.assertEqual(self.cli("eval", self.path, "--inputs", assignment)["outputs"], [[v, v] for v in values])
+
     def test_narrow_division(self):
         case = EX/"narrow-sdivrem.mir"
         for x,y,expected in [
