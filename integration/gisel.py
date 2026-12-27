@@ -1267,6 +1267,10 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
     results[key] = None
     from region_core import profiles
     selected = has_selected(left, right)
+    scope = None
+    if left and right and batch.command in ("diff", "pass") and key == name and not selected:
+        from region_scope import analyze
+        scope = analyze(texts, name)
     if not left or not right:
         from region_graph import flags_of, read_functions
         reason = "missing function or body in snapshot"
@@ -1296,6 +1300,8 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
                 return
         # Each side is (lines, pass stage). The stage alone is not a change of the function.
         results[key] = dict(status="GMIR_CHANGE" if left[0] != right[0] else "NO_GMIR_CHANGE")
+        if scope:
+            results[key]["diffScope"] = scope.describe()
         return
     if capture is None:
         with batch.clock("capture_ms"):
@@ -1304,8 +1310,16 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
                 pairing=pairing(name, source=source), source="supplied",
                 snapshots={k: dict(sha256=h) for k, h in zip(reversed(comparison.split("_refines_")), hashes)},
                 pair=dict(status="not-run", checks={}), structural=structural_checks(*texts, name))
-    batch.add(texts, name, capture, comparison, lambda row: results.update({key: row}), limit,
-              selected=selected)
+
+    def done(row):
+        results[key] = row
+        if scope:
+            row["diffScope"] = scope.describe(case, row.get("reason"))
+            if row["status"] == "UNSUPPORTED" and not limit and not row.get("regions"):
+                if text := scope.rewrite():
+                    row["diffScope"]["statement"] = text
+
+    case = batch.add(texts, name, capture, comparison, done, limit, selected=selected)
 
 
 def directions(batch):
@@ -1328,6 +1342,20 @@ def finish(batch, report, cache):
                 rows.extend([row["forward"], row["reverse"]])
             else:
                 rows.append(row)
+    if any("statement" in row.get("diffScope", {}) for row in rows):
+        from regions import Batch
+        # Standalone statements get an independent run index. A local
+        # certificate cannot raise coverage or replace the function verdict.
+        directory = batch.directory / "isolated"
+        directory.mkdir()
+        local = Batch(directory, batch.command, cache=False)
+        for group in groups:
+            for name, row in group.items():
+                info = row.get("diffScope", {})
+                if text := info.get("statement"):
+                    local.local(text, name, "isolated SSA rewrite", lambda answer, d=info: d.update(local=answer))
+        local.finish()
+        report["isolatedEvidence"] = directory.name
     report.update(batch.totals(rows))
     rows.extend(run for run in report.get("runs", []) if "status" in run)
     # A translation check that could not start is a gap in the requested scope.

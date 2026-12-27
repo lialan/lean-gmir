@@ -888,6 +888,24 @@ that affect the rewrite. An unchanged function contributes no proof.
 A run with only unchanged functions gives `NO_GMIR_CHANGE` and an `EMPTY`
 verdict under `--strict-ci`. See `run.json` for the replayable evidence.
 
+For generic MIR, `gmir pass` and `gmir diff --forward` report `diffScope`
+when the instruction lists differ. The frontend compares ordered instructions
+before building the semantic graphs. `IN_DIFF` marks changed instructions.
+`DEPENDENCY` covers affected uses, their producers and conservative context
+such as memory and control flow. `UNRELATED` means outside this data slice.
+The counts and located gaps are diagnostics. A function-wide failure may
+have no instruction location. A location with no side names both candidates.
+
+When an unsupported function yields no regions, a single-block SSA change
+may still give a standalone scalar statement. This requires a contiguous
+rewrite with matching live outputs and unrelated context. Other inputs to
+the statement are arbitrary typed values. The full function and its effects
+are preserved for the original check. The statement and its answer appear
+under `diffScope.statement` and `diffScope.local`. Replay the separate
+statement with `gmir replay --strict --evidence result/isolated`. A proof or
+counterexample here applies only to that statement. Function coverage and
+the exit status still use the original function result.
+
 Each explicit GlobalISel RUN selects one configuration. Without RUN lines,
 a standalone `.ll` supplies its target triple in the IR. Use `--run "llc ..."`
 to specify one command for either input format. A `.mir` input names its
