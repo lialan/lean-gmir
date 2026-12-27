@@ -1,5 +1,7 @@
 """Strict replay rejects each injected fault, even with fresh manifest digests."""
 from slots import each
+import ast
+import graphlib
 import json
 from pathlib import Path
 import shutil
@@ -511,6 +513,20 @@ class Dependencies(unittest.TestCase):
                 self.assertEqual(digest(proof.dependencies()) != before, invalidates)
         search = set(dependencies.digests(dependencies.SEARCH))
         self.assertFalse(search & set(dependencies.checker_files()))
+
+    def test_integration_import_order(self):
+        """Top-level imports between standalone integration modules must form a DAG."""
+        modules = {p.stem: p for p in (fx.ROOT / "integration").glob("*.py")}
+        order = graphlib.TopologicalSorter()
+        for name, path in modules.items():
+            imports = set()
+            for node in ast.parse(path.read_bytes(), filename=str(path)).body:
+                if isinstance(node, ast.Import):
+                    imports.update(a.name for a in node.names)
+                elif isinstance(node, ast.ImportFrom):
+                    imports.add(node.module)
+            order.add(name, *(imports & modules.keys()))
+        order.prepare()
 
     def test_replay_imports_no_search(self):
         # Use a fresh interpreter: the test runner has already loaded discovery.

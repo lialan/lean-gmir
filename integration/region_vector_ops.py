@@ -53,7 +53,7 @@ from family import PARTS
 from mir import Invalid, Unsupported
 import families
 from pairs import CARRY, DIVREM, PAIRS
-import region_vector as rv
+import region_vector_types as rv
 import traps
 
 SAME = frozenset(f"G_{x}" for x in (

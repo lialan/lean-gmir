@@ -23,7 +23,7 @@ from float_arith import BINARY
 from float_wide import EXTREMA, FUSED, ROUNDING
 from mir import Invalid, Unsupported
 import region_convert
-import region_vector as rv
+import region_vector_types as rv
 import region_vector_ops
 
 SAME = frozenset((*ROUNDING, "G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", "G_FADD", "G_FSUB", "G_FMUL", "G_FDIV", *FUSED, *EXTREMA))

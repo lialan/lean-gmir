@@ -53,44 +53,19 @@ import re
 
 from indexed import dynamic_element
 from mir import Invalid, Unsupported
+import region_float_lanes
 import region_vector_ops
+from region_vector_types import (FLOATS, MAX_LANES as MAX_LANES, MAX_WIDTH as MAX_WIDTH, NONDETERMINISTIC,
+                                 VECTOR as VECTOR, computes, lane_type, moves, scalar, shape, typed, untyped as untyped)
 from region_core.contract import uses_entry
 from region_core.graph.model import Graph
 from region_core.storage import ALIAS, clashing, view
 
-VECTOR = re.compile(r"<([1-9][0-9]*) x (?:[si]([1-9][0-9]*)|(f16|bf16|f32|f64))>")
-# A longer vector stays opaque. The number of instructions is a multiple of the number of lanes.
-MAX_LANES = 64
-MAX_WIDTH = 256
 INDEX_WIDTH = 32
 STRUCTURE = ("G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_SPLAT_VECTOR", "G_CONCAT_VECTORS", "G_EXTRACT_SUBVECTOR",
              "G_INSERT_SUBVECTOR", "G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT", "G_SHUFFLE_VECTOR")
-FLOATS = frozenset(("f16", "bf16", "f32", "f64"))
 # The lanes of these have a nondeterministic value. The function model of region_choice.py states them.
 CHOICES = ("G_IMPLICIT_DEF", "G_FREEZE", "IMPLICIT_DEF")
-NONDETERMINISTIC = "nondeterministic-value"
-
-
-def shape(ty):
-    """(lanes, element width) of a fixed-length vector that this file models, or None.
-
-    LLT has no vector with one lane: it is a scalar.
-    """
-    m = VECTOR.fullmatch(ty or "")
-    n, w = (int(m[1]), int(m[2] or m[3].lstrip("bf"))) if m else (0, 0)
-    return (n, w) if 2 <= n <= MAX_LANES and w <= MAX_WIDTH else None
-
-
-def lane_type(ty):
-    """The type of one lane of a vector type that `shape` accepts. A floating-point lane keeps its format."""
-    m = VECTOR.fullmatch(ty)
-    return m[3] or f"i{m[2]}"
-
-
-def scalar(ty):
-    """The width of an integer type, or None."""
-    m = re.fullmatch(r"i([1-9][0-9]*)", ty)
-    return int(m[1]) if m and int(m[1]) <= MAX_WIDTH else None
 
 
 def place(location, k, n, w):
@@ -110,16 +85,6 @@ def owner(name):
 def shared_read(name):
     """The instruction is the one value that all operands of a vector operation read from an IMPLICIT_DEF register."""
     return re.fullmatch(r".*:d[0-9]+", name) is not None
-
-
-def moves(ins):
-    """The instruction is a lane of a vector COPY, so it only passes a value on."""
-    return "~" in ins["id"]
-
-
-def computes(ins):
-    """The instruction is a part of a vector operation."""
-    return ":" in ins["id"]
 
 
 def combines(ins):
@@ -298,17 +263,6 @@ class Emitter:
     def poison(self, w):
         """The operands of a left shift by the width of the value, which is poison."""
         return self.const("z", 0, w), self.const("a", w, w.bit_length())
-
-
-def typed(ins):
-    """The operand and result types of a vector operation. They stay in the key of an opaque instruction."""
-    return f"[{', '.join(r['type'] for r in ins['reads'])} -> {', '.join(ins['defs'])}]"
-
-
-def untyped(key):
-    """(key, operand types, result types) of an opaque instruction whose key has the types of `typed`, or None."""
-    m = re.fullmatch(r"(.*) \[(.*) -> (.*)\]", key)
-    return (m[1], *([t for t in m[k].split(", ") if t] for k in (2, 3))) if m else None
 
 
 def structural(ins, known):
@@ -742,6 +696,3 @@ def leave(x, known):
     """One observation for each lane, in the order of the lanes."""
     reads = [r for o in x["observes"] for r in known.expand(o["read"])]
     return dict(x, observes=[dict(slot=k, read=r, type=r["type"]) for k, r in enumerate(reads)])
-
-
-import region_float_lanes  # noqa: E402  It uses the names above.
