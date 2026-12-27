@@ -150,6 +150,12 @@ check_pair() {
             [$d.expectedByte, $d.actualByte] == ("CS" | explode)
           ' delta.json >/dev/null
           check_file_location new after.mir G_CONSTANT CONSTANT
+          # A misspelled field fails before the final line index is read.
+          jq -cS '.edits[0].path[2] = "bdy"' delta.json >wrong.json
+          expect_diagnostic "$bin/mir-check" apply-mir before.mir wrong.json
+          jq -e '.reason == "missing parent" and .edit == 0 and
+                 .path == ["functions","main","bdy",1] and .pathIndex == 2 and
+                 (has("arraySize") | not)' location >/dev/null
           # Skipping one insertion leaves a gap before the next body line.
           jq -cS 'del(.edits[1])' delta.json >wrong.json
           expect_diagnostic "$bin/mir-check" apply-mir before.mir wrong.json

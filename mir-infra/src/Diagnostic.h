@@ -45,8 +45,8 @@ public:
   static void checkDigest(StringRef Expected, const V &Endpoint, const A *Edits,
                           bool Rebuilt);
   static void locateJSON(StringRef Input, size_t Offset);
-  static void checkIndex(bool Valid, size_t PathIndex, size_t ArraySize,
-                         StringRef Reason);
+  static void checkPath(bool Valid, size_t PathIndex, const V &Parent,
+                        StringRef Reason);
   static void locateEdit(unsigned Index, const V &Edit);
   static void clearEdit();
   static void reportError(StringRef Reason);

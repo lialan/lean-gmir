@@ -2036,12 +2036,23 @@ body: |
                 self.assertNotIn("edit", error)
                 self.assertNotIn("oldOffset", error)
 
-    def test_mir_file_array_bounds(self):
+    def test_mir_file_path_errors(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))
         new.write_text(fixture(PAIRED))
         data = run("mir", "diff-mir", old, new)
         for path, op, reason, component, size in (
+                (["missing", "test", "body", 1], "insert", "missing parent", 0, None),
+                (["functions", "test", "missing", 1], "insert", "missing parent", 2, None),
+                (["functions", "test", "missing"], "drop", "missing key", 2, None),
+                (["functions", "test", "body"], "insert", "overwrite", 2, None),
+                (["functions", 3, "body", 1], "insert", "index on non-array", 1, None),
+                (["functions", "test", -1], "replace", "expected u32", 2, None),
+                (["order", 0, 1, "0"], "drop", "key on non-object", 3, 3),
+                (["order", 0, 1, "0", 1], "drop", "key on non-object", 3, 3),
+                (["order", 0, 0, 0], "insert", "index on non-array", 3, None),
+                (["order", None, 1], "drop", "expected u32", 1, 1),
+                (["prefix", 2**32], "insert", "expected u32", 1, 5),
                 (["order", 2, 1], "replace", "parent index out of range", 1, 1),
                 (["order", 0, 1, 6], "insert", "non-tail insert", 3, 3),
                 (["order", 0, 1, 0], "drop", "non-tail drop", 3, 3),
@@ -2052,7 +2063,7 @@ body: |
                 delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
                 error = self.diagnostic("mir-check", "apply-mir", old, delta)
                 self.assertEqual((error["reason"], error["path"]), (reason, path))
-                self.assertEqual((error["pathIndex"], error["arraySize"]), (component, size))
+                self.assertEqual((error["pathIndex"], error.get("arraySize")), (component, size))
 
     def test_mir_file_dropped_function(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))

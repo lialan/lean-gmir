@@ -63,15 +63,28 @@ void requireEqual(const V &Expected, const V &Actual, StringRef Reason) {
        });
 }
 
-void Diagnostic::checkIndex(bool Valid, size_t PathIndex, size_t ArraySize,
-                            StringRef Reason) {
+void Diagnostic::checkPath(bool Valid, size_t PathIndex, const V &Parent,
+                           StringRef Reason) {
   if (Valid)
     return;
   if (Current) {
     Current->Fields["pathIndex"] = PathIndex;
-    Current->Fields["arraySize"] = ArraySize;
+    if (auto *Array = Parent.getAsArray())
+      Current->Fields["arraySize"] = Array->size();
   }
   require(false, Reason);
+}
+
+// Validate the same path components for intermediate and final lookups.
+static uint64_t getSlot(const V &Parent, const V &Key, size_t Index,
+                        bool Required) {
+  auto Slot = Key.getAsUINT64().value_or(UINT64_MAX);
+  if (Required) {
+    Diagnostic::checkPath(Slot <= UINT32_MAX, Index, Parent, "expected u32");
+    Diagnostic::checkPath(Parent.getAsArray(), Index, Parent,
+                          "index on non-array");
+  }
+  return Slot;
 }
 
 // Application requires the parent of each edit. When diagnosing an old
@@ -83,20 +96,22 @@ static ValueT *lookup(ValueT &Root, ArrayRef<V> Path,
   for (const auto &[Index, Key] : llvm::enumerate(Path)) {
     if (auto Name = Key.getAsString()) {
       auto *Object = Value->getAsObject();
-      Value = Object ? Object->get(*Name) : nullptr;
-      require(Missing || Value, "missing parent");
+      if (!Missing)
+        Diagnostic::checkPath(Object, Index, *Value, "key on non-object");
       if (!Object)
         return nullptr;
+      auto *Child = Object->get(*Name);
+      if (!Missing)
+        Diagnostic::checkPath(Child, Index, *Value, "missing parent");
+      Value = Child;
     } else {
-      uint64_t Slot =
-          Missing ? Key.getAsUINT64().value_or(UINT64_MAX) : integer(Key);
+      auto Slot = getSlot(*Value, Key, Index, /*Required=*/!Missing);
       auto *Array = Value->getAsArray();
-      require(Missing || Array, "index on non-array");
       if (!Array || Slot > UINT32_MAX)
         return nullptr;
       if (!Missing)
-        Diagnostic::checkIndex(Slot < Array->size(), Index, Array->size(),
-                               "parent index out of range");
+        Diagnostic::checkPath(Slot < Array->size(), Index, *Value,
+                              "parent index out of range");
       Value = Slot < Array->size() ? &(*Array)[Slot] : nullptr;
     }
     if (!Value) {
@@ -206,34 +221,35 @@ V applyDelta(const V &a, const V &deltaDoc) {
     auto Op = str(Operation, "op");
     require(Op == "insert" || Op == "drop" || Op == "replace",
             "invalid edit operation");
+    auto CheckPath = [&](bool Valid, StringRef Reason) {
+      Diagnostic::checkPath(Valid, Path.size() - 1, *Parent, Reason);
+    };
     if (auto Name = Key.getAsString()) {
       auto *Object = Parent->getAsObject();
-      require(Object, "key on non-object");
-      if (Op == "insert")
-        require(!Object->get(*Name), "overwrite");
-      else
-        requireEqual(field(Operation, "old"), field(*Object, *Name),
-                     "unexpected old value");
+      CheckPath(Object, "key on non-object");
+      auto *Old = Object->get(*Name);
+      if (Op == "insert") {
+        CheckPath(!Old, "overwrite");
+      } else {
+        CheckPath(Old, "missing key");
+        requireEqual(field(Operation, "old"), *Old, "unexpected old value");
+      }
       if (Op == "drop")
         Object->erase(*Name);
       else
         (*Object)[Name->str()] = field(Operation, "new");
     } else {
-      auto I = integer(Key);
+      auto I = getSlot(*Parent, Key, Path.size() - 1, /*Required=*/true);
       auto *Array = Parent->getAsArray();
-      require(Array, "index on non-array");
-      auto CheckIndex = [&](bool Valid, StringRef Reason) {
-        Diagnostic::checkIndex(Valid, Path.size() - 1, Array->size(), Reason);
-      };
       if (Op == "insert") {
-        CheckIndex(I == Array->size(), "non-tail insert");
+        CheckPath(I == Array->size(), "non-tail insert");
         Array->push_back(field(Operation, "new"));
       } else {
-        CheckIndex(I < Array->size(), "array index out of range");
+        CheckPath(I < Array->size(), "array index out of range");
         requireEqual(field(Operation, "old"), (*Array)[I],
                      "unexpected array value");
         if (Op == "drop") {
-          CheckIndex(I + 1 == Array->size(), "non-tail drop");
+          CheckPath(I + 1 == Array->size(), "non-tail drop");
           Array->pop_back();
         } else {
           (*Array)[I] = field(Operation, "new");

@@ -143,8 +143,9 @@ an unclosed register list can trigger an error at the next key, `liveins`.
 The record retains that token's location and points back to `registers`.
 Edit failures include the zero-based edit index and the operation and path
 when available.
-An invalid array index reports the zero-based component of the path
-(`pathIndex`) and the array length at that edit (`arraySize`).
+For a missing key, an invalid index or an incompatible parent,
+`pathIndex` identifies the first failing component, starting at zero.
+If the parent is an array, `arraySize` gives its length at that edit.
 For example, an insertion at index 3 into a two-line body leaves a gap
 at index 2.
 When a whole function or field is dropped, `path` still

@@ -190,8 +190,9 @@ void Diagnostic::emit(StringRef Reason) const {
   if (auto *Missing = Record.get("missingOldPath"))
     Out << " missing in old file at " << *Missing;
   if (auto Index = Record.getInteger("pathIndex"))
-    Out << " at path index " << *Index << " (array size "
-        << *Record.getInteger("arraySize") << ')';
+    Out << " at path index " << *Index;
+  if (auto Size = Record.getInteger("arraySize"))
+    Out << " (array size " << *Size << ')';
   if (auto *Rebuilt = Record.get("rebuiltPath"))
     if (*Rebuilt != nullptr && (!Location || *Location != *Rebuilt))
       Out << " rebuilt at " << *Rebuilt;
