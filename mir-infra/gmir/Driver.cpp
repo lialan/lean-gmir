@@ -107,53 +107,70 @@ struct Session {
     bool recorded = opt.replay && fs::exists(opt.out / name);
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
-    for (bool negative : {false, true}) {
-      bool cfg = binding.getArray("blocks");
-      auto claim = binding.getArray("effects") ? effectSource(binding, negative)
-                   : negative && (cfg || binding.getObject("slice") ||
+    bool CFG = binding.getArray("blocks");
+    for (unsigned Attempt = 0; Attempt < (CFG ? 3u : 2u); ++Attempt) {
+      bool Negative = Attempt != 0;
+      bool Cycles = Attempt == 2;
+      auto Claim = binding.getArray("effects") ? effectSource(binding, Negative)
+                   : Negative && (CFG || binding.getObject("slice") ||
                                   binding.getObject("reverseDag"))
-                       ? programRefutation(binding)
-                   : cfg ? controlSource(binding)
-                         : leanSource(binding, negative);
-      if (claim.empty() || (recorded && claim != expected))
+                       ? programRefutation(binding, Cycles)
+                   : CFG ? controlSource(binding)
+                         : leanSource(binding, Negative);
+      if (Claim.empty() || (recorded && Claim != expected))
         continue;
       std::string response;
-      if (!kernel(claim, response)) {
-        Failures.push_back(O{{"refutation", negative}, {"response", response}});
+      if (!kernel(Claim, response)) {
+        Failures.push_back(O{{"refutation", Negative}, {"response", response}});
         continue;
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
       audit();
       Proof.Fields["code"] = opt.replay ? "LEAN_REPLAY_REJECTED" : "LEAN_RESULT";
-      artifact(opt, name, claim);
+      artifact(opt, name, Claim);
       row["claim"] = name;
-      row["digest"] = sha(claim);
+      row["digest"] = sha(Claim);
       if (local) {
         row["scope"] = "ValueSlice";
         row["theorem"] = "verified";
       } else {
         row["scope"] = "Function";
         row["theorem"] = "programVerified";
-        row["basis"] = negative ? "function-refutation" : "function-theorem";
+        row["basis"] = Negative ? "function-refutation" : "function-theorem";
         row["conclusion"] =
-            negative ? "counterexample" : "behavioral_refinement";
+            Negative ? "counterexample" : "behavioral_refinement";
       }
-      if (negative) {
+      if (Negative) {
         auto value =
             StringRef(response).split("WITNESS ").second.split('\n').first;
         auto w = json::parse(value);
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
-        if (cfg || binding.getObject("slice") ||
+        if (CFG || binding.getObject("slice") ||
             binding.getObject("reverseDag")) {
           auto Ends = json::parse(
               StringRef(response).split("ENDS ").second.split('\n').first);
           require(bool(Ends) && arr(*Ends).size() == 2,
                   "missing program endings");
           row["ends"] = O{{"old", arr(*Ends)[0]}, {"new", arr(*Ends)[1]}};
+          if (Cycles) {
+            auto Trace = json::parse(
+                StringRef(response).split("CYCLE ").second.split('\n').first);
+            require(bool(Trace) && arr(*Trace).size() == 2, "missing cycle");
+            O Cyclic;
+            for (unsigned Side = 0; Side < 2; ++Side) {
+              const auto &End = arr(arr(*Trace)[Side]);
+              if (arr(*Ends)[Side] == "diverges") {
+                require(End.size() == 2 && integer(End[1]), "invalid period");
+                Cyclic[Side ? "new" : "old"] =
+                    O{{"lead", End[0]}, {"period", End[1]}};
+              }
+            }
+            row["cycles"] = std::move(Cyclic);
+          }
         }
       }
-      return negative ? "REFUTED" : "PROVED";
+      return Negative ? "REFUTED" : "PROVED";
     }
     Proof.Fields["attempts"] = std::move(Failures);
     Proof.Fields["code"] =

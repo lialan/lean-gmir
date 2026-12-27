@@ -75,6 +75,60 @@ def observed_output(text, side, n):
     return value
 
 
+class NativeLoopMutants(unittest.TestCase):
+    def test_complete_endings(self):
+        before = (PAIR / "before.mir").read_text()
+        after = (PAIR / "after.mir").read_text()
+        targets = {name: mutate(after, edits) for name, (edits, _, _) in MUTANTS.items()}
+        targets["original"] = after
+        # The incrementing counter can outlast the search without repeating.
+        targets["long_run"] = mutate(after, [("G_CONSTANT i32 -1", "G_CONSTANT i32 1")])
+
+        def body(text):
+            return [line.strip() for line in text.split("body:", 1)[1].splitlines()[1:-1] if line.strip()]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "proof"
+            old, new = root / "old.mir", root / "new.mir"
+            old.write_text(fx.module({name: body(before) for name in targets}))
+            new.write_text(fx.module({name: body(text) for name, text in targets.items()}))
+            done = gmir("diff", old, new, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(done.returncode, 4, done.stderr)
+            report = json.loads(done.stdout)
+            self.assertEqual(report["engine"], "llvm-cpp")
+            rows = report["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(targets))
+            self.assertEqual(rows["original"]["status"], "PROVED")
+            self.assertEqual(rows["long_run"]["status"], "UNKNOWN")
+            self.assertNotIn("cycles", rows["long_run"])
+            for name in MUTANTS:
+                row = rows[name]
+                for side in (row, row["reverse"]):
+                    self.assertEqual(side["status"], "REFUTED", name)
+                    self.assertEqual(side["scope"], "Function")
+                    self.assertEqual(side["theorem"], "programVerified")
+                    if name in REFUTED:
+                        self.assertEqual(side["ends"], dict(old="returns", new="returns"))
+                        (a, b), = side["witness"][1]
+                        self.assertNotEqual(a, b)
+            cycle = rows["E"]
+            self.assertEqual(cycle["ends"], dict(old="returns", new="diverges"))
+            self.assertEqual(cycle["reverse"]["ends"], dict(old="diverges", new="returns"))
+            self.assertEqual(cycle["witness"], [[1], [[1], []]])
+            self.assertEqual(cycle["reverse"]["witness"], [[1], [[], [1]]])
+            self.assertEqual(cycle["cycles"], {"new": {"lead": 3, "period": 2}})
+            self.assertEqual(cycle["reverse"]["cycles"], {"old": cycle["cycles"]["new"]})
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            cycle["cycles"]["new"]["period"] = 0
+            (out / "report.json").write_text(json.dumps(report, sort_keys=True, separators=(",", ":")) + "\n")
+            rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("mismatched report.json", rejected.stderr)
+
+
 class LoopMutants(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

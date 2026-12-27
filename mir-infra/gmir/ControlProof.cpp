@@ -46,10 +46,56 @@ void block(raw_ostream &s, const O &b, bool old) {
   s << "⟩";
 }
 } // namespace
+// Close branch conditions over both block definitions and parallel PHI
+// transfers. The kernel checks the slice on every step of a proposed cycle,
+// including the dependencies of any potentially trapping instruction.
+static void emitControlSlice(raw_ostream &OS, const A &Blocks, bool Old) {
+  using Reg = std::pair<unsigned, unsigned>;
+  std::map<Reg, std::vector<Reg>> Dependencies;
+  std::set<Reg> Keep;
+  auto Collect = [&](const A &Body) {
+    for (const auto &Value : Body) {
+      const auto &Inst = arr(Value);
+      Reg Dst{integer(Inst[1]), integer(Inst[2])};
+      for (const auto &Arg : arr(Inst[4])) {
+        const auto &Operand = arr(Arg);
+        if (Operand[0] == "read")
+          Dependencies[Dst].emplace_back(integer(Operand[1]),
+                                         integer(Operand[2]));
+      }
+    }
+  };
+  for (const auto &Value : Blocks) {
+    const auto &B = obj(Value);
+    const auto &Edges = array(B, Old ? "oldEdges" : "newEdges");
+    // A return cannot be on a cycle. Its writeback can alias an entry
+    // register and would pull unrelated accumulators into the slice.
+    if (Edges.empty())
+      continue;
+    if (Edges.size() == 2)
+      Keep.emplace(1, num(B, Old ? "oldCondition" : "newCondition"));
+    Collect(array(B, Old ? "old" : "new"));
+    for (const auto &Edge : Edges)
+      Collect(arr(arr(Edge)[1]));
+  }
+  std::vector<Reg> Work(Keep.begin(), Keep.end());
+  while (!Work.empty()) {
+    Reg Dst = Work.back();
+    Work.pop_back();
+    for (Reg Src : Dependencies[Dst])
+      if (Keep.insert(Src).second)
+        Work.push_back(Src);
+  }
+  OS << "def " << (Old ? "beforeKeep" : "afterKeep")
+     << " : List (Nat × Nat) := [";
+  interleaveComma(
+      Keep, OS, [&](Reg R) { OS << "(" << R.first << "," << R.second << ")"; });
+  OS << "]\n";
+}
 // A failing local rewrite or a failure to match PHIs does not establish
 // a program error. Execute the complete programs including all edge copies.
 // Only a checked clash of actual endings can yield a function refutation.
-std::string programRefutation(const O &binding) {
+std::string programRefutation(const O &Binding, bool Cycles) {
   std::string code;
   raw_string_ostream s(code);
   s << R"(import GMIR
@@ -59,26 +105,26 @@ set_option maxRecDepth 8192
 set_option maxHeartbeats 3000000
 )";
   std::set<std::pair<unsigned, unsigned>> reads;
-  if (auto *blocks = binding.getArray("blocks")) {
+  if (auto *Blocks = Binding.getArray("blocks")) {
     for (bool old : {true, false}) {
       s << "def " << (old ? "beforeP" : "afterP") << " : Program := ⟨[";
-      for (unsigned i = 0; i < blocks->size(); i++) {
-        if (i)
+      for (unsigned I = 0; I < Blocks->size(); ++I) {
+        if (I)
           s << ",";
-        block(s, obj((*blocks)[i]), old);
+        block(s, obj((*Blocks)[I]), old);
       }
       s << "],by decide +kernel⟩\n";
     }
-    for (auto &v : array(obj((*blocks)[0]), "inputs"))
-      reads.emplace(integer(arr(v)[0]), integer(arr(v)[1]));
+    for (auto &Input : array(obj((*Blocks)[0]), "inputs"))
+      reads.emplace(integer(arr(Input)[0]), integer(arr(Input)[1]));
   } else {
-    auto &ps = array(binding, "programs");
-    emitProgram(s, "beforeP", obj(ps[0]));
-    emitProgram(s, "afterP", obj(ps[1]));
-    for (auto &v : array(obj(ps[0]), "insts"))
-      for (auto &a : arr(arr(v)[4]))
-        if (arr(a)[0] == "read" && integer(arr(a)[2]) >= (1u << 20))
-          reads.emplace(integer(arr(a)[1]), integer(arr(a)[2]));
+    auto &Programs = array(Binding, "programs");
+    emitProgram(s, "beforeP", obj(Programs[0]));
+    emitProgram(s, "afterP", obj(Programs[1]));
+    for (auto &Inst : array(obj(Programs[0]), "insts"))
+      for (auto &Arg : arr(arr(Inst)[4]))
+        if (arr(Arg)[0] == "read" && integer(arr(Arg)[2]) >= (1u << 20))
+          reads.emplace(integer(arr(Arg)[1]), integer(arr(Arg)[2]));
   }
   s << "def entry (xs : List Nat) : Regs := entryRegs [";
   unsigned k = 0;
@@ -94,7 +140,61 @@ set_option maxHeartbeats 3000000
   [1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295].flatMap fun n =>
     (List.range (arity+1)).map fun i =>
       (List.range arity).map fun j => if i == j || i == arity then n else 0
-def ending := Ending.stop 32
+)";
+  if (Cycles) {
+    const auto &Blocks = array(Binding, "blocks");
+    emitControlSlice(s, Blocks, true);
+    emitControlSlice(s, Blocks, false);
+    // Materialize a concrete lead and period before kernel reduction. Search
+    // failure or an exhausted trace cannot certify divergence.
+    s << R"(abbrev TraceEnd := Nat × Nat
+def evidence (keep : List (Nat × Nat)) (e : TraceEnd) : Ending :=
+  if e.2 == 0 then .stop 32 else .cycle e.1 e.2 keep
+def detect (p : Program) (z : Regs) (keep : List (Nat × Nat)) : Option TraceEnd := Id.run do
+  let mut seen : List (Nat × Config) := []
+  let mut c := Program.init z
+  for i in [:32] do
+    for (lead, d) in seen do
+      if c.pc == d.pc && keep.all (fun (w,r) => (c.regs w r).same (d.regs w r)) &&
+         p.cycles keep (i-lead) d then
+        return some (lead, i-lead)
+    seen := (i,c) :: seen
+    match p.step c with
+    | .next d => c := d
+    | _ => return some (0,0)
+  return none
+def search (xs : List Nat) : Option (List Nat × TraceEnd × TraceEnd) := do
+  let z := entry xs
+  let a ← detect beforeP z beforeKeep
+  let b ← detect afterP z afterKeep
+  guard (a.2 != 0 || b.2 != 0)
+  guard (beforeP.refutes afterP z (evidence beforeKeep a) (evidence afterKeep b))
+  return (xs,a,b)
+def found : List Nat × TraceEnd × TraceEnd := by_elab
+  let some x := candidates.findSome? search | throwError "no witness"
+  return Lean.toExpr x
+def inputs := found.1
+def oldEnd := evidence beforeKeep found.2.1
+def newEnd := evidence afterKeep found.2.2
+theorem programVerified : ¬beforeP.Refines afterP :=
+  Program.not_refines_of_refutes (z:=entry inputs) (eo:=oldEnd) (en:=newEnd) (by decide +kernel)
+#eval IO.println ("CYCLE " ++ (Lean.toJson found.2).compress)
+def describe (p : Program) (e : Ending) : String × List (Option Nat) :=
+  match p.fate (entry inputs) e with
+  | some (.returns o) => ("returns", o.values.map fun x =>
+    match x.value with
+    | .val v => some v.toNat
+    | .poison => none)
+  | some .undefined => ("undefined", [])
+  | some .diverges => ("diverges", [])
+  | none => ("unresolved", [])
+def left := describe beforeP oldEnd
+def right := describe afterP newEnd
+#eval IO.println ("ENDS " ++ (Lean.toJson (left.1, right.1)).compress)
+#eval IO.println ("WITNESS " ++ (Lean.toJson (inputs, (left.2, right.2))).compress)
+)";
+  } else {
+    s << R"(def ending := Ending.stop 32
 def bad (xs : List Nat) := beforeP.refutes afterP (entry xs) ending ending
 def inputs := (candidates.find? bad).getD []
 theorem programVerified : ¬beforeP.Refines afterP :=
@@ -114,7 +214,9 @@ def observation (p : Program) : List (Option Nat) :=
     | .poison => none
   | _ => []
 #eval IO.println ("WITNESS " ++ (Lean.toJson (inputs, (observation beforeP).zip (observation afterP))).compress)
-open Lean
+)";
+  }
+  s << R"(open Lean
 run_cmd do
   for ax in (← collectAxioms ``programVerified) do
     unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
