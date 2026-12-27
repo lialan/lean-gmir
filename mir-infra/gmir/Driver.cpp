@@ -101,11 +101,12 @@ struct Session {
         recorded ? readFile((opt.out / name).native()) : std::string();
     for (bool negative : {false, true}) {
       bool cfg = binding.getArray("blocks");
-      auto claim = negative && (cfg || binding.getObject("slice"))
+      auto claim = binding.getArray("effects") ? effectSource(binding, negative)
+                   : negative && (cfg || binding.getObject("slice"))
                        ? programRefutation(binding)
                    : cfg ? controlSource(binding)
                          : leanSource(binding, negative);
-      if (recorded && claim != expected)
+      if (claim.empty() || (recorded && claim != expected))
         continue;
       std::string response;
       if (!kernel(claim, response))
@@ -211,35 +212,61 @@ struct Session {
       std::string status = kind;
       if (o.diffOnly)
         status = "GMIR_CHANGE";
-      else if (kind == "Control") {
+      else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
         if (!needsModel)
           bindModel();
         needsModel = true;
         auto &b = obj(binding);
         status = prove(b, row, i);
         row["semanticKey"] = sha(bytes(binding));
-        row["composition"] = "block-lockstep";
-        row["blocks"] = array(b, "blocks").size();
+        if (kind == "Control") {
+          row["composition"] = "block-lockstep";
+          row["blocks"] = array(b, "blocks").size();
+        } else if (kind == "Memory") {
+          row["composition"] = "sequential-memory";
+          row["memory"] = field(b, "memory");
+          if (status == "REFUTED")
+            row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
+        } else {
+          row["composition"] = "choice-lockstep";
+          row["coverage"] = "partial";
+          row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
+        }
         if (!flag(obj(req), "forward")) {
           O reverse = b;
-          std::swap(reverse["oldConst"], reverse["newConst"]);
-          for (auto &v : *reverse.getArray("blocks")) {
-            auto &block = *v.getAsObject();
-            for (auto key : {"inputs", "carry", "outputs"})
-              for (auto &rel : *block.getArray(key)) {
-                auto &q = *rel.getAsArray();
-                std::swap(q[1], q[2]);
-              }
-            for (auto suffix : {"", "Edges", "Condition"})
-              std::swap(block[std::string("old") + suffix],
-                        block[std::string("new") + suffix]);
-            auto &d = object(block, "dag");
-            A roots;
-            for (auto &pair : array(d, "outputs"))
-              roots.push_back(A{arr(pair)[1], arr(pair)[0]});
-            auto dag =
-                Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
-            block["dag"] = std::move(dag);
+          if (kind != "Control") {
+            auto &e = *reverse.getArray("effects");
+            std::swap(e[0], e[1]);
+            if (kind == "Choice") {
+              auto &c = *reverse.getArray("cuts");
+              std::swap(c[0], c[1]);
+              auto &d = object(b, "dag");
+              A roots;
+              for (auto &pair : array(d, "outputs"))
+                roots.push_back(A{arr(pair)[1], arr(pair)[0]});
+              reverse["dag"] =
+                  Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
+            }
+          } else {
+            std::swap(reverse["oldConst"], reverse["newConst"]);
+            for (auto &v : *reverse.getArray("blocks")) {
+              auto &block = *v.getAsObject();
+              for (auto key : {"inputs", "carry", "outputs"})
+                for (auto &rel : *block.getArray(key)) {
+                  auto &q = *rel.getAsArray();
+                  std::swap(q[1], q[2]);
+                }
+              for (auto suffix : {"", "Edges", "Condition"})
+                std::swap(block[std::string("old") + suffix],
+                          block[std::string("new") + suffix]);
+              auto &d = object(block, "dag");
+              A roots;
+              for (auto &pair : array(d, "outputs"))
+                roots.push_back(A{arr(pair)[1], arr(pair)[0]});
+              auto dag =
+                  Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
+              block["dag"] = std::move(dag);
+            }
           }
           O rev{{"direction", "old_refines_new"}};
           auto back = prove(reverse, rev, i, true);
@@ -268,40 +295,6 @@ struct Session {
         row["semanticKey"] = sha(
             bytes(A{field(b, "profile"), field(b, "entry"), field(b, "exit"),
                     field(b, "direction"), field(b, "dag")}));
-        A results;
-        for (auto &v : array(b, "regions")) {
-          auto &local = obj(v);
-          O item{{"id", num(local, "region")}, {"status", "UNSUPPORTED"}};
-          if (auto *d = local.get("dag")) {
-            auto statement = bytes(*d);
-            bool sameRule = *d == field(b, "dag") || b.getObject("slice");
-            if (sameRule && status == "PROVED") {
-              item["status"] = "REGION_PROVED";
-              item["claim"] = field(row, "claim");
-            } else if (sameRule && !b.getObject("slice") &&
-                       status == "REFUTED") {
-              item["status"] = "REGION_REFUTED";
-              item["claim"] = field(row, "claim");
-              item["witness"] = field(row, "witness");
-            } else if (array(obj(*d), "nodes").size() <= 64) {
-              auto [it, fresh] = localClaims.try_emplace(statement);
-              if (fresh) {
-                auto &answer = it->second;
-                auto verdict = prove(local, answer, i, false, true);
-                answer["status"] =
-                    verdict == "UNKNOWN" ? verdict : "REGION_" + verdict;
-              }
-              item = it->second;
-              item["id"] = num(local, "region");
-            } else {
-              item["status"] = "UNKNOWN";
-              item["reason"] = "local DAG limit";
-            }
-            item["statementKey"] = sha(statement);
-          }
-          results.push_back(std::move(item));
-        }
-        row["regions"] = std::move(results);
         if (!flag(obj(req), "forward")) {
           auto &dag = object(b, "dag");
           A roots;
@@ -351,6 +344,60 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
+      if (!o.diffOnly && obj(binding).getArray("regions")) {
+        auto &b = obj(binding);
+        auto forward = row.getString("forwardStatus").value_or(status);
+        A results;
+        std::set<std::string> distinct;
+        for (auto &v : array(b, "regions")) {
+          auto &local = obj(v);
+          O item{{"id", num(local, "region")}, {"status", "UNSUPPORTED"}};
+          if (auto *d = local.get("dag")) {
+            auto statement = bytes(*d);
+            distinct.insert(statement);
+            bool sameRule = (kind == "Rule" &&
+                             (*d == field(b, "dag") || b.getObject("slice"))) ||
+                            (kind == "Choice" && *d == field(b, "dag"));
+            if (sameRule && forward == "PROVED") {
+              item["status"] = "REGION_PROVED";
+              item["claim"] = field(row, "claim");
+            } else if (sameRule && !b.getObject("slice") &&
+                       forward == "REFUTED") {
+              item["status"] = "REGION_REFUTED";
+              item["claim"] = field(row, "claim");
+              item["witness"] = field(row, "witness");
+            } else if (kind != "UNKNOWN" &&
+                       array(obj(*d), "nodes").size() <= 64) {
+              auto [it, fresh] = localClaims.try_emplace(statement);
+              if (fresh) {
+                auto &answer = it->second;
+                auto verdict = prove(local, answer, i, false, true);
+                answer["status"] =
+                    verdict == "UNKNOWN" ? verdict : "REGION_" + verdict;
+              }
+              item = it->second;
+              item["id"] = num(local, "region");
+            } else {
+              item["status"] = "UNKNOWN";
+              item["reason"] = "local DAG limit";
+            }
+            item["statementKey"] = sha(statement);
+          }
+          if (kind == "UNKNOWN") {
+            item["status"] = "UNKNOWN";
+            item["reason"] = str(b, "reason");
+          }
+          item["scope"] = "ValueSlice";
+          auto &members = object(local, "members");
+          item["oldOps"] = array(members, "old").size();
+          item["newOps"] = array(members, "new").size();
+          item["instanceKey"] =
+              sha(bytes(A{field(row, "binding"), field(local, "region")}));
+          results.push_back(std::move(item));
+        }
+        row["uniqueGoals"] = distinct.size();
+        row["regions"] = std::move(results);
+      }
       row["status"] = status;
       functions[fn] = std::move(row);
       counts[status] = counts.getInteger(status).value_or(0) + 1;

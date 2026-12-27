@@ -10,8 +10,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
     unsigned w;
-    require(!StringRef(str(o, "llt")).drop_front().getAsInteger(10, w),
-            "register width");
+    if (str(o, "llt") == "p1")
+      w = 64;
+    else
+      require(!StringRef(str(o, "llt")).drop_front().getAsInteger(10, w),
+              "register width");
     width.emplace(num(o, "vreg"), w);
   }
   A insts, observations;
@@ -37,6 +40,12 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
+    if (g.nodes[i].op == "G_STORE") {
+      unsigned v = num(d, "vreg"), p = num(obj(ops[1]), "vreg");
+      insts.push_back(A{i, width.at(v), reg.at(v), "G_STORE", reg.at(p),
+                        str(obj(array(mi, "memory")[0]), "align")});
+      continue;
+    }
     if (g.nodes[i].op == "G_UNMERGE_VALUES") {
       auto src = num(obj(ops[2]), "vreg");
       for (unsigned slot = 0; slot < 2; slot++) {

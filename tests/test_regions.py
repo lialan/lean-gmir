@@ -80,10 +80,10 @@ class NativeBatch(unittest.TestCase):
         corpus = cases()
         proved = """and_zero_forward chain_i16 chain_n10 chain_n100 chain_n10_i32 chain_n10_permuted
                     chain_n10_s32 chain_n10_shift20000 changed_48 count_mask diamond distinct_32 drop_nuw
-                    drop_samesign dup_input reorder_first reorder_second same_256 suffix_mask swapped_outputs_same
+                    drop_samesign dup_input nondeterministic_value reorder_first reorder_second same_256 suffix_mask swapped_outputs_same
                     two_adjacent two_consumers_ok two_independent two_sequential virtual_output""".split()
         refuted = """add_nuw add_samesign and_zero_exchanged chain_n100_mask14 count_mask_bad_backedge
-                     diamond_swapped multi_result_wrong_slot same_name_different_source swapped_outputs_crossed
+                     diamond_swapped extra_store multi_result_wrong_slot same_name_different_source swapped_outputs_crossed
                      two_consumers_wrong""".split()
         gaps = "irreducible_loop no_observation unknown_implicit_write volatile_op volatile_same".split()
         limits = ["changed_70", "seventeen_live_ins"]
@@ -103,6 +103,12 @@ class NativeBatch(unittest.TestCase):
             rows = result["functions"]
             self.assertEqual(result["unchangedFunctions"], ["unchanged"])
             self.assertEqual(set(rows), set(corpus) - {"unchanged"})
+            self.assertEqual(set(rows), set(expected))
+            store = rows["extra_store"]
+            self.assertEqual(store["memory"]["model"], "sequential")
+            self.assertEqual(store["ends"], {"old": "returns", "new": "returns"})
+            self.assertIn([[0, 4096], [0, 1]], store["witness"][1])
+            self.assertEqual(rows["nondeterministic_value"]["composition"], "choice-lockstep")
             for name, status in expected.items():
                 row = rows[name]
                 self.assertEqual(row["status"], status, name)
@@ -114,6 +120,13 @@ class NativeBatch(unittest.TestCase):
                         self.assertTrue(row["witness"])
                 else:
                     self.assertTrue(row["reason"])
+            for name in proved + ["extra_store"]:
+                self.assertTrue(rows[name]["regions"], name)
+                for r in rows[name]["regions"]:
+                    self.assertEqual(r["status"], "REGION_PROVED", (name, r))
+            for name in limits:
+                limit, = rows[name]["regions"]
+                self.assertEqual(limit["status"], "UNKNOWN")
             for name, count, distinct in (("same_256", 256, 1), ("distinct_32", 32, 32),
                                            ("changed_48", 1, 1), ("swapped_outputs_crossed", 1, 1)):
                 regions = rows[name]["regions"]

@@ -63,5 +63,6 @@ struct Canonical {
   }
 };
 A projectRegions(const Graph &old, const Graph &now, const O &plan,
-                 const A &origins, const A &nodes);
+                 const A &origins, const A &nodes, bool adjust);
+A controlRegions(const Graph &, const Graph &, const O &);
 } // namespace mir

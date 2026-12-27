@@ -7,7 +7,13 @@ namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
-  bool gpu = false, epilog = false;
+  bool gpu = false, epilog = false, choice = false, memory = false;
+  static bool pairReg(StringRef name) {
+    auto [lo, hi] = name.split('_');
+    unsigned a, b;
+    return vgpr(lo) && vgpr(hi) && !lo.drop_front(4).getAsInteger(10, a) &&
+           !hi.drop_front(4).getAsInteger(10, b) && b == a + 1;
+  }
   static bool vgpr(StringRef name) {
     unsigned index;
     return name.consume_front("VGPR") && !name.empty() &&
@@ -17,7 +23,8 @@ struct Scalar {
   static unsigned regWidth(StringRef reg) {
     if (reg.ends_with("_LO16"))
       return 16;
-    return reg.starts_with("X") || reg == "SGPR0_SGPR1" ? 64 : 32;
+    return reg.starts_with("X") || reg == "SGPR0_SGPR1" || pairReg(reg) ? 64
+                                                                        : 32;
   }
   A inputs, nodes, origins;
   std::map<std::string, unsigned> ports;
@@ -28,7 +35,8 @@ struct Scalar {
   }
   bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
-    if (!flag(f, "ssa") || array(f, "blocks").size() != 1 || !g.gaps.empty())
+    if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
+        (!g.gaps.empty() && !choice && !memory))
       return fail("requires single-block effect-free SSA");
     auto &block = obj(array(f, "blocks")[0]);
     if (flag(block, "eh") || !array(block, "succ").empty() ||
@@ -57,12 +65,25 @@ struct Scalar {
     // VGPR. Derive the observed view from the actual physical COPY reads.
     if (gpu) {
       std::map<std::string, std::string> views;
+      std::set<std::string> joined;
       for (unsigned i = 0; i < g.nodes.size(); i++) {
         auto &ops = array(g.mi(i), "operands");
         if (g.nodes[i].op != "COPY" || ops.size() != 2 ||
             !obj(ops[1]).get("phys"))
           continue;
         auto name = str(obj(ops[1]), "phys");
+        if (memory && pairReg(name)) {
+          auto [lo, hi] = StringRef(name).split('_');
+          if (!live.count(lo.str()) || !live.count(hi.str()))
+            return fail("unbound pointer");
+          for (auto part : {lo, hi}) {
+            auto [it, ok] = views.emplace(part.str(), name);
+            if (!ok && it->second != name)
+              return fail("aliased pointer");
+          }
+          joined.insert(name);
+          continue;
+        }
         StringRef parent(name);
         parent.consume_back("_LO16");
         if (!live.count(parent.str()))
@@ -71,6 +92,8 @@ struct Scalar {
         if (!fresh && it->second != name)
           return fail("overlapping VGPR views");
       }
+      if (joined.size() > 1)
+        return fail("multiple pointer inputs");
       for (auto &[parent, view] : views) {
         live.erase(parent);
         live.insert(view);
@@ -86,11 +109,19 @@ struct Scalar {
     if (ports.size() != live.size())
       return fail("input arity");
     std::map<unsigned, unsigned> width;
+    std::set<unsigned> pointers;
     std::map<unsigned, V> values;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
       unsigned w;
+      if (memory && l == "p1" && field(o, "class") == V(nullptr) &&
+          field(o, "bank") == V(nullptr)) {
+        auto r = num(o, "vreg");
+        pointers.insert(r);
+        width[r] = 64;
+        continue;
+      }
       if (!l || !(l->consume_front("i") || l->consume_front("s")) ||
           l->getAsInteger(10, w) || !w || w > 128 ||
           field(o, "class") != V(nullptr) || field(o, "bank") != V(nullptr))
@@ -108,14 +139,25 @@ struct Scalar {
       bool end = gpu && n.op == "S_ENDPGM";
       bool last = (!gpu || end) && i + 1 == g.nodes.size();
       auto op = scalarOp(g, i);
-      if (n.uncertain || op.empty() || num(mi, "mmoCount") ||
-          flag(mi, "branch") || flag(mi, "return") != last ||
-          flag(mi, "terminator") != last || flag(mi, "barrier") != last)
+      bool pick = choice && n.op == "G_IMPLICIT_DEF";
+      bool store = memory && n.op == "G_STORE";
+      if ((pick || store) &&
+          (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
+           flag(mi, "debug") || flag(mi, "load") ||
+           flag(mi, "store") != store || flag(mi, "call") ||
+           flag(mi, "sideEffects") || flag(mi, "convergent") ||
+           flag(mi, "mayRaiseFPException")))
+        return fail("unexpected effect");
+      if ((n.uncertain && !pick && !store) || op.empty() ||
+          num(mi, "mmoCount") != unsigned(store) || flag(mi, "branch") ||
+          flag(mi, "return") != last || flag(mi, "terminator") != last ||
+          flag(mi, "barrier") != last)
         return fail("effects or flags");
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
         if (o.get("def")) {
-          if (flag(o, "def") != ((j == 0 || (split && j == 1)) && !last) ||
+          if (flag(o, "def") !=
+                  ((j == 0 || (split && j == 1)) && !last && !store) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
@@ -127,6 +169,40 @@ struct Scalar {
         } else if (num(o, "targetFlags") ||
                    (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
           return fail("non-register");
+      }
+      if (pick) {
+        if (a.size() != 1 || !obj(a[0]).get("vreg") || !writes.empty())
+          return fail("choice role");
+        unsigned d = num(obj(a[0]), "vreg"), uses = 0;
+        for (unsigned k = 0; k < g.nodes.size(); ++k)
+          for (auto &arg : array(g.mi(k), "operands"))
+            if (obj(arg).getInteger("vreg") == d && !flag(obj(arg), "def"))
+              ++uses;
+        if (!width[d] || values.count(d) || uses != 1)
+          return fail("choice use count");
+        values.emplace(d, A{"pick", i, width[d]});
+        source.push_back(A{i, d, values.at(d)});
+        continue;
+      }
+      if (store) {
+        if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
+            !writes.empty() || array(mi, "memory").size() != 1)
+          return fail("store role");
+        unsigned v = num(obj(a[0]), "vreg"), ptr = num(obj(a[1]), "vreg");
+        auto &m = obj(array(mi, "memory")[0]);
+        unsigned align;
+        if (!values.count(v) || !values.count(ptr) || !pointers.count(ptr) ||
+            pointers.count(v) || width[v] % 8 || width[v] > 64 ||
+            num(m, "addressSpace") != 1 || num(m, "flags") != 2 ||
+            num(m, "success") || num(m, "failure") || !flag(m, "precise") ||
+            flag(m, "scalable") || field(m, "object") != V(nullptr) ||
+            str(m, "offset") != "0" ||
+            str(m, "bytes") != std::to_string(width[v] / 8) ||
+            StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
+            (align & (align - 1)))
+          return fail("unsupported store");
+        source.push_back(A{i, "store", v, ptr});
+        continue;
       }
       if (end) {
         if (!last || a.size() < 2 || a.size() > 5 ||
@@ -203,6 +279,19 @@ struct Scalar {
       unsigned d = num(dst, "vreg"), w = width[d];
       if (!w || values.count(d))
         return fail("bad definition");
+      if (memory) {
+        if (split || merge || end)
+          return fail("memory operands");
+        if (pointers.count(d) &&
+            (n.op != "COPY" || !x.get("phys") || !pairReg(str(x, "phys"))))
+          return fail("pointer producer");
+        for (unsigned k = 1; k < a.size(); ++k)
+          if ((obj(a[k]).get("vreg") &&
+               pointers.count(num(obj(a[k]), "vreg"))) ||
+              (obj(a[k]).get("phys") &&
+               pairReg(str(obj(a[k]), "phys")) != bool(pointers.count(d))))
+            return fail("pointer use");
+      }
       V ref(nullptr);
       if (split || merge) {
         if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
@@ -347,12 +436,22 @@ V bindGMIR(const Pair &p, const O &analysis) {
   Graph old(p.old), now(p.now);
   if (gpu && array(f, "blocks").size() > 1) {
     auto binding = controlBinding(old, now, analysis);
-    return binding.getAsObject() ? std::move(binding)
-                                 : gap("unsupported control or effect");
+    if (!binding.getAsObject())
+      return gap("unsupported control or effect");
+    (*binding.getAsObject())["regions"] = controlRegions(old, now, analysis);
+    return binding;
   }
-  if (!array(analysis, "gaps").empty())
-    return gap("incomplete coverage");
   Scalar s;
+  if (gpu)
+    for (auto *g : {&old, &now})
+      for (auto &n : g->nodes) {
+        s.choice |= n.op == "G_IMPLICIT_DEF";
+        s.memory |= n.op == "G_STORE";
+      }
+  if (s.choice && s.memory)
+    return gap("mixed effects");
+  if (!s.choice && !s.memory && !array(analysis, "gaps").empty())
+    return gap("incomplete coverage");
   s.gpu = gpu;
   s.epilog = epilog;
   A x, y;
@@ -364,12 +463,30 @@ V bindGMIR(const Pair &p, const O &analysis) {
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
-  auto locals = projectRegions(old, now, analysis, s.origins, s.nodes);
+  if (s.choice || s.memory) {
+    if (x.size() != 1 || left != "VGPR0" || inputs.size() > 4 ||
+        old.nodes.size() > 128 || now.nodes.size() > 128)
+      return gap("effect profile");
+    A streams{program(old, s.ports, left), program(now, s.ports, right)};
+    auto binding =
+        effectBinding(s.choice, streams, inputs, s.inputs, s.origins, s.nodes);
+    if (!binding.getAsObject())
+      return gap("unresolved effect");
+    auto records = projectRegions(old, now, analysis, s.origins, s.nodes, true);
+    A slices;
+    for (auto &v : records)
+      if (obj(v).getObject("dag"))
+        slices.push_back(std::move(v));
+    (*binding.getAsObject())["regions"] = std::move(slices);
+    return binding;
+  }
   Canonical encoder{s.nodes};
   A roots;
   for (unsigned i = 0; i < x.size(); i++)
     roots.push_back(A{x[i], y[i]});
   auto dag = encoder.dag(s.inputs, roots);
+  auto locals = projectRegions(old, now, analysis, s.origins, s.nodes,
+                               array(obj(dag), "nodes").size() <= 64);
   auto budget = [&](StringRef why) -> V {
     return O{{"kind", "UNKNOWN"},  {"reason", why.str()},
              {"entry", A(inputs)}, {"exit", left},
