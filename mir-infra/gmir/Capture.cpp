@@ -97,6 +97,15 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
       require(file && !run && value == pass,
               "single matching machine pass required");
       run = true;
+    } else if (k == "-amdgpupostlegalizercombiner-only-enable-rule") {
+      // TableGen's string matcher is debug-only. The fixed LLVM pin maps
+      // this AMDGPU postlegalizer rule to 361. Keep the name in the request
+      // and the translated argv in NativeRun so both are checked on replay.
+      require(pass == "amdgpu-postlegalizer-combiner" &&
+                  value == "simplify_demanded_bits",
+              "unsupported combiner rule");
+      args.push_back("-amdgpupostlegalizercombiner-only-enable-rule=361");
+      continue;
     } else {
       static const std::set<std::string> allowed = {
           "-mtriple",

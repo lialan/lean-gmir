@@ -154,7 +154,8 @@ C++ projector, Lean installation and built libraries are trusted inputs.
 Hashes bind the evidence to those inputs and do not authenticate its author.
 
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
-gfx1250 fallthrough with up to four consecutive VGPR outputs, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
+gfx1250 fallthrough or S_ENDPGM with up to four consecutive VGPR outputs
+or ordered virtual observations, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
 renders the actual instruction lists separately from the expression DAG.
 Lean checks their link with `regionRule` and proves `Program.Refines` or its
 negation. For one closed interior rewrite, the projection can compose a long
@@ -164,14 +165,35 @@ instructions the renderer breaks the common parts into blocks of at most
 and time limits still apply. The test suite exercises the 5,000-step
 chain in each half. The optional 50,000-step stress case exceeds the limit.
 
+The matcher can synchronize repeated consumers along a verified def-use
+chain. A sequence of up to 512 closed cuts uses one local theorem per
+distinct statement and a balanced tree of Lean composition proofs. The
+binding records the exact renamed program, cuts, retained constants and
+killed registers. The program theorem checks every context and boundary.
+For smaller graphs the projector can release masks or conflicting input
+correspondences, then recompute ports and components. The structural cuts
+stay visible in machine.json. The binding records the resulting proof cuts,
+their members and exits.
+
 Local statements carry at most four inputs and four outputs. Identical
 statements in one job reuse a checked claim by full canonical comparison.
 A local counterexample is reported separately. The function verdict
 requires an independent program theorem, including for a refutation.
-A bounded gfx1250 SGPR profile also handles explicit branches,
+A bounded gfx1250 SGPR or VGPR profile also handles explicit branches,
 parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
 cover all instructions and edges independently of candidate matching.
 Failure to prove a local rewrite cannot refute a whole program.
+
+Integer lowering preserves modeled overflow and comparison flags through
+explicit poison guards. An aligned single-use G_IMPLICIT_DEF can use
+ChoiceProgram with a deterministic prefix, a fresh choice and a common
+suffix. The value is never treated as a shared deterministic constant.
+For a plain, aligned gfx1250 global store using a p1 register pair, the
+driver can refute refinement with MemoryProgram. It uses sequential memory
+with no interference and observes the returned registers and memory. The
+witness records its entry values, probes and resulting bytes. This path
+can return UNKNOWN when the bounded witness does not distinguish the sides.
+It cannot conclude equivalence from a failed search.
 
 The scalar profiles are deliberately bounded. General memory, vector,
 floating point, arbitrary flags, register aliases, changed control flow,
@@ -214,3 +236,26 @@ The workflow script selects the migrated original tests. The broader
 legacy test suite also examines historical Python objects and files.
 For those tests use the paired setting explicitly and a compatible llc.
 A successful native workflow run does not imply legacy suite parity.
+
+### Comparing with the historical baseline
+
+The native NativeBatch tests use the complete input set built by
+tests/test_regions.py and require strict replay. Run the frozen LLVM
+census separately with a fresh output directory.
+
+```sh
+python3 mir-infra/tests/census.py .build/native-census --historical "$CONTROL_MIR"
+python3 mir-infra/tests/census.py .build/native-proofs --historical "$CONTROL_MIR" --proof
+```
+
+The default census mode executes public pass capture and strict structural
+replay for the files named by the frozen importer selection. It inventories
+bindings without running Lean. The proof mode also checks the generated
+claims and replays them. The selected functions are a historical importer
+coverage set. Their membership alone says nothing about provability.
+
+The pinned tree lacks shl_and_positive_control. CONTROL_MIR is the
+[historical LLVM input](https://github.com/llvm/llvm-project/blob/1d35b66c0787bd424819a5f2bbb00eb9ab7d149a/llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir).
+Its digest must match tests/gmir/fixtures/pr-241191/fix.json. Only the
+missing control uses that input. The compiler stays pinned. Omit the option
+to test the pin alone and report any missing historical names as errors.

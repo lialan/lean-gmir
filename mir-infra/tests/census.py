@@ -1,0 +1,95 @@
+"""Run the public native backend on all files in the frozen LLVM census.
+
+The historical 'supported' column selected inputs for an old scalar importer.
+This harness reports what the current executable actually covers, separately
+from the historical selection. A successful import alone is not a proof.
+"""
+import argparse
+import collections
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+CENSUS = ROOT / "tests/gmir/fixtures/24.0.0git/census.json"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--proof", action="store_true")
+    parser.add_argument("--llvm", type=Path, default=ROOT / ".build/llvm/src")
+    parser.add_argument("--historical", type=Path, help="LLVM PR 241191 fix input with the missing control")
+    args = parser.parse_args()
+    cases = collections.defaultdict(set)
+    for row in json.loads(CENSUS.read_text())["supported"]:
+        cases[row["file"]].add(row["function"])
+    # The LLVM release build accepts numeric rule IDs only. Verify that
+    # the generated table agrees with the driver's pin before any capture.
+    table = ROOT / ".build/llvm/out/lib/Target/AMDGPU/AMDGPUGenPostLegalizeGICombiner.inc"
+    if "Combiner Rule #361: simplify_demanded_bits;" not in table.read_text():
+        raise ValueError("different combiner rule numbering")
+    args.output.mkdir(parents=True)
+    gmir = ROOT / ".lake/build/bin/gmir"
+    env = dict(os.environ, GMIR_MIR_ENGINE="native", LLC=str(ROOT / ".build/mir/mir-llc"))
+    rows = []
+    errors = []
+    jobs = [(path, names.copy(), args.llvm / path, "pin") for path, names in sorted(cases.items())]
+    if args.historical:
+        meta = json.loads((ROOT / "tests/gmir/fixtures/pr-241191/fix.json").read_text())
+        if hashlib.sha256(args.historical.read_bytes()).hexdigest() != meta["files"]["input.mir"]:
+            raise ValueError("wrong historical MIR")
+        control = "shl_and_positive_control"
+        (source, selected, _, _), = [job for job in jobs if control in job[1]]
+        selected.remove(control)
+        jobs.append((source, {control}, args.historical.resolve(), meta["inputRevision"]))
+    for path, names, src, rev in jobs:
+        out = args.output / (src.stem if rev == "pin" else "historical")
+
+        def call(*argv):
+            return subprocess.run([gmir, *argv], env=env, cwd=ROOT, text=True,
+                                  capture_output=True, timeout=2400)
+        run = call("pass", src, "--forward", "--output", out, *([] if args.proof else ["--diff-only"]))
+        if run.returncode not in (0, 4):
+            errors.append([path, run.returncode, run.stderr[-500:]])
+            continue
+        doc = json.loads(run.stdout)
+        if doc["engine"] != "llvm-cpp":
+            raise RuntimeError("backend selection")
+        check = call("replay", "--strict", "--evidence", out)
+        if check.returncode or json.loads(check.stdout)["status"] != "ACCEPTED":
+            errors.append([path, "replay", check.stderr[-500:]])
+            continue
+        seen = set()
+        for job in doc["runs"]:
+            folder = out / job.get("directory", "")
+            request = json.loads((folder / "request.json").read_text())
+            if "combiner" not in request["pass"]:
+                continue
+            for fn, record in job["functions"].items():
+                if fn not in names:
+                    continue
+                seen.add(fn)
+                binding = json.loads((folder / f"binding-{record['index']}.json").read_text())
+                rows.append(dict(file=path, source=rev, function=fn, status=record["status"],
+                                 directory=str(folder.relative_to(args.output)), index=record["index"],
+                                 kind=binding["kind"], reason=record.get("reason", binding.get("reason"))))
+            # The original census used the first combiner RUN of each file.
+            break
+        if names != seen:
+            errors.append([path, "missing changes", sorted(names - seen)])
+        print(src.stem, len(seen), "/", len(names), flush=True)
+    summary = dict(selected=sum(map(len, cases.values())), files=len(cases),
+                   status=collections.Counter(r["status"] for r in rows),
+                   bindings=collections.Counter(r["kind"] for r in rows))
+    (args.output / "summary.json").write_text(json.dumps(
+        dict(summary=summary, errors=errors, rows=rows), indent=2) + "\n")
+    print(summary, errors)
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
