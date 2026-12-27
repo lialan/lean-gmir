@@ -234,7 +234,7 @@ class Native(unittest.TestCase):
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v3")
+        self.assertEqual(facts["format"], "MachineSnapshot/v4")
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]
@@ -248,6 +248,36 @@ class Native(unittest.TestCase):
         reseal(path, events)
         run("mir", "info", path, ok=False)
         facts["format"] = "MachineSnapshot/v1"
+        reseal(path, events)
+        run("mir", "info", path)
+
+    def test_workitem_preload(self):
+        path = self.capture("preload", """--- |
+  target triple = "amdgpu6.00"
+  define void @test() { ret void }
+...
+---
+name: test
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr31
+    %0:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.x)
+    $vgpr1 = COPY %0(i32)
+    SI_RETURN implicit $vgpr1
+...
+""")
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        gpu = facts["amdgpu"]
+        self.assertEqual(gpu["workitemX"], {"reg": "VGPR31", "max": 1023, "mask": 1023})
+        del gpu["workitemX"]["mask"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        del gpu["workitemX"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v3"
         reseal(path, events)
         run("mir", "info", path)
 

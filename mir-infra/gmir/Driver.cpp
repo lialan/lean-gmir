@@ -396,7 +396,7 @@ struct Session {
             reverse["dag"] = O(*Back);
             reverse["reverseDag"] = O(dag);
           }
-          for (const auto *Key : {"wave", "ldsSize"})
+          for (const auto *Key : {"wave", "ldsSize", "workitemX"})
             if (const auto *Context = b.get(Key))
               reverse[Key] = *Context;
           auto &programs = array(b, "programs");
@@ -441,8 +441,9 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
-      if (const auto *Size = obj(binding).get("ldsSize"))
-        row["ldsSize"] = *Size;
+      for (const auto *Key : {"ldsSize", "workitemX"})
+        if (const auto *Context = obj(binding).get(Key))
+          row[Key] = *Context;
       if (const auto *Wave = obj(binding).getObject("wave")) {
         row["wave"] = O(*Wave);
         if (status == "REFUTED")

@@ -203,6 +203,17 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       continue;
     }
     if (g.nodes[i].op == "G_INTRINSIC") {
+      if (obj(ops[1]).getString("intrinsic") == "llvm.amdgcn.workitem.id.x") {
+        const auto &X = object(object(g.facts, "amdgpu"), "workitemX");
+        unsigned Input = first + entry.at(str(X, "reg"));
+        unsigned Temp = insts.size();
+        insts.push_back(A{i, 32, Temp, "COPY", A{V(A{"read", 32, Input})}});
+        reg.emplace(Reg, Temp + 1);
+        insts.push_back(
+            A{i, 32, Temp + 1, "G_AND",
+              A{A{"read", 32, Temp}, A{"lit", 32, utohexstr(num(X, "mask"))}}});
+        continue;
+      }
       require(obj(ops[1]).getString("intrinsic") ==
                   "llvm.amdgcn.groupstaticsize",
               "unbound context read");

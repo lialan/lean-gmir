@@ -659,6 +659,10 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
           integer(W) == 64 ? 4096 + Slot * 4 : (Slot % 2 ? 0 : 4096 + Slot * 2);
     } else if (Flat)
       Value = Slot ? 0 : 4096;
+    // Use the high end of the packed field to exercise its top bit.
+    if (const auto *X = Binding.getObject("workitemX"))
+      if (Slot == num(*X, "input"))
+        Value = num(*X, "max");
     S << "(" << W << "," << first + Slot << "," << Value << ")";
     ++Slot;
   }
@@ -787,11 +791,14 @@ std::string effectSource(const O &b, bool negative) {
     if (const auto *Wave = b.getObject("wave"))
       emitWaveProof(s, *Wave, true);
   }
+  unsigned Expansions = emitExpansions(s, b, array(b, "effects"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
     << (negative
             ? (b.get("separateReads") ? "``targetEnding" : "``returnsNormally")
-            : "``verified")
-    << R"(] do
+            : "``verified");
+  for (unsigned I = 0; I < Expansions; ++I)
+    s << ", ``expansion" << I;
+  s << R"(] do
     for ax in (← collectAxioms theoremName) do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "unexpected axiom {ax}"

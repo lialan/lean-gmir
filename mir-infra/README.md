@@ -88,11 +88,12 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v3`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v4`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
-  intrinsic IDs and base names, and AMDGPU wave size and LDS context.
-  Structural tools still read v1 and v2 snapshots. Strict replay requires
+  intrinsic IDs and base names, AMDGPU wave size, LDS context and the
+  workitem X preload register, mask and maximum ID when available.
+  Structural tools still read v1 through v3 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * `MachineReport/v1` binds each complete side by digest. Its
@@ -200,6 +201,12 @@ An inactive, absent or nonuniform selection is unavailable on both sides.
 A refutation must exhibit an available selection. Static LDS reads require
 matching subtarget and machine function context with an immediate size
 and no unresolved local allocation.
+
+A packed AMDGPU workitem X read uses the same entry word as an explicit
+COPY of its preload register. Both snapshots must provide the same context,
+a full live-in VGPR31 or VGPR0, mask 1023 and maximum ID 1023. The proof
+extracts the low ten bits in both the rule and the instruction stream.
+This profile supports scalar returns and a single terminal store.
 
 For plain AMDGPU global loads from p1 entry pointers, the memory proof
 checks an identical ordered prefix of accesses on both sides. Each access

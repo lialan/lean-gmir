@@ -576,6 +576,62 @@ class NativeBatch(unittest.TestCase):
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertNotEqual(replay.returncode, 0)
 
+    def test_workitem_x(self):
+        live = "liveins: $vgpr31"
+        read = "%3:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.workitem.id.x)"
+        addr = [live, "%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                "%2:_(p0) = G_MERGE_VALUES %0(i32), %1(i32)"]
+        store = ["G_STORE %5(i32), %2(p0) :: (store (i32))", "SI_RETURN"]
+        zero = [*addr, "%5:_(i32) = G_CONSTANT i32 0", *store]
+
+        def shift(op, count):
+            return [*addr, read, f"%4:_(i32) = G_CONSTANT i32 {count}",
+                    f"%5:_(i32) = {op} %3, %4(i32)", *store]
+
+        masked = ["%0:_(i32) = COPY $vgpr31", "%1:_(i32) = G_CONSTANT i32 1023",
+                  "%2:_(i32) = G_AND %0, %1", "$vgpr1 = COPY %2(i32)"]
+        direct = [live, read, "$vgpr1 = COPY %3(i32)"]
+        pairs = {
+            "ashr": (shift("G_ASHR", 10), zero),
+            "lshr": (shift("G_LSHR", 10), zero),
+            "wrong_count": (shift("G_LSHR", 9), zero),
+            "same_word": (direct, masked),
+            "missing": (direct[1:], masked),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()},
+                                                  cpu="gfx600", features="", triple="amdgpu6.00"))
+            run = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                       "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            for name in ("ashr", "lshr", "same_word"):
+                row = rows[name]
+                self.assertEqual(row["status"], "PROVED", row)
+                self.assertEqual(row["theorem"], "programVerified")
+                self.assertEqual(row["workitemX"], {"reg": "VGPR31", "mask": 1023,
+                                                    "max": 1023, "input": 0 if name == "same_word" else 2})
+            for name in ("ashr", "lshr", "same_word", "wrong_count"):
+                claim = (out / rows[name]["claim"]).read_text()
+                self.assertIn("AMDGPUGMIR.workitem_steps", claim)
+                self.assertIn("``expansion0", claim)
+            self.assertEqual(rows["missing"]["status"], "UNSUPPORTED", rows["missing"])
+            bad = rows["wrong_count"]
+            self.assertEqual(bad["status"], "REFUTED", bad)
+            self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
+            self.assertIn([[0, 4096], [1, 0]], bad["witness"][1])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{bad['index']}.json"
+            task = json.loads(binding.read_text())
+            task["workitemX"]["mask"] = 511
+            binding.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_terminal_stores(self):
         def flat(address, value, volatile=False):
             return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",

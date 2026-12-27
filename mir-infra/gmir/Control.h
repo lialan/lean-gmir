@@ -13,5 +13,6 @@ void emitReturn(raw_ostream &, const O &);
 void emitProgram(raw_ostream &, StringRef, const O &);
 std::string programRefutation(const O &, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);
+unsigned emitExpansions(raw_ostream &, const O &, const A &);
 void emitValid(raw_ostream &, const O &);
 } // namespace mir

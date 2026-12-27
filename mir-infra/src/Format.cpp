@@ -100,12 +100,21 @@ static V side(const O &o) {
   auto Version = str(Facts, "format");
   require(str(s, "format") == "Side/v1" && (Version == "MachineSnapshot/v1" ||
                                             Version == "MachineSnapshot/v2" ||
-                                            Version == "MachineSnapshot/v3"),
+                                            Version == "MachineSnapshot/v3" ||
+                                            Version == "MachineSnapshot/v4"),
           "snapshot version");
-  if (Version == "MachineSnapshot/v3") {
+  if (Version == "MachineSnapshot/v3" || Version == "MachineSnapshot/v4") {
     const auto &Target = field(Facts, "amdgpu");
     if (Target != V(nullptr)) {
       const auto &GPU = obj(Target);
+      if (Version == "MachineSnapshot/v4") {
+        const auto &X = field(GPU, "workitemX");
+        if (X != V(nullptr)) {
+          str(obj(X), "reg");
+          num(obj(X), "mask");
+          num(obj(X), "max");
+        }
+      }
       num(GPU, "waveSize");
       num(GPU, "ldsSize");
       num(GPU, "ldsLimit");

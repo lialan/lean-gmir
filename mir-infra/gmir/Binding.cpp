@@ -37,7 +37,8 @@ struct Scalar {
   bool FixChoices = false;
   bool Reads = false, FinalStore = false;
   bool LoadChoice = false;
-  bool Wave = false, Group = false;
+  bool Wave = false, Group = false, Workitem = false;
+  std::string Preload;
   A Selectors;
   A LoadedWidths;
   StringRef ReturnOp;
@@ -234,8 +235,8 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || Wave || Group || (choice && !FixChoices) || FinalStore ||
-            (memory && !Reads))
+        if (!gpu || Wave || Group || Workitem || (choice && !FixChoices) ||
+            FinalStore || (memory && !Reads))
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -296,9 +297,9 @@ struct Scalar {
       bool Load = Reads && isPlainLoad(n.op);
       bool Div = isDivision(n.op);
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
-      bool Size = Group && n.op == "G_INTRINSIC";
+      bool Context = (Group || Workitem) && n.op == "G_INTRINSIC";
       bool SetPC = last && n.op == "S_SETPC_B64_return";
-      if ((Site || Store || Load || Div || Lane || Size || SetPC) &&
+      if ((Site || Store || Load || Div || Lane || Context || SetPC) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
@@ -343,7 +344,7 @@ struct Scalar {
         } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op)) && j == 2 &&
                    o.getString("imm") && !num(o, "targetFlags")) {
           continue;
-        } else if ((Size || Lane) && j == 1 && o.getString("intrinsic") &&
+        } else if ((Context || Lane) && j == 1 && o.getString("intrinsic") &&
                    o.getInteger("intrinsicID") && !num(o, "targetFlags")) {
           continue;
         } else if (num(o, "targetFlags") ||
@@ -600,7 +601,17 @@ struct Scalar {
         }
         Broadcast.insert(d);
       }
-      if (Size) {
+      if (Context && Workitem) {
+        if (Count != 1 || w != 32 || a.size() != 2 ||
+            x.getString("intrinsic") != "llvm.amdgcn.workitem.id.x" ||
+            x.getInteger("intrinsicID") != Intrinsic::amdgcn_workitem_id_x ||
+            !ports.count(Preload) || integer(inputs[ports.at(Preload)]) != 32)
+          return fail("unsupported workitem preload");
+        // A direct COPY and a context read share the same physical word.
+        ref = appendScalar(
+            nodes, "G_AND", A{32},
+            A{A{"in", ports.at(Preload), 32}, A{"lit", 32, "000003ff"}});
+      } else if (Context) {
         if (Count != 1 || w != 32 || a.size() != 2 ||
             x.getString("intrinsic") != "llvm.amdgcn.groupstaticsize" ||
             x.getInteger("intrinsicID") != Intrinsic::amdgcn_groupstaticsize)
@@ -965,7 +976,6 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
         s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_ANYEXT" ||
                     n.op == "G_FREEZE";
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
-        s.Group |= n.op == "G_INTRINSIC";
         s.Reads |= isPlainLoad(n.op);
         s.memory |= n.op == "G_STORE";
       }
@@ -973,6 +983,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     for (unsigned I = 0; I < G->nodes.size(); ++I) {
       const auto &N = G->nodes[I];
       s.Division |= isDivision(N.op);
+      if (gpu && N.op == "G_INTRINSIC") {
+        const auto &Ops = array(G->mi(I), "operands");
+        if (Ops.size() == 2 && obj(Ops[1]).getInteger("intrinsicID") ==
+                                   Intrinsic::amdgcn_workitem_id_x)
+          s.Workitem = true;
+        else
+          s.Group = true;
+      }
       if (gpu && N.op == "COPY") {
         const auto &Ops = array(G->mi(I), "operands");
         if (Ops.size() == 2 && obj(Ops[1]).get("phys"))
@@ -992,11 +1010,21 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   s.memory |= s.Reads;
   if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
-  if (s.Wave || s.Group) {
+  if (s.Wave || s.Group || s.Workitem) {
     const auto *GPU = f.getObject("amdgpu");
     if (!GPU || !h.getObject("amdgpu") || *GPU != object(h, "amdgpu") ||
-        s.memory || s.Division || (s.Group && (s.Wave || s.choice)))
+        (s.memory && !(s.Workitem && s.FinalStore && !s.Reads)) || s.Division ||
+        (s.Group && (s.Wave || s.choice)) ||
+        (s.Workitem && (s.Group || s.Wave || s.choice)))
       return gap("missing or different intrinsic context");
+    if (s.Workitem) {
+      const auto *X = GPU->getObject("workitemX");
+      if (!X || num(*X, "mask") != 1023 || num(*X, "max") != 1023 ||
+          (str(*X, "reg") != "VGPR31" && str(*X, "reg") != "VGPR0"))
+        return gap("missing workitem X preload or range");
+      s.Preload = str(*X, "reg");
+      s.EntryReads.try_emplace(s.Preload);
+    }
     if (s.Group &&
         (!flag(*GPU, "immediateSize") || flag(*GPU, "localGlobals") ||
          flag(*GPU, "ldsAttribute") || str(*GPU, "dynamicAlign") != "1" ||
@@ -1070,6 +1098,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   }
   if (left != right || x.size() != y.size())
     return gap("return register");
+  auto AttachWorkitem = [&](O &Binding) {
+    auto Info = object(object(f, "amdgpu"), "workitemX");
+    Info["input"] = s.ports.at(s.Preload);
+    Binding["workitemX"] = std::move(Info);
+  };
   auto AttachWave = [&](O &Binding) {
     Binding["wave"] =
         O{{"width", num(object(f, "amdgpu"), "waveSize")},
@@ -1100,6 +1133,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       (*binding.getAsObject())["regions"] = A{};
       return binding;
     }
+    if (s.Workitem)
+      AttachWorkitem(*binding.getAsObject());
     if (s.Reads || s.FinalStore || s.FixChoices) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
@@ -1140,7 +1175,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       roots.push_back(A{x[i], y[i]});
   }
   auto dag = encoder.dag(s.inputs, roots);
-  auto locals = s.Wave || s.Group
+  auto locals = s.Wave || s.Group || s.Workitem
                     ? A{}
                     : projectRegions(old, now, analysis, s.origins, s.nodes,
                                      array(obj(dag), "nodes").size() <= 64);
@@ -1192,7 +1227,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       return budget("program register limit");
   V slice = nullptr;
   if (array(obj(dag), "nodes").size() > 64) {
-    if (s.Vector || s.Wave || s.Group)
+    if (s.Vector || s.Wave || s.Group || s.Workitem)
       return budget("vector or intrinsic DAG limit");
     if (x.size() > 1)
       return gap("multi-output composition limit");
@@ -1226,6 +1261,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   if (s.Wave) {
     Result["profile"] = "amdgpu-converged-read/v1";
     AttachWave(Result);
+  }
+  if (s.Workitem) {
+    Result["profile"] = "amdgpu-workitem-x/v1";
+    AttachWorkitem(Result);
   }
   if (s.Group) {
     Result["profile"] = "amdgpu-static-lds/v1";

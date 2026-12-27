@@ -241,6 +241,36 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (!wordProof(s, dag))
     s << "  all_goals " << ScalarProof << "\n";
 }
+// Check the actual instructions emitted for each context read, including
+// the input register and temporary freshness, in both proof directions.
+unsigned emitExpansions(raw_ostream &S, const O &Binding, const A &Programs) {
+  const auto *X = Binding.getObject("workitemX");
+  if (!X && !Binding.get("ldsSize"))
+    return 0;
+  unsigned Count = 0;
+  for (const auto &P : Programs) {
+    const auto &Code = array(obj(P), "insts");
+    for (unsigned I = 1; I < Code.size(); ++I) {
+      const auto &Prev = arr(Code[I - 1]), &Inst = arr(Code[I]);
+      if (Prev[0] != Inst[0] || Inst[3] != (X ? "G_AND" : "COPY"))
+        continue;
+      auto Arg = X ? 1048576 + num(*X, "input") : num(Binding, "ldsSize");
+      S << "theorem expansion" << Count++ << " : PureExpansion \"llvm.amdgcn."
+        << (X ? "workitem.id.x" : "groupstaticsize") << "\" 32 " << Inst[2]
+        << " [" << Prev[2] << "] "
+        << (X ? "(fun s => AMDGPUGMIR.workitemX (s 32 "
+              : "(fun _ => AMDGPUGMIR.groupStaticSize ")
+        << Arg << (X ? ")) [" : ") [");
+      emitInstruction(S, Prev);
+      S << ",";
+      emitInstruction(S, Inst);
+      S << "] := AMDGPUGMIR." << (X ? "workitem_steps " : "group_steps ") << Arg
+        << " " << Prev[2] << " " << Inst[2] << " (by decide)\n";
+    }
+  }
+  require(Count, "missing intrinsic expansion");
+  return Count;
+}
 std::string leanSource(const O &binding, bool refute) {
   auto *plan = binding.getObject("slice");
   require(!refute || !plan, "local witnesses do not refute whole programs");
@@ -352,28 +382,7 @@ def witness := sample nativeWitnessInputs
   if (programs)
     linkProgram(s, *programs, inputs, refute, plan,
                 binding.getObject("reverseDag"), binding.getObject("wave"));
-  unsigned Expansions = 0;
-  if (programs && binding.get("ldsSize")) {
-    auto Bytes = num(binding, "ldsSize");
-    for (const auto &P : *programs) {
-      const auto &Code = array(obj(P), "insts");
-      for (unsigned I = 1; I < Code.size(); ++I) {
-        const auto &Prev = arr(Code[I - 1]), &Inst = arr(Code[I]);
-        if (Prev[0] != Inst[0] || Inst[3] != "COPY")
-          continue;
-        s << "theorem expansion" << Expansions++
-          << " : PureExpansion \"llvm.amdgcn.groupstaticsize\" 32 " << Inst[2]
-          << " [" << Prev[2] << "] (fun _ => AMDGPUGMIR.groupStaticSize "
-          << Bytes << ") [";
-        emitInstruction(s, Prev);
-        s << ",";
-        emitInstruction(s, Inst);
-        s << "] := AMDGPUGMIR.group_steps " << Bytes << " " << Prev[2] << " "
-          << Inst[2] << " (by decide)\n";
-      }
-    }
-    require(Expansions, "missing group size expansion");
-  }
+  unsigned Expansions = programs ? emitExpansions(s, binding, *programs) : 0;
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
   for (unsigned I = 0; I < Expansions; ++I)
     s << ", ``expansion" << I;

@@ -238,7 +238,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v3"},
+  return json::Object{{"format", "MachineSnapshot/v4"},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
                       {"frame", std::move(state)},
                       {"properties", Props},

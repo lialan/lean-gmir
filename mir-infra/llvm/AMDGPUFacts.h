@@ -28,7 +28,16 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
   bool HasLocal = llvm::any_of(F.getParent()->globals(), [](const auto &G) {
     return G.getAddressSpace() == AMDGPUAS::LOCAL_ADDRESS;
   });
+  const auto &X = Info->getArgInfo().WorkItemIDX;
+  json::Value Preload(nullptr);
+  if (X.isRegister() && !F.hasFnAttribute("amdgpu-no-workitem-id-x") &&
+      !AMDGPU::isShader(F.getCallingConv()))
+    Preload =
+        json::Object{{"reg", ST.getRegisterInfo()->getName(X.getRegister())},
+                     {"mask", X.getMask()},
+                     {"max", ST.getMaxWorkitemID(F, 0)}};
   return json::Object{
+      {"workitemX", std::move(Preload)},
       {"waveSize", ST.getWavefrontSize()},
       {"ldsSize", Info->getLDSSize()},
       {"ldsLimit", ST.getAddressableLocalMemorySize()},
