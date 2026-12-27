@@ -541,6 +541,24 @@ theorem vector_fixed (e : MemoryEffect) (b : Nat) (l : List (Nat × Nat)) (c : O
     | none => cases m
     | some c => cases List.mem_singleton.1 m; intro _ _; rfl
 
+/-- The last byte of a wrapping vector access has no permission, for either a load or a store. -/
+private theorem VectorOK.no_wrap_access {e : MemoryEffect} {b a level : Nat} {l : List (Nat × Nat)}
+    {c : Option Nat} (ok : VectorOK e b l c) {x : World}
+    (room : ∀ i, e.place.base ≠ none → 2 ^ e.aw ≤ i → x.mem.access e.place.view i = 0)
+    (hc : e.cell x.regs = some a) (f : ¬ a + e.size ≤ 2 ^ e.aw) (pos : 0 < level) :
+    ¬ x.mem.allows level e.place.view a e.size = true := by
+  intro y
+  have base : e.place.base ≠ none := by
+    cases p : e.place with
+    | space n => exact absurd (cell_space p hc) f
+    | frame => simp [Place.base]
+  have many := ok.many
+  have size : 0 < e.size := by rw [ok.size]; exact Nat.mul_pos (by omega) ok.pos
+  simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at y
+  have y := y (e.size - 1) (by omega)
+  rw [room _ base (by omega)] at y
+  omega
+
 /-- **The meaning of a vector store.** It writes the lanes, the lane 0 at the lowest address, and no other byte. It has
     undefined behavior exactly if the access to the complete range has. Only the added registers change. `room` is a condition
     for a frame object only: no byte behind the end of the address space has a permission. `MemoryContract.Entry.room` has it
@@ -600,18 +618,7 @@ theorem MemoryEffect.vector_store_runs {e : MemoryEffect} {b : Nat} {l : List (N
           intro r
           rw [runs, runAll_append, main]; rfl
       · have none' := bad fun a' h => by rw [hc] at h; cases h; exact f
-        have no : ¬ x.mem.allows 2 e.place.view a e.size = true := by
-          intro y
-          have base : e.place.base ≠ none := by
-            cases p : e.place with
-            | space n => exact absurd (cell_space p hc) f
-            | frame => simp [Place.base]
-          have many := ok.many
-          have size : 0 < e.size := by rw [ok.size]; exact Nat.mul_pos (by omega) ok.pos
-          simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at y
-          have y := y (e.size - 1) (by omega)
-          rw [room _ base (by omega)] at y
-          omega
+        have no := ok.no_wrap_access (level := 2) room hc f (by decide)
         rw [ite_eq_right no]
         intro r
         rw [runs, none']
@@ -678,18 +685,7 @@ theorem MemoryEffect.vector_load_runs {e : MemoryEffect} {b : Nat} {l : List (Na
           intro r
           rw [runs, runAll_append, main]; rfl
       · have none' := bad fun a' h => by rw [hc] at h; cases h; exact f
-        have no : ¬ x.mem.allows 1 e.place.view a e.size = true := by
-          intro y
-          have base : e.place.base ≠ none := by
-            cases p : e.place with
-            | space n => exact absurd (cell_space p hc) f
-            | frame => simp [Place.base]
-          have many := ok.many
-          have size : 0 < e.size := by rw [ok.size]; exact Nat.mul_pos (by omega) ok.pos
-          simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at y
-          have y := y (e.size - 1) (by omega)
-          rw [room _ base (by omega)] at y
-          omega
+        have no := ok.no_wrap_access (level := 1) room hc f (by decide)
         rw [ite_eq_right no]
         intro r
         rw [runs, none']

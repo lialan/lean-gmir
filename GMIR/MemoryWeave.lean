@@ -16,21 +16,7 @@ So an old value with the same bits and at least the roots of a new value is refi
 A merged store of two different values fails here: one poison value makes the complete new value poison, and the old
 side has written the bytes of the other value.
 
-**Accesses.** The rule `MemorySim.weave` runs a list of new instructions and no old one. Each new access needs
-
-* a permission of an old access that ran for each of its bytes. So no byte is read or written that the old side has
-  not used in the same way, also not a gap between two ranges;
-* an alignment that follows from an old access with the same root;
-* a range that does not go around the end of the address space. The ranges of the old accesses do not show this: two
-  bytes can be the last and the first byte. The evidence is one old access that contains the range, or an aligned
-  block that contains it.
-
-A new store that writes the bytes of the old memory makes them equal. Each other new store makes its range dirty.
-
-| Rule | Old | New | Use |
-|---|---|---|---|
-| `MemorySim.split` | nothing | nothing | a dirty range becomes its bytes, so that several stores can cover it |
-| `MemorySim.weave` | nothing | accesses, operations | the old side has used all bytes already |
+The access conditions for `MemorySim.weave` and the split rule are in GMIR/MemoryResize.lean.
 -/
 
 namespace GMIR

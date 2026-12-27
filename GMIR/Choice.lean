@@ -880,20 +880,7 @@ theorem ChoiceBlocksSim.get {Γ : Nat → Rel} {i : Nat} {os ns : List ChoiceBlo
     ∀ k bo, os[k]? = some bo → ∃ bn, ns[k]? = some bn ∧ ChoiceBlockSim Γ (Γ (i+k)) bo bn := by
   induction h with
   | nil => intro k bo e; simp at e
-  | @cons j _ _ _ _ b _ ih =>
-    intro k bo e
-    cases k with
-    | zero =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq] at e
-      subst e
-      exact ⟨_, rfl, b⟩
-    | succ k =>
-      simp only [List.getElem?_cons_succ] at e
-      obtain ⟨bn, g, s⟩ := ih k bo e
-      refine ⟨bn, by simpa using g, ?_⟩
-      have : j + 1 + k = j + (k + 1) := by omega
-      rw [this] at s
-      exact s
+  | cons b _ ih => exact block_get_cons (fun i => ChoiceBlockSim Γ (Γ i)) b ih
 
 /-- One new step has an old step that allows it, if the old side has no
     undefined step. -/

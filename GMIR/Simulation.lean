@@ -1073,24 +1073,28 @@ inductive BlocksSim (Γ : Nat → Rel) : Nat → List Block → List Block → P
   | cons {i : Nat} {bo bn : Block} {os ns : List Block} :
     BlockSim Γ (Γ i) bo bn → BlocksSim Γ (i+1) os ns → BlocksSim Γ i (bo :: os) (bn :: ns)
 
+/-- The head covers block `i`; the tail covers the remaining blocks starting at `i+1`.
+    The invariant at each index is specific to the simulation. -/
+theorem block_get_cons {α : Type} (R : Nat → α → α → Prop) {i : Nat} {o n : α} {os ns : List α}
+    (head : R i o n)
+    (tail : ∀ k bo, os[k]? = some bo → ∃ bn, ns[k]? = some bn ∧ R (i+1+k) bo bn) :
+    ∀ k bo, (o :: os)[k]? = some bo → ∃ bn, (n :: ns)[k]? = some bn ∧ R (i+k) bo bn := by
+  intro k bo e
+  cases k with
+  | zero =>
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at e
+    subst bo
+    exact ⟨_, rfl, head⟩
+  | succ k =>
+    rw [List.getElem?_cons_succ] at e
+    rw [List.getElem?_cons_succ, show i + k.succ = i + 1 + k by omega]
+    exact tail k bo e
+
 theorem BlocksSim.get {Γ : Nat → Rel} {i : Nat} {os ns : List Block} (h : BlocksSim Γ i os ns) :
     ∀ k bo, os[k]? = some bo → ∃ bn, ns[k]? = some bn ∧ BlockSim Γ (Γ (i+k)) bo bn := by
   induction h with
   | nil => intro k bo e; simp at e
-  | @cons j _ _ _ _ b _ ih =>
-    intro k bo e
-    cases k with
-    | zero =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq] at e
-      subst e
-      exact ⟨_, rfl, b⟩
-    | succ k =>
-      simp only [List.getElem?_cons_succ] at e
-      obtain ⟨bn, g, s⟩ := ih k bo e
-      refine ⟨bn, by simpa using g, ?_⟩
-      have : j + 1 + k = j + (k + 1) := by omega
-      rw [this] at s
-      exact s
+  | cons b _ ih => exact block_get_cons (fun i => BlockSim Γ (Γ i)) b ih
 
 /-- Blocks of two lists join. Separate modules can check the parts. -/
 theorem BlocksSim.append {Γ : Nat → Rel} {i : Nat} {os ns os' ns' : List Block}

@@ -455,6 +455,20 @@ def Expr.span (r : (w i : Nat) → ValueSpan) : {w : Nat} → Expr w → ValueSp
   | w, .field signed _ _ _ k => fieldSpan signed w (k.span r).uhi.toNat
   | w, _ => .full w
 
+/-- For a strict binary operation only the case of two concrete inputs needs a bound. -/
+private theorem ValueSpan.binary {x : Value w} {y : Value v} {p q r : ValueSpan}
+    (op : Value w → Value v → Value w) (hx : p.Bounds x) (hy : q.Bounds y)
+    (left : ∀ b, op .poison b = .poison) (right : ∀ a, op a .poison = .poison)
+    (bound : ∀ {a b c}, p.Has a → q.Has b → op (.val a) (.val b) = .val c → r.Has c) :
+    r.Bounds (op x y) := by
+  intro c h
+  cases x with
+  | poison => rw [left] at h; cases h
+  | val a =>
+    cases y with
+    | poison => rw [right] at h; cases h
+    | val b => exact bound (hx a rfl) (hy b rfl) h
+
 theorem Expr.span_sound {r : (w i : Nat) → ValueSpan} {e : Env} (h : ∀ w i, (r w i).Bounds (e.read w i)) :
     {w : Nat} → (x : Expr w) → (x.span r).Bounds (x.eval e)
   | w, .input i => h w i
@@ -472,49 +486,21 @@ theorem Expr.span_sound {r : (w i : Nat) → ValueSpan} {e : Env} (h : ∀ w i, 
       · cases g
     · cases g
   | _, .bin op a b => by
-    intro x g
-    have ha := Expr.span_sound h a
-    have hb := Expr.span_sound h b
-    simp only [Expr.eval] at g
-    cases ea : a.eval e with
-    | poison => rw [ea] at g; cases op <;> cases b.eval e <;> cases g
-    | val y =>
-      cases eb : b.eval e with
-      | poison => rw [ea, eb] at g; cases op <;> cases g
-      | val z => rw [ea, eb] at g; exact op.span_has (ha y ea) (hb z eb) g
+    rw [Expr.span, Expr.eval]
+    refine ValueSpan.binary _ (Expr.span_sound h a) (Expr.span_sound h b) ?_ ?_ op.span_has
+    all_goals intro x; cases op <;> cases x <;> rfl
   | _, .shl a b => by
-    intro x g
-    have ha := Expr.span_sound h a
-    have hb := Expr.span_sound h b
-    simp only [Expr.eval] at g
-    cases ea : a.eval e with
-    | poison => rw [ea] at g; cases b.eval e <;> cases g
-    | val y =>
-      cases eb : b.eval e with
-      | poison => rw [ea, eb] at g; cases g
-      | val z => rw [ea, eb] at g; exact shlSpan_has (ha y ea) (hb z eb) g
+    rw [Expr.span, Expr.eval]
+    refine ValueSpan.binary _ (Expr.span_sound h a) (Expr.span_sound h b) ?_ ?_ shlSpan_has
+    all_goals intro x; cases x <;> rfl
   | _, .lshr a b => by
-    intro x g
-    have ha := Expr.span_sound h a
-    have hb := Expr.span_sound h b
-    simp only [Expr.eval] at g
-    cases ea : a.eval e with
-    | poison => rw [ea] at g; cases b.eval e <;> cases g
-    | val y =>
-      cases eb : b.eval e with
-      | poison => rw [ea, eb] at g; cases g
-      | val z => rw [ea, eb] at g; exact lshrSpan_has (ha y ea) (hb z eb) g
+    rw [Expr.span, Expr.eval]
+    refine ValueSpan.binary _ (Expr.span_sound h a) (Expr.span_sound h b) ?_ ?_ lshrSpan_has
+    all_goals intro x; cases x <;> rfl
   | _, .ashr a b => by
-    intro x g
-    have ha := Expr.span_sound h a
-    have hb := Expr.span_sound h b
-    simp only [Expr.eval] at g
-    cases ea : a.eval e with
-    | poison => rw [ea] at g; cases b.eval e <;> cases g
-    | val y =>
-      cases eb : b.eval e with
-      | poison => rw [ea, eb] at g; cases g
-      | val z => rw [ea, eb] at g; exact ashrSpan_has (ha y ea) (hb z eb) g
+    rw [Expr.span, Expr.eval]
+    refine ValueSpan.binary _ (Expr.span_sound h a) (Expr.span_sound h b) ?_ ?_ ashrSpan_has
+    all_goals intro x; cases x <;> rfl
   | _, .resize signed a => by
     intro x g
     have ha := Expr.span_sound h a
@@ -532,16 +518,9 @@ theorem Expr.span_sound {r : (w i : Nat) → ValueSpan} {e : Env} (h : ∀ w i, 
       · exact ValueSpan.hull_right _ (Expr.span_sound h b x g)
     · cases g
   | _, .division signed _ rem a b => by
-    intro x g
-    have ha := Expr.span_sound h a
-    have hb := Expr.span_sound h b
-    simp only [Expr.eval] at g
-    cases ea : a.eval e with
-    | poison => rw [ea] at g; cases b.eval e <;> cases g
-    | val y =>
-      cases eb : b.eval e with
-      | poison => rw [ea, eb] at g; cases g
-      | val z => rw [ea, eb] at g; exact divisionSpan_has (ha y ea) (hb z eb) g
+    rw [Expr.span, Expr.eval]
+    refine ValueSpan.binary _ (Expr.span_sound h a) (Expr.span_sound h b) ?_ ?_ divisionSpan_has
+    all_goals intro x; cases x <;> rfl
   | _, .bfx signed a o k => fun x g => fieldSpan_has (Nat.le_refl _) g
   | _, .field signed _ a o k => by
     intro x g

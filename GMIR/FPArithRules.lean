@@ -258,6 +258,31 @@ private theorem kept_value {w : Nat} {b : BitVec w} {m : Nat} (e : m = b.toNat) 
     Value.val (BitVec.ofNat w m) = Value.val b := by
   rw [e, BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
+/-- A neutral operand may occur on either side, subject to `neutral` for that order. -/
+private theorem FPSim.keepNeutral {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPFormat}
+    {d x k y c : Nat} (left : Bool)
+    (format : decide (f ∈ FPFormat.all) = true) (value : f.neutral op left c = true)
+    (known : decide ((f.width, k, c) ∈ D.oldConst) = true) (rel : D.related f.width x y = true)
+    (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
+    let i := FPInst.arith op f d (if left then k else x) (if left then x else k)
+    FPSim D F [i] [] D' (keepFacts [i] F) := by
+  have h := of_decide_eq_true format
+  refine .select₂ (ys := [y]) (cs := []) (fun env so sn hd _ => ?_) ok
+  have r := hd.related rel
+  cases e : so f.width x with
+  | poison =>
+    refine ⟨0, fun _ _ => ?_, by simp⟩
+    cases left <;> simp [arithValue, e, hd.oldConst _ _ _ (of_decide_eq_true known), siteValue₂, constVal, Refines]
+  | val b =>
+    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
+    refine ⟨n, fun z m => ?_, by simp⟩
+    cases List.mem_singleton.1 m
+    rw [e] at r
+    cases left <;>
+      simp [arithValue, e, hd.oldConst _ _ _ (of_decide_eq_true known), siteValue₂,
+        constVal, Nat.mod_eq_of_lt lt, neutral_mod h value] at keep ⊢ <;>
+      rw [kept_value keep] <;> exact r
+
 /-- `x op c` with a neutral constant `c` in register `k`: the new side uses `x`. This holds for EACH `x`, also for a
     NaN. `x + +0` has no such rule. -/
 theorem FPSim.keep {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPFormat} {d x k y c : Nat}
@@ -265,20 +290,7 @@ theorem FPSim.keep {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPForma
     (known : decide ((f.width, k, c) ∈ D.oldConst) = true) (rel : D.related f.width x y = true)
     (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
     FPSim D F [.arith op f d x k] [] D' (keepFacts [.arith op f d x k] F) := by
-  have h := of_decide_eq_true format
-  refine .select₂ (ys := [y]) (cs := []) (fun env so sn hd _ => ?_) ok
-  have r := hd.related rel
-  simp only [arithValue, hd.oldConst _ _ _ (of_decide_eq_true known)]
-  cases e : so f.width x with
-  | poison => exact ⟨0, fun _ _ => True.intro, by simp⟩
-  | val b =>
-    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
-    refine ⟨n, fun z m => ?_, by simp⟩
-    cases List.mem_singleton.1 m
-    simp only [Bool.false_eq_true, ite_false] at keep
-    simp only [siteValue₂, constVal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt, neutral_mod h value]
-    rw [kept_value keep, ← e]
-    exact r
+  exact FPSim.keepNeutral op false format value known rel ok
 
 /-- The same for `c op x`: `-0 + x` and `1 * x`. -/
 theorem FPSim.keepLeft {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPFormat} {d x k y c : Nat}
@@ -286,20 +298,7 @@ theorem FPSim.keepLeft {D D' : Rel} {F : List OldFact} (op : FPArithOp) {f : FPF
     (known : decide ((f.width, k, c) ∈ D.oldConst) = true) (rel : D.related f.width x y = true)
     (ok : frameOK D [(f.width, d)] [] [(f.width, d, y)] [] [] D' = true) :
     FPSim D F [.arith op f d k x] [] D' (keepFacts [.arith op f d k x] F) := by
-  have h := of_decide_eq_true format
-  refine .select₂ (ys := [y]) (cs := []) (fun env so sn hd _ => ?_) ok
-  have r := hd.related rel
-  simp only [arithValue, hd.oldConst _ _ _ (of_decide_eq_true known)]
-  cases e : so f.width x with
-  | poison => exact ⟨0, fun _ _ => True.intro, by simp⟩
-  | val b =>
-    obtain ⟨n, lt, keep⟩ := neutral_keeps env h value b.isLt
-    refine ⟨n, fun z m => ?_, by simp⟩
-    cases List.mem_singleton.1 m
-    simp only [ite_true] at keep
-    simp only [siteValue₂, constVal, BitVec.toNat_ofNat, Nat.mod_eq_of_lt lt, neutral_mod h value]
-    rw [kept_value keep, ← e]
-    exact r
+  exact FPSim.keepNeutral op true format value known rel ok
 
 /-! ## Regions -/
 
