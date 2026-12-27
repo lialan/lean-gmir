@@ -14,24 +14,40 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
             "register width");
     width.emplace(num(o, "vreg"), w);
   }
-  auto outID =
-      first + (entry.count(exit.str()) ? entry.at(exit.str()) : entry.size());
-  unsigned outWidth = 0;
-  A insts;
+  A insts, observations;
+  std::string names;
   for (unsigned i = 0; i < g.nodes.size(); i++) {
     auto &mi = g.mi(i);
     if (flag(mi, "return"))
       continue;
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
-    unsigned dst = outID, w = 0;
+    if (g.nodes[i].op == "G_UNMERGE_VALUES") {
+      auto src = num(obj(ops[2]), "vreg");
+      for (unsigned slot = 0; slot < 2; slot++) {
+        unsigned dst = insts.size();
+        reg.emplace(num(obj(ops[slot]), "vreg"), dst);
+        insts.push_back(A{i, 32, dst, "G_UNMERGE_VALUES",
+                          A{A{"read", 64, reg.at(src)}}, slot});
+      }
+      continue;
+    }
+    unsigned dst = 0, w = 0;
     if (d.get("vreg")) {
       unsigned v = num(d, "vreg");
-      dst = i;
+      dst = insts.size();
       w = width.at(v);
       reg.emplace(v, dst);
-    } else
-      w = outWidth = width.at(num(obj(ops[1]), "vreg"));
+    } else {
+      w = width.at(num(obj(ops[1]), "vreg"));
+      auto name = str(d, "phys");
+      if (!names.empty())
+        names += ",";
+      names += name;
+      dst = first + (entry.count(name) ? entry.at(name)
+                                       : entry.size() + observations.size());
+      observations.push_back(A{w, dst});
+    }
     A args;
     for (unsigned k = 1; k < ops.size(); k++) {
       auto &o = obj(ops[k]);
@@ -45,18 +61,32 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     insts.push_back(A{i, w, dst, g.nodes[i].op, std::move(args)});
   }
-  require(outWidth, "missing physical write");
-  return O{{"insts", std::move(insts)},
-           {"width", outWidth},
-           {"location", outID},
+  require(!observations.empty() && names == exit, "physical write mismatch");
+  O result{{"insts", std::move(insts)},
+           {"width", arr(observations[0])[0]},
+           {"location", arr(observations[0])[1]},
            {"terminal", flag(g.mi(g.nodes.size() - 1), "return")
                             ? g.nodes.back().op
                             : "fallthrough"}};
+  if (observations.size() > 1)
+    result["observations"] = std::move(observations);
+  return result;
 }
 void emitInstruction(raw_ostream &s, const A &mi) {
   unsigned w = integer(mi[1]), dst = integer(mi[2]);
   auto op = *mi[3].getAsString();
   s << "⟨" << w << "," << dst << ",";
+  if (op == "G_MERGE_VALUES") {
+    auto &args = arr(mi[4]);
+    s << ".merge (.more (.input (n:=32) " << arr(args[0])[2]
+      << ") (.last (.input (n:=32) " << arr(args[1])[2] << ")))⟩";
+    return;
+  }
+  if (op == "G_UNMERGE_VALUES") {
+    s << ".part (.input (n:=64) " << arr(arr(mi[4])[0])[2] << ") " << mi[5]
+      << "⟩";
+    return;
+  }
   if (op == "G_ICMP:eq")
     s << ".cmp .eq";
   else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")
@@ -84,8 +114,17 @@ void emitProgram(raw_ostream &s, StringRef name, const O &p) {
     first = false;
     emitInstruction(s, arr(v));
   }
-  s << "], .ret \"" << str(p, "terminal") << "\" [(" << num(p, "width") << ","
-    << num(p, "location") << ")]⟩], by decide⟩\n";
+  s << "], .ret \"" << str(p, "terminal") << "\" [";
+  if (auto *list = p.getArray("observations")) {
+    unsigned k = 0;
+    for (auto &v : *list) {
+      if (k++)
+        s << ",";
+      s << "(" << arr(v)[0] << "," << arr(v)[1] << ")";
+    }
+  } else
+    s << "(" << num(p, "width") << "," << num(p, "location") << ")";
+  s << "]⟩], by decide⟩\n";
 }
 } // namespace
 void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
@@ -155,9 +194,20 @@ def ins : List (Nat × Nat × Nat) := [)";
       s << "(" << integer(inputs[i]) << "," << 1048576 + i << "," << 1048576 + i
         << ")";
     }
-    auto out = num(a, "location");
-    s << "]\ndef outs : List (Nat × Nat × Nat) := [(" << w << "," << out << ","
-      << out << ")]\n"
+    s << "]\ndef outs : List (Nat × Nat × Nat) := [";
+    if (auto *list = a.getArray("observations")) {
+      require(field(a, "observations") == field(b, "observations"),
+              "different return locations");
+      unsigned k = 0;
+      for (auto &v : *list) {
+        if (k++)
+          s << ",";
+        s << "(" << arr(v)[0] << "," << arr(v)[1] << "," << arr(v)[1] << ")";
+      }
+    } else
+      s << "(" << w << "," << num(a, "location") << "," << num(a, "location")
+        << ")";
+    s << "]\n"
       << "def pre : Rel := {}\ndef post : Rel := {kill := 2^"
       << std::max(array(a, "insts").size(), array(b, "insts").size())
       << "-1, pairs := outs}\n"

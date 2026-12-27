@@ -18,7 +18,7 @@ struct Scalar {
     error = reason.str();
     return false;
   }
-  bool project(const Graph &g, bool old, V &result, std::string &ret) {
+  bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 || !g.gaps.empty())
       return fail("requires single-block effect-free SSA");
@@ -32,7 +32,8 @@ struct Scalar {
       auto reg = str(l, "reg");
       if (str(l, "lanes") != "18446744073709551615" ||
           !live.insert(reg).second ||
-          (epilog ? (reg != "SGPR0_SGPR1" && reg != "SGPR2")
+          (epilog ? (reg != "SGPR0_SGPR1" && reg != "SGPR2" && reg != "SGPR0" &&
+                     reg != "SGPR1")
            : gpu  ? !(StringRef(reg).starts_with("VGPR") && reg.size() == 5 &&
                      reg[4] >= '0' && reg[4] <= '7')
                   : (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
@@ -42,6 +43,9 @@ struct Scalar {
         if (other != reg && other.back() == reg.back())
           return fail("alias");
     }
+    if (live.count("SGPR0_SGPR1") &&
+        (live.count("SGPR0") || live.count("SGPR1")))
+      return fail("overlapping SGPRs");
     if (live.size() > 4)
       return fail("case budget");
     for (auto &r : live) {
@@ -65,13 +69,14 @@ struct Scalar {
         return fail("requires unbanked integer LLT");
       width[num(o, "vreg")] = w;
     }
-    A source;
+    A source, writes;
     if (g.nodes.size() > 512 || g.nodes.size() < 2)
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
       auto &n = g.nodes[i];
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
+      bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
       bool last = !gpu && i + 1 == g.nodes.size();
       if (n.uncertain || num(mi, "flags") || num(mi, "mmoCount") ||
           flag(mi, "branch") || flag(mi, "return") != last ||
@@ -80,19 +85,22 @@ struct Scalar {
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
         if (o.get("def")) {
-          if (flag(o, "def") != (j == 0 && !last) || flag(o, "debug") ||
-              flag(o, "implicit") != last || flag(o, "undef") ||
-              flag(o, "readsReg") == flag(o, "def") || num(o, "sub") ||
-              o.get("tiedTo") || bool(o.get("vreg")) == bool(o.get("phys")))
+          if (flag(o, "def") != ((j == 0 || (split && j == 1)) && !last) ||
+              flag(o, "debug") || flag(o, "implicit") != last ||
+              flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
+              num(o, "sub") || o.get("tiedTo") ||
+              bool(o.get("vreg")) == bool(o.get("phys")))
             return fail("register role");
         } else if (num(o, "targetFlags") || n.op != "G_CONSTANT" || j != 1)
           return fail("non-register");
       }
       if (last) {
         if (n.op != (epilog ? "SI_RETURN_TO_EPILOG" : "RET_ReallyLR") ||
-            a.size() != 1 || ret.empty() || !obj(a[0]).get("phys") ||
-            str(obj(a[0]), "phys") != ret)
-          return fail("exit observation");
+            a.size() != writes.size() || writes.empty())
+          return fail("exit arity");
+        for (unsigned j = 0; j < a.size(); j++)
+          if (!obj(a[j]).get("phys") || field(obj(a[j]), "phys") != writes[j])
+            return fail("exit observation");
         source.push_back(A{i, "exit", ret});
         continue;
       }
@@ -100,25 +108,57 @@ struct Scalar {
         return fail("arity");
       auto &dst = obj(a[0]), &x = obj(a[1]);
       if (dst.get("phys")) {
-        if (i + (gpu ? 1 : 2) != g.nodes.size() || n.op != "COPY" ||
-            a.size() != 2 || !x.get("vreg"))
+        if (n.op != "COPY" || a.size() != 2 || !x.get("vreg"))
           return fail("physical write");
         auto r = num(x, "vreg");
-        ret = str(dst, "phys");
-        if ((epilog ? ret != "SGPR0_SGPR1"
-             : gpu  ? ret != "VGPR0"
-                    : (ret != "W0" && ret != "X0")) ||
-            width[r] != regWidth(ret) || !values.count(r))
+        auto reg = str(dst, "phys");
+        unsigned slot = writes.size();
+        if (epilog) {
+          if (reg == "SGPR0_SGPR1") {
+            if (slot || live.count("SGPR0") || live.count("SGPR1"))
+              return fail("aliased exit");
+          } else if (slot > 1 || reg != "SGPR" + std::to_string(slot) ||
+                     live.count("SGPR0_SGPR1") || ret == "SGPR0_SGPR1")
+            return fail("epilog register");
+        } else if (gpu) {
+          if (slot >= 4 || reg != "VGPR" + std::to_string(slot))
+            return fail("output register");
+        } else if (slot || (reg != "W0" && reg != "X0"))
+          return fail("AArch64 exit");
+        if (width[r] != regWidth(reg) || !values.count(r))
           return fail("output type");
-        result = values.at(r);
-        source.push_back(A{i, "output", result});
+        if (slot)
+          ret += ",";
+        ret += reg;
+        writes.push_back(reg);
+        results.push_back(values.at(r));
+        source.push_back(A{i, "output", results.back()});
         continue;
       }
+      if (!writes.empty())
+        return fail("nonterminal physical write");
       unsigned d = num(dst, "vreg"), w = width[d];
       if (!w || values.count(d))
         return fail("bad definition");
       V ref(nullptr);
-      if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
+      if (split || merge) {
+        if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
+          return fail("word operands");
+        unsigned lo = num(x, "vreg"), hi = num(obj(a[2]), "vreg");
+        ref = A{"n", nodes.size(), 0};
+        if (split) {
+          if (w != 32 || width[lo] != 32 || width[hi] != 64 ||
+              !values.count(hi) || values.count(lo) || lo == d)
+            return fail("unmerge shape");
+          values.emplace(lo, A{"n", nodes.size(), 1});
+          nodes.push_back(A{n.op, A{32, 32}, A{values.at(hi)}});
+        } else {
+          if (w != 64 || width[lo] != 32 || width[hi] != 32 ||
+              !values.count(lo) || !values.count(hi))
+            return fail("merge shape");
+          nodes.push_back(A{n.op, A{64}, A{values.at(lo), values.at(hi)}});
+        }
+      } else if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
         auto r = str(x, "phys");
         if (!ports.count(r) || integer(inputs[ports.at(r)]) != w)
           return fail("unbound input");
@@ -157,7 +197,11 @@ struct Scalar {
         nodes.push_back(A{n.op, A{w}, std::move(args)});
       }
       values.emplace(d, ref);
-      source.push_back(A{i, d, ref});
+      if (split)
+        source.push_back(
+            A{i, d, ref, num(x, "vreg"), values.at(num(x, "vreg"))});
+      else
+        source.push_back(A{i, d, ref});
     }
     origins.push_back(std::move(source));
     return !ret.empty();
@@ -230,18 +274,21 @@ V bindGMIR(const Pair &p, const O &analysis) {
   Scalar s;
   s.gpu = gpu;
   s.epilog = epilog;
-  V x(nullptr), y(nullptr);
+  A x, y;
   std::string left, right;
   if (!s.project(old, true, x, left) || !s.project(now, false, y, right))
     return gap(s.error);
-  if (left != right)
+  if (left != right || x.size() != y.size())
     return gap("return register");
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
   auto locals = projectRegions(old, now, analysis, s.origins, s.nodes);
   Canonical encoder{s.nodes};
-  auto dag = encoder.dag(s.inputs, A{A{x, y}});
+  A roots;
+  for (unsigned i = 0; i < x.size(); i++)
+    roots.push_back(A{x[i], y[i]});
+  auto dag = encoder.dag(s.inputs, roots);
   for (auto &side : s.origins)
     for (auto &record : *side.getAsArray()) {
       auto &ref = (*record.getAsArray())[2];
@@ -249,12 +296,20 @@ V bindGMIR(const Pair &p, const O &analysis) {
         auto id = integer(arr(ref)[1]);
         if (!encoder.seen.count(id))
           return gap("unobserved definition");
-        ref = encoder.seen.at(id);
+        ref = A{"n", arr(encoder.seen.at(id))[1], arr(ref)[2]};
+        if (arr(record).size() == 5)
+          (*record.getAsArray())[4] = A{"n", arr(ref)[1], 1};
       }
     }
   A programs{program(old, s.ports, left), program(now, s.ports, right)};
   V slice = nullptr;
   if (array(obj(dag), "nodes").size() > 64) {
+    if (x.size() > 1)
+      return gap("multi-output composition limit");
+    for (auto *g : {&old, &now})
+      for (auto &n : g->nodes)
+        if (n.defs.size() > 1)
+          return gap("multi-result composition limit");
     slice = splicePlan(programs, analysis, locals);
     if (!slice.getAsObject())
       return gap("large DAG without a closed single rewrite");

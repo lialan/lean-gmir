@@ -2,7 +2,7 @@
 #include "Binding.h"
 namespace mir {
 // Mirrors Rule.json. Postorder traversal plus structural interning of the
-// pure, single-result operations admitted by the scalar profile.
+// pure operations admitted by the scalar profile.
 struct Canonical {
   const A &raw;
   A nodes;
@@ -14,7 +14,7 @@ struct Canonical {
       return v;
     unsigned i = integer(r[1]);
     if (auto it = seen.find(i); it != seen.end())
-      return it->second;
+      return A{"n", arr(it->second)[1], r[2]};
     auto &node = arr(raw[i]);
     A args;
     for (auto &arg : arr(node[2]))
@@ -25,7 +25,7 @@ struct Canonical {
       nodes.push_back(std::move(n));
     V ref = A{"n", where->second, 0};
     seen.emplace(i, ref);
-    return ref;
+    return A{"n", where->second, r[2]};
   }
   V dag(const A &inputs, const A &roots) {
     A outputs;

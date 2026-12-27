@@ -1,5 +1,75 @@
 #include "Control.h"
+#include "llvm/ADT/APInt.h"
 namespace mir {
+// A mask of contiguous ones can be printed as two width changes. The
+// expression is a hint only. Lean proves every concrete mask identity and
+// checks extensional equality on both halves of a 64-bit merge.
+static bool wordProof(raw_ostream &s, const O &dag) {
+  std::set<std::pair<unsigned, std::string>> masks;
+  bool merge = false;
+  auto collect = [&](const A &args) {
+    for (auto &arg : args) {
+      auto &a = arr(arg);
+      if (a[0] != "lit")
+        continue;
+      auto bits = a[2].getAsString()->str();
+      auto w = integer(a[1]);
+      if (w != 32 && w != 64)
+        return false;
+      masks.emplace(w, bits);
+      masks.emplace(64, bits);
+    }
+    return true;
+  };
+  for (auto &node : array(dag, "nodes")) {
+    auto &n = arr(node);
+    merge |= n[0] == "G_MERGE_VALUES";
+    if (!collect(arr(n[2])))
+      return false;
+  }
+  for (auto &pair : array(dag, "outputs"))
+    if (!collect(arr(pair)))
+      return false;
+  if (!merge)
+    return false;
+  s << R"(  all_goals
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [)";
+  std::set<unsigned> splits;
+  for (auto &[w, bits] : masks) {
+    APInt m(w, bits, 16);
+    unsigned start, len;
+    if (!m.isShiftedMask(start, len))
+      continue;
+    auto end = start + len;
+    splits.insert(start);
+    splits.insert(end);
+    s << "show (0x" << bits << "#" << w << ") = (";
+    if (start)
+      s << "~~~((BitVec.allOnes " << start << ").setWidth " << end << ")";
+    else
+      s << "BitVec.allOnes " << end;
+    s << ").setWidth " << w << " by decide,\n      ";
+  }
+  s << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
+      BitVec.getLsbD_not, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes,
+      BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight]
+    by_cases low : i < 32
+    · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
+  for (auto k : splits)
+    if (k > 32)
+      s << ", show i < " << k << " by omega";
+  s << R"(]
+    · first | exact False.elim (low hi) | simp [hi, low, show 32 ≤ i by omega, show i - 32 < 32 by omega,
+        show i - 32 < 64 by omega, show 32 + (i-32) = i by omega)";
+  for (auto k : splits)
+    if (k > 0 && k < 32)
+      s << ", show ¬i < " << k << " by omega, show (i-32 < " << k << ") ↔ (i < "
+        << 32 + k << ") by omega";
+  s << "]\n";
+  return true;
+}
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
   s << R"(theorem verified : rewrite.Valid := by
@@ -16,8 +86,9 @@ void emitValid(raw_ostream &s, const O &dag) {
       << " <;> ";
   s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.and_assoc] at hg ⊢
-  all_goals first | rfl | grind
 )";
+  if (!wordProof(s, dag))
+    s << "  all_goals first | rfl | grind\n";
 }
 std::string leanSource(const O &binding, bool refute) {
   auto *plan = binding.getObject("slice");

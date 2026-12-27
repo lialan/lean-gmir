@@ -96,7 +96,8 @@ struct Session {
         recorded ? readFile((opt.out / name).native()) : std::string();
     for (bool negative : {false, true}) {
       bool cfg = binding.getArray("blocks");
-      if (negative && (cfg || binding.getObject("slice")))
+      if (negative && (cfg || binding.getObject("slice") ||
+                       array(object(binding, "dag"), "outputs").size() != 1))
         break;
       auto claim = cfg ? controlSource(binding) : leanSource(binding, negative);
       if (recorded && claim != expected)
@@ -274,10 +275,11 @@ struct Session {
         row["regions"] = std::move(results);
         if (!flag(obj(req), "forward")) {
           auto &dag = object(b, "dag");
-          auto &pair = arr(array(dag, "outputs")[0]);
-          Canonical encoder{array(dag, "nodes")};
-          O reverse{{"dag", encoder.dag(array(dag, "inputs"),
-                                        A{A{pair[1], pair[0]}})}};
+          A roots;
+          for (auto &v : array(dag, "outputs"))
+            roots.push_back(A{arr(v)[1], arr(v)[0]});
+          O reverse{{"dag", Canonical{array(dag, "nodes")}.dag(
+                                array(dag, "inputs"), roots)}};
           auto &programs = array(b, "programs");
           reverse["programs"] = A{programs[1], programs[0]};
           if (auto *cut = b.getObject("slice")) {
