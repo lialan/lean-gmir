@@ -1,4 +1,4 @@
-import GMIR.MemorySim
+import GMIR.MemoryLoad
 
 namespace GMIR
 open RegionCore
@@ -42,6 +42,53 @@ theorem InstsSim.oldBody {D : Rel} {A : List Inst} (ok : frameOK D (A.map Inst.d
   intro so sn hd t e
   rw [execInsts_pure e]
   exact ⟨sn, rfl, hd.frame ok (pureExec_keep A so) (fun _ _ _ => rfl) (by simp) (by simp) (by simp)⟩
+
+/-- Compare only determined output bits. On the target, read the same root
+    as the source result so that source poison needs no target assumption. -/
+def sameReadResult (A B : List ChoiceInst) (o : Nat × Nat × Nat) : Bool :=
+  match factsAfter A (fun w q => some (Fact.self w q)) o.1 o.2.1 with
+  | none => false
+  | some f =>
+    let look := fun w q => if f.root = some (w, q) then some (Fact.self w q) else none
+    match factsAfter B look o.1 o.2.2 with
+    | none => false
+    | some g => f.same g o.1
+
+/-- Arbitrary target choices are harmless when every observed bit follows
+    from the common inputs. One source run serves the entire output tuple. -/
+theorem ChoicesSim.readResults {D' : Rel} {A B : List ChoiceInst} (outs : List (Nat × Nat × Nat))
+    (ok : (totalList B && outs.all (sameReadResult A B) &&
+      frameOK {} (A.map ChoiceInst.def) (B.map ChoiceInst.def) outs [] [] D') = true) :
+    ChoicesSim {} A B D' := by
+  simp only [Bool.and_eq_true, List.all_eq_true] at ok
+  intro so sn hd rn run
+  obtain ⟨tn, rfl⟩ := totalList_runs ok.1.1 run
+  have src := runs_runWith A [] so
+  cases h : runWith A [] so with
+  | none => rw [h] at src; exact .inl src
+  | some t =>
+    rw [h] at src
+    refine .inr ⟨t, tn, src, rfl, hd.frame ok.2 (fun _ _ k => src.keep k)
+      (fun _ _ k => run.keep k) (fun w a b m => ?_) (by simp) (by simp)⟩
+    have bits := ok.1.2 (w, a, b) m
+    simp only [sameReadResult] at bits
+    split at bits
+    · contradiction
+    rename_i f ef
+    have old := factsAfter_sound (s := so) (fun w q _ e => by cases e; exact Fact.self_of so w q) src w a f ef
+    by_cases dead : (Fact.mk f.root []).source so = none
+    · rw [old.dead dead]; exact True.intro
+    split at bits
+    · contradiction
+    rename_i g eg
+    refine Fact.same_refines bits old (factsAfter_sound (fun v r k e => ?_) run w b g eg)
+    split at e
+    · rename_i root
+      cases e
+      rcases refines_iff.mp (hd.free v r (by simp)) with p | p
+      · exact absurd (by simp [Fact.source, root, p]) dead
+      · rw [← p]; exact Fact.self_of so v r
+    · contradiction
 
 /-- A single volatile read in global address space 1 followed by a pure
     continuation. The address is an incoming 64-bit register. A vector

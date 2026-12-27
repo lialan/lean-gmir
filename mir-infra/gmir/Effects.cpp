@@ -384,9 +384,8 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool TargetChoice = hasAnyExt(obj(Streams[1]));
   bool Choices = SourceChoice || TargetChoice;
   bool Separate = Binding.get("separateReads");
-  // A single filling of unknown high bits can refute target refinement.
-  // It cannot establish it, nor rule out every source choice.
-  if (Negative ? SourceChoice : TargetChoice)
+  // A single run cannot rule out all source choices.
+  if (Negative && SourceChoice)
     return false;
   unsigned Address = 4096;
   bool Trap = false;
@@ -434,7 +433,7 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     }
     Kill = std::max(Kill, I);
     S << "]\n";
-    if (Sites && !K)
+    if (Sites && !K && !TargetChoice)
       S << R"(def fixes := beforeSites.map fun i => match i with
   | .anyext .. => Fix.extend false
   | _ => Fix.keep
@@ -466,7 +465,7 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
     S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
   }
-  if (TargetChoice) {
+  if (Negative && TargetChoice) {
     // The sequential machine consumes a coin for each hoisted read too.
     S << "def coins := [" << (Volatile ? "" : "reads.map (fun _ => 0) ++ ")
       << R"((afterSites.map fun i => match i with
@@ -576,15 +575,30 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
     return true;
   }
-  emitBodySimulation(S, Binding, Kill);
-  if (Choices)
-    S << R"(theorem bodySim : ChoicesSim {} beforeSites (after.map ChoiceInst.det) post :=
+  if (TargetChoice) {
+    // Check the original streams for every target choice. The zero-filled
+    // DAG is only a proposed witness for the opposite direction.
+    S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
+      << "def outs := obs.map fun p => (p.1, p.2, p.2)\n"
+      << "theorem verified : ChoicesSim {} "
+      << (SourceChoice ? "beforeSites" : "(before.map ChoiceInst.det)")
+      << " afterSites post := ChoicesSim.readResults outs (by decide "
+         "+kernel)\n";
+  } else {
+    emitBodySimulation(S, Binding, Kill);
+    if (SourceChoice)
+      S << R"(theorem bodySim : ChoicesSim {} beforeSites (after.map ChoiceInst.det) post :=
   ChoicesSim.fixed (fs:=fixes) (by rfl) tailSim
 )";
+  }
+  const char *Simulation = TargetChoice   ? "verified"
+                           : SourceChoice ? "bodySim"
+                                          : "(.det tailSim)";
   if (Volatile && Choices) {
     S << R"(theorem programVerified : beforeRead.RefinesWith afterRead (beforeP.RefinesOn afterP) :=
   VolatileRead.sameChoices (ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
-    (.cons (.mk bodySim (by decide +kernel)) (.nil 1)))
+    (.cons (.mk )"
+      << Simulation << R"( (by decide +kernel)) (.nil 1)))
 )";
     return true;
   }
@@ -599,8 +613,7 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
     (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
       (MemorySim.pure (J':={}) )"
-    << (Choices ? "bodySim" : "(.det tailSim)")
-    << R"( (by decide +kernel))) (by decide +kernel)) (.nil 1))
+    << Simulation << R"( (by decide +kernel))) (by decide +kernel)) (.nil 1))
 )";
   return true;
 }

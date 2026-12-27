@@ -423,6 +423,13 @@ class NativeBatch(unittest.TestCase):
             "choose_volatile": (scalar("G_LOAD", "volatile load (i8)"),
                                 scalar("G_ZEXTLOAD", "volatile load (i8)")),
             "introduced_choice": (scalar("G_ZEXTLOAD"), scalar("G_LOAD")),
+            "sign_after_choice": (signed, scalar("G_LOAD", extra=True)),
+            "volatile_sign_after_choice": (volatile, scalar("G_LOAD", "volatile load (i8)", extra=True)),
+            "both_choices": (scalar("G_LOAD", extra=True),
+                             [*scalar("G_LOAD", extra=True)[:-1], "%3:_(i32) = G_SEXT_INREG %2, 8",
+                              "$vgpr2 = COPY %3(i32)"]),
+            "second_output": (signed + ["$vgpr3 = COPY %1(i32)"],
+                              scalar("G_LOAD", extra=True) + ["$vgpr3 = COPY %1(i32)"]),
             "redundant": (scalar("G_SEXTLOAD", extra=True), signed),
             "wrong_extension": (signed, scalar("G_ZEXTLOAD")),
             "two_lanes": (vector(True), vector(False)),
@@ -480,6 +487,15 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
                 self.assertEqual(bad["witness"][1], [[128], [384]])
                 self.assertIn("def coins", (out / bad["claim"]).read_text())
+            for name in ("sign_after_choice", "volatile_sign_after_choice", "both_choices"):
+                row = rows[name]
+                self.assertEqual(row["status"], "PROVED", row)
+                self.assertEqual(row["reverse"]["status"], "PROVED", row)
+                self.assertEqual(row["scope"], "Function")
+                self.assertIn("ChoicesSim.readResults", (out / row["claim"]).read_text())
+            second = rows["second_output"]
+            self.assertEqual(second["forwardStatus"], "REFUTED", second)
+            self.assertEqual(second["witness"][1], [[4294967168, 4294967168], [4294967168, 384]])
             for name in ("redundant", "two_lanes"):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
