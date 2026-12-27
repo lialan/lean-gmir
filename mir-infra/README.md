@@ -217,12 +217,18 @@ a full live-in VGPR31 or VGPR0, mask 1023 and maximum ID 1023. The proof
 extracts the low ten bits in both the rule and the instruction stream.
 This profile supports scalar returns and a single terminal store.
 
-For plain AMDGPU global loads from p1 entry pointers, the memory proof
-checks an identical ordered prefix of accesses on both sides. Each access
-keeps its alignment and size. Vector loads check the whole range and keep
-poison separate for each lane. The remaining pure code includes any sign
-or zero extension and every exit slot. Volatile, atomic and mixed read/write
-streams are outside this profile.
+For plain AMDGPU reads, OrderedLoads/v2 binds the address space and
+pointer width of each access. Flat, global and constant pointers use
+64 bits and share storage. Local and private pointers use 32 bits and
+have separate storage. Vector loads check the whole range and keep
+poison separate for each lane. The common read prefix preserves order,
+alignment and size. Single scalar reads can also use separate accesses
+to check narrowing or refute a stronger requirement. An extending G_LOAD
+keeps its arbitrary high bits in the program. A proof must account for
+all target choices and all outputs together. A single volatile global
+read uses a separate request and response model. Atomic reads remain
+unsupported.
+
 For a plain, aligned gfx1250 global store using a p1 register pair, the
 driver can refute refinement with MemoryProgram. It uses sequential memory
 with no interference and observes the returned registers and memory. The

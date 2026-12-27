@@ -14,8 +14,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
     auto Type = str(o, "llt");
-    auto Shape = (Type == "p1" || Type == "p0") ? IntegerShape{1, 64}
-                                                : integerShape(Type);
+    unsigned PtrWidth = pointerWidth(Type);
+    auto Shape = PtrWidth ? IntegerShape{1, PtrWidth} : integerShape(Type);
     require(Shape.Width, "register width");
     Shapes.emplace(num(o, "vreg"), Shape);
     width.emplace(num(o, "vreg"), Shape.Width);
@@ -63,8 +63,14 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Dst = num(d, "vreg"), Ptr = num(obj(ops[1]), "vreg");
       const auto &Mem = obj(array(mi, "memory")[0]);
       auto Type = integerShape(str(Mem, "llt"));
-      A Load{i,          Addresses.at(Ptr), NextLoad,
-             Type.Width, Type.Count,        str(Mem, "align")};
+      A Load{i,
+             Addresses.at(Ptr),
+             NextLoad,
+             Type.Width,
+             Type.Count,
+             str(Mem, "align"),
+             num(Mem, "addressSpace"),
+             width.at(Ptr)};
       if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
         Load.push_back("volatile");
       Loads.push_back(std::move(Load));

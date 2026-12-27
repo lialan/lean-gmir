@@ -177,9 +177,8 @@ theorem )"
 } // namespace
 static void emitLoadEffect(raw_ostream &S, const A &Load, const V &Address) {
   unsigned W = integer(Load[3]), Count = integer(Load[4]);
-  S << "{kind := .load, place := .space 1, "
-       "aw := 64, addr := "
-    << Address << ", size := " << W * Count / 8
+  S << "{kind := .load, place := .space " << Load[6] << ", aw := " << Load[7]
+    << ", addr := " << Address << ", size := " << W * Count / 8
     << ", align := " << *Load[5].getAsString() << ", w := " << W * Count
     << ", lanes := " << Count << ", reg := " << Load[2]
     << ", origin := " << Load[0] << "}";
@@ -538,6 +537,9 @@ def observed (p : Program) : List (Option Nat) :=
     return true;
   }
   if (Negative) {
+    if (!Separate)
+      S << "def readStores := (" << field(object(Binding, "memory"), "spaces")
+        << " : List Nat).map (fun n => (Place.space n).store) |>.eraseDups\n";
     S << "def witness : MemoryWitness := ⟨[";
     unsigned I = 0;
     for (auto &W : Widths) {
@@ -547,11 +549,12 @@ def observed (p : Program) : List (Option Nat) :=
       ++I;
     }
     if (Separate) {
-      S << "],[(0," << Address << ",beforeRead.size,1)],"
-        << "(List.range beforeRead.size).map (fun i => (0," << Address
-        << "+i,255))";
+      S << "],[(beforeRead.place.store," << Address << ",beforeRead.size,1)],"
+        << "(List.range beforeRead.size).map (fun i => (beforeRead.place.store,"
+        << Address << "+i,255))";
     } else {
-      S << "],[(0,4096,256,1)],[(0,4096,128),(0,4097,255)]";
+      S << "],readStores.map (fun k => (k,4096,256,1)),"
+           "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
     }
     S << ",1," << (TargetChoice ? "coins" : "[[]]") << ",[]⟩\ntheorem "
       << (Separate ? "targetEnding" : "returnsNormally")
@@ -735,7 +738,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                 const A &Origins, const A &Nodes, StringRef Exit,
                 bool FixChoices) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
-  unsigned Space = 1;
+  std::set<unsigned> Spaces;
   bool Volatile = false, Separate = false;
   if (l.getString("undefPC") != r.getString("undefPC") ||
       field(l, "terminal") != field(r, "terminal"))
@@ -745,7 +748,6 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     const auto &New = arr(array(r, "insts").back());
     if (Old[1] != New[1] || Old[6] != New[6])
       return nullptr;
-    Space = integer(Old[6]);
   } else if (field(l, "location") != field(r, "location") ||
              field(l, "width") != field(r, "width"))
     return nullptr;
@@ -764,9 +766,11 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     for (unsigned Index = 0; Index < Before.size(); ++Index) {
       const auto &Load = arr(Before[Index]);
       const auto &Target = arr(After[Index]);
+      Spaces.insert(integer(Load[6]));
       if (ArrayRef<V>(Load).drop_front() != ArrayRef<V>(Target).drop_front()) {
-        if (Before.size() != 1 || Exit == "memory" || Load.size() != 6 ||
-            Target.size() != 6 || Load[1].getAsArray() ||
+        if (Before.size() != 1 || Exit == "memory" || Load.size() != 8 ||
+            Target.size() != 8 || Load[6] != Target[6] ||
+            Load[7] != Target[7] || Load[1].getAsArray() ||
             Load[1] != Target[1] || Load[4] != 1 || Target[4] != 1 ||
             hasAnyExt(l) || hasAnyExt(r))
           return nullptr;
@@ -797,11 +801,20 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   } else if (Volatile) {
     b["memory"] = O{{"model", "volatile-read"}, {"spaces", A{1}}};
   } else {
+    for (const auto &Stream : streams)
+      for (const auto &Inst : array(obj(Stream), "insts"))
+        if (arr(Inst)[3] == "G_STORE")
+          Spaces.insert(integer(arr(Inst)[6]));
+    A OrderedSpaces;
+    for (unsigned Space : Spaces)
+      OrderedSpaces.push_back(Space);
     b["memory"] = O{{"model", "sequential"},
                     {"scope", "one-execution-context"},
                     {"interference", "no-other-agent"},
-                    {"spaces", A{Space}}};
+                    {"spaces", std::move(OrderedSpaces)}};
   }
+  if (l.get("loads"))
+    b["loadFormat"] = "OrderedLoads/v2";
   if (Separate)
     b["separateReads"] = true;
   b["effects"] = std::move(streams);

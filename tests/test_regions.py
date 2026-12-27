@@ -106,6 +106,7 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(rows["volatile_same"]["composition"], "volatile-read")
             store = rows["extra_store"]
             self.assertEqual(store["memory"]["model"], "sequential")
+            self.assertEqual(store["memory"]["spaces"], [1])
             self.assertEqual(store["ends"], {"old": "returns", "new": "returns"})
             self.assertIn([[0, 4096], [0, 1]], store["witness"][1])
             self.assertEqual(rows["nondeterministic_value"]["composition"], "choice-lockstep")
@@ -386,6 +387,51 @@ class NativeBatch(unittest.TestCase):
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
+    def test_load_address_spaces(self):
+        import load_cases
+        import memory_cases
+
+        spaces = {"flat": (0, 64, 0), "local": (3, 32, 3),
+                  "constant": (4, 64, 0), "private": (5, 32, 5)}
+        cases = load_cases.build()
+        pairs = {f"space_{name}{suffix}": info for name, info in spaces.items()
+                 for suffix in ("", "_wrong")}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(memory_cases.module({n: cases[n][k] for n in pairs}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, (space, width, store) in pairs.items():
+                row = rows[name]
+                self.assertEqual(row["status"], cases[name][2], row)
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["memory"]["spaces"], [space])
+                binding = json.loads((out / f"binding-{row['index']}.json").read_text())
+                self.assertEqual(binding["loadFormat"], "OrderedLoads/v2")
+                for stream in binding["effects"]:
+                    self.assertEqual(stream["loads"][0][6:], [space, width])
+                claim = (out / row["claim"]).read_text()
+                self.assertIn(f"place := .space {space}, aw := {width}", claim)
+                if name.endswith("_wrong"):
+                    self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
+                    self.assertEqual(row["witness"][0][1][0], [[store, [4096, [256, 1]]]])
+                    self.assertEqual(row["witness"][1], [[4294967168], [128]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            request = out / f"binding-{rows['space_flat']['index']}.json"
+            original = request.read_bytes()
+            for slot, value in ((6, 1), (7, 32)):
+                changed = json.loads(original)
+                changed["effects"][1]["loads"][0][slot] = value
+                request.write_text(json.dumps(changed))
+                self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
     def test_ordered_loads(self):
         ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"

@@ -300,7 +300,7 @@ class NativeCompute(unittest.TestCase):
                     load, = stream["loads"]
                     self.assertEqual(len(load[1]), 2)
                     width = 8 if name == "load_compute_store" else 32
-                    self.assertEqual(load[3:], [width, 1, str(width // 8)])
+                    self.assertEqual(load[3:], [width, 1, str(width // 8), 1, 64])
                     self.assertEqual(stream["insts"][-1][5:], ["4", 1])
                     self.assertEqual(stream["insts"][-1][3], "G_STORE")
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)

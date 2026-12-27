@@ -6,6 +6,11 @@ struct IntegerShape {
   std::string location(StringRef Reg, unsigned Lane) const;
 };
 IntegerShape integerShape(StringRef Type);
+inline unsigned pointerWidth(StringRef Type) {
+  if (Type == "p0" || Type == "p1" || Type == "p4")
+    return 64;
+  return Type == "p3" || Type == "p5" ? 32 : 0;
+}
 inline bool isPlainLoad(StringRef Op) {
   return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
 }

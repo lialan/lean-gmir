@@ -197,8 +197,8 @@ struct Scalar {
     std::map<unsigned, unsigned> width;
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
-    std::set<unsigned> pointers;
-    std::set<unsigned> Flat, ScalarBooleans, EntryWords;
+    std::map<unsigned, unsigned> pointers;
+    std::set<unsigned> ScalarBooleans, EntryWords;
     // IR object names describe provenance. They imply no disjointness or
     // permissions in the sequential byte model. Keep frame objects excluded.
     auto PlainObject = [](const O &Mem) {
@@ -211,18 +211,21 @@ struct Scalar {
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
-      bool IsFlat = FinalStore && !Reads && l == "p0";
-      if (gpu && !choice && (l == "p1" || IsFlat) &&
-          StringRef(str(f, "layout")).contains(IsFlat ? "-p:64:" : "-p1:64:") &&
+      unsigned PtrWidth = pointerWidth(l.value_or(""));
+      if (gpu && !choice && PtrWidth &&
+          (l == "p1" || (FinalStore && !Reads && l == "p0") ||
+           (Reads && !FinalStore)) &&
           field(o, "class") == V(nullptr) &&
           (field(o, "bank") == V(nullptr) ||
            (FinalStore && o.getString("bank") == "SGPR"))) {
+        std::string Layout = l == "p0" ? "-p:" : "-" + l->str() + ":";
+        if (!StringRef(str(f, "layout"))
+                 .contains(Layout + std::to_string(PtrWidth) + ":"))
+          return fail("pointer layout");
         auto r = num(o, "vreg");
-        pointers.insert(r);
-        if (IsFlat)
-          Flat.insert(r);
-        Shapes[r] = {1, 64};
-        width[r] = 64;
+        pointers.emplace(r, l->back() - '0');
+        Shapes[r] = {1, PtrWidth};
+        width[r] = PtrWidth;
         continue;
       }
       auto Shape = integerShape(l.value_or(""));
@@ -411,9 +414,9 @@ struct Scalar {
             Type.Count != Result.Count ||
             (n.op == "G_LOAD" ? Type.Width > Result.Width
                               : Type.Width >= Result.Width) ||
-            num(Mem, "addressSpace") != 1 ||
+            num(Mem, "addressSpace") != pointers.at(Ptr) ||
             (num(Mem, "flags") != MachineMemOperand::MOLoad &&
-             (FinalStore ||
+             (FinalStore || pointers.at(Ptr) != 1 ||
               num(Mem, "flags") != (MachineMemOperand::MOLoad |
                                     MachineMemOperand::MOVolatile))) ||
             num(Mem, "success") || num(Mem, "failure") ||
@@ -461,7 +464,7 @@ struct Scalar {
         unsigned align;
         if (!values.count(v) || !values.count(ptr) || !pointers.count(ptr) ||
             pointers.count(v) || width[v] % 8 || width[v] > 64 ||
-            num(m, "addressSpace") != (Flat.count(ptr) ? 0u : 1u) ||
+            num(m, "addressSpace") != pointers.at(ptr) ||
             !StringRef(str(f, "layout")).starts_with("e-") ||
             integerShape(m.getString("llt").value_or("")).Width != width[v] ||
             integerShape(m.getString("llt").value_or("")).Count != 1 ||
@@ -567,18 +570,19 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
-        if (split || (merge && !pointers.count(d)) ||
-            (Flat.count(d) && !merge) || end ||
-            (ScalarBooleans.count(d) && n.op != "G_ICMP"))
+        if (split || (merge && (!pointers.count(d) || w != 64)) ||
+            (FinalStore && pointers.count(d) && !pointers.at(d) && !merge) ||
+            end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
         if (!merge && pointers.count(d) &&
-            (n.op != "COPY" || !x.get("phys") || !pairReg(str(x, "phys"))))
+            (n.op != "COPY" || !x.get("phys") ||
+             !StringRef(str(x, "phys")).starts_with("VGPR")))
           return fail("pointer producer");
         for (unsigned k = 1; k < a.size(); ++k)
           if ((obj(a[k]).get("vreg") &&
                pointers.count(num(obj(a[k]), "vreg"))) ||
-              (obj(a[k]).get("phys") &&
-               pairReg(str(obj(a[k]), "phys")) != bool(pointers.count(d))))
+              (obj(a[k]).get("phys") && pairReg(str(obj(a[k]), "phys")) !=
+                                            (pointers.count(d) && w == 64)))
             return fail("pointer use");
       }
       unsigned Count = Shapes.at(d).Count;
