@@ -6,7 +6,7 @@ namespace mir {
 // checks extensional equality on both halves of a 64-bit merge.
 static bool wordProof(raw_ostream &s, const O &dag) {
   std::set<std::pair<unsigned, std::string>> masks;
-  bool merge = false;
+  bool merge = false, extract = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -24,14 +24,17 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   for (auto &node : array(dag, "nodes")) {
     auto &n = arr(node);
     merge |= n[0] == "G_MERGE_VALUES";
+    extract |= n[0] == "G_UBFX" || n[0] == "G_SBFX";
     if (!collect(arr(n[2])))
       return false;
   }
   for (auto &pair : array(dag, "outputs"))
     if (!collect(arr(pair)))
       return false;
-  if (!merge)
+  if (!merge && !extract)
     return false;
+  if (extract)
+    s << "  all_goals simp [bitField]\n";
   s << R"(  all_goals
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
@@ -52,10 +55,18 @@ static bool wordProof(raw_ostream &s, const O &dag) {
       s << "BitVec.allOnes " << end;
     s << ").setWidth " << w << " by decide,\n      ";
   }
+  if (extract)
+    s << "BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend, "
+         "BitVec.msb_eq_getLsbD_last, hi, ";
   s << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
       BitVec.getLsbD_not, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes,
       BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight]
-    by_cases low : i < 32
+)";
+  if (extract) {
+    s << "    grind\n";
+    return true;
+  }
+  s << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
   for (auto k : splits)
     if (k > 32)

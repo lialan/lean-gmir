@@ -346,16 +346,17 @@ struct Scalar {
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
              copy = n.op == "COPY";
         bool shift = shifts.count(n.op), inreg = n.op == "G_SEXT_INREG",
-             funnel = n.op == "G_FSHL" || n.op == "G_FSHR";
+             funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
+             extract = n.op == "G_UBFX" || n.op == "G_SBFX";
         unsigned bits;
         if (inreg && (StringRef(op).split(':').second.getAsInteger(10, bits) ||
                       bits >= w))
           return fail("in-register width");
-        if (!(compare || select || funnel || shift || inreg || copy || trunc ||
-              ext || binary.count(n.op)) ||
-            a.size() != (compare || select || funnel ? 4
-                         : trunc || ext || copy      ? 2
-                                                     : 3) ||
+        if (!(compare || select || funnel || extract || shift || inreg ||
+              copy || trunc || ext || binary.count(n.op)) ||
+            a.size() != (compare || select || funnel || extract ? 4
+                         : trunc || ext || copy                 ? 2
+                                                                : 3) ||
             (compare && w != 1))
           return fail("unsupported " + n.op);
         A args;
@@ -373,10 +374,24 @@ struct Scalar {
                 : ext              ? width[r] < w
                 : compare          ? width[r] == firstWidth
                 : select && k == 1 ? width[r] == 1
+                : extract && k > 1 ? width[r] > 0
                 : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
                                                           : width[r] == w))
             return fail("width or use");
           args.push_back(values.at(r));
+        }
+        if (extract) {
+          // The pin gives no result outside this range. Do not assume
+          // that a dynamic field is in bounds, even for a dead result.
+          auto &offset = arr(args[1]), &size = arr(args[2]);
+          if (offset[0] != "lit" || size[0] != "lit")
+            return fail("dynamic bitfield range");
+          unsigned start, count;
+          if (offset[1] != size[1] ||
+              offset[2].getAsString()->getAsInteger(16, start) ||
+              size[2].getAsString()->getAsInteger(16, count) || !count ||
+              start >= w || count > w - start)
+            return fail("bitfield range");
         }
         ref = copy ? args[0] : appendScalar(nodes, op, A{w}, args);
       }

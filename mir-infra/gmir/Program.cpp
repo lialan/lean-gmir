@@ -7,6 +7,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           StringRef exit) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
+  std::map<unsigned, V> literals;
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
     unsigned w;
@@ -85,6 +86,16 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       } else
         args.push_back(A{"lit", w, str(o, "bits")});
     }
+    // Resolve the two constant register reads independently of the DAG.
+    // Keep the defining instructions, including any intervening copies.
+    auto &op = g.nodes[i].op;
+    if (op == "G_CONSTANT")
+      literals.emplace(dst, args[0]);
+    else if (op == "COPY" && literals.count(integer(arr(args[0])[2])))
+      literals.emplace(dst, literals.at(integer(arr(args[0])[2])));
+    else if (op == "G_UBFX" || op == "G_SBFX")
+      for (unsigned k : {1u, 2u})
+        args[k] = literals.at(integer(arr(args[k])[2]));
     insts.push_back(A{i, w, dst, scalarOp(g, i), std::move(args)});
   }
   require(!observations.empty() && names == exit, "physical write mismatch");
@@ -114,6 +125,17 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     return;
   }
   unsigned close = 0;
+  if (op == "G_UBFX" || op == "G_SBFX") {
+    auto &args = arr(mi[4]);
+    s << ".bfx " << (op == "G_SBFX" ? "true" : "false") << " (.input (n:=" << w
+      << ") " << arr(args[0])[2] << ")";
+    for (unsigned k : {1u, 2u}) {
+      auto &lit = arr(args[k]);
+      s << " (0x" << *lit[2].getAsString() << "#" << lit[1] << ")";
+    }
+    s << "⟩";
+    return;
+  }
   auto inputs = [&]() {
     for (auto &v : arr(mi[4])) {
       auto &x = arr(v);

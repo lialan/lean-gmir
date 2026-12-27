@@ -140,6 +140,44 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(checked["status"], "ACCEPTED")
             self.assertEqual(checked["summary"], report["summary"])
 
+    def test_bitfield_ranges(self):
+        old = "%a = G_LSHR %x, #8\n%r = G_AND %a, #31"
+        signed = "%a = G_ASHR %x, #4\n%r = G_SEXT_INREG %a, 16"
+        pairs = {
+            "unsigned_field": (old, "%k = COPY #5\n%r = G_UBFX %x, #8, %k"),
+            "signed_field": (signed, "%r = G_SBFX %x, #4, #16"),
+            "wrong_sign": (old, "%r = G_SBFX %x, #8, #5"),
+            "empty_field": (old, "%r = G_UBFX %x, #8, #0"),
+            "past_end": (old, "%r = G_SBFX %x, #31, #2"),
+            "dynamic_field": (old, "%r = G_UBFX %x, %y, #5"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: fx.block(pair[k], "%r") for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            for name in ("unsigned_field", "signed_field", "wrong_sign"):
+                self.assertEqual(rows[name]["status"], "REFUTED" if name == "wrong_sign" else "PROVED", rows[name])
+                self.assertEqual(rows[name]["theorem"], "programVerified")
+            self.assertTrue(rows["wrong_sign"]["witness"])
+            for name in ("empty_field", "past_end", "dynamic_field"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED")
+                self.assertIn("bitfield range", rows[name]["reason"])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{rows['signed_field']['index']}.json"
+            task = json.loads(binding.read_text())
+            inst, = [mi for mi in task["programs"][1]["insts"] if mi[3] == "G_SBFX"]
+            inst[4][1][2] = "5"
+            binding.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(replay.returncode, 0)
+
     def test_partition_and_liveouts(self):
         # Reuse the exact E03 and E04 inputs of Batch with the public C++ path.
         inputs = fx.pairs()
