@@ -87,8 +87,9 @@ V applyDelta(const V &a, const V &deltaDoc) {
       if (Op == "insert")
         require(!Object->get(*Name), "overwrite");
       else
-        require(field(*Object, *Name) == field(Operation, "old"),
-                "unexpected old value");
+        Diagnostic::checkOldValue(field(Operation, "old"),
+                                  field(*Object, *Name),
+                                  "unexpected old value");
       if (Op == "drop")
         Object->erase(*Name);
       else
@@ -102,8 +103,8 @@ V applyDelta(const V &a, const V &deltaDoc) {
         Array->push_back(field(Operation, "new"));
       } else {
         require(I < Array->size(), "array index out of range");
-        require((*Array)[I] == field(Operation, "old"),
-                "unexpected array value");
+        Diagnostic::checkOldValue(field(Operation, "old"), (*Array)[I],
+                                  "unexpected array value");
         if (Op == "drop") {
           require(I + 1 == Array->size(), "non-tail drop");
           Array->pop_back();

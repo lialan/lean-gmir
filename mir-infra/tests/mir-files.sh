@@ -86,6 +86,19 @@ check_pair() {
     done
     check_output
     case "$file" in
+      Generic/BasicInstrs)
+        if test "$stage" = legalizer; then
+          # A single damaged opcode in the delta must identify the old line.
+          sed 's/G_SREM/G_UREM/' delta.json >wrong.json
+          expect_diagnostic "$bin/mir-check" apply-mir before.mir wrong.json
+          jq -e --slurpfile diag location '
+            $diag[0] as $d | .edits[$d.edit] as $e |
+            $d.code == "INVALID_DELTA" and $d.path == $e.path and
+            $d.path[1:3] == ["srem", "body"] and
+            $d.valueOffset == ($e.old | index("SREM")) and
+            [$d.expectedByte, $d.actualByte] == ("US" | explode)
+          ' delta.json >/dev/null
+        fi ;;
       ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
       AArch64/cgdata-no-merge-unnamed)
         check_location 2 '"#1"'

@@ -269,17 +269,12 @@ void checkMIRFile(const V &Endpoint, StringRef File, StringRef Delta) {
   if (Expected == Rebuilt)
     return;
   Context.Fields["code"] = "MIR_ENDPOINT_MISMATCH";
-  auto [Want, Got] = llvm::mismatch(Expected, Rebuilt);
-  Context.Fields["expectedByte"] = Want == Expected.end()
-                                       ? V(nullptr)
-                                       : V(static_cast<unsigned char>(*Want));
-  Context.Fields["rebuiltByte"] =
-      Got == Rebuilt.end() ? V(nullptr) : V(static_cast<unsigned char>(*Got));
+  size_t Offset = Context.locateMismatch(Expected, Rebuilt, "rebuiltByte");
   // The independent file may end before a key or contain a damaged name.
   // Keep its source context separate from the known reconstructed path.
-  size_t Offset = Got - Rebuilt.begin(), Start = 0;
+  size_t Start = 0;
   Context.Fields["rebuiltPath"] = nullptr;
-  if (Got != Rebuilt.end())
+  if (Offset < Rebuilt.size())
     visitMIRFile(
         Endpoint, Delta,
         [&](StringRef Part, const A &Path, std::optional<size_t> Line) {
@@ -295,8 +290,8 @@ void checkMIRFile(const V &Endpoint, StringRef File, StringRef Delta) {
   Sources.setDiagHandler(diagnoseMIR, &Context);
   Sources.AddNewSourceBuffer(MemoryBuffer::getMemBuffer(Expected, File),
                              SMLoc());
-  Sources.PrintMessage(
-      SMLoc::getFromPointer(Expected.data() + (Want - Expected.begin())),
-      SourceMgr::DK_Error, "reconstructed MIR differs from new file");
+  Sources.PrintMessage(SMLoc::getFromPointer(Expected.data() + Offset),
+                       SourceMgr::DK_Error,
+                       "reconstructed MIR differs from new file");
 }
 } // namespace mir

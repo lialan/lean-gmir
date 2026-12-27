@@ -142,7 +142,11 @@ and `path` identifies the field when the function is known. For example,
 an unclosed register list can trigger an error at the next key, `liveins`.
 The record retains that token's location and points back to `registers`.
 Edit failures include the zero-based edit index and the operation and path
-when available. Digest failures report both digests. A mismatch against
+when available. For a mismatched string, `valueOffset` indexes the first
+differing byte in the decoded old value. `expectedByte` comes from the
+delta and `actualByte` from the value at the edit path. Either can be
+`null` at the end of the string.
+Digest failures report both digests. A mismatch against
 the independent file reports the first differing byte on each side,
 with `null` for EOF. For a line in an llc machine function field, `path`
 identifies the location in the independent file using the same function

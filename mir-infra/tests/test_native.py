@@ -1921,6 +1921,27 @@ body: |
                 self.assertEqual((error["line"], error["column"]),
                                  (prefix.count(b"\n") + 1, offset - prefix.rfind(b"\n")))
 
+    def test_mir_file_edit_bytes(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_bytes(fixture(OLD).replace("G_ADD", "G_ADD ; café", 1).encode())
+        new.write_text(fixture(PAIRED))
+        doc = json.loads(run("mir", "diff-mir", old, new))
+        edit = doc["edits"][0]
+        actual = edit["old"]
+        self.assertIn("café", actual)
+        for expected in ("", actual[:-1], actual + "x", actual.replace("é", "è")):
+            with self.subTest(expected=expected):
+                edit["old"] = expected
+                delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":"),
+                                            ensure_ascii=False))
+                error = self.diagnostic("mir-check", "apply-mir", old, delta)
+                self.assertEqual((error["edit"], error["path"]), (0, edit["path"]))
+                a, b = expected.encode(), actual.encode()
+                i = next((j for j, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+                self.assertEqual(error["valueOffset"], i)
+                self.assertEqual(error["expectedByte"], a[i] if i < len(a) else None)
+                self.assertEqual(error["actualByte"], b[i] if i < len(b) else None)
+
     def test_mir_file_delta(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))

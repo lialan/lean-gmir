@@ -38,6 +38,33 @@ void Diagnostic::locateUse(const O &User, unsigned Operand, const O &Def,
   Record["producerOperand"] = DefOperand;
 }
 
+size_t Diagnostic::locateMismatch(StringRef Expected, StringRef Actual,
+                                  StringRef ActualKey) {
+  auto [Want, Got] = llvm::mismatch(Expected, Actual);
+  auto Byte = [](StringRef::iterator It, StringRef::iterator End) -> V {
+    if (It == End)
+      return nullptr;
+    return static_cast<unsigned char>(*It);
+  };
+  Fields["expectedByte"] = Byte(Want, Expected.end());
+  Fields[ActualKey.str()] = Byte(Got, Actual.end());
+  return Want - Expected.begin();
+}
+
+void Diagnostic::checkOldValue(const V &Expected, const V &Actual,
+                               StringRef Reason) {
+  if (Expected == Actual)
+    return;
+  // MIR lines are decoded strings. Their byte positions are independent
+  // of JSON escaping and of the number of preceding edits.
+  auto Want = Expected.getAsString();
+  auto Got = Actual.getAsString();
+  if (Current && Want && Got)
+    Current->Fields["valueOffset"] =
+        Current->locateMismatch(*Want, *Got, "actualByte");
+  require(false, Reason);
+}
+
 void Diagnostic::checkDigest(StringRef Expected, StringRef Actual,
                              StringRef Reason) {
   if (Expected == Actual)
@@ -130,6 +157,10 @@ void Diagnostic::emit(StringRef Reason) const {
       Out << " starting at line " << *Start;
   if (auto Index = Record.getInteger("edit"))
     Out << " edit #" << *Index;
+  if (auto Offset = Record.getInteger("valueOffset"))
+    Out << " old value byte " << *Offset << " (expected "
+        << *Record.get("expectedByte") << ", got " << *Record.get("actualByte")
+        << ')';
   const auto *Location = Record.get("path");
   if (Location)
     Out << ' ' << *Location;
