@@ -417,10 +417,17 @@ struct Scalar {
         const auto &Mem = obj(array(mi, "memory")[0]);
         auto Type = integerShape(Mem.getString("llt").value_or(""));
         auto Result = Shapes.at(Dst);
+        // For a scalar signed load the sign bit is in the logical MMO
+        // type. Read all storage bytes and discard padding before extending.
+        // Do not infer zero padding for the legalizer's G_ASSERT_ZEXT.
+        unsigned Storage = alignTo(Type.Width, 8u);
+        if (Storage != Type.Width &&
+            (n.op != "G_SEXTLOAD" || Type.Count != 1 ||
+             num(Mem, "flags") != MachineMemOperand::MOLoad))
+          return fail("unsupported padded load");
         unsigned Align;
         if (!values.count(Ptr) || !pointers.count(Ptr) || pointers.count(Dst) ||
-            values.count(Dst) || !Type.Width || Type.Width % 8 ||
-            Type.Count != Result.Count ||
+            values.count(Dst) || !Type.Width || Type.Count != Result.Count ||
             (n.op == "G_LOAD" ? Type.Width > Result.Width
                               : Type.Width >= Result.Width) ||
             num(Mem, "addressSpace") != pointers.at(Ptr) ||
@@ -431,7 +438,7 @@ struct Scalar {
             num(Mem, "success") || num(Mem, "failure") ||
             !flag(Mem, "precise") || flag(Mem, "scalable") ||
             !PlainObject(Mem) ||
-            str(Mem, "bytes") != std::to_string(Type.Width * Type.Count / 8) ||
+            str(Mem, "bytes") != std::to_string(Storage * Type.Count / 8) ||
             StringRef(str(Mem, "align")).getAsInteger(10, Align) ||
             !isPowerOf2_32(Align))
           return fail("unsupported load");
@@ -445,12 +452,14 @@ struct Scalar {
         A Lanes;
         for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
           if (old || OneSidedRead || RepeatedRead)
-            LoadedWidths.push_back(Type.Width);
+            LoadedWidths.push_back(Storage);
           else if (Loaded >= LoadedWidths.size() ||
-                   (LoadedWidths[Loaded] != Type.Width &&
+                   (LoadedWidths[Loaded] != Storage &&
                     (FinalStore || LoadChoice || LoadedWidths.size() != 1)))
             return fail("different load widths");
-          V Raw = A{"in", inputs.size() + Loaded, Type.Width};
+          V Raw = A{"in", inputs.size() + Loaded, Storage};
+          if (Storage != Type.Width)
+            Raw = appendScalar(nodes, "G_TRUNC", A{Type.Width}, A{V(Raw)});
           if (Type.Width < Result.Width) {
             bool Signed = n.op == "G_SEXTLOAD" ||
                           (old && SignWitness && n.op == "G_LOAD");

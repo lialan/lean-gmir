@@ -63,10 +63,14 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Dst = num(d, "vreg"), Ptr = num(obj(ops[1]), "vreg");
       const auto &Mem = obj(array(mi, "memory")[0]);
       auto Type = integerShape(str(Mem, "llt"));
+      unsigned Bytes;
+      require(!StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes),
+              "load size");
+      unsigned LaneBits = Bytes * 8 / Type.Count;
       A Load{i,
              Addresses.at(Ptr),
              NextLoad,
-             Type.Width,
+             LaneBits,
              Type.Count,
              str(Mem, "align"),
              num(Mem, "addressSpace"),
@@ -79,6 +83,15 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       if (Type.Width == width.at(Dst)) {
         reg.emplace(Dst, NextLoad);
         NextLoad += Type.Count;
+        continue;
+      }
+      if (LaneBits != Type.Width) {
+        unsigned Tmp = insts.size();
+        insts.push_back(A{i, Type.Width, Tmp, "G_TRUNC",
+                          A{V(A{"read", LaneBits, NextLoad++})}});
+        reg.emplace(Dst, insts.size());
+        insts.push_back(A{i, width.at(Dst), insts.size(), "G_SEXT",
+                          A{V(A{"read", Type.Width, Tmp})}});
         continue;
       }
       reg.emplace(Dst, insts.size());

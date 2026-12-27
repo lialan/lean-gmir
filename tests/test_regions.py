@@ -619,6 +619,48 @@ class NativeBatch(unittest.TestCase):
             evidence.write_text(json.dumps(changed))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_padded_signed_loads(self):
+        def load(bits, promoted=False, opcode="G_SEXTLOAD"):
+            width = (bits + 7) // 8 * 8 if promoted else bits
+            op = "G_LOAD" if promoted else opcode
+            body = ["%0:_(p1) = COPY $vgpr0_vgpr1",
+                    f"%1:_(i32) = {op} %0(p1) :: (load (s{width}), addrspace 1)"]
+            if promoted:
+                body.append(f"%2:_(i32) = G_SEXT_INREG %1, {bits}")
+            return body + ["$vgpr2 = COPY " + ("%2" if promoted else "%1") + "(i32)"]
+
+        widths = (1, 7, 30, 31)
+        pairs = {f"s{bits}": (load(bits), load(bits, True)) for bits in widths}
+        pairs["wrong_sign"] = load(7), load(8)
+        pairs["padding_unknown"] = load(7, opcode="G_ZEXTLOAD"), load(8, opcode="G_ZEXTLOAD")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for bits in widths:
+                row = rows[f"s{bits}"]
+                self.assertEqual(row["forwardStatus"], "PROVED", row)
+                self.assertEqual(row["reverse"]["status"], "PROVED", row)
+                self.assertEqual(row["scope"], "Function")
+                binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
+                src, dst = binding["effects"]
+                self.assertEqual(src["loads"], dst["loads"])
+                self.assertEqual(src["loads"][0][3], 8 if bits < 8 else 32)
+                self.assertEqual(src["insts"][1][1:4], [bits, 1, "G_TRUNC"])
+            bad = rows["wrong_sign"]
+            self.assertEqual(bad["forwardStatus"], "REFUTED", bad)
+            self.assertEqual(bad["witness"][1], [[0], [4294967168]])
+            self.assertEqual(rows["padding_unknown"]["status"], "UNSUPPORTED")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
     def test_ordered_loads(self):
         ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
 
