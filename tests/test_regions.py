@@ -389,11 +389,26 @@ class NativeBatch(unittest.TestCase):
                 code.append("%3:_(<2 x i32>) = G_SEXT_INREG %2, 8")
             return code + ["$vgpr2_vgpr3 = COPY " + ("%3" if extra else "%2") + "(<2 x i32>)"]
 
+        def masked(mask, access="load"):
+            return [ptr, f"%1:_(i32) = G_LOAD %0(p1) :: ({access} (i32), align 4, addrspace 1)",
+                    f"%2:_(i32) = G_CONSTANT i32 {mask}", "%3:_(i32) = G_AND %1, %2",
+                    "$vgpr2 = COPY %3(i32)"]
+
+        byte = scalar("G_ZEXTLOAD", "load (i8), align 4")
         signed = scalar("G_SEXTLOAD")
         volatile = scalar("G_SEXTLOAD", "volatile load (i8)")
         twice = [*volatile[:-1], "%3:_(i32) = G_SEXTLOAD %0(p1) :: (volatile load (i8), addrspace 1)",
                  volatile[-1]]
         pairs = {
+            "narrow": (masked(255), byte),
+            "wrong_mask": (masked(127), byte),
+            "narrow_volatile": (masked(255, "volatile load"),
+                                scalar("G_ZEXTLOAD", "volatile load (i8), align 4")),
+            "narrow_aligned": (masked(255), scalar("G_ZEXTLOAD", "load (i8), align 8")),
+            "choose_zero": (scalar("G_LOAD"), scalar("G_ZEXTLOAD")),
+            "choose_volatile": (scalar("G_LOAD", "volatile load (i8)"),
+                                scalar("G_ZEXTLOAD", "volatile load (i8)")),
+            "introduced_choice": (scalar("G_ZEXTLOAD"), scalar("G_LOAD")),
             "redundant": (scalar("G_SEXTLOAD", extra=True), signed),
             "wrong_extension": (signed, scalar("G_ZEXTLOAD")),
             "two_lanes": (vector(True), vector(False)),
@@ -414,6 +429,22 @@ class NativeBatch(unittest.TestCase):
                          "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(trial.returncode, 4, trial.stderr)
             rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            for name in ("choose_zero", "choose_volatile", "narrow"):
+                row = rows[name]
+                self.assertEqual(row["forwardStatus"], "PROVED", row)
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["reverse"]["status"], "UNKNOWN")
+                self.assertEqual(row["status"], "UNKNOWN")
+                claim = (out / row["claim"]).read_text()
+                if name == "narrow":
+                    self.assertIn("MemorySim.narrow", claim)
+                else:
+                    self.assertIn(".anyext 8 32", claim)
+                    self.assertIn("ChoicesSim.fixed", claim)
+            self.assertEqual(rows["wrong_mask"]["forwardStatus"], "UNKNOWN")
+            for name in ("narrow_volatile", "narrow_aligned"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            self.assertEqual(rows["introduced_choice"]["status"], "UNSUPPORTED")
             for name in ("redundant", "two_lanes"):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
@@ -440,6 +471,14 @@ class NativeBatch(unittest.TestCase):
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            request = out / f"binding-{rows['narrow']['index']}.json"
+            original = request.read_bytes()
+            changed = json.loads(original)
+            self.assertEqual([side["loads"][0][3] for side in changed["effects"]], [32, 8])
+            changed["effects"][1]["loads"][0][3] = 32
+            request.write_text(json.dumps(changed))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+            request.write_bytes(original)
             request = out / f"binding-{event['index']}.json"
             original = request.read_bytes()
             changed = json.loads(original)

@@ -69,7 +69,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         Load.push_back("volatile");
       Loads.push_back(std::move(Load));
       reg.emplace(Dst, insts.size());
-      const auto *Op = g.nodes[i].op == "G_LOAD"       ? "COPY"
+      const auto *Op = Type.Width == width.at(Dst)     ? "COPY"
+                       : g.nodes[i].op == "G_LOAD"     ? "G_ANYEXT"
                        : g.nodes[i].op == "G_SEXTLOAD" ? "G_SEXT"
                                                        : "G_ZEXT";
       for (unsigned K = 0; K < Type.Count; ++K)

@@ -36,6 +36,7 @@ struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false;
   bool Reads = false, FinalStore = false;
+  bool LoadChoice = false;
   bool Wave = false, Group = false;
   A Selectors;
   A LoadedWidths;
@@ -407,7 +408,7 @@ struct Scalar {
         if (!values.count(Ptr) || !pointers.count(Ptr) || pointers.count(Dst) ||
             values.count(Dst) || !Type.Width || Type.Width % 8 ||
             Type.Count != Result.Count ||
-            (n.op == "G_LOAD" ? Type.Width != Result.Width
+            (n.op == "G_LOAD" ? Type.Width > Result.Width
                               : Type.Width >= Result.Width) ||
             num(Mem, "addressSpace") != 1 ||
             (num(Mem, "flags") != MachineMemOperand::MOLoad &&
@@ -421,15 +422,24 @@ struct Scalar {
             StringRef(str(Mem, "align")).getAsInteger(10, Align) ||
             !isPowerOf2_32(Align))
           return fail("unsupported load");
+        if (n.op == "G_LOAD" && Type.Width < Result.Width) {
+          // Only the source can choose the high bits. Keep the choice in
+          // the program and check the proposed zero extension in Lean.
+          if (!old || FinalStore)
+            return fail("unresolved load extension");
+          LoadChoice = true;
+        }
         A Lanes;
         for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
           if (old)
             LoadedWidths.push_back(Type.Width);
           else if (Loaded >= LoadedWidths.size() ||
-                   LoadedWidths[Loaded] != Type.Width)
+                   integer(LoadedWidths[Loaded]) < Type.Width ||
+                   (LoadedWidths[Loaded] != Type.Width &&
+                    (FinalStore || LoadChoice || LoadedWidths.size() != 1)))
             return fail("different load widths");
           V Raw = A{"in", inputs.size() + Loaded, Type.Width};
-          if (n.op != "G_LOAD")
+          if (Type.Width < Result.Width)
             Raw =
                 appendScalar(nodes, n.op == "G_SEXTLOAD" ? "G_SEXT" : "G_ZEXT",
                              A{Result.Width}, A{V(Raw)});
@@ -1085,6 +1095,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       AttachWave(*binding.getAsObject());
       return binding;
     }
+    // A shorter read has a different raw input. Compare both memory
+    // programs directly instead of supplying a shared value to the DAG.
+    if (binding.getAsObject()->get("narrowRead")) {
+      (*binding.getAsObject())["regions"] = A{};
+      return binding;
+    }
     if (s.Reads || s.FinalStore || s.FixChoices) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
@@ -1100,7 +1116,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
           referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
-      if (s.FinalStore || s.Vector || s.FixChoices) {
+      if (s.FinalStore || s.Vector || s.FixChoices || s.LoadChoice) {
         (*binding.getAsObject())["regions"] = A{};
         return binding;
       }

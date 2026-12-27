@@ -35,6 +35,14 @@ theorem MemorySim.sameReads {xs : List MemoryInst} (ok : sameReadsOK xs = true) 
         exact (MemorySim.pure (J := {}) (J' := {}) (.det step) (Bool.and_eq_true_iff.mpr ok.1.2)).append (ih ok.2)
       | _ => contradiction
 
+/-- Run the source computation to record its bit facts before matching
+    a shorter target read. The frame must hide every written location. -/
+theorem InstsSim.oldBody {D : Rel} {A : List Inst} (ok : frameOK D (A.map Inst.def) [] [] [] [] D = true) :
+    InstsSim D A [] D := by
+  intro so sn hd t e
+  rw [execInsts_pure e]
+  exact ⟨sn, rfl, hd.frame ok (pureExec_keep A so) (fun _ _ _ => rfl) (by simp) (by simp) (by simp)⟩
+
 /-- A single volatile read in global address space 1 followed by a pure
     continuation. The address is an incoming 64-bit register. A vector
     requests one transaction and receives one value per lane. -/
@@ -62,10 +70,17 @@ def VolatileRead.resume (r : VolatileRead) (z : Regs) (reply : Nat → Value r.w
     or stop at that point on either side. For every successful response,
     compare the continuations with that very response, including poison.
     There are no further memory accesses. -/
-def VolatileRead.Refines (a b : VolatileRead) (p q : Program) : Prop :=
+def VolatileRead.RefinesWith (a b : VolatileRead) (continuation : (Regs → Prop) → Prop) : Prop :=
   a.dst = b.dst ∧ ∀ z, a.request z = b.request z ∧
     ∀ reply : Nat → Value a.width, (a.request z).isSome = true →
-      p.RefinesOn q (fun s => s = a.resume z reply)
+      continuation (fun s => s = a.resume z reply)
+
+def VolatileRead.Refines (a b : VolatileRead) (p q : Program) : Prop :=
+  a.RefinesWith b (p.RefinesOn q)
+
+theorem VolatileRead.sameChoices {r : VolatileRead} {p q : ChoiceProgram} (h : p.Refines q) :
+    r.RefinesWith r (p.RefinesOn q) :=
+  ⟨rfl, fun _ => ⟨rfl, fun _ _ _ _ => h _ trivial⟩⟩
 
 theorem VolatileRead.same {r : VolatileRead} {p q : Program} (h : p.Refines q) :
     r.Refines r p q :=

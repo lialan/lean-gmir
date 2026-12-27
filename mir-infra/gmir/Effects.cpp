@@ -175,6 +175,15 @@ theorem )"
   s << "))) (by decide +kernel)) (.nil 1))\n";
 }
 } // namespace
+static void emitLoadEffect(raw_ostream &S, const A &Load, const V &Address) {
+  unsigned W = integer(Load[3]), Count = integer(Load[4]);
+  S << "{kind := .load, place := .space 1, "
+       "aw := 64, addr := "
+    << Address << ", size := " << W * Count / 8
+    << ", align := " << *Load[5].getAsString() << ", w := " << W * Count
+    << ", lanes := " << Count << ", reg := " << Load[2]
+    << ", origin := " << Load[0] << "}";
+}
 static void emitReads(raw_ostream &S, const O &Old) {
   if (!Old.get("loads")) {
     S << "def reads : List MemoryInst := []\n";
@@ -194,12 +203,9 @@ static void emitReads(raw_ostream &S, const O &Old) {
                A{A{"read", 32, (*Words)[0]}, A{"read", 32, (*Words)[1]}}});
       S << ")] ++ ";
     }
-    S << "let e : MemoryEffect := {kind := .load, place := .space 1, "
-         "aw := 64, addr := "
-      << Address << ", size := " << W * Count / 8
-      << ", align := " << *Load[5].getAsString() << ", w := " << W * Count
-      << ", lanes := " << Count << ", reg := " << Load[2]
-      << ", origin := " << Load[0] << "}\n  ";
+    S << "let e : MemoryEffect := ";
+    emitLoadEffect(S, Load, Address);
+    S << "\n  ";
     if (Count == 1) {
       S << "[.access e]";
     } else {
@@ -362,43 +368,100 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
 )";
   return true;
 }
-// Both streams have exactly the same raw loads, including the address
-// register and alignment. Each extension remains in its own pure program.
-static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
+// Common reads share a prefix. For a shorter read retain both accesses
+// and prove the permission and byte relation before checking outputs.
+static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   const auto &Old = obj(Streams[0]);
   const auto &Widths = array(Binding, "widths");
   bool Volatile = str(object(Binding, "memory"), "model") == "volatile-read";
+  auto HasChoice = [](const O &Stream) {
+    return llvm::any_of(array(Stream, "insts"),
+                        [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
+  };
+  bool Choices = HasChoice(Old);
+  bool Narrow = Binding.get("narrowRead");
+  if (HasChoice(obj(Streams[1])) || ((Choices || Narrow) && Negative))
+    return false;
   emitObservations(S, Old);
   if (!Volatile) {
     S << "def contract : MemoryContract := ⟨[]⟩\n";
-    emitReads(S, Old);
+    if (!Narrow)
+      emitReads(S, Old);
   }
   unsigned Kill = 0;
   for (unsigned K : {0u, 1u}) {
     const auto &P = obj(Streams[K]);
     const auto *Name = K ? "after" : "before";
-    S << "def " << Name << " : List Inst := [";
+    bool Sites = Choices && !K;
+    S << "def " << Name << (Sites ? "Sites : List ChoiceInst" : " : List Inst")
+      << " := [";
     unsigned I = 0;
     for (auto &MI : array(P, "insts")) {
       if (I++)
         S << ",\n";
-      emitInstruction(S, arr(MI));
+      const auto &Inst = arr(MI);
+      if (Inst[3] == "G_ANYEXT") {
+        const auto &Src = arr(arr(Inst[4])[0]);
+        S << ".anyext " << Src[1] << " " << Inst[1] << " " << Inst[2] << " "
+          << Src[2];
+      } else {
+        if (Sites)
+          S << ".det ";
+        emitInstruction(S, Inst);
+      }
     }
     Kill = std::max(Kill, I);
+    S << "]\n";
+    if (Sites)
+      S << R"(def fixes := beforeSites.map fun i => match i with
+  | .anyext .. => Fix.extend false
+  | _ => Fix.keep
+def before := (fixAll beforeSites fixes).get (by decide +kernel)
+)";
+    std::string Code =
+        Sites ? "beforeSites" : std::string(Name) + ".map ChoiceInst.det";
     if (Volatile) {
       const auto &Read = arr(array(P, "loads")[0]);
-      S << "]\ndef " << Name << "Read : VolatileRead := ⟨" << Read[1] << ","
+      S << "def " << Name << "Read : VolatileRead := ⟨" << Read[1] << ","
         << *Read[5].getAsString() << "," << Read[3] << "," << Read[4] << ","
-        << Read[2] << "⟩\ndef " << Name << "P : Program := ⟨[⟨" << Name
-        << ", .ret \"" << str(P, "terminal")
+        << Read[2] << "⟩\ndef " << Name
+        << "P : " << (Choices ? "ChoiceProgram" : "Program") << " := ⟨[⟨"
+        << (Choices ? Code : Name) << ", .ret \"" << str(P, "terminal")
         << "\" obs⟩], by decide +kernel⟩\n";
       continue;
     }
-    S << "]\ndef " << Name << "P : MemoryProgram := ⟨[⟨reads ++ (" << Name
-      << ".map ChoiceInst.det).map MemoryInst.pure, .ret \""
-      << str(P, "terminal")
+    if (Narrow) {
+      const auto &Read = arr(array(P, "loads")[0]);
+      S << "def " << Name << "Read : MemoryEffect := ";
+      emitLoadEffect(S, Read, Read[1]);
+      S << "\n";
+    }
+    S << "def " << Name << "P : MemoryProgram := ⟨[⟨";
+    if (Narrow)
+      S << ".access " << Name << "Read :: (";
+    else
+      S << "reads ++ (";
+    S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  if (Narrow) {
+    S << R"(def frame : Rel := {kill := killSet (beforeRead.reg :: (before ++ after).map Inst.dst)}
+def loaded := ({} : MemRel).loaded beforeRead
+def mid := MemRel.afterAll (before.map ChoiceInst.det) loaded
+def outs := obs.map fun p => (p.1, p.2, p.2)
+def post : Rel := {frame with pairs := outs}
+theorem front : MemorySim {} {} [.access beforeRead] [] frame loaded :=
+  MemorySim.oldLoad [] (by decide +kernel)
+theorem bodySim : MemorySim frame loaded (before.map ChoiceInst.det |>.map MemoryInst.pure) [] frame mid :=
+  MemorySim.pure (B:=[]) (.det (B:=[]) (InstsSim.oldBody (A:=before) (by decide +kernel))) (by decide +kernel)
+theorem verified : MemorySim frame mid [] (.access afterRead :: (after.map ChoiceInst.det).map MemoryInst.pure) post {} :=
+  MemorySim.narrow (g:=beforeRead) (v:=beforeRead.reg) (B:=after.map ChoiceInst.det) outs (by decide +kernel)
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((front.append bodySim).append verified) (by decide +kernel)) (.nil 1))
+)";
+    return true;
   }
   if (Volatile && Negative) {
     S << R"(def input := entryRegs [(64, beforeRead.addr, 4096)]
@@ -423,7 +486,7 @@ def observed (p : Program) : List (Option Nat) :=
   (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1)),
   (observed beforeP, observed afterP))).compress)
 )";
-    return;
+    return true;
   }
   if (Negative) {
     S << "def witness : MemoryWitness := ⟨[";
@@ -447,21 +510,35 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 #eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells),
   (observed beforeP, observed afterP))).compress)
 )";
-    return;
+    return true;
   }
   emitBodySimulation(S, Binding, Kill);
+  if (Choices)
+    S << R"(theorem bodySim : ChoicesSim {} beforeSites (after.map ChoiceInst.det) post :=
+  ChoicesSim.fixed (fs:=fixes) (by rfl) tailSim
+)";
+  if (Volatile && Choices) {
+    S << R"(theorem programVerified : beforeRead.RefinesWith afterRead (beforeP.RefinesOn afterP) :=
+  VolatileRead.sameChoices (ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk bodySim (by decide +kernel)) (.nil 1)))
+)";
+    return true;
+  }
   if (Volatile) {
     S << R"(theorem programVerified : beforeRead.Refines afterRead beforeP afterP :=
   VolatileRead.same (Program.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk tailSim (by decide +kernel)) (.nil 1)))
 )";
-    return;
+    return true;
   }
   S << R"(theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
     (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
-      (MemorySim.pure (J':={}) (.det tailSim) (by decide +kernel))) (by decide +kernel)) (.nil 1))
+      (MemorySim.pure (J':={}) )"
+    << (Choices ? "bodySim" : "(.det tailSim)")
+    << R"( (by decide +kernel))) (by decide +kernel)) (.nil 1))
 )";
+  return true;
 }
 // The pure prefix must refine both the address and the stored value.
 // The final store still executes, even when the exit has no register slots.
@@ -578,7 +655,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                 bool FixChoices) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   unsigned Space = 1;
-  bool Volatile = false;
+  bool Volatile = false, Narrow = false;
   if (l.getString("undefPC") != r.getString("undefPC") ||
       field(l, "terminal") != field(r, "terminal"))
     return nullptr;
@@ -605,9 +682,15 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     // the binding, and compare the complete ordered accesses modulo that index.
     for (unsigned Index = 0; Index < Before.size(); ++Index) {
       const auto &Load = arr(Before[Index]);
-      if (ArrayRef<V>(Load).drop_front() !=
-          ArrayRef<V>(arr(After[Index])).drop_front())
-        return nullptr;
+      const auto &Target = arr(After[Index]);
+      if (ArrayRef<V>(Load).drop_front() != ArrayRef<V>(Target).drop_front()) {
+        if (Before.size() != 1 || Exit == "memory" || Load.size() != 6 ||
+            Target.size() != 6 || Load[1].getAsArray() ||
+            Load[1] != Target[1] || Load[4] != 1 || Target[4] != 1 ||
+            integer(Target[3]) >= integer(Load[3]) || Load[5] != Target[5])
+          return nullptr;
+        Narrow = true;
+      }
       if (Load.back() == "volatile") {
         if (Before.size() != 1 || Load[1].getAsArray() || Exit == "memory")
           return nullptr;
@@ -638,13 +721,16 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                     {"interference", "no-other-agent"},
                     {"spaces", A{Space}}};
   }
+  if (Narrow)
+    b["narrowRead"] = true;
   b["effects"] = std::move(streams);
   return b;
 }
 std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
   bool FinalStore = memory && str(b, "exit") == "memory";
-  bool Reads = memory && !FinalStore && b.getObject("dag");
+  bool Reads =
+      memory && !FinalStore && (b.getObject("dag") || b.get("narrowRead"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
   if (!Fixed && !Reads && !FinalStore && negative != memory)
     return {};
@@ -657,7 +743,8 @@ std::string effectSource(const O &b, bool negative) {
     if (!emitFixedProof(s, b, negative))
       return {};
   } else if (Reads) {
-    emitReadProof(s, b, negative);
+    if (!emitReadProof(s, b, negative))
+      return {};
   } else if (memory) {
     if (FinalStore)
       emitFinalStore(s, b, negative);
