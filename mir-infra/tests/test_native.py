@@ -186,6 +186,24 @@ class Native(unittest.TestCase):
         self.assertEqual((len(a["regions"]), len(a["ports"])), (3, 3))
         self.assertEqual(a["old"]["interfaces"], [["node", 6, 2], ["node", 5, 2]])
 
+    def test_joint_order(self):
+        left = fixture("""%1:_(i32) = G_CONSTANT i32 3
+%2:_(i32) = G_ADD %0, %1
+%3:_(i32) = G_MUL %2, %1
+%5:_(i32) = G_AND %3, %1
+%6:_(i32) = G_OR %3, %1""")
+        right = left.replace("G_ADD", "G_SUB").replace("G_MUL", "G_XOR")
+        a = self.compare(left, right, "--joint=2:2", "--joint=3:3")
+        self.assertEqual(len(a["regions"]), 4)
+        old, new, report = (self.root / name for name in ("before", "after", "report"))
+        result = self.diagnostic("mir", "compare", old, new, "--joint=2:3", "--joint=3:2")
+        self.assertEqual(result["reason"], "cyclic joint dependencies")
+        doc = json.loads(report.read_bytes())
+        doc["pairs"][0]["analysis"]["joints"] = [[2, 3], [3, 2]]
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+        result = self.diagnostic("mir-check", "check-compare", old, new, report)
+        self.assertEqual(result["reason"], "cyclic joint dependencies")
+
     def test_reorder(self):
         lines = OLD.splitlines()
         lines[-2:] = reversed(lines[-2:])

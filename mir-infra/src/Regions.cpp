@@ -54,9 +54,32 @@ static A list(const Ids &ids) {
 struct Component {
   Ids old, now, ports;
 };
-static A groups(unsigned n, unsigned m,
-                const std::vector<std::pair<unsigned, unsigned>> &edges,
-                const BitVector &live, bool audit) {
+using Edges = std::vector<std::pair<unsigned, unsigned>>;
+
+// Each side can be acyclic while the two proposed sets of assumptions
+// form a cycle together. Check the union after grouping shared producers.
+static void checkJointOrder(const Ids &Root, const Edges &Interfaces) {
+  struct Region {
+    unsigned Pending = 0;
+    Ids Users;
+  };
+  std::map<unsigned, Region> Regions;
+  for (auto [Producer, User] : Interfaces) {
+    Regions[Root[Producer]].Users.push_back(Root[User]);
+    ++Regions[Root[User]].Pending;
+  }
+  Ids Ready;
+  for (const auto &[ID, R] : Regions)
+    if (!R.Pending)
+      Ready.push_back(ID);
+  for (unsigned I = 0; I < Ready.size(); ++I)
+    for (unsigned User : Regions.at(Ready[I]).Users)
+      if (!--Regions.at(User).Pending)
+        Ready.push_back(User);
+  require(Ready.size() == Regions.size(), "cyclic joint dependencies");
+}
+static A groups(unsigned n, unsigned m, const Edges &edges,
+                const Edges &Interfaces, const BitVector &live, bool audit) {
   const unsigned total = live.size();
   Ids root(total, UINT32_MAX);
   if (audit) {
@@ -88,6 +111,7 @@ static A groups(unsigned n, unsigned m,
     for (unsigned i : live.set_bits())
       root[i] = uf[i];
   }
+  checkJointOrder(root, Interfaces);
   std::map<unsigned, Component> parts;
   for (unsigned i : live.set_bits()) {
     auto &c = parts[root[i]];
@@ -227,7 +251,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
     if (!q.old.location.empty())
       gaps.push_back("physical-state");
   }
-  std::vector<std::pair<unsigned, unsigned>> edges;
+  Edges edges, JointUses;
   auto side = [&](const Graph &graph, unsigned base, bool before) {
     Ids work;
     std::map<unsigned, unsigned> cuts;
@@ -237,6 +261,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
     A interfaces, events, dependencies;
     auto link = [&](unsigned a, unsigned d) {
       if (auto it = cuts.find(d); it != cuts.end() && a != n + m + it->second) {
+        JointUses.emplace_back(n + m + it->second, a);
         interfaces.push_back(A{a >= n + m ? "port" : "node",
                                a >= n + m ? a - n - m : a - base, it->second});
         return;
@@ -301,7 +326,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
              {"gaps", A(graph.gaps)}};
   };
   auto old = side(g, 0, true), now = side(h, n, false);
-  auto regions = groups(n, m, edges, live, audit);
+  auto regions = groups(n, m, edges, JointUses, live, audit);
   return O{{"scope", "structural-candidates"},
            {"search", std::move(stats)},
            {"joints", A(p.joints)},
