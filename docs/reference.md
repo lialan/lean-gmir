@@ -1277,9 +1277,10 @@ selection.
   The checker preserves the command's original target options. It validates
   FileCheck variable presets against the actual fixture and keeps missed
   optimization remarks in the merged stream when requested.
-  Sparse CHECK sequences
-  and target register classes can still be checked once for the entire
-  file when an individual expectation cannot be extracted. The replay
+  FileCheck can check sparse patterns and target register classes once
+  for the whole MIR file. With a matching tool manifest, this also applies
+  when only a slice of an expectation has a proof obligation. A slice
+  alone never starts a compiler build. The replay
   preserves stdin and merged output modes. A matching FileCheck result
   leaves each function's original verdict intact.
   Late IR stops use a separately identified generic cut before register

@@ -1185,11 +1185,11 @@ def analyze(item, text, directory, cache, *, report=None, path=None):
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 result.update(status="TOOL_ERROR", stage="MIR comparison", reason=str(exc),
                               failureKind="TOOLCHAIN")
-        # FileCheck can still check sparse patterns and target register
-        # classes that cannot be turned into a complete SSA expectation.
-        # Replay once for the file. Keep every function's original verdict.
-        if "status" not in result and any(result["functions"][name]["status"] == "UNSUPPORTED"
-                                          for name in functions):
+        # A slice covers only part of an expectation. With a supplied tool
+        # manifest, retain the whole-file check without starting a new build.
+        statuses = {result["functions"][name]["status"] for name in functions}
+        if "status" not in result and ("UNSUPPORTED" in statuses or
+                                       ("SLICE_PENDING" in statuses and report and "_tools" in report)):
             live_checks.snapshot_test(report, result, path)
         yield result
 
