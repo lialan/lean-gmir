@@ -260,6 +260,7 @@ cmake -G Ninja -S "$llvm/src/llvm" -B "$llvm/extra" \
 ninja -C "$llvm/extra" -j "${JOBS:-2}" llc
 MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --all
 MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --outside
+MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --stops
 ```
 
 The pinned corpus produces 1,267 reconstructed pairs across 11 targets,
@@ -285,6 +286,21 @@ print-only RUN lines. They check debug value ordering after type assignment
 and follow an unsigned add with overflow through translation, prelegalization
 and instruction selection. Together these make 1,221 reconstructed pairs.
 This suite needs only SPIR-V from the extra build.
+
+### Explicit stops after translation
+
+The `--stops` suite pairs 312 upstream FileCheck directives from 140
+CodeGen IR files by input, pass and llc options. It checks both sides of
+Legalizer, RegBankSelect, InstructionSelect, Localizer, AMDGPU register
+bank legalization, both AArch64 legalizer combiners and the RISC-V
+prelegalizer combiner. Before checks read the original old file and
+after checks read the reconstruction. Explicit GlobalISel runs abort
+on failure. The suite needs M68k from the extra build.
+
+Of 311 pairs, 301 change a machine function body, five change only the
+legalization flag and five require an empty delta. The latter include
+one RISC-V combiner run and four default-selector configurations of
+`AMDGPU/shift-select.ll`.
 
 ## Format and checks
 

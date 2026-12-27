@@ -2,8 +2,8 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--all|--outside|--legalizer|--regbank|--passes|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--all|--outside|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--outside|--stops|--legalizer|--regbank|--passes|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--outside|--stops|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
@@ -91,12 +91,23 @@ check_pair() {
       abort=2
       set -- "$@" -pass-remarks-missed=gisel
     fi
+    # Explicit stops preserve the selector requested by the RUN line.
+    if test "$suite" != --stops; then
+      set -- -global-isel -global-isel-abort="$abort" "$@"
+    fi
     for side in before after; do
-      echo "$llc -global-isel -global-isel-abort=$abort $* -stop-$side=$stage $input -o $side.mir"
-      "$llc" -global-isel -global-isel-abort="$abort" "$@" \
-        "-stop-$side=$stage" "$input" -o "$side.mir"
+      echo "$llc $* -stop-$side=$stage $input -o $side.mir"
+      "$llc" "$@" "-stop-$side=$stage" "$input" -o "$side.mir"
     done
     check_output
+    if [ "$suite" = --stops ]; then
+      if test -n "$before_check"; then
+        "$llvm/out/bin/FileCheck" "$input" "$before_check" <before.mir
+      fi
+      if test -n "$after_check"; then
+        "$llvm/out/bin/FileCheck" "$input" "$after_check" <rebuilt.mir
+      fi
+    fi
     case "$file" in
       Generic/ret42)
         if test "$stage" = reg-bank-select; then
@@ -329,8 +340,24 @@ check_output() {
     fi
   elif grep -q '^name:' after.mir; then
     if ! jq -e 'any(.edits[]; .path[0]=="functions" and .path[2]=="body")' delta.json >/dev/null; then
-      echo "missing machine body edit in $file" >&2
-      exit 1
+      if test "$suite" = --stops && cmp -s before.mir after.mir; then
+        jq -e '.edits == []' delta.json >/dev/null
+        touch unchanged
+      elif test "$suite" = --stops && test "$stage" = legalizer; then
+        # With -simplify-mir the new flag also shifts field order.
+        jq -e --argjson functions "$(grep -c '^name:' before.mir)" '
+          [.edits[] | select(.path[0] != "order")] |
+          length == $functions and $functions > 0 and
+          all(.[]; .path[2] == "legalized" and
+              ((.op == "replace" and (.old | endswith(" false\n")) and
+                (.new | endswith(" true\n"))) or
+               (.op == "insert" and .new == ["legalized:       true\n"])))
+        ' delta.json >/dev/null
+        touch flag
+      else
+        echo "missing machine body edit in $file" >&2
+        exit 1
+      fi
     fi
   else
     touch empty
@@ -445,9 +472,9 @@ case "$suite" in
 esac
 
 prep=none
-if [ "$suite" = --all ] || [ "$suite" = --outside ]; then
+if [ "$suite" = --all ] || [ "$suite" = --outside ] || [ "$suite" = --stops ]; then
   "$extra" --version >targets
-  test -x "$llvm/out/bin/split-file" || {
+  test "$suite" = --stops || test -x "$llvm/out/bin/split-file" || {
     echo "Build split-file in $llvm/out first." >&2
     exit 1
   }
@@ -457,6 +484,7 @@ if [ "$suite" = --all ] || [ "$suite" = --outside ]; then
   }
   targets="bpf m68k ppc32 spirv wasm32"
   if [ "$suite" = --outside ]; then targets=spirv; fi
+  if [ "$suite" = --stops ]; then targets=m68k; fi
   for target in $targets; do
     grep -qw "$target" targets || {
       echo "Missing $target in $extra. Set MIR_EXTRA_LLC for the extra targets." >&2
@@ -498,7 +526,14 @@ check_global() {
   done <global
 }
 
-if [ "$suite" = --outside ]; then
+if [ "$suite" = --stops ]; then
+  while IFS='|' read -r file stage before_check after_check flags; do
+    check_pair "$stage" "$file" $flags
+  done <global
+  expected_count=311
+  expected_failures=0
+  expected_empty=0
+elif [ "$suite" = --outside ]; then
   check_global
   test "$rejected" = 16
   echo "Verified $rejected expected LLVM rejections"
@@ -559,7 +594,7 @@ if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
     expected_count=1267
     expected_failures=24
   fi
-elif [ "$suite" != --outside ]; then
+elif [ "$suite" != --outside ] && [ "$suite" != --stops ]; then
   check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
   check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
   check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
@@ -600,6 +635,12 @@ if [ "$count:$failed:$empty" != "$expected_count:$expected_failures:$expected_em
   echo "Expected $expected_count pairs, $expected_failures failedISel, $expected_empty module-only" >&2
   echo "Observed $count pairs, $failed failedISel, $empty module-only" >&2
   exit 1
+fi
+if [ "$suite" = --stops ]; then
+  unchanged=$(find . -name unchanged | wc -l)
+  flags=$(find . -name flag | wc -l)
+  echo "Observed $unchanged unchanged pairs and $flags flag-only pairs"
+  test "$unchanged" -eq 5 && test "$flags" -eq 5 || exit 1
 fi
 if [ "$suite" = --all ] || [ -z "$suite" ]; then
   prep=none
