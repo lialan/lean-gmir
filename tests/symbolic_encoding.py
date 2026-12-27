@@ -208,6 +208,12 @@ def control():
     yield c, body + [f"{lit(difference(c, *sides))} == p.refutes q r (.stop 4) (.stop 4)"]
 
 
+def memory_effect(kind, *, size=1, align=1, reg=1, big=False):
+    """Whole-width access used by the symbolic and Lean network checks."""
+    return dict(kind=kind, place=("space", 1), aw=64, addr=0, size=size, align=align,
+                w=8 * size, reg=reg, origin=0, big=big)
+
+
 def memory():
     for kind in ("load", "store"):
         c = Circuit()
@@ -218,7 +224,7 @@ def memory():
         m = Memory(entry, True)
         initial = Value(bits(8, 0)) if kind == "load" else v
         regs = {(64, 0): Value(addr), (8, 1): initial}
-        effect = dict(kind=kind, place=("space", 1), aw=64, addr=0, size=1, align=1, w=8, reg=1, origin=0)
+        effect = memory_effect(kind, align=1)
         allowed = m.access(regs, effect, 1)
         result = regs[8, 1] if kind == "load" else m.read(0, addr)
         read = "y.regs 8 1" if kind == "load" else "y.mem.bytes 0 4"
@@ -233,7 +239,7 @@ def memory():
         addr = Value(c.word(2) + bits(62, 1), c.fresh())
         read, write = c.word(2)
         entry.cells[0, addr.word] = bits(8, 0), c.either(read, write), write
-        effect = dict(kind=kind, place=("space", 1), aw=64, addr=0, size=1, align=2, w=8, reg=1, origin=0)
+        effect = memory_effect(kind, align=2)
         ok = Memory(entry, True).access({(64, 0): addr}, effect, 1)
         yield c, ["let r : Regs := fun _ _ => .poison",
                   f"let r := r.set 64 0 {term(addr)}",
