@@ -50,7 +50,9 @@ static int run(int argc, char **argv) {
       outs() << Encoded << "\n";
     } else {
       Context.Fields["side"] = "delta";
+      Context.OldMIR = MIRFile ? &Old : nullptr;
       auto Result = applyDelta(Old, load(argv[3], "delta"));
+      Context.OldMIR = nullptr;
       if (!MIRFile) {
         outs() << Result << "\n";
       } else if (CheckFile) {

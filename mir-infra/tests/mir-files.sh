@@ -102,6 +102,7 @@ check_pair() {
                  .valuePath == .path + [0] and
                  .valueOffset == ("regBankSelected: " | length) and
                  [.expectedByte,.actualByte] == ("lt" | explode)' location >/dev/null
+          check_old_location after.mir regBankSelected: true
         fi ;;
       Generic/BasicInstrs)
         if test "$stage" = legalizer; then
@@ -115,6 +116,7 @@ check_pair() {
             $d.valueOffset == ($e.old | index("SREM")) and
             [$d.expectedByte, $d.actualByte] == ("US" | explode)
           ' delta.json >/dev/null
+          check_old_location before.mir G_SREM SREM
         fi ;;
       ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
       AArch64/cgdata-no-merge-unnamed)
@@ -141,6 +143,15 @@ check_pair() {
   ) >"$count/log" 2>&1 &
   jobs="$jobs $count:$!"
   if [ $((count % 25)) = 0 ]; then finish_batch; fi
+}
+
+check_old_location() {
+  awk -v pattern="$2" -v token="$3" '
+    index($0, pattern) { print NR, index($0, token), offset + index($0, token) - 1; exit }
+    { offset += length + 1 }
+  ' "$1" >expected
+  jq -r '[.oldLine,.oldColumn,.oldOffset] | join(" ")' location >actual
+  diff -u expected actual
 }
 
 expect_diagnostic() {

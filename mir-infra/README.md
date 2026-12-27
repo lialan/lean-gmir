@@ -149,6 +149,9 @@ For a mismatched string, `valueOffset` indexes the first
 differing byte in the decoded old value. `expectedByte` comes from the
 delta and `actualByte` from the value at the edit path. Either can be
 `null` at the end of the string.
+When the value at this path still matches the old file, `oldOffset`,
+`oldLine` and `oldColumn` locate the difference in `oldFile`. These
+coordinates are omitted if a prior edit has already changed that value.
 Digest failures report both digests. A mismatch against
 the independent file reports the first differing byte on each side,
 with `null` for EOF. For a line in an llc machine function field, `path`

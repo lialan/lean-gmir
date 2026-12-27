@@ -1939,8 +1939,28 @@ body: |
                 a, b = expected.encode(), actual.encode()
                 i = next((j for j, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
                 self.assertEqual(error["valueOffset"], i)
+                start = old.read_bytes().index(b)
+                prefix = old.read_bytes()[:start + i]
+                self.assertEqual(error["oldOffset"], len(prefix))
+                self.assertEqual((error["oldLine"], error["oldColumn"]),
+                                 (prefix.count(b"\n") + 1, len(prefix) - prefix.rfind(b"\n")))
                 self.assertEqual(error["expectedByte"], a[i] if i < len(a) else None)
                 self.assertEqual(error["actualByte"], b[i] if i < len(b) else None)
+
+    def test_mir_file_old_location(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_bytes(b"--- |\r\n  ; old\r\n...\r\n---\r\nname: f\r\n...\r\n# old\r\n")
+        new.write_bytes(old.read_bytes().replace(b"old", b"new"))
+        data = run("mir", "diff-mir", old, new)
+        for path, line, column in ((["prefix", 1], 2, 5), (["order", 0, 2], 7, 3)):
+            with self.subTest(path=path):
+                doc = json.loads(data)
+                edit = next(e for e in doc["edits"] if e["path"] == path)
+                edit["old"] = edit["old"].replace("old", "bad")
+                delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+                self.assertEqual((error["oldLine"], error["oldColumn"]), (line, column))
+                self.assertEqual(old.read_bytes()[error["oldOffset"]:][:3], b"old")
 
     def test_mir_file_dropped_function(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
@@ -1969,8 +1989,10 @@ body: |
                 self.assertEqual(error["field"], "body")
                 if change == "line":
                     self.assertEqual(error["valueOffset"], body[index].index("SUB"))
+                    self.assertEqual(error["oldOffset"], old.read_bytes().index(b"ADD"))
                 else:
                     self.assertNotIn("valueOffset", error)
+                    self.assertNotIn("oldOffset", error)
 
     def test_mir_file_delta(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
@@ -2023,7 +2045,10 @@ body: |
             delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
             error = self.diagnostic("mir-check", "apply-mir", old, delta)
             self.assertEqual(error["edit"], 1 if change == "duplicate" else 0)
-            if change != "duplicate":
+            if change == "duplicate":
+                # The actual value comes from an earlier edit, not the old file.
+                self.assertNotIn("oldOffset", error)
+            else:
                 self.assertEqual(error["reason"], "noncanonical delta")
         doc = json.loads(data)
         doc["edits"].pop()

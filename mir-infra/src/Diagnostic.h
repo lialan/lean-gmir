@@ -21,9 +21,12 @@ class Diagnostic {
   // diagnostic is emitted, including for deltas with many thousands of edits.
   const V *ActiveEdit = nullptr;
   unsigned EditIndex = 0;
+  void locateOldValue(const A &Path, StringRef Actual, size_t ValueOffset);
 
 public:
   O Fields;
+  // Borrow the original layout only during file delta application.
+  const V *OldMIR = nullptr;
   Diagnostic(StringRef Stage, StringRef Code, StringRef File);
   Diagnostic(const Diagnostic &) = delete;
   Diagnostic &operator=(const Diagnostic &) = delete;

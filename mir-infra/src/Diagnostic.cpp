@@ -69,8 +69,16 @@ void Diagnostic::locateValue(const A &Path, const V *Expected,
     return;
   auto Want = Expected->getAsString();
   auto Got = Actual->getAsString();
-  if (Want && Got)
-    Record["valueOffset"] = Current->locateMismatch(*Want, *Got, "actualByte");
+  if (!Want || !Got)
+    return;
+  size_t Offset = Current->locateMismatch(*Want, *Got, "actualByte");
+  Record["valueOffset"] = Offset;
+  if (Current->OldMIR && Current->ActiveEdit) {
+    const auto *Location = Record.getArray("valuePath");
+    if (!Location)
+      Location = obj(*Current->ActiveEdit).getArray("path");
+    Current->locateOldValue(*Location, *Got, Offset);
+  }
 }
 
 void Diagnostic::checkDigest(StringRef Expected, StringRef Actual,
@@ -171,6 +179,9 @@ void Diagnostic::emit(StringRef Reason) const {
     Out << " value byte " << *Offset << " (expected "
         << *Record.get("expectedByte") << ", got " << *Record.get("actualByte")
         << ')';
+  if (auto Line = Record.getInteger("oldLine"))
+    Out << " in " << str(Record, "oldFile") << ':' << *Line << ':'
+        << *Record.getInteger("oldColumn");
   const auto *Location = Record.get("valuePath");
   if (!Location)
     Location = Record.get("path");

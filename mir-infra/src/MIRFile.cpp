@@ -17,7 +17,6 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
 #include <algorithm>
-#include <optional>
 
 namespace mir {
 // Keep the spelling and terminators of every line. In particular, printing a
@@ -192,9 +191,8 @@ V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
 
 // Rendering and mismatch diagnostics must use the same byte order, including
 // the separators stored in the order table instead of the last field.
-static void visitMIRFile(
-    const V &Endpoint, StringRef File,
-    function_ref<void(StringRef, const A &, std::optional<size_t>)> Visit) {
+static void visitMIRFile(const V &Endpoint, StringRef File,
+                         function_ref<void(StringRef, const A &)> Visit) {
   Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
   Context.Fields["side"] = "rebuilt";
   const O &Doc = obj(Endpoint);
@@ -202,12 +200,11 @@ static void visitMIRFile(
   auto Append = [&](const A &Lines) {
     auto &Path = *Context.Fields.getArray("path");
     for (const auto &[Index, Line] : llvm::enumerate(Lines)) {
+      Path.push_back(Index);
       auto S = Line.getAsString();
-      if (!S) {
-        Path.push_back(Index);
-        require(false, "expected MIR line");
-      }
-      Visit(*S, Path, Index);
+      require(S.has_value(), "expected MIR line");
+      Visit(*S, Path);
+      Path.pop_back();
     }
   };
   Context.Fields["path"] = A{"prefix"};
@@ -236,16 +233,40 @@ static void visitMIRFile(
       Context.Fields["path"] = A{"functions", Function, *Name};
       Append(array(Fields, *Name));
     }
-    Visit(*Item[2].getAsString(), A{"order", Index, 2}, std::nullopt);
+    Visit(*Item[2].getAsString(), A{"order", Index, 2});
+  }
+}
+
+// An earlier edit can change the value at the same path. Only attribute
+// a mismatch to the old file when the original bytes agree at that path.
+void Diagnostic::locateOldValue(const A &Path, StringRef Actual,
+                                size_t ValueOffset) {
+  size_t Offset = 0, Line = 1, LineStart = 0;
+  bool Found = false;
+  auto Advance = [&](StringRef Part, const A &Key) {
+    if (Found)
+      return;
+    Found = Key == Path && Part == Actual;
+    if (Found)
+      Part = Part.take_front(ValueOffset);
+    if (auto Last = Part.rfind('\n'); Last != StringRef::npos) {
+      LineStart = Offset + Last + 1;
+      Line += Part.count('\n');
+    }
+    Offset += Part.size();
+  };
+  visitMIRFile(*OldMIR, str(Fields, "oldFile"), Advance);
+  if (Found) {
+    Fields["oldOffset"] = Offset;
+    Fields["oldLine"] = Line;
+    Fields["oldColumn"] = Offset - LineStart + 1;
   }
 }
 
 std::string renderMIRFile(const V &Endpoint, StringRef File) {
   std::string Text;
   visitMIRFile(Endpoint, File,
-               [&](StringRef Part, const A &, std::optional<size_t>) {
-                 Text.append(Part);
-               });
+               [&](StringRef Part, const A &) { Text.append(Part); });
   V Parsed = readMIRFile(Text, File, "rebuilt");
   Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
   Context.Fields["side"] = "rebuilt";
@@ -269,17 +290,11 @@ void checkMIRFile(const V &Endpoint, StringRef File, StringRef Delta) {
   size_t Start = 0;
   Context.Fields["rebuiltPath"] = nullptr;
   if (Offset < Rebuilt.size())
-    visitMIRFile(
-        Endpoint, Delta,
-        [&](StringRef Part, const A &Path, std::optional<size_t> Line) {
-          if (Start <= Offset && Offset < Start + Part.size()) {
-            A Location(Path);
-            if (Line)
-              Location.push_back(*Line);
-            Context.Fields["rebuiltPath"] = std::move(Location);
-          }
-          Start += Part.size();
-        });
+    visitMIRFile(Endpoint, Delta, [&](StringRef Part, const A &Path) {
+      if (Start <= Offset && Offset < Start + Part.size())
+        Context.Fields["rebuiltPath"] = A(Path);
+      Start += Part.size();
+    });
   SourceMgr Sources;
   Sources.setDiagHandler(diagnoseMIR, &Context);
   Sources.AddNewSourceBuffer(MemoryBuffer::getMemBuffer(Expected, File),
