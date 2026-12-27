@@ -3,12 +3,14 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 namespace mir {
+static constexpr StringLiteral ScalarProof =
+    "first | rfl | grind | (split <;> simp_all [Refines, choose])";
 // A mask of contiguous ones can be printed as two width changes. The
 // expression is a hint only. Lean proves every concrete mask identity and
 // checks extensional equality on both halves of a 64-bit merge.
 static bool wordProof(raw_ostream &s, const O &dag) {
   std::set<std::pair<unsigned, std::string>> masks;
-  bool merge = false, extract = false;
+  bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -25,6 +27,8 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   };
   for (auto &node : array(dag, "nodes")) {
     auto &n = arr(node);
+    Bitwise |= n[0] == "G_AND" || n[0] == "G_OR" || n[0] == "G_XOR";
+    ShiftLeft |= n[0] == "G_SHL";
     merge |= n[0] == "G_MERGE_VALUES";
     extract |= n[0] == "G_UBFX" || n[0] == "G_SBFX";
     if (!collect(arr(n[2])))
@@ -33,8 +37,12 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   for (auto &pair : array(dag, "outputs"))
     if (!collect(arr(pair)))
       return false;
-  if (!merge && !extract)
-    return false;
+  if (!merge && !extract) {
+    if (!Bitwise || masks.empty())
+      return false;
+    // Preserve the scalar proofs before splitting a remaining mask equality.
+    s << "  all_goals try\n    " << ScalarProof << "\n    done\n";
+  }
   if (extract)
     s << "  all_goals simp [bitField]\n";
   s << R"(  all_goals
@@ -59,15 +67,18 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   }
   if (extract)
     s << "BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend, "
-         "BitVec.msb_eq_getLsbD_last, hi, ";
+         "BitVec.msb_eq_getLsbD_last, ";
   s << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
       BitVec.getLsbD_not, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes,
+      BitVec.getLsbD_xor, BitVec.getLsbD_zero, hi,
       BitVec.getLsbD_extractLsb', BitVec.getLsbD_ushiftRight]
 )";
-  if (extract) {
+  if (!merge || extract) {
     s << "    grind\n";
     return true;
   }
+  if (ShiftLeft)
+    s << "    try grind\n  all_goals\n";
   s << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
   for (auto k : splits)
@@ -128,8 +139,7 @@ void emitValid(raw_ostream &s, const O &dag) {
     BitVec.rotateRight_def, BitVec.or_comm]
 )";
   if (!wordProof(s, dag))
-    s << "  all_goals first | rfl | grind | (split <;> simp_all [Refines, "
-         "choose])\n";
+    s << "  all_goals " << ScalarProof << "\n";
 }
 std::string leanSource(const O &binding, bool refute) {
   auto *plan = binding.getObject("slice");

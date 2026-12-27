@@ -148,6 +148,25 @@ class NativeBatch(unittest.TestCase):
             old = f"%a = G_USHLSAT %x, #2\n%b = G_{op} %a, #{mask}\n%r = G_USHLSAT %b, #2"
             new = f"%a = G_USHLSAT %x, #4\n%b = G_USHLSAT #{mask}, #2\n%r = G_{op} %a, %b"
             pairs["masked_" + op] = fx.block(old, "%r", 1), fx.block(new, "%r", 1), expected
+        rows = self.check_scalar_pairs(pairs)
+        self.assertEqual(rows["masked_AND"]["witness"], [[1 << 28], [[0, 0xfffffff0]]])
+
+    def test_word_masks(self):
+        pairs = {}
+        for distance in (3, 17):
+            high = -(1 << (32 - distance))
+            shift = f"%a = G_LSHR %x, #{distance}\n%b = G_XOR %a, #-1"
+            old = shift + f"\n%c = G_AND %y, #{high}\n%r = G_OR %b, %c"
+            for delta, status in ((0, "PROVED"), (1, "REFUTED")):
+                code = old.replace(f"#{high}", f"#{high + delta}")
+                pairs[f"high_{distance}_{delta}"] = fx.block(code, "%r"), fx.block(shift, "%b"), status
+        for mask, status in ((15, "PROVED"), (511, "REFUTED")):
+            base = "%a = G_OR %x, #255"
+            code = base + f"\n%r = G_OR %a, #{mask}"
+            pairs[f"nested_{mask}"] = fx.block(code, "%r"), fx.block(base, "%a"), status
+        self.check_scalar_pairs(pairs)
+
+    def check_scalar_pairs(self, pairs):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "out"
@@ -165,10 +184,10 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(row["theorem"], "programVerified")
                 if status == "REFUTED":
                     self.assertTrue(row["witness"])
-            self.assertEqual(rows["masked_AND"]["witness"], [[1 << 28], [[0, 0xfffffff0]]])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            return rows
 
     def test_bitfield_ranges(self):
         old = "%a = G_LSHR %x, #8\n%r = G_AND %a, #31"
