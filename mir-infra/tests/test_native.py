@@ -498,6 +498,39 @@ body: |
                                     "--pass", "legalizer", "--run", base + bad, "--diff-only")
             self.assertEqual(error["code"], "INVALID_REQUEST")
 
+    def test_legalizer_properties(self):
+        # Reduced from AMDGPU/GlobalISel/legalize-sextload-global.mir.
+        path = self.root / "loads.mir"
+        path.write_text("""# RUN: llc -mtriple=amdgpu8.03-amd-amdhsa -run-pass=legalizer -global-isel-abort=2 -o - %s
+---
+name: scalar
+body: |
+  bb.0:
+    liveins: $vgpr0_vgpr1
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(i64) = G_SEXTLOAD %0 :: (load (s8), addrspace 1)
+    $vgpr0_vgpr1 = COPY %1
+...
+---
+name: failed
+body: |
+  bb.0:
+    liveins: $vgpr0_vgpr1
+    %0:_(p1) = COPY $vgpr0_vgpr1
+    %1:_(<2 x i32>) = G_SEXTLOAD %0 :: (load (<2 x s16>), addrspace 1)
+    $vgpr0_vgpr1 = COPY %1
+...
+""")
+        out = self.root / "evidence"
+        run("gmir-native", "pass", path, "--pass", "legalizer", "--diff-only", "--output", out)
+        sides = [frame["side"]["facts"] for frame in unpack(out / "input.run") if "side" in frame]
+        self.assertIn("NoPHIs", sides[0]["properties"])
+        self.assertNotIn("NoPHIs", sides[1]["properties"])
+        self.assertIn("FailedISel", sides[3]["properties"])
+        self.assertEqual(json.loads((out / "binding-0.json").read_bytes())["kind"], "Memory")
+        self.assertEqual(json.loads((out / "binding-1.json").read_bytes())["kind"], "UNSUPPORTED")
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+
     def test_missing_or_bad_selector(self):
         for option in ["no-such-pass", "legalizer,legalizer"]:
             run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", option, "--diff-only", ok=False)

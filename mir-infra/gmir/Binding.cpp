@@ -947,12 +947,19 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   O l = f, r = h;
   l.erase("properties");
   r.erase("properties");
-  auto props = [](const O &o) {
-    auto s = str(o, "properties");
-    auto i = s.find(", Legalized");
-    if (i != std::string::npos)
-      s.erase(i, 11);
-    return s;
+  auto props = [](const O &Facts) {
+    auto Properties = str(Facts, "properties");
+    auto Legalized = Properties.find(", Legalized");
+    if (Legalized != std::string::npos)
+      Properties.erase(Legalized, StringRef(", Legalized").size());
+    // Legalizer clears NoPHIs even when it inserts no PHI. Check the
+    // actual instructions before disregarding that bookkeeping change.
+    auto NoPHIs = Properties.find(", NoPHIs");
+    if (NoPHIs != std::string::npos &&
+        llvm::none_of(array(Facts, "mi"),
+                      [](const V &MI) { return flag(obj(MI), "phi"); }))
+      Properties.erase(NoPHIs, StringRef(", NoPHIs").size());
+    return Properties;
   };
   if (l == r && props(f) == props(h) &&
       normalized(str(a, "mir")) == normalized(str(b, "mir")) &&
