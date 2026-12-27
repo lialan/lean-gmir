@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Diagnostic.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SourceMgr.h"
@@ -129,8 +130,12 @@ void Diagnostic::emit(StringRef Reason) const {
       Out << " starting at line " << *Start;
   if (auto Index = Record.getInteger("edit"))
     Out << " edit #" << *Index;
-  if (auto *Location = Record.get("path"))
+  const auto *Location = Record.get("path");
+  if (Location)
     Out << ' ' << *Location;
+  if (auto *Rebuilt = Record.get("rebuiltPath"))
+    if (*Rebuilt != nullptr && (!Location || *Location != *Rebuilt))
+      Out << " rebuilt at " << *Rebuilt;
   Out << ": " << Reason << "\nmir-diagnostic: " << V(std::move(Record)) << '\n';
   errs() << Text;
 }
@@ -175,7 +180,8 @@ void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
         // A damaged separator still ends the previous field. Only report
         // a path when the key itself is intact.
         Field = Text.take_until([](char C) { return C == ':' || isSpace(C); });
-        if (!json::isUTF8(Field) || !isAlpha(Text.front()))
+        if (!isAlpha(Text.front()) ||
+            !llvm::all_of(Field, [](char C) { return isAlnum(C) || C == '_'; }))
           Field = {};
         FieldLine = I;
         Block = {};

@@ -1737,6 +1737,33 @@ body: |
             self.assertEqual(error["expectedByte"], other[i] if i < len(other) else None)
             self.assertEqual(error["rebuiltByte"], wanted[i] if i < len(wanted) else None)
 
+    def test_mir_file_mismatch_paths(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        for newline in (b"\n", b"\r\n"):
+            data = fixture(OLD).encode().replace(b"\n", newline)
+            old.write_bytes(data)
+            delta.write_bytes(run("mir", "diff-mir", old, old))
+            for token, path in ((b"--- |", ["prefix", 0]),
+                                (b"  target", ["prefix", 1]),
+                                (b"name:", ["functions", "test", "name", 0]),
+                                (b"body:", ["functions", "test", "body", 0]),
+                                (b"  bb.0", ["functions", "test", "body", 1]),
+                                (b"G_ADD", ["functions", "test", "body", 5]),
+                                (b"...", ["order", 0, 2])):
+                start = data.rindex(token) if token == b"..." else data.index(token)
+                for suffix in (b"", b"X" + data[start+1:]):
+                    with self.subTest(newline=newline, token=token, truncated=not suffix):
+                        new.write_bytes(data[:start] + suffix)
+                        error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+                        self.assertEqual(error["offset"], start)
+                        self.assertEqual(error["rebuiltPath"], path)
+                        if token in (b"--- |", b"..."):
+                            self.assertIsNone(error["field"])
+                            self.assertNotIn("path", error)
+            new.write_bytes(data + b"extra")
+            error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+            self.assertIsNone(error["rebuiltPath"])
+
     def test_mir_file_error_context(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))

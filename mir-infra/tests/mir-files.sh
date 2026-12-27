@@ -98,7 +98,13 @@ check_pair() {
       sed '1,/^body:/s/^body:/body /' after.mir >wrong.mir
       expect_diagnostic "$bin/mir-check" check-mir before.mir delta.json wrong.mir
       jq -e '.code == "MIR_ENDPOINT_MISMATCH" and .column == 5 and
-             .path == ["functions","byte_arg_ret_b32","body",0]' location >/dev/null
+             .path == ["functions","byte_arg_ret_b32","body",0] and
+             .rebuiltPath == .path' location >/dev/null
+      # Truncate at a line boundary. Only the rebuilt side has a block label.
+      sed '/^body:/q' after.mir >wrong.mir
+      expect_diagnostic "$bin/mir-check" check-mir before.mir delta.json wrong.mir
+      jq -e '.code == "MIR_ENDPOINT_MISMATCH" and .expectedByte == null and
+             .rebuiltPath == ["functions","byte_arg_ret_b32","body",1]' location >/dev/null
       "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
     fi
     if test "$suite" = --opcodes; then inventory; fi

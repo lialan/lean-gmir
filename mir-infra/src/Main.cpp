@@ -53,12 +53,10 @@ static int run(int argc, char **argv) {
       auto Result = applyDelta(Old, load(argv[3], "delta"));
       if (!MIRFile) {
         outs() << Result << "\n";
+      } else if (CheckFile) {
+        checkMIRFile(Result, argv[4], argv[3]);
       } else {
-        auto Rebuilt = renderMIRFile(Result, argv[3]);
-        if (CheckFile)
-          checkMIRFile(Rebuilt, argv[4], argv[3]);
-        else
-          outs() << Rebuilt;
+        outs() << renderMIRFile(Result, argv[3]);
       }
     }
     // Handle a partial delta or reconstruction before LLVM tears down stdout.

@@ -9,6 +9,7 @@
 #include "Diagnostic.h"
 #include "Infra.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -16,6 +17,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
 #include <algorithm>
+#include <optional>
 
 namespace mir {
 // Keep the spelling and terminators of every line. In particular, printing a
@@ -188,20 +190,24 @@ V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
            {"functions", std::move(Functions)}};
 }
 
-std::string renderMIRFile(const V &Endpoint, StringRef File) {
+// Rendering and mismatch diagnostics must use the same byte order, including
+// the separators stored in the order table instead of the last field.
+static void visitMIRFile(
+    const V &Endpoint, StringRef File,
+    function_ref<void(StringRef, const A &, std::optional<size_t>)> Visit) {
   Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
   Context.Fields["side"] = "rebuilt";
   const O &Doc = obj(Endpoint);
   require(str(Doc, "format") == "MIRFile/v1", "expected a MIR file endpoint");
-  std::string Text;
   auto Append = [&](const A &Lines) {
+    auto &Path = *Context.Fields.getArray("path");
     for (const auto &[Index, Line] : llvm::enumerate(Lines)) {
       auto S = Line.getAsString();
       if (!S) {
-        Context.Fields.getArray("path")->push_back(Index);
+        Path.push_back(Index);
         require(false, "expected MIR line");
       }
-      Text.append(*S);
+      Visit(*S, Path, Index);
     }
   };
   Context.Fields["path"] = A{"prefix"};
@@ -230,10 +236,20 @@ std::string renderMIRFile(const V &Endpoint, StringRef File) {
       Context.Fields["path"] = A{"functions", Function, *Name};
       Append(array(Fields, *Name));
     }
-    Text.append(*Item[2].getAsString());
+    Visit(*Item[2].getAsString(), A{"order", Index, 2}, std::nullopt);
   }
+}
+
+std::string renderMIRFile(const V &Endpoint, StringRef File) {
+  std::string Text;
+  visitMIRFile(Endpoint, File,
+               [&](StringRef Part, const A &, std::optional<size_t>) {
+                 Text.append(Part);
+               });
   V Parsed = readMIRFile(Text, File, "rebuilt");
   if (Parsed != Endpoint) {
+    Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
+    Context.Fields["side"] = "rebuilt";
     // Reuse the canonical walk to identify the first inconsistent field.
     V Difference = delta(Endpoint, Parsed);
     const auto &First = array(obj(Difference), "edits").front();
@@ -244,7 +260,8 @@ std::string renderMIRFile(const V &Endpoint, StringRef File) {
 }
 
 // Open the independent endpoint only after applying and rendering the delta.
-void checkMIRFile(StringRef Rebuilt, StringRef File, StringRef Delta) {
+void checkMIRFile(const V &Endpoint, StringRef File, StringRef Delta) {
+  auto Rebuilt = renderMIRFile(Endpoint, Delta);
   Diagnostic Context("check-mir", "MIR_FILE_IO", File);
   Context.Fields["side"] = "new";
   Context.Fields["delta"] = Delta.str();
@@ -258,6 +275,22 @@ void checkMIRFile(StringRef Rebuilt, StringRef File, StringRef Delta) {
                                        : V(static_cast<unsigned char>(*Want));
   Context.Fields["rebuiltByte"] =
       Got == Rebuilt.end() ? V(nullptr) : V(static_cast<unsigned char>(*Got));
+  // The independent file may end before a key or contain a damaged name.
+  // Keep its source context separate from the known reconstructed path.
+  size_t Offset = Got - Rebuilt.begin(), Start = 0;
+  Context.Fields["rebuiltPath"] = nullptr;
+  if (Got != Rebuilt.end())
+    visitMIRFile(
+        Endpoint, Delta,
+        [&](StringRef Part, const A &Path, std::optional<size_t> Line) {
+          if (Start <= Offset && Offset < Start + Part.size()) {
+            A Location(Path);
+            if (Line)
+              Location.push_back(*Line);
+            Context.Fields["rebuiltPath"] = std::move(Location);
+          }
+          Start += Part.size();
+        });
   SourceMgr Sources;
   Sources.setDiagHandler(diagnoseMIR, &Context);
   Sources.AddNewSourceBuffer(MemoryBuffer::getMemBuffer(Expected, File),

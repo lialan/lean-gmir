@@ -20,7 +20,7 @@ V parse(StringRef Data, bool AllowTrailingNewlines = false);
 std::string getMIRFunctionKey(StringRef Name, unsigned &Anonymous);
 V readMIRFile(StringRef Text, StringRef File, StringRef Side);
 std::string renderMIRFile(const V &Endpoint, StringRef File);
-void checkMIRFile(StringRef Rebuilt, StringRef File, StringRef Delta);
+void checkMIRFile(const V &Endpoint, StringRef File, StringRef Delta);
 const O &obj(const V &v);
 const A &arr(const V &v);
 const V &field(const O &o, StringRef key);

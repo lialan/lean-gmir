@@ -146,7 +146,12 @@ when available. Digest failures report both digests. A mismatch against
 the independent file reports the first differing byte on each side,
 with `null` for EOF. For a line in an llc machine function field, `path`
 identifies the location in the independent file using the same function
-key and field-relative line index as the delta. Each input file and the emitted delta must fit the
+key and field-relative line index as the delta. The separate `rebuiltPath`
+locates the same byte offset in the reconstructed layout, even when the
+independent file was truncated or its field name is corrupt. It covers IR
+prefix lines and document separators and is null at reconstructed EOF.
+
+Each input file and the emitted delta must fit the
 512 MiB file limit. An oversized delta fails before any bytes are written
 and reports the encoded size and the limit.
 
