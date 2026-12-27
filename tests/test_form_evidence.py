@@ -65,6 +65,26 @@ class Record(unittest.TestCase):
                 counts.update(x["status"] for x in doc["cases"].values())
         self.assertEqual(counts, F1["totals"])
 
+    def test_unchanged_pass_functions_are_explicit_and_unambiguous(self):
+        import batch_a
+        key = "1:functions:f"
+        report = dict(forwardOnly=True, runs=[{}, dict(unchangedFunctions=["f"])], unchangedFunctions=1)
+        row = dict(answer=dict(report=report, functions={}))
+        table = batch_a.case_table(row)
+        self.assertEqual(list(table), [key])
+        self.assertEqual(table[key]["status"], "NO_GMIR_CHANGE")
+        self.assertFalse(batch_a.table_of(row))
+        report["unchangedFunctions"] = 2
+        with self.assertRaisesRegex(ValueError, "count"):
+            batch_a.case_table(row)
+        report["runs"][1]["unchangedFunctions"].append("f")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            batch_a.case_table(row)
+        report["runs"][1]["unchangedFunctions"].pop()
+        row["answer"]["functions"][key] = dict(status="REFUTED")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            batch_a.case_table(row)
+
     def test_the_record_has_no_fault(self):
         self.assertEqual(form_evidence.faults(DOC), [])
 

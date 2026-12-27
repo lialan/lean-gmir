@@ -228,11 +228,11 @@ def choices():
                               f"q == isqrt x && q*q + {vector(r)}.toNat == x && decide (x < (q+1)*(q+1))"]
 
 
-def whole_memory():
+def whole_memory(*, big):
     """A wide store and an overlapping load with a separate final permission."""
     import region_memory
     from symbolic_bits import bits
-    from symbolic_encoding import term
+    from symbolic_encoding import memory_effect, term
     from symbolic_float_memory import WholeMemory
     from symbolic_memory import Entry
     from symbolic_ops import Value
@@ -246,7 +246,7 @@ def whole_memory():
     for i in range(size+1):
         m.entry.cells[0, bits(64, i+1)] = (bits(8, 0), read if i == size else 1, -1 if i == size else 1)
     regs = {(64, 0): Value(bits(64, 1)), (64, 1): Value(bits(64, 2)), (w, 2): value}
-    store = dict(kind="store", place=("space", 1), aw=64, addr=0, size=size, align=1, w=w, reg=2, origin=0)
+    store = memory_effect("store", size=size, reg=2, big=big)
     load = dict(store, kind="load", addr=1, reg=3)
     ok = m.access(regs, store, 1)
     allowed = m.access(regs, load, ok)

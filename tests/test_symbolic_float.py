@@ -101,12 +101,12 @@ class FloatSearch(unittest.TestCase):
 
 class Networks(unittest.TestCase):
     def test_kernel(self):
-        from concurrent.futures import ThreadPoolExecutor
         import os
         from pathlib import Path
         import re
         import subprocess
         import tempfile
+        from slots import each
         import symbolic_float_encoding as networks
 
         with tempfile.TemporaryDirectory(dir=fx.ROOT / ".lake/build") as directory:
@@ -127,12 +127,13 @@ class Networks(unittest.TestCase):
 
             base, *parts, join = networks.fused_modules()
             parts.append(("BFloatFused", networks.source(*networks.bfloat_fused())))
-            parts.append(("WholeMemory", "import GMIR.MemoryRefute\n" + networks.source(*networks.whole_memory())))
+            for order, big in (("LE", False), ("BE", True)):
+                body = networks.source(*networks.whole_memory(big=big))
+                parts.append(("WholeMemory" + order, "import GMIR.MemoryRefute\n" + body))
             check(base)
             for op in ("add", "sub", "mul", "div", "root"):
                 parts.append((op, networks.source(*networks.arithmetic(op))))
             for name, c, body in (*networks.conversions(), *networks.sites(), *networks.choices()):
                 parts.append((name, networks.source(c, body)))
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                list(pool.map(check, parts))
+            each(check, parts)
             check(join)

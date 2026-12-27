@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+import command_time
 import region_fixtures as fx
 import families
 import region_graph
@@ -433,7 +434,7 @@ class FixedMachine(unittest.TestCase):
                                capture_output=True, text=True, check=True)
         status, wall, cpu, rss, err = json.loads(child.stdout)
         self.assertEqual(status, 0, err)
-        return dict(wallSeconds=round(wall, 2), cpuSeconds=round(cpu, 2), peakRssBytes=rss * 1024)
+        return dict(wallSeconds=round(wall, 2), cpuSeconds=round(cpu, 2), peakRssBytes=command_time.peak_bytes(rss))
 
     def test_every_length_is_proved_in_both_modes(self):
         identity = json.loads((fx.FROZEN / "identity.json").read_text())

@@ -32,7 +32,7 @@ import test_vector_ops
 import vector_cases
 import vector_flow_cases
 import vector_ops_cases
-from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, RUNS, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
+from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, RUNS, SAME, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
                            differences, functions_of, lanes, variant, wrong)
 from flag_cases import PROVED, REFUTED
 from slots import each
@@ -397,7 +397,10 @@ class Passes(unittest.TestCase):
         for name, (k, *_) in VARIANTS.items():
             run = self.upstream if k == POSTLEGALIZER else self.runs[k]
             self.assertEqual(run["functions"][name]["status"], PROVED, name)
-        self.assertEqual({n: row["status"] for n, row in self.upstream["functions"].items()}, UPSTREAM_CASES)
+        unchanged = sorted(n for n, status in UPSTREAM_CASES.items() if status == SAME)
+        self.assertEqual(self.upstream["unchangedFunctions"], unchanged)
+        self.assertEqual({n: row["status"] for n, row in self.upstream["functions"].items()},
+                         {n: status for n, status in UPSTREAM_CASES.items() if status != SAME})
 
     def test_only_the_result_of_the_upstream_case_is_changed(self):
         """27C18: the old side is the capture of the untouched LLVM test. MachineVerifier accepts both sides of each variant."""

@@ -1171,7 +1171,7 @@ def diagnostic_argv(tool, path, args):
 
 
 def snapshot_test(report, run, path):
-    """Attach FileCheck evidence to an unsupported RUN, preserving the proof gap."""
+    """Attach FileCheck evidence without changing the functions' proof results."""
     if not report or not path or not (targets := diagnostic_targets(report)):
         return
     try:
