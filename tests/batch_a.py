@@ -197,6 +197,25 @@ def table_of(row):
     return answer["functions"] if "functions" in answer else dict(enumerate(answer.get("results", ())))
 
 
+def case_table(row):
+    """Include unchanged functions in the historical pass comparison, never as proof claims."""
+    table = table_of(row)
+    report = row["answer"].get("report", {})
+    if not report.get("forwardOnly"):
+        return table
+    from region_core.contract import DIRECTION, REFINES
+    result = table.copy()
+    for i, run in enumerate(report["runs"]):
+        for name in run.get("unchangedFunctions", ()):
+            key = f"{i}:functions:{name}"
+            if key in result:
+                raise ValueError(f"duplicate unchanged function {key}")
+            result[key] = dict(status="NO_GMIR_CHANGE", direction=DIRECTION, conclusion=REFINES)
+    if len(result) - len(table) != report.get("unchangedFunctions", 0):
+        raise ValueError("inconsistent unchanged function count")
+    return result
+
+
 def passes(out, job):
     """The passes of a capture, in the order of its runs. The report of another command has none."""
     return [x["cut"] for x in json.loads((out / job / "out/report.json").read_text()).get("runs", ())]
@@ -236,9 +255,10 @@ def read_cases(args, expected):
             wrong.append(f"{job}: exit code {row['code']} for the status {status}\n{stderr[-2000:]}")
     if places.keys() != expected.keys():
         wrong.append(f"the inputs are for other cases: {sorted(places.keys() ^ expected.keys())}")
+    tables = {job: case_table(row) for job, row in answers.items()}
     for case in sorted(places.keys() & expected.keys()):
         job, at = places[case]
-        row = table_of(answers[job]).get(at) if job in answers else None
+        row = tables.get(job, {}).get(at)
         if row is None:
             wrong.append(f"{case}: no answer")
             continue
@@ -261,8 +281,8 @@ def read_cases(args, expected):
         if not agrees(expected[case], row, isinstance(at, str)):
             wrong.append(f"{case}: expected {expected[case]}, the product says {row['status']} ({found['reason']})")
     # Each other answer. The real input has functions without a case.
-    for job, row in answers.items():
-        for at, x in table_of(row).items():
+    for job, table in tables.items():
+        for at, x in table.items():
             if (job, at) in seen:
                 continue
             if job not in SHARED:
