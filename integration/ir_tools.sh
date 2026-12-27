@@ -17,27 +17,37 @@ output=${2:-${XDG_CACHE_HOME:-$HOME/.cache}/lean-gmir/ir-tools/$pin}
 
 files=(bin/llvm-as bin/llvm-dis include/llvm/Support/VCSRevision.h)
 record=ir_tools.sha256
-content=$(printf '%s\n' "d bin" "d include" "d include/llvm" "d include/llvm/Support" "f $record" "${files[@]/#/f }" |
-  LC_ALL=C sort)
+dirs=(bin include include/llvm include/llvm/Support)
 
 sums() {
   (cd "$1" && sha256sum -- "${files[@]}")
 }
 
+# Verify the required entries by type, then allow no others. A newline in
+# an unexpected name can only increase the count, never hide an entry.
+owned_or_empty() (
+  local count path actual
+  cd -- "$output" || return 1
+  count=$(find . -mindepth 1 -print | wc -l) || return 1
+  (( count == 0 )) && return 0
+  (( count == ${#dirs[@]} + ${#files[@]} + 1 )) || return 1
+  for path in "${dirs[@]}"; do
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+  done
+  for path in "${files[@]}" "$record"; do
+    [[ -f "$path" && ! -L "$path" ]] || return 1
+  done
+  actual=$(sums .) || return 1
+  [[ "$actual" == "$(<"$record")" ]]
+)
+
 # Stop if OUTPUT exists and is not an empty directory or a complete directory of this script.
 check_output() {
-  local found
   if [[ ! -e "$output" && ! -L "$output" ]]; then
     return
   fi
-  if [[ -d "$output" && ! -L "$output" ]]; then
-    found=$(find "$output" -mindepth 1 -printf '%y %P\n' | LC_ALL=C sort)
-    if [[ -z "$found" ]]; then
-      return
-    fi
-    if [[ "$found" == "$content" && "$(sums "$output")" == "$(<"$output/$record")" ]]; then
-      return
-    fi
+  if [[ -d "$output" && ! -L "$output" ]] && owned_or_empty; then
+    return
   fi
   echo "$output exists and is not a directory of this script" >&2
   exit 1

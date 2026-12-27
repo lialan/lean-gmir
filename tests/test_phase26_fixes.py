@@ -119,14 +119,17 @@ class InstallScript(Folder):
         own = self.root / "own"
         self.assertEqual(self.install(own).returncode, 0)
 
-        def link(path):
-            (path / "bin/llvm-as").rename(self.root / "moved")
-            (path / "bin/llvm-as").symlink_to(self.root / "moved")
+        def link(path, name):
+            moved = self.root / ("moved-" + path.name)
+            (path / name).rename(moved)
+            (path / name).symlink_to(moved)
         for name, change in dict(
                 file=lambda p: (p / "bin/llvm-as").write_text("mine"), more=lambda p: (p / "notes").write_text("mine"),
                 directory=lambda p: (p / "mine").mkdir(), missing=lambda p: (p / "bin/llvm-dis").unlink(),
                 no_record=lambda p: (p / "ir_tools.sha256").unlink(),
-                record=lambda p: (p / "ir_tools.sha256").write_text(""), link=link).items():
+                record=lambda p: (p / "ir_tools.sha256").write_text(""), link=lambda p: link(p, "bin/llvm-as"),
+                dir_link=lambda p: link(p, "include"), record_link=lambda p: link(p, "ir_tools.sha256"),
+                hidden=lambda p: (p / ".extra\nfile").touch()).items():
             with self.subTest(name):
                 path = self.root / ("own-" + name)
                 shutil.copytree(own, path)
