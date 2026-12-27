@@ -31,7 +31,7 @@ std::string scalarOp(const Graph &g, unsigned i) {
   }
   if (!flags)
     return op;
-  if (op == "G_LSHR" || op == "G_ASHR")
+  if (op == "G_LSHR" || op == "G_ASHR" || op == "G_SDIV" || op == "G_UDIV")
     return flags == MachineInstr::IsExact ? op + "!e" : "";
 
   if ((op != "G_ADD" && op != "G_SUB" && op != "G_MUL" && op != "G_SHL") ||
@@ -70,6 +70,13 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
       checked = push("require", A(widths), A{cond, checked});
     }
     return checked;
+  }
+  if (isDivision(op)) {
+    auto Rem = push(op == "G_SDIV" ? "G_SREM" : "G_UREM", A(widths), A(args));
+    auto Zero =
+        A{"lit", widths[0], std::string((integer(widths[0]) + 3) / 4, '0')};
+    auto Exact = push("G_ICMP:eq", A{1}, A{Rem, std::move(Zero)});
+    return push("require", A(widths), A{Exact, value});
   }
   if (flags == "same") {
     auto &ref = arr(args[0]);

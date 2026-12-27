@@ -170,6 +170,12 @@ void emitInstruction(raw_ostream &s, const A &mi) {
         << ")) (.input (n:=" << arr(a[0])[1] << ") " << arr(a[0])[2] << ")) (";
       ++close;
     }
+  } else if (isDivision(op) && flags == "e") {
+    s << ".requireBit (.cmp .eq (.division "
+      << (op == "G_SDIV" ? "true" : "false") << " false true";
+    inputs();
+    s << ") (.lit 0)) (";
+    ++close;
   } else if (flags == "same") {
     s << ".requireBit (.cmp .sge (.bin .xor";
     inputs();
@@ -184,7 +190,10 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       ++close;
     }
   }
-  if (op.starts_with("G_ICMP:"))
+  if (isDivision(op))
+    s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " false "
+      << (op.ends_with("REM") ? "true" : "false");
+  else if (op.starts_with("G_ICMP:"))
     s << ".cmp ." << op.drop_front(7);
   else if (op.starts_with("G_SEXT_INREG:"))
     s << ".sextInReg " << op.split(':').second;
@@ -237,7 +246,7 @@ void emitReturn(raw_ostream &s, const O &p) {
   s << "]⟩], by decide⟩\n";
 }
 void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
-                 const O *plan) {
+                 const O *plan, bool Division) {
   auto &a = obj(pair[0]), &b = obj(pair[1]);
   for (auto key : {"width", "location", "terminal"})
     require(field(a, key) == field(b, key), "incompatible observation");
@@ -370,11 +379,23 @@ def ins : List (Nat × Nat × Nat) := [)";
     s << "]\n"
       << "def pre : Rel := {}\ndef post : Rel := {kill := 2^"
       << std::max(array(a, "insts").size(), array(b, "insts").size())
-      << "-1, pairs := outs}\n"
-      << R"(theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := rfl
+      << "-1, pairs := outs}\n";
+    if (Division)
+      s << R"(def cs := oldConds beforeInsts ins []
+def ct := newConds afterInsts ins []
+theorem link : guardRule (pick cs (List.range cs.length)) ct
+    (regionRule beforeInsts afterInsts ins [] [] outs) = rewrite := rfl
+theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
+  InstsSim.traps (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (ct:=ct)
+    (is:=List.range cs.length) (us:=[]) (ks:=List.range ct.length)
+    (guardRule_valid.mp (link ▸ verified)) rfl (by decide +kernel)
+)";
+    else
+      s << R"(theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := rfl
 theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
-theorem programVerified : beforeP.Refines afterP :=
+)";
+    s << R"(theorem programVerified : beforeP.Refines afterP :=
   Program.refines_of_blocks (fun _ => pre) (by decide)
     (.cons (.mk bodySim (by decide +kernel)) (.nil 1))
 )";

@@ -102,7 +102,8 @@ struct Session {
     for (bool negative : {false, true}) {
       bool cfg = binding.getArray("blocks");
       auto claim = binding.getArray("effects") ? effectSource(binding, negative)
-                   : negative && (cfg || binding.getObject("slice"))
+                   : negative && (cfg || binding.getObject("slice") ||
+                                  binding.getObject("reverseDag"))
                        ? programRefutation(binding)
                    : cfg ? controlSource(binding)
                          : leanSource(binding, negative);
@@ -131,6 +132,14 @@ struct Session {
         auto w = json::parse(value);
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
+        if (cfg || binding.getObject("slice") ||
+            binding.getObject("reverseDag")) {
+          auto Ends = json::parse(
+              StringRef(response).split("ENDS ").second.split('\n').first);
+          require(bool(Ends) && arr(*Ends).size() == 2,
+                  "missing program endings");
+          row["ends"] = O{{"old", arr(*Ends)[0]}, {"new", arr(*Ends)[1]}};
+        }
       }
       return negative ? "REFUTED" : "PROVED";
     }
@@ -302,6 +311,10 @@ struct Session {
             roots.push_back(A{arr(v)[1], arr(v)[0]});
           O reverse{{"dag", Canonical{array(dag, "nodes")}.dag(
                                 array(dag, "inputs"), roots)}};
+          if (auto *Back = b.getObject("reverseDag")) {
+            reverse["dag"] = O(*Back);
+            reverse["reverseDag"] = O(dag);
+          }
           auto &programs = array(b, "programs");
           reverse["programs"] = A{programs[1], programs[0]};
           if (auto *cut = b.getObject("slice")) {

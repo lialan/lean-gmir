@@ -94,15 +94,62 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   s << "]\n";
   return true;
 }
+// Normalize powers of two only when the source execution conditions
+// establish the shift bound. Lean checks the literal and every side condition.
+static void divisionProof(raw_ostream &S, const O &Dag) {
+  std::set<std::string> Powers;
+  for (auto &Node : array(Dag, "nodes")) {
+    auto &N = arr(Node);
+    if (N[0] != "G_SHL" && N[0] != "G_LSHR")
+      continue;
+    auto &Base = arr(arr(N[2])[0]);
+    if (Base[0] != "lit")
+      continue;
+    APInt P(integer(Base[1]), *Base[2].getAsString(), 16);
+    if (P.isPowerOf2())
+      Powers.insert(std::to_string(P.logBase2()) + " 0x" +
+                    Base[2].getAsString()->str() + "#" +
+                    std::to_string(P.getBitWidth()) + " (by rfl)");
+  }
+  S << "divisionCases\n";
+  if (!Powers.empty()) {
+    S << R"(  all_goals try
+    simp only [← ne_eq] at *
+    refine power_mask _ _ _ (by assumption) (by rfl) ?_
+    first
+)";
+    for (auto &P : Powers)
+      S << "    | (rw [power_left " << P << "]\n"
+        << "       try rw [BitVec.setWidth_shiftLeft_of_le (by decide)]\n"
+        << "       exact ⟨_, rfl⟩)\n"
+        << "    | exact ⟨_, power_right " << P << " _ (by assumption)⟩\n";
+    S << "  all_goals try\n    simp only [← ne_eq";
+    for (auto &P : Powers)
+      S << ", power_shift " << P;
+    S << "] at *\n    try simp (disch := assumption) only [";
+    llvm::interleaveComma(Powers, S, [&](auto &P) {
+      S << "power_div " << P << ", power_exact " << P;
+    });
+    S << R"(] at *
+    simp +ground only [BitVec.toNat_add, BitVec.toNat_ofNat] at *
+    all_goals first | omega | (congr 1 <;> omega) | (congr 2 <;> omega) | grind
+    done
+)";
+  }
+  S << "  all_goals divisionFold\n";
+}
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
-  bool Saturating = false, Modular = false;
+  bool Saturating = false, Modular = false, Division = false;
   for (auto &Node : array(dag, "nodes")) {
     auto &Op = arr(Node)[0];
+    Division |= isDivision(*Op.getAsString());
     Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
     Modular |=
         Op == "G_ROTL" || Op == "G_ROTR" || Op == "G_FSHL" || Op == "G_FSHR";
   }
+  if (Division)
+    s << "open GMIR.DivisionFolds\n";
   s << R"(theorem verified : rewrite.Valid := by
   intro e he hg o ho
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
@@ -127,6 +174,10 @@ void emitValid(raw_ostream &s, const O &dag) {
   for (unsigned i = 0; i < inputs.size(); ++i)
     s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
       << " <;> ";
+  if (Division) {
+    divisionProof(s, dag);
+    return;
+  }
   s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
     extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.and_assoc] at hg ⊢
 )";
@@ -235,7 +286,8 @@ def witness := sample nativeWitnessInputs
   }
   auto *programs = binding.getArray("programs");
   if (programs)
-    linkProgram(s, *programs, inputs, refute, plan);
+    linkProgram(s, *programs, inputs, refute, plan,
+                binding.getObject("reverseDag"));
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
   if (programs)
     s << ", ``programVerified";

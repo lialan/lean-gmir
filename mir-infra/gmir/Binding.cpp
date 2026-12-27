@@ -1,5 +1,6 @@
 #include "Control.h"
 #include "Projection.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
 #include <optional>
 namespace mir {
@@ -42,6 +43,60 @@ struct Scalar {
     return ids.empty() ? (reg.starts_with("X") ? 64 : 32) : 32 * ids.size();
   }
   A inputs, nodes, origins;
+  bool Division = false;
+  A Conditions[2];
+
+  // Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
+  void recordDivision(bool Old, StringRef Op, unsigned W, const A &Args) {
+    bool Signed = Op.starts_with("G_S");
+    auto &Divisor = arr(Args[1]);
+    if (Divisor[0] == "lit") {
+      APInt D(W, *Divisor[2].getAsString(), 16);
+      if (!D.isZero() && !(Signed && D.isAllOnes()))
+        return;
+    }
+    auto Literal = [&](const APInt &Value) {
+      SmallString<32> Bits;
+      Value.toStringUnsigned(Bits, 16);
+      return A{"lit", W,
+               std::string((W + 3) / 4 - Bits.size(), '0') +
+                   Bits.str().lower()};
+    };
+    V Runs = appendScalar(nodes, "G_ICMP:ne", A{1},
+                          A{Args[1], Literal(APInt(W, 0))});
+    if (Signed) {
+      auto MinusOne = appendScalar(nodes, "G_ICMP:eq", A{1},
+                                   A{Args[1], Literal(APInt::getAllOnes(W))});
+      auto Fits =
+          appendScalar(nodes, "G_ICMP:ne", A{1},
+                       A{Args[0], Literal(APInt::getSignedMinValue(W))});
+      Runs = appendScalar(nodes, "G_SELECT", A{1}, A{MinusOne, Fits, Runs});
+    }
+    Conditions[!Old].push_back(std::move(Runs));
+  }
+  // guardRule guards each source value and adds a separate execution
+  // obligation. Reversing refinement exchanges the conditions first.
+  A guardedRoots(const A &Before, const A &After, bool Reverse) {
+    auto Under = [&](V Value, unsigned W, const A &Checks) {
+      for (unsigned K = Checks.size(); K; --K)
+        Value = appendScalar(nodes, "require", A{W}, A{Checks[K - 1], Value});
+      return Value;
+    };
+    A Roots;
+    for (unsigned I = 0; I < Before.size(); ++I) {
+      auto &Ref = arr(Before[I]);
+      unsigned W =
+          Ref[0] == "lit" ? integer(Ref[1])
+          : Ref[0] == "in"
+              ? integer(Ref[2])
+              : integer(arr(arr(nodes[integer(Ref[1])])[1])[integer(Ref[2])]);
+      Roots.push_back(A{Under(Before[I], W, Conditions[Reverse]), After[I]});
+    }
+    V One = A{"lit", 1, "1"};
+    Roots.push_back(A{Under(One, 1, Conditions[Reverse]),
+                      Under(One, 1, Conditions[!Reverse])});
+    return Roots;
+  }
   std::map<std::string, unsigned> ports;
   std::string error;
   bool fail(StringRef reason) {
@@ -51,7 +106,7 @@ struct Scalar {
   bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
-        (!g.gaps.empty() && !choice && !memory))
+        (!g.gaps.empty() && !choice && !memory && !Division))
       return fail("requires single-block effect-free SSA");
     auto &block = obj(array(f, "blocks")[0]);
     if (flag(block, "eh") || !array(block, "succ").empty() ||
@@ -149,14 +204,15 @@ struct Scalar {
       bool Site =
           pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
       bool store = memory && n.op == "G_STORE";
-      if ((Site || store) &&
+      bool Div = isDivision(n.op);
+      if ((Site || store || Div) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") ||
            flag(mi, "store") != store || flag(mi, "call") ||
            flag(mi, "sideEffects") || flag(mi, "convergent") ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !Site && !store) || op.empty() ||
+      if ((n.uncertain && !Site && !store && !Div) || op.empty() ||
           num(mi, "mmoCount") != unsigned(store) || flag(mi, "branch") ||
           flag(mi, "return") != last || flag(mi, "terminator") != last ||
           flag(mi, "barrier") != last)
@@ -369,10 +425,10 @@ struct Scalar {
                       bits >= w))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
-              copy || trunc || ext || Median || binary.count(n.op)) ||
+              copy || trunc || ext || Median || Div || binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median ? 4
                          : trunc || ext || copy                           ? 2
-                                                                      : 3) ||
+                                                : 3) ||
             (compare && w != 1))
           return fail("unsupported " + n.op);
         A args;
@@ -409,6 +465,8 @@ struct Scalar {
               start >= w || count > w - start)
             return fail("bitfield range");
         }
+        if (Div)
+          recordDivision(old, n.op, w, args);
         ref = copy ? args[0] : appendScalar(nodes, op, A{w}, args);
       }
       values.emplace(d, ref);
@@ -496,10 +554,22 @@ V bindGMIR(const Pair &p, const O &analysis) {
                     n.op == "G_ANYEXT" || n.op == "G_FREEZE";
         s.memory |= wave32 && n.op == "G_STORE";
       }
-  if (s.choice && s.memory)
+  for (auto *G : {&old, &now})
+    for (auto &N : G->nodes)
+      s.Division |= isDivision(N.op);
+  if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
-  if (!s.choice && !s.memory && !array(analysis, "gaps").empty())
-    return gap("incomplete coverage");
+  if (!s.choice && !s.memory)
+    for (auto &Gap : array(analysis, "gaps")) {
+      // A division without a value consumer still has a program obligation.
+      // Leave its structural gap visible and discharge it via InstsSim.traps.
+      auto *Item = Gap.getAsArray();
+      if (!s.Division || !Item || Item->size() != 3 ||
+          (*Item)[2] != "unpaired-event" ||
+          !isDivision(
+              ((*Item)[0] == "old" ? old : now).nodes[integer((*Item)[1])].op))
+        return gap("incomplete coverage");
+    }
   s.gpu = gpu;
   s.epilog = epilog;
   A x, y;
@@ -530,8 +600,15 @@ V bindGMIR(const Pair &p, const O &analysis) {
   }
   Canonical encoder{s.nodes};
   A roots;
-  for (unsigned i = 0; i < x.size(); i++)
-    roots.push_back(A{x[i], y[i]});
+  V Reverse(nullptr);
+  if (s.Division) {
+    roots = s.guardedRoots(x, y, false);
+    auto Back = s.guardedRoots(y, x, true);
+    Reverse = Canonical{s.nodes}.dag(s.inputs, Back);
+  } else {
+    for (unsigned i = 0; i < x.size(); i++)
+      roots.push_back(A{x[i], y[i]});
+  }
   auto dag = encoder.dag(s.inputs, roots);
   auto locals = projectRegions(old, now, analysis, s.origins, s.nodes,
                                array(obj(dag), "nodes").size() <= 64);
@@ -540,6 +617,9 @@ V bindGMIR(const Pair &p, const O &analysis) {
              {"entry", A(inputs)}, {"exit", left},
              {"dag", dag},         {"regions", A(locals)}};
   };
+  if (s.Division && (array(obj(dag), "nodes").size() > 64 ||
+                     array(obj(Reverse), "nodes").size() > 64))
+    return budget("division DAG limit");
   if (inputs.size() > 4)
     return budget(inputs.size() > 16 ? "rule input limit"
                                      : "poison case split limit");
@@ -549,8 +629,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
       if (ref.getAsArray() && arr(ref)[0] == "n") {
         auto id = integer(arr(ref)[1]);
         if (!encoder.seen.count(id)) {
-          // Only total, side-effect-free operations reach this projection.
-          // Keep their instructions in the program and label dead DAG roots.
+          // A dead result can still trap. Keep the instruction in the
+          // program and its execution condition in the guarded rule.
           ref = A{"unobserved", arr(record)[0], 0};
           if (arr(record).size() == 5)
             (*record.getAsArray())[4] = A{"unobserved", arr(record)[0], 1};
@@ -578,7 +658,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
       if (array(*local, "nodes").size() > 64)
         return budget("local DAG limit");
   }
-  return O{{"kind", "Rule"},
+  O Result{{"kind", "Rule"},
            {"profile", epilog ? "amdgpu-scalar-epilog/v2"
                        : gpu  ? "amdgpu-scalar/v2"
                               : "aarch64-scalar-ssa/v1"},
@@ -591,5 +671,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
            {"coverage", sha(bytes(V(O(analysis))))},
            {"dag", std::move(dag)},
            {"regions", std::move(locals)}};
+  if (s.Division)
+    Result["reverseDag"] = std::move(Reverse);
+  return Result;
 }
 } // namespace mir

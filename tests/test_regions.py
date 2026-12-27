@@ -195,6 +195,55 @@ class NativeBatch(unittest.TestCase):
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertNotEqual(replay.returncode, 0)
 
+    def test_division_execution_conditions(self):
+        plain = "%r = G_ADD %x, #1"
+        quotient = "%r = G_UDIV %x, %y"
+        pairs = {
+            "dead_divisor": (plain, "%u = G_UDIV %x, %y\n" + plain, "REFUTED", "PROVED"),
+            "dead_signed": (plain, "%u = G_SREM %x, #-1\n" + plain, "REFUTED", "PROVED"),
+            "safe_constant": (plain, "%u = G_SDIV %x, #7\n" + plain, "PROVED", "PROVED"),
+            "two_traps": ("%a = G_UREM %x, %y\n" + plain,
+                          "%a = G_UREM %x, %y\n%b = G_UDIV %y, %x\n" + plain, "REFUTED", "PROVED"),
+            "exact_result": (quotient, "%r = exact G_UDIV %x, %y", "REFUTED", "PROVED"),
+            "power": ("%d = G_SHL #8, %y\n%r = G_UDIV %x, %d",
+                      "%a = G_ADD %y, #3\n%r = G_LSHR %x, %a", "PROVED", "REFUTED"),
+            "exact_power": ("%d = G_SHL #8, %y\n%r = exact G_UDIV %x, %d",
+                            "%a = G_ADD %y, #3\n%r = exact G_LSHR %x, %a", "PROVED", "REFUTED"),
+            "right_power": ("%d = G_LSHR #4096, %y\n%r = G_UREM %x, %d",
+                            "%d = G_LSHR #4096, %y\n%m = G_ADD %d, #-1\n%r = G_AND %x, %m",
+                            "PROVED", "REFUTED"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: fx.block(pair[k], "%r") for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--strict-ci",
+                         "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, (_, _, forward, reverse) in pairs.items():
+                row = rows[name]
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (forward, reverse), row)
+                for result in (row, row["reverse"]):
+                    self.assertEqual(result["theorem"], "programVerified")
+                    self.assertEqual(result["scope"], "Function")
+            for name in ("dead_divisor", "dead_signed", "two_traps"):
+                self.assertEqual(rows[name]["ends"], {"old": "returns", "new": "undefined"})
+            self.assertEqual(rows["dead_signed"]["witness"][0][0], 1 << 31)
+            self.assertEqual(rows["exact_result"]["ends"], {"old": "returns", "new": "returns"})
+            self.assertEqual(rows["power"]["reverse"]["ends"], {"old": "returns", "new": "undefined"})
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            path = out / f"binding-{rows['two_traps']['index']}.json"
+            task = json.loads(path.read_text())
+            task["reverseDag"]["outputs"].pop()
+            path.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(replay.returncode, 0)
+
     def test_amdgpu_median(self):
         pairs = {}
         for order in ("S", "U"):

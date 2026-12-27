@@ -90,6 +90,7 @@ set_option maxHeartbeats 3000000
   }
   s << "]\ndef arity := " << k << "\n";
   s << R"(def candidates : List (List Nat) :=
+  [(List.range arity).map (· + 1)] ++
   [1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295].flatMap fun n =>
     (List.range (arity+1)).map fun i =>
       (List.range arity).map fun j => if i == j || i == arity then n else 0
@@ -98,6 +99,13 @@ def bad (xs : List Nat) := beforeP.refutes afterP (entry xs) ending ending
 def inputs := (candidates.find? bad).getD []
 theorem programVerified : ¬beforeP.Refines afterP :=
   Program.not_refines_of_refutes (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
+def endingName (p : Program) : String :=
+  match p.fate (entry inputs) ending with
+  | some (.returns _) => "returns"
+  | some .undefined => "undefined"
+  | some .diverges => "diverges"
+  | none => "unresolved"
+#eval IO.println ("ENDS " ++ (Lean.toJson (endingName beforeP, endingName afterP)).compress)
 def observation (p : Program) : List (Option Nat) :=
   match p.fate (entry inputs) ending with
   | some (.returns o) => o.values.map fun x =>
