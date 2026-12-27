@@ -142,7 +142,12 @@ and `path` identifies the field when the function is known. For example,
 an unclosed register list can trigger an error at the next key, `liveins`.
 The record retains that token's location and points back to `registers`.
 Edit failures include the zero-based edit index and the operation and path
-when available. When a whole function or field is dropped, `path` still
+when available.
+An invalid array index reports the zero-based component of the path
+(`pathIndex`) and the array length at that edit (`arraySize`).
+For example, an insertion at index 3 into a two-line body leaves a gap
+at index 2.
+When a whole function or field is dropped, `path` still
 identifies the edit and `valuePath` locates the first differing subitem
 in canonical edit order, including missing or extra lines.
 For a mismatched string, `valueOffset` indexes the first
@@ -155,7 +160,12 @@ coordinates are omitted if a prior edit has already changed that value.
 Digest failures report both digests. For an old file digest mismatch,
 the checker compares recorded replacement and deletion values with
 the supplied input before applying any edits. It identifies the first
-conflict at an existing path. If only unedited bytes changed, the delta
+conflict at an existing path.
+If no value conflicts and a recorded old path is absent, `missingOldPath`
+identifies the first missing key or array slot.
+The checker leaves the edit index and file coordinates unset because
+either the delta or the old file could be wrong.
+If only unedited bytes changed, the delta
 cannot locate them and the diagnostic omits the edit index.
 If reconstruction fails its digest check, `check-mir` consults the
 independent file for diagnostics only. When that file matches the expected

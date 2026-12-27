@@ -150,6 +150,18 @@ check_pair() {
             [$d.expectedByte, $d.actualByte] == ("CS" | explode)
           ' delta.json >/dev/null
           check_file_location new after.mir G_CONSTANT CONSTANT
+          # Skipping one insertion leaves a gap before the next body line.
+          jq -cS 'del(.edits[1])' delta.json >wrong.json
+          expect_diagnostic "$bin/mir-check" apply-mir before.mir wrong.json
+          jq -e '.reason == "non-tail insert" and .edit == 1 and
+                 .path == ["functions","main","body",3] and
+                 .pathIndex == 3 and .arraySize == 2' location >/dev/null
+          PATH=/missing "$bin/mir" diff-mir after.mir before.mir >reverse.json
+          sed '/^    RET_ReallyLR/d' after.mir >wrong.mir
+          expect_diagnostic "$bin/mir-check" apply-mir wrong.mir reverse.json
+          jq -e '.reason == "old digest" and .function == "main" and
+                 .missingOldPath == ["functions","main","body",4] and
+                 (has("oldOffset") or has("edit") | not)' location >/dev/null
           # A corrupt key after a scalar, list or mapping is not part of it.
           for key in selected liveins fixedStack body; do
             sed "s/^$key:/@$key:/" after.mir >wrong.mir

@@ -2018,6 +2018,42 @@ body: |
             self.assertNotIn("edit", error)
             self.assertNotIn("oldOffset", error)
 
+    def test_mir_file_absent_old_path(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        text = fixture(OLD)
+        old.write_text(text)
+        new.write_text(text.replace("    RET_ReallyLR", "    RET"))
+        delta.write_bytes(run("mir", "diff-mir", old, new))
+        path = json.loads(delta.read_bytes())["edits"][0]["path"]
+        for cut, depth in (("    RET_", 4), ("body:", 3), ("---\nname:", 2)):
+            with self.subTest(cut=cut):
+                old.write_text(text.split(cut)[0] + ("...\n" if depth > 2 else ""))
+                error = self.diagnostic("mir-check", "apply-mir", old, delta)
+                self.assertEqual(error["reason"], "old digest")
+                self.assertEqual(error["missingOldPath"], path[:depth])
+                self.assertEqual(error["function"], "test")
+                self.assertEqual(error["field"], "body" if depth > 2 else None)
+                self.assertNotIn("edit", error)
+                self.assertNotIn("oldOffset", error)
+
+    def test_mir_file_array_bounds(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        new.write_text(fixture(PAIRED))
+        data = run("mir", "diff-mir", old, new)
+        for path, op, reason, component, size in (
+                (["order", 2, 1], "replace", "parent index out of range", 1, 1),
+                (["order", 0, 1, 6], "insert", "non-tail insert", 3, 3),
+                (["order", 0, 1, 0], "drop", "non-tail drop", 3, 3),
+                (["prefix", 9], "replace", "array index out of range", 1, 5)):
+            with self.subTest(path=path):
+                doc = json.loads(data)
+                doc["edits"][0] = dict(path=path, op=op, old="name")
+                delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                error = self.diagnostic("mir-check", "apply-mir", old, delta)
+                self.assertEqual((error["reason"], error["path"]), (reason, path))
+                self.assertEqual((error["pathIndex"], error["arraySize"]), (component, size))
+
     def test_mir_file_dropped_function(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))

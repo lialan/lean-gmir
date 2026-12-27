@@ -129,6 +129,8 @@ void Diagnostic::emit(StringRef Reason) const {
   }
   if (auto *ValuePath = Fields.getArray("valuePath"))
     Path = ValuePath;
+  if (!Path)
+    Path = Fields.getArray("missingOldPath");
   if (Path && Path->size() >= 2 && (*Path)[0].getAsString() == "functions") {
     if (auto Name = (*Path)[1].getAsString())
       Record["function"] = Name->str();
@@ -185,6 +187,11 @@ void Diagnostic::emit(StringRef Reason) const {
     Location = Record.get("path");
   if (Location)
     Out << ' ' << *Location;
+  if (auto *Missing = Record.get("missingOldPath"))
+    Out << " missing in old file at " << *Missing;
+  if (auto Index = Record.getInteger("pathIndex"))
+    Out << " at path index " << *Index << " (array size "
+        << *Record.getInteger("arraySize") << ')';
   if (auto *Rebuilt = Record.get("rebuiltPath"))
     if (*Rebuilt != nullptr && (!Location || *Location != *Rebuilt))
       Out << " rebuilt at " << *Rebuilt;

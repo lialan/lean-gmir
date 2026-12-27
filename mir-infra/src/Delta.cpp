@@ -63,30 +63,47 @@ void requireEqual(const V &Expected, const V &Actual, StringRef Reason) {
        });
 }
 
-// Application requires the parent of each edit. For an old digest failure
-// only inspect paths that still exist, without applying any edits.
+void Diagnostic::checkIndex(bool Valid, size_t PathIndex, size_t ArraySize,
+                            StringRef Reason) {
+  if (Valid)
+    return;
+  if (Current) {
+    Current->Fields["pathIndex"] = PathIndex;
+    Current->Fields["arraySize"] = ArraySize;
+  }
+  require(false, Reason);
+}
+
+// Application requires the parent of each edit. When diagnosing an old
+// digest, remember the first absent key or slot without applying edits.
 template <typename ValueT>
-static ValueT *lookup(ValueT &Root, ArrayRef<V> Path, bool Required) {
+static ValueT *lookup(ValueT &Root, ArrayRef<V> Path,
+                      ArrayRef<V> *Missing = nullptr) {
   auto *Value = &Root;
-  for (const auto &Key : Path) {
+  for (const auto &[Index, Key] : llvm::enumerate(Path)) {
     if (auto Name = Key.getAsString()) {
       auto *Object = Value->getAsObject();
       Value = Object ? Object->get(*Name) : nullptr;
-      if (!Value) {
-        require(!Required, "missing parent");
+      require(Missing || Value, "missing parent");
+      if (!Object)
         return nullptr;
-      }
-      continue;
+    } else {
+      uint64_t Slot =
+          Missing ? Key.getAsUINT64().value_or(UINT64_MAX) : integer(Key);
+      auto *Array = Value->getAsArray();
+      require(Missing || Array, "index on non-array");
+      if (!Array || Slot > UINT32_MAX)
+        return nullptr;
+      if (!Missing)
+        Diagnostic::checkIndex(Slot < Array->size(), Index, Array->size(),
+                               "parent index out of range");
+      Value = Slot < Array->size() ? &(*Array)[Slot] : nullptr;
     }
-    uint64_t Slot =
-        Required ? integer(Key) : Key.getAsUINT64().value_or(UINT64_MAX);
-    auto *Array = Value->getAsArray();
-    if (!Array || Slot >= Array->size()) {
-      require(!Required,
-              Array ? "parent index out of range" : "index on non-array");
+    if (!Value) {
+      if (Missing && Missing->empty())
+        *Missing = Path.take_front(Index + 1);
       return nullptr;
     }
-    Value = &(*Array)[Slot];
   }
   return Value;
 }
@@ -105,6 +122,7 @@ void Diagnostic::checkDigest(StringRef Expected, const V &Endpoint,
     // Only a replace or drop records the old value. A different digest
     // alone cannot identify changes outside those edits.
     require(Current->OldMIR && Edits, Reason);
+    ArrayRef<V> Missing;
     for (const auto &[Index, Edit] : llvm::enumerate(*Edits)) {
       const auto *Op = Edit.getAsObject();
       if (!Op ||
@@ -114,12 +132,16 @@ void Diagnostic::checkDigest(StringRef Expected, const V &Endpoint,
       const auto *Old = Op->get("old");
       if (!Path || Path->empty() || !Old)
         continue;
-      if (const auto *Value = lookup(Endpoint, *Path, /*Required=*/false)) {
+      if (const auto *Value = lookup(Endpoint, *Path, &Missing)) {
         locateEdit(Index, Edit);
         requireEqual(*Old, *Value, Reason);
         clearEdit();
       }
     }
+    // Prefer a conflicting value at an existing path. An absent path
+    // alone cannot distinguish a missing line from a malformed edit.
+    if (!Missing.empty())
+      Record["missingOldPath"] = A(Missing);
     require(false, Reason);
   }
   // Only check-mir has an independent endpoint. Consult it after a failed
@@ -179,8 +201,7 @@ V applyDelta(const V &a, const V &deltaDoc) {
     const O &Operation = *Edit.getAsObject();
     const A &Path = array(Operation, "path");
     require(!Path.empty(), "empty path");
-    V *Parent =
-        lookup(result, ArrayRef<V>(Path).drop_back(), /*Required=*/true);
+    V *Parent = lookup(result, ArrayRef<V>(Path).drop_back());
     const V &Key = Path.back();
     auto Op = str(Operation, "op");
     require(Op == "insert" || Op == "drop" || Op == "replace",
@@ -201,15 +222,18 @@ V applyDelta(const V &a, const V &deltaDoc) {
       auto I = integer(Key);
       auto *Array = Parent->getAsArray();
       require(Array, "index on non-array");
+      auto CheckIndex = [&](bool Valid, StringRef Reason) {
+        Diagnostic::checkIndex(Valid, Path.size() - 1, Array->size(), Reason);
+      };
       if (Op == "insert") {
-        require(I == Array->size(), "non-tail insert");
+        CheckIndex(I == Array->size(), "non-tail insert");
         Array->push_back(field(Operation, "new"));
       } else {
-        require(I < Array->size(), "array index out of range");
+        CheckIndex(I < Array->size(), "array index out of range");
         requireEqual(field(Operation, "old"), (*Array)[I],
                      "unexpected array value");
         if (Op == "drop") {
-          require(I + 1 == Array->size(), "non-tail drop");
+          CheckIndex(I + 1 == Array->size(), "non-tail drop");
           Array->pop_back();
         } else {
           (*Array)[I] = field(Operation, "new");
