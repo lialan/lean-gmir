@@ -301,7 +301,7 @@ ret %v, %v
         with patch("proof.direct", side_effect=[timeout, proof.direct(*items[1][1:])]), patch("proof.specialize"):
             hits = proof.search(items, traces)
         self.assertEqual(set(hits), {1})
-        with patch("proof.call", side_effect=timeout), patch("proof.symbolic.refute_dag", side_effect=timeout):
+        with patch("proof.call", side_effect=timeout), patch("symbolic.refute_dag", side_effect=timeout):
             candidate = next(proof.candidates(*items[0][1:], resolved=hits, trace=traces[0]))
         self.assertEqual(candidate, {"bitwise": True})
         self.assertEqual([(e["candidate"], e["outcome"]) for e in traces[0]],

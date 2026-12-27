@@ -109,7 +109,9 @@ def evaluate_for(purpose, inputs, action):
     require(origin in allowed.get(purpose, ()), "unbound evaluation source")
     data = canonical(inputs)
     sys.audit("gmir.evaluate", purpose, data)
-    from region_core import exec as execution
+    from dependencies import ensure_region_core
+    ensure_region_core()
+    from region_core import execution
     token = _source.set((purpose, data))
     entry = execution._entry.set(data)
     try:

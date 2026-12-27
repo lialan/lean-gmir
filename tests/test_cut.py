@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import region_fixtures as fx
 import fact_cases
 import proof
+import symbolic
 import region_compose
 import region_program
 import region_replay
@@ -458,7 +459,7 @@ class Evaluation(unittest.TestCase):
             raise RuntimeError("rejected")
 
         trace = []
-        with patch.object(proof.symbolic, "refute_dag", return_value=model), patch.object(proof, "evaluate", inspect):
+        with patch.object(symbolic, "refute_dag", return_value=model), patch.object(proof, "evaluate", inspect):
             self.assertIsNone(proof.model_witness(*args, trace))
         self.assertIn("model: rejected", trace[-1]["reason"])
         with self.assertRaisesRegex(ValueError, "unbound"):

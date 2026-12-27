@@ -45,7 +45,7 @@ import re
 
 from family import PARTS
 from region_core.canon import require
-from region_core.exec import POISON
+from region_core.execution import POISON
 import families
 from region_graph import check_operands, integer, results
 import region_vector

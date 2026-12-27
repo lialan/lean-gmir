@@ -6,13 +6,11 @@ operation key that no profile accepts. Register names never enter the graph.
 from functools import cache, lru_cache
 import hashlib
 import itertools
-from pathlib import Path
 import re
-import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "region-core/python") not in sys.path:
-    sys.path.insert(0, str(ROOT / "region-core/python"))
+from dependencies import digests, ensure_region_core
+
+ensure_region_core()
 
 import analysis  # noqa: E402
 import families  # noqa: E402
@@ -21,7 +19,6 @@ import region_pointer  # noqa: E402
 import region_vector  # noqa: E402
 import region_vector_ops  # noqa: E402
 import traps  # noqa: E402
-from dependencies import digests  # noqa: E402
 from families import fields  # noqa: E402
 from family import Source  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read these names here.

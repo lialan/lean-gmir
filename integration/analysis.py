@@ -6,6 +6,7 @@ from pathlib import Path
 from mir import (ASSERTIONS, REGISTER, TYPE, Invalid, Unsupported, assertion_size, literal,
                  compatible, element, expect, parse_text, printer_fields, printer_guards,
                  read_rewrite, shape)
+from mir_documents import mir_documents
 from target import DOCUMENT, YAML_START, yaml_breaks
 
 
@@ -583,7 +584,6 @@ def snapshot_frames(text):
     if any(re.match(r" *(?:name|body)\s*:", raw) for raw in machine_lines(text)):
         # A YAML comment can look exactly like a frame delimiter, even
         # between documents. Require the whole stream to be MIR in this case.
-        from gisel import mir_documents
         try:
             docs = list(mir_documents(enumerate(text.split("\n"), 1)))
         except ValueError as error:

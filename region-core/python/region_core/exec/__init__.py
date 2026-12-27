@@ -1,13 +1,6 @@
 """Execute an explicit input with the adapter semantics. No proof search."""
-from contextvars import ContextVar
 from ..canon import canonical
-
-POISON = "poison"
-_entry = ContextVar("execution_entry", default=None)
-
-
-class Unsupported(ValueError):
-    pass
+from ..execution import POISON, Unsupported, _entry
 
 
 def insert(old, value, write, width, guard=1):

@@ -26,7 +26,7 @@ that its operands are in the range.
 import fixed_point
 import region_ranges
 from region_instructions import is_site
-from region_core.exec import POISON
+from region_core.execution import POISON
 
 FIELDS = region_ranges.FIELDS
 REASON = "unspecified-result: "

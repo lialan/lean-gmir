@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+from dependencies import ensure_region_core
 from worker import evaluate_for
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
 from proof import Rejected, prove_batch, replay_many
@@ -71,6 +72,7 @@ def run():
     p.add_argument("--head-llc", type=Path, required=True)
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
+    ensure_region_core()
     from region_core.profiles import REQUESTS
     for name in ("diff", "pass", "offline"):
         commands.choices[name].add_argument("--semantic-profile", choices=REQUESTS, default="auto",

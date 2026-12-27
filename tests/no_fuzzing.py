@@ -274,7 +274,7 @@ EXCEPTIONS = {
     ("integration/parallel.py", "main", "d108b881d442b7fed54e21a8"): "record timings and proof digests for archived certificate windows",
     ("integration/parallel.py", "main", "eaa069407508d220783f4e21"): "record timings and proof digests for archived certificate windows",
     ("integration/parallel.py", "main", "21aa8fdc4a4f1292c92b0230"): "record timings and proof digests for archived certificate windows",
-    ("integration/proof.py", "model_witness", "682046c9ccc4aace79804a38"): "refute_dag solver model or unique empty assignment of a closed user rule",
+    ("integration/proof.py", "model_witness", "38ae814c23e1466f21260f79"): "refute_dag solver model or unique empty assignment of a closed user rule",
     ("integration/proof.py", "decode_certificate.restore", "3dd9bf276b609094c0815141"): "digest-bound certificate witness row restored by the decoder",
     ("integration/region_bulk_search.py", "between", "6b10bce5239de742c2e5e95d"): "inspect trap metadata of the user instruction between memory operations",
     ("integration/region_choice.py", "evaluate", "3ea377c335b7706c7397ac04"): "one solver model or certificate entry and its explicit choices, including per-path state transitions",

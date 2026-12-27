@@ -499,13 +499,34 @@ class Dependencies(unittest.TestCase):
                 self.assertEqual(sum(f in t for t in tables), 1, f + " needs one entry in integration/dependencies.py")
 
     def test_search_change_keeps_a_certificate(self):
-        before = proof.checker_digest()
-        with mock.patch.object(dependencies, "SEARCH", dependencies.SEARCH[1:]):
-            self.assertEqual(digest(proof.dependencies()), digest(proof.dependencies()))
-            self.assertEqual(proof.checker_digest(), before)
+        # Hash fresh reads, not the process cache. A parser edit must also
+        # invalidate a certificate when a search-only edit would preserve it.
+        before = digest(proof.dependencies())
+        read = Path.read_bytes
+        for name, invalidates in (("gisel", False), ("slices", False), ("symbolic", False),
+                                  ("mir_documents", True), ("ir_layout", True)):
+            path = fx.ROOT / "integration" / (name + ".py")
+            with self.subTest(name=name), mock.patch.object(
+                    Path, "read_bytes", lambda p: read(p) + (b"# edit" if p == path else b"")):
+                self.assertEqual(digest(proof.dependencies()) != before, invalidates)
         search = set(dependencies.digests(dependencies.SEARCH))
         self.assertFalse(search & set(dependencies.checker_files()))
 
+    def test_replay_imports_no_search(self):
+        # Use a fresh interpreter: the test runner has already loaded discovery.
+        script = r"""
+import sys
+sys.path.insert(0, "integration")
+import analysis, dependencies, ir, region_replay
+analysis.snapshot_frames("---\nname: f\n# Machine code for function f:\nbody: |\n  bb.0:\n")
+ir.check_p0_layout("e-p:64:64")
+search = set(dependencies.expand(dependencies.SEARCH))
+for name, module in sys.modules.copy().items():
+    path = getattr(module, "__file__", None)
+    if path and dependencies.Path(path).resolve() in search:
+        raise SystemExit("replay loaded search module " + name)
+"""
+        subprocess.run([sys.executable, "-I", "-S", "-c", script], cwd=fx.ROOT, check=True)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ import frozen
 import library_cache
 import models
 import traps
-from dependencies import checker_files
+from dependencies import checker_files, ensure_region_core
 from families import STEPS, STRATEGIES
 from family import atoms, semantic_scope, input_cases, rewrite_intro
 from float_format import DOUBLE, HALF, SINGLE
@@ -26,7 +26,6 @@ from statement_nodes import NodeTable
 from verdict import equivalence
 from worker import HEADER, LEAN_GUARD, ROOT, call, canonical, digest, run_tree, toolchain, evaluate_for, validate_evaluation
 
-import symbolic
 
 def dependencies():
     """Read every file that decides whether a certificate is valid."""
@@ -602,6 +601,7 @@ def model_witness(names, dag, layout, trace):
         # A scalable rule has one lane DAG. Its splat is checked against the original proposition.
         lane = None if layout and "scalable" in layout else layout
         if names:
+            import symbolic
             model = symbolic.refute_dag(names, dag, lane, budget=50000)
             if model["status"] != "candidate":
                 event(trace, "symbolic", "miss", str(model.get("reason", model["status"]))[:400])
@@ -1483,6 +1483,7 @@ def premises_of(text):
 
 def semantic_key(dag, layout, conclusion):
     """Identify one local obligation. Register names carry no meaning."""
+    ensure_region_core()
     from region_core import contract, statement
     if layout and "inputs" in layout:
         names = [row[0] for row in layout["inputs"]]

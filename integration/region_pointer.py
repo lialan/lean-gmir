@@ -77,13 +77,11 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 from functools import lru_cache
 import hashlib
 import json
-from pathlib import Path
 import re
-import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "region-core/python") not in sys.path:
-    sys.path.insert(0, str(ROOT / "region-core/python"))
+from dependencies import ensure_region_core
+
+ensure_region_core()
 
 from mir import Invalid  # noqa: E402
 from region_core.canon import RegionError  # noqa: E402

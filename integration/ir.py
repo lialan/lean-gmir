@@ -2,7 +2,7 @@
 import re
 
 from mir import REGISTER, Unsupported, bit_pattern
-from slices import check, check_p0_layout
+from ir_layout import check, check_p0_layout
 from target import CLOSE, OPEN, byte_order, name_of, yaml_breaks
 from worker import require
 

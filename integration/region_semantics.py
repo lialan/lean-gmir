@@ -10,7 +10,7 @@ from family import Shape
 from worker import require_evaluation
 from mir import FLAGS, Invalid
 from region_graph import check_operands, results
-from region_core.exec import POISON, Unsupported
+from region_core.execution import POISON, Unsupported
 
 
 @cache
