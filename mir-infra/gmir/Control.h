@@ -18,5 +18,6 @@ std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);
 unsigned emitExpansions(raw_ostream &, const O &, const A &);
 void emitRewrite(raw_ostream &, const O &);
+void emitSignBits(raw_ostream &);
 void emitValid(raw_ostream &, const O &);
 } // namespace mir

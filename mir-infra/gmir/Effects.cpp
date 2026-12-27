@@ -333,22 +333,36 @@ theorem programVerified : ¬beforeP.Refines afterP :=
   if (!SourceChoice) {
     // An old poison result allows every target value. Keep the target
     // coins universally quantified and check every output in the frame.
-    S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
+    const auto &Widths = array(Binding, "widths");
+    S << "def ins : List (Nat × Nat × Nat) := [";
+    for (unsigned I = 0; I < Widths.size(); ++I) {
+      if (I)
+        S << ",";
+      S << "(" << Widths[I] << "," << first + I << "," << first + I << ")";
+    }
+    S << "]\ndef post : Rel := {kill := 2^" << Kill << " - 1}\n"
       << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
-theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites [] outs := by
+theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites ins outs := by
   apply ChoiceValid.of_coins
-  intro so sn _ _ _ ns
+  intro so sn hin _ _ ns
   refine ⟨[], ?_⟩
   simp only [before, afterSites, List.map, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
     Bool.false_eq_true, ↓reduceIte]
   refine ⟨_, rfl, ?_⟩
   simp [outs, obs, Regs.set, Regs.env, Expr.eval]
   all_goals )";
-    unsigned Index = 0;
-    for (const auto &Width : array(Binding, "widths"))
-      S << "cases so " << Width << " " << first + Index++ << " <;> ";
-    S << R"(simp [shift, Refines]
-theorem programVerified : beforeP.Refines afterP :=
+    for (unsigned I : referencedInputs(object(Binding, "dag")))
+      S << "cases h" << I << " : so " << Widths[I] << " " << first + I
+        << " <;> ";
+    S << R"(simp [*, ins, List.forall_mem_cons, refines_iff, eq_comm (a := Value.val _)] at hin
+  all_goals simp (disch := decide +kernel) [*, shift, Refines, FPBits.copySign, FPBits.signOp,
+    Op.eval, strict, band, bor, compareVal, requireBit, resizeVal, choose, anyext,
+    Flags.maskedDisjoint, BitVec.ofBool]
+)";
+    if (llvm::any_of(Before,
+                     [](const V &MI) { return arr(MI)[3] == "G_FCOPYSIGN"; }))
+      emitSignBits(S);
+    S << R"(theorem programVerified : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
     (.cons (.mk (ChoicesSim.region (D':=post) verified (by decide +kernel)) (by decide +kernel)) (.nil 1))
 )";

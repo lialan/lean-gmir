@@ -33,6 +33,8 @@ std::string scalarOp(const Graph &g, unsigned i) {
   }
   if (!flags)
     return op;
+  if (op == "G_OR")
+    return flags == MachineInstr::Disjoint ? op + "!disjoint" : "";
   if (op == "G_LSHR" || op == "G_ASHR" || op == "G_SDIV" || op == "G_UDIV")
     return flags == MachineInstr::IsExact ? op + "!e" : "";
 
@@ -102,6 +104,13 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
         A{"lit", widths[0], std::string((integer(widths[0]) + 3) / 4, '0')};
     auto Exact = push("G_ICMP:eq", A{1}, A{Rem, std::move(Zero)});
     return push("require", A(widths), A{Exact, value});
+  }
+  if (flags == "disjoint") {
+    auto Common = push("G_AND", A(widths), A(args));
+    auto Zero =
+        A{"lit", widths[0], std::string((integer(widths[0]) + 3) / 4, '0')};
+    auto Valid = push("G_ICMP:eq", A{1}, A{Common, std::move(Zero)});
+    return push("require", A(widths), A{Valid, value});
   }
   if (flags == "same") {
     auto &ref = arr(args[0]);

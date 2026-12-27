@@ -1153,6 +1153,71 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(task))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_floating_sign_bits(self):
+        triple = "$vgpr0_vgpr1_vgpr2"
+        ty = "<3 x f32>"
+
+        def vector(ops):
+            return [f"%0:_({ty}) = COPY {triple}",
+                    *(f"%{k + 1}:_({ty}) = {op} %{k}" for k, op in enumerate(ops)),
+                    f"{triple} = COPY %{len(ops)}({ty})"]
+
+        def copy_sign(op):
+            return ["%0:_(f32) = COPY $vgpr0", "%1:_(f64) = COPY $vgpr1_vgpr2",
+                    f"%2:_(f32) = {op}", "$vgpr3 = COPY %2(f32)"]
+
+        neg = ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_FNEG %0", "$vgpr1 = COPY %1(f32)"]
+        xor = [neg[0], "%2:_(i32) = G_BITCAST %0(f32)", "%3:_(i32) = G_CONSTANT i32 -2147483648",
+               "%4:_(i32) = G_XOR %2, %3", "%1:_(f32) = G_BITCAST %4(i32)", neg[-1]]
+        def bit_or(flag):
+            return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                    f"%2:_(i32) = {flag}G_OR %0, %1", "$vgpr2 = COPY %2(i32)"]
+
+        pairs = {
+            "overlap": (bit_or(""), bit_or("disjoint ")),
+            "magnitude": (vector(["G_FNEG", "G_FABS"]), vector(["G_FABS"])),
+            "cancel": (vector(["G_FNEG", "G_FNEG"]), vector([])),
+            "flip": (neg, xor),
+            "wrong_sign": (copy_sign("G_FCOPYSIGN %0, %1"), copy_sign("G_FABS %0")),
+            "flags": (copy_sign("nnan G_FCOPYSIGN %0, %1"), copy_sign("G_FCOPYSIGN %0, %1")),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "proof"
+            paths = [root / name for name in ("before.mir", "after.mir")]
+            for k, path in enumerate(paths):
+                path.write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            run = gmir("diff", *paths, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name in ("magnitude", "cancel", "flip", "wrong_sign"):
+                row = rows[name]
+                status = "REFUTED" if name == "wrong_sign" else "PROVED"
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (status, status), row)
+                self.assertEqual(row["scope"], "Function")
+            self.assertEqual(rows["flags"]["status"], "UNSUPPORTED")
+            overlap = rows["overlap"]
+            self.assertEqual((overlap["forwardStatus"], overlap["reverse"]["status"]),
+                             ("REFUTED", "PROVED"), overlap)
+            self.assertEqual(overlap["scope"], "Function")
+            (x, y), results = overlap["witness"]
+            self.assertNotEqual(x & y, 0)
+            self.assertEqual(results, [[x | y, None]])
+            inputs, [(old, new)] = rows["wrong_sign"]["witness"]
+            self.assertEqual(inputs[1] >> 63, 1)
+            self.assertEqual(old ^ new, 1 << 31)
+            binding = out / f"binding-{rows['magnitude']['index']}.json"
+            task = json.loads(binding.read_bytes())
+            self.assertEqual(task["dag"]["inputs"], [32] * 3)
+            self.assertEqual(len(task["dag"]["outputs"]), 3)
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            task["dag"]["outputs"][2] = task["dag"]["outputs"][1]
+            binding.write_text(json.dumps(task))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_unused_tuple_input(self):
         live = "liveins: $vgpr0, $vgpr2_vgpr3"
         code = ["%0:_(i32) = COPY $vgpr0", "$vgpr1 = COPY %0(i32)"]

@@ -207,11 +207,31 @@ void emitRewrite(raw_ostream &S, const O &Dag) {
   S << "def rewrite : Rule := " << (Large ? "gmirProgram%" : "gmir%")
     << " r#\"" << V(O(Dag)) << "\"#\n";
 }
+// Legalization may build a packed mask and then extract a lane. Prove
+// the masks at the lane width even when no such literal occurs in the DAG.
+void emitSignBits(raw_ostream &S) {
+  S << R"(  all_goals
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_intMin,
+      BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight, BitVec.msb_eq_getLsbD_last,
+)";
+  for (unsigned Width : {16u, 32u, 64u}) {
+    uint64_t Mask = uint64_t(1) << (Width - 1);
+    S << "      show " << Mask - 1 << "#" << Width << " = ~~~(BitVec.intMin "
+      << Width << ") by decide, show " << Mask << "#" << Width
+      << " = BitVec.intMin " << Width << " by decide,\n";
+  }
+  S << "      hi, BitVec.reduceToNat]\n    grind\n";
+}
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
+  bool Sign = false, CopySign = false;
   for (auto &Node : array(dag, "nodes")) {
     auto &Op = arr(Node)[0];
+    Sign |= Op == "G_FNEG" || Op == "G_FABS";
+    CopySign |= Op == "G_FCOPYSIGN";
     Division |= isDivision(*Op.getAsString());
     Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
     Modular |=
@@ -227,6 +247,8 @@ void emitValid(raw_ostream &s, const O &dag) {
     s << " | rfl";
   s << R"(
   all_goals simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval)";
+  if (Sign)
+    s << ", FPBits.absNeg, FPBits.doubleNeg";
   // Keep the signed conditional intact until ShiftFolds.step can match.
   if (Saturating)
     s << ", -eq_self";
@@ -268,8 +290,17 @@ void emitValid(raw_ostream &s, const O &dag) {
     divisionProof(s, dag);
     return;
   }
-  s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
-    extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.and_assoc] at hg ⊢
+  s << (CopySign ? "simp (disch := decide +kernel)" : "simp");
+  s << " [*, Refines, ";
+  if (Sign)
+    s << "FPBits.signOp, ";
+  // Reassociating the ANDs first would hide the two masked operands.
+  if (CopySign)
+    s << "FPBits.copySign, Flags.maskedDisjoint, ";
+  else
+    s << "BitVec.and_assoc, ";
+  s << R"(strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
+    extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc] at hg ⊢
 )";
   if (Saturating)
     s << R"(  all_goals try simp (disch := decide +kernel) only [ShiftFolds.unsignedOr,
@@ -279,7 +310,9 @@ void emitValid(raw_ostream &s, const O &dag) {
     s << R"(  all_goals try simp [rotate, funnel, BitVec.rotateLeft_def,
     BitVec.rotateRight_def, BitVec.or_comm]
 )";
-  if (!wordProof(s, dag))
+  if (CopySign)
+    emitSignBits(s);
+  else if (!wordProof(s, dag))
     s << "  all_goals " << ScalarProof << "\n";
 }
 // Check the actual instructions emitted for each context read, including

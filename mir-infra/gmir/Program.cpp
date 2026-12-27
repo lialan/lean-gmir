@@ -162,13 +162,18 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
       unsigned W = width.at(Src);
       reg.emplace(Reg, insts.size());
-      if (Shape.Count == 1)
+      if (Shape.Count == Shapes.at(Src).Count) {
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          insts.push_back(
+              A{i, W, insts.size(), "COPY", A{V(A{"read", W, Base + K})}});
+      } else if (Shape.Count == 1) {
         insts.push_back(A{i, Shape.Width, insts.size(), "G_MERGE_VALUES",
                           A{A{"read", W, Base}, A{"read", W, Base + 1}}});
-      else
+      } else {
         for (unsigned K = 0; K < 2; ++K)
           insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
                             A{V(A{"read", W, Base})}, K});
+      }
       continue;
     }
     if (g.nodes[i].op == "G_EXTRACT_VECTOR_ELT" ||
@@ -460,6 +465,11 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     inputs();
     s << ") (.lit 0)) (";
     ++close;
+  } else if (flags == "disjoint") {
+    s << ".requireBit (.cmp .eq (.bin .and";
+    inputs();
+    s << ") (.lit 0)) (";
+    ++close;
   } else if (flags == "same") {
     s << ".requireBit (.cmp .sge (.bin .xor";
     inputs();
@@ -487,6 +497,10 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     s << ".rotateBy " << (op == "G_ROTL" ? "true" : "false");
   else if (op == "G_FSHL" || op == "G_FSHR")
     s << ".funnelShift " << (op == "G_FSHL" ? "true" : "false");
+  else if (op == "G_FNEG" || op == "G_FABS")
+    s << ".fpSign " << (op == "G_FNEG" ? "true" : "false");
+  else if (op == "G_FCOPYSIGN")
+    s << ".copySign";
   else if (op == "G_SELECT")
     s << ".select";
   else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")

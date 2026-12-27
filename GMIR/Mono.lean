@@ -134,7 +134,7 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .fixRuns _ _ _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .merge xs => xs.monoOn ok
   | _, .count _ x => x.monoOn ok
-  | _, .reverse _ x => x.monoOn ok
+  | _, .reverse _ x | _, .fpSign _ x => x.monoOn ok
   | _, .funnelShift _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .overflow _ x y => x.monoOn ok && y.monoOn ok
   | _, .wrapped _ x y => x.monoOn ok && y.monoOn ok
@@ -287,7 +287,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
-  | _, .reverse _ x, m => by
+  | _, .reverse _ x, m | _, .fpSign _ x, m => by
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
@@ -349,7 +349,6 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     exact mono1 rfl (Expr.eval_mono x m)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
-  | _, .fpSign .., m
   | _, .fpResize .., m => by
     simp [Expr.monoOn] at m
 
@@ -413,12 +412,12 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .bfx .., _, _ | _, .fixRuns .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
   | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
-  | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .copySign .., _, _
+  | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .fpSign .., _, _ | _, .copySign .., _, _
   | _, .fpClass .., _, _ | _, .truth .., _, _ | _, .fcmp .., _, _ | _, .fromFPSat .., _, _
   | _, .fromFP .., _, _ | _, .toFP .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
-  | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
+  | _, .exponent .., m, _ | _, .scaledNibble .., m, _
   | _, .fpResize .., m, _ => by
     simp [Expr.monoOn] at m
 end

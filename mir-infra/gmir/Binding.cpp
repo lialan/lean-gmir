@@ -18,6 +18,12 @@ IntegerShape integerShape(StringRef Type) {
       return {};
     Type = Element;
   }
+  // Floating sign operations and bitcasts use the raw lane bits. No
+  // assumption about the exponent or significand format is required.
+  if (Type == "bf16" || Type == "f16")
+    return {Shape.Count, 16};
+  if (Type == "f32" || Type == "f64")
+    return {Shape.Count, Type == "f32" ? 32u : 64u};
   if (!(Type.consume_front("s") || Type.consume_front("i")) ||
       Type.getAsInteger(10, Shape.Width) || Shape.Width > 128)
     return {};
@@ -49,7 +55,7 @@ struct Scalar {
     name.consume_back("_LO16");
     SmallVector<StringRef, 4> parts;
     name.split(parts, '_');
-    if (parts.size() != 1 && parts.size() != 2 && parts.size() != 4)
+    if (parts.empty() || parts.size() > 4)
       return {};
     auto file = parts.front().take_front(4);
     if (file != "SGPR" && file != "VGPR")
@@ -714,7 +720,9 @@ struct Scalar {
             !StringRef(str(f, "layout")).starts_with("e-"))
           return fail("bitcast operands or byte order");
         auto Input = Shapes.at(*Src);
-        if (Count == 1 && Input.Count == 2 && w == 2 * Input.Width) {
+        if (Count == Input.Count && w == Input.Width) {
+          ref = values.at(*Src);
+        } else if (Count == 1 && Input.Count == 2 && w == 2 * Input.Width) {
           // Low lane first. Packing is strict in both lanes.
           ref = appendScalar(nodes, "G_MERGE_VALUES", A{w},
                              arr(arr(values.at(*Src))[1]));
@@ -852,6 +860,13 @@ struct Scalar {
              inreg = n.op == "G_SEXT_INREG" || isAssertion(n.op),
              funnel = n.op == "G_FSHL" || n.op == "G_FSHR",
              extract = n.op == "G_UBFX" || n.op == "G_SBFX";
+        bool Sign = n.op == "G_FABS" || n.op == "G_FNEG";
+        bool CopySign = n.op == "G_FCOPYSIGN";
+        auto IsFPWidth = [](unsigned Width) {
+          return Width == 16 || Width == 32 || Width == 64;
+        };
+        if ((Sign || CopySign) && !IsFPWidth(w))
+          return fail("unsupported floating width");
         bool Median = gpu && (w == 16 || w == 32) &&
                       (n.op == "G_AMDGPU_SMED3" || n.op == "G_AMDGPU_UMED3");
         uint64_t bits;
@@ -860,11 +875,11 @@ struct Scalar {
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
-              copy || Truncate || Extend || Median || Div ||
+              copy || Truncate || Extend || Median || Sign || CopySign || Div ||
               binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median ? 4
-                         : Truncate || Extend || copy                     ? 2
-                                                      : 3) ||
+                         : Truncate || Extend || copy || Sign ? 2
+                                                              : 3) ||
             (compare && w != 1 &&
              (!ScalarBooleans.count(d) || num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -888,11 +903,12 @@ struct Scalar {
           if (!firstWidth)
             firstWidth = width[r];
           if (!values.count(r) ||
-              !(Truncate           ? width[r] > w
-                : Extend           ? width[r] < w
-                : compare          ? width[r] == firstWidth
-                : select && k == 1 ? width[r] == 1
-                : extract && k > 1 ? width[r] > 0
+              !(Truncate             ? width[r] > w
+                : Extend             ? width[r] < w
+                : compare            ? width[r] == firstWidth
+                : select && k == 1   ? width[r] == 1
+                : CopySign && k == 2 ? IsFPWidth(width[r])
+                : extract && k > 1   ? width[r] > 0
                 : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
                                                           : width[r] == w))
             return fail("width or use");

@@ -22,6 +22,12 @@ namespace GMIR.Flags
 
 variable {w v : Nat}
 
+/-- Disjoint masks establish the promise on an OR of the masked values. -/
+theorem maskedDisjoint (x y a b : BitVec w) (h : a &&& b = 0#w) :
+    (x &&& a) &&& (y &&& b) = 0#w := by
+  rw [BitVec.and_assoc, ← BitVec.and_assoc a, BitVec.and_comm a y,
+      BitVec.and_assoc y, h, BitVec.and_zero, BitVec.and_zero]
+
 /-- `x` is a value of the signed type of width `w`. -/
 abbrev Signed (w : Nat) (x : Int) : Prop := -2 ^ (w - 1) ≤ x ∧ x < 2 ^ (w - 1)
 

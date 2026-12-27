@@ -48,6 +48,7 @@ noncomputable def Expr.reads (ok : Nat → Nat → Bool) {w : Nat} (x : Expr w) 
   | merge => rename_i a; exact a
   | count => rename_i a; exact a
   | reverse => rename_i a; exact a
+  | fpSign => rename_i a; exact a
   | funnelShift => rename_i a b c; exact a && b && c
   | fromFPSat => rename_i a; exact a
   | fromFP => rename_i a; exact a
