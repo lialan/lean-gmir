@@ -227,7 +227,7 @@ with `tests/mir-generic.txt` before running any pairs.
 It regenerates both IRTranslator endpoints, applies each diff to the old
 file with `mir-check apply-mir` and requires byte-for-byte equality with
 the independent llc output using `cmp`.
-It then checks the successful input paths against the full list, accounting
+It then checks the parsed input paths against the full list, accounting
 separately for the expected invalid IR diagnostic in `fast-math-flags.ll`
 verified with FileCheck.
 
@@ -237,6 +237,21 @@ The pairs include seven module-only outputs and four expected IRTranslator
 failures with `failedISel` set.
 The suite checks all 11 affected function names and prints LLVM's missed
 translation remarks.
+
+`--generic` writes progress and diagnostics to stderr and one JSON result
+to stdout. A successful run prints
+
+```json
+{"allParsed":true,"parsedPairs":195,"expectedPairs":195,"replayPassed":true}
+```
+
+A pair counts as parsed when `mir diff-mir` reads both MIR layouts and
+emits the delta. `allParsed` requires every expected pair and full input
+coverage, including the verified IR rejection. It stays true if a later
+reconstruction differs by even one byte. In that case `replayPassed` is
+false and the command exits nonzero. Only a full replay passes with exit
+status zero. To time a run after building the tools, use
+`time sh mir-infra/tests/mir-files.sh --generic`.
 
 The Legalizer suite runs one configuration per selected Generic input.
 It checks 126 pairs across AArch64, X86, ARM and RISC-V. Each pair must

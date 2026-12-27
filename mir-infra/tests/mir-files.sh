@@ -5,6 +5,28 @@ case ${1:-} in
   ''|--generic|--all|--outside|--translator|--stops|--legalizer|--regbank|--passes|--opcodes) ;;
   *) echo "usage: $0 [--generic|--all|--outside|--translator|--stops|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
 esac
+suite=${1:-}
+work=
+case "$suite" in
+  --generic|--all) expected_count=195 ;;
+esac
+if [ "$suite" = --generic ]; then
+  # Reserve stdout for one result, including on setup and parse failures.
+  exec 3>&1 >&2
+  parsed_pairs=0
+  all_parsed=false
+fi
+finish() {
+  status=$?
+  if [ "$suite" = --generic ]; then
+    passed=false
+    if [ "$status" = 0 ]; then passed=true; fi
+    printf '{"allParsed":%s,"parsedPairs":%d,"expectedPairs":%d,"replayPassed":%s}\n' \
+      "$all_parsed" "$parsed_pairs" "$expected_count" "$passed" >&3
+  fi
+  if [ -n "$work" ]; then rm -rf "$work"; fi
+}
+trap finish EXIT
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
 llvm=$(cd "${LLVM_ROOT:-../.build/llvm}" && pwd)
@@ -14,7 +36,6 @@ llc=$llvm/out/bin/llc
 extra=${MIR_EXTRA_LLC:-$llc}
 export LC_ALL=C
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 count=0
@@ -24,7 +45,6 @@ expected_failed=
 prefix=
 jobs=
 errors=0
-suite=${1:-}
 stopped=
 case "$suite" in
   --stops|--translator) stopped=yes ;;
@@ -293,10 +313,6 @@ check_pair() {
       "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
     fi
     if test "$suite" = --opcodes; then inventory; fi
-    case "$suite:$file" in
-      --generic:Generic/*|--all:Generic/*)
-        printf '%s\n' "${input#"$tests/"}" >reconstructed ;;
-    esac
   ) >"$count/log" 2>&1 &
   jobs="$jobs $count:$!"
   if [ $((count % 25)) = 0 ]; then finish_batch; fi
@@ -359,6 +375,11 @@ check_field() {
 
 check_output() {
   PATH=/missing "$bin/mir" diff-mir before.mir after.mir >delta.json
+  # diff-mir has read both endpoints. Track this separately from apply and cmp.
+  case "$suite:$file" in
+    --generic:Generic/*|--all:Generic/*)
+      printf '%s\n' "${input#"$tests/"}" >parsed ;;
+  esac
   if test -n "$expected_failed"; then
     if grep -q '^failedISel: *true' before.mir; then
       echo "unexpected failedISel before $stage in $file" >&2
@@ -714,14 +735,16 @@ if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
     check_pair ir-translator "${name%.ll}" "$@"
   done <inputs
   finish_batch
-  test "$errors" = 0
   # The byte-type test runs on three targets. Count its source only once.
-  find . -name reconstructed -exec cat {} + >pairs
+  find . -name parsed -exec cat {} + >pairs
+  parsed_pairs=$(wc -l <pairs)
   sort -u pairs >sources
   sort sources rejected >covered
   diff -u inputs covered
+  test "$parsed_pairs" -eq "$expected_count"
+  all_parsed=true
+  test "$errors" = 0
   echo "Generic: $(wc -l <covered) .ll inputs, $(wc -l <sources) reconstructed, 1 expected rejection"
-  expected_count=195
   expected_failures=4
   expected_empty=7
   if [ "$suite" = --all ]; then
