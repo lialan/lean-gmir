@@ -94,8 +94,8 @@ static void emitControlSlice(raw_ostream &OS, const A &Blocks, bool Old) {
 }
 // A failing local rewrite or a failure to match PHIs does not establish
 // a program error. Execute the complete programs including all edge copies.
-// Only a checked clash of actual endings can yield a function refutation.
-std::string programRefutation(const O &Binding, bool Cycles) {
+// Totality also requires a normal return on the source side.
+std::string programRefutation(const O &Binding, bool Cycles, bool Total) {
   std::string code;
   raw_string_ostream s(code);
   s << R"(import GMIR
@@ -104,7 +104,7 @@ open GMIR
 set_option maxRecDepth 8192
 set_option maxHeartbeats 3000000
 )";
-  std::set<std::pair<unsigned, unsigned>> reads;
+  auto Reads = entryRegisters(Binding, Total);
   if (auto *Blocks = Binding.getArray("blocks")) {
     for (bool old : {true, false}) {
       s << "def " << (old ? "beforeP" : "afterP") << " : Program := ⟨[";
@@ -115,20 +115,14 @@ set_option maxHeartbeats 3000000
       }
       s << "],by decide +kernel⟩\n";
     }
-    for (auto &Input : array(obj((*Blocks)[0]), "inputs"))
-      reads.emplace(integer(arr(Input)[0]), integer(arr(Input)[1]));
   } else {
     auto &Programs = array(Binding, "programs");
     emitProgram(s, "beforeP", obj(Programs[0]));
     emitProgram(s, "afterP", obj(Programs[1]));
-    for (auto &Inst : array(obj(Programs[0]), "insts"))
-      for (auto &Arg : arr(arr(Inst)[4]))
-        if (arr(Arg)[0] == "read" && integer(arr(Arg)[2]) >= (1u << 20))
-          reads.emplace(integer(arr(Arg)[1]), integer(arr(Arg)[2]));
   }
   s << "def entry (xs : List Nat) : Regs := entryRegs [";
   unsigned k = 0;
-  for (auto [w, i] : reads) {
+  for (auto [w, i] : Reads) {
     if (k)
       s << ",";
     s << "(" << w << "," << i << ",(xs[" << k << "]?.getD 0))";
@@ -137,10 +131,18 @@ set_option maxHeartbeats 3000000
   s << "]\ndef arity := " << k << "\n";
   s << R"(def candidates : List (List Nat) :=
   [(List.range arity).map (· + 1)] ++
-  [1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295].flatMap fun n =>
+  )";
+  constexpr StringLiteral Seeds =
+      "[1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295]";
+  if (Total && !Binding.getArray("blocks"))
+    s << "(" << Seeds << " ++ (List.range 32).map (fun i => 2^i))";
+  else
+    s << Seeds;
+  s << R"(.flatMap fun n =>
     (List.range (arity+1)).map fun i =>
       (List.range arity).map fun j => if i == j || i == arity then n else 0
 )";
+  StringRef Predicate = Total ? "refutesTotal" : "refutes";
   if (Cycles) {
     const auto &Blocks = array(Binding, "blocks");
     emitControlSlice(s, Blocks, true);
@@ -168,7 +170,9 @@ def search (xs : List Nat) : Option (List Nat × TraceEnd × TraceEnd) := do
   let a ← detect beforeP z beforeKeep
   let b ← detect afterP z afterKeep
   guard (a.2 != 0 || b.2 != 0)
-  guard (beforeP.refutes afterP z (evidence beforeKeep a) (evidence afterKeep b))
+  guard (beforeP.)"
+      << Predicate
+      << R"( afterP z (evidence beforeKeep a) (evidence afterKeep b))
   return (xs,a,b)
 def found : List Nat × TraceEnd × TraceEnd := by_elab
   let some x := candidates.findSome? search | throwError "no witness"
@@ -176,9 +180,12 @@ def found : List Nat × TraceEnd × TraceEnd := by_elab
 def inputs := found.1
 def oldEnd := evidence beforeKeep found.2.1
 def newEnd := evidence afterKeep found.2.2
-theorem programVerified : ¬beforeP.Refines afterP :=
+)";
+    if (!Total)
+      s << R"(theorem programVerified : ¬beforeP.Refines afterP :=
   Program.not_refines_of_refutes (z:=entry inputs) (eo:=oldEnd) (en:=newEnd) (by decide +kernel)
-#eval IO.println ("CYCLE " ++ (Lean.toJson found.2).compress)
+)";
+    s << R"(#eval IO.println ("CYCLE " ++ (Lean.toJson found.2).compress)
 def describe (p : Program) (e : Ending) : String × List (Option Nat) :=
   match p.fate (entry inputs) e with
   | some (.returns o) => ("returns", o.values.map fun x =>
@@ -195,11 +202,20 @@ def right := describe afterP newEnd
 )";
   } else {
     s << R"(def ending := Ending.stop 32
-def bad (xs : List Nat) := beforeP.refutes afterP (entry xs) ending ending
-def inputs := (candidates.find? bad).getD []
+def bad (xs : List Nat) := beforeP.)"
+      << Predicate << R"( afterP (entry xs) ending ending
+)";
+    if (Total)
+      s << R"(def inputs : List Nat := by_elab
+  let some x := candidates.find? bad | throwError "no witness"
+  return Lean.toExpr x
+)";
+    else
+      s << R"(def inputs := (candidates.find? bad).getD []
 theorem programVerified : ¬beforeP.Refines afterP :=
   Program.not_refines_of_refutes (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
-def endingName (p : Program) : String :=
+)";
+    s << R"(def endingName (p : Program) : String :=
   match p.fate (entry inputs) ending with
   | some (.returns _) => "returns"
   | some .undefined => "undefined"
@@ -216,7 +232,8 @@ def observation (p : Program) : List (Option Nat) :=
 #eval IO.println ("WITNESS " ++ (Lean.toJson (inputs, (observation beforeP).zip (observation afterP))).compress)
 )";
   }
-  s << R"(open Lean
+  if (!Total)
+    s << R"(open Lean
 run_cmd do
   for ax in (← collectAxioms ``programVerified) do
     unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do

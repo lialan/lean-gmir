@@ -66,16 +66,18 @@ struct Session {
   }
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "integration/lean_bridge.py").string()};
-  bool kernel(const std::string &source, std::string &result) {
+  bool kernel(const std::string &Source, std::string &Result, bool Total) {
     auto args = bridge;
     args.push_back("kernel");
     auto path = opt.tmp / "task.lean";
     fs::remove(path);
-    save(path, source);
+    save(path, Source);
     auto log = opt.tmp / "response";
     int status = execute(args, log, path, 120);
-    result = readFile(log.native());
-    return status == 0 && StringRef(result).ends_with("KERNEL_CHECKED\n");
+    Result = readFile(log.native());
+    return status == 0 &&
+           StringRef(Result).ends_with(Total ? "TOTAL_KERNEL_CHECKED\n"
+                                             : "KERNEL_CHECKED\n");
   }
   void audit() {
     if (audited)
@@ -108,19 +110,29 @@ struct Session {
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
     bool CFG = binding.getArray("blocks");
+    bool Total = opt.Total && !local;
+    if (Total) {
+      row["conclusion"] = "total_on_admissible_inputs";
+      A Inputs;
+      for (auto [Width, Index] : entryRegisters(binding, true))
+        Inputs.push_back(A{Width, Index});
+      row["admissible"] = O{{"definedOn", std::move(Inputs)}};
+    }
     for (unsigned Attempt = 0; Attempt < (CFG ? 3u : 2u); ++Attempt) {
       bool Negative = Attempt != 0;
       bool Cycles = Attempt == 2;
       auto Claim = binding.getArray("effects") ? effectSource(binding, Negative)
-                   : Negative && (CFG || binding.getObject("slice") ||
+                   : Negative && (Total || CFG || binding.getObject("slice") ||
                                   binding.getObject("reverseDag"))
-                       ? programRefutation(binding, Cycles)
+                       ? programRefutation(binding, Cycles, Total)
                    : CFG ? controlSource(binding)
                          : leanSource(binding, Negative);
+      if (Total && !Claim.empty())
+        Claim += totalClaim(binding, Negative, Cycles);
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
       std::string response;
-      if (!kernel(Claim, response)) {
+      if (!kernel(Claim, response, Total)) {
         Failures.push_back(O{{"refutation", Negative}, {"response", response}});
         continue;
       }
@@ -135,10 +147,11 @@ struct Session {
         row["theorem"] = "verified";
       } else {
         row["scope"] = "Function";
-        row["theorem"] = "programVerified";
+        row["theorem"] = Total ? "totalVerified" : "programVerified";
         row["basis"] = Negative ? "function-refutation" : "function-theorem";
-        row["conclusion"] =
-            Negative ? "counterexample" : "behavioral_refinement";
+        if (!Total)
+          row["conclusion"] =
+              Negative ? "counterexample" : "behavioral_refinement";
       }
       if (Negative) {
         auto value =
@@ -146,7 +159,7 @@ struct Session {
         auto w = json::parse(value);
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
-        if (CFG || binding.getObject("slice") ||
+        if (Total || CFG || binding.getObject("slice") ||
             binding.getObject("reverseDag") || binding.get("separateReads")) {
           auto Ends = json::parse(
               StringRef(response).split("ENDS ").second.split('\n').first);
@@ -217,6 +230,7 @@ struct Session {
       expected.insert(o.out / "right.run");
     }
     o.diffOnly = flag(obj(req), "diffOnly");
+    o.Total = obj(req).getBoolean("total").value_or(false);
     auto report = o.out / "machine.json";
     Strings args = {(o.bin / "mir").string(), diff ? "compare" : "analyze",
                     (o.out / "input.run").string()};
@@ -313,7 +327,11 @@ struct Session {
       std::string status = kind;
       if (o.diffOnly)
         status = "GMIR_CHANGE";
-      else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
+      else if (o.Total && (kind == "Memory" || kind == "Choice" ||
+                           obj(binding).getObject("wave"))) {
+        status = "UNSUPPORTED";
+        row["reason"] = "totality requires a deterministic scalar program";
+      } else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
         if (!needsModel)
           bindModel();
         needsModel = true;
@@ -383,7 +401,8 @@ struct Session {
             status = "REFUTED";
           else if (back != "PROVED" || status != "PROVED")
             status = "UNKNOWN";
-          row["conclusion"] = status == "PROVED"    ? "behavioral_equivalence"
+          row["conclusion"] = o.Total ? "total_on_admissible_inputs"
+                              : status == "PROVED"  ? "behavioral_equivalence"
                               : status == "REFUTED" ? "counterexample"
                                                     : "unresolved";
           row["basis"] = status == "PROVED"    ? "two-function-theorems"
@@ -446,7 +465,8 @@ struct Session {
             status = "REFUTED";
           else if (back != "PROVED" || status != "PROVED")
             status = "UNKNOWN";
-          row["conclusion"] = status == "PROVED"    ? "behavioral_equivalence"
+          row["conclusion"] = o.Total ? "total_on_admissible_inputs"
+                              : status == "PROVED"  ? "behavioral_equivalence"
                               : status == "REFUTED" ? "counterexample"
                                                     : "unresolved";
           row["basis"] = status == "PROVED"    ? "two-function-theorems"
@@ -465,7 +485,12 @@ struct Session {
               "all active, replicated inputs";
         row["semanticKey"] = sha(bytes(binding));
       }
-      if (!o.diffOnly && obj(binding).getArray("regions")) {
+      if (row.get("admissible"))
+        row["semanticKey"] =
+            sha(bytes(A{"total_on_admissible_inputs", field(row, "binding"),
+                        field(row, "admissible")}));
+      if (!o.diffOnly && status != "UNSUPPORTED" &&
+          obj(binding).getArray("regions")) {
         auto &b = obj(binding);
         auto forward = row.getString("forwardStatus").value_or(status);
         A results;
@@ -482,7 +507,7 @@ struct Session {
             if (sameRule && forward == "PROVED") {
               item["status"] = "REGION_PROVED";
               item["claim"] = field(row, "claim");
-            } else if (sameRule && !b.getObject("slice") &&
+            } else if (sameRule && !o.Total && !b.getObject("slice") &&
                        forward == "REFUTED") {
               item["status"] = "REGION_REFUTED";
               item["claim"] = field(row, "claim");
@@ -628,10 +653,14 @@ struct Session {
       jobs.resize(Inputs.size(), base);
       for (unsigned I = 0; I < Inputs.size(); ++I)
         jobs[I].Offline = std::move(Inputs[I]);
-      if (base.replay && jobs.size() == 2)
-        require(flag(obj(load(First / "request.json")), "diffOnly") ==
-                    flag(obj(load(base.out / "run-1" / "request.json")), "diffOnly"),
+      if (base.replay && jobs.size() == 2) {
+        auto Left = load(First / "request.json");
+        auto Right = load(base.out / "run-1" / "request.json");
+        require(flag(obj(Left), "diffOnly") == flag(obj(Right), "diffOnly") &&
+                    obj(Left).getBoolean("total") ==
+                        obj(Right).getBoolean("total"),
                 "mixed offline proof modes");
+      }
     }
     V result(nullptr);
     if (jobs.size() == 1) {
@@ -728,6 +757,8 @@ int mainImpl(int argc, char **argv) {
               "native --llc must be the local mir-llc");
     } else if (arg == "--capture")
       require(next() == "native", "unsupported capture");
+    else if (arg == "--total")
+      o.Total = true;
     else if (arg == "--forward")
       o.forward = true;
     else if (arg == "--semantic-profile")
@@ -739,6 +770,7 @@ int mainImpl(int argc, char **argv) {
     else
       files.push_back(arg.str());
   }
+  require(!o.Total || !o.diffOnly, "--total requires proof mode");
   o.sources = files;
   require((o.command == "pass" && !files.empty()) ||
               files.size() == (o.replay              ? 0
@@ -752,7 +784,7 @@ int mainImpl(int argc, char **argv) {
   scratch = o.tmp;
   std::atexit(cleanup);
   if (o.replay)
-    require(o.strict && !o.out.empty() && fs::is_directory(o.out),
+    require(o.strict && !o.Total && !o.out.empty() && fs::is_directory(o.out),
             "strict evidence required");
   else {
     o.source = fs::absolute(files[0]);

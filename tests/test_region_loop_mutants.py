@@ -76,29 +76,92 @@ def observed_output(text, side, n):
 
 
 class NativeLoopMutants(unittest.TestCase):
-    def test_complete_endings(self):
+    @staticmethod
+    def loop_pairs():
         before = (PAIR / "before.mir").read_text()
         after = (PAIR / "after.mir").read_text()
-        targets = {name: mutate(after, edits) for name, (edits, _, _) in MUTANTS.items()}
-        targets["original"] = after
+        targets = {"original": after}
+        targets.update({name: mutate(after, edits) for name, (edits, _, _) in MUTANTS.items()})
         # The incrementing counter can outlast the search without repeating.
         targets["long_run"] = mutate(after, [("G_CONSTANT i32 -1", "G_CONSTANT i32 1")])
 
         def body(text):
             return [line.strip() for line in text.split("body:", 1)[1].splitlines()[1:-1] if line.strip()]
 
+        return {name: (body(before), body(text)) for name, text in targets.items()}
+
+    def test_total_endings(self):
+        from test_region_compose import spin
+
+        pairs = self.loop_pairs()
+        # The accumulator PHI now precedes the countdown. Both updates use G_ADD.
+        def swap(lines):
+            lines = lines.copy()
+            i = next(i for i, line in enumerate(lines) if "G_PHI" in line)
+            lines[i], lines[i + 1] = lines[i + 1], lines[i]
+            return lines
+
+        pairs["swapped"] = tuple(map(swap, reversed(pairs["original"])))
+        pairs["spin"] = (spin(False, False), spin(True, False))
+        pairs["down"] = (spin(False, True), spin(True, True))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "proof"
             old, new = root / "old.mir", root / "new.mir"
-            old.write_text(fx.module({name: body(before) for name in targets}))
-            new.write_text(fx.module({name: body(text) for name, text in targets.items()}))
+            for side, path in enumerate((old, new)):
+                path.write_text(fx.module({name: pair[side] for name, pair in pairs.items()}))
+            done = gmir("diff", old, new, "--forward", "--total", "--strict-ci", "--output", out,
+                        timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(done.returncode, 4, done.stderr)
+            rows = json.loads(done.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, row in rows.items():
+                self.assertEqual(row["conclusion"], TOTAL)
+                self.assertEqual(row["admissible"], {"definedOn": [[32, 1 << 20]]})
+                if name == "long_run":
+                    self.assertEqual(row["status"], "UNKNOWN")
+                    self.assertNotIn("claim", row)
+                    self.assertNotIn("cycles", row)
+                    continue
+                negative = name in MUTANTS or name == "spin"
+                self.assertEqual(row["status"], "REFUTED" if negative else "PROVED", name)
+                self.assertEqual((row["scope"], row["theorem"]), ("Function", "totalVerified"))
+                source = (out / row["claim"]).read_text()
+                self.assertIn("theorem totalVerified : " + ("¬" if negative else "") + "beforeP.Total", source)
+                if name in REFUTED:
+                    self.assertEqual(row["ends"], dict(old="returns", new="returns"))
+                    (a, b), = row["witness"][1]
+                    self.assertNotEqual(a, b)
+            self.assertEqual(rows["E"]["ends"], dict(old="returns", new="diverges"))
+            self.assertEqual(rows["E"]["cycles"], {"new": {"lead": 3, "period": 2}})
+            self.assertEqual(rows["spin"]["ends"], dict(old="diverges", new="diverges"))
+            self.assertEqual(set(rows["spin"]["cycles"]), {"old", "new"})
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            first = out / rows["original"]["claim"]
+            original = first.read_text()
+            self.assertIn("ctr := some", original)
+            first.write_text(original.replace("stage := 4", "stage := 0", 1))
+            self.assertNotEqual(first.read_text(), original)
+            rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("claim rejected", rejected.stderr)
+
+    def test_complete_endings(self):
+        pairs = self.loop_pairs()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "proof"
+            old, new = root / "old.mir", root / "new.mir"
+            old.write_text(fx.module({name: pair[0] for name, pair in pairs.items()}))
+            new.write_text(fx.module({name: pair[1] for name, pair in pairs.items()}))
             done = gmir("diff", old, new, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(done.returncode, 4, done.stderr)
             report = json.loads(done.stdout)
             self.assertEqual(report["engine"], "llvm-cpp")
             rows = report["runs"][0]["functions"]
-            self.assertEqual(set(rows), set(targets))
+            self.assertEqual(set(rows), set(pairs))
             self.assertEqual(rows["original"]["status"], "PROVED")
             self.assertEqual(rows["long_run"]["status"], "UNKNOWN")
             self.assertNotIn("cycles", rows["long_run"])

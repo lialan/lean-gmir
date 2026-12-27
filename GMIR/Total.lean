@@ -800,4 +800,31 @@ theorem Program.not_total_of_refutes {old new : Program} {ins : List (Nat × Nat
     (h : old.refutes new (entryRegs xs) eo en = true) : ¬ old.Total new (DefinedOn ins) :=
   fun t => Program.not_refinesOn_of_refutes (DefinedOn.of_entryRegs d) h t.2
 
+/-- A checked failure to return on the source side also defeats totality
+    when both programs have the same behavior. Both endings must be known. -/
+def Program.refutesTotal (old new : Program) (z : Regs) (eo en : Ending) : Bool :=
+  match old.fate z eo, new.fate z en with
+  | some (.returns o), some g => (Fate.returns o).clash g
+  | some .undefined, some _ | some .diverges, some _ => true
+  | _, _ => false
+
+theorem Program.not_total_of_endings {old new : Program} {ins : List (Nat × Nat)}
+    {xs : List (Nat × Nat × Nat)} {eo en : Ending} (d : definedOnB ins xs = true)
+    (h : old.refutesTotal new (entryRegs xs) eo en = true) : ¬ old.Total new (DefinedOn ins) := by
+  intro t
+  have az := DefinedOn.of_entryRegs d
+  obtain ⟨o, ret⟩ := t.1.2 _ az
+  unfold Program.refutesTotal at h
+  cases ho : old.fate (entryRegs xs) eo with
+  | none => simp [ho] at h
+  | some f =>
+    cases f with
+    | undefined => exact Machine.not_returns_of_undefined (Program.fate_sound ho) ret
+    | diverges => exact Machine.not_returns_of_diverges (Program.fate_sound ho) ret
+    | returns v =>
+      apply Program.not_total_of_refutes (old := old) (new := new) (eo := eo) (en := en) d _ t
+      cases hn : new.fate (entryRegs xs) en with
+      | none => simp [ho, hn] at h
+      | some g => simpa [Program.refutes, ho, hn] using h
+
 end GMIR

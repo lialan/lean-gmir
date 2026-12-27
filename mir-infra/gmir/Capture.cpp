@@ -291,17 +291,25 @@ V request(const Options &o) {
     Request["format"] = "OfflineRequest/v1";
     Request["build"] = o.Offline.Build;
   }
+  if (o.Total) {
+    Request["format"] =
+        o.Offline.Build.empty() ? "CaptureRequest/v2" : "OfflineRequest/v2";
+    Request["total"] = true;
+  }
   return Request;
 }
 Run capture(const Options &o, const O &req) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
   bool diff = mode == "diff" || mode == "offline", file = flag(req, "file");
-  bool ValidRequest =
-      mode == "offline"
-          ? str(req, "format") == "OfflineRequest/v1" && req.size() == 8 &&
-                str(req, "build") == o.Offline.Build
-          : str(req, "format") == "CaptureRequest/v1" && req.size() == 7;
-  require(ValidRequest && (mode == "diff" || flag(req, "forward")) &&
+  bool Total = req.get("total") && flag(req, "total");
+  bool Offline = mode == "offline";
+  std::string Schema = Offline ? "OfflineRequest" : "CaptureRequest";
+  Schema += Total ? "/v2" : "/v1";
+  bool ValidRequest = str(req, "format") == Schema &&
+                      req.size() == 7u + Offline + Total &&
+                      (!Offline || str(req, "build") == o.Offline.Build);
+  require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
+              (mode == "diff" || flag(req, "forward")) &&
               (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
                     : mode == "pass" && word(pass)),
           "invalid request");

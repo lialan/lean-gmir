@@ -213,6 +213,15 @@ parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
 cover all instructions and edges independently of candidate matching.
 Failure to prove a local rewrite cannot refute a whole program.
 
+For deterministic scalar programs, `--total` checks that the source
+returns on every defined entry and that the target refines it there.
+The v2 request and the report bind this mode and the input registers.
+For CFGs, C++ proposes a rank from SCCs and guarded countdown steps.
+Lean checks every edge, including parallel PHI updates. A checked cycle
+can refute totality even when both executions diverge. Running out of
+steps leaves the result UNKNOWN. Memory, wave and choice bindings lack
+this termination contract and report UNSUPPORTED.
+
 Integer lowering preserves modeled overflow and comparison flags through
 explicit poison guards. An aligned single-use G_IMPLICIT_DEF can use
 ChoiceProgram with a deterministic prefix, a fresh choice and a common

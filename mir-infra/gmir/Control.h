@@ -11,7 +11,10 @@ void emitContext(raw_ostream &, StringRef, StringRef, const A &, unsigned,
                  unsigned);
 void emitReturn(raw_ostream &, const O &);
 void emitProgram(raw_ostream &, StringRef, const O &);
-std::string programRefutation(const O &, bool Cycles);
+using EntryRegisters = std::set<std::pair<unsigned, unsigned>>;
+EntryRegisters entryRegisters(const O &Binding, bool Total);
+std::string programRefutation(const O &, bool Cycles, bool Total);
+std::string totalClaim(const O &Binding, bool Negative, bool Cycles);
 void emitInstruction(raw_ostream &, const A &);
 unsigned emitExpansions(raw_ostream &, const O &, const A &);
 void emitRewrite(raw_ostream &, const O &);

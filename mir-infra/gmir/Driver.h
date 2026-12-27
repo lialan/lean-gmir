@@ -16,6 +16,7 @@ struct Options {
   std::string command, run, pass;
   Strings sources;
   OfflineInput Offline;
+  bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
 void save(fs::path path, StringRef text);
