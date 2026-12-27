@@ -193,10 +193,11 @@ class TimeLimit(Folder):
         """True if the process ended. Its new parent can need a moment to collect it."""
         for _ in range(50):
             try:
-                state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
-            except FileNotFoundError:
-                return True
-            if state == "Z":
+                if sys.platform == "darwin":
+                    os.kill(pid, 0)
+                elif Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z":
+                    return True
+            except (ProcessLookupError, FileNotFoundError):
                 return True
             time.sleep(0.1)
         return False

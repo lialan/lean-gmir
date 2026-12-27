@@ -23,10 +23,6 @@ class Isa(unittest.TestCase):
             paths.append(repo / ".lake/build/lib/lean")
             print(name, pin)
         env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, paths)))
-        subprocess.run(["lean", "tests/machine/IsaBridge.lean"], env=env, check=True)
-        subprocess.run(["lean", "tests/machine/IntrinsicBridge.lean"], env=env, check=True)
-        subprocess.run(["lean", "tests/machine/ScanBridge.lean"], env=env, check=True)
-        subprocess.run(["lean", "tests/machine/Med3Bridge.lean"], env=env, check=True)
-        subprocess.run(["lean", "tests/dround/Bridge.lean"], env=env, check=True)
-        subprocess.run(["lean", "tests/machine/Med3Bridge.lean"], env=env, check=True)
-        subprocess.run(["lean", "tests/machine/UByteBridge.lean"], env=env, check=True)
+        for bridge in ("machine/IsaBridge.lean", "machine/IntrinsicBridge.lean", "machine/ScanBridge.lean",
+                       "machine/Med3Bridge.lean", "dround/Bridge.lean", "machine/UByteBridge.lean"):
+            subprocess.run(["lean", "tests/" + bridge], env=env, check=True)
