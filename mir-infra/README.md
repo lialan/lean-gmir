@@ -88,8 +88,10 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v1`
-  with ordered instruction, register, memory and CFG facts. Unsupported
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v2`
+  with ordered instruction, register, memory and CFG facts. Memory operands
+  include LLVM's LLT or null for an invalid type. Structural tools still read
+  v1 snapshots. Strict replay requires the original adapter. Unsupported
   operands refer to the raw MIR and block ordinary value matching.
 * `MachineReport/v1` binds each complete side by digest. Its
   `MachineDiff/v1` edits the facts field. The explicit `mir diff` command can

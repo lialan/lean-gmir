@@ -88,6 +88,14 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                          {"success", unsigned(M->getSuccessOrdering())},
                          {"failure", unsigned(M->getFailureOrdering())},
                          {"precise", S.isPrecise()}};
+        // Byte size alone loses sub-byte widths and lane boundaries.
+        if (auto Type = M->getMemoryType(); Type.isValid()) {
+          std::string Text;
+          raw_string_ostream Stream(Text);
+          Type.print(Stream);
+          mem["llt"] = Text;
+        } else
+          mem["llt"] = nullptr;
         if (S.hasValue()) {
           mem["bytes"] = std::to_string(S.getValue().getKnownMinValue());
           mem["scalable"] = S.getValue().isScalable();
@@ -225,7 +233,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v1"},
+  return json::Object{{"format", "MachineSnapshot/v2"},
                       {"frame", std::move(state)},
                       {"properties", Props},
                       {"cpu", MF.getSubtarget().getCPU()},

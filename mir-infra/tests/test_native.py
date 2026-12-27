@@ -143,6 +143,27 @@ class Native(unittest.TestCase):
         self.assertEqual([(v["old"], v["new"]) for v in a["ports"]],
                          [([2, 0], [2, 1]), ([2, 1], [2, 0])])
 
+    def test_memory_types(self):
+        text = fixture("""%1:_(p0) = COPY $x2
+%2:_(<2 x i8>) = G_LOAD %1 :: (load (<2 x i8>))
+%3:_(i16) = G_LOAD %1 :: (load (i16))
+%5:_(i32) = G_ZEXT %3
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2")
+        path = self.capture("loads", text)
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        self.assertEqual(facts["format"], "MachineSnapshot/v2")
+        memory = [m for mi in facts["mi"] for m in mi["memory"]]
+        self.assertEqual([(m["bytes"], m["llt"]) for m in memory],
+                         [("2", "<2 x i8>"), ("2", "i16")])
+        for m in memory:
+            del m["llt"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v1"
+        reseal(path, events)
+        run("mir", "info", path)
+
     def test_effect_reorder(self):
         lines = ["%1:_(p0) = COPY $x2", "G_STORE %0, %1 :: (store (s32))",
                  "%5:_(i32) = G_LOAD %1 :: (load (s32))", "%6:_(i32) = COPY %0"]

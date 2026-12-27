@@ -94,9 +94,17 @@ bool flag(const O &o, StringRef k) {
 static V side(const O &o) {
   const auto &v = field(o, "side");
   const O &s = obj(v);
-  require(str(s, "format") == "Side/v1" &&
-              str(object(s, "facts"), "format") == "MachineSnapshot/v1",
+  const auto &Facts = object(s, "facts");
+  auto Version = str(Facts, "format");
+  require(str(s, "format") == "Side/v1" && (Version == "MachineSnapshot/v1" ||
+                                            Version == "MachineSnapshot/v2"),
           "snapshot version");
+  if (Version == "MachineSnapshot/v2")
+    for (auto &MI : array(Facts, "mi"))
+      for (auto &Mem : array(obj(MI), "memory")) {
+        const auto &Type = field(obj(Mem), "llt");
+        require(Type == V(nullptr) || Type.getAsString(), "memory LLT");
+      }
   require(!str(s, "module").empty() && !str(s, "mir").empty(), "raw material");
   return v;
 }
