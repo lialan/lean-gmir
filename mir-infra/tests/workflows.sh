@@ -13,4 +13,3 @@ python3 -m unittest -v \
   test_region_baseline.RealInputs.test_real_changes test_region_baseline.RealInputs.test_second_return_refuted \
   test_region_compose.Composition.test_straight_line_branch_and_loop_are_proved \
   test_region_compose.Composition.test_strict_replay_checks_the_theorem_again
-

@@ -43,4 +43,3 @@ if "$gmir" replay --strict --evidence evidence >bad.out 2>bad.err; then exit 1; 
 grep -q 'claim rejected' bad.err
 mv original evidence/claim-0.lean
 echo 'Native bidirectional long-chain proof and strict replay passed in isolation'
-

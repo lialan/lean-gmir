@@ -70,4 +70,3 @@ expect_empty fp fp-bitcast.ll 6
 tool gmir-native pass legalize-i8.ll --pass legalizer --diff-only --output checked/i8 >checked/i8.json
 tool gmir-native replay --strict --evidence checked/i8
 echo 'Independent capture, analysis and replay passed'
-

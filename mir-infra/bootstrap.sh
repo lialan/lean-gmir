@@ -28,4 +28,3 @@ cmake -G Ninja -S "$root/src/llvm" -B "$root/out" \
   -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION="$pin" -DLLVM_VERSION_SUFFIX="-gmir-$pin"
 ninja -C "$root/out" -j "${JOBS:-2}" llc FileCheck
 LLVM_ROOT="$root" MIR_LLVM_REPO="$repo" sh build.sh
-
