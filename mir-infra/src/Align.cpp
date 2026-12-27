@@ -121,34 +121,73 @@ V analyze(const Pair &p, const SearchOptions &options) {
     // Synchronize backwards from already aligned consumers. Propose all
     // result slots together. Commit only mutually unique, conflict-free
     // proposals. A repeated computation may remain unpaired (clone/CSE).
-    for (unsigned begin = 0; begin < queue.size();) {
-      unsigned end = queue.size();
-      std::map<unsigned, std::set<unsigned>> forward, reverse;
-      std::set<unsigned> conflict, reverseConflict;
-      for (; begin < end; ++begin) {
-        auto [i, j] = queue[begin];
-        auto &x = old.nodes[i], &y = now.nodes[j];
-        for (unsigned k = 0; k < x.inputs.size(); ++k) {
-          auto &u = x.inputs[k], &v = y.inputs[k];
-          if (u.slot != v.slot) {
-            conflict.insert(u.def);
-            reverseConflict.insert(v.def);
-            continue;
+    unsigned begin = 0;
+    auto synchronize = [&] {
+      for (; begin < queue.size();) {
+        unsigned end = queue.size();
+        std::map<unsigned, std::set<unsigned>> forward, reverse;
+        std::set<unsigned> conflict, reverseConflict;
+        for (; begin < end; ++begin) {
+          auto [i, j] = queue[begin];
+          auto &x = old.nodes[i], &y = now.nodes[j];
+          for (unsigned k = 0; k < x.inputs.size(); ++k) {
+            auto &u = x.inputs[k], &v = y.inputs[k];
+            if (u.slot != v.slot) {
+              conflict.insert(u.def);
+              reverseConflict.insert(v.def);
+              continue;
+            }
+            if (a[u.def] != b[v.def] &&
+                !compatible(old.nodes[u.def], now.nodes[v.def]))
+              continue;
+            forward[u.def].insert(v.def);
+            reverse[v.def].insert(u.def);
           }
-          if (a[u.def] != b[v.def] &&
-              !compatible(old.nodes[u.def], now.nodes[v.def]))
-            continue;
-          forward[u.def].insert(v.def);
-          reverse[v.def].insert(u.def);
+        }
+        for (auto &[i, js] : forward)
+          if (js.size() == 1 && !conflict.count(i)) {
+            unsigned j = *js.begin();
+            if (reverse[j].size() == 1 && !reverseConflict.count(j))
+              pair(i, j);
+          }
+      }
+    };
+    synchronize();
+    // A repeated consumer shape may have become unique after the return
+    // was aligned. Reconsider remaining pairs once, with a nonliteral
+    // operand at the same slot as an anchor. Do not guess between ties.
+    // One bounded pass avoids rescanning the whole graph after each pair.
+    for (auto &[shape, is] : l) {
+      auto &js = r[shape];
+      if (is.size() < 2 || is.size() != js.size())
+        continue;
+      auto remaining = [](const Ids &ids, const auto &mapped) {
+        unsigned found = UINT32_MAX;
+        for (auto i : ids)
+          if (!mapped.count(i)) {
+            if (found != UINT32_MAX)
+              return UINT32_MAX;
+            found = i;
+          }
+        return found;
+      };
+      unsigned i = remaining(is, context), j = remaining(js, used);
+      if (i == UINT32_MAX || j == UINT32_MAX)
+        continue;
+      auto &x = old.nodes[i], &y = now.nodes[j];
+      if (!compatible(x, y) || x.phi || x.defs.empty())
+        continue;
+      for (unsigned k = 0; k < x.inputs.size(); ++k) {
+        auto &u = x.inputs[k], &v = y.inputs[k];
+        auto it = context.find(u.def);
+        if (!old.nodes[u.def].constant && it != context.end() &&
+            it->second == v.def && u.slot == v.slot) {
+          pair(i, j);
+          break;
         }
       }
-      for (auto &[i, js] : forward)
-        if (js.size() == 1 && !conflict.count(i)) {
-          unsigned j = *js.begin();
-          if (reverse[j].size() == 1 && !reverseConflict.count(j))
-            pair(i, j);
-        }
     }
+    synchronize();
   }
   auto plan = demands(old, now, std::move(context), options.joints);
   return summarize(old, now, plan, options.budget, false);

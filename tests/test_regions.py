@@ -1,5 +1,6 @@
 """Region path from snapshots to replayed evidence. One Lean batch covers it."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -70,6 +71,53 @@ def cases():
 
 def gmir(*args, **kw):
     return subprocess.run([str(BIN), *map(str, args)], capture_output=True, text=True, **kw)
+
+
+@real_library_check
+@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
+class NativeBatch(unittest.TestCase):
+    def test_partition_and_liveouts(self):
+        # Reuse the exact E03 and E04 inputs of Batch with the public C++ path.
+        inputs = fx.pairs()
+        sizes = dict(two_independent=2, two_sequential=2, two_adjacent=1)
+        names = [*sizes, "two_consumers_wrong", "unchanged"]
+        inputs["unchanged"] = (inputs["two_adjacent"][0],) * 2
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: inputs[n][k] for n in names}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, (trial.stdout, trial.stderr))
+            doc = json.loads(trial.stdout)
+            self.assertEqual(doc["engine"], "llvm-cpp")
+            self.assertEqual(doc["counts"], {"PROVED": 3, "REFUTED": 1})
+            run, = doc["runs"]
+            self.assertEqual(run["unchangedFunctions"], ["unchanged"])
+            rows = run["functions"]
+            local = set()
+            for name, count in sizes.items():
+                self.assertEqual(rows[name]["status"], "PROVED")
+                regions = rows[name]["regions"]
+                self.assertEqual(len(regions), count)
+                for region in regions:
+                    self.assertEqual(region["status"], "REGION_PROVED")
+                    local.add((region["statementKey"], region["claim"]))
+            self.assertEqual(len(local), 1)
+            bad = rows["two_consumers_wrong"]
+            self.assertEqual((bad["scope"], bad["status"]), ("Function", "REFUTED"))
+            region, = bad["regions"]
+            self.assertEqual((region["scope"], region["status"]), ("ValueSlice", "REGION_REFUTED"))
+            for row in (region, bad):
+                first, second = row["witness"][1]
+                self.assertEqual(*first)
+                self.assertNotEqual(*second)
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            verified = json.loads(replay.stdout)
+            self.assertEqual(verified["status"], "ACCEPTED")
+            self.assertEqual(verified["summary"], doc["summary"])
 
 
 @real_library_check

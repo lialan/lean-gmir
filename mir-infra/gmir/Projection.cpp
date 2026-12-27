@@ -81,7 +81,7 @@ A projectRegions(const Graph &old, const Graph &now, const O &plan,
     O record{{"region", records.size()},
              {"members", v},
              {"interface", std::move(interface)}};
-    if (ok && inputs.size() <= 4 && outputs.size() == 1)
+    if (ok && inputs.size() <= 4 && !outputs.empty() && outputs.size() <= 4)
       record["dag"] = Canonical{local}.dag(inputs, outputs);
     else
       record["gap"] = "unsupported local interface";

@@ -87,10 +87,15 @@ struct Session {
             "model trust check failed");
     audited = true;
   }
-  std::string prove(const O &binding, O &row, unsigned i,
-                    bool reverse = false) {
-    auto name = std::string(reverse ? "reverse-" : "claim-") +
-                std::to_string(i) + ".lean";
+  std::string prove(const O &binding, O &row, unsigned i, bool reverse = false,
+                    bool local = false) {
+    auto name = std::string(local     ? "local-"
+                            : reverse ? "reverse-"
+                                      : "claim-") +
+                std::to_string(i);
+    if (local)
+      name += "-" + std::to_string(num(binding, "region"));
+    name += ".lean";
     bool recorded = opt.replay && fs::exists(opt.out / name);
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
@@ -108,10 +113,16 @@ struct Session {
       artifact(opt, name, claim);
       row["claim"] = name;
       row["digest"] = sha(claim);
-      row["scope"] = "Function";
-      row["theorem"] = "programVerified";
-      row["basis"] = negative ? "function-refutation" : "function-theorem";
-      row["conclusion"] = negative ? "counterexample" : "behavioral_refinement";
+      if (local) {
+        row["scope"] = "ValueSlice";
+        row["theorem"] = "verified";
+      } else {
+        row["scope"] = "Function";
+        row["theorem"] = "programVerified";
+        row["basis"] = negative ? "function-refutation" : "function-theorem";
+        row["conclusion"] =
+            negative ? "counterexample" : "behavioral_refinement";
+      }
       if (negative) {
         auto value =
             StringRef(response).split("WITNESS ").second.split('\n').first;
@@ -166,6 +177,9 @@ struct Session {
     bool needsModel = false;
     A unchanged;
 
+    // Reuse a local theorem only on exact canonical statement equality.
+    // No cache entry discharges a whole-program or interface obligation.
+    std::map<std::string, O> localClaims;
     std::set<std::string> seen;
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
@@ -250,24 +264,30 @@ struct Session {
           auto &local = obj(v);
           O item{{"id", num(local, "region")}, {"status", "UNSUPPORTED"}};
           if (auto *d = local.get("dag")) {
-            auto key = sha(bytes(*d));
-            item["statementKey"] = key;
-            if ((*d == field(b, "dag") || b.getObject("slice")) &&
-                status == "PROVED") {
+            auto statement = bytes(*d);
+            bool sameRule = *d == field(b, "dag") || b.getObject("slice");
+            if (sameRule && status == "PROVED") {
               item["status"] = "REGION_PROVED";
               item["claim"] = field(row, "claim");
-            } else if (status == "PROVED") {
-              auto src = leanSource(local, false);
-              std::string reply;
-              if (kernel(src, reply)) {
-                auto name = "local-" + std::to_string(i) + "-" +
-                            std::to_string(num(local, "region")) + ".lean";
-                artifact(o, name, src);
-                item["status"] = "REGION_PROVED";
-                item["claim"] = name;
-              } else
-                item["status"] = "UNKNOWN";
+            } else if (sameRule && status == "REFUTED") {
+              item["status"] = "REGION_REFUTED";
+              item["claim"] = field(row, "claim");
+              item["witness"] = field(row, "witness");
+            } else if (array(obj(*d), "nodes").size() <= 64) {
+              auto [it, fresh] = localClaims.try_emplace(statement);
+              if (fresh) {
+                auto &answer = it->second;
+                auto verdict = prove(local, answer, i, false, true);
+                answer["status"] =
+                    verdict == "UNKNOWN" ? verdict : "REGION_" + verdict;
+              }
+              item = it->second;
+              item["id"] = num(local, "region");
+            } else {
+              item["status"] = "UNKNOWN";
+              item["reason"] = "local DAG limit";
             }
+            item["statementKey"] = sha(statement);
           }
           results.push_back(std::move(item));
         }
