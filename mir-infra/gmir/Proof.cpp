@@ -11,7 +11,7 @@ static constexpr StringLiteral ScalarProof =
 static bool wordProof(raw_ostream &s, const O &dag) {
   std::set<std::pair<unsigned, std::string>> masks;
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
-  bool UnsignedMin = false, ArithmeticShift = false;
+  bool UnsignedMin = false, UnsignedLess = false, ArithmeticShift = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -29,6 +29,7 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   for (auto &node : array(dag, "nodes")) {
     auto &n = arr(node);
     UnsignedMin |= n[0] == "G_UMIN";
+    UnsignedLess |= n[0] == "G_ICMP:ult";
     Bitwise |= n[0] == "G_AND" || n[0] == "G_OR" || n[0] == "G_XOR";
     ArithmeticShift |= n[0] == "G_ASHR";
     ShiftLeft |= n[0] == "G_SHL";
@@ -40,6 +41,11 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   for (auto &pair : array(dag, "outputs"))
     if (!collect(arr(pair)))
       return false;
+  if (UnsignedLess && !Bitwise)
+    s << R"(  all_goals try
+    split <;> simp_all [BitVec.ult, BitVec.toNat_setWidth, BitVec.reduceToNat] <;> omega
+    done
+)";
   if (UnsignedMin && !Bitwise)
     s << R"(  all_goals try
     simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_setWidth, BitVec.reduceToNat]

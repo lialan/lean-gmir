@@ -383,6 +383,10 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool TargetChoice = hasAnyExt(obj(Streams[1]));
   bool Choices = SourceChoice || TargetChoice;
   bool Separate = Binding.get("separateReads");
+  bool Added = !Old.get("loads");
+  bool Removed = !obj(Streams[1]).get("loads");
+  if (Added && !Negative)
+    return false;
   // MemoryProgram.refutes enumerates every source execution. Bound the
   // search to eight free bits across the whole instruction stream.
   if (Negative && SourceChoice) {
@@ -398,8 +402,8 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     }
   }
   unsigned Address = 4096;
-  bool Trap = false;
-  if (Separate) {
+  bool Trap = Added;
+  if (Separate && !Removed && !Added) {
     const auto &From = arr(array(Old, "loads")[0]);
     const auto &To = arr(array(obj(Streams[1]), "loads")[0]);
     unsigned Align, NewAlign;
@@ -462,21 +466,22 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
         << "\" obs⟩], by decide +kernel⟩\n";
       continue;
     }
-    if (Separate) {
+    if (Separate && P.get("loads")) {
       const auto &Read = arr(array(P, "loads")[0]);
       S << "def " << Name << "Read : MemoryEffect := ";
       emitLoadEffect(S, Read, Read[1]);
       S << "\n";
     }
     S << "def " << Name << "P : MemoryProgram := ⟨[⟨";
-    if (Separate)
-      S << ".access " << Name << "Read :: (";
-    else
-      S << "reads ++ (";
+    if (!Separate)
+      S << "reads ++ ";
+    else if (P.get("loads"))
+      S << ".access " << Name << "Read :: ";
+    S << "(";
     S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
   }
-  if (Negative && TargetChoice) {
+  if (Negative && TargetChoice && !Added) {
     // The sequential machine consumes a coin for each hoisted read too.
     S << (Volatile ? "def coins := ["
                    : "def coins (offset : Nat) := [reads.map (fun _ => 0) ++ ")
@@ -484,6 +489,24 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
       << "  | .anyext v _ _ _ => 2^" << (Volatile ? "v" : "(v + offset)") << R"(
   | _ => 0)]
 )";
+  }
+  if (Removed && !Negative) {
+    emitBodySimulation(S, Binding, Kill);
+    S << R"(def hidden := 2^beforeRead.reg
+theorem front : MemorySim {} {} [.access beforeRead] [] {kill := hidden} {} :=
+  MemorySim.oldLoad [] (by decide +kernel)
+theorem bodySim : ChoicesSim {kill := hidden} )"
+      << (SourceChoice ? "beforeSites" : "(before.map ChoiceInst.det)")
+      << " (after.map ChoiceInst.det) {kill := post.kill ||| hidden} :=\n  "
+      << (SourceChoice ? "ChoicesSim.fixed (fs:=fixes) (by rfl)"
+                       : "ChoicesSim.det")
+      << R"( (InstsSim.hideInputs tailSim (by decide +kernel))
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk (front.append (MemorySim.pure (J':={}) bodySim (by decide +kernel)))
+      (by decide +kernel)) (.nil 1))
+)";
+    return true;
   }
   if (Separate && !Negative) {
     S << R"(def frame : Rel := {kill := killSet (beforeRead.reg :: (before ++ after).map Inst.dst)}
@@ -553,7 +576,8 @@ def observed (p : Program) : List (Option Nat) :=
     if (!Separate)
       S << "def readStores := (" << field(object(Binding, "memory"), "spaces")
         << " : List Nat).map (fun n => (Place.space n).store) |>.eraseDups\n";
-    S << (TargetChoice ? "def candidate (offset : Nat)" : "def witness")
+    bool TryCoins = TargetChoice && !Added;
+    S << (TryCoins ? "def candidate (offset : Nat)" : "def witness")
       << " : MemoryWitness := ⟨[";
     unsigned I = 0;
     for (auto &W : Widths) {
@@ -562,7 +586,10 @@ def observed (p : Program) : List (Option Nat) :=
       S << "(" << W << "," << first + I << "," << Address << ")";
       ++I;
     }
-    if (Separate) {
+    if (Added) {
+      // No permission is needed by the source. The target must fault.
+      S << "],[],[]";
+    } else if (Separate) {
       S << "],[(beforeRead.place.store," << Address << ",beforeRead.size,1)],"
         << "(List.range beforeRead.size).map (fun i => (beforeRead.place.store,"
         << Address << "+i,255))";
@@ -570,8 +597,8 @@ def observed (p : Program) : List (Option Nat) :=
       S << "],readStores.map (fun k => (k,4096,256,1)),"
            "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
     }
-    S << ",1," << (TargetChoice ? "coins offset" : "[[]]") << ",[]⟩\n";
-    if (TargetChoice)
+    S << ",1," << (TryCoins ? "coins offset" : "[[]]") << ",[]⟩\n";
+    if (TryCoins)
       S << R"(def witness : MemoryWitness :=
   candidate (((List.range 64).find? fun k =>
     MemoryProgram.refutes contract beforeP afterP (candidate k)).getD 0)
@@ -588,7 +615,7 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
     | .poison => none
   | _ => []
 #eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells)"
-      << (TargetChoice ? ", witness.coins" : "") << R"(),
+      << (TryCoins ? ", witness.coins" : "") << R"(),
   (observed beforeP, observed afterP))).compress)
 )";
     if (Separate)
@@ -783,9 +810,15 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     if (!l.get("observations") || !r.get("observations") ||
         field(l, "observations") != field(r, "observations"))
       return nullptr;
-  if (l.get("loads") || r.get("loads")) {
-    if (!l.get("loads") || !r.get("loads"))
+  if (bool(l.get("loads")) != bool(r.get("loads"))) {
+    const auto &Loads = array(l.get("loads") ? l : r, "loads");
+    if (Exit == "memory" || Loads.size() != 1 || arr(Loads[0]).size() != 8 ||
+        arr(Loads[0])[1].getAsArray() || arr(Loads[0])[4] != 1 ||
+        hasAnyExt(l.get("loads") ? r : l))
       return nullptr;
+    Spaces.insert(integer(arr(Loads[0])[6]));
+    Separate = true;
+  } else if (l.get("loads")) {
     const auto &Before = array(l, "loads"), &After = array(r, "loads");
     if (Before.size() != After.size())
       return nullptr;
@@ -841,7 +874,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                     {"interference", "no-other-agent"},
                     {"spaces", std::move(OrderedSpaces)}};
   }
-  if (l.get("loads"))
+  if (l.get("loads") || r.get("loads"))
     b["loadFormat"] = "OrderedLoads/v2";
   if (Separate)
     b["separateReads"] = true;

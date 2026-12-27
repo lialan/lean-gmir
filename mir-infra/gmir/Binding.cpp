@@ -35,7 +35,7 @@ namespace {
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false;
-  bool Reads = false, FinalStore = false;
+  bool Reads = false, FinalStore = false, OneSidedRead = false;
   bool LoadChoice = false, SignWitness = false;
   bool Wave = false, Group = false, Workitem = false;
   std::string Preload;
@@ -174,14 +174,20 @@ struct Scalar {
       std::map<std::string, std::string> views;
       live.clear();
       // Keep a tuple intact on both sides even when the last read is
-      // removed on one side. All units must still be declared live there.
+      // removed on one side. A missing access may also eliminate its
+      // address live-in. Keep that input unconstrained in both programs,
+      // and still require all units on every side that actually reads it.
       for (const auto &[Name, Sites] : EntryReads) {
         CurrentMI = Sites[old];
         auto pieces = units(Name);
         if (pieces.empty())
           return fail("unmodeled GPU register");
+        bool Absent = OneSidedRead && !Sites[old] &&
+                      llvm::none_of(pieces, [&](const auto &Part) {
+                        return lanes.count(Part);
+                      });
         for (auto &part : pieces) {
-          if (!lanes.count(part))
+          if (!Absent && !lanes.count(part))
             return fail("unbound GPU register");
           auto [it, ok] = views.emplace(part, Name);
           if (!ok && it->second != Name)
@@ -435,7 +441,7 @@ struct Scalar {
         }
         A Lanes;
         for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
-          if (old)
+          if (old || OneSidedRead)
             LoadedWidths.push_back(Type.Width);
           else if (Loaded >= LoadedWidths.size() ||
                    (LoadedWidths[Loaded] != Type.Width &&
@@ -902,7 +908,7 @@ struct Scalar {
         return fail("different convergent reads");
       Selectors = std::move(ReadsFrom);
     }
-    if (Loaded != LoadedWidths.size())
+    if (!OneSidedRead && Loaded != LoadedWidths.size())
       return fail("different load count");
     origins.push_back(std::move(source));
     return !ret.empty();
@@ -980,13 +986,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   }
   Scalar s;
   bool AnyExt = false;
+  unsigned OldLoads = 0, NewLoads = 0;
   if (gpu)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
         AnyExt |= n.op == "G_ANYEXT";
         s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_FREEZE";
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
-        s.Reads |= isPlainLoad(n.op);
+        if (isPlainLoad(n.op))
+          ++(g == &old ? OldLoads : NewLoads);
         s.memory |= n.op == "G_STORE";
       }
   for (auto *G : {&old, &now})
@@ -1012,20 +1020,20 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
            (G.nodes.back().op == "SI_RETURN" ||
             G.nodes.back().op == "S_ENDPGM");
   };
+  s.Reads = OldLoads || NewLoads;
   s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
   if (s.memory && !wave32 && !s.FinalStore)
     return gap("unsupported store profile");
   if (s.Reads && s.memory && !s.FinalStore)
     return gap("mixed reads and writes");
   if (s.Reads && !s.memory) {
+    s.OneSidedRead = !OldLoads || !NewLoads;
     s.LoadChoice = AnyExt;
     // Try the target's extension for a single read. Lean validates the
     // candidate on the complete source stream, including all uses.
-    s.SignWitness =
-        llvm::count_if(now.nodes,
-                       [](const auto &N) { return isPlainLoad(N.op); }) == 1 &&
-        llvm::any_of(now.nodes,
-                     [](const auto &N) { return N.op == "G_SEXTLOAD"; });
+    s.SignWitness = NewLoads == 1 && llvm::any_of(now.nodes, [](const auto &N) {
+                      return N.op == "G_SEXTLOAD";
+                    });
   } else {
     s.choice |= AnyExt;
   }
@@ -1151,7 +1159,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     }
     // Different access requirements need separate memory programs, even
     // when the loaded values have the same width.
-    if (binding.getAsObject()->get("separateReads")) {
+    // For a removed read, also check the continuation against the DAG.
+    if (binding.getAsObject()->get("separateReads") && NewLoads) {
       (*binding.getAsObject())["regions"] = A{};
       return binding;
     }
@@ -1174,7 +1183,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
           referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
-      if (s.FinalStore || s.Vector || s.FixChoices || s.LoadChoice) {
+      if (s.FinalStore || s.Vector || s.FixChoices || s.LoadChoice ||
+          s.OneSidedRead) {
         (*binding.getAsObject())["regions"] = A{};
         return binding;
       }

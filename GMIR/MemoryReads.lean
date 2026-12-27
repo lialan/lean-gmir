@@ -43,6 +43,22 @@ theorem InstsSim.oldBody {D : Rel} {A : List Inst} (ok : frameOK D (A.map Inst.d
   rw [execInsts_pure e]
   exact ⟨sn, rfl, hd.frame ok (pureExec_keep A so) (fun _ _ _ => rfl) (by simp) (by simp) (by simp)⟩
 
+/-- A source-only load changes a register that the target cannot read.
+    Run the region on equal input files, then use monotonicity of the target
+    with that register hidden. Neither step discards the source access. -/
+theorem InstsSim.hideInputs {A B : List Inst} {k m : Nat}
+    (sim : InstsSim {} A B {kill := k})
+    (ok : chunkOK {kill := m} B = true) :
+    InstsSim {kill := m} A B {kill := k ||| m} := by
+  intro so sn hd t run
+  obtain ⟨u, eu, hu⟩ := sim so so (Rel.holds_entry rfl so) t run
+  obtain ⟨v, ev, hv⟩ := InstsSim.same ok so sn hd u eu
+  refine ⟨v, ev, ?_⟩
+  refine ⟨?_, by simp, by simp, by simp, by simp⟩
+  intro w i h
+  simp only [Nat.testBit_or, Bool.or_eq_false_iff] at h
+  exact (hu.free w i h.1).trans (hv.free w i h.2)
+
 /-- Match each choice with the same target choice after lowering both
     continuations. The check includes deterministic instructions and traps. -/
 def sameChoicesOK : List ChoiceInst → Bool

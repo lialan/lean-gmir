@@ -477,6 +477,50 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(changed))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_one_sided_loads(self):
+        import load_cases
+        import memory_cases
+
+        cases = load_cases.build()
+        names = ("extending_unused", "extending_new", "any_extending_unused", "any_extending_new",
+                 "range_compare", "range_compare_small", "range_shift", "range_shift_small",
+                 "operand_volatile", "operand_volatile_new")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(memory_cases.module({n: cases[n][k] for n in names}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(names))
+            for name, row in rows.items():
+                if "volatile" in name:
+                    self.assertEqual(row["status"], "UNSUPPORTED", row)
+                    continue
+                self.assertEqual(row["status"], cases[name][2], row)
+                self.assertEqual(row["scope"], "Function")
+                claim = (out / row["claim"]).read_text()
+                if row["status"] == "PROVED":
+                    self.assertIn("MemorySim.oldLoad", claim)
+                    self.assertIn("InstsSim.hideInputs", claim)
+                elif name.endswith("_new"):
+                    self.assertEqual(row["ends"], {"old": "returns", "new": "undefined"})
+                    self.assertEqual(row["witness"][0][1], [[], []])
+                    self.assertIn("MemoryProgram.traps contract afterP witness = true", claim)
+                else:
+                    self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
+                    self.assertEqual(row["witness"][1], [[0], [1]] if "compare" in name else [[1], [0]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{rows['extending_new']['index']}.json"
+            changed = json.loads(binding.read_bytes())
+            changed["effects"][1].pop("loads")
+            binding.write_text(json.dumps(changed))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_ordered_loads(self):
         ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
 
