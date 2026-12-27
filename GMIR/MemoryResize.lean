@@ -617,34 +617,45 @@ theorem fuse_sound {D : Rel} {n : Nat} {so sn : Regs} {mo : MemoryState} (hd : D
         cases x
         exact fuse_sound hd j k e rest
 
+/-- Both a load sequence and a sequence split by a store use this register check. -/
+def weaveFrameOK (D D' : Rel) (J : MemRel) (n : Nat) (E : List Fresh) (outs : List (Nat × Nat × Nat)) : Bool :=
+  outs.all (fun o => match bitsAt D J n E o.1 o.2.2 with
+    | some f => (J.weave n o.1 o.2.1).same f o.1
+    | none => false) && frameOK D [] (E.map fun k => (k.w, k.q)) outs [] [] D'
+
+theorem weaveFrame_sound {D D' : Rel} {J : MemRel} {n : Nat} {E : List Fresh} {outs : List (Nat × Nat × Nat)}
+    {so sn t : Regs} {mo mn : MemoryState} (hd : D.Holds so sn) (hj : J.Holds so mo mn) (hk : Known E so sn t)
+    (ok : weaveFrameOK D D' J n E outs = true) : D'.Holds so t := by
+  simp only [weaveFrameOK, Bool.and_eq_true, List.all_eq_true] at ok
+  obtain ⟨sums, fo⟩ := ok
+  refine hd.frame fo (fun _ _ _ => rfl) (fun w q no => hk.keep w q ?_) (fun w a b m => ?_) (by simp) (by simp)
+  · refine List.find?_eq_none.2 fun k m is => no ?_
+    simp only [Fresh.is, Bool.and_eq_true, beq_iff_eq] at is
+    exact List.mem_map.2 ⟨k, m, by rw [is.1, is.2]⟩
+  · have s := sums _ m
+    dsimp only at s
+    split at s
+    · rename_i f ef
+      exact Weave.same_refines s (MemRel.weave_of hj true n w a) (bitsAt_sound hd hj hk ef)
+    · cases s
+
 /-- **Only the new side runs**, and the old side has used all bytes already, perhaps with accesses of other sizes. The kernel
     computes the bits of each new value from the old registers. An output `(w, a, b)` says that the new register `b` has
     the bits of the old register `a`. -/
 theorem MemorySim.weave {D D' : Rel} {J J' : MemRel} {B : List MemoryInst} (n : Nat) (outs : List (Nat × Nat × Nat))
     (ok : (match fuse D n B [] J with
       | none => false
-      | some (E, J₁) => outs.all (fun o => match bitsAt D J n E o.1 o.2.2 with
-          | some f => (J.weave n o.1 o.2.1).same f o.1
-          | none => false) && frameOK D [] (E.map fun k => (k.w, k.q)) outs [] [] D' && J₁.implies J') = true) :
+      | some (E, J₁) => weaveFrameOK D D' J n E outs && J₁.implies J') = true) :
     MemorySim D J [] B D' J' := by
   split at ok
   · cases ok
   · rename_i E J₁ e
-    simp only [Bool.and_eq_true, List.all_eq_true] at ok
-    obtain ⟨⟨sums, fo⟩, im⟩ := ok
+    simp only [Bool.and_eq_true] at ok
+    obtain ⟨frame, im⟩ := ok
     intro so sn mo mn hd hj r run
     obtain ⟨y, rfl, hk, hj'⟩ := fuse_sound hd hj (.start so sn) e run
     refine .inr ⟨⟨so, mo⟩, y, .nil _, rfl, ?_, hj'.weaken im⟩
-    refine hd.frame fo (fun _ _ _ => rfl) (fun w q no => hk.keep w q ?_) (fun w a b m => ?_) (by simp) (by simp)
-    · refine List.find?_eq_none.2 fun k m is => no ?_
-      simp only [Fresh.is, Bool.and_eq_true, beq_iff_eq] at is
-      exact List.mem_map.2 ⟨k, m, by rw [is.1, is.2]⟩
-    · have s := sums _ m
-      dsimp only at s
-      split at s
-      · rename_i f ef
-        exact Weave.same_refines s (MemRel.weave_of hj true n w a) (bitsAt_sound hd hj hk ef)
-      · cases s
+    exact weaveFrame_sound hd hj hk frame
 
 /-- **No instruction runs.** A dirty range becomes its bytes, so that several stores together can cover it. -/
 theorem MemorySim.split {D : Rel} {J J' : MemRel} (d : Span)

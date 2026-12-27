@@ -671,12 +671,30 @@ def Trip (a b : FPFormat) : Prop :=
 theorem Trip.half : Trip .half .single := ⟨by decide, by decide, by decide, fun _ lt => trip_half lt⟩
 theorem Trip.bfloat : Trip .bfloat .single := ⟨by decide, by decide, by decide, fun _ lt => trip_bfloat lt⟩
 
+/-- Record a widening conversion once its result is known to be the intermediate value. -/
+theorem FPSim.extendVia {D D' : Rel} {F : List OldFact} {A : List FPInst} {a b : FPFormat}
+    (t : Trip a b) {e x : Nat} (ok : frameOK D [(b.width, e)] [] [] [] [] D' = true)
+    (step : ∀ env so, Runs (compileAll env A) so (some (so.set b.width e
+      (siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x))))) :
+    FPSim D F A [] D' (.via a b x e :: keepFacts A F) := by
+  intro env so sn hd hf rn run
+  cases run
+  have r := step env so
+  refine .inr ⟨_, sn, r, rfl,
+    hd.frame ok (Regs.keep_one so _ e _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), ?_⟩
+  intro f m
+  rcases List.mem_cons.1 m with rfl | m
+  · have ne : ¬ (a.width = b.width ∧ x = e) := fun h => t.1 h.1
+    simp only [OldFact.Holds]
+    rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ ne]
+  · exact hf.keep r f m
+
 /-- The first conversion. Its register has no related register in the new side. -/
 theorem FPSim.extend {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {e x : Nat}
     (ok : frameOK D [(b.width, e)] [] [] [] [] D' = true) :
     FPSim D F [.cast a b e x] [] D' (.via a b x e :: keepFacts [.cast a b e x] F) := by
-  intro env so sn hd hf rn run
-  cases run
+  apply FPSim.extendVia t ok
+  intro env so
   have ⟨n, hn⟩ : ∃ n, siteValue b.width (castRun env a b) (n % 2 ^ b.coins) (so a.width x) =
       siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x) := by
     cases v : so a.width x with
@@ -686,17 +704,8 @@ theorem FPSim.extend {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip 
       simp only [tripOK, Bool.and_eq_true] at ok
       obtain ⟨_, n, lt, eq⟩ := stepOK_run ok.1 t.2.2.1
       exact ⟨n, by simp only [siteValue, Nat.mod_eq_of_lt lt, eq]⟩
-  have r : Runs (compileAll env [.cast a b e x]) so (some (so.set b.width e
-      (siteValue b.width (castRun env a b) (n % 2 ^ b.coins) (so a.width x)))) := (FPOp.cast a b).step env e x n so
-  refine .inr ⟨_, sn, r, rfl,
-    hd.frame ok (Regs.keep_one so _ e _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), ?_⟩
-  intro f m
-  rcases List.mem_cons.1 m with rfl | m
-  · have ne : ¬ (a.width = b.width ∧ x = e) := fun h => t.1 h.1
-    simp only [OldFact.Holds]
-    rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ ne]
-    exact hn
-  · exact hf.keep r f m
+  rw [← hn]
+  exact (FPOp.cast a b).step env e x n so
 
 /-- The second conversion gives the operand of the first one, and the new side uses that operand. -/
 theorem FPSim.truncate {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {r e x y : Nat}

@@ -146,18 +146,16 @@ theorem arith_step (env : FPEnv) (op : FPArithOp) (f : FPFormat) (d a b n : Nat)
     Runs (compileAll env [.arith op f d a b]) s (some (s.set f.width d (arithValue env op f a b s n))) :=
   Runs.one (arith_writes env op f d a b s n)
 
-/-- An old operation without a partner. The proof selects the choice `n`. Then the result is related to each register
-    of `ys`, and it is each constant of `cs`. -/
-theorem FPSim.select₂ {D D' : Rel} {F : List OldFact} {op : FPArithOp} {f : FPFormat} {d a b : Nat} {ys cs : List Nat}
-    (H : ∀ env so sn, D.Holds so sn → FactsHold env F so → ∃ n,
-      (∀ y ∈ ys, GMIR.Refines (arithValue env op f a b so n) (sn f.width y)) ∧
-      ∀ c ∈ cs, arithValue env op f a b so n = constVal f.width c)
-    (ok : frameOK D [(f.width, d)] [] (ys.map fun y => (f.width, d, y)) (cs.map fun c => (f.width, d, c)) [] D' = true) :
-    FPSim D F [.arith op f d a b] [] D' (keepFacts [.arith op f d a b] F) := by
+/-- A selected result can serve several related registers and known constants. -/
+theorem FPSim.selectValue {D D' : Rel} {F : List OldFact} {A : List FPInst} {w d : Nat} {ys cs : List Nat}
+    (ok : frameOK D [(w, d)] [] (ys.map fun y => (w, d, y)) (cs.map fun c => (w, d, c)) [] D' = true)
+    (H : ∀ env so sn, D.Holds so sn → FactsHold env F so → ∃ v : Value w,
+      Runs (compileAll env A) so (some (so.set w d v)) ∧
+      (∀ y ∈ ys, GMIR.Refines v (sn w y)) ∧ ∀ c ∈ cs, v = constVal w c) :
+    FPSim D F A [] D' (keepFacts A F) := by
   intro env so sn hd hf rn run
   cases run
-  obtain ⟨n, rel, con⟩ := H env so sn hd hf
-  have r := arith_step env op f d a b n so
+  obtain ⟨_, r, rel, con⟩ := H env so sn hd hf
   refine .inr ⟨_, sn, r, rfl, ?_, hf.keep r⟩
   refine hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) ?_ ?_ (by simp)
   · intro w p q m
@@ -168,6 +166,19 @@ theorem FPSim.select₂ {D D' : Rel} {F : List OldFact} {op : FPArithOp} {f : FP
     simp only [List.mem_map, Prod.mk.injEq] at m
     obtain ⟨c, m, rfl, rfl, rfl⟩ := m
     rw [Regs.set_same]; exact con c m
+
+/-- An old operation without a partner. The proof selects the choice `n`. Then the result is related to each register
+    of `ys`, and it is each constant of `cs`. -/
+theorem FPSim.select₂ {D D' : Rel} {F : List OldFact} {op : FPArithOp} {f : FPFormat} {d a b : Nat} {ys cs : List Nat}
+    (H : ∀ env so sn, D.Holds so sn → FactsHold env F so → ∃ n,
+      (∀ y ∈ ys, GMIR.Refines (arithValue env op f a b so n) (sn f.width y)) ∧
+      ∀ c ∈ cs, arithValue env op f a b so n = constVal f.width c)
+    (ok : frameOK D [(f.width, d)] [] (ys.map fun y => (f.width, d, y)) (cs.map fun c => (f.width, d, c)) [] D' = true) :
+    FPSim D F [.arith op f d a b] [] D' (keepFacts [.arith op f d a b] F) := by
+  apply FPSim.selectValue ok
+  intro env so sn hd hf
+  obtain ⟨n, rel, con⟩ := H env so sn hd hf
+  exact ⟨_, arith_step env op f d a b n so, rel, con⟩
 
 /-- One operation of the old side only. -/
 theorem FPSim.old₂ {D D' : Rel} {F : List OldFact} (op : FPArithOp) (f : FPFormat) {d a b : Nat}

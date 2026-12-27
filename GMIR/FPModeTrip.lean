@@ -85,8 +85,8 @@ theorem not_keeps_bfloat : ¬ Keeps .preserveSign .bfloat .single := fun h => by
 theorem FPSim.extendIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {o : Flush} {e x : Nat}
     (ok : frameOK D [(b.width, e)] [] [] [] [] D' = true) :
     FPSim D F [.castIn .ieee .ieee .ieee o a b e x] [] D' (.via a b x e :: keepFacts [.castIn .ieee .ieee .ieee o a b e x] F) := by
-  intro env so sn hd hf rn run
-  cases run
+  apply FPSim.extendVia t ok
+  intro env so
   have ⟨n, hn⟩ : ∃ n, siteValue b.width (castIn env .ieee .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x) =
       siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x) := by
     cases v : so a.width x with
@@ -102,18 +102,8 @@ theorem FPSim.extendIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Tri
         refine ⟨0, ?_⟩
         simp only [siteValue, castIn, nan, Nat.zero_mod, tripVia, Bool.false_eq_true, ite_false,
           castAt_even env.widened env.stepped .ieee o a b _ (n := 0) rfl]
-  have r : Runs (compileAll env [.castIn .ieee .ieee .ieee o a b e x]) so (some (so.set b.width e
-      (siteValue b.width (castIn env .ieee .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x)))) :=
-    (FPOp.castIn .ieee .ieee .ieee o a b).step env e x n so
-  refine .inr ⟨_, sn, r, rfl,
-    hd.frame ok (Regs.keep_one so _ e _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), ?_⟩
-  intro f m
-  rcases List.mem_cons.1 m with rfl | m
-  · have ne : ¬ (a.width = b.width ∧ x = e) := fun h => t.1 h.1
-    simp only [OldFact.Holds]
-    rw [Regs.set_same, Regs.set_other _ _ _ _ _ _ ne]
-    exact hn
-  · exact hf.keep r f m
+  rw [← hn]
+  exact (FPOp.castIn .ieee .ieee .ieee o a b).step env e x n so
 
 /-- `FPSim.truncate` for each output mode of the narrow format. The lowering of `f64` to `bf16` has an `f32` value, so that pair
     also needs the input mode `ieee` (`mid`). An output mode `u` of `f32` is a permission, as `o` is. -/

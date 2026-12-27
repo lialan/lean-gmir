@@ -445,9 +445,7 @@ theorem MemorySim.between {D D' : Rel} {J J' : MemRel} {eo : MemoryEffect} {B₁
       | none => false
       | some (E₁, J₁) => match fuse D n B₂ E₁ (J₁.behind eo) with
         | none => false
-        | some (E, J₂) => outs.all (fun o => match bitsAt D J n E o.1 o.2.2 with
-            | some f => (J.weave n o.1 o.2.1).same f o.1
-            | none => false) && frameOK D [] (E.map fun k => (k.w, k.q)) outs [] [] D' && J₂.implies J') = true) :
+        | some (E, J₂) => weaveFrameOK D D' J n E outs && J₂.implies J') = true) :
     MemorySim D J [.access eo] (B₁ ++ B₂) D' J' := by
   simp only [Bool.and_eq_true, beq_iff_eq] at ok
   obtain ⟨⟨ko, sup⟩, ok⟩ := ok
@@ -457,8 +455,8 @@ theorem MemorySim.between {D D' : Rel} {J J' : MemRel} {eo : MemoryEffect} {B₁
   split at ok
   · cases ok
   rename_i E J₂ e₂
-  simp only [Bool.and_eq_true, List.all_eq_true] at ok
-  obtain ⟨⟨sums, fo⟩, im⟩ := ok
+  simp only [Bool.and_eq_true] at ok
+  obtain ⟨frame, im⟩ := ok
   intro so sn mo mn hd hj r run
   have first : ∀ {r₁}, MemoryRuns B₁ ⟨sn, mn⟩ r₁ → ∃ y, r₁ = some y ∧ Known E₁ so sn y.regs ∧ J₁.Holds so mo y.mem :=
     fun b => fuse_sound hd hj (.start so sn) e₁ b
@@ -478,15 +476,6 @@ theorem MemorySim.between {D D' : Rel} {J J' : MemRel} {eo : MemoryEffect} {B₁
   obtain ⟨y, rfl, hk, hj'⟩ := fuse_sound hd h₂ k₁ e₂ b'
   refine .inr ⟨x, y, ran, rfl, ?_, by rw [regs]; exact hj'.weaken im⟩
   rw [regs]
-  refine hd.frame fo (fun _ _ _ => rfl) (fun w q no => hk.keep w q ?_) (fun w a b m => ?_) (by simp) (by simp)
-  · refine List.find?_eq_none.2 fun k m is => no ?_
-    simp only [Fresh.is, Bool.and_eq_true, beq_iff_eq] at is
-    exact List.mem_map.2 ⟨k, m, by rw [is.1, is.2]⟩
-  · have s := sums _ m
-    dsimp only at s
-    split at s
-    · rename_i f ef
-      exact Weave.same_refines s (MemRel.weave_of hj true n w a) (bitsAt_sound hd hj hk ef)
-    · cases s
+  exact weaveFrame_sound hd hj hk frame
 
 end GMIR

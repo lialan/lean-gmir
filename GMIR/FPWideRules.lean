@@ -145,20 +145,10 @@ theorem FPSim.select₃ {D D' : Rel} {F : List OldFact} {o : FPWide} {d a b c : 
     (ok : frameOK D [(o.format.width, d)] [] (ys.map fun y => (o.format.width, d, y))
       (cs.map fun k => (o.format.width, d, k)) [] D' = true) :
     FPSim D F [.wide o d a b c] [] D' (keepFacts [.wide o d a b c] F) := by
-  intro env so sn hd hf rn run
-  cases run
+  apply FPSim.selectValue ok
+  intro env so sn hd hf
   obtain ⟨n, rel, con⟩ := H env so sn hd hf
-  have r := wide_step env o d a b c n so
-  refine .inr ⟨_, sn, r, rfl, ?_, hf.keep r⟩
-  refine hd.frame ok (Regs.keep_one so _ d _) (fun _ _ _ => rfl) ?_ ?_ (by simp)
-  · intro w p q m
-    simp only [List.mem_map, Prod.mk.injEq] at m
-    obtain ⟨y, m, rfl, rfl, rfl⟩ := m
-    rw [Regs.set_same]; exact rel y m
-  · intro w p q m
-    simp only [List.mem_map, Prod.mk.injEq] at m
-    obtain ⟨k, m, rfl, rfl, rfl⟩ := m
-    rw [Regs.set_same]; exact con k m
+  exact ⟨_, wide_step env o d a b c n so, rel, con⟩
 
 /-- One operation of the old side only. -/
 theorem FPSim.old₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c : Nat}
