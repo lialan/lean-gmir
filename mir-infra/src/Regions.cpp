@@ -106,11 +106,35 @@ static A groups(unsigned n, unsigned m,
   }
   return result;
 }
-V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
+unsigned searchWork(const Graph &g, const Graph &h) {
+  uint64_t cost = g.nodes.size() + h.nodes.size();
+  for (auto *side : {&g, &h})
+    for (auto &node : side->nodes)
+      cost += node.inputs.size();
+  require(cost <= UINT32_MAX, "graph size");
+  return cost;
+}
+V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
+            bool audit) {
+  auto work = searchWork(g, h);
+  require(budget <= 2000000 && (work <= budget || p.pairs.empty()),
+          "search budget");
+  uint64_t keyBytes = 0;
+  for (auto *side : {&g, &h})
+    for (auto &node : side->nodes)
+      keyBytes += node.shape.size();
+  O stats{{"nodes", g.nodes.size() + h.nodes.size()},
+          {"uses", work - g.nodes.size() - h.nodes.size()},
+          {"shapeBytes", keyBytes},
+          {"budget", budget},
+          {"required", work},
+          {"exhausted", work > budget}};
   unsigned n = g.nodes.size(), m = h.nodes.size();
   require(p.ports.size() < 10000000, "port budget");
   BitVector paired(n + m), live(n + m + p.ports.size());
   A pairs, ports, gaps, renames, placement;
+  if (work > budget)
+    gaps.push_back("search-budget");
   std::map<unsigned, Ids> byBlock;
   for (auto [i, j] : p.pairs) {
     paired.set(i);
@@ -236,6 +260,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
   auto old = side(g, 0, true), now = side(h, n, false);
   auto regions = groups(n, m, edges, live, audit);
   return O{{"scope", "structural-candidates"},
+           {"search", std::move(stats)},
            {"joints", A(p.joints)},
            {"obligations", std::move(obligations)},
            {"context", std::move(pairs)},

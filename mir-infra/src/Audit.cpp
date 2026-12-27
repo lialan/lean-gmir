@@ -82,7 +82,9 @@ void check(const Pair &p, const O &result) {
             "duplicate pair");
   }
   auto plan = demands(old, now, std::move(context), array(result, "joints"));
-  require(bytes(summarize(old, now, plan, true)) == bytes(V(O(result))),
+  require(bytes(summarize(old, now, plan,
+                          num(object(result, "search"), "budget"), true)) ==
+              bytes(V(O(result))),
           "region or coverage mismatch");
   checkSide(old, now, result, true);
   checkSide(now, old, result, false);

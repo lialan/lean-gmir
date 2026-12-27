@@ -32,7 +32,7 @@ struct Pair {
 struct Run {
   O header;
   std::vector<Pair> pairs;
-  A skips, imports;
+  A skips, imports, timeline, missing;
   std::string digest;
 };
 Run decode(StringRef file);

@@ -107,8 +107,37 @@ class Native(unittest.TestCase):
         self.assertTrue(a["ports"])
         self.assertFalse(a["registerPairs"])
 
+    def test_cse_and_clone(self):
+        dup = fixture(OLD.replace("G_ADD %2, %4", "G_ADD %2, %3"))
+        one = dup.replace("    %6:_(i32) = G_ADD %2, %3\n", "").replace("%6(i32)", "%5(i32)")
+        a = self.compare(dup, one)
+        self.assertEqual(a["regions"], [{"old": [5, 6], "new": [5], "ports": [0, 1]}])
+        self.assertNotIn([6, 5], a["context"])
+        self.root = self.root / "reverse"
+        self.root.mkdir()
+        a = self.compare(one, dup)
+        self.assertEqual(a["regions"], [{"old": [5], "new": [5, 6], "ports": [0, 1]}])
+
+    def test_results(self):
+        old = fixture("%1:_(i64) = G_ZEXT %0\n%5:_(i32), %6:_(i32) = G_UNMERGE_VALUES %1")
+        new = old.replace("COPY %5", "COPY %7").replace("COPY %6", "COPY %5").replace("COPY %7", "COPY %6")
+        a = self.compare(old, new)
+        self.assertEqual([(v["old"], v["new"]) for v in a["ports"]],
+                         [([2, 0], [2, 1]), ([2, 1], [2, 0])])
+
+    def test_effect_reorder(self):
+        lines = ["%1:_(p0) = COPY $x2", "G_STORE %0, %1 :: (store (s32))",
+                 "%5:_(i32) = G_LOAD %1 :: (load (s32))", "%6:_(i32) = COPY %0"]
+        def text(items):
+            return fixture("\n".join(items)).replace("liveins: $w0", "liveins: $w0, $x2")
+        a = self.compare(text(lines), text([lines[0], lines[2], lines[1], lines[3]]))
+        self.assertTrue(any(g[-1] == "unpaired-event" for g in a["gaps"]))
+        self.assertEqual(len([o for o in a["obligations"] if o[-1] == "effect-state-and-order"]), 4)
+
     def test_budget(self):
         a = self.compare(fixture(OLD), fixture(SHARED), "--budget=0")
+        self.assertTrue(a["search"]["exhausted"])
+        self.assertIn("search-budget", a["gaps"])
         self.assertFalse(a["context"])
         self.assertTrue(a["gaps"])
 
@@ -140,6 +169,15 @@ class Native(unittest.TestCase):
                 elif name == "exec":
                     self.assertTrue(a["gaps"] or a["new"]["gaps"])
         self.assertEqual(json.loads(run("mir", "info", REAL / "file.run"))["imports"], 9)
+
+    def test_round_trip(self):
+        old, new, delta = (self.root / n for n in ("old", "new", "delta"))
+        old.write_bytes(run("mir", "side", REAL / "i8.run", "1", "old"))
+        new.write_bytes(run("mir", "side", REAL / "i8.run", "1", "new"))
+        delta.write_bytes(run("mir", "diff", old, new))
+        self.assertEqual(run("mir-check", "apply", old, delta), new.read_bytes())
+        run("mir-check", "apply", new, delta, ok=False)
+        run("mir-check", "analyze", REAL / "i8.run", ok=False)
 
     def test_reject(self):
         source = REAL / "i8.run"

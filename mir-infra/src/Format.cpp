@@ -111,6 +111,8 @@ Run decode(StringRef file) {
   bool end = false;
   SmallVector<StringRef> passes;
   std::string spec;
+  std::map<std::string, unsigned> matched;
+  std::map<std::pair<std::string, std::string>, unsigned> instances;
   while (!rest.empty()) {
     require(!end && rest.size() >= 4, "trailing bytes");
     auto offset = data.size() - rest.size();
@@ -127,14 +129,16 @@ Run decode(StringRef file) {
       r.header = o;
       spec = str(o, "passes");
       StringRef(spec).split(passes, ',');
-      require(!spec.empty() && !array(o, "argv").empty(), "request");
+      require(!spec.empty() && !array(o, "argv").empty() && o.size() == 11 &&
+                  !str(o, "input").empty() && !str(o, "cwd").empty(),
+              "request");
       for (auto k : {"compiler", "adapter", "inputHash"})
         require(str(o, k).size() == 64, "identity");
       require(str(o, "pin").size() == 40, "pin");
       continue;
     }
     if (phase == "end") {
-      require(stack.empty() && num(o, "frames") == seq - 1 &&
+      require(o.size() == 4 && stack.empty() && num(o, "frames") == seq - 1 &&
                   str(o, "digest") == sha(StringRef(data).take_front(offset)),
               "trailer mismatch");
       end = true;
@@ -144,11 +148,20 @@ Run decode(StringRef file) {
          canon = str(o, "canon");
     unsigned inv = num(o, "invocation"), occ = num(o, "occurrence"),
              parent = num(o, "parent");
+    require(seq <= 1000000 && stack.size() < 4096, "event limit");
+    O meta;
+    for (auto k : {"seq", "phase", "invocation", "parent", "occurrence", "fn",
+                   "id", "pm", "canon", "number"})
+      meta[k] = field(o, k);
+    require(meta.size() + unsigned(o.get("side") != nullptr) == o.size(),
+            "unexpected event fields");
+    r.timeline.push_back(std::move(meta));
     if (phase == "import") {
       require(pm == "file" && spec == "@import" && inv == seq && !parent &&
                   !occ && !id.size() && stack.empty(),
               "import identity");
       side(o);
+      ++matched["@import"];
       r.imports.push_back(std::move(val));
       continue;
     }
@@ -189,11 +202,27 @@ Run decode(StringRef file) {
       identity.erase("side");
       identity.erase("phase");
       identity["exit"] = seq;
+      // Repeated selectors require that many invocations per participating
+      // function. Counts from unrelated functions must never satisfy them.
+      ++instances[{id, fn}];
+      if (id != canon)
+        ++instances[{canon, fn}];
       r.pairs.push_back({std::move(identity), side(a), side(o)});
     }
     stack.pop_back();
   }
   require(end, "missing end");
+  for (auto &[key, count] : instances) {
+    auto [it, first] = matched.emplace(key.first, count);
+    if (!first)
+      it->second = std::min(it->second, count);
+  }
+  std::map<std::string, unsigned> requested;
+  for (auto key : passes) {
+    require(!key.empty(), "empty selector");
+    if (key != "@trace" && ++requested[key.str()] > matched[key.str()])
+      r.missing.push_back(key.str());
+  }
   return r;
 }
 Run supplied(StringRef left, StringRef right) {

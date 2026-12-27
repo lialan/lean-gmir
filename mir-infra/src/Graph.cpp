@@ -154,6 +154,10 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     n.phi = flag(m, "phi");
     n.event = flag(m, "load") || flag(m, "store") || flag(m, "sideEffects") ||
               flag(m, "call");
+    n.event |= m.getBoolean("mayRaiseFPException").value_or(false) ||
+               m.getBoolean("convergent").value_or(false) || n.op == "G_SDIV" ||
+               n.op == "G_UDIV" || n.op == "G_SREM" || n.op == "G_UREM" ||
+               n.op == "G_SDIVREM" || n.op == "G_UDIVREM" || n.op == "G_TRAP";
     n.uncertain = n.event || n.op == "G_FREEZE" || n.op == "IMPLICIT_DEF" ||
                   n.op == "G_IMPLICIT_DEF" || flag(m, "bundlePred") ||
                   flag(m, "bundleSucc") || flag(m, "debug");

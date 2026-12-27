@@ -1,12 +1,15 @@
 #pragma once
+#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/PseudoSourceValue.h"
 #include "llvm/CodeGen/RegisterBank.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Target/TargetMachine.h"
 #include <map>
@@ -18,6 +21,10 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
   const auto &TII = *MF.getSubtarget().getInstrInfo();
   std::map<const MachineInstr *, unsigned> index;
   std::map<unsigned, Register> virtuals;
+  // These numbers are snapshot-local. They never imply NoAlias or
+  // identity between two separately captured memory objects.
+  std::map<const Value *, unsigned> bases;
+  std::map<const PseudoSourceValue *, unsigned> pseudos;
   unsigned i = 0;
   for (const auto &B : MF)
     for (const auto &I : B.instrs())
@@ -63,6 +70,9 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
       mi["branch"] = I.isBranch();
       mi["barrier"] = I.isBarrier();
       mi["pseudo"] = I.isPseudo();
+      mi["mayRaiseFPException"] = I.mayRaiseFPException();
+      mi["convergent"] = I.isConvergent();
+      mi["notDuplicable"] = I.isNotDuplicable();
       mi["bundlePred"] = I.isBundledWithPred();
       mi["bundleSucc"] = I.isBundledWithSucc();
       mi["descriptorFlags"] = std::to_string(I.getDesc().getFlags());
@@ -82,7 +92,15 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
           mem["bytes"] = std::to_string(S.getValue().getKnownMinValue());
           mem["scalable"] = S.getValue().isScalable();
         }
-        mem["object"] = "see-mir";
+        if (auto *base = M->getValue()) {
+          auto id = bases.emplace(base, bases.size()).first->second;
+          mem["object"] = json::Object{{"kind", "ir"}, {"local", id}};
+        } else if (auto *psv = M->getPseudoValue()) {
+          auto id = pseudos.emplace(psv, pseudos.size()).first->second;
+          mem["object"] = json::Object{
+              {"kind", "pseudo"}, {"local", id}, {"psv", psv->kind()}};
+        } else
+          mem["object"] = nullptr;
         memory.push_back(std::move(mem));
       }
       mi["memory"] = std::move(memory);
@@ -121,7 +139,12 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
           op["targetFlags"] = O.getTargetFlags();
           if (O.isMBB())
             op["block"] = O.getMBB()->getNumber();
-          else if (O.isImm())
+          else if (O.isPredicate()) {
+            auto pred = static_cast<CmpInst::Predicate>(O.getPredicate());
+            op["predicate"] = O.getPredicate();
+            if (CmpInst::isIntPredicate(pred))
+              op["integerPredicate"] = CmpInst::getPredicateName(pred);
+          } else if (O.isImm())
             op["imm"] = std::to_string(O.getImm());
           else if (O.isCImm() || O.isFPImm()) {
             auto Bits = O.isCImm()
@@ -190,7 +213,20 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
   std::string Props;
   raw_string_ostream OS(Props);
   MF.getProperties().print(OS);
+  auto &frame = MF.getFrameInfo();
+  json::Object state{{"objects", frame.getNumObjects()},
+                     {"stackSize", std::to_string(frame.getStackSize())},
+                     {"variable", frame.hasVarSizedObjects()},
+                     {"calls", frame.hasCalls()},
+                     {"tail", frame.hasTailCall()},
+                     {"opaqueSP", frame.hasOpaqueSPAdjustment()},
+                     {"stackMap", frame.hasStackMap()},
+                     {"patchPoint", frame.hasPatchPoint()},
+                     {"frameAddress", frame.isFrameAddressTaken()},
+                     {"returnAddress", frame.isReturnAddressTaken()},
+                     {"winCFI", MF.hasWinCFI()}};
   return json::Object{{"format", "MachineSnapshot/v1"},
+                      {"frame", std::move(state)},
                       {"properties", Props},
                       {"cpu", MF.getSubtarget().getCPU()},
                       {"features", MF.getSubtarget().getFeatureString()},

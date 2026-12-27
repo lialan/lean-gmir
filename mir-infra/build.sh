@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 here=$PWD
 pin=37a1706d0eac1774701a0a44d9fb4fa542f56fde
 cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
+repo=${MIR_LLVM_REPO:-$cache/llvm.git}
 if [ -d "$here/../.build/llvm/out" ]; then LLVM_ROOT=${LLVM_ROOT:-$here/../.build/llvm}; fi
 root=${LLVM_ROOT:-$cache/local-builds/$pin}
 out=$root/out
@@ -16,29 +17,36 @@ cxx=${CXX:-/usr/bin/c++}
 compile() {
   "$cxx" -std=c++17 -O1 -DNDEBUG -fno-rtti -fno-exceptions -I"$out/include" -I"$src/include" -I"$here/llvm" -I"$src/tools/llc/lib" "$@"
 }
+case "${1:-all}" in
+  prepare|capture|tools|all) ;;
+  *) echo "usage: sh build.sh [all|prepare|capture|tools]" >&2; exit 2 ;;
+esac
 if [ "${1:-all}" != tools ]; then
   hash=$(cat llvm/*.h llvm/hooks.patch build.sh | shasum -a 256 | cut -d' ' -f1)
   objs=""
   for file in lib/CodeGen/MachineFunctionPass.cpp tools/llc/lib/NewPMDriver.cpp tools/llc/lib/llcdriver.cpp; do
     mkdir -p "$build/$(dirname "$file")"
-    git --git-dir="$cache/llvm.git" cat-file blob "$pin:llvm/$file" > "$build/$file"
+    git --git-dir="$repo" cat-file blob "$pin:llvm/$file" > "$build/$file"
     cmp "$src/$file" "$build/$file"
   done
   patch -s -d "$build" -p1 < llvm/hooks.patch
-  for file in "$build"/lib/CodeGen/*.cpp "$build"/tools/llc/lib/*.cpp; do
+  for file in "$build"/lib/CodeGen/MachineFunctionPass.cpp "$build"/tools/llc/lib/NewPMDriver.cpp "$build"/tools/llc/lib/llcdriver.cpp; do
     compile "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
     objs="$objs $!"
   done
   for pid in $objs; do wait "$pid"; done
+  if [ "${1:-all}" = prepare ]; then exit 0; fi
   ninja -C "$out" -t commands bin/llc | grep ' -o bin/llc ' | sed 's/.* -o bin\/llc //;s/ \&\& :$//' > "$build/libs.rsp"
   test -s "$build/libs.rsp"
-  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o @"$build/libs.rsp" -o "$build/mir-llc")
+  (cd "$out" && "$cxx" tools/llc/CMakeFiles/llc.dir/llc.cpp.o "$build"/lib/CodeGen/*.cpp.o "$build"/tools/llc/lib/*.cpp.o @"$build/libs.rsp" -o "$build/mir-llc.new" && mv "$build/mir-llc.new" "$build/mir-llc")
 fi
 if [ "${1:-all}" != capture ]; then
   objs=""
+  bridge=""
   pids=""
+  count=0
   for file in src/*.cpp src/Main.check gmir/*.cpp; do
-    obj="$build/$(basename "$file").o"
+    obj="$(basename "$file").o"
     extra=""
     case "$file" in
       src/Main.check) extra=-DMIR_CHECK_ONLY; file=src/Main.cpp; checker=$obj ;;
@@ -47,15 +55,23 @@ if [ "${1:-all}" != capture ]; then
       src/Main.cpp) main=$obj ;;
       *) objs="$objs $obj" ;;
     esac
+    obj="$build/$obj"
     for dep in "$file" src/*.h gmir/*.h build.sh; do
       if [ ! -f "$obj" ] || [ "$dep" -nt "$obj" ]; then
         compile $extra -I"$here/src" -c "$file" -o "$obj" &
         pids="$pids $!"
+        count=$((count+1))
+        if [ "$count" -ge "${JOBS:-3}" ]; then
+          for pid in $pids; do wait "$pid"; done
+          count=0
+          pids=""
+        fi
         break
       fi
     done
   done
   for pid in $pids; do wait "$pid"; done
+  cd "$build"
   compile "$main" "$search" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir"
   compile "$checker" $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/mir-check"
   compile $bridge $objs "$out/lib/libLLVMSupport.a" "$out/lib/libLLVMDemangle.a" -o "$build/gmir-native"

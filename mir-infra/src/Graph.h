@@ -32,6 +32,8 @@ struct Plan {
   std::vector<Port> ports;
   A joints;
 };
+unsigned searchWork(const Graph &, const Graph &);
 Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints);
-V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit);
+V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
+            bool audit);
 } // namespace mir

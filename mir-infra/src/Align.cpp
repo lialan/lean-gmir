@@ -64,10 +64,7 @@ bool compatible(const Node &x, const Node &y) {
 V analyze(const Pair &p, const SearchOptions &options) {
   Graph old(p.old), now(p.now);
   Context context;
-  unsigned work = old.nodes.size() + now.nodes.size();
-  for (auto *g : {&old, &now})
-    for (auto &x : g->nodes)
-      work += x.inputs.size();
+  unsigned work = searchWork(old, now);
   bool eligible = flag(old.facts, "ssa") && flag(now.facts, "ssa");
   for (auto key : {"triple", "features", "layout", "cpu"})
     eligible &= field(old.facts, key) == field(now.facts, key);
@@ -154,6 +151,6 @@ V analyze(const Pair &p, const SearchOptions &options) {
     }
   }
   auto plan = demands(old, now, std::move(context), options.joints);
-  return summarize(old, now, plan, false);
+  return summarize(old, now, plan, options.budget, false);
 }
 } // namespace mir

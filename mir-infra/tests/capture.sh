@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
 pin=37a1706d0eac1774701a0a44d9fb4fa542f56fde
 cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
+repo=${MIR_LLVM_REPO:-$cache/llvm.git}
 dir=${1:?new output directory required}
 mkdir "$dir"
 cp ../tests/gmir/legalize-i8.ll "$dir/"
@@ -14,12 +15,22 @@ sample(){
   shift 3
   input=${path##*/}
   if test "$name" != i8; then
-    git --git-dir="$cache/llvm.git" cat-file blob "$pin:llvm/test/CodeGen/$path" > "$input"
+    git --git-dir="$repo" cat-file blob "$pin:llvm/test/CodeGen/$path" > "$input"
   fi
-  "$bin/mir-llc" "$@" "$input" -o - > "$name.off" 2> "$name.off.err"
-  MIR_CAPTURE="$name.run" MIR_PASSES="$passes" "$bin/mir-llc" "$@" "$input" -o - > "$name.on" 2> "$name.on.err"
+  PATH=/missing "$bin/mir-llc" "$@" "$input" -o - > "$name.off" 2> "$name.off.err"
+  PATH=/missing MIR_CAPTURE="$name.run" MIR_PASSES="$passes" "$bin/mir-llc" "$@" "$input" -o - > "$name.on" 2> "$name.on.err"
   cmp "$name.off" "$name.on"
   cmp "$name.off.err" "$name.on.err"
+  case "$name" in
+    i8|binop)
+      PATH=/missing MIR_CAPTURE="$name.trace" MIR_PASSES=@trace "$bin/mir-llc" "$@" "$input" -o - > "$name.baseline" 2> "$name.baseline.err"
+      cmp "$name.off" "$name.baseline"
+      cmp "$name.off.err" "$name.baseline.err"
+      PATH=/missing "$bin/mir" events "$name.trace" > "$name.timeline"
+      PATH=/missing "$bin/mir" events "$name.run" > "$name.full"
+      cmp "$name.timeline" "$name.full"
+      ;;
+  esac
   echo "$name"
 }
 if [ "${EXTRA_ONLY:-0}" != 1 ]; then

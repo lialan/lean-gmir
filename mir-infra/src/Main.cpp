@@ -41,6 +41,11 @@ static int run(int argc, char **argv) {
   Run r = compare ? supplied(argv[2], argv[3]) : decode(argv[2]);
   require(options.joints.empty() || r.pairs.size() == 1,
           "joint requires one pair");
+  if (cmd == "events") {
+    require(argc == 3, "events RUN");
+    outs() << V(std::move(r.timeline)) << "\n";
+    return 0;
+  }
   if (cmd == "explain") {
     unsigned index, seed;
     require(argc == 6 && !StringRef(argv[3]).getAsInteger(10, index) &&
@@ -89,11 +94,9 @@ static int run(int argc, char **argv) {
               argc == 3 + int(checking) + int(compare),
           "command or arguments");
   require(cmd == "info" || !r.pairs.empty(), "no captured pairs");
-  O report{{"format", "MachineReport/v1"},
-           {"run", r.digest},
-           {"header", std::move(r.header)},
-           {"skipped", std::move(r.skips)},
-           {"imports", r.imports.size()}};
+  O report{{"format", "MachineReport/v1"},    {"run", r.digest},
+           {"header", std::move(r.header)},   {"skipped", std::move(r.skips)},
+           {"missing", std::move(r.missing)}, {"imports", r.imports.size()}};
   A rows;
   V submitted = checking ? load(argv[argc - 1]) : V(nullptr);
   if (checking)
