@@ -151,6 +151,50 @@ class NativeBatch(unittest.TestCase):
         rows = self.check_scalar_pairs(pairs)
         self.assertEqual(rows["masked_AND"]["witness"], [[1 << 28], [[0, 0xfffffff0]]])
 
+    def test_choice_outputs(self):
+        prefix = ["%0:_(s32) = COPY $vgpr0", "%1:_(s32) = G_CONSTANT i32 0",
+                  "%2:_(s32) = G_ADD %0, %1"]
+        split = ["%3:_(s64) = G_ANYEXT %2", "%4:_(s32), %5:_(s32) = G_UNMERGE_VALUES %3",
+                 "$vgpr0 = COPY %4", "$vgpr1 = COPY %5", RETURN + ", implicit $vgpr1"]
+        freeze = ["%3:_(s32) = G_FREEZE %2", "%4:_(s1) = samesign G_ICMP intpred(ult), %3, %2",
+                  "%5:_(s32) = G_ZEXT %4", "$vgpr0 = COPY %5", RETURN]
+        shorter = [*prefix[:1], "%2:_(s32) = COPY %0"]
+        crossed = split[:2] + ["$vgpr0 = COPY %5", "$vgpr1 = COPY %4", split[-1]]
+        pairs = {
+            "extend": (prefix + split, shorter + split),
+            "frozen": (prefix + freeze, shorter + freeze),
+            "crossed": (prefix + split, shorter + crossed),
+            "extra_choice": (prefix + split, shorter + ["%6:_(s32) = G_FREEZE %2"] +
+                             [split[0].replace("%2", "%6"), *split[1:]]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 6, trial.stdout + trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            for name in ("extend", "frozen"):
+                self.assertEqual(rows[name]["status"], "PROVED", rows[name])
+                self.assertEqual(rows[name]["composition"], "choice-lockstep")
+                self.assertEqual(rows[name]["theorem"], "programVerified")
+            for name in ("crossed", "extra_choice"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+                self.assertEqual(rows[name]["reason"], "unresolved effect")
+            binding = out / f"binding-{rows['extend']['index']}.json"
+            task = json.loads(binding.read_text())
+            for program in task["effects"]:
+                self.assertEqual(program["observations"], [[32, 1048576], [32, 1048578]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            task["effects"][1]["observations"].reverse()
+            binding.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(replay.returncode, 0)
+
     def test_word_masks(self):
         pairs = {}
         for distance in (3, 17):

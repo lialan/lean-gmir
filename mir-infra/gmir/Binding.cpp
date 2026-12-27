@@ -146,15 +146,17 @@ struct Scalar {
       bool last = (!gpu || end || epilog) && i + 1 == g.nodes.size();
       auto op = scalarOp(g, i);
       bool pick = choice && n.op == "G_IMPLICIT_DEF";
+      bool Site =
+          pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
       bool store = memory && n.op == "G_STORE";
-      if ((pick || store) &&
+      if ((Site || store) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") ||
            flag(mi, "store") != store || flag(mi, "call") ||
            flag(mi, "sideEffects") || flag(mi, "convergent") ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !pick && !store) || op.empty() ||
+      if ((n.uncertain && !Site && !store) || op.empty() ||
           num(mi, "mmoCount") != unsigned(store) || flag(mi, "branch") ||
           flag(mi, "return") != last || flag(mi, "terminator") != last ||
           flag(mi, "barrier") != last)
@@ -179,16 +181,28 @@ struct Scalar {
                    (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
           return fail("non-register");
       }
-      if (pick) {
-        if (a.size() != 1 || !obj(a[0]).get("vreg") || !writes.empty())
+      if (Site) {
+        if (a.size() != (pick ? 1 : 2) || !obj(a[0]).get("vreg") ||
+            !writes.empty())
           return fail("choice role");
-        unsigned d = num(obj(a[0]), "vreg"), uses = 0;
-        for (unsigned k = 0; k < g.nodes.size(); ++k)
-          for (auto &arg : array(g.mi(k), "operands"))
-            if (obj(arg).getInteger("vreg") == d && !flag(obj(arg), "def"))
-              ++uses;
-        if (!width[d] || values.count(d) || uses != 1)
-          return fail("choice use count");
+        unsigned d = num(obj(a[0]), "vreg");
+        if (!width[d] || values.count(d))
+          return fail("choice definition");
+        if (pick) {
+          unsigned uses = 0;
+          for (unsigned k = 0; k < g.nodes.size(); ++k)
+            for (auto &arg : array(g.mi(k), "operands"))
+              if (obj(arg).getInteger("vreg") == d && !flag(obj(arg), "def"))
+                ++uses;
+          if (uses != 1)
+            return fail("choice use count");
+        } else {
+          auto Src = obj(a[1]).getInteger("vreg");
+          if (!Src || !values.count(*Src) ||
+              (n.op == "G_ANYEXT" ? width[*Src] >= width[d]
+                                  : width[*Src] != width[d]))
+            return fail("choice source");
+        }
         values.emplace(d, A{"pick", i, width[d]});
         source.push_back(A{i, d, values.at(d)});
         continue;
@@ -473,11 +487,12 @@ V bindGMIR(const Pair &p, const O &analysis) {
     return binding;
   }
   Scalar s;
-  if (wave32)
+  if (gpu)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
-        s.choice |= n.op == "G_IMPLICIT_DEF";
-        s.memory |= n.op == "G_STORE";
+        s.choice |= (wave32 && n.op == "G_IMPLICIT_DEF") ||
+                    n.op == "G_ANYEXT" || n.op == "G_FREEZE";
+        s.memory |= wave32 && n.op == "G_STORE";
       }
   if (s.choice && s.memory)
     return gap("mixed effects");
@@ -495,12 +510,12 @@ V bindGMIR(const Pair &p, const O &analysis) {
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
   if (s.choice || s.memory) {
-    if (x.size() != 1 || left != "VGPR0" || inputs.size() > 4 ||
+    if ((s.memory && (x.size() != 1 || left != "VGPR0")) || inputs.size() > 4 ||
         old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("effect profile");
     A streams{program(old, s.ports, left), program(now, s.ports, right)};
-    auto binding =
-        effectBinding(s.choice, streams, inputs, s.inputs, s.origins, s.nodes);
+    auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
+                                 s.nodes, left);
     if (!binding.getAsObject())
       return gap("unresolved effect");
     auto records = projectRegions(old, now, analysis, s.origins, s.nodes, true);

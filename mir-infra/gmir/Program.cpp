@@ -206,7 +206,11 @@ void emitProgram(raw_ostream &s, StringRef name, const O &p) {
     first = false;
     emitInstruction(s, arr(v));
   }
-  s << "], .ret \"" << str(p, "terminal") << "\" [";
+  s << "], ";
+  emitReturn(s, p);
+}
+void emitReturn(raw_ostream &s, const O &p) {
+  s << ".ret \"" << str(p, "terminal") << "\" [";
   if (auto *list = p.getArray("observations")) {
     unsigned k = 0;
     for (auto &v : *list) {

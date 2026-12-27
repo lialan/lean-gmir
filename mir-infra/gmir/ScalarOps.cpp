@@ -65,7 +65,7 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
     auto &ref = arr(args[0]);
     auto w =
         ref[0] == "lit" ? integer(ref[1])
-        : ref[0] == "in"
+        : ref[0] == "in" || ref[0] == "pick"
             ? integer(ref[2])
             : integer(arr(arr(nodes[integer(ref[1])])[1])[integer(ref[2])]);
     auto bits = push("G_XOR", A{w}, A(args));

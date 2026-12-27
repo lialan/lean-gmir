@@ -14,9 +14,10 @@ bool cutChoice(O &b, A &streams, const A &widths, const A &origins,
     unsigned at = code.size();
     for (unsigned i = 0; i < code.size(); i++) {
       auto &ins = arr(code[i]);
-      if (ins.size() != 5 || ins[0] != V(i))
+      if (ins.size() != 5 && !(ins.size() == 6 && ins[3] == "G_UNMERGE_VALUES"))
         return code.size();
-      if (ins[3] == "G_IMPLICIT_DEF") {
+      if (ins[3] == "G_IMPLICIT_DEF" || ins[3] == "G_ANYEXT" ||
+          ins[3] == "G_FREEZE") {
         if (at != code.size())
           return code.size();
         at = i;
@@ -30,6 +31,11 @@ bool cutChoice(O &b, A &streams, const A &widths, const A &origins,
   std::map<unsigned, unsigned> rename;
   std::set<unsigned> used;
   A roots, outs, kills;
+  // Program expands an unmerge into two writes with the same MI index.
+  auto Origin = [&](unsigned Side, const A &Inst) -> const V & {
+    unsigned Slot = Inst.size() == 6 ? integer(Inst[5]) : 0;
+    return arr(arr(origins[Side])[integer(Inst[0])])[2 + 2 * Slot];
+  };
   auto pair = [&](unsigned a, unsigned c) {
     if (a >= first || c >= first)
       return a == c;
@@ -42,15 +48,15 @@ bool cutChoice(O &b, A &streams, const A &widths, const A &origins,
         arr(l[a])[1] != arr(r[c])[1])
       return false;
     if (a < x) {
-      roots.push_back(
-          A{arr(arr(origins[0])[a])[2], arr(arr(origins[1])[c])[2]});
+      roots.push_back(A{Origin(0, arr(l[a])), Origin(1, arr(r[c]))});
       outs.push_back(A{arr(l[a])[1], a, a});
     }
     return true;
   };
   for (unsigned i = x, j = y; i < l.size(); ++i, ++j) {
     auto &a = arr(l[i]), &c = arr(r[j]);
-    if (a[1] != c[1] || a[3] != c[3] || !pair(integer(a[2]), integer(c[2])))
+    if (a.size() != c.size() || a[1] != c[1] || a[3] != c[3] ||
+        !pair(integer(a[2]), integer(c[2])))
       return false;
     auto &as = arr(a[4]), &cs = arr(c[4]);
     if (as.size() != cs.size())
@@ -96,6 +102,9 @@ void choiceProof(raw_ostream &s, const O &b) {
   auto &p = obj(streams[0]);
   auto &cuts = array(b, "cuts");
   auto &choice = arr(array(p, "insts")[integer(cuts[0])]);
+  bool Pick = choice[3] == "G_IMPLICIT_DEF";
+  bool Extend = choice[3] == "G_ANYEXT";
+  StringRef Site = Pick ? "pick" : Extend ? "anyext" : "freeze";
   auto list = [&](StringRef name, const A &a, unsigned begin, unsigned end) {
     s << "def " << name << " : List Inst := [";
     for (unsigned i = begin; i < end; i++) {
@@ -111,10 +120,14 @@ void choiceProof(raw_ostream &s, const O &b) {
     auto name = k ? "after" : "before";
     list(name, array(obj(streams[k]), "insts"), 0, integer(cuts[k]));
     s << "def " << name << "P : ChoiceProgram := ⟨[⟨" << name
-      << ".map ChoiceInst.det ++ ([.pick " << choice[1] << " " << choice[2]
-      << "] ++ suffixCode.map ChoiceInst.det), .ret \"" << str(p, "terminal")
-      << "\" [(" << num(p, "width") << "," << num(p, "location")
-      << ")]⟩], by decide⟩\n";
+      << ".map ChoiceInst.det ++ ([." << Site << " ";
+    if (Extend)
+      s << arr(arr(choice[4])[0])[1] << " ";
+    s << choice[1] << " " << choice[2];
+    if (!Pick)
+      s << " " << arr(arr(choice[4])[0])[2];
+    s << "] ++ suffixCode.map ChoiceInst.det), ";
+    emitReturn(s, p);
   }
   s << "def ins : List (Nat × Nat × Nat) := [";
   unsigned i = 0;
@@ -141,7 +154,9 @@ theorem front : InstsSim pre before after post :=
 theorem tailSim : InstsSim post suffixCode suffixCode post := InstsSim.same (by decide +kernel)
 theorem programVerified : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => pre) (by decide)
-    (.cons (.mk ((ChoicesSim.det front).append ((ChoicesSim.pick (D':=post) (by decide +kernel)).append
+    (.cons (.mk ((ChoicesSim.det front).append ((ChoicesSim.)"
+    << Site << " (D':=post) " << (Pick ? "" : "(by decide +kernel) ")
+    << R"((by decide +kernel)).append
        (ChoicesSim.det tailSim))) (by decide +kernel)) (.nil 1))
 )";
 }
@@ -196,16 +211,20 @@ def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
 }
 } // namespace
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
-                const A &origins, const A &nodes) {
+                const A &origins, const A &nodes, StringRef Exit) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   for (auto k : {"terminal", "location", "width"})
     if (field(l, k) != field(r, k))
+      return nullptr;
+  if (l.get("observations") || r.get("observations"))
+    if (!l.get("observations") || !r.get("observations") ||
+        field(l, "observations") != field(r, "observations"))
       return nullptr;
   O b{{"kind", choice ? "Choice" : "Memory"},
       {"direction", "new_refines_old"},
       {"entry", A(inputs)},
       {"widths", A(widths)},
-      {"exit", "VGPR0"}};
+      {"exit", Exit.str()}};
   if (choice) {
     if (!cutChoice(b, streams, widths, origins, nodes))
       return nullptr;
