@@ -379,13 +379,18 @@ Run capture(const Options &o, const O &req) {
       require(frozen.header == saved.header && frozen.skips == saved.skips &&
                   frozen.timeline == saved.timeline &&
                   frozen.imports == saved.imports &&
+                  frozen.Modules.size() == saved.Modules.size() &&
                   frozen.pairs.size() == saved.pairs.size(),
               "capture replay mismatch");
-      for (unsigned j = 0; j < frozen.pairs.size(); ++j) {
-        auto &a = frozen.pairs[j], &b = saved.pairs[j];
-        require(a.identity == b.identity && a.old == b.old && a.now == b.now,
-                "endpoint replay mismatch");
-      }
+      auto CheckEndpoints = [](const auto &Fresh, const auto &Saved) {
+        for (unsigned I = 0; I < Fresh.size(); ++I)
+          require(Fresh[I].identity == Saved[I].identity &&
+                      Fresh[I].old == Saved[I].old &&
+                      Fresh[I].now == Saved[I].now,
+                  "endpoint replay mismatch");
+      };
+      CheckEndpoints(frozen.pairs, saved.pairs);
+      CheckEndpoints(frozen.Modules, saved.Modules);
     } else {
       fs::copy_file(dir / arg, o.out / input);
       fs::copy_file(dir / name, o.out / name);
@@ -394,7 +399,8 @@ Run capture(const Options &o, const O &req) {
   auto left = (o.out / "input.run").string();
   auto result =
       diff ? supplied(left, (o.out / "right.run").string()) : decode(left);
-  require(!result.pairs.empty(), "no requested invocation");
+  require(!result.pairs.empty() || !result.Modules.empty(),
+          "no requested invocation");
   if (CheckLog)
     checkOfflineLog(Input, Dumps, result);
   return result;

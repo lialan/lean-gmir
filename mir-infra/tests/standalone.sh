@@ -27,12 +27,6 @@ for f in *.run; do
       tool mir info "$f" >checked/import.json
       grep -q '"imports":9' checked/import.json
       ;;
-    P2143.run)
-      rc=0
-      tool mir info "$f" >checked/module.json || rc=$?
-      test "$rc" -eq 7
-      if tool mir analyze "$f" >/dev/null 2>&1; then exit 1; fi
-      ;;
     *)
       tool mir analyze "$f" >"checked/$f.json"
       echo "$f"
@@ -40,6 +34,14 @@ for f in *.run; do
       ;;
   esac
 done
+"$fc" machine-outliner-create-lr-livein.mir <P2143.on
+tool mir dump P2143.run new >checked/outlined.mir
+cmp checked/outlined.mir P2143.on
+tool mir module P2143.run 0 old >checked/before-module.json
+tool mir module P2143.run 0 new >checked/after-module.json
+tool mir diff checked/before-module.json checked/after-module.json >checked/module-delta.json
+tool mir-check apply checked/before-module.json checked/module-delta.json >checked/rebuilt-module.json
+cmp checked/rebuilt-module.json checked/after-module.json
 tool mir explain P2491.run 48 new 6 >checked/dependency.json
 grep -q '"mi":6,"op":"G_BITCAST","relation":"seed"' checked/dependency.json
 grep -q '"mi":7,"op":"G_LOAD","relation":"downstream"' checked/dependency.json

@@ -31,7 +31,7 @@ struct Pair {
 };
 struct Run {
   O header;
-  std::vector<Pair> pairs;
+  std::vector<Pair> pairs, Modules;
   A skips, imports, timeline, missing;
   std::string digest;
 };

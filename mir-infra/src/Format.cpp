@@ -93,15 +93,12 @@ bool flag(const O &o, StringRef k) {
   require(bool(p), k);
   return *p;
 }
-static V side(const O &o) {
-  const auto &v = field(o, "side");
-  const O &s = obj(v);
-  const auto &Facts = object(s, "facts");
+static void checkSnapshot(const O &S) {
+  const auto &Facts = object(S, "facts");
   auto Version = str(Facts, "format");
-  require(str(s, "format") == "Side/v1" && (Version == "MachineSnapshot/v1" ||
-                                            Version == "MachineSnapshot/v2" ||
-                                            Version == "MachineSnapshot/v3" ||
-                                            Version == "MachineSnapshot/v4"),
+  require(Version == "MachineSnapshot/v1" || Version == "MachineSnapshot/v2" ||
+              Version == "MachineSnapshot/v3" ||
+              Version == "MachineSnapshot/v4",
           "snapshot version");
   if (Version == "MachineSnapshot/v3" || Version == "MachineSnapshot/v4") {
     const auto &Target = field(Facts, "amdgpu");
@@ -139,9 +136,38 @@ static V side(const O &o) {
         const auto &Type = field(obj(Mem), "llt");
         require(Type == V(nullptr) || Type.getAsString(), "memory LLT");
       }
-  require(!str(s, "module").empty() && !str(s, "mir").empty(), "raw material");
-  return v;
 }
+static V side(const O &Event) {
+  const auto &Value = field(Event, "side");
+  const O &Side = obj(Value);
+  require(str(Side, "format") == "Side/v1", "side version");
+  checkSnapshot(Side);
+  require(!str(Side, "module").empty() && !str(Side, "mir").empty(),
+          "raw material");
+  return Value;
+}
+static void checkModule(const O &Snapshot) {
+  const auto &Order = array(Snapshot, "order");
+  const auto &Functions = object(Snapshot, "functions");
+  require(str(Snapshot, "format") == "MachineModule/v1" &&
+              Snapshot.size() == 4 && !str(Snapshot, "ir").empty() &&
+              Order.size() == Functions.size(),
+          "invalid machine module");
+  std::set<StringRef> Names;
+  // MMI can restart its numbering after parsing MIR. A newly outlined
+  // function can therefore share a number with an imported function.
+  for (const auto &Name : Order) {
+    auto Key = Name.getAsString();
+    require(Key && !Key->empty() && Names.insert(*Key).second,
+            "invalid module function name");
+    const auto &Function = object(Functions, *Key);
+    num(Function, "number");
+    require(Function.size() == 3 && !str(Function, "mir").empty(),
+            "invalid module function");
+    checkSnapshot(Function);
+  }
+}
+
 Run decode(StringRef file) {
   Diagnostic Context("decode", "INVALID_RUN", file);
   auto data = readFile(file);
@@ -149,6 +175,7 @@ Run decode(StringRef file) {
   Run r;
   r.digest = sha(data);
   std::vector<V> stack;
+  std::optional<V> ModuleEntry;
   std::map<std::string, unsigned> counts;
   unsigned seq = 0;
   bool end = false;
@@ -167,7 +194,7 @@ Run decode(StringRef file) {
     auto val = parse(rest.take_front(n));
     rest = rest.drop_front(n);
     const auto &o = obj(val);
-    require(num(o, "seq") == ++seq, "sequence");
+    require(num(o, "seq") == ++seq && seq <= 1000000, "sequence");
     auto phase = str(o, "phase");
     if (seq == 1) {
       require(phase == "begin" && str(o, "format") == "NativeRun/v1", "header");
@@ -183,17 +210,51 @@ Run decode(StringRef file) {
       continue;
     }
     if (phase == "end") {
-      require(o.size() == 4 && stack.empty() && num(o, "frames") == seq - 1 &&
+      require(o.size() == 4 && stack.empty() && !ModuleEntry &&
+                  num(o, "frames") == seq - 1 &&
                   str(o, "digest") == sha(StringRef(data).take_front(offset)),
               "trailer mismatch");
       end = true;
+      continue;
+    }
+    if (phase == "module-enter" || phase == "module-exit") {
+      auto Selector = str(o, "id");
+      bool Selected = is_contained(passes, StringRef(Selector));
+      require(stack.empty() && str(o, "pm") == "legacy" && !Selector.empty() &&
+                  o.size() == 4 + unsigned(Selected) &&
+                  bool(o.get("module")) == Selected,
+              "invalid module event");
+      if (Selected)
+        checkModule(object(o, "module"));
+      O Meta{
+          {"seq", seq}, {"phase", phase}, {"pm", "legacy"}, {"id", Selector}};
+      r.timeline.push_back(std::move(Meta));
+      if (phase == "module-enter") {
+        require(!ModuleEntry, "nested module entry");
+        ModuleEntry = std::move(val);
+        continue;
+      }
+      require(ModuleEntry && str(obj(*ModuleEntry), "id") == Selector,
+              "unpaired module exit");
+      if (Selected) {
+        O Identity{{"pm", "legacy"},
+                   {"id", Selector},
+                   {"invocation", num(obj(*ModuleEntry), "seq")},
+                   {"exit", seq},
+                   {"occurrence", matched[Selector]++}};
+        r.Modules.push_back(
+            {std::move(Identity),
+             std::move(*ModuleEntry->getAsObject()->get("module")),
+             std::move(*val.getAsObject()->get("module"))});
+      }
+      ModuleEntry.reset();
       continue;
     }
     auto pm = str(o, "pm"), fn = str(o, "fn"), id = str(o, "id"),
          canon = str(o, "canon");
     unsigned inv = num(o, "invocation"), occ = num(o, "occurrence"),
              parent = num(o, "parent");
-    require(seq <= 1000000 && stack.size() < 4096, "event limit");
+    require(stack.size() < 4096, "event limit");
     O meta;
     for (auto k : {"seq", "phase", "invocation", "parent", "occurrence", "fn",
                    "id", "pm", "canon", "number"})

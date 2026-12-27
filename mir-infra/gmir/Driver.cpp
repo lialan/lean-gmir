@@ -523,8 +523,26 @@ struct Session {
       functions[fn] = std::move(row);
       counts[status] = counts.getInteger(status).value_or(0) + 1;
     }
-    if (functions.empty())
+    if (functions.empty() && r.Modules.empty())
       counts["NO_GMIR_CHANGE"] = unchanged.size();
+    if (!r.Modules.empty()) {
+      A Modules;
+      for (const auto &Entry : r.Modules) {
+        O Row = Entry.identity;
+        Row["old"] = field(obj(Entry.old), "order");
+        Row["new"] = field(obj(Entry.now), "order");
+        StringRef Status = Entry.old == Entry.now ? "NO_GMIR_CHANGE"
+                           : o.diffOnly           ? "GMIR_CHANGE"
+                                                  : "UNSUPPORTED";
+        Row["status"] = Status;
+        if (Status == "UNSUPPORTED")
+          Row["reason"] =
+              "module transformation requires interprocedural semantics";
+        counts[Status] = counts.getInteger(Status).value_or(0) + 1;
+        Modules.push_back(std::move(Row));
+      }
+      run["modules"] = std::move(Modules);
+    }
     if (!diff) {
       run["native"] = O(r.header);
       for (auto side : {"old", "new"}) {

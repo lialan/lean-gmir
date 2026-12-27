@@ -61,8 +61,19 @@ cmp sample/new.json sample/rebuilt.json
 comma-separated pass selector. `@trace` records callback order without
 the snapshot bodies. The trace describes the pass manager, with no
 attribution to a particular internal combine. A missing callback is
-reported explicitly. A module pass with no MachineFunction callbacks
-cannot produce a pair. `mir info` returns 7 for zero pairs and zero imports.
+reported explicitly. For legacy `-run-pass` module passes such as
+`machine-outliner`, `mir module RUN INDEX old|new` extracts a complete
+`MachineModule/v1` endpoint. It stores the printed IR, function order and
+each named machine function's LLVM number, MIR and facts. Numbers can
+repeat when the pass creates functions. `mir info` returns 7 when there
+are no function pairs, module transitions or imports.
+
+Reports with module transitions use `MachineReport/v2`. The `modules` array
+contains a full delta for each invocation, including function insertion
+and deletion. The checker reconstructs each endpoint independently.
+`gmir pass --diff-only` reports the module change. Semantic checking of
+changed modules returns `UNSUPPORTED` pending interprocedural semantics.
+A strict replay checks that outcome and both captured endpoints.
 
 ```sh
 dir=tests/gmir/fixtures/24.0.0git/chain-n10

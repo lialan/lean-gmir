@@ -24,7 +24,7 @@
 --- a/tools/llc/lib/llcdriver.cpp
 +++ b/tools/llc/lib/llcdriver.cpp
 @@ -1,3 +1,4 @@
-+#include "Recorder.h"
++#include "ModuleCapture.h"
  //===-- llcdriver.cpp - Implement the LLVM Native Code Generator ----------===//
  //
  // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -48,7 +48,21 @@
  }
  
  static bool addPass(PassManagerBase &PM, const char *argv0, StringRef PassName,
-@@ -853,6 +858,11 @@
+@@ -490,7 +495,13 @@
+   }
+   std::string Banner = std::string("After ") + std::string(P->getPassName());
+   TPC.addMachinePrePasses();
++  bool ObserveModule =
++      mircapture::Capture.stream && P->getPassKind() == PT_Module;
++  if (ObserveModule)
++    PM.add(new mircapture::ModuleCapture(PassName, /*Before=*/true));
+   PM.add(P);
++  if (ObserveModule)
++    PM.add(new mircapture::ModuleCapture(PassName, /*Before=*/false));
+   TPC.addMachinePostPasses(Banner);
+ 
+   return false;
+@@ -853,6 +864,11 @@
        assert(MMIWP && "Forgot to create MMIWP?");
        if (MIR->parseMachineFunctions(*M, MMIWP->getMMI()))
          return 1;

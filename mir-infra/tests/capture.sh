@@ -22,7 +22,7 @@ sample(){
   cmp "$name.off" "$name.on"
   cmp "$name.off.err" "$name.on.err"
   case "$name" in
-    i8|binop)
+    i8|binop|P2143)
       PATH=/missing MIR_CAPTURE="$name.trace" MIR_PASSES=@trace "$bin/mir-llc" "$@" "$input" -o - > "$name.baseline" 2> "$name.baseline.err"
       cmp "$name.off" "$name.baseline"
       cmp "$name.off.err" "$name.baseline.err"

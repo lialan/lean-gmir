@@ -7,8 +7,9 @@ static V load(const char *p) {
   return parse(StringRef(s).rtrim("\n"));
 }
 static int run(int argc, char **argv) {
-  require(argc >= 3, "usage: mir info|analyze|side|check RUN ... | compare "
-                     "LEFT RIGHT | diff|apply OLD NEW_OR_DELTA");
+  require(argc >= 3,
+          "usage: mir info|analyze|side|module|check RUN ... | compare "
+          "LEFT RIGHT | diff|apply OLD NEW_OR_DELTA");
   StringRef cmd = argv[1];
   if (cmd == "diff" || cmd == "apply") {
     require(argc == 4, "two operands needed");
@@ -64,10 +65,33 @@ static int run(int argc, char **argv) {
     outs() << explain(side == "old" ? p.old : p.now, seed) << "\n";
     return 0;
   }
+  if (cmd == "module") {
+    unsigned Index;
+    require(argc == 5 && !StringRef(argv[3]).getAsInteger(10, Index) &&
+                Index < r.Modules.size(),
+            "module RUN INDEX old|new");
+    StringRef Which = argv[4];
+    require(Which == "old" || Which == "new", "module side");
+    const auto &Entry = r.Modules[Index];
+    outs() << (Which == "old" ? Entry.old : Entry.now) << "\n";
+    return 0;
+  }
   if (cmd == "dump") {
-    require(argc == 4 && !r.pairs.empty(), "dump RUN old|new");
+    require(argc == 4 && (!r.pairs.empty() || !r.Modules.empty()),
+            "dump RUN old|new");
     StringRef which = argv[3];
     require(which == "old" || which == "new", "dump side");
+    if (!r.Modules.empty()) {
+      require(r.Modules.size() == 1 && r.pairs.empty(),
+              "ambiguous module dump");
+      const auto &Entry = r.Modules.front();
+      const auto &Snapshot = obj(which == "old" ? Entry.old : Entry.now);
+      outs() << str(Snapshot, "ir");
+      const auto &Functions = object(Snapshot, "functions");
+      for (const auto &Name : array(Snapshot, "order"))
+        outs() << str(object(Functions, *Name.getAsString()), "mir");
+      return 0;
+    }
     std::string module, text;
     std::set<std::string> names;
     for (auto &p : r.pairs) {
@@ -105,12 +129,51 @@ static int run(int argc, char **argv) {
   require((cmd == "info" || cmd == "analyze" || checking || compare) &&
               argc == 3 + int(checking) + int(compare),
           "command or arguments");
-  require(cmd == "info" || !r.pairs.empty(), "no captured pairs");
+  require(cmd == "info" || !r.pairs.empty() || !r.Modules.empty(),
+          "no captured pairs");
   O report{{"format", "MachineReport/v1"},    {"run", r.digest},
            {"header", std::move(r.header)},   {"skipped", std::move(r.skips)},
            {"missing", std::move(r.missing)}, {"imports", r.imports.size()}};
   A rows;
   V submitted = checking ? load(argv[argc - 1]) : V(nullptr);
+  if (!r.Modules.empty()) {
+    require(options.joints.empty(), "module joint unsupported");
+    report["format"] = "MachineReport/v2";
+    A Modules;
+    if (checking)
+      require(array(obj(submitted), "modules").size() == r.Modules.size(),
+              "module count");
+    for (const auto &Entry : r.Modules) {
+      O Row = Entry.identity;
+      Row["old"] = sha(bytes(Entry.old));
+      Row["new"] = sha(bytes(Entry.now));
+      if (cmd != "info") {
+        for (const auto *Endpoint : {&Entry.old, &Entry.now}) {
+          const auto &Functions = object(obj(*Endpoint), "functions");
+          for (const auto &Name : array(obj(*Endpoint), "order")) {
+            Context.Fields["function"] = Name;
+            Graph Checked(field(Functions, *Name.getAsString()));
+          }
+        }
+        Context.Fields.erase("function");
+      }
+      if (checking) {
+        const auto &Item = array(obj(submitted), "modules")[Modules.size()];
+        const auto &Diff = field(obj(Item), "diff");
+        require(bytes(applyDelta(Entry.old, Diff)) == bytes(Entry.now),
+                "module endpoint mismatch");
+        Row["diff"] = Diff;
+      } else if (cmd != "info") {
+#ifdef MIR_CHECK_ONLY
+        require(false, "checker does not perform search");
+#else
+        Row["diff"] = delta(Entry.old, Entry.now);
+#endif
+      }
+      Modules.push_back(std::move(Row));
+    }
+    report["modules"] = std::move(Modules);
+  }
   if (checking)
     require(array(obj(submitted), "pairs").size() == r.pairs.size(),
             "pair count");
@@ -146,10 +209,13 @@ static int run(int argc, char **argv) {
   if (checking) {
     require(bytes(submitted) == bytes(V(std::move(report))),
             "manifest mismatch");
+    if (!r.Modules.empty())
+      outs() << "structural check passed for " << r.Modules.size()
+             << " module transitions\n";
     outs() << "structural check passed for " << r.pairs.size() << " pairs\n";
   } else
     outs() << V(std::move(report)) << "\n";
-  return r.pairs.empty() && r.imports.empty() ? 7 : 0;
+  return r.pairs.empty() && r.Modules.empty() && r.imports.empty() ? 7 : 0;
 }
 } // namespace mir
 int main(int argc, char **argv) { return mir::run(argc, argv); }

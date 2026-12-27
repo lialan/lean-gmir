@@ -338,6 +338,75 @@ body: |
                     self.assertTrue(a["gaps"] or a["new"]["gaps"])
         self.assertEqual(json.loads(run("mir", "info", REAL / "file.run"))["imports"], 9)
 
+    def test_module_capture(self):
+        source = REAL / "P2143.run"
+        info = json.loads(run("mir", "info", source))
+        self.assertEqual(info["format"], "MachineReport/v2")
+        self.assertFalse(info["missing"] or info["pairs"])
+        self.assertEqual([m["id"] for m in info["modules"]], ["machine-outliner"])
+        self.assertEqual(run("mir", "events", source), run("mir", "events", REAL / "P2143.trace"))
+        before, after = [json.loads(run("mir", "module", source, "0", side))
+                         for side in ("old", "new")]
+        caller, outlined = "lr_not_live_in", "OUTLINED_FUNCTION_0"
+        self.assertEqual(before["order"], [caller])
+        self.assertEqual(after["order"], [caller, outlined])
+        functions = after["functions"]
+        self.assertEqual(functions[caller]["number"], functions[outlined]["number"])
+        self.assertIn("BL", functions[caller]["mir"])
+        self.assertTrue(functions[outlined]["facts"]["mi"])
+        path = self.root / "report"
+        path.write_bytes(run("mir", "analyze", source))
+        run("mir-check", "check", source, path)
+        data = json.loads(path.read_bytes())
+        edits = data["modules"][0]["diff"]["edits"]
+        insertion = next(e for e in edits if e["path"] == ["functions", outlined])
+        self.assertEqual(insertion["op"], "insert")
+        edits.remove(insertion)
+        path.write_text(json.dumps(data, sort_keys=True, separators=(",", ":")))
+        run("mir-check", "check", source, path, ok=False)
+        frames = list(unpack(source))
+        module = next(e["module"] for e in frames if e["phase"] == "module-exit")
+        module["functions"][outlined]["facts"]["mi"][0]["pos"] += 1
+        reseal(path, frames)
+        error = self.diagnostic("mir", "analyze", path)
+        self.assertEqual(error["function"], outlined)
+        self.assertEqual(error["reason"], "MI position")
+        for mutation in ("order", "payload", "selector", "nest"):
+            frames = list(unpack(source))
+            exit_frame = next(e for e in frames if e["phase"] == "module-exit")
+            if mutation == "order":
+                exit_frame["module"]["order"][1] = caller
+            elif mutation == "payload":
+                del exit_frame["module"]
+            elif mutation == "selector":
+                frames[0]["passes"] += ",renamed"
+                exit_frame["id"] = "renamed"
+            else:
+                exit_frame["phase"] = "module-enter"
+            reseal(path, frames)
+            run("mir", "info", path, ok=False)
+
+    def test_module_replay(self):
+        source = REAL / "machine-outliner-create-lr-livein.mir"
+        args = ("pass", source, "--pass", "machine-outliner")
+        diff = json.loads(run("gmir-native", *args, "--diff-only"))
+        self.assertEqual(diff["counts"], {"GMIR_CHANGE": 1})
+        out = self.root / "evidence"
+        result = subprocess.run([BIN / "gmir-native", *args, "--output", out, "--strict-ci"],
+                                capture_output=True, timeout=90, env=dict(os.environ, PATH="/missing"))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["counts"], {"UNSUPPORTED": 1})
+        self.assertFalse(report["runs"][0]["functions"])
+        self.assertEqual(report["runs"][0]["modules"][0]["new"][-1], "OUTLINED_FUNCTION_0")
+        replay = ("gmir-native", "replay", "--strict", "--evidence", out)
+        self.assertEqual(json.loads(run(*replay))["status"], "ACCEPTED")
+        frames = list(unpack(out / "input.run"))
+        after = next(e["module"] for e in frames if e["phase"] == "module-exit")
+        after["functions"]["OUTLINED_FUNCTION_0"]["mir"] += " "
+        reseal(out / "input.run", frames)
+        self.assertEqual(self.diagnostic(*replay)["reason"], "endpoint replay mismatch")
+
     def test_event_accounting(self):
         for name in ("i8", "binop"):
             full = json.loads(run("mir", "events", REAL / (name + ".run")))
