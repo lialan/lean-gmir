@@ -13,6 +13,12 @@ else:
     from library_isolation import real_library_check
 
 
+def command_rows(text, fields):
+    """Split the leading fields of each PR fixture, preserving the complete RUN command."""
+    for line in text.strip().splitlines():
+        yield line.split(" ", fields)
+
+
 def analyze(text, old=None):
     item = FILE if old is None else test_live_pr.Frontend.change(old, text)
     return list(live_pr.analyze(item, text, None, {}))

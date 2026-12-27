@@ -15,7 +15,6 @@ import unittest
 from unittest.mock import patch
 
 import flag_cases
-import memory_cases
 import region_alias_search
 import region_fixtures as fx
 import region_memory

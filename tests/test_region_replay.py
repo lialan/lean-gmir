@@ -1,6 +1,5 @@
 """Strict replay rejects each injected fault, even with fresh manifest digests."""
 from slots import each
-import copy
 import json
 from pathlib import Path
 import shutil

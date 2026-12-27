@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.test_pr_infra import gisel, live_ir, live_pr
+from tests.test_pr_infra import command_rows, gisel, live_ir, live_pr
 import compilers
 import live_checks
 from worker import HEADER
@@ -139,22 +139,21 @@ CASES = r"""
 """
 
 
-def cases():
-    for line in CASES.strip().splitlines():
-        number, relative, command = line.split(" ", 2)
+def stage_commands():
+    for number, relative, command in command_rows(CASES, 2):
         stage, = [arg.partition("=")[2] for arg in gisel.llc_tokens(command)
                   if arg.startswith(("-run-pass=", "-passes="))]
         yield number, relative, command, stage
 
 
-for number, relative, command, stage in cases():
+for number, relative, command, stage in stage_commands():
     label = re.sub(r"\W", "_", stage)
     setattr(MIRStages, f"test_p{number}_{label}", stage_case(relative, command))
 
 
 class Scope(unittest.TestCase):
     def test_one_case_per_pass(self):
-        rows = list(cases())
+        rows = list(stage_commands())
         for index in (0, 1, 3):
             self.assertEqual(len({row[index] for row in rows}), len(rows))
 
@@ -174,7 +173,7 @@ class PinnedStages(unittest.TestCase):
         rev = HEADER["llvm"]
         report = dict(patchedTree=rev, _tools=json.loads(Path(os.environ["GMIR_PR_TOOLS"]).read_text()))
         with tempfile.TemporaryDirectory() as d:
-            for number, relative, command, stage in cases():
+            for number, relative, command, stage in stage_commands():
                 with self.subTest(case=number, stage=stage):
                     name = "llvm/test/CodeGen/" + relative
                     path = Path(d)/Path(name).name

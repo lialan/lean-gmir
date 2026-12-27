@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.test_pr_infra import gisel, live_ir, live_pr, test_live_pr
+from tests.test_pr_infra import command_rows, gisel, live_ir, live_pr, test_live_pr
 import compilers
 import live_checks
 from worker import HEADER
@@ -70,11 +70,6 @@ CASES = r"""
 """
 
 
-def cases():
-    for line in CASES.strip().splitlines():
-        yield line.split(" ", 3)
-
-
 class Controls(unittest.TestCase):
     def route(self, relative, command):
         backend = relative.split("/")[0]
@@ -105,7 +100,7 @@ def control_case(relative, command):
     return test
 
 
-for number, kind, relative, command in cases():
+for number, kind, relative, command in command_rows(CASES, 3):
     setattr(Controls, f"test_p{number}_" + kind.replace("-", "_"), control_case(relative, command))
 
 
@@ -142,7 +137,7 @@ class Upstream(unittest.TestCase):
         rev = HEADER["llvm"]
         report = dict(patchedTree=rev, _tools=json.loads(Path(os.environ["GMIR_PR_TOOLS"]).read_text()))
         with tempfile.TemporaryDirectory() as tmp:
-            for number, kind, relative, command in cases():
+            for number, kind, relative, command in command_rows(CASES, 3):
                 with self.subTest(case=number, kind=kind):
                     name = "llvm/test/CodeGen/" + relative
                     path = Path(tmp)/Path(name).name

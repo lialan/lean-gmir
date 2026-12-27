@@ -36,7 +36,7 @@ from region_graph import check_operands
 from slots import each, slot
 from test_control import AXIOMS, run
 from test_flags import TRAP, allowed, registers
-from test_region_choice import Reference, reference_allows, shared_entries
+from test_region_choice import Reference, reference_allows
 from test_region_report import environment, replay
 from test_region_search import pair
 from test_regions import gmir

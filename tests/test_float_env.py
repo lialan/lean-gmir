@@ -25,7 +25,7 @@ from mode_cases import LIMITS, PROVED, REFUTED, limited, moded
 from region_choice import refines
 from explicit_semantics import behaviors
 from region_float import FORMATS, HALF, SINGLE, Env, Unsupported
-from region_program import Program, location
+from region_program import location
 from test_regions import gmir
 
 ROOT = Path(__file__).resolve().parents[1]

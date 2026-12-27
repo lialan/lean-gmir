@@ -7,7 +7,7 @@ test the executor of region_float.py, and `Ledger` tests float_ledger.py. A meth
 `Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery` changes evidence and
 expects a rejection.
 """
-import ctypes
+import ctypes.util
 import importlib
 import json
 import math
@@ -118,12 +118,6 @@ class Semantics(unittest.TestCase):
 # the programs of `region_float.program_of`, and `Ledger` tests tests/float_ledger.py.
 
 
-def fmaf(x, y, z):
-    run = ctypes.CDLL("libm.so.6").fmaf
-    run.restype, run.argtypes = ctypes.c_float, [ctypes.c_float] * 3
-    return run(x, y, z)
-
-
 def fma_half(x, y, z):
     """The exact product of two f16 values is a double. The sum is rounded to odd, so the last rounding is correct."""
     p = x * y
@@ -170,6 +164,8 @@ class HostFused(unittest.TestCase):
         self.check(FORMATS["f16"], fma_half)
 
     def test_f32(self):
+        fmaf = ctypes.CDLL(ctypes.util.find_library("m")).fmaf
+        fmaf.restype, fmaf.argtypes = ctypes.c_float, [ctypes.c_float] * 3
         self.check(FORMATS["f32"], fmaf)
 
     def test_f64(self):

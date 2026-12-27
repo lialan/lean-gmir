@@ -17,7 +17,6 @@ from region_replay import project
 from region_semantics import Semantics
 from slots import each
 from test_regions import gmir
-from test_worker import explicit
 
 
 def setUpModule():
