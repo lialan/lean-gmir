@@ -77,19 +77,8 @@ void Diagnostic::locateValue(const A &Path, const V *Expected,
     const auto *Location = Record.getArray("valuePath");
     if (!Location)
       Location = obj(*Current->ActiveEdit).getArray("path");
-    Current->locateOldValue(*Location, *Got, Offset);
+    Current->locateFileValue(*Current->OldMIR, "old", *Location, *Got, Offset);
   }
-}
-
-void Diagnostic::checkDigest(StringRef Expected, StringRef Actual,
-                             StringRef Reason) {
-  if (Expected == Actual)
-    return;
-  if (Current) {
-    Current->Fields["expectedDigest"] = Expected.str();
-    Current->Fields["actualDigest"] = Actual.str();
-  }
-  require(false, Reason);
 }
 
 void Diagnostic::locateJSON(StringRef Input, size_t Offset) {
@@ -157,6 +146,14 @@ void Diagnostic::emit(StringRef Reason) const {
            {"side", "function", "field", "offset", "line", "column"})
         Record.try_emplace(Key, nullptr);
   }
+  // The independent file can itself be missing or corrupt. Its error
+  // explains why we could not localize the original digest mismatch.
+  if (Previous && Previous->Fields.get("actualDigest") &&
+      Fields.getString("side") == "new") {
+    Previous->Fields["newFileError"] = std::move(Record);
+    Previous->emit("reconstruction digest");
+    return;
+  }
   std::string Text;
   raw_string_ostream Out(Text);
   Out << "mir: " << str(Record, "file");
@@ -179,9 +176,10 @@ void Diagnostic::emit(StringRef Reason) const {
     Out << " value byte " << *Offset << " (expected "
         << *Record.get("expectedByte") << ", got " << *Record.get("actualByte")
         << ')';
-  if (auto Line = Record.getInteger("oldLine"))
-    Out << " in " << str(Record, "oldFile") << ':' << *Line << ':'
-        << *Record.getInteger("oldColumn");
+  for (StringRef Side : {"old", "new"})
+    if (auto Line = Record.getInteger((Side + "Line").str()))
+      Out << " in " << str(Record, (Side + "File").str()) << ':' << *Line << ':'
+          << *Record.getInteger((Side + "Column").str());
   const auto *Location = Record.get("valuePath");
   if (!Location)
     Location = Record.get("path");
@@ -190,7 +188,11 @@ void Diagnostic::emit(StringRef Reason) const {
   if (auto *Rebuilt = Record.get("rebuiltPath"))
     if (*Rebuilt != nullptr && (!Location || *Location != *Rebuilt))
       Out << " rebuilt at " << *Rebuilt;
-  Out << ": " << Reason << "\nmir-diagnostic: " << V(std::move(Record)) << '\n';
+  Out << ": " << Reason;
+  if (auto *Error = Record.getObject("newFileError"))
+    Out << " (" << str(*Error, "code") << " in " << str(*Error, "file") << ": "
+        << str(*Error, "reason") << ')';
+  Out << "\nmir-diagnostic: " << V(std::move(Record)) << '\n';
   errs() << Text;
 }
 

@@ -2019,6 +2019,53 @@ body: |
                     self.assertNotIn("valueOffset", error)
                     self.assertNotIn("oldOffset", error)
 
+    def test_mir_file_reconstruction_digest(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        new.write_text(fixture(PAIRED))
+        doc = json.loads(run("mir", "diff-mir", old, new))
+        edit = doc["edits"].pop(0)
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+        self.assertEqual(error["path"], edit["path"])
+        self.assertNotIn("edit", error)
+        self.assertEqual(error["newOffset"], new.read_bytes().index(b"-1"))
+        for path, code in ((self.root / "absent", "MIR_FILE_IO"), (delta, "INVALID_MIR_FILE"),
+                           (old, None)):
+            with self.subTest(path=path):
+                error = self.diagnostic("mir-check", "check-mir", old, delta, path)
+                self.assertEqual((error["code"], error["reason"]),
+                                 ("INVALID_DELTA", "reconstruction digest"))
+                self.assertEqual(error["expectedDigest"], doc["after"])
+                self.assertNotIn("edit", error)
+                self.assertNotIn("path", error)
+                if code:
+                    self.assertEqual(error["newFileError"]["code"], code)
+                    self.assertEqual(error["newFileError"]["file"], str(path))
+                else:
+                    self.assertEqual(error["newDigest"], doc["before"])
+
+        doc["edits"][:0] = [edit, dict(edit, old=edit["new"], new=edit["old"])]
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+        self.assertEqual((error["edit"], error["path"]), (1, edit["path"]))
+
+    def test_mir_file_inserted_function(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD).split("---\nname:")[0])
+        new.write_text(fixture(OLD))
+        doc = json.loads(run("mir", "diff-mir", old, new))
+        edit = doc["edits"][0]
+        body = edit["new"]["body"]
+        body[5] = body[5].replace("G_ADD", "G_SUB")
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+        self.assertEqual((error["edit"], error["op"], error["path"]), (0, "insert", edit["path"]))
+        self.assertEqual(error["valuePath"], ["functions", "test", "body", 5])
+        self.assertEqual(error["field"], "body")
+        self.assertEqual(error["newOffset"], new.read_bytes().index(b"ADD"))
+        self.assertEqual((error["expectedByte"], error["actualByte"]), (ord("A"), ord("S")))
+
     def test_mir_file_delta(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))

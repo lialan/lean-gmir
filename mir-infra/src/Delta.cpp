@@ -2,6 +2,7 @@
 #include "Infra.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include <algorithm>
 namespace mir {
 // Use the same stable coordinates for edit generation and for locating the
 // first mismatch in a rejected subtree. Drop array tails in descending order.
@@ -61,6 +62,51 @@ void requireEqual(const V &Expected, const V &Actual, StringRef Reason) {
        });
 }
 
+void Diagnostic::checkDigest(StringRef Expected, const V &Endpoint,
+                             const A *Edits) {
+  auto Actual = sha(bytes(Endpoint));
+  if (Expected == Actual)
+    return;
+  StringRef Reason = Edits ? "reconstruction digest" : "old digest";
+  require(Current, Reason);
+  auto &Record = Current->Fields;
+  Record["expectedDigest"] = Expected.str();
+  Record["actualDigest"] = Actual;
+  // Only check-mir has an independent endpoint. Consult it after a failed
+  // reconstruction, and only attribute differences if its digest agrees.
+  auto File = Record.getString("newFile");
+  require(Edits && File, Reason);
+  auto New = loadMIRFile(*File, "new");
+  auto Digest = sha(bytes(New));
+  if (Digest != Expected) {
+    Record["newDigest"] = Digest;
+    require(false, Reason);
+  }
+  A Path;
+  walk(Path, &New, &Endpoint,
+       [&](const A &Location, const V *Want, const V *Got) {
+         locateValue(Location, Want, Got);
+         if (Want && Want->getAsString())
+           Current->locateFileValue(
+               New, "new", Location, *Want->getAsString(),
+               Record.getInteger("valueOffset").value_or(0));
+         // An omitted edit has no index. For repeated writes use the last one.
+         for (size_t I = Edits->size(); I > 0; --I) {
+           const V &Edit = (*Edits)[I - 1];
+           const A &Key = array(obj(Edit), "path");
+           if (Key.size() <= Location.size() &&
+               std::equal(Key.begin(), Key.end(), Location.begin())) {
+             if (Key != Location)
+               Record["valuePath"] = A(Location);
+             locateEdit(I - 1, Edit);
+             break;
+           }
+         }
+         require(false, Reason);
+       });
+  require(false, Reason);
+}
+
 V delta(const V &a, const V &b) {
   return O{{"format", "MachineDiff/v1"},
            {"before", sha(bytes(a))},
@@ -71,7 +117,7 @@ V applyDelta(const V &a, const V &deltaDoc) {
   require(deltaDoc.getAsObject(), "expected delta object");
   const O &Doc = *deltaDoc.getAsObject();
   require(str(Doc, "format") == "MachineDiff/v1", "unknown delta format");
-  Diagnostic::checkDigest(str(Doc, "before"), sha(bytes(a)), "old digest");
+  Diagnostic::checkDigest(str(Doc, "before"), a);
   const A &Edits = array(Doc, "edits");
   auto After = str(Doc, "after");
   require(Doc.size() == 4, "unexpected delta field");
@@ -133,7 +179,7 @@ V applyDelta(const V &a, const V &deltaDoc) {
     }
   }
   Diagnostic::clearEdit();
-  Diagnostic::checkDigest(After, sha(bytes(result)), "reconstruction digest");
+  Diagnostic::checkDigest(After, result, &Edits);
   // The header and both digests have already been checked. Compare canonical
   // edit bytes to retain exact JSON number spellings and locate the first gap.
   auto Canonical = collectEdits(a, result);

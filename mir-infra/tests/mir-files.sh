@@ -102,8 +102,18 @@ check_pair() {
                  .valuePath == .path + [0] and
                  .valueOffset == ("regBankSelected: " | length) and
                  [.expectedByte,.actualByte] == ("lt" | explode)' location >/dev/null
-          check_old_location after.mir regBankSelected: true
+          check_file_location old after.mir regBankSelected: true
         elif test "$stage" = ir-translator; then
+          sed 's/G_CONSTANT/G_SUB/' delta.json >wrong.json
+          expect_diagnostic "$bin/mir-check" check-mir before.mir wrong.json after.mir
+          jq -e --slurpfile diag location '
+            $diag[0] as $d | .edits[$d.edit] as $e |
+            $d.reason == "reconstruction digest" and $d.path == $e.path and
+            $d.path[1:3] == ["main", "body"] and $d.op == "insert" and
+            $d.valueOffset == ($e.new | index("CONSTANT")) and
+            [$d.expectedByte, $d.actualByte] == ("CS" | explode)
+          ' delta.json >/dev/null
+          check_file_location new after.mir G_CONSTANT CONSTANT
           # A corrupt key after a scalar, list or mapping is not part of it.
           for key in selected liveins fixedStack body; do
             sed "s/^$key:/@$key:/" after.mir >wrong.mir
@@ -127,7 +137,7 @@ check_pair() {
             $d.valueOffset == ($e.old | index("SREM")) and
             [$d.expectedByte, $d.actualByte] == ("US" | explode)
           ' delta.json >/dev/null
-          check_old_location before.mir G_SREM SREM
+          check_file_location old before.mir G_SREM SREM
         fi ;;
       ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
       AArch64/cgdata-no-merge-unnamed)
@@ -156,12 +166,14 @@ check_pair() {
   if [ $((count % 25)) = 0 ]; then finish_batch; fi
 }
 
-check_old_location() {
-  awk -v pattern="$2" -v token="$3" '
+check_file_location() {
+  awk -v pattern="$3" -v token="$4" '
     index($0, pattern) { print NR, index($0, token), offset + index($0, token) - 1; exit }
     { offset += length + 1 }
-  ' "$1" >expected
-  jq -r '[.oldLine,.oldColumn,.oldOffset] | join(" ")' location >actual
+  ' "$2" >expected
+  jq -r --arg side "$1" '
+    [.[$side+"Line"],.[$side+"Column"],.[$side+"Offset"]] | join(" ")
+  ' location >actual
   diff -u expected actual
 }
 

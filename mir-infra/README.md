@@ -152,8 +152,19 @@ delta and `actualByte` from the value at the edit path. Either can be
 When the value at this path still matches the old file, `oldOffset`,
 `oldLine` and `oldColumn` locate the difference in `oldFile`. These
 coordinates are omitted if a prior edit has already changed that value.
-Digest failures report both digests. A mismatch against
-the independent file reports the first differing byte on each side,
+Digest failures report both digests.
+If reconstruction fails its digest check, `check-mir` consults the
+independent file for diagnostics only. When that file matches the expected
+digest, the checker reports the first differing path in edit order and
+the last edit that wrote it, if any. For a string mismatch, `expectedByte`
+comes from the independent file and `actualByte` from the reconstruction.
+`newOffset`, `newLine` and `newColumn` locate the difference in `newFile`
+when the path represents file bytes. If the independent file has a
+different digest or cannot be read, the record includes `newDigest` or
+`newFileError` and leaves the edit unattributed.
+
+After a successful reconstruction, a mismatch against the independent
+file reports the first differing byte on each side,
 with `null` for EOF. For a line in an llc machine function field, `path`
 identifies the location in the independent file using the same function
 key and field-relative line index as the delta. The separate `rebuiltPath`

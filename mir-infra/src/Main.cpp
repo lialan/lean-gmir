@@ -31,9 +31,7 @@ static int run(int argc, char **argv) {
     auto Read = [&](const char *Path, StringRef Side) {
       if (!MIRFile)
         return load(Path, Side);
-      Diagnostic Input("mir-file", "MIR_FILE_IO", Path);
-      Input.Fields["side"] = Side.str();
-      return readMIRFile(readFile(Path), Path, Side);
+      return loadMIRFile(Path, Side);
     };
     auto Old = Read(argv[2], "old");
     if (!Apply) {
@@ -50,6 +48,8 @@ static int run(int argc, char **argv) {
       outs() << Encoded << "\n";
     } else {
       Context.Fields["side"] = "delta";
+      if (CheckFile)
+        Context.Fields["newFile"] = std::string(argv[4]);
       Context.OldMIR = MIRFile ? &Old : nullptr;
       auto Result = applyDelta(Old, load(argv[3], "delta"));
       Context.OldMIR = nullptr;

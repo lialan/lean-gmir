@@ -21,7 +21,8 @@ class Diagnostic {
   // diagnostic is emitted, including for deltas with many thousands of edits.
   const V *ActiveEdit = nullptr;
   unsigned EditIndex = 0;
-  void locateOldValue(const A &Path, StringRef Actual, size_t ValueOffset);
+  void locateFileValue(const V &Layout, StringRef Side, const A &Path,
+                       StringRef Value, size_t ValueOffset);
 
 public:
   O Fields;
@@ -40,8 +41,8 @@ public:
   size_t locateMismatch(StringRef Expected, StringRef Actual,
                         StringRef ActualKey);
   static void locateValue(const A &Path, const V *Expected, const V *Actual);
-  static void checkDigest(StringRef Expected, StringRef Actual,
-                          StringRef Reason);
+  static void checkDigest(StringRef Expected, const V &Endpoint,
+                          const A *Edits = nullptr);
   static void locateJSON(StringRef Input, size_t Offset);
   static void locateEdit(unsigned Index, const V &Edit);
   static void clearEdit();

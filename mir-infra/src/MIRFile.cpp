@@ -97,7 +97,7 @@ std::string getMIRFunctionKey(StringRef Name, unsigned &Anonymous) {
 // LLVM's YAML scanner supplies the exact start of each top-level field.
 // Retain the bytes between successive keys, including comments and document
 // separators. Never interpret the target-specific contents of the body here.
-V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
+static V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
   Diagnostic Context("mir-file", "INVALID_MIR_FILE", File);
   Context.Fields["side"] = Side.str();
   SourceMgr Sources;
@@ -213,6 +213,16 @@ V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
            {"functions", std::move(Functions)}};
 }
 
+V loadMIRFile(StringRef File, StringRef Side) {
+  std::string Text;
+  {
+    Diagnostic Context("mir-file", "MIR_FILE_IO", File);
+    Context.Fields["side"] = Side.str();
+    Text = readFile(File);
+  }
+  return readMIRFile(Text, File, Side);
+}
+
 // Rendering and mismatch diagnostics must use the same byte order, including
 // the separators stored in the order table instead of the last field.
 static void visitMIRFile(const V &Endpoint, StringRef File,
@@ -263,14 +273,14 @@ static void visitMIRFile(const V &Endpoint, StringRef File,
 
 // An earlier edit can change the value at the same path. Only attribute
 // a mismatch to the old file when the original bytes agree at that path.
-void Diagnostic::locateOldValue(const A &Path, StringRef Actual,
-                                size_t ValueOffset) {
+void Diagnostic::locateFileValue(const V &Layout, StringRef Side, const A &Path,
+                                 StringRef Value, size_t ValueOffset) {
   size_t Offset = 0, Line = 1, LineStart = 0;
   bool Found = false;
   auto Advance = [&](StringRef Part, const A &Key) {
     if (Found)
       return;
-    Found = Key == Path && Part == Actual;
+    Found = Key == Path && Part == Value;
     if (Found)
       Part = Part.take_front(ValueOffset);
     if (auto Last = Part.rfind('\n'); Last != StringRef::npos) {
@@ -279,11 +289,11 @@ void Diagnostic::locateOldValue(const A &Path, StringRef Actual,
     }
     Offset += Part.size();
   };
-  visitMIRFile(*OldMIR, str(Fields, "oldFile"), Advance);
+  visitMIRFile(Layout, str(Fields, (Side + "File").str()), Advance);
   if (Found) {
-    Fields["oldOffset"] = Offset;
-    Fields["oldLine"] = Line;
-    Fields["oldColumn"] = Offset - LineStart + 1;
+    Fields[(Side + "Offset").str()] = Offset;
+    Fields[(Side + "Line").str()] = Line;
+    Fields[(Side + "Column").str()] = Offset - LineStart + 1;
   }
 }
 
