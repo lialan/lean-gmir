@@ -17,9 +17,10 @@ struct Node {
 struct Graph {
   const O &facts;
   std::vector<Node> nodes;
-  A gaps;
+  A gaps, naturalLoops;
   O cfg;
   explicit Graph(const V &side);
+  V flow() const;
   const O &mi(unsigned i) const { return obj(array(facts, "mi")[i]); }
 };
 using Context = std::map<unsigned, unsigned>;

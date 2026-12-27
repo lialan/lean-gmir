@@ -110,6 +110,25 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
   PDT.recalculate(G);
   LoopInfoBase<Block, NaturalLoop> LI;
   LI.analyze(DT);
+  auto number = [&](Block *b) { return num(obj(blocks[b->ID]), "bb"); };
+  for (auto *loop : LI.getLoopsInPreorder()) {
+    SmallVector<Block *> latches;
+    loop->getLoopLatches(latches);
+    auto ordered = [&](auto collection) {
+      Ids list;
+      for (auto *v : collection)
+        list.push_back(number(v));
+      llvm::sort(list);
+      A out;
+      for (auto id : list)
+        out.push_back(id);
+      return out;
+    };
+    naturalLoops.push_back(O{{"header", number(loop->getHeader())},
+                             {"depth", loop->getLoopDepth()},
+                             {"latches", ordered(latches)},
+                             {"blocks", ordered(loop->getBlocks())}});
+  }
   BitVector seen(blocks.size());
   for (auto it = scc_begin(&G); !it.isAtEnd(); ++it) {
     cycles += it.hasCycle();
@@ -296,5 +315,48 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
   cfg["topology"] = std::move(topology);
   cfg["virtualReads"] = reads;
   cfg["phiReads"] = phis;
+}
+// Read-only export for a single frozen endpoint. No pair, target model,
+// matching policy or proof environment is required.
+V Graph::flow() const {
+  A instructions, dependencies;
+  for (unsigned i = 0; i < nodes.size(); i++) {
+    auto &n = nodes[i];
+    auto &ops = array(mi(i), "operands");
+    A defs;
+    for (auto &operand : ops) {
+      auto &o = obj(operand);
+      if (o.getBoolean("def").value_or(false))
+        defs.push_back(operand);
+    }
+    instructions.push_back(O{{"mi", i},
+                             {"bb", n.bb},
+                             {"pos", n.pos},
+                             {"opcode", n.op},
+                             {"outputs", std::move(defs)},
+                             {"event", n.event},
+                             {"opaque", n.uncertain},
+                             {"phi", n.phi},
+                             {"terminator", flag(mi(i), "terminator")}});
+    for (auto &r : n.inputs) {
+      O edge{{"consumer", i},
+             {"operand", r.operand},
+             {"producer", r.def},
+             {"slot", r.slot}};
+      if (!r.location.empty())
+        edge["physical"] = r.location;
+      else if (n.phi)
+        edge["predecessor"] = num(obj(ops[r.operand + 1]), "block");
+      dependencies.push_back(std::move(edge));
+    }
+  }
+  return O{{"format", "FlowGraph/v1"},
+           {"snapshot", sha(bytes(V(O(facts))))},
+           {"ssa", field(facts, "ssa")},
+           {"cfg", O(cfg)},
+           {"naturalLoops", A(naturalLoops)},
+           {"instructions", std::move(instructions)},
+           {"dependencies", std::move(dependencies)},
+           {"gaps", A(gaps)}};
 }
 } // namespace mir

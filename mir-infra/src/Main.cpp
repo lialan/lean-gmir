@@ -1,4 +1,4 @@
-#include "Infra.h"
+#include "Graph.h"
 namespace mir {
 static V load(const char *p) {
   auto s = readFile(p);
@@ -75,18 +75,24 @@ static int run(int argc, char **argv) {
     outs() << module << text;
     return 0;
   }
-  if (cmd == "side") {
+  if (cmd == "graph" || cmd == "side") {
+    auto output = [&](const V &side) {
+      if (cmd == "graph")
+        outs() << Graph(side).flow() << "\n";
+      else
+        outs() << side << "\n";
+    };
     require(argc == 5, "side RUN INDEX old|new|import");
     unsigned i;
     require(!StringRef(argv[3]).getAsInteger(10, i), "index");
     StringRef which = argv[4];
     if (which == "import") {
       require(i < r.imports.size(), "import index");
-      outs() << field(obj(r.imports[i]), "side") << "\n";
+      output(field(obj(r.imports[i]), "side"));
     } else {
       require(i < r.pairs.size() && (which == "old" || which == "new"),
               "pair index or side");
-      outs() << (which == "old" ? r.pairs[i].old : r.pairs[i].now) << "\n";
+      output(which == "old" ? r.pairs[i].old : r.pairs[i].now);
     }
     return 0;
   }

@@ -310,6 +310,22 @@ class Compiler(unittest.TestCase):
                     rows = re.findall(r"%(bb\.\d+)[^<,]*((?:<\w+>)*)", line)
                     llvm.add((next(b for b, t in rows if "<header>" in t), frozenset(b for b, t in rows if "<latch>" in t),
                               frozenset(b for b, _ in rows)))
+                if Path(LLC).name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired":
+                    capture = Path(tmp) / "input.run"
+                    subprocess.run([LLC, *self.FLAGS, "-run-pass=none", path, "-o", "/dev/null"],
+                                   env=dict(os.environ, MIR_CAPTURE=str(capture), MIR_PASSES="@import", PATH="/missing"),
+                                   check=True)
+                    data = subprocess.check_output([Path(LLC).with_name("mir"), "graph", capture, "0", "import"],
+                                                   env=dict(os.environ, PATH="/missing"))
+                    graph = json.loads(data)
+                    self.assertEqual(graph["format"], "FlowGraph/v1")
+                    mine = {("bb." + str(x["header"]), frozenset(f"bb.{v}" for v in x["latches"]),
+                             frozenset(f"bb.{v}" for v in x["blocks"])) for x in graph["naturalLoops"]}
+                    self.assertEqual(mine, llvm)
+                    if name == "count-mask":
+                        phi = [e for e in graph["dependencies"] if "predecessor" in e]
+                        self.assertEqual(sorted(e["predecessor"] for e in phi), [0, 0, 2, 2])
+                    continue
                 f, = region_graph.read_functions(text)
                 g = project(text, f, "old")[2]
                 mine = {(g.blocks[x["header"]], frozenset(g.blocks[b] for b in x["latches"]),
