@@ -1,6 +1,7 @@
 """Batch function pairs and explicit value statements for all verification commands."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import json
 import os
 import resource
@@ -16,6 +17,7 @@ import region_chunks
 import region_compose
 import region_convert
 import region_cycle
+import region_evidence
 import region_facts
 import region_float_search
 import region_memory
@@ -33,6 +35,8 @@ from region_graph import Syntax
 from region_replay import context_failure, function_key, identity, project, raw_record, revision, semantic_profile, statement_failure
 from region_core import binding, contract, evidence, instances, profiles, proofplan, schema, statement
 from region_core.alignment import align
+from region_core.alignment.plan import Plan
+from region_core.closure import Closed
 from region_core.canon import InvalidProgram, RegionError, canonical, digest, sha256
 from region_core.discovery import discover
 from region_core.graph.model import content_digest
@@ -137,6 +141,70 @@ def line_seeds(before, after, trusted):
                 new=sum((right - left).values()))
 
 
+@dataclass(frozen=True)
+class CompositionAttempt:
+    """A failed optional proposal must leave the previous retry decisions intact."""
+    function: dict | None
+    release: list
+    divided: Plan | None
+    retryable: bool
+
+    @classmethod
+    def save(cls, case):
+        return cls(case.function, case.release, case.divided, case.retryable)
+
+    def restore(self, case):
+        case.function, case.release = self.function, self.release
+        case.divided, case.retryable = self.divided, self.retryable
+
+
+@dataclass(frozen=True)
+class SavedAlignment:
+    """Keep references to one plan's evidence. The next plan builds fresh containers.
+
+    The clock, budget and attempt log span all plans and must never roll back.
+    """
+    plan: Plan
+    closed: Closed
+    status: str
+    files: dict
+    relations: dict
+    texts_of: dict
+    skipped: dict
+    rows: list
+    records: list
+    joined: set
+    choices: tuple | Exception | str | None
+    attempt: CompositionAttempt
+    composed: dict | bool | None
+    refuted: dict | bool | None
+
+    @classmethod
+    def save(cls, case):
+        return cls(case.planner.plan, case.planner.closed, case.summary()[0], case.files, case.relations,
+                   case.texts_of, case.skipped, case.rows, case.records, case.joined, case.plan,
+                   CompositionAttempt.save(case),
+                   case.composed, case.refuted)
+
+    def superseded(self, new):
+        """Prefer complete local proofs and a wider open goal over an internal port counterexample."""
+        return (self.status == "REGIONS_REFUTED" and new == "UNKNOWN"
+                or self.status != "REGIONS_PROVED" and new == "REGIONS_PROVED")
+
+    def restore(self, case):
+        p = case.planner
+        p.plan, p.closed = self.plan, self.closed
+        case.regions, case.statements = self.closed.regions, self.closed.statements
+        case.files, case.relations = self.files, self.relations
+        case.texts_of, case.skipped = self.texts_of, self.skipped
+        case.rows, case.records = self.rows, self.records
+        case.joined, case.plan = self.joined, self.choices
+        self.attempt.restore(case)
+        case.composed, case.refuted = self.composed, self.refuted
+        p.log("realign", failure="try-other-cut", detail="no other plan gives the function theorem")
+        case.attempts = p.attempts
+
+
 class Case:
     """One function of one pass instance, from raw text to evidence files."""
 
@@ -149,6 +217,7 @@ class Case:
         self.planner = self.relations = self.function = self.composed = self.refuted = None
         self.contextual = []    # The statements of `add_facts`, for the counts in the report.
         self.turns = set()      # The alignments that had a try with facts.
+        self.retryable = False
         self.queried_function = False
         self.diagram_limit = None
         self.plan = None
@@ -410,12 +479,12 @@ class Case:
 
     def compose_context(self, batch, proposal, answers):
         """Try the theorem with facts. Return whether more memory goals need proofs."""
-        kept = self.function
+        kept = CompositionAttempt.save(self)
         if contract.observes_memory(self.contract):
             missing = self.prove_memory(batch, lambda: proposal.close(answers), "facts")
             if missing:
                 self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=missing["reason"])
-                self.function = kept
+                kept.restore(self)
                 more, failure = self.searched(lambda: proposal.recollect(answers), "facts")
                 if failure:
                     self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=failure["reason"])
@@ -426,15 +495,13 @@ class Case:
         except region_compose.Failure as exc:
             self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=f"facts: {exc}"[:400])
             return
-        release, divided = self.release, self.divided
         self.compose(batch, doc)
         if self.composed:
             for row in self.rows:
                 if any(x["region"] == row["id"] for x in doc["contexts"]):
                     row["context"] = "PROVED"
         else:
-            self.function = kept
-            self.release, self.divided = release, divided
+            kept.restore(self)
 
     def compose(self, batch, proposal=None):
         """Try the theorem about the whole function. Lean decides it.
@@ -443,7 +510,7 @@ class Case:
         and carries the reason. `proposal` is a complete document of `region_facts`.
         """
         self.function = self.composed = self.refuted = None
-        self.release, self.divided = [], None
+        self.release, self.divided, self.retryable = [], None, False
         if self.selected and not self.reason:
             try:
                 record = _selected.decide(self.files, self.budget)
@@ -493,10 +560,10 @@ class Case:
             return
         doc, _ = self.searched(lambda: vectors.joint.proposal(graphs, self.contract), "jointReturn")
         if doc:
-            kept = self.function, self.release, self.divided
+            kept = CompositionAttempt.save(self)
             self.compose_regions(batch, ready=True, doc=doc)
             if not self.composed:
-                self.function, self.release, self.divided = kept
+                kept.restore(self)
 
     def nondeterministic(self):
         return any(region_choice.nondeterministic(g.doc) for g in (self.old, self.new))
@@ -583,6 +650,7 @@ class Case:
             elif (joints := getattr(exc, "joints", None)) and self.planner.expansions < self.budget["maxExpansions"]:
                 self.divided = self.planner.cut(joints)
             # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
+            self.retryable = not (limit or compiled)
             self.function = dict(status="UNKNOWN" if limit and not compiled else status,
                                  reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
                                  + str(exc)[:400])
@@ -682,9 +750,6 @@ class Case:
         except Exception as exc:
             return None, dict(status="UNKNOWN", reason=f"{step}: internal: {type(exc).__name__}: {exc}"[:400])
 
-    KEPT = ("files", "regions", "statements", "relations", "texts_of", "skipped", "rows", "records", "function",
-            "composed", "refuted")
-
     def wants_other_plan(self):
         """The composition failed for a reason that another alignment can remove, and one is left."""
         f = self.function
@@ -694,11 +759,7 @@ class Case:
             return True
         if self.planner.others and self.summary()[0] == "REGIONS_REFUTED":
             return True
-        if not (f and f["status"] == "REGIONS_PROVED"
-                and f.get("reason", "").startswith("composition: ")
-                and not f["reason"].startswith("composition: internal")):
-            return False
-        return bool(self.divided or self.planner.others)
+        return bool(self.retryable and f and f["status"] == "REGIONS_PROVED" and (self.divided or self.planner.others))
 
     def note_round(self, reused=None, fresh=None, **more):
         """One line of the alignment search for the report. The contract digest never changes. `more` can have `facts`: a
@@ -731,8 +792,7 @@ class Case:
         The contract, the observation and the direction stay as they are: only the plan changes.
         """
         p = self.planner
-        kept = dict({k: getattr(self, k) for k in self.KEPT}, plan=p.plan, closed=p.closed,
-                    status=self.summary()[0])
+        kept = SavedAlignment.save(self)
         before = digest(self.contract)
         reason = (self.function.get("reason") or "")[:300] if self.function else "open region obligation"
         prior = p.retry_seconds
@@ -764,25 +824,6 @@ class Case:
         self.assemble()
         assert digest(self.contract) == before
         return kept
-
-    def prefer(self, saved):
-        """Keep the first complete set of local proofs. A wider open
-        obligation also supersedes a counterexample to an internal port.
-        """
-        _, kept = saved[id(self)]
-        old, new = kept["status"], self.summary()[0]
-        if (old == "REGIONS_REFUTED" and new == "UNKNOWN"
-                or old != "REGIONS_PROVED" and new == "REGIONS_PROVED"):
-            del saved[id(self)]
-
-    def restore(self, kept):
-        """No later plan gave stronger evidence."""
-        p = self.planner
-        p.plan, p.closed = kept["plan"], kept["closed"]
-        for k in self.KEPT:
-            setattr(self, k, kept[k])
-        p.log("realign", failure="try-other-cut", detail="no other plan gives the function theorem")
-        self.attempts = p.attempts
 
     def proposals(self, graphs):
         """Independent queries. A rejected model leaves the next query available."""
@@ -1027,42 +1068,7 @@ class Case:
         return item
 
     def write(self, directory, batch):
-        """Write one evidence directory. Certificates are copied next to it."""
-        directory.mkdir(parents=True)
-        certificates = set()
-        for x in self.files.get("instances.json", {}).get("instances", []):
-            for name in (x["rewrite"], x["certificate"]):
-                if name and not (directory / name).exists():
-                    (directory / name).write_bytes((batch / name).read_bytes())
-            if x["certificateSha256"]:
-                certificates.add(x["certificateSha256"])
-        for name in evidence.planned(self.files.get("composition.json") or self.files.get("memory.json")):
-            for part in (evidence.statement_name(name), name):
-                (directory / part).write_bytes((batch / part).read_bytes())
-            certificates.add(sha256((batch / name).read_bytes()))
-        for x in self.files.get("composition.json", {}).get("contexts", []):
-            for name in (x["rewrite"], x["certificate"]):
-                if not (directory / name).exists():
-                    (directory / name).write_bytes((batch / name).read_bytes())
-            certificates.add(x["certificateSha256"])
-        bound = {k: v for k, v in self.files.items() if k != "seeds.json"}
-        complete = "proof-plan.json" in bound
-        if not complete and not (self.selected and self.function):
-            # A case outside the model has no region evidence to bind.
-            bound = {k: v for k, v in bound.items() if k == "capture.json" or k.startswith(("profile.", "graph."))}
-        regions = self.files["regions.json"]["regions"] if complete else []
-        record = evidence.manifest(
-            bound, regions, certificates, search_deps=search_digest(), checker_deps=proof.checker_digest(),
-            used_budget=self.budget, identity=self.identity,
-            trust=dict(transport=transport(), binding="lean-checked" if {"function.json", "refutation.json"} & set(bound) else "python-checked",
-                       capture=self.capture["trust"]["capture"]))
-        for name, doc in {**bound, **{k: v for k, v in self.files.items() if k == "seeds.json"}}.items():
-            evidence.write(directory, name, doc)
-        evidence.write(directory, "manifest.json", record)
-        with (directory / "attempts.jsonl").open("wb") as out:
-            for row in self.attempts:
-                out.write(canonical(schema.check(row, "AttemptLog/v2")) + b"\n")
-        return digest(record)
+        return region_evidence.write(self, directory, batch, transport())
 
 
 def profile_key(request):
@@ -1121,33 +1127,47 @@ class Batch:
         """A supplied region has exactly one goal and no enclosing function claim."""
         self.leaves.append((text, name, source, put))
 
-    def turn(self):
-        """Give each function without a verdict its other plans with as few gaps, also with facts. See `Case.tied`."""
+    def retry_alignments(self, *, with_facts):
+        """Retry wider cuts first. After facts, retry only tied plans and prove their facts too."""
         first = {}
+        if not with_facts:
+            for case, *_ in self.cases:
+                if case.planner and (case.function is not None or case.wants_other_plan()):
+                    case.note_round()
         for _ in range(self.budget["maxAlignments"] - 1):
-            found = [(case, plans[0]) for case, *_ in self.cases if (plans := case.tied())]
+            if with_facts:
+                found = [(case, plans[0]) for case, *_ in self.cases if (plans := case.tied())]
+            else:
+                found = [(case, None) for case, *_ in self.cases if case.wants_other_plan()]
             if not found:
                 break
             for case, plan in found:
-                if not case.rounds:
+                if with_facts and not case.rounds:
                     case.note_round()
-                first.setdefault(id(case), (case, case.realign(plan)))
+                saved = case.realign(plan)
+                first.setdefault(case, saved)
             again = [case for case, _ in found]
             fresh = self.prove_more(again)
             for case in again:
                 case.settle(self.answers)
             self.plan_choices(again)
-            with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-                list(pool.map(lambda case: case.compose(self.proof_dir(case)), again))
-            self.add_facts(again)
+            self.compose_cases(again)
+            if with_facts:
+                self.add_facts(again)
             for case in again:
                 policy = profile_key(case.contract)
                 goals = {(policy, t) for _, t in case.goals()}
-                case.note_round(len(goals - fresh), len(goals & fresh), facts=True)
-                case.prefer(first)
-        for case, kept in first.values():
+                case.note_round(len(goals - fresh), len(goals & fresh), **({"facts": True} if with_facts else {}))
+                if first[case].superseded(case.summary()[0]):
+                    del first[case]
+        for case, kept in first.items():
             if not (case.composed or case.refuted):
-                case.restore(kept)
+                kept.restore(case)
+
+    def compose_cases(self, cases):
+        # Each function has its own Lean process. The processes share nothing.
+        with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
+            list(pool.map(lambda case: case.compose(self.proof_dir(case)), cases))
 
     def add_facts(self, cases=None):
         """Try the facts of the old side, including demands exposed by rejected memory steps."""
@@ -1230,34 +1250,6 @@ class Batch:
                 self.store.release()
         return fresh, submitted
 
-    def realign(self):
-        """Give each function whose composition failed its next plans, within `maxAlignments`."""
-        first = {}
-        for case, *_ in self.cases:
-            if case.planner and (case.function is not None or case.wants_other_plan()):
-                case.note_round()
-        for _ in range(self.budget["maxAlignments"] - 1):
-            again = [case for case, *_ in self.cases if case.wants_other_plan()]
-            if not again:
-                break
-            for case in again:
-                kept = case.realign()
-                first.setdefault(id(case), (case, kept))
-            fresh = self.prove_more(again)
-            for case in again:
-                case.settle(self.answers)
-            self.plan_choices(again)
-            with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-                list(pool.map(lambda case: case.compose(self.proof_dir(case)), again))
-            for case in again:
-                policy = profile_key(case.contract)
-                goals = {(policy, t) for _, t in case.goals()}
-                case.note_round(len(goals - fresh), len(goals & fresh))
-                case.prefer(first)
-        for case, kept in first.values():
-            if not (case.composed or case.refuted):
-                case.restore(kept)
-
     def prove(self):
         if (self.equiv or self.reverse_diagnostics) and self.cases:
             raise ValueError("function equivalence requires two directed contracts")
@@ -1288,16 +1280,15 @@ class Batch:
         index = []
         for case, *_ in self.cases:
             case.settle(self.answers)
-        self.plan_choices([case for case, *_ in self.cases])
-        with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
-            # Each function has its own Lean process. The processes share nothing.
-            list(pool.map(lambda entry: entry[0].compose(self.proof_dir(entry[0])), self.cases))
+        cases = [case for case, *_ in self.cases]
+        self.plan_choices(cases)
+        self.compose_cases(cases)
         # An expansion can absorb the definitions that supply a contextual proof.
         # Discharge the original obligations before replacing them by a wider cut.
         self.add_facts([c for c, *_ in self.cases if c.release and c.wants_other_plan()])
-        self.realign()
+        self.retry_alignments(with_facts=False)
         self.add_facts()
-        self.turn()
+        self.retry_alignments(with_facts=True)
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             list(pool.map(lambda case: case.compose_joint_return(self.proof_dir(case)),
                           (case for case, *_ in self.cases if not case.composed and not case.refuted)))

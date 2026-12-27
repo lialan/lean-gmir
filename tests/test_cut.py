@@ -100,6 +100,7 @@ class Cut(unittest.TestCase):
             case, _ = fx.extract(tuple(ended(t, "%s") for t in PLAIN))
         previous = dict(status="REGIONS_PROVED", reason="composition: need-stronger-fact")
         case.function = previous
+        case.retryable = True
         case.release = [(1, 1)]
         divided = case.divided = Mock()
 
@@ -111,6 +112,7 @@ class Cut(unittest.TestCase):
             case.compose_context(None, Mock(), {})
         checked.assert_called_once()
         self.assertIs(case.function, previous)
+        self.assertTrue(case.retryable)
         self.assertIs(case.divided, divided)
         self.assertEqual(case.release, [(1, 1)])
         self.assertTrue(case.wants_other_plan())
