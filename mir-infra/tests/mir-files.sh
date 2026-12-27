@@ -2,8 +2,8 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--all|--outside|--stops|--legalizer|--regbank|--passes|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--all|--outside|--stops|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--outside|--translator|--stops|--legalizer|--regbank|--passes|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--outside|--translator|--stops|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
@@ -25,6 +25,10 @@ prefix=
 jobs=
 errors=0
 suite=${1:-}
+stopped=
+case "$suite" in
+  --stops|--translator) stopped=yes ;;
+esac
 coverage=
 prep=
 
@@ -60,7 +64,11 @@ prepare_input() {
         cat parts/a.ll parts/pic.ll >parts/b.ll
       fi
       input=parts/$prep ;;
-    none) ;;
+    "opt "*)
+      echo "$prep $input -o input.ll"
+      "$opt" ${prep#opt } "$input" -o input.ll
+      input=input.ll ;;
+    none|debug|reimport) ;;
     *)
       echo "sed $prep $input >input.ll"
       sed "$prep" "$input" >input.ll
@@ -92,7 +100,7 @@ check_pair() {
       set -- "$@" -pass-remarks-missed=gisel
     fi
     # Explicit stops preserve the selector requested by the RUN line.
-    if test "$suite" != --stops; then
+    if test -z "$stopped"; then
       set -- -global-isel -global-isel-abort="$abort" "$@"
     fi
     for side in before after; do
@@ -100,12 +108,21 @@ check_pair() {
       "$llc" "$@" "-stop-$side=$stage" "$input" -o "$side.mir"
     done
     check_output
-    if [ "$suite" = --stops ]; then
+    if test -n "$stopped"; then
+      # Only split the validated FileCheck options from global-isel-inputs.py.
       if test -n "$before_check"; then
-        "$llvm/out/bin/FileCheck" "$input" "$before_check" <before.mir
+        "$llvm/out/bin/FileCheck" "$tests/$file.ll" $before_check <before.mir
       fi
-      if test -n "$after_check"; then
-        "$llvm/out/bin/FileCheck" "$input" "$after_check" <rebuilt.mir
+      checked=rebuilt.mir
+      if test "$prep" = reimport; then
+        checked=checked.mir
+        "$llc" -x mir -march=aarch64 -run-pass=none -o "$checked" rebuilt.mir
+      fi
+      if test "$prep" = debug; then
+        # The trace needs assertions. The locations are also visible in MIR.
+        test "$(grep -Ec ' (G_STORE|G_LOAD|COPY|RET_ReallyLR) .*debug-location !' "$checked")" = 4
+      elif test -n "$after_check"; then
+        "$llvm/out/bin/FileCheck" "$tests/$file.ll" $after_check <"$checked"
       fi
     fi
     case "$file" in
@@ -185,7 +202,9 @@ check_pair() {
         esac ;;
       SPIRV/pointers/global-vars-untyped)
         # The new global moves the two separators ahead of the first function.
-        "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir
+        if test -z "$stopped"; then
+          "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir
+        fi
         jq -e '[.edits[] | select(.path[0] == "prefix" and .op == "insert") |
                    .new] == ["...\n", "---\n"]' delta.json >/dev/null ;;
       ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
@@ -472,9 +491,9 @@ case "$suite" in
 esac
 
 prep=none
-if [ "$suite" = --all ] || [ "$suite" = --outside ] || [ "$suite" = --stops ]; then
+if [ "$suite" = --all ] || [ "$suite" = --outside ] || [ -n "$stopped" ]; then
   "$extra" --version >targets
-  test "$suite" = --stops || test -x "$llvm/out/bin/split-file" || {
+  test -n "$stopped" || test -x "$llvm/out/bin/split-file" || {
     echo "Build split-file in $llvm/out first." >&2
     exit 1
   }
@@ -526,11 +545,39 @@ check_global() {
   done <global
 }
 
-if [ "$suite" = --stops ]; then
-  while IFS='|' read -r file stage before_check after_check flags; do
+if test -n "$stopped"; then
+  opt=${MIR_OPT:-$llvm/out/bin/opt}
+  not=${MIR_NOT:-$llvm/out/bin/not}
+  if test "$suite" = --translator; then
+    test -x "$opt" && test -x "$not" || {
+      echo "Build opt and not in $llvm/out or set MIR_OPT and MIR_NOT." >&2
+      exit 1
+    }
+    "$opt" --version | grep -F -- "$(cat "$llvm/source-pin")"
+  fi
+  rejected=0
+  debug=0
+  ulimit -c 0
+  while IFS='|' read -r file stage prep before_check after_check flags; do
+    if test "$prep" = crash; then
+      echo "$file expected llc failure at $stage with $flags"
+      "$not" --crash "$llc" $flags "-stop-after=$stage" "$tests/$file.ll" -o - >error 2>&1
+      "$llvm/out/bin/FileCheck" "$tests/$file.ll" $after_check <error
+      rejected=$((rejected + 1))
+      continue
+    fi
+    if test "$prep" = debug; then
+      echo "$file checking MIR only (debug trace requires assertions)"
+      debug=$((debug + 1))
+    fi
     check_pair "$stage" "$file" $flags
   done <global
   expected_count=311
+  if test "$suite" = --translator; then
+    expected_count=289
+    test "$rejected:$debug" = 8:1
+    echo "Verified $rejected expected LLVM rejections"
+  fi
   expected_failures=0
   expected_empty=0
 elif [ "$suite" = --outside ]; then
@@ -594,7 +641,7 @@ if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
     expected_count=1267
     expected_failures=24
   fi
-elif [ "$suite" != --outside ] && [ "$suite" != --stops ]; then
+elif [ "$suite" != --outside ] && [ -z "$stopped" ]; then
   check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
   check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
   check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0

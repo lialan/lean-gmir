@@ -25,24 +25,44 @@ def run_lines(source):
     ]
 
 
-# For explicit later stops keep each target configuration and its FileCheck
+# For explicit stops keep each target configuration and its FileCheck
 # prefixes. Never execute a RUN line or forward arbitrary options to llc.
 stop = re.compile(
-    r"(?<!\S)--?stop-(before|after)=(legalizer|reg-bank-select|instruction-select|"
+    r"(?<!\S)--?stop-(before|after)=(ir-translator|legalizer|reg-bank-select|instruction-select|"
     r"amdgpu-reg-bank-legalize|localizer|aarch64-(?:pre|post)legalizer-combiner|"
     r"riscv-prelegalizer-combiner)(?!\S)"
 )
 
 
-def stopped_runs(source):
+def stopped_runs(source, translator):
     pairs = {}
     for line in run_lines(source):
         match = stop.search(line)
         if not match:
             continue
         side, stage = match.groups()
-        llc, check = line.split("|")
+        if (stage == "ir-translator") != translator:
+            continue
+        commands = [part.strip() for part in line.split("|")]
+        check = commands.pop()
+        mode = "none"
+        if commands[0].startswith("opt "):
+            mode = commands.pop(0).removesuffix(" %s").removesuffix(" <")
+            if mode not in (
+                "opt -mtriple=amdgpu8.03-amd-amdhsa -passes=amdgpu-attributor",
+                "opt -S -O2 -mtriple=amdgpu10.10-amd-amdhsa",
+            ):
+                raise ValueError(f"{source}: unexpected preprocessing {mode}")
+        elif commands[-1] == "llc -x mir -march aarch64 -run-pass=none -o -":
+            commands.pop()
+            mode = "reimport"
+        if len(commands) != 1:
+            raise ValueError(f"{source}: unexpected pipeline {line}")
+        llc = commands[0]
         args = shlex.split(llc)
+        if args[:2] == ["not", "--crash"]:
+            mode = "crash"
+            args = args[2:]
         if args[0] != "llc":
             raise ValueError(f"{source}: unexpected command {llc}")
         flags = []
@@ -55,19 +75,30 @@ def stopped_runs(source):
                 "<",
                 "2>&1",
                 match[0],
+                "-global-isel-abort=0",
                 "-global-isel-abort=1",
                 "-global-isel-abort=2",
             ):
                 continue
+            if arg == "-debug-only=ir-translator":
+                # Release builds emit MIR but lack the debug trace.
+                mode = "debug"
+                continue
+            arg = arg.removeprefix("-") if arg.startswith("--") else arg
             if arg in ("-global-isel", "-global-isel=1", "-global-isel=true"):
                 flags.extend(["-global-isel", "-global-isel-abort=1"])
                 continue
-            if arg == "-mtriple":
+            if arg in ("-mtriple", "-march", "-target-abi"):
                 arg += "=" + next(options)
             if not re.fullmatch(
-                r"-(?:O[01]|simplify-mir|regbankselect-(?:fast|greedy)|"
+                r"-(?:O[0-3]|simplify-mir|regbankselect-(?:fast|greedy)|"
                 r"debugify-and-strip-all-safe|verify-machineinstrs|force-legal-indexing|"
-                r"amdgpu-global-isel-new-legality|(?:mtriple|mattr|mcpu|"
+                r"disable-expand-reductions|enable-arm-gisel-bigendian|enable-new-pm|"
+                r"(?:trap-unreachable|no-trap-after-noreturn|use-constant-int-for-fixed-length-splat)(?:=false)?|"
+                r"aarch64-enable-gisel-sve(?:=1)?|aarch64-enable-atomic-cfg-tidy=0|"
+                r"aarch64-min-jump-table-entries=4|enable-cse-in-ir-translator=1|"
+                r"cgp-delete-phis=0|amdgpu-ir-lower-kernel-arguments=0|"
+                r"amdgpu-global-isel-new-legality|(?:march|mtriple|mattr|mcpu|target-abi|relocation-model|"
                 r"amdgpu-atomic-optimizer-strategy|amdgpu-enable-remove-incompatible-functions|"
                 r"amdgpu-enable-vopd)=[-a-zA-Z0-9_+.,]+)",
                 arg,
@@ -76,18 +107,20 @@ def stopped_runs(source):
             flags.append(arg)
         args = shlex.split(check)
         args.remove("%s")
-        if args[0] != "FileCheck" or len(args) > 2:
+        if args[0] != "FileCheck" or any(
+            arg not in ("-enable-var-scope", "--match-full-lines")
+            and not re.fullmatch(r"--?check-prefix(?:es)?=[-a-zA-Z0-9_,]+", arg)
+            for arg in args[1:]
+        ):
             raise ValueError(f"{source}: unexpected check {check}")
-        prefix = args[1] if len(args) == 2 else "--check-prefix=CHECK"
-        if not re.fullmatch(r"--?check-prefix(?:es)?=[-a-zA-Z0-9_,]+", prefix):
-            raise ValueError(f"{source}: unexpected prefix {prefix}")
-        key = stage, " ".join(flags)
+        prefix = " ".join(args[1:]) or "--check-prefix=CHECK"
+        key = stage, mode, " ".join(flags)
         checks = pairs.setdefault(key, {})
         if side in checks:
             raise ValueError(f"{source}: duplicate {side} check for {key}")
         checks[side] = prefix
-    for (stage, flags), checks in pairs.items():
-        yield stage, checks.get("before", ""), checks.get("after", ""), flags
+    for (stage, mode, flags), checks in pairs.items():
+        yield stage, mode, checks.get("before", ""), checks.get("after", ""), flags
 
 
 def arguments(source, outside):
@@ -154,10 +187,10 @@ def arguments(source, outside):
 
 
 root = Path(sys.argv[1])
-if sys.argv[2:] == ["--stops"]:
+if sys.argv[2:] in (["--stops"], ["--translator"]):
     for source in sorted(root.rglob("*.ll")):
         if b"-stop-" in source.read_bytes():
-            for args in stopped_runs(source):
+            for args in stopped_runs(source, sys.argv[2] == "--translator"):
                 print(source.relative_to(root).with_suffix(""), *args, sep="|")
     sys.exit()
 
