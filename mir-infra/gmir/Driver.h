@@ -16,6 +16,8 @@ struct Options {
   std::string command, run, pass;
   Strings sources;
   OfflineInput Offline;
+  static constexpr unsigned MaxLeanSeconds = 90;
+  unsigned LeanSeconds = MaxLeanSeconds;
   bool Total = false;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };

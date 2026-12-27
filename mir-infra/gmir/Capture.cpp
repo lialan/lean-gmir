@@ -318,6 +318,11 @@ V request(const Options &o) {
         o.Offline.Build.empty() ? "CaptureRequest/v2" : "OfflineRequest/v2";
     Request["total"] = true;
   }
+  if (!o.diffOnly && o.LeanSeconds < Options::MaxLeanSeconds) {
+    Request["format"] =
+        o.Offline.Build.empty() ? "CaptureRequest/v3" : "OfflineRequest/v3";
+    Request["leanSeconds"] = o.LeanSeconds;
+  }
   return Request;
 }
 Run capture(const Options &o, const O &req) {
@@ -326,9 +331,16 @@ Run capture(const Options &o, const O &req) {
   bool Total = req.get("total") && flag(req, "total");
   bool Offline = mode == "offline";
   std::string Schema = Offline ? "OfflineRequest" : "CaptureRequest";
-  Schema += Total ? "/v2" : "/v1";
+  bool Limited = req.get("leanSeconds");
+  Schema += Limited ? "/v3" : Total ? "/v2" : "/v1";
+  if (Limited) {
+    unsigned Seconds = num(req, "leanSeconds");
+    require(!flag(req, "diffOnly") && Seconds > 0 &&
+                Seconds < Options::MaxLeanSeconds,
+            "invalid Lean budget");
+  }
   bool ValidRequest = str(req, "format") == Schema &&
-                      req.size() == 7u + Offline + Total &&
+                      req.size() == 7u + Offline + Total + Limited &&
                       (!Offline || str(req, "build") == o.Offline.Build);
   require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
               (mode == "diff" || flag(req, "forward")) &&

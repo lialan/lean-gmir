@@ -416,7 +416,7 @@ def witness := sample nativeWitnessInputs
            "(x,y) => x.isSome && x != y\n";
     s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
       << (many ? "failingSlot" : "0") << R"( (by decide) (by decide) (by decide)
-#eval IO.println ("WITNESS " ++ (Lean.toJson (nativeWitnessInputs, rewrite.observations witness)).compress)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (nativeWitnessInputs, rewrite.observations witness)).compress)
 )";
   }
   auto *programs = binding.getArray("programs");

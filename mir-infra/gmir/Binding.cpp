@@ -595,7 +595,7 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
-        if (split || (merge && (!pointers.count(d) || w != 64)) ||
+        if (split || (merge && pointers.count(d) && w != 64) ||
             (FinalStore && pointers.count(d) && !pointers.at(d) && !merge) ||
             end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
@@ -786,7 +786,10 @@ struct Scalar {
           if (w != 2 * width[lo] || width[hi] != width[lo] ||
               !values.count(lo) || !values.count(hi))
             return fail("merge shape");
-          if (Reads && (!EntryCopies.count(lo) || !EntryCopies.count(hi)))
+          // Only address construction is hoisted ahead of the load prefix.
+          // Data merges may depend on both loads and later computations.
+          if (Reads && pointers.count(d) &&
+              (!EntryCopies.count(lo) || !EntryCopies.count(hi)))
             return fail("load address requires two entry words");
           nodes.push_back(A{n.op, A{w}, A{values.at(lo), values.at(hi)}});
         }

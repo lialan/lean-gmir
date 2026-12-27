@@ -178,6 +178,19 @@ It never executes code from the evidence directory. The local compiler,
 C++ projector, Lean installation and built libraries are trusted inputs.
 Hashes bind the evidence to those inputs and do not authenticate its author.
 
+`GMIR_LEAN_SECONDS` can lower the 90-second limit on each whole-function
+Lean attempt. A reduced limit is recorded in v3 capture and offline
+requests and applied again on strict replay. A timeout without a checked
+claim yields UNKNOWN with reason `verifier-timeout`. Independent local
+claims retain their own budget. Strict replay rejects a timed-out check
+of a recorded theorem. The bridge source is part of the model identity,
+so proof packages from before this bridge change require regeneration.
+
+Native witness arrays use JSON integers through `2^64 - 1` and decimal
+strings for larger unsigned bit patterns. This preserves all bits across
+the LLVM JSON reader and strict replay. Evidence generated before this
+change to the Lean model must be regenerated.
+
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
 gfx1250 fallthrough or S_ENDPGM with up to four consecutive VGPR outputs
 or ordered virtual observations, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
@@ -211,7 +224,14 @@ requires an independent program theorem, including for a refutation.
 A bounded gfx1250 SGPR or VGPR profile also handles explicit branches,
 parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
 cover all instructions and edges independently of candidate matching.
-For a layout change, the v2 control binding records the old block index
+The v3 control binding numbers virtual registers by defining instruction.
+A backwards walk from readers on both sides includes PHI uses on incoming
+edges. Each non-entry block carries its inputs through the body. The kernel
+checks all these relations and the link to each block, including when
+several blocks share a proof of the same local rewrite. The search accepts
+up to 512 blocks and 4096 instructions per side, subject to the existing
+transport and kernel budgets. Earlier control bindings need regeneration.
+For a layout change, the binding records the old block index
 at each new position. Lean checks the permutation, its inverse and the
 actual jump targets with `Program.Refines.relabel`. Refutations execute
 both programs in their original order.

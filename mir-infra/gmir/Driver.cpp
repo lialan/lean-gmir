@@ -66,18 +66,24 @@ struct Session {
   }
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "integration/lean_bridge.py").string()};
-  bool kernel(const std::string &Source, std::string &Result, bool Total) {
+  enum class KernelResult { Checked, Rejected, Timeout };
+  KernelResult kernel(const std::string &Source, std::string &Result,
+                      bool Total, unsigned Seconds) {
     auto args = bridge;
     args.push_back("kernel");
+    args.push_back(std::to_string(Seconds));
     auto path = opt.tmp / "task.lean";
     fs::remove(path);
     save(path, Source);
     auto log = opt.tmp / "response";
-    int status = execute(args, log, path, 120);
+    int Status = execute(args, log, path, 120);
     Result = readFile(log.native());
-    return status == 0 &&
-           StringRef(Result).ends_with(Total ? "TOTAL_KERNEL_CHECKED\n"
-                                             : "KERNEL_CHECKED\n");
+    if (Status == 124)
+      return KernelResult::Timeout;
+    if (Status || !StringRef(Result).ends_with(Total ? "TOTAL_KERNEL_CHECKED\n"
+                                                     : "KERNEL_CHECKED\n"))
+      return KernelResult::Rejected;
+    return KernelResult::Checked;
   }
   void audit() {
     if (audited)
@@ -111,6 +117,9 @@ struct Session {
         recorded ? readFile((opt.out / name).native()) : std::string();
     bool CFG = binding.getArray("blocks");
     bool Total = opt.Total && !local;
+    // The composition budget does not apply to independent value claims.
+    unsigned Seconds = local ? Options::MaxLeanSeconds : opt.LeanSeconds;
+    bool TimedOut = false;
     if (Total) {
       row["conclusion"] = "total_on_admissible_inputs";
       A Inputs;
@@ -132,8 +141,12 @@ struct Session {
       if (Claim.empty() || (recorded && Claim != expected))
         continue;
       std::string response;
-      if (!kernel(Claim, response, Total)) {
-        Failures.push_back(O{{"refutation", Negative}, {"response", response}});
+      auto Result = kernel(Claim, response, Total, Seconds);
+      if (Result != KernelResult::Checked) {
+        TimedOut |= Result == KernelResult::Timeout;
+        Failures.push_back(O{{"refutation", Negative},
+                             {"timeout", Result == KernelResult::Timeout},
+                             {"response", response}});
         continue;
       }
       Proof.Fields["code"] = "LEAN_AUDIT";
@@ -188,10 +201,12 @@ struct Session {
       return Negative ? "REFUTED" : "PROVED";
     }
     Proof.Fields["attempts"] = std::move(Failures);
-    Proof.Fields["code"] =
-        recorded ? "LEAN_REPLAY_REJECTED" : "LEAN_UNDISCHARGED";
+    Proof.Fields["code"] = recorded   ? "LEAN_REPLAY_REJECTED"
+                           : TimedOut ? "LEAN_TIMEOUT"
+                                      : "LEAN_UNDISCHARGED";
     require(!recorded, "claim rejected");
-    StringRef Reason = "kernel did not discharge the complete claim";
+    StringRef Reason = TimedOut ? "verifier-timeout"
+                                : "kernel did not discharge the complete claim";
     Proof.emit(Reason);
     row["reason"] = Reason;
     return "UNKNOWN";
@@ -220,6 +235,8 @@ struct Session {
       }
     }
     auto r = capture(o, obj(req));
+    if (obj(req).get("leanSeconds"))
+      o.LeanSeconds = std::min(o.LeanSeconds, num(obj(req), "leanSeconds"));
     bool diff = str(obj(req), "mode") != "pass";
     expected.insert(o.out /
                     (flag(obj(req), "file") ? "input.mir" : "input.ll"));
@@ -383,10 +400,10 @@ struct Session {
             std::swap(reverse["oldConst"], reverse["newConst"]);
             for (auto &v : *reverse.getArray("blocks")) {
               auto &block = *v.getAsObject();
-              for (auto key : {"inputs", "carry", "outputs"})
-                for (auto &rel : *block.getArray(key)) {
-                  auto &q = *rel.getAsArray();
-                  std::swap(q[1], q[2]);
+              for (const char *Key : {"inputs", "outputs"})
+                for (auto &Rel : *block.getArray(Key)) {
+                  auto &Pair = *Rel.getAsArray();
+                  std::swap(Pair[1], Pair[2]);
                 }
               for (auto suffix : {"", "Edges", "Condition"})
                 std::swap(block[std::string("old") + suffix],
@@ -668,7 +685,9 @@ struct Session {
         auto Right = load(base.out / "run-1" / "request.json");
         require(flag(obj(Left), "diffOnly") == flag(obj(Right), "diffOnly") &&
                     obj(Left).getBoolean("total") ==
-                        obj(Right).getBoolean("total"),
+                        obj(Right).getBoolean("total") &&
+                    obj(Left).getInteger("leanSeconds") ==
+                        obj(Right).getInteger("leanSeconds"),
                 "mixed offline proof modes");
       }
     }
@@ -781,6 +800,12 @@ int mainImpl(int argc, char **argv) {
       files.push_back(arg.str());
   }
   require(!o.Total || !o.diffOnly, "--total requires proof mode");
+  if (const char *Limit = std::getenv("GMIR_LEAN_SECONDS")) {
+    unsigned Seconds;
+    require(!StringRef(Limit).getAsInteger(10, Seconds) && Seconds > 0,
+            "GMIR_LEAN_SECONDS must be a positive integer");
+    o.LeanSeconds = std::min(Seconds, Options::MaxLeanSeconds);
+  }
   o.sources = files;
   require((o.command == "pass" && !files.empty()) ||
               files.size() == (o.replay              ? 0
