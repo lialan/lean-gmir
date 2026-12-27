@@ -160,27 +160,26 @@ class Cut(unittest.TestCase):
     def test_model_does_not_displace_a_proof(self):
         text = (fx.ROOT / "examples/unknown.mir").read_text()
         args = proof.read_rewrite(text)
-        solver = Mock()
         for answer in (dict(status="none"), dict(status="unsupported"), dict(status="limit"),
                        dict(status="candidate", inputs=[]), TimeoutError("solver timeout")):
-            solver.refute_dag.side_effect = [answer]
             trace = []
-            with self.subTest(answer=answer), no_trials(), patch.object(proof, "symbolic", solver):
+            with self.subTest(answer=answer), no_trials(), patch.object(symbolic, "refute_dag", side_effect=[answer]) as refute:
                 candidate = next(proof.candidates(*args, resolved={}, trace=trace))
+                refute.assert_called_once()
                 self.assertEqual(candidate, {"bitwise": True})
                 self.assertEqual(trace[0]["candidate"], "symbolic")
 
     def test_checked_dag_and_replay(self):
         text = (fx.ROOT / "examples/weak.mir").read_text()
-        solver = Mock()
-        solver.refute_dag.return_value = dict(status="candidate", witness=[["00", "00", "00"], ["01", "fe", "01"]])
-        with no_trials(), patch.object(proof, "symbolic", solver):
+        model = dict(status="candidate", witness=[["00", "00", "00"], ["01", "fe", "01"]])
+        with no_trials(), patch.object(symbolic, "refute_dag", return_value=model) as refute:
             (_, certificate), = proof.prove_batch([(text, *proof.read_rewrite(text))])
             self.assertEqual(certificate["body"]["status"], "REFUTED")
-            solver.reset_mock()
+            refute.assert_called()
+            refute.reset_mock()
             result, = proof.replay_many([(proof.canonical(certificate) + b"\n", text.encode())])
             self.assertEqual((result["status"], result["replay"]), ("REFUTED", "ACCEPTED"))
-            self.assertFalse(solver.mock_calls)
+            refute.assert_not_called()
 
     def test_checked_function_and_replay(self):
         solver = Mock()

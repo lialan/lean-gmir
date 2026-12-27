@@ -101,6 +101,7 @@ COMPARED = """
     test_region_replay
     test_region_report
     test_region_schedule
+    test_region_scope
     test_regions
     test_semantic_profiles
     test_resize
