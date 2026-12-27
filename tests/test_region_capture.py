@@ -417,13 +417,24 @@ class Compiler(unittest.TestCase):
             self.assertEqual(report["counts"], {"PROVED": 2})
             run, = report["runs"]
             self.assertEqual(set(run["functions"]), {"and_zext", "narrow"})
-            self.assertIn("-stop-before=legalizer", run["base"]["argv"])
-            self.assertIn("-stop-after=legalizer", run["head"]["argv"])
-            for key in ("base", "head", "log"):
-                self.assertEqual(Path(run[key]["argv"][0]), Path(LLC).resolve())
+            native = Path(LLC).resolve().name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired"
+            if native:
+                self.assertEqual(report["engine"], "llvm-cpp")
+                self.assertEqual(run["native"]["passes"], "legalizer")
+                self.assertEqual(run["native"]["compiler"], rc.compiler_identity(LLC)["sha256"])
+                self.assertNotIn("log", run)
+                pairs = json.loads((out / "machine.json").read_text())["pairs"]
+                self.assertEqual([p["fn"] for p in pairs], ["and_zext", "narrow"])
+                self.assertEqual(pairs[1]["analysis"]["regions"],
+                                 [{"old": [2, 3, 4, 5], "new": [2, 4], "ports": [0]}])
+            else:
+                self.assertIn("-stop-before=legalizer", run["base"]["argv"])
+                self.assertIn("-stop-after=legalizer", run["head"]["argv"])
+                for key in ("base", "head", "log"):
+                    self.assertEqual(Path(run[key]["argv"][0]), Path(LLC).resolve())
             for row in run["functions"].values():
                 self.assertEqual(row["pairCheck"], "pass")
-                self.assertEqual(row["captureSource"], "paired-replay")
+                self.assertEqual(row["captureSource"], "native" if native else "paired-replay")
                 self.assertEqual(row["comparison"], "base.after_refines_base.before")
                 self.assertEqual(row["direction"], "new_refines_old")
                 self.assertEqual(row["conclusion"], "behavioral_refinement")
@@ -447,6 +458,15 @@ class Compiler(unittest.TestCase):
                           "--output", root / "negative", timeout=fx.COMMAND_LIMIT)
             self.assertEqual(result.returncode, 4, (result.stdout, result.stderr))
             self.assertEqual(json.loads(result.stdout)["counts"], {"REFUTED": 2})
+            if native:
+                checked = gmir("replay", "--strict", "--evidence", root / "negative", timeout=fx.COMMAND_LIMIT)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertEqual(json.loads(checked.stdout)["summary"]["refuted"], 2)
+                path = out / "machine.json"
+                path.write_text(path.read_text().replace('"ports":[0]', '"ports":[]'))
+                rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("region or coverage mismatch", rejected.stderr)
 
     @real_library_check
     def test_ir_pass_excludes_only_unchanged_functions(self):

@@ -214,6 +214,21 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
     return 0
   let some root := (← IO.appPath).parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)
     | throw (IO.userError "missing Lake project")
+  -- Select the implementation before loading Python. A failed native request
+  -- is never retried with the paired analyzer.
+  let native := root / ".build/mir/gmir-native"
+  let engine ← IO.getEnv "GMIR_MIR_ENGINE"
+  let cmd := args.headD ""
+  let evidence := ((args.dropWhile (· != "--evidence")).drop 1).headD ""
+  let replay ← if cmd == "replay" && evidence != "" then
+      (System.FilePath.mk evidence / "request.json").pathExists
+    else pure false
+  let installed ← native.pathExists
+  let selected := engine == some "native" || args.contains "--capture" ||
+    (installed && engine != some "paired")
+  if replay || (selected && (cmd == "pass" || cmd == "diff")) then
+    let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
+    return ← child.wait
   let child ← IO.Process.spawn {
     cmd := "python3", args := #["-E", "-s", "-S", (root / "integration/cli.py").toString] ++ args.toArray }
   child.wait

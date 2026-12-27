@@ -1,0 +1,38 @@
+"""Process transport only. The native driver supplies a fresh generated task on stdin."""
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run():
+    with tempfile.TemporaryDirectory(prefix="lean-gmir-") as directory:
+        if sys.argv[1:] == ["kernel"]:
+            path = Path(directory) / "Claim.lean"
+            source = sys.stdin.buffer.read(262145)
+            if not 0 < len(source) <= 262144:
+                return 2
+            path.write_bytes(source)
+            cmd = ["lake", "env", "lean", str(path)]
+            limit = 90
+        elif sys.argv[1:] == ["library"]:
+            cmd = ["lake", "env", "leanchecker", "GMIR", "RegionCore"]
+            limit = 1800
+        else:
+            return 2
+        child = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            return child.wait(timeout=limit)
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(run())
+
