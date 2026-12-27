@@ -154,10 +154,14 @@ proof boundary.
   An unbundled DBG_VALUE with only debug reads, literals and metadata
   has a separate `debug` owner. The opaque event and raw MIR are retained.
   Loads and independent choices retain their own obligations.
-  Corresponding ordinary G_STORE instructions and AMDGPU returns with
-  an undef SGPR address can anchor consumer slots when the block's ordered
-  event and terminator shapes agree. They keep separate effect or address
-  obligations on each side. The raw graph retains its opaque nodes.
+  Ordinary loads and stores can anchor consumer slots in matching ordered
+  event sequences. A `memory-access` obligation retains both memory
+  descriptors, address types and value types across register bank selection
+  or repacking of the same bytes. Snapshot-local object IDs do not establish
+  aliasing or equality. Volatile, atomic and reordered accesses still need
+  separate treatment. AMDGPU exits retain changes in bank or class in
+  `exit-registers`. Returns with an undef SGPR address retain the address
+  obligation on each side. The raw graph keeps its opaque nodes.
   An `unused` owner requires a removable SSA instruction with explicit
   virtual results and no remaining non-debug users of any result.
   An ordinary COPY may read a full physical register. Physical writes and

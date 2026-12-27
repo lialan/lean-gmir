@@ -10,40 +10,86 @@ namespace mir {
 static bool isObservation(const Graph &G, unsigned I) {
   const auto &N = G.nodes[I];
   const auto &MI = G.mi(I);
-  if ((N.op != "G_STORE" && N.op != "S_SETPC_B64_return") ||
+  if (N.op == "S_ENDPGM" && !N.uncertain && flag(MI, "return") &&
+      flag(MI, "terminator") && flag(MI, "barrier") && !num(MI, "mmoCount"))
+    return true;
+  bool Store = N.op == "G_STORE" && num(MI, "opcode") == TargetOpcode::G_STORE;
+  bool Load =
+      (N.op == "G_LOAD" && num(MI, "opcode") == TargetOpcode::G_LOAD) ||
+      (N.op == "G_ZEXTLOAD" && num(MI, "opcode") == TargetOpcode::G_ZEXTLOAD) ||
+      (N.op == "G_SEXTLOAD" && num(MI, "opcode") == TargetOpcode::G_SEXTLOAD);
+  bool Return = N.op == "S_SETPC_B64_return";
+  if ((!Store && !Load && !Return) ||
       str(G.facts, "format") == "MachineSnapshot/v1" ||
       flag(MI, "bundlePred") || flag(MI, "bundleSucc") || flag(MI, "debug") ||
-      flag(MI, "load") || flag(MI, "call") || flag(MI, "sideEffects") ||
-      flag(MI, "branch") || flag(MI, "convergent") ||
+      flag(MI, "load") != Load || flag(MI, "call") || flag(MI, "sideEffects") ||
+      flag(MI, "branch") || flag(MI, "convergent") || flag(MI, "phi") ||
       flag(MI, "mayRaiseFPException") || num(MI, "flags"))
     return false;
   const auto &Args = array(MI, "operands");
-  bool Store = N.op == "G_STORE";
   if (Args.empty() || flag(MI, "store") != Store ||
-      flag(MI, "return") == Store || flag(MI, "terminator") == Store ||
-      flag(MI, "barrier") == Store || num(MI, "mmoCount") != unsigned(Store) ||
-      array(MI, "memory").size() != unsigned(Store))
+      flag(MI, "return") != Return || flag(MI, "terminator") != Return ||
+      flag(MI, "barrier") != Return ||
+      num(MI, "mmoCount") != unsigned(!Return) ||
+      array(MI, "memory").size() != unsigned(!Return))
     return false;
   for (unsigned K = 0; K < Args.size(); ++K) {
     const auto &Op = obj(Args[K]);
-    bool Address = !Store && !K;
-    if (!Op.get("def") || flag(Op, "def") || flag(Op, "debug") ||
+    bool Address = Return && !K;
+    bool Def = Load && !K;
+    if (!Op.get("def") || flag(Op, "def") != Def || flag(Op, "debug") ||
         flag(Op, "internal") || flag(Op, "earlyClobber") || num(Op, "sub") ||
-        Op.get("tiedTo") || flag(Op, "implicit") != (!Store && K) ||
-        flag(Op, "undef") != Address || flag(Op, "readsReg") == Address ||
-        bool(Op.get("vreg")) != Store || bool(Op.get("phys")) == Store)
+        Op.get("tiedTo") || flag(Op, "implicit") != (Return && K) ||
+        flag(Op, "undef") != Address ||
+        flag(Op, "readsReg") == (Address || Def) ||
+        bool(Op.get("vreg")) == Return || bool(Op.get("phys")) != Return)
       return false;
   }
-  if (!Store)
+  if (Return)
     return StringRef(str(obj(Args.front()), "phys")).starts_with("SGPR") &&
            array(obj(Args.front()), "units").size() == 2;
   const auto &Mem = obj(array(MI, "memory").front());
-  return num(MI, "opcode") == TargetOpcode::G_STORE && Args.size() == 2 &&
-         N.inputs.size() == 2 &&
-         num(Mem, "flags") == MachineMemOperand::MOStore &&
+  unsigned Flags = num(Mem, "flags");
+  if (Load)
+    Flags &= ~(MachineMemOperand::MODereferenceable |
+               MachineMemOperand::MOInvariant);
+  return Args.size() == 2 && N.inputs.size() == (Load ? 1u : 2u) &&
+         Flags ==
+             (Load ? MachineMemOperand::MOLoad : MachineMemOperand::MOStore) &&
          !num(Mem, "success") && !num(Mem, "failure") && flag(Mem, "precise") &&
-         Mem.getString("llt") && Mem.getBoolean("scalable") == false &&
-         field(Mem, "object") == nullptr;
+         Mem.getString("llt") && Mem.getBoolean("scalable") == false;
+}
+
+// A legalizer can repack values over the same bytes. Match the access
+// footprint and pointer type, leaving both value types and register
+// constraints as obligations. Exit operand types must still agree.
+static bool matchesObservation(const Graph &G, unsigned I, const Graph &H,
+                               unsigned J) {
+  if (G.nodes[I].op != H.nodes[J].op || !isObservation(G, I) ||
+      !isObservation(H, J))
+    return false;
+  auto Key = [](const Graph &Side, unsigned Index) -> V {
+    O MI = Side.mi(Index);
+    MI.erase("i");
+    MI.erase("pos");
+    bool Access = num(MI, "mmoCount");
+    if (Access)
+      MI.getArray("memory")->front().getAsObject()->erase("llt");
+    for (auto &Arg : *MI.getArray("operands")) {
+      auto &Op = *Arg.getAsObject();
+      if (!Op.get("vreg"))
+        continue;
+      const V &Type = arr(Side.RegisterAttrs.at(num(Op, "vreg"))).front();
+      if (Type == nullptr)
+        return nullptr;
+      Op.erase("vreg");
+      if (!Access || num(Op, "operand") != 0)
+        Op["llt"] = Type;
+    }
+    return MI;
+  };
+  V Left = Key(G, I);
+  return Left != nullptr && Left == Key(H, J);
 }
 
 // LLVM excludes debug reads from usesNoDbg. Keep the location in the
@@ -219,6 +265,7 @@ Context observationPairs(const Graph &G, const Graph &H) {
         !std::equal(Left.begin(), Left.end(), Other.begin(),
                     [&](unsigned I, unsigned J) {
                       return G.nodes[I].shape == H.nodes[J].shape ||
+                             (!Terminators && matchesObservation(G, I, H, J)) ||
                              (Terminators && SameBlocks &&
                               (matchesGuard(G, I, H, J) ||
                                matchesSelectedBranch(G, I, H, J)));
@@ -522,6 +569,37 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
   }
   A obligations;
   for (auto [I, J] : p.pairs) {
+    // Object numbers are snapshot-local. Even identical descriptors
+    // require a relation between addresses, memory states and values.
+    if (num(g.mi(I), "mmoCount") && isObservation(g, I)) {
+      auto Access = [](const Graph &Side, unsigned Index) {
+        const auto &MI = Side.mi(Index);
+        const auto &Args = array(MI, "operands");
+        return O{{"mi", Index},
+                 {"opcode", Side.nodes[Index].op},
+                 {"memory", array(MI, "memory").front()},
+                 {"value", Side.RegisterAttrs.at(num(obj(Args[0]), "vreg"))},
+                 {"address", Side.RegisterAttrs.at(num(obj(Args[1]), "vreg"))}};
+      };
+      obligations.push_back(O{{"class", "memory-access"},
+                              {"old", Access(g, I)},
+                              {"new", Access(h, J)}});
+    }
+    if (g.nodes[I].op == "S_ENDPGM" && g.nodes[I].shape != h.nodes[J].shape) {
+      auto Exit = [](const Graph &Side, unsigned Index) {
+        A Reads;
+        for (const auto &Arg : array(Side.mi(Index), "operands")) {
+          const auto &Op = obj(Arg);
+          if (Op.get("vreg"))
+            Reads.push_back(
+                A{num(Op, "operand"), Side.RegisterAttrs.at(num(Op, "vreg"))});
+        }
+        return A{Index, std::move(Reads)};
+      };
+      obligations.push_back(O{{"class", "exit-registers"},
+                              {"old", Exit(g, I)},
+                              {"new", Exit(h, J)}});
+    }
     if (g.nodes[I].op != h.nodes[J].op && flag(g.mi(I), "branch"))
       obligations.push_back(
           O{{"class", "branch-route"},

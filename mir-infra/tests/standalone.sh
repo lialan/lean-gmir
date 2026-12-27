@@ -34,6 +34,7 @@ for f in *.run; do
       ;;
   esac
 done
+"$fc" regbankselect-load.mir -check-prefixes=GCN,GFX12 <P2444.on
 "$fc" known-fpclass-phi.mir <known.on
 "$fc" select-phi.mir <select.on
 "$fc" inst-select-phi.mir -check-prefix=GCN <inst.on

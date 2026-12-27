@@ -719,6 +719,70 @@ body: |
         self.assertIn(["new", 14, "unresolved"], a["gaps"])
         self.assertNotIn([14, 14], a["context"])
 
+    def test_memory_observations(self):
+        report = self.root / "report"
+        for name, fn in (("P2444", "load_constant_v3i32_align4"), ("P2491", "v2i8_arg")):
+            source = REAL / (name + ".run")
+            original = run("mir", "analyze", source)
+            report.write_bytes(original)
+            run("mir-check", "check", source, report)
+            doc = json.loads(original)
+            a = next(p["analysis"] for p in doc["pairs"] if p["fn"] == fn)
+            self.assertFalse(a["gaps"])
+            objects = [o for o in a["obligations"] if isinstance(o, dict)]
+            if name == "P2444":
+                access, exit_regs = objects
+                self.assertEqual(access["class"], "memory-access")
+                self.assertEqual(access["old"]["address"], ["p4", None, None])
+                self.assertEqual(access["new"]["address"], ["p4", None, "SGPR"])
+                self.assertEqual(exit_regs["class"], "exit-registers")
+                for side in ("old", "new"):
+                    self.assertEqual(exit_regs[side], [2, [[1, access[side]["value"]]]])
+                    self.assertIn([side, 1, "effect-state-and-order"], a["obligations"])
+                port, = a["ports"]
+                self.assertEqual((port["consumers"], port["operand"]), ([1, 1], 1))
+                exit_regs["new"][1].clear()
+            else:
+                pointer, load, store = objects
+                self.assertEqual(pointer["new"]["memory"]["object"]["kind"], "pseudo")
+                self.assertEqual(store["old"]["memory"]["object"]["kind"], "ir")
+                for access, opcode in ((load, "G_LOAD"), (store, "G_STORE")):
+                    self.assertEqual(access["old"]["opcode"], opcode)
+                    self.assertEqual(access["old"]["value"][0], "<2 x i8>")
+                    self.assertEqual(access["new"]["value"][0], "i32")
+                    self.assertEqual(access["new"]["memory"]["llt"], "i16")
+                    self.assertEqual(access["new"]["memory"]["bytes"], "2")
+                load["new"]["memory"]["object"]["local"] += 1
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            run("mir-check", "check", source, report, ok=False)
+
+    def test_load_observations(self):
+        def load(ptr, mmo="load (i32)"):
+            return fixture(f"""%1:_(p0) = COPY $x2
+%2:_(p0) = COPY $x3
+%5:_(i32) = G_LOAD %{ptr} :: ({mmo})
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2, $x3")
+
+        a = self.compare(load(1), load(2))
+        port, = a["ports"]
+        self.assertEqual((port["consumers"], port["operand"]), ([3, 3], 1))
+        self.assertEqual((port["old"], port["new"]), ([1, 0], [2, 0]))
+        left, report = self.root / "before", self.root / "report"
+        for i, mmo in enumerate(("load (i16)", "load (i32), align 1", "volatile load (i32)",
+                                 "load acquire (i32)")):
+            with self.subTest(mmo=mmo):
+                right = self.capture(f"changed{i}", load(1, mmo))
+                report.write_bytes(run("mir", "compare", left, right))
+                run("mir-check", "check-compare", left, right, report)
+                doc = json.loads(report.read_bytes())
+                a = doc["pairs"][0]["analysis"]
+                self.assertIn(["new", 3, "effect-state-and-order"], a["obligations"])
+                self.assertNotIn([3, 3], a["context"])
+                a["context"].append([3, 3])
+                report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                error = self.diagnostic("mir-check", "check-compare", left, right, report)
+                self.assertEqual(error["reason"], "context shape")
+
     def test_store_observations(self):
         for name, functions, stores in (("shifts", ("combine_ashr2", "combine_shl"), [6, 4]),
                                         ("regbank-and", ("replaceRegWith_requires_copy",), [5, 5])):
