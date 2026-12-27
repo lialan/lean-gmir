@@ -32,7 +32,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
           if (j > 1)
             names += ",";
           names += "virtual" + std::to_string(j - 1);
-          insts.push_back(A{i, w, loc, "COPY", A{A{"read", w, reg.at(v)}}});
+          insts.push_back(A{i, w, loc, "COPY", A{V(A{"read", w, reg.at(v)})}});
           observations.push_back(A{w, loc});
         }
       }
@@ -53,7 +53,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         reg.emplace(num(obj(ops[slot]), "vreg"), dst);
         insts.push_back(A{i, width.at(num(obj(ops[slot]), "vreg")), dst,
                           "G_UNMERGE_VALUES",
-                          A{A{"read", width.at(src), reg.at(src)}}, slot});
+                          A{V(A{"read", width.at(src), reg.at(src)})}, slot});
       }
       continue;
     }

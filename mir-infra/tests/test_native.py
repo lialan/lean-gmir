@@ -253,6 +253,21 @@ class Native(unittest.TestCase):
         self.assertNotEqual(check.returncode, 0)
         self.assertIn(b"endpoint replay mismatch", check.stderr)
 
+    def test_single_read_list(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        split = "%1:_(i64) = G_ZEXT %0\n%5:_(i32), %6:_(i32) = G_UNMERGE_VALUES %1"
+        for path, result in ((left, "%5"), (right, "%6")):
+            path.write_text(fixture(split).replace("    $w1 = COPY %6(i32)\n", "")
+                            .replace(", implicit $w1", "").replace("COPY %5", "COPY " + result))
+        out = self.root / "out"
+        run("gmir-native", "diff", left, right, "--diff-only", "--output", out)
+        binding = json.loads((out / "binding-0.json").read_text())
+        for program in binding["programs"]:
+            parts = [inst for inst in program["insts"] if inst[3] == "G_UNMERGE_VALUES"]
+            self.assertEqual([inst[4:] for inst in parts],
+                             [[[["read", 64, 1]], slot] for slot in (0, 1)])
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+
     def test_import_identity(self):
         left, right = self.root / "a.mir", self.root / "b.mir"
         left.write_text(fixture(OLD))

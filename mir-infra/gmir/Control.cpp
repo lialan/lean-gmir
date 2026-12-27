@@ -142,7 +142,8 @@ struct Layout {
           unsigned src = reg(a[k]), pred = num(obj(a[k + 1]), "block");
           if (width[src] != w || !seen.insert(pred).second)
             return false;
-          block.from[pred].push_back(A{i, w, d, "COPY", A{A{"read", w, src}}});
+          block.from[pred].push_back(
+              A{i, w, d, "COPY", A{V(A{"read", w, src})}});
         }
         if (seen.size() != array(obj(bbs[n.bb]), "pred").size())
           return false;

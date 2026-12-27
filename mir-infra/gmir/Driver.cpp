@@ -310,7 +310,7 @@ struct Session {
               auto &sub = object(piece, "dag");
               auto &ends = arr(array(sub, "outputs")[0]);
               auto reversed = Canonical{array(sub, "nodes")}.dag(
-                  array(sub, "inputs"), A{A{ends[1], ends[0]}});
+                  array(sub, "inputs"), A{V(A{ends[1], ends[0]})});
               piece["dag"] = std::move(reversed);
             };
             if (auto *steps = swapped.getArray("segments")) {
