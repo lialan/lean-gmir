@@ -65,13 +65,14 @@ def slot(directory=None, stopped=lambda: False):
 def each(function, items):
     """Return the result for each item. The calls run at the same time, each one in a slot."""
     items = list(items)
-    if held() is not None:
+    if not items or held() is not None:
         return [function(x) for x in items]
 
     def job(x):
         with slot():
             return function(x)
-    with ThreadPoolExecutor(max(1, len(items))) as pool:
+    # Extra threads would just poll the same lock files.
+    with ThreadPoolExecutor(min(limit(), len(items))) as pool:
         return list(pool.map(job, items))
 
 

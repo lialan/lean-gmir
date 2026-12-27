@@ -572,6 +572,12 @@ class Slots(Folder):
             alone = subprocess.run(code, text=True, capture_output=True, timeout=60, check=True)
         self.assertEqual(alone.stdout.split(), ["3", "3"])
 
+    def test_the_pool_respects_the_limit(self):
+        with (patch.dict(os.environ, GMIR_TEST_JOBS="2"), patch.object(tempfile, "tempdir", str(self.root)),
+              patch.object(slots, "ThreadPoolExecutor", wraps=slots.ThreadPoolExecutor) as pool):
+            self.assertEqual(slots.each(abs, iter([-1, -2, -3, -4])), [1, 2, 3, 4])
+            pool.assert_called_once_with(2)
+
     def test_a_slot_in_a_slot(self):
         """With one slot in total, a second one would never come."""
         code = ("import sys; sys.path.insert(0, sys.argv[1])\nimport slots\nwith slots.slot() as a, slots.slot() as b:\n"
