@@ -90,6 +90,58 @@ class NativeLoopMutants(unittest.TestCase):
 
         return {name: (body(before), body(text)) for name, text in targets.items()}
 
+    def test_block_order(self):
+        from test_region_discovery import count_mask_variants, reorder_blocks, swap_exit_and_latch
+
+        cases = count_mask_variants()
+        old, new = cases["cm"]
+        cases["one_side"] = old, swap_exit_and_latch(new)
+        # The exit now uses the accumulator before either PHI is defined.
+        # This permutation differs from its inverse.
+        order = [0, 3, 1, 2]
+        cases = {"rotate": (old, reorder_blocks(new, order)), **cases}
+        mutants = self.loop_pairs()
+        for name in ("C", "E"):
+            cases[name] = old, reorder_blocks(mutants[name][1], order)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / "old.mir", root / "new.mir"]
+            for side, path in enumerate(paths):
+                path.write_text(fx.module({name: pair[side] for name, pair in cases.items()}))
+            for mode, args in MODES.items():
+                out = root / mode
+                done = gmir("diff", *paths, *args, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+                self.assertEqual(done.returncode, 4, done.stderr)
+                rows = json.loads(done.stdout)["runs"][0]["functions"]
+                self.assertEqual(set(rows), set(cases))
+                for name, row in rows.items():
+                    expected = "REFUTED" if name in MUTANTS else "PROVED"
+                    self.assertEqual((row["status"], row["forwardStatus"]), (expected, expected), name)
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual(row["reverse"]["status"], expected, name)
+                    binding = out / f"binding-{row['index']}.json"
+                    want = [0, 1, 3, 2] if name == "one_side" else order if name in ("rotate", "C", "E") else None
+                    self.assertEqual(json.loads(binding.read_bytes()).get("blockOrder"), want, name)
+                self.assertEqual(rows["E"]["ends"], {"old": "returns", "new": "diverges"})
+                self.assertEqual(rows["E"]["cycles"], {"new": {"lead": 3, "period": 2}})
+                self.assertEqual(rows["C"]["ends"], {"old": "returns", "new": "returns"})
+                (a, b), = rows["C"]["witness"][1]
+                self.assertNotEqual(a, b)
+                row = rows["rotate"]
+                for direction, perm in ((row, "[0,3,1,2]"), (row["reverse"], "[0,2,3,1]")):
+                    source = (out / direction["claim"]).read_text()
+                    self.assertIn(f"Program.Refines.relabel (order := {perm})", source)
+                replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+                binding = out / f"binding-{row['index']}.json"
+                content = json.loads(binding.read_bytes())
+                content["blockOrder"] = [0, 2, 3, 1]
+                binding.write_text(json.dumps(content, sort_keys=True, separators=(",", ":")) + "\n")
+                rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(f"mismatched {binding.name}", rejected.stderr)
+
     def test_total_endings(self):
         from test_region_compose import spin
 

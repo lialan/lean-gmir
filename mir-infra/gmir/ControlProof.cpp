@@ -27,25 +27,39 @@ void code(raw_ostream &s, const A &body) {
   }
   s << "]";
 }
-void block(raw_ostream &s, const O &b, bool old) {
-  s << "⟨";
-  code(s, array(b, old ? "old" : "new"));
-  auto &edges = array(b, old ? "oldEdges" : "newEdges");
-  if (edges.empty())
-    s << ",.ret \"S_ENDPGM 0\" [(32,1048576)]";
+} // namespace
+
+static void emitBlock(raw_ostream &OS, const O &B, bool Old,
+                      const A *Order = nullptr) {
+  OS << "⟨";
+  code(OS, array(B, Old ? "old" : "new"));
+  auto &Edges = array(B, Old ? "oldEdges" : "newEdges");
+  if (Edges.empty())
+    OS << ",.ret \"S_ENDPGM 0\" [(32,1048576)]";
   else {
-    if (edges.size() == 1)
-      s << ",.br";
+    if (Edges.size() == 1)
+      OS << ",.br";
     else
-      s << ",.brcond " << num(b, old ? "oldCondition" : "newCondition");
-    for (auto &edge : edges) {
-      s << " " << arr(edge)[0] << " ";
-      code(s, arr(arr(edge)[1]));
+      OS << ",.brcond " << num(B, Old ? "oldCondition" : "newCondition");
+    for (auto &Edge : Edges) {
+      const auto &Target = arr(Edge)[0];
+      OS << " " << (Order ? (*Order)[integer(Target)] : Target) << " ";
+      code(OS, arr(arr(Edge)[1]));
     }
   }
-  s << "⟩";
+  OS << "⟩";
 }
-} // namespace
+
+// The certificate uses aligned labels. The actual target program has the
+// original block order and the original destinations on every jump.
+static void emitTarget(raw_ostream &OS, const A &Blocks, const A &Order) {
+  OS << "def afterP : Program := ⟨[";
+  interleaveComma(Order, OS, [&](const V &I) {
+    emitBlock(OS, obj(Blocks[integer(I)]), false);
+  });
+  OS << "],by decide +kernel⟩\n";
+}
+
 // Close branch conditions over both block definitions and parallel PHI
 // transfers. The kernel checks the slice on every step of a proposed cycle,
 // including the dependencies of any potentially trapping instruction.
@@ -107,11 +121,15 @@ set_option maxHeartbeats 3000000
   auto Reads = entryRegisters(Binding, Total);
   if (auto *Blocks = Binding.getArray("blocks")) {
     for (bool old : {true, false}) {
+      if (!old && Binding.getArray("blockOrder")) {
+        emitTarget(s, *Blocks, array(Binding, "blockOrder"));
+        continue;
+      }
       s << "def " << (old ? "beforeP" : "afterP") << " : Program := ⟨[";
       for (unsigned I = 0; I < Blocks->size(); ++I) {
         if (I)
           s << ",";
-        block(s, obj((*Blocks)[I]), old);
+        emitBlock(s, obj((*Blocks)[I]), old);
       }
       s << "],by decide +kernel⟩\n";
     }
@@ -244,6 +262,7 @@ run_cmd do
 }
 std::string controlSource(const O &binding) {
   auto &blocks = array(binding, "blocks");
+  const auto *Order = binding.getArray("blockOrder");
   std::string source;
   raw_string_ostream s(source);
   s << R"(import GMIR
@@ -264,9 +283,9 @@ def ca : Edges := )";
       << V(O(dag)) << "\"#\n";
     emitValid(s, dag);
     s << "def before : Block := ";
-    block(s, b, true);
+    emitBlock(s, b, true);
     s << "\ndef afterB : Block := ";
-    block(s, b, false);
+    emitBlock(s, b, false, Order);
     s << "\ndef ins : Edges := ";
     triples(s, array(b, "inputs"));
     s << "\ndef outs : Edges := ";
@@ -290,7 +309,11 @@ def ca : Edges := )";
     s << "  | " << i << " => B" << i << ".pre\n";
   s << "  | _ => {}\n";
   for (bool old : {true, false}) {
-    s << "def " << (old ? "beforeP" : "afterP") << " : Program := ⟨[";
+    s << "def "
+      << (old     ? "beforeP"
+          : Order ? "alignedP"
+                  : "afterP")
+      << " : Program := ⟨[";
     for (unsigned i = 0; i < blocks.size(); i++) {
       if (i)
         s << ",";
@@ -298,12 +321,23 @@ def ca : Edges := )";
     }
     s << "],by decide +kernel⟩\n";
   }
-  s << "theorem programVerified : beforeP.Refines afterP :=\n"
+  s << (Order ? "theorem aligned : beforeP.Refines alignedP :=\n"
+              : "theorem programVerified : beforeP.Refines afterP :=\n")
     << "  Program.refines_of_blocks invariantAt (by decide +kernel)\n";
   for (unsigned i = 0; i < blocks.size(); i++)
     s << "    (.cons (.mk B" << i << ".body (by decide +kernel))\n";
   s << "      (.nil " << blocks.size() << ")" << std::string(blocks.size(), ')')
     << "\n";
+  if (Order) {
+    emitTarget(s, blocks, *Order);
+    A Positions = *Order;
+    for (unsigned I = 0; I < Order->size(); ++I)
+      Positions[integer((*Order)[I])] = I;
+    s << "theorem programVerified : beforeP.Refines afterP :=\n"
+      << "  Program.Refines.relabel (order := " << V(A(*Order))
+      << ") (inv := " << V(std::move(Positions))
+      << ") aligned (by decide +kernel)\n";
+  }
   s << R"(open Lean
 run_cmd do
   for ax in (← collectAxioms ``programVerified) do

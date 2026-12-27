@@ -60,11 +60,9 @@ struct Layout {
       auto &n = g.nodes[i];
       unsigned dst = i;
       if (n.phi) {
-        auto &defs = blocks.at(n.bb).phiDefs;
-        if (defs.size() >= 8)
+        if (n.pos >= 8)
           return false;
-        dst = 128 + n.bb * 8 + defs.size();
-        defs.push_back(dst);
+        dst = 128 + n.bb * 8 + n.pos;
       }
       if (!width.emplace(dst, t->ends_with("1") ? 1 : 32).second)
         return false;
@@ -137,6 +135,9 @@ struct Layout {
       if (op == "G_PHI") {
         if (!block.body.empty() || !(a.size() & 1) || w != 32)
           return false;
+        // Register enumeration follows first use, which can change when an
+        // exit precedes its header. Match definitions in edge transfer order.
+        block.phiDefs.push_back(d);
         std::set<unsigned> seen;
         for (unsigned k = 1; k < a.size(); k += 2) {
           unsigned src = reg(a[k]), pred = num(obj(a[k + 1]), "block");
@@ -206,6 +207,7 @@ struct Layout {
     return true;
   }
 };
+
 A reads(const BlockData &b, unsigned src) {
   auto it = b.from.find(src);
   return it == b.from.end() ? A{} : it->second;
@@ -247,11 +249,52 @@ bool lower(Values &env, A &raw, const A &body) {
   return true;
 }
 } // namespace
+
+// Follow the condition-true and condition-false edges in order, including
+// backedges. Two paths to a join must agree in both directions. Keep the
+// original block numbers in the binding for execution and strict replay.
+static bool matchBlocks(const Layout &Old, const Layout &New,
+                        std::vector<unsigned> &Positions, A &Order) {
+  unsigned N = Old.blocks.size();
+  Positions.assign(N, N);
+  std::vector<unsigned> Inverse(N, N);
+  std::vector<unsigned> Work{0};
+  Positions[0] = Inverse[0] = 0;
+  while (!Work.empty()) {
+    unsigned I = Work.back();
+    Work.pop_back();
+    const auto &Left = Old.blocks[I].targets;
+    const auto &Right = New.blocks[Positions[I]].targets;
+    if (Left.size() != Right.size())
+      return false;
+    for (auto [L, R] : llvm::zip_equal(Left, Right)) {
+      if (L >= N || R >= N)
+        return false;
+      if (Positions[L] == R)
+        continue;
+      if (Positions[L] != N || Inverse[R] != N)
+        return false;
+      Positions[L] = R;
+      Inverse[R] = L;
+      Work.push_back(L);
+    }
+  }
+  if (is_contained(Inverse, N))
+    return false;
+  if (!llvm::is_sorted(Inverse))
+    for (unsigned I : Inverse)
+      Order.push_back(I);
+  return true;
+}
+
 V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
   Layout x{g}, y{h};
   if (!x.build() || !y.build() || x.live != y.live ||
-      x.blocks.size() != y.blocks.size() ||
-      field(g.facts, "blocks") != field(h.facts, "blocks"))
+      x.blocks.size() != y.blocks.size())
+    return nullptr;
+  std::vector<unsigned> Positions;
+  A Order;
+  if (!matchBlocks(x, y, Positions, Order))
     return nullptr;
   auto &a = x.blocks[0], &b = y.blocks[0];
   if (a.copies.size() != b.copies.size())
@@ -266,35 +309,40 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
   }
   auto &topology = array(g.cfg, "topology");
   for (unsigned i = 0; i < x.blocks.size(); i++) {
-    auto &l = x.blocks[i], &r = y.blocks[i];
-    if (l.targets != r.targets || l.phiDefs != r.phiDefs)
-      return nullptr;
+    auto &OldBlock = x.blocks[i], &NewBlock = y.blocks[Positions[i]];
     A ins = i ? entry : physical, outs, carry = i ? entry : A{};
     if (!i)
       outs = entry;
     for (unsigned at = i; at;) {
-      for (auto &v : x.blocks[at].phiDefs) {
-        ins.push_back(A{32, v, v});
-        carry.push_back(A{32, v, v});
+      const auto &Left = x.blocks[at].phiDefs;
+      const auto &Right = y.blocks[Positions[at]].phiDefs;
+      if (Left.size() != Right.size())
+        return nullptr;
+      for (auto [L, R] : llvm::zip_equal(Left, Right)) {
+        ins.push_back(A{32, L, R});
+        carry.push_back(A{32, L, R});
       }
       auto q = obj(topology[at]).getInteger("idom");
       if (!q || *q < 0 || *q >= x.blocks.size())
         return nullptr;
       at = *q;
     }
-    if (l.cond != UINT32_MAX)
-      outs.push_back(A{1, l.cond, r.cond});
-    if (l.targets.empty())
+    if (OldBlock.cond != UINT32_MAX)
+      outs.push_back(A{1, OldBlock.cond, NewBlock.cond});
+    if (OldBlock.targets.empty())
       outs.push_back(A{32, phys, phys});
-    for (auto t : l.targets) {
-      auto u = reads(x.blocks[t], i), v = reads(y.blocks[t], i);
-      if (u.size() != v.size())
+    for (auto Target : OldBlock.targets) {
+      auto OldPHIs = reads(x.blocks[Target], i);
+      auto NewPHIs = reads(y.blocks[Positions[Target]], Positions[i]);
+      if (OldPHIs.size() != NewPHIs.size())
         return nullptr;
-      for (unsigned k = 0; k < u.size(); k++) {
-        auto src = [&](const A &p) { return arr(arr(arr(p[k])[4])[0])[2]; };
-        A claim{32, src(u), src(v)};
-        if (!is_contained(outs, V(A(claim))))
-          outs.push_back(std::move(claim));
+      for (unsigned K = 0; K < OldPHIs.size(); K++) {
+        auto Source = [&](const A &Copies) {
+          return arr(arr(arr(Copies[K])[4])[0])[2];
+        };
+        A Claim{32, Source(OldPHIs), Source(NewPHIs)};
+        if (!is_contained(outs, V(A(Claim))))
+          outs.push_back(std::move(Claim));
       }
     }
     if (ins.size() > 4 || outs.empty() || outs.size() > 6)
@@ -314,7 +362,7 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
       for (auto &v : b.literals)
         after.emplace(integer(arr(v)[1]), lit(arr(v)[2]));
     }
-    if (!lower(before, raw, l.body) || !lower(after, raw, r.body))
+    if (!lower(before, raw, OldBlock.body) || !lower(after, raw, NewBlock.body))
       return nullptr;
     for (auto &v : outs) {
       auto &p = arr(v);
@@ -328,17 +376,22 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
                       {"inputs", std::move(ins)},
                       {"carry", std::move(carry)},
                       {"outputs", std::move(outs)},
-                      {"old", A(l.body)},
-                      {"new", A(r.body)},
+                      {"old", A(OldBlock.body)},
+                      {"new", A(NewBlock.body)},
                       {"oldEdges", emitEdges(x, i)},
-                      {"newEdges", emitEdges(y, i)},
-                      {"oldCondition", l.cond},
-                      {"newCondition", r.cond}});
+                      {"newEdges", emitEdges(y, Positions[i])},
+                      {"oldCondition", OldBlock.cond},
+                      {"newCondition", NewBlock.cond}});
   }
-  return O{
+  O Binding{
       {"kind", "Control"},          {"profile", "gfx1250-scalar-cfg/v1"},
       {"registerBank", x.bank},     {"direction", "new_refines_old"},
       {"blocks", std::move(steps)}, {"oldConst", A(a.literals)},
       {"newConst", A(b.literals)},  {"coverage", sha(bytes(V(O(analysis))))}};
+  if (!Order.empty()) {
+    Binding["profile"] = "gfx1250-scalar-cfg/v2";
+    Binding["blockOrder"] = std::move(Order);
+  }
+  return Binding;
 }
 } // namespace mir

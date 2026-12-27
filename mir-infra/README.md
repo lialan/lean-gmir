@@ -211,6 +211,10 @@ requires an independent program theorem, including for a refutation.
 A bounded gfx1250 SGPR or VGPR profile also handles explicit branches,
 parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
 cover all instructions and edges independently of candidate matching.
+For a layout change, the v2 control binding records the old block index
+at each new position. Lean checks the permutation, its inverse and the
+actual jump targets with `Program.Refines.relabel`. Refutations execute
+both programs in their original order.
 Failure to prove a local rewrite cannot refute a whole program.
 
 For deterministic scalar programs, `--total` checks that the source

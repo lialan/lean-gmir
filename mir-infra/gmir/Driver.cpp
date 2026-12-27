@@ -370,6 +370,16 @@ struct Session {
                   Canonical{array(d, "nodes")}.dag(array(d, "inputs"), roots);
             }
           } else {
+            if (const auto *Order = b.getArray("blockOrder")) {
+              A Blocks, Inverse = *Order;
+              for (unsigned J = 0; J < Order->size(); ++J) {
+                unsigned K = integer((*Order)[J]);
+                Blocks.push_back(array(b, "blocks")[K]);
+                Inverse[K] = J;
+              }
+              reverse["blocks"] = std::move(Blocks);
+              reverse["blockOrder"] = std::move(Inverse);
+            }
             std::swap(reverse["oldConst"], reverse["newConst"]);
             for (auto &v : *reverse.getArray("blocks")) {
               auto &block = *v.getAsObject();
