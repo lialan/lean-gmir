@@ -1,4 +1,5 @@
 #include "Control.h"
+#include "llvm/ADT/StringExtras.h"
 namespace mir {
 // A second lowering retains all instruction boundaries and physical writes.
 // Do not read the expression DAG here. Lean checks that executing this code
@@ -8,15 +9,14 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
+  std::map<unsigned, IntegerShape> Shapes;
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
-    unsigned w;
-    if (str(o, "llt") == "p1")
-      w = 64;
-    else
-      require(!StringRef(str(o, "llt")).drop_front().getAsInteger(10, w),
-              "register width");
-    width.emplace(num(o, "vreg"), w);
+    auto Type = str(o, "llt");
+    auto Shape = Type == "p1" ? IntegerShape{1, 64} : integerShape(Type);
+    require(Shape.Width, "register width");
+    Shapes.emplace(num(o, "vreg"), Shape);
+    width.emplace(num(o, "vreg"), Shape.Width);
   }
   A insts, observations;
   std::string names;
@@ -55,6 +55,86 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
         insts.push_back(A{i, width.at(num(obj(ops[slot]), "vreg")), dst,
                           "G_UNMERGE_VALUES",
                           A{V(A{"read", width.at(src), reg.at(src)})}, slot});
+      }
+      continue;
+    }
+    // A vector occupies consecutive locations. Each lane keeps its own
+    // poison, including when only a single element overflows.
+    bool Output = d.get("phys") != nullptr;
+    auto Reg = num(Output ? obj(ops[1]) : d, "vreg");
+    auto Shape = Shapes.at(Reg);
+    if (g.nodes[i].op == "G_BITCAST") {
+      unsigned Src = num(obj(ops[1]), "vreg"), Base = reg.at(Src);
+      unsigned W = width.at(Src);
+      reg.emplace(Reg, insts.size());
+      if (Shape.Count == 1)
+        insts.push_back(A{i, Shape.Width, insts.size(), "G_MERGE_VALUES",
+                          A{A{"read", W, Base}, A{"read", W, Base + 1}}});
+      else
+        for (unsigned K = 0; K < 2; ++K)
+          insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
+                            A{V(A{"read", W, Base})}, K});
+      continue;
+    }
+    if (g.nodes[i].op == "G_EXTRACT_VECTOR_ELT") {
+      unsigned Src = num(obj(ops[1]), "vreg"), Index = num(obj(ops[2]), "vreg");
+      unsigned W = Shape.Width;
+      auto Emit = [&](unsigned Bits, StringRef Op, A Args) -> V {
+        unsigned Loc = insts.size();
+        insts.push_back(A{i, Bits, Loc, Op.str(), std::move(Args)});
+        return A{"read", Bits, Loc};
+      };
+      auto Lit = [&](unsigned Bits, unsigned X) {
+        return Emit(Bits, "G_CONSTANT", A{V(A{"lit", Bits, utohexstr(X)})});
+      };
+      auto Zero = Lit(W, 0);
+      auto Amount = Lit(32, W);
+      auto Value = Emit(W, "G_SHL", A{Zero, Amount});
+      for (unsigned K = Shapes.at(Src).Count; K--;) {
+        auto Lane = Lit(32, K);
+        auto Test = Emit(1, "G_ICMP:eq", A{A{"read", 32, reg.at(Index)}, Lane});
+        Value =
+            Emit(W, "G_SELECT", A{Test, A{"read", W, reg.at(Src) + K}, Value});
+      }
+      reg.emplace(Reg, insts.size() - 1);
+      continue;
+    }
+    if (Shape.Count > 1) {
+      if (!Output)
+        reg.emplace(Reg, insts.size());
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        unsigned Dst = insts.size();
+        if (Output) {
+          auto Name = Shape.location(str(d, "phys"), K);
+          if (!names.empty())
+            names += ",";
+          names += Name;
+          Dst =
+              first + (entry.count(Name) ? entry.at(Name)
+                                         : entry.size() + observations.size());
+          observations.push_back(A{Shape.Width, Dst});
+        }
+        auto Op = scalarOp(g, i);
+        bool Build = Op == "G_BUILD_VECTOR" || Op == "G_BUILD_VECTOR_TRUNC";
+        bool Splat = Op == "G_SPLAT_VECTOR";
+        unsigned Begin = Build ? 1 + K : g.nodes[i].op == "G_ICMP" ? 2 : 1;
+        unsigned End =
+            Build ? Begin + 1 : ops.size() - (g.nodes[i].op == "G_SEXT_INREG");
+        A Args;
+        for (unsigned J = Begin; J < End; ++J) {
+          auto &Arg = obj(ops[J]);
+          if (auto Phys = Arg.getString("phys")) {
+            auto Loc = first + entry.at(Shape.location(*Phys, K));
+            Args.push_back(A{"read", Shape.Width, Loc});
+          } else {
+            unsigned Src = num(Arg, "vreg");
+            unsigned Loc = reg.at(Src) + (Shapes.at(Src).Count == 1 ? 0 : K);
+            Args.push_back(A{"read", width.at(Src), Loc});
+          }
+        }
+        if (Build || Splat)
+          Op = integer(arr(Args[0])[1]) == Shape.Width ? "COPY" : "G_TRUNC";
+        insts.push_back(A{i, Shape.Width, Dst, Op, std::move(Args)});
       }
       continue;
     }

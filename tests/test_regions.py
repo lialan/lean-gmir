@@ -277,6 +277,93 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
 
+    def test_fixed_vector_lanes(self):
+        reg = "$vgpr0_vgpr1"
+        ty = "<2 x i32>"
+
+        def body(*ops, view=ty):
+            return ["bb.0:", f"%0:_({view}) = COPY {reg}", *ops, f"{reg} = COPY %1({view})"]
+
+        unchanged = body(f"%1:_({ty}) = COPY %0")
+        constants = ["%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_CONSTANT i32 1",
+                     f"%4:_({ty}) = G_BUILD_VECTOR %2(i32), %3(i32)"]
+
+        def extract(index):
+            return [f"%0:_({ty}) = COPY {reg}", f"%1:_(i32) = G_CONSTANT i32 {index}",
+                    f"%2:_(i32) = G_EXTRACT_VECTOR_ELT %0({ty}), %1(i32)", "$vgpr2 = COPY %2(i32)"]
+
+        def unpack(lane):
+            return [f"%0:_(i64) = COPY {reg}", f"%1:_({ty}) = G_BITCAST %0(i64)",
+                    f"%2:_(i32) = G_CONSTANT i32 {lane}",
+                    f"%3:_(i32) = G_EXTRACT_VECTOR_ELT %1({ty}), %2(i32)", "$vgpr2 = COPY %3(i32)"]
+
+        def shared(low):
+            return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                    f"%2:_({ty}) = G_SPLAT_VECTOR %0(i32)", f"%3:_(i64) = G_BITCAST %2({ty})",
+                    f"%4:_(i32) = G_EXTRACT_VECTOR_ELT %2({ty}), %1(i32)",
+                    f"%5:_(i32) = {low}", "$vgpr2 = COPY %4(i32)", "$vgpr3 = COPY %5(i32)",
+                    "$vgpr4_vgpr5 = COPY %3(i64)"]
+
+        pairs = {
+            "shared": (shared("G_TRUNC %3(i64)"), shared("COPY %0(i32)")),
+            "out_of_range": (extract(1), extract(2)),
+            "high_lane": (unpack(1), unpack(0)),
+            "sign": (body("%2:_(<2 x i8>) = G_TRUNC %0",
+                          f"%1:_({ty}) = G_SEXT %2"), body(f"%1:_({ty}) = G_SEXT_INREG %0, 8")),
+            "last_lane": (unchanged, body(*constants, f"%1:_({ty}) = G_ADD %0, %4")),
+            "overflow": (body(*constants, f"%1:_({ty}) = G_ADD %0, %4"),
+                         body(*constants, f"%1:_({ty}) = nuw G_ADD %0, %4")),
+            "different_view": (unchanged, body("%1:_(i64) = COPY %0", view="i64")),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--strict-ci",
+                         "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            self.assertEqual(rows["different_view"]["status"], "UNSUPPORTED", rows["different_view"])
+            for name in ("sign", "last_lane", "overflow"):
+                row = rows[name]
+                self.assertEqual(row["forwardStatus"], "PROVED" if name == "sign" else "REFUTED", row)
+                self.assertEqual(row["reverse"]["status"], "REFUTED" if name == "last_lane" else "PROVED", row)
+                self.assertEqual(row["theorem"], "programVerified")
+                if name != "sign":
+                    first, last = row["witness"][1]
+                    self.assertEqual(first[0], first[1])
+                    self.assertNotEqual(last[0], last[1])
+            self.assertEqual(rows["overflow"]["witness"][1][1], [0, None])
+            shared_row = rows["shared"]
+            self.assertEqual(shared_row["forwardStatus"], "PROVED", shared_row)
+            self.assertEqual(shared_row["reverse"]["status"], "PROVED", shared_row)
+            shared_binding = json.loads((out / f"binding-{shared_row['index']}.json").read_text())
+            self.assertEqual(len(shared_binding["dag"]["outputs"]), 3)
+            self.assertEqual(shared_binding["exit"], "VGPR2,VGPR3,VGPR4_VGPR5")
+            outside = rows["out_of_range"]
+            self.assertEqual(outside["forwardStatus"], "REFUTED", outside)
+            self.assertIsNone(outside["witness"][1][0][1])
+            self.assertEqual(outside["reverse"]["status"], "PROVED", outside)
+            high = rows["high_lane"]
+            self.assertEqual(high["forwardStatus"], "REFUTED", high)
+            self.assertEqual(high["reverse"]["status"], "REFUTED", high)
+            high_binding = json.loads((out / f"binding-{high['index']}.json").read_text())
+            for side in high_binding["sourceMap"]:
+                self.assertEqual([ref[2] for ref in side[1][2][1]], [0, 1])
+            path = out / f"binding-{rows['sign']['index']}.json"
+            binding = json.loads(path.read_text())
+            self.assertEqual(binding["entry"], [["VGPR0_VGPR1[0:2xi32]", 0], ["VGPR0_VGPR1[1:2xi32]", 1]])
+            self.assertEqual(binding["programs"][1]["observations"], [[32, 1048576], [32, 1048577]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding["programs"][1]["observations"].reverse()
+            path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(replay.returncode, 0)
+
     def test_amdgpu_median(self):
         pairs = {}
         for order in ("S", "U"):

@@ -4,6 +4,28 @@
 #include "llvm/ADT/StringExtras.h"
 #include <optional>
 namespace mir {
+// LLT is printed by LLVM in the capture. Preserve the view in both the
+// entry and exit contract so a vector can never alias an independent scalar.
+IntegerShape integerShape(StringRef Type) {
+  IntegerShape Shape;
+  if (Type.consume_front("<")) {
+    auto [Lanes, Element] = Type.split(" x ");
+    if (!Element.consume_back(">") || Lanes.getAsInteger(10, Shape.Count) ||
+        Shape.Count < 2 || Shape.Count > 64)
+      return {};
+    Type = Element;
+  }
+  if (!(Type.consume_front("s") || Type.consume_front("i")) ||
+      Type.getAsInteger(10, Shape.Width) || Shape.Width > 128)
+    return {};
+  return Shape;
+}
+std::string IntegerShape::location(StringRef Reg, unsigned Lane) const {
+  if (Count == 1)
+    return Reg.str();
+  return Reg.str() + "[" + std::to_string(Lane) + ":" + std::to_string(Count) +
+         "xi" + std::to_string(Width) + "]";
+}
 namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
@@ -43,7 +65,7 @@ struct Scalar {
     return ids.empty() ? (reg.starts_with("X") ? 64 : 32) : 32 * ids.size();
   }
   A inputs, nodes, origins;
-  bool Division = false;
+  bool Division = false, Vector = false;
   A Conditions[2];
 
   // Mirror Expr.safeAt and Expr.runs, including divisions with dead results.
@@ -157,41 +179,66 @@ struct Scalar {
         if (!views.count(part))
           live.insert(part);
     }
-    for (auto &r : live) {
-      if (old) {
-        ports[r] = inputs.size();
-        inputs.push_back(regWidth(r));
-      } else if (!ports.count(r))
-        return fail("input identity");
-    }
-    if (ports.size() != live.size())
-      return fail("input arity");
     std::map<unsigned, unsigned> width;
+    std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::set<unsigned> pointers;
     std::map<unsigned, V> values;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
-      unsigned w;
       if (memory && l == "p1" && field(o, "class") == V(nullptr) &&
           field(o, "bank") == V(nullptr)) {
         auto r = num(o, "vreg");
         pointers.insert(r);
+        Shapes[r] = {1, 64};
         width[r] = 64;
         continue;
       }
-      if (!l || !(l->consume_front("i") || l->consume_front("s")) ||
-          l->getAsInteger(10, w) || !w || w > 128 ||
-          field(o, "class") != V(nullptr) ||
+      auto Shape = integerShape(l.value_or(""));
+      if (!Shape.Width || field(o, "class") != V(nullptr) ||
           (field(o, "bank") != V(nullptr) &&
            !(gpu &&
              (o.getString("bank") == "SGPR" || o.getString("bank") == "VGPR"))))
-        return fail("requires scalar integer LLT and modeled bank");
-      width[num(o, "vreg")] = w;
+        return fail("requires integer LLT and modeled bank");
+      if (Shape.Count > 1) {
+        if (!gpu || choice || memory || Division)
+          return fail("unsupported vector profile");
+        Vector = true;
+      }
+      Shapes.emplace(num(o, "vreg"), Shape);
+      width[num(o, "vreg")] = Shape.Width;
       if (auto Bank = o.getString("bank"))
         Banks.emplace(num(o, "vreg"), *Bank);
     }
+    std::map<std::string, IntegerShape> Views;
+    for (unsigned I = 0; I < g.nodes.size(); ++I) {
+      auto &Ops = array(g.mi(I), "operands");
+      if (g.nodes[I].op != "COPY" || Ops.size() != 2 ||
+          !obj(Ops[1]).get("phys") || !obj(Ops[0]).get("vreg"))
+        continue;
+      auto Reg = str(obj(Ops[1]), "phys");
+      auto Shape = Shapes.at(num(obj(Ops[0]), "vreg"));
+      if (Shape.Width * Shape.Count != regWidth(Reg) ||
+          Views.emplace(Reg, Shape).first->second.Count != Shape.Count)
+        return fail("inconsistent input view");
+    }
+    unsigned InputCount = 0;
+    for (auto &Reg : live) {
+      auto Shape =
+          Views.count(Reg) ? Views.at(Reg) : IntegerShape{1, regWidth(Reg)};
+      for (unsigned K = 0; K < Shape.Count; ++K) {
+        auto Name = Shape.location(Reg, K);
+        if (old) {
+          ports.emplace(Name, inputs.size());
+          inputs.push_back(Shape.Width);
+        } else if (!ports.count(Name))
+          return fail("input identity");
+        ++InputCount;
+      }
+    }
+    if (ports.size() != InputCount)
+      return fail("input arity");
     A source, writes;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
@@ -294,7 +341,7 @@ struct Scalar {
           // Observations are indexed by slot, independent of local vreg IDs.
           for (unsigned j = 1; j < a.size(); j++) {
             auto id = obj(a[j]).getInteger("vreg");
-            if (!id || !values.count(*id))
+            if (!id || !values.count(*id) || Shapes.at(*id).Count != 1)
               return fail("virtual observation");
             if (j > 1)
               ret += ",";
@@ -341,14 +388,18 @@ struct Scalar {
                 return fail("overlapping output registers");
         } else if (slot || (reg != "W0" && reg != "X0"))
           return fail("AArch64 exit");
-        if (width[r] != regWidth(reg) || !values.count(r))
+        auto Shape = Shapes.at(r);
+        if (Shape.Width * Shape.Count != regWidth(reg) || !values.count(r))
           return fail("output type");
-        if (slot)
-          ret += ",";
-        ret += reg;
         writes.push_back(reg);
-        results.push_back(values.at(r));
-        source.push_back(A{i, "output", results.back()});
+        auto &Value = values.at(r);
+        for (unsigned K = 0; K < Shape.Count; ++K) {
+          if (!ret.empty())
+            ret += ",";
+          ret += Shape.location(reg, K);
+          results.push_back(Shape.Count == 1 ? Value : arr(arr(Value)[1])[K]);
+        }
+        source.push_back(A{i, "output", Value});
         continue;
       }
       if (!writes.empty())
@@ -369,11 +420,75 @@ struct Scalar {
                pairReg(str(obj(a[k]), "phys")) != bool(pointers.count(d))))
             return fail("pointer use");
       }
+      unsigned Count = Shapes.at(d).Count;
       V ref(nullptr);
-      if (split || merge) {
+      if (n.op == "G_BUILD_VECTOR" || n.op == "G_BUILD_VECTOR_TRUNC" ||
+          n.op == "G_SPLAT_VECTOR") {
+        bool Splat = n.op == "G_SPLAT_VECTOR";
+        if (Count == 1 || a.size() != (Splat ? 2 : Count + 1))
+          return fail("vector construction arity");
+        A Lanes;
+        for (unsigned K = 0; K < Count; ++K) {
+          auto Src = obj(a[Splat ? 1 : 1 + K]).getInteger("vreg");
+          if (!Src || !values.count(*Src) || Shapes.at(*Src).Count != 1 ||
+              width[*Src] < w ||
+              (n.op == "G_BUILD_VECTOR" && width[*Src] != w) ||
+              (n.op == "G_BUILD_VECTOR_TRUNC" && width[*Src] == w) ||
+              (!Splat && K && width[*Src] != width.at(num(x, "vreg"))))
+            return fail("vector element");
+          auto &Value = values.at(*Src);
+          Lanes.push_back(width[*Src] == w ? Value
+                                           : appendScalar(nodes, "G_TRUNC",
+                                                          A{w}, A{V(Value)}));
+        }
+        ref = A{"lanes", std::move(Lanes)};
+      } else if (n.op == "G_BITCAST") {
+        auto Src = x.getInteger("vreg");
+        if (a.size() != 2 || !Src || !values.count(*Src) ||
+            !StringRef(str(f, "layout")).starts_with("e-"))
+          return fail("bitcast operands or byte order");
+        auto Input = Shapes.at(*Src);
+        if (Count == 1 && Input.Count == 2 && w == 2 * Input.Width) {
+          // Low lane first. Packing is strict in both lanes.
+          ref = appendScalar(nodes, "G_MERGE_VALUES", A{w},
+                             arr(arr(values.at(*Src))[1]));
+        } else if (Count == 2 && Input.Count == 1 && Input.Width == 2 * w) {
+          auto Id = nodes.size();
+          nodes.push_back(
+              A{"G_UNMERGE_VALUES", A{w, w}, A{V(values.at(*Src))}});
+          ref = A{"lanes", A{A{"n", Id, 0}, A{"n", Id, 1}}};
+        } else
+          return fail("unsupported bitcast shape");
+      } else if (n.op == "G_EXTRACT_VECTOR_ELT") {
+        if (a.size() != 3 || Count != 1 || !x.get("vreg") ||
+            !obj(a[2]).get("vreg"))
+          return fail("extract operands");
+        unsigned Src = num(x, "vreg"), Index = num(obj(a[2]), "vreg");
+        auto Input = Shapes.at(Src);
+        if (!values.count(Src) || !values.count(Index) || Input.Count < 2 ||
+            Input.Width != w || Shapes.at(Index).Count != 1 ||
+            width[Index] != 32)
+          return fail("extract shape or index");
+        // VectorOp.extractSteps starts with poison for an invalid index.
+        auto Literal = [](unsigned Width, unsigned Value) -> V {
+          auto Bits = utohexstr(Value, true);
+          return A{"lit", Width,
+                   std::string((Width + 3) / 4 - Bits.size(), '0') + Bits};
+        };
+        ref = appendScalar(nodes, "G_SHL", A{w},
+                           A{Literal(w, 0), Literal(32, w)});
+        auto &Lanes = arr(arr(values.at(Src))[1]);
+        for (unsigned K = Input.Count; K--;) {
+          auto Match = appendScalar(nodes, "G_ICMP:eq", A{1},
+                                    A{values.at(Index), Literal(32, K)});
+          ref = appendScalar(nodes, "G_SELECT", A{w}, A{Match, Lanes[K], ref});
+        }
+      } else if (split || merge) {
         if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
           return fail("word operands");
         unsigned lo = num(x, "vreg"), hi = num(obj(a[2]), "vreg");
+        if (Count != 1 || Shapes.at(lo).Count != 1 || Shapes.at(hi).Count != 1)
+          return fail("vector word operands");
         ref = A{"n", nodes.size(), 0};
         if (split) {
           if (width[lo] != w || width[hi] != 2 * w || !values.count(hi) ||
@@ -389,10 +504,15 @@ struct Scalar {
         }
       } else if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
         auto r = str(x, "phys");
-        if (!ports.count(r) || integer(inputs[ports.at(r)]) != w)
-          return fail("unbound input");
-        ref = A{"in", ports.at(r), w};
-      } else if (n.constant && a.size() == 2 && x.get("bits") &&
+        A Lanes;
+        for (unsigned K = 0; K < Count; ++K) {
+          auto Name = Shapes.at(d).location(r, K);
+          if (!ports.count(Name) || integer(inputs[ports.at(Name)]) != w)
+            return fail("unbound input");
+          Lanes.push_back(A{"in", ports.at(Name), w});
+        }
+        ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
+      } else if (Count == 1 && n.constant && a.size() == 2 && x.get("bits") &&
                  num(x, "kind") == 2 && num(x, "width") == w) {
         auto bits = str(x, "bits");
         if (bits.empty() || bits.size() > (w + 3) / 4 ||
@@ -436,7 +556,10 @@ struct Scalar {
                                                 : 3) ||
             (compare && w != 1))
           return fail("unsupported " + n.op);
-        A args;
+        if (Count > 1 && (extract || Median || isAssertion(n.op) ||
+                          n.op == "G_PEXT" || n.op == "G_PDEP"))
+          return fail("scalar-only operation");
+        SmallVector<A, 4> Arguments(Count);
         unsigned firstWidth = 0;
         for (unsigned k = compare ? 2 : 1; k < a.size() - unsigned(inreg);
              k++) {
@@ -447,6 +570,9 @@ struct Scalar {
           if ((n.op == "G_ASSERT_SEXT" || n.op == "G_ASSERT_ZEXT") &&
               Banks.count(d) && Banks.at(d) != Banks[r])
             return fail("assertion bank");
+          unsigned N = Shapes.at(r).Count;
+          if (N != Count && !(select && k == 1 && N == 1))
+            return fail("inconsistent lane counts");
           if (!firstWidth)
             firstWidth = width[r];
           if (!values.count(r) ||
@@ -458,8 +584,11 @@ struct Scalar {
                 : (shift && k == 2) || (funnel && k == 3) ? width[r] > 0
                                                           : width[r] == w))
             return fail("width or use");
-          args.push_back(values.at(r));
+          auto &Value = values.at(r);
+          for (unsigned K = 0; K < Count; ++K)
+            Arguments[K].push_back(N == 1 ? Value : arr(arr(Value)[1])[K]);
         }
+        auto &args = Arguments.front();
         if (extract) {
           // The pin gives no result outside this range. Do not assume
           // that a dynamic field is in bounds, even for a dead result.
@@ -475,7 +604,10 @@ struct Scalar {
         }
         if (Div)
           recordDivision(old, n.op, w, args);
-        ref = copy ? args[0] : appendScalar(nodes, op, A{w}, args);
+        A Lanes;
+        for (auto &Args : Arguments)
+          Lanes.push_back(copy ? Args[0] : appendScalar(nodes, op, A{w}, Args));
+        ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       }
       values.emplace(d, ref);
       if (split)
@@ -636,7 +768,16 @@ V bindGMIR(const Pair &p, const O &analysis) {
   for (auto &side : s.origins)
     for (auto &record : *side.getAsArray()) {
       auto &ref = (*record.getAsArray())[2];
-      if (ref.getAsArray() && arr(ref)[0] == "n") {
+      if (ref.getAsArray() && arr(ref)[0] == "lanes") {
+        for (auto &Lane : *(*ref.getAsArray())[1].getAsArray()) {
+          if (arr(Lane)[0] != "n")
+            continue;
+          auto It = encoder.seen.find(integer(arr(Lane)[1]));
+          Lane = It == encoder.seen.end()
+                     ? V(A{"unobserved", arr(record)[0], 0})
+                     : V(A{"n", arr(It->second)[1], arr(Lane)[2]});
+        }
+      } else if (ref.getAsArray() && arr(ref)[0] == "n") {
         auto id = integer(arr(ref)[1]);
         if (!encoder.seen.count(id)) {
           // A dead result can still trap. Keep the instruction in the
@@ -652,8 +793,13 @@ V bindGMIR(const Pair &p, const O &analysis) {
       }
     }
   A programs{program(old, s.ports, left), program(now, s.ports, right)};
+  for (auto &P : programs)
+    if (array(obj(P), "insts").size() >= (1u << 20))
+      return budget("program register limit");
   V slice = nullptr;
   if (array(obj(dag), "nodes").size() > 64) {
+    if (s.Vector)
+      return budget("vector DAG limit");
     if (x.size() > 1)
       return gap("multi-output composition limit");
     for (auto *g : {&old, &now})
@@ -669,9 +815,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return budget("local DAG limit");
   }
   O Result{{"kind", "Rule"},
-           {"profile", epilog ? "amdgpu-scalar-epilog/v2"
-                       : gpu  ? "amdgpu-scalar/v2"
-                              : "aarch64-scalar-ssa/v1"},
+           {"profile", s.Vector ? "amdgpu-fixed-vector/v1"
+                       : epilog ? "amdgpu-scalar-epilog/v2"
+                       : gpu    ? "amdgpu-scalar/v2"
+                                : "aarch64-scalar-ssa/v1"},
            {"direction", "new_refines_old"},
            {"entry", std::move(inputs)},
            {"exit", left},

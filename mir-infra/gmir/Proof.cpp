@@ -170,6 +170,10 @@ void emitValid(raw_ostream &s, const O &dag) {
         Nat.reduceLT, Nat.reduceAdd, Nat.reduceSub, ite_true, ite_false]
       exact Refines.refl _
 )";
+  // Unchanged outputs can contain a select with poison alternatives.
+  // Close them before reducing Refines to cases on individual bits.
+  if (array(dag, "outputs").size() > 1)
+    s << "  all_goals try exact Refines.refl _\n";
   s << "  all_goals ";
   for (unsigned i = 0; i < inputs.size(); ++i)
     s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i

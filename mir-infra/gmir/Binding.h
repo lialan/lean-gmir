@@ -1,6 +1,11 @@
 #pragma once
 #include "Graph.h"
 namespace mir {
+struct IntegerShape {
+  unsigned Count = 1, Width = 0;
+  std::string location(StringRef Reg, unsigned Lane) const;
+};
+IntegerShape integerShape(StringRef Type);
 inline bool isDivision(StringRef Op) {
   return Op == "G_UDIV" || Op == "G_UREM" || Op == "G_SDIV" || Op == "G_SREM";
 }
