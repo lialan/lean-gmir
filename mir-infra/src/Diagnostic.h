@@ -36,8 +36,7 @@ public:
                         unsigned DefOperand);
   size_t locateMismatch(StringRef Expected, StringRef Actual,
                         StringRef ActualKey);
-  static void checkOldValue(const V &Expected, const V &Actual,
-                            StringRef Reason);
+  static void locateValue(const A &Path, const V *Expected, const V *Actual);
   static void checkDigest(StringRef Expected, StringRef Actual,
                           StringRef Reason);
   static void locateJSON(StringRef Input, size_t Offset);

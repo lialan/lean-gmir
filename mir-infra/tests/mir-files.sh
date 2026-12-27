@@ -2,8 +2,8 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--all|--legalizer|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--all|--legalizer|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--legalizer|--regbank|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--legalizer|--regbank|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
@@ -86,6 +86,19 @@ check_pair() {
     done
     check_output
     case "$file" in
+      Generic/ret42)
+        if test "$stage" = reg-bank-select; then
+          # Reversing this change drops a whole field including its lines.
+          PATH=/missing "$bin/mir" diff-mir after.mir before.mir >reverse.json
+          PATH=/missing "$bin/mir-check" check-mir after.mir reverse.json before.mir
+          sed 's/regBankSelected: true/regBankSelected: lost/' reverse.json >wrong.json
+          expect_diagnostic "$bin/mir-check" apply-mir after.mir wrong.json
+          jq -e '.code == "INVALID_DELTA" and .op == "drop" and
+                 .path == ["functions","main","regBankSelected"] and
+                 .valuePath == .path + [0] and
+                 .valueOffset == ("regBankSelected: " | length) and
+                 [.expectedByte,.actualByte] == ("lt" | explode)' location >/dev/null
+        fi ;;
       Generic/BasicInstrs)
         if test "$stage" = legalizer; then
           # A single damaged opcode in the delta must identify the old line.
@@ -191,14 +204,24 @@ check_output() {
       all(.edits[]; .op == "replace" and (.old | endswith(" false\n")) and
                     (.new | endswith(" true\n")))
     ' delta.json >/dev/null
-  elif test "$suite" = --legalizer; then
-    # Require an actual legalization transition and an instruction edit.
-    jq -e --argjson functions "$(grep -c '^name:' before.mir)" '
-      [.edits[] | select(.path[2] == "legalized" and .op == "replace" and
-                         (.old | endswith(" false\n")) and (.new | endswith(" true\n")))]
-      | length == $functions and $functions > 0
+  elif test "$suite" = --legalizer || test "$suite" = --regbank; then
+    # Simplified MIR omits false flags. Register bank selection must add
+    # the field and change the class of a previously unassigned register.
+    jq -e --arg stage "$stage" --argjson functions "$(grep -c '^name:' before.mir)" '
+      def transition:
+        if $stage == "legalizer" then
+          .path[2] == "legalized" and .op == "replace" and
+          (.old | endswith(" false\n")) and (.new | endswith(" true\n"))
+        else
+          .path[2] == "regBankSelected" and .op == "insert" and
+          .new == ["regBankSelected: true\n"]
+        end;
+      $functions > 0 and ([.edits[] | select(transition)] | length == $functions) and
+      ($stage == "legalizer" or any(.edits[];
+        .path[2] == "registers" and .op == "replace" and
+        (.old | contains("class: _")) and (.new | contains("class: _") | not)))
     ' delta.json >/dev/null || {
-      echo "missing legalized flag transition in $file" >&2
+      echo "missing $stage transition in $file" >&2
       exit 1
     }
     inventory
@@ -226,7 +249,7 @@ check_output() {
   fi
 }
 
-if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ]; then
+if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ] || [ "$suite" = --regbank ]; then
   # Only count instructions carried by actual body edits. The embedded IR
   # and instructions common to both sides must not inflate coverage.
   inventory() {
@@ -240,9 +263,12 @@ if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ]; then
   done <"$scripts/mir-${suite#--}.txt"
   finish_batch
   test "$errors" = 0
-  if [ "$suite" = --legalizer ]; then
-    test "$count" = 126
-    echo "Reconstructed $count LLVM MIR pairs with generic instruction edits during legalization"
+  if [ "$suite" != --opcodes ]; then
+    case "$suite" in
+      --legalizer) test "$count" = 126 ;;
+      --regbank) test "$count" = 30 ;;
+    esac
+    echo "Reconstructed $count LLVM MIR pairs with generic instruction edits (${suite#--})"
     exit 0
   fi
   sed -nE 's/^HANDLE_TARGET_OPCODE\((G_[A-Z0-9_]+)\)$/\1/p' \

@@ -1,47 +1,66 @@
 #include "Diagnostic.h"
 #include "Infra.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 namespace mir {
-// Stable coordinates: visit common indices first, drop tails in descending
-// order.
-static void walk(A &edits, A &path, const V *a, const V *b) {
-  if (a && b && *a == *b)
+// Use the same stable coordinates for edit generation and for locating the
+// first mismatch in a rejected subtree. Drop array tails in descending order.
+static void
+walk(A &Path, const V *Old, const V *New,
+     function_ref<void(const A &, const V *, const V *)> Difference) {
+  if (Old && New && *Old == *New)
     return;
-  auto visit = [&](V key, const V *x, const V *y) {
-    path.push_back(std::move(key));
-    walk(edits, path, x, y);
-    path.pop_back();
+  auto Visit = [&](V Key, const V *Left, const V *Right) {
+    Path.push_back(std::move(Key));
+    walk(Path, Left, Right, Difference);
+    Path.pop_back();
   };
-  if (a && b && a->getAsObject() && b->getAsObject()) {
-    std::set<std::string> keys;
-    for (auto &p : obj(*a))
-      keys.insert(StringRef(p.first).str());
-    for (auto &p : obj(*b))
-      keys.insert(StringRef(p.first).str());
-    for (auto &k : keys)
-      visit(k, obj(*a).get(k), obj(*b).get(k));
-  } else if (a && b && a->getAsArray() && b->getAsArray()) {
-    auto &x = arr(*a), &y = arr(*b);
-    for (unsigned i = 0; i < std::min(x.size(), y.size()); i++)
-      visit(i, &x[i], &y[i]);
-    for (unsigned i = x.size(); i > y.size(); i--)
-      visit(i - 1, &x[i - 1], nullptr);
-    for (unsigned i = x.size(); i < y.size(); i++)
-      visit(i, nullptr, &y[i]);
+  if (Old && New && Old->getAsObject() && New->getAsObject()) {
+    std::set<std::string> Keys;
+    for (const auto &Entry : obj(*Old))
+      Keys.insert(StringRef(Entry.first).str());
+    for (const auto &Entry : obj(*New))
+      Keys.insert(StringRef(Entry.first).str());
+    for (const auto &Key : Keys)
+      Visit(Key, obj(*Old).get(Key), obj(*New).get(Key));
+  } else if (Old && New && Old->getAsArray() && New->getAsArray()) {
+    const A &Left = arr(*Old), &Right = arr(*New);
+    for (size_t I = 0; I < std::min(Left.size(), Right.size()); ++I)
+      Visit(I, &Left[I], &Right[I]);
+    for (size_t I = Left.size(); I > Right.size(); --I)
+      Visit(I - 1, &Left[I - 1], nullptr);
+    for (size_t I = Left.size(); I < Right.size(); ++I)
+      Visit(I, nullptr, &Right[I]);
   } else {
-    O edit{{"path", A(path)}, {"op", !a ? "insert" : !b ? "drop" : "replace"}};
-    if (a)
-      edit["old"] = *a;
-    if (b)
-      edit["new"] = *b;
-    edits.push_back(std::move(edit));
+    Difference(Path, Old, New);
   }
 }
+
 static A collectEdits(const V &Old, const V &New) {
   A Edits, Path;
-  walk(Edits, Path, &Old, &New);
+  walk(Path, &Old, &New, [&](const A &Location, const V *Left, const V *Right) {
+    O Edit{{"path", A(Location)},
+           {"op", !Left    ? "insert"
+                  : !Right ? "drop"
+                           : "replace"}};
+    if (Left)
+      Edit["old"] = *Left;
+    if (Right)
+      Edit["new"] = *Right;
+    Edits.push_back(std::move(Edit));
+  });
   return Edits;
 }
+
+void requireEqual(const V &Expected, const V &Actual, StringRef Reason) {
+  A Path;
+  walk(Path, &Expected, &Actual,
+       [&](const A &Location, const V *Left, const V *Right) {
+         Diagnostic::locateValue(Location, Left, Right);
+         require(false, Reason);
+       });
+}
+
 V delta(const V &a, const V &b) {
   return O{{"format", "MachineDiff/v1"},
            {"before", sha(bytes(a))},
@@ -87,9 +106,8 @@ V applyDelta(const V &a, const V &deltaDoc) {
       if (Op == "insert")
         require(!Object->get(*Name), "overwrite");
       else
-        Diagnostic::checkOldValue(field(Operation, "old"),
-                                  field(*Object, *Name),
-                                  "unexpected old value");
+        requireEqual(field(Operation, "old"), field(*Object, *Name),
+                     "unexpected old value");
       if (Op == "drop")
         Object->erase(*Name);
       else
@@ -103,8 +121,8 @@ V applyDelta(const V &a, const V &deltaDoc) {
         Array->push_back(field(Operation, "new"));
       } else {
         require(I < Array->size(), "array index out of range");
-        Diagnostic::checkOldValue(field(Operation, "old"), (*Array)[I],
-                                  "unexpected array value");
+        requireEqual(field(Operation, "old"), (*Array)[I],
+                     "unexpected array value");
         if (Op == "drop") {
           require(I + 1 == Array->size(), "non-tail drop");
           Array->pop_back();

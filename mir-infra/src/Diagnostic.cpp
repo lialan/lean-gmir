@@ -51,18 +51,26 @@ size_t Diagnostic::locateMismatch(StringRef Expected, StringRef Actual,
   return Want - Expected.begin();
 }
 
-void Diagnostic::checkOldValue(const V &Expected, const V &Actual,
-                               StringRef Reason) {
-  if (Expected == Actual)
+void Diagnostic::locateValue(const A &Path, const V *Expected,
+                             const V *Actual) {
+  if (!Current)
     return;
-  // MIR lines are decoded strings. Their byte positions are independent
-  // of JSON escaping and of the number of preceding edits.
-  auto Want = Expected.getAsString();
-  auto Got = Actual.getAsString();
-  if (Current && Want && Got)
-    Current->Fields["valueOffset"] =
-        Current->locateMismatch(*Want, *Got, "actualByte");
-  require(false, Reason);
+  // Retain the operation's path when it drops an entire field or function.
+  auto &Record = Current->Fields;
+  if (!Current->ActiveEdit) {
+    Record["path"] = A(Path);
+  } else if (!Path.empty()) {
+    A FullPath(array(obj(*Current->ActiveEdit), "path"));
+    for (const auto &Key : Path)
+      FullPath.push_back(Key);
+    Record["valuePath"] = std::move(FullPath);
+  }
+  if (!Expected || !Actual)
+    return;
+  auto Want = Expected->getAsString();
+  auto Got = Actual->getAsString();
+  if (Want && Got)
+    Record["valueOffset"] = Current->locateMismatch(*Want, *Got, "actualByte");
 }
 
 void Diagnostic::checkDigest(StringRef Expected, StringRef Actual,
@@ -122,6 +130,8 @@ void Diagnostic::emit(StringRef Reason) const {
           Record[Key] = *Value;
     }
   }
+  if (auto *ValuePath = Fields.getArray("valuePath"))
+    Path = ValuePath;
   if (Path && Path->size() >= 2 && (*Path)[0].getAsString() == "functions") {
     if (auto Name = (*Path)[1].getAsString())
       Record["function"] = Name->str();
@@ -158,10 +168,12 @@ void Diagnostic::emit(StringRef Reason) const {
   if (auto Index = Record.getInteger("edit"))
     Out << " edit #" << *Index;
   if (auto Offset = Record.getInteger("valueOffset"))
-    Out << " old value byte " << *Offset << " (expected "
+    Out << " value byte " << *Offset << " (expected "
         << *Record.get("expectedByte") << ", got " << *Record.get("actualByte")
         << ')';
-  const auto *Location = Record.get("path");
+  const auto *Location = Record.get("valuePath");
+  if (!Location)
+    Location = Record.get("path");
   if (Location)
     Out << ' ' << *Location;
   if (auto *Rebuilt = Record.get("rebuiltPath"))

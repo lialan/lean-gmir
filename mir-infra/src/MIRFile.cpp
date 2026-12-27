@@ -247,15 +247,9 @@ std::string renderMIRFile(const V &Endpoint, StringRef File) {
                  Text.append(Part);
                });
   V Parsed = readMIRFile(Text, File, "rebuilt");
-  if (Parsed != Endpoint) {
-    Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
-    Context.Fields["side"] = "rebuilt";
-    // Reuse the canonical walk to identify the first inconsistent field.
-    V Difference = delta(Endpoint, Parsed);
-    const auto &First = array(obj(Difference), "edits").front();
-    Context.Fields["path"] = field(obj(First), "path");
-    require(false, "inconsistent MIR file layout");
-  }
+  Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
+  Context.Fields["side"] = "rebuilt";
+  requireEqual(Endpoint, Parsed, "inconsistent MIR file layout");
   return Text;
 }
 

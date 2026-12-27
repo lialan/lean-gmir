@@ -142,7 +142,10 @@ and `path` identifies the field when the function is known. For example,
 an unclosed register list can trigger an error at the next key, `liveins`.
 The record retains that token's location and points back to `registers`.
 Edit failures include the zero-based edit index and the operation and path
-when available. For a mismatched string, `valueOffset` indexes the first
+when available. When a whole function or field is dropped, `path` still
+identifies the edit and `valuePath` locates the first differing subitem
+in canonical edit order, including missing or extra lines.
+For a mismatched string, `valueOffset` indexes the first
 differing byte in the decoded old value. `expectedByte` comes from the
 delta and `actualByte` from the value at the edit path. Either can be
 `null` at the end of the string.
@@ -167,6 +170,7 @@ and gives both standalone tools an empty executable search path.
 sh mir-infra/tests/mir-files.sh             # 30 pairs across six targets
 sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
 sh mir-infra/tests/mir-files.sh --legalizer # Generic .ll instruction changes
+sh mir-infra/tests/mir-files.sh --regbank   # simplified register bank selection
 sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
 ```
 
@@ -186,6 +190,12 @@ It checks 126 pairs across AArch64, X86, ARM and RISC-V. Each pair must
 change at least one generic instruction in the body edits and switch
 `legalized` from false to true for every machine function. Inputs with
 only flag changes are excluded from this suite.
+
+The register bank suite covers 30 more Generic inputs on AArch64 and ARM.
+With `-simplify-mir`, it checks that each function gains a
+`regBankSelected` field and each pair changes both a register class and
+a generic instruction. A reverse delta for `ret42.ll` checks field removal
+and the diagnostic for a damaged line in the removed field.
 
 The opcode suite counts 282 of the
 283 pinned generic opcodes in edits across 54 LLVM IR inputs. It checks

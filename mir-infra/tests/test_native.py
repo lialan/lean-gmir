@@ -1942,6 +1942,36 @@ body: |
                 self.assertEqual(error["expectedByte"], a[i] if i < len(a) else None)
                 self.assertEqual(error["actualByte"], b[i] if i < len(b) else None)
 
+    def test_mir_file_dropped_function(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        new.write_text(fixture(OLD).split("---\nname:")[0])
+        data = run("mir", "diff-mir", old, new)
+        for change in ("line", "missing", "extra"):
+            with self.subTest(change=change):
+                doc = json.loads(data)
+                edit = doc["edits"][0]
+                self.assertEqual(edit["path"], ["functions", "test"])
+                body = edit["old"]["body"]
+                index = len(body)
+                if change == "line":
+                    index = 5
+                    body[index] = body[index].replace("G_ADD", "G_SUB")
+                elif change == "missing":
+                    body.pop()
+                    index -= 1
+                else:
+                    body.append("extra")
+                delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                error = self.diagnostic("mir-check", "apply-mir", old, delta)
+                self.assertEqual((error["path"], error["op"]), (edit["path"], "drop"))
+                self.assertEqual(error["valuePath"], edit["path"] + ["body", index])
+                self.assertEqual(error["field"], "body")
+                if change == "line":
+                    self.assertEqual(error["valueOffset"], body[index].index("SUB"))
+                else:
+                    self.assertNotIn("valueOffset", error)
+
     def test_mir_file_delta(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))

@@ -42,6 +42,7 @@ struct Run {
 };
 Run decode(StringRef file);
 Run supplied(StringRef left, StringRef right);
+void requireEqual(const V &Expected, const V &Actual, StringRef Reason);
 V delta(const V &a, const V &b);
 V applyDelta(const V &a, const V &d);
 struct SearchOptions {
