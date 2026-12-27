@@ -4,6 +4,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <algorithm>
+#include <optional>
 namespace mir {
 // Use the same stable coordinates for edit generation and for locating the
 // first mismatch in a rejected subtree. Drop array tails in descending order.
@@ -208,7 +209,17 @@ V applyDelta(const V &a, const V &deltaDoc) {
                           /*Rebuilt=*/false);
   const A &Edits = array(Doc, "edits");
   auto After = str(Doc, "after");
-  require(Doc.size() == 4, "unexpected delta field");
+  if (Doc.size() != 4) {
+    // Report the first extra key in canonical order, independent of hashing.
+    std::optional<StringRef> Extra;
+    for (const auto &Entry : Doc) {
+      StringRef Key = Entry.first;
+      if (Key != "format" && Key != "before" && Key != "after" &&
+          Key != "edits" && (!Extra || Key < *Extra))
+        Extra = Key;
+    }
+    Diagnostic::rejectDelta("unexpected delta field", A{*Extra});
+  }
   V result = a;
   for (const auto &[Index, Edit] : llvm::enumerate(Edits)) {
     Diagnostic::locateEdit(Index, Edit);
@@ -266,9 +277,26 @@ V applyDelta(const V &a, const V &deltaDoc) {
     if (Index < Canonical.size() && bytes(Canonical[Index]) == bytes(Edit))
       continue;
     Diagnostic::locateEdit(Index, Edit);
-    require(false, "noncanonical delta");
+    A Path{"edits", Index};
+    if (Index >= Canonical.size())
+      Diagnostic::rejectDelta("noncanonical delta", Path);
+    const auto &Expected = obj(Canonical[Index]);
+    // A reordered edit usually changes both the path and the payload.
+    // Identify the path first so a correct payload is not blamed.
+    const V *Left = &Canonical[Index], *Right = &Edit;
+    if (field(Expected, "path") != field(obj(Edit), "path")) {
+      Path.push_back("path");
+      Left = Expected.get("path");
+      Right = obj(Edit).get("path");
+    }
+    walk(Path, Left, Right, [&](const A &Location, const V *, const V *) {
+      Diagnostic::rejectDelta("noncanonical delta", Location, &Expected);
+    });
+    Diagnostic::rejectDelta("noncanonical delta", Path, &Expected);
   }
-  require(Edits.size() == Canonical.size(), "incomplete delta");
+  if (Edits.size() < Canonical.size())
+    Diagnostic::rejectDelta("incomplete delta", A{"edits", Edits.size()},
+                            &obj(Canonical[Edits.size()]));
   return result;
 }
 } // namespace mir

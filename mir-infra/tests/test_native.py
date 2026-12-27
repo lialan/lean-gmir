@@ -2221,6 +2221,10 @@ body: |
                 self.assertNotIn("oldOffset", error)
             else:
                 self.assertEqual(error["reason"], "noncanonical delta")
+                self.assertEqual(error["expectedPath"], json.loads(data)["edits"][0]["path"])
+                self.assertEqual(error["expectedOp"], "replace")
+                self.assertEqual(error["deltaPath"], ["edits", 0, "path", 3] if change == "reorder"
+                                 else ["edits", 0, "new"])
         doc = json.loads(data)
         doc["edits"].pop()
         delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
@@ -2238,11 +2242,21 @@ body: |
         error = self.diagnostic("mir-check", "check-mir", old, delta, new)
         self.assertEqual(error["reason"], "noncanonical delta")
         self.assertEqual(error["edit"], 0)
+        self.assertEqual(error["deltaPath"], ["edits", 0, "extra"])
+        doc = json.loads(data)
+        last = doc["edits"][-1]
+        doc["edits"].append(dict(last, old=last["new"]))
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "apply-mir", old, delta)
+        self.assertEqual(error["deltaPath"], ["edits", len(doc["edits"]) - 1])
+        self.assertNotIn("expectedPath", error)
+        self.assertNotIn("expectedOp", error)
         doc = json.loads(data)
         doc["extra"] = True
         delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
         error = self.diagnostic("mir-check", "apply-mir", old, delta)
         self.assertEqual(error["reason"], "unexpected delta field")
+        self.assertEqual(error["deltaPath"], ["extra"])
 
     def test_report_delta(self):
         source = REAL / "i8.run"

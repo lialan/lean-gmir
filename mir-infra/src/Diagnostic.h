@@ -47,6 +47,8 @@ public:
   static void locateJSON(StringRef Input, size_t Offset);
   static void checkPath(bool Valid, size_t PathIndex, const V &Parent,
                         StringRef Reason);
+  static void rejectDelta(StringRef Reason, const A &Path,
+                          const O *Expected = nullptr);
   static void locateEdit(unsigned Index, const V &Edit);
   static void clearEdit();
   static void reportError(StringRef Reason);

@@ -156,6 +156,14 @@ check_pair() {
           jq -e '.reason == "missing parent" and .edit == 0 and
                  .path == ["functions","main","bdy",1] and .pathIndex == 2 and
                  (has("arraySize") | not)' location >/dev/null
+          # Moving the register replacement before independent body edits
+          # preserves the result but violates canonical edit order.
+          jq -cS '.edits |= (.[4:5] + .[0:4] + .[5:])' delta.json >wrong.json
+          expect_diagnostic "$bin/mir-check" apply-mir before.mir wrong.json
+          jq -e '.reason == "noncanonical delta" and .edit == 0 and
+                 .op == "replace" and .path == ["functions","main","registers",0] and
+                 .expectedOp == "insert" and .expectedPath == ["functions","main","body",1] and
+                 .deltaPath == ["edits",0,"path",2]' location >/dev/null
           # Skipping one insertion leaves a gap before the next body line.
           jq -cS 'del(.edits[1])' delta.json >wrong.json
           expect_diagnostic "$bin/mir-check" apply-mir before.mir wrong.json
@@ -203,7 +211,13 @@ check_pair() {
           ' delta.json >/dev/null
           check_file_location old wrong.mir G_UREM UREM
         fi ;;
-      SPIRV/debug-info/debug-value-postlegalizer-order)
+      ../DebugInfo/AArch64/fake-use-global-isel)
+        grep -q ' FAKE_USE %0(i32), debug-location !' rebuilt.mir ;;
+      ../DebugInfo/AArch64/pr40709)
+        grep -q ' DBG_VALUE %0(p0), 0, !' rebuilt.mir ;;
+      ../DebugInfo/X86/debug_value_list_selectiondag)
+        "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefixes=CHECK,GLOBAL <rebuilt.mir ;;
+      ../DebugInfo/X86/dont-drop-dbg-assigns-in-isels|SPIRV/debug-info/debug-value-postlegalizer-order)
         "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir ;;
       SPIRV/passes/translate-aggregate-uaddo)
         # -print-after annotates operands differently from serialized MIR.
@@ -663,7 +677,14 @@ elif [ "$suite" != --outside ] && [ -z "$stopped" ]; then
   check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
   check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
   check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
-  check_pair ir-translator Generic/allow-check -mtriple=aarch64 -O3 -fast-isel=0
+  for level in -O0 -O3; do
+    check_pair ir-translator Generic/allow-check -mtriple=aarch64 "$level" -fast-isel=0
+  done
+  check_pair ir-translator ../DebugInfo/AArch64/fake-use-global-isel -O2 -mtriple=aarch64--linux-gnu
+  check_pair ir-translator ../DebugInfo/AArch64/pr40709 -mtriple=aarch64-linux-gnu
+  check_pair ir-translator ../DebugInfo/X86/debug_value_list_selectiondag \
+    -start-after=codegenprepare -experimental-debug-variable-locations=false
+  check_pair ir-translator ../DebugInfo/X86/dont-drop-dbg-assigns-in-isels -start-after=codegenprepare
   check_pair ir-translator AArch64/GlobalISel/arm64-irtranslator-switch -mtriple=aarch64 \
     -aarch64-min-jump-table-entries=4 -O0 -aarch64-enable-atomic-cfg-tidy=0 -simplify-mir
   check_pair ir-translator AArch64/GlobalISel/irtranslator-debug-instr-metadata -mtriple=aarch64 -simplify-mir
@@ -690,7 +711,7 @@ elif [ "$suite" != --outside ] && [ -z "$stopped" ]; then
   check_pair ir-translator AArch64/GlobalISel/fallback-nofastisel -mtriple=aarch64_be-- -O0
   expected_failed="foo bar"
   check_pair ir-translator AArch64/GlobalISel/no-neon-no-fp -verify-machineinstrs
-  expected_count=30
+  expected_count=35
   expected_failures=2
   expected_empty=0
 fi

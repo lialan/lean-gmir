@@ -93,6 +93,18 @@ void Diagnostic::locateJSON(StringRef Input, size_t Offset) {
       Last == StringRef::npos ? Prefix.size() + 1 : Prefix.size() - Last;
 }
 
+void Diagnostic::rejectDelta(StringRef Reason, const A &Path,
+                             const O *Expected) {
+  if (Current) {
+    Current->Fields["deltaPath"] = A(Path);
+    if (Expected) {
+      Current->Fields["expectedPath"] = field(*Expected, "path");
+      Current->Fields["expectedOp"] = field(*Expected, "op");
+    }
+  }
+  require(false, Reason);
+}
+
 void Diagnostic::locateEdit(unsigned Index, const V &Edit) {
   if (!Current)
     return;
@@ -187,6 +199,10 @@ void Diagnostic::emit(StringRef Reason) const {
     Location = Record.get("path");
   if (Location)
     Out << ' ' << *Location;
+  if (auto *DeltaPath = Record.get("deltaPath"))
+    Out << " in delta at " << *DeltaPath;
+  if (auto *Expected = Record.get("expectedPath"))
+    Out << " expected " << str(Record, "expectedOp") << " at " << *Expected;
   if (auto *Missing = Record.get("missingOldPath"))
     Out << " missing in old file at " << *Missing;
   if (auto Index = Record.getInteger("pathIndex"))

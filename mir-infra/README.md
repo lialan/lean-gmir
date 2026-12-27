@@ -143,6 +143,11 @@ an unclosed register list can trigger an error at the next key, `liveins`.
 The record retains that token's location and points back to `registers`.
 Edit failures include the zero-based edit index and the operation and path
 when available.
+For a noncanonical edit, `deltaPath` identifies the discrepancy in the
+delta itself. When an edit belongs at that index, `expectedOp` and
+`expectedPath` describe it. A reordered edit reports the first differing
+part of the path before comparing its payload. An extra top-level key
+also has a `deltaPath`.
 For a missing key, an invalid index or an incompatible parent,
 `pathIndex` identifies the first failing component, starting at zero.
 If the parent is an array, `arraySize` gives its length at that edit.
@@ -196,13 +201,19 @@ The script runs up to 25 pairs at a time, reports failures in input order
 and gives both standalone tools an empty executable search path.
 
 ```sh
-sh mir-infra/tests/mir-files.sh             # 30 pairs across six targets
+sh mir-infra/tests/mir-files.sh             # 35 pairs across six targets
 sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
 sh mir-infra/tests/mir-files.sh --passes    # combined post-translation suite
 sh mir-infra/tests/mir-files.sh --legalizer # just the Legalizer subset
 sh mir-infra/tests/mir-files.sh --regbank   # just the register bank subset
 sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
 ```
+
+The default suite covers both GlobalISel optimization levels from
+`Generic/allow-check.ll` and four additional GlobalISel inputs under
+`DebugInfo`. It checks the X86 debug values with upstream FileCheck
+directives at IRTranslator and the AArch64 formal parameter and fake
+use in rebuilt MIR. These checks do not cover object file DWARF.
 
 The default suite includes two AArch64 pairs where only `failedISel`
 changes. It checks the flag edits for all three affected functions and
