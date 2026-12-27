@@ -474,6 +474,71 @@ body: |
                 self.assertIn([phi, 3, producer, 0, ""], a[side]["dependencies"])
         self.assertEqual(a["regions"], [{"old": [12], "new": [12, 13], "ports": [0]}])
 
+    def test_phi_legalization(self):
+        source = REAL / "legal-phi.run"
+        report = self.root / "report"
+        data = run("mir", "analyze", source)
+        self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+        report.write_bytes(data)
+        run("mir-check", "check", source, report)
+        rows = {p["fn"]: p["analysis"] for p in json.loads(data)["pairs"]}
+        self.assertEqual(len(rows), 16)
+        for fn, a in rows.items():
+            self.assertFalse(a["gaps"], fn)
+            for side in ("old", "new"):
+                for gap in a[side]["gaps"]:
+                    kind = {"opaque": "choice", "effect": "effect-state-and-order"}[gap["kind"]]
+                    self.assertIn([side, gap["node"], kind], a["obligations"], fn)
+        self.assertEqual(rows["legalize_phi"]["old"]["owner"][13], "unused")
+        loop = rows["legalize_phi_loop"]
+        self.assertEqual(loop["regions"], [{"old": [3, 4, 5, 6, 8],
+                                            "new": [2, 3, 5, 7, 8, 9, 12], "ports": [0, 1]}])
+        self.assertEqual([p["consumers"] for p in loop["ports"]], [[7, 10], [9, 13]])
+        self.assertIn({"class": "branch-guard", "port": 0, "old": ["i1", None, None],
+                       "new": ["i32", None, None]}, loop["obligations"])
+        self.assertIn(["new", 3, "choice"], loop["obligations"])
+        self.assertIn({"class": "phi-transfer", "side": "new", "mi": 2, "bb": 1,
+                       "incoming": [[0, 1, 1, 0], [1, 3, 9, 0]]}, loop["obligations"])
+        cycle = rows["legalize_phi_cycle"]
+        for side in ("old", "new"):
+            self.assertIn({"class": "phi-transfer", "side": side, "mi": 2, "bb": 1,
+                           "incoming": [[0, 1, 1, 0], [1, 3, 2, 0]]}, cycle["obligations"])
+        split = rows["v4s64"]["obligations"]
+        for side, loads in (("old", [3, 6]), ("new", [2, 5, 11, 14])):
+            for load in loads:
+                self.assertIn([side, load, "effect-state-and-order"], split)
+        self.assertIn(["old", 2, "choice"], split)
+        self.assertIn(["new", 6, "choice"], split)
+
+        for change in ("width", "edge", "producer", "choice"):
+            doc = json.loads(data)
+            obligations = next(p["analysis"]["obligations"] for p in doc["pairs"]
+                               if p["fn"] == "legalize_phi_loop")
+            if change == "width":
+                obligations[0]["new"][0] = "i1"
+            elif change == "choice":
+                obligations.remove(["new", 3, "choice"])
+            else:
+                transfer = next(o for o in obligations if isinstance(o, dict)
+                                and o["class"] == "phi-transfer" and o["side"] == "new")
+                transfer["incoming"][1][0 if change == "edge" else 2] = 0
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+            failure = self.diagnostic("mir-check", "check", source, report)
+            self.assertEqual(failure["reason"], "region or coverage mismatch")
+
+    def test_guard_destination(self):
+        left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
+        right = left.replace("%5:_(i1)", "%5:_(i32)").replace("G_BRCOND %5(i1)", "G_BRCOND %5(i32)")
+        a = self.compare(left, right)
+        self.assertIn([6, 6], a["context"])
+        self.assertEqual(a["ports"][0]["consumers"], [6, 6])
+        swapped = right.replace("%5(i32), %bb.2\n    G_BR %bb.1", "%5(i32), %bb.1\n    G_BR %bb.2")
+        self.root = self.root / "swapped"
+        self.root.mkdir()
+        b = self.compare(left, swapped)
+        self.assertNotIn([6, 6], b["context"])
+        self.assertIn(["new", 6, "unresolved"], b["gaps"])
+
     def test_phi_edge_order(self):
         left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
         incoming = "%8(i32), %bb.1, %9(i32), %bb.2"

@@ -136,6 +136,13 @@ proof boundary.
   stop a slice. Explicit joints record cross-region interfaces. The builder
   uses IntEqClasses. Replay checks the supplied plan via connected components
   and a separate forward scan of use sites and live-outs in `src/Audit.cpp`.
+  PHI ports record the predecessor and both original operand indices.
+  Unpaired well-formed PHIs stay in the slice, including backedges.
+  Each `phi-transfer` obligation lists the predecessor, operand, definition
+  and result slot of each incoming value. A `branch-guard` port retains
+  both register types when legalization changes a condition. These
+  obligations describe what a semantic consumer still needs to establish.
+  Loads and independent choices retain their own obligations.
   Corresponding ordinary G_STORE instructions and AMDGPU returns with
   an undef SGPR address can anchor consumer slots when the block's ordered
   event and terminator shapes agree. They keep separate effect or address

@@ -18,6 +18,7 @@ struct Graph {
   const O &facts;
   std::vector<Node> nodes;
   A gaps, naturalLoops;
+  std::map<unsigned, V> RegisterAttrs;
   O cfg;
   explicit Graph(const V &side);
   V flow() const;

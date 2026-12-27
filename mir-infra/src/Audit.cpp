@@ -99,7 +99,8 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
         require(it != consumed.end(), "uncertified live-out");
         consumed.erase(it);
       } else if (part[i] != UINT32_MAX && peer[r.def] == UINT32_MAX &&
-                 !g.nodes[r.def].constant && !g.nodes[r.def].phi) {
+                 !g.nodes[r.def].constant &&
+                 !(g.nodes[r.def].phi && g.nodes[r.def].uncertain)) {
         if (cuts.count(r.def))
           CheckRead(false, i, r.def, r.slot);
         else

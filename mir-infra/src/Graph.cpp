@@ -152,10 +152,9 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     gaps.push_back("non-ssa");
   using Site = std::pair<unsigned, unsigned>;
   std::map<unsigned, std::vector<Site>> defs, uses;
-  std::map<unsigned, V> attrs;
   for (auto &v : array(facts, "vregs")) {
     auto &o = obj(v);
-    require(attrs
+    require(RegisterAttrs
                 .emplace(num(o, "vreg"), A{field(o, "llt"), field(o, "class"),
                                            field(o, "bank")})
                 .second,
@@ -217,13 +216,13 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
         n.uncertain = true;
       if (o.get("vreg")) {
         unsigned r = num(o, "vreg");
-        require(attrs.count(r), "unknown vreg");
+        require(RegisterAttrs.count(r), "unknown vreg");
         o.erase("vreg");
-        o["attrs"] = attrs.at(r);
+        o["attrs"] = RegisterAttrs.at(r);
         if (flag(o, "def")) {
           defs[r].emplace_back(i, k);
           n.defs.push_back(r);
-          n.results.push_back(bytes(attrs.at(r)));
+          n.results.push_back(bytes(RegisterAttrs.at(r)));
         } else if (!flag(o, "debug"))
           uses[r].emplace_back(i, k);
       }

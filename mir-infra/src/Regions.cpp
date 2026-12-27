@@ -45,30 +45,70 @@ static bool isObservation(const Graph &G, unsigned I) {
          field(Mem, "object") == nullptr;
 }
 
+// Legalization can change the type of the branch condition. Anchor the
+// observation only when the routes and all other operand details agree.
+// The port still requires a proof about both typed predicates.
+static bool matchesGuard(const Graph &G, unsigned I, const Graph &H,
+                         unsigned J) {
+  auto Branch = [](const Graph &Side, unsigned Index) -> V {
+    const auto &N = Side.nodes[Index];
+    const auto &MI = Side.mi(Index);
+    if (N.uncertain || num(MI, "opcode") != TargetOpcode::G_BRCOND ||
+        !flag(MI, "branch") || !flag(MI, "terminator") ||
+        N.inputs.size() != 1 || N.inputs.front().operand != 0)
+      return nullptr;
+    const auto &Ops = array(MI, "operands");
+    if (Ops.size() != 2 || !obj(Ops[1]).get("block"))
+      return nullptr;
+    const auto &Cond = obj(Ops[0]);
+    if (!Cond.get("vreg") || flag(Cond, "implicit") || num(Cond, "sub") ||
+        Cond.get("tiedTo"))
+      return nullptr;
+    O Key = MI;
+    Key.erase("i");
+    Key.erase("pos");
+    Key.getArray("operands")->front().getAsObject()->erase("vreg");
+    return Key;
+  };
+  V Left = Branch(G, I);
+  return Left != nullptr && Left == Branch(H, J);
+}
+
 Context observationPairs(const Graph &G, const Graph &H) {
   auto Events = [](const Graph &Side) {
-    std::map<unsigned, Ids> Blocks;
-    for (unsigned I = 0; I < Side.nodes.size(); ++I)
-      if (Side.nodes[I].event || flag(Side.mi(I), "terminator"))
-        Blocks[Side.nodes[I].bb].push_back(I);
+    // Branches observe the ordered terminators. Splitting a preceding
+    // load preserves the route but still needs separate effect checks.
+    std::map<std::pair<unsigned, bool>, Ids> Blocks;
+    for (unsigned I = 0; I < Side.nodes.size(); ++I) {
+      bool Term = flag(Side.mi(I), "terminator");
+      if (Side.nodes[I].event || Term)
+        Blocks[{Side.nodes[I].bb, false}].push_back(I);
+      if (Term)
+        Blocks[{Side.nodes[I].bb, true}].push_back(I);
+    }
     return Blocks;
   };
+  const bool SameBlocks = field(G.facts, "blocks") == field(H.facts, "blocks");
   auto Right = Events(H);
   Context Result;
-  for (const auto &[BB, Left] : Events(G)) {
-    const auto &Other = Right[BB];
+  for (const auto &[Key, Left] : Events(G)) {
+    bool Terminators = Key.second;
+    const auto &Other = Right[Key];
     if (Left.size() != Other.size() ||
         !std::equal(Left.begin(), Left.end(), Other.begin(),
                     [&](unsigned I, unsigned J) {
-                      return G.nodes[I].shape == H.nodes[J].shape;
+                      return G.nodes[I].shape == H.nodes[J].shape ||
+                             (Terminators && SameBlocks &&
+                              matchesGuard(G, I, H, J));
                     }))
       continue;
     for (unsigned K = 0; K < Left.size(); ++K) {
       unsigned I = Left[K], J = Other[K];
-      bool Branch = flag(G.mi(I), "branch") && !G.nodes[I].uncertain &&
-                    !H.nodes[J].uncertain;
-      if ((Branch || (isObservation(G, I) && isObservation(H, J))) &&
-          G.nodes[I].inputs.size() == H.nodes[J].inputs.size() &&
+      bool Anchor = Terminators
+                        ? flag(G.mi(I), "branch") && !G.nodes[I].uncertain &&
+                              !H.nodes[J].uncertain
+                        : isObservation(G, I) && isObservation(H, J);
+      if (Anchor && G.nodes[I].inputs.size() == H.nodes[J].inputs.size() &&
           std::equal(
               G.nodes[I].inputs.begin(), G.nodes[I].inputs.end(),
               H.nodes[J].inputs.begin(), [](const Read &A, const Read &B) {
@@ -111,8 +151,8 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
     require(i < g.nodes.size() && j < h.nodes.size() && taken.insert(j).second,
             "bad correspondence");
     auto &a = g.nodes[i], &b = h.nodes[j];
-    require(a.shape == b.shape && a.inputs.size() == b.inputs.size() &&
-                ((!a.uncertain && !b.uncertain) ||
+    require(a.inputs.size() == b.inputs.size() &&
+                ((a.shape == b.shape && !a.uncertain && !b.uncertain) ||
                  (Observations.count(i) && Observations.at(i) == j)),
             "context shape");
     for (unsigned k = 0; k < a.inputs.size(); k++) {
@@ -258,8 +298,8 @@ static BitVector unusedValues(const Graph &G, unsigned Base,
     Work.pop_back();
     const auto &N = G.nodes[I];
     const auto &MI = G.mi(I);
-    if (Paired[Base + I] || Live[Base + I] || N.constant || N.phi ||
-        N.uncertain || N.event || N.defs.empty() || num(MI, "mmoCount") ||
+    if (Paired[Base + I] || Live[Base + I] || N.constant || N.uncertain ||
+        N.event || N.defs.empty() || num(MI, "mmoCount") ||
         flag(MI, "terminator") || !flag(MI, "wouldBeTriviallyDead"))
       continue;
     const auto &Args = array(MI, "operands");
@@ -368,6 +408,18 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
       Output["predecessor"] = field(
           obj(array(g.mi(q.user), "operands")[q.old.operand + 1]), "block");
     }
+    if (flag(g.mi(q.user), "branch")) {
+      auto Guard = [](const Graph &Side, unsigned Index, const Read &R) -> V {
+        const auto &Arg = obj(array(Side.mi(Index), "operands")[R.operand]);
+        if (Arg.get("vreg"))
+          return Side.RegisterAttrs.at(num(Arg, "vreg"));
+        return field(Arg, "phys");
+      };
+      obligations.push_back(O{{"class", "branch-guard"},
+                              {"port", ports.size()},
+                              {"old", Guard(g, q.user, q.old)},
+                              {"new", Guard(h, q.mate, q.now)}});
+    }
     ports.push_back(std::move(Output));
     if (!q.old.location.empty())
       gaps.push_back("physical-state");
@@ -397,7 +449,8 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
         return;
       }
       auto &Producer = graph.nodes[Def];
-      if (paired[base + Def] || Producer.constant || Producer.phi)
+      if (paired[base + Def] || Producer.constant ||
+          (Producer.phi && Producer.uncertain))
         return;
       edges.emplace_back(User, base + Def);
       if (!live[base + Def]) {
@@ -423,6 +476,23 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
       for (auto &read : node.inputs)
         dependencies.push_back(
             A{i, read.operand, read.def, read.slot, read.location});
+      // A context pair aligns uses without equating arbitrary high bits.
+      if ((paired[base + i] || live[base + i]) &&
+          (node.op == "G_IMPLICIT_DEF" || node.op == "IMPLICIT_DEF" ||
+           node.op == "G_FREEZE" || node.op == "G_ANYEXT"))
+        obligations.push_back(A{before ? "old" : "new", i, "choice"});
+      if (node.phi && live[base + i]) {
+        A Incoming;
+        const auto &Ops = array(graph.mi(i), "operands");
+        for (const auto &R : node.inputs)
+          Incoming.push_back(A{num(obj(Ops[R.operand + 1]), "block"), R.operand,
+                               R.def, R.slot});
+        obligations.push_back(O{{"class", "phi-transfer"},
+                                {"side", before ? "old" : "new"},
+                                {"mi", i},
+                                {"bb", node.bb},
+                                {"incoming", std::move(Incoming)}});
+      }
       if (node.event || flag(graph.mi(i), "terminator") || node.uncertain) {
         events.push_back(A{i, node.bb, node.pos, node.op});
         if (paired[base + i] && node.uncertain && !node.event)
