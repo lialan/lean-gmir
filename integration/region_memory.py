@@ -81,7 +81,8 @@ from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
 from region_core.storage import clashing
 from region_float import floating, is_fp
-from region_program import (PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
+from region_program import (PLACES, SEQUENTIAL, Rejected, Unsupported, brief, append_chain, block_spine,
+                            embedded_certificates, echo_inst, echo_term, lean_inst,
                             first_outputs, kernel_report, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
 from target import COPY_ABI, byte_order
 
@@ -1223,6 +1224,26 @@ def render(doc, graphs, request, certificates=None):
     return "\n".join(out) + "\n", sides, memory, claim
 
 
+def memory_prelude(doc, sides, space, certificates, floats, each):
+    """Choose the imports and rebuild the local certificates used by memory steps."""
+    highest = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
+    if highest >= 1 << 16:
+        raise Unsupported("verifier-limit: registers")
+    used = sorted({s["certificate"] for block in doc["blocks"] for _, s in evidence.steps(block, []) if s["rule"] == "certified"})
+    cases, local = embedded_certificates(used, certificates or {}, label="memory composition")
+    head = [*HEAD[:2], proof.bitwise.BIT_TACTICS, *HEAD[2:], *local] if used else HEAD
+    if not used and not floats and not each and space == "Memory":
+        # Scalar memory compositions with no embedded rewrite use only
+        # the memory library. Keep the same kernel checks and axiom audit.
+        imports = ["import Lean.Elab.Command", "import GMIR.EntryContract", "import GMIR.EdgeContract",
+                   "import GMIR.PackedStore", "import GMIR.LoadFacts"]
+        imports += ["import GMIR.Memory" + name for name in (
+            "Reading", "Resize", "Choice", "Summary", "BulkSpec", "Forms", "Vector",
+            "Context", "Flow", "Sites", "Overlap", "Projection", "Merge", "Store", "Model")]
+        head = [*imports, *head[1:]]
+    return [*head, SEQUENTIAL], cases, highest
+
+
 def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges=()):
     """The lines before the namespace `space`, and this namespace: both programs and the theorem `top` about them.
 
@@ -1246,26 +1267,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
         require(type(b) is int and type(k) is int and 0 <= b < count and 0 <= k < len(kinds["old"][b])
                 and kinds["old"][b][k] == kind, "memory composition instruction")
         return f"o_{b}_{k}"
-    highest = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
-    if highest >= 1 << 16:
-        raise Unsupported("verifier-limit: registers")
-    used = sorted({s["certificate"] for block in doc["blocks"] for _, s in evidence.steps(block, []) if s["rule"] == "certified"})
-    cases, local = {}, []
-    for k, name in enumerate(used):
-        require(name in (certificates or {}), "memory composition certificate " + str(name))
-        cases[name] = f"Case{k}"
-        local.append(proof.namespaced(k, certificate_source(*certificates[name]), "").replace(proof.AUDIT, ""))
-    head = [*HEAD[:2], proof.bitwise.BIT_TACTICS, *HEAD[2:], *local] if used else HEAD
-    if not used and not floats and not each and space == "Memory":
-        # Scalar memory compositions with no embedded rewrite use only
-        # the memory library. Keep the same kernel checks and axiom audit.
-        imports = ["import Lean.Elab.Command", "import GMIR.EntryContract", "import GMIR.EdgeContract",
-                   "import GMIR.PackedStore", "import GMIR.LoadFacts"]
-        imports += ["import GMIR.Memory" + name for name in (
-            "Reading", "Resize", "Choice", "Summary", "BulkSpec", "Forms", "Vector",
-            "Context", "Flow", "Sites", "Overlap", "Projection", "Merge", "Store", "Model")]
-        head = [*imports, *head[1:]]
-    head = [*head, SEQUENTIAL]
+    head, cases, highest = memory_prelude(doc, sides, space, certificates, floats, each)
     out = [f"namespace {space}", *lean_programs(sides, memory, space == "Memory"),
            # Each register that MIR defines makes a claim only if a pair lists it.
            f"def K : Nat := {hex((1 << highest) - 1)}"]
@@ -1349,7 +1351,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
             if rule == "certified":
                 require(all(kind == "pure" for _, kind in lists["new"]), "memory composition certified step")
                 parts = (f"{name}_{k}", row, [instruction(x, "pure") for x in step["from"]],
-                         [n for n, _ in lists["new"]], (*now, *to), cases[step["certificate"]])
+                         [n for n, _ in lists["new"]], (*now, *to), f"Case{cases[step['certificate']]}")
                 lines, body = lean_contextual(*parts, guarded(certificates[step["certificate"]][1])) if "context" in step \
                     else lean_certified(*parts)
                 out.extend(lines)
@@ -1377,9 +1379,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
             for s in lists:
                 terms[s].append(written[s])
             now = to
-        whole = "(.nil _ _ _ _)" if floats else "(.nil _ _)"
-        for step in reversed(done):
-            whole = f"(({step}).append {whole})" if floats else f"({step}.append {whole})"
+        whole = append_chain(done, 4 if floats else 2, applied=floats)
         if floats:
             whole = f"(FPMemoryStep.plain {whole})"
         # `List.append` and not `++`: Lean needs much more time for the types of a long chain of `++`.
@@ -1423,9 +1423,7 @@ def proof_lines(doc, sides, memory, space, certificates=None, each=False, ranges
         # The relations at the entry of the block are the values of `G` and `L`.
         begin = named("R", doc["relations"], doc["gamma"][b]), named("J", doc["memories"], doc["entry"][b])
         chain(b, block, dict(old=0, new=0), begin, f"blk_{b}")
-    spine = "(.nil _)"
-    for b in reversed(range(count)):
-        spine = f"(.cons (blk_{b}{applied}) {spine})"
+    spine = block_spine(count, applied)
     kind = "InEach" if each else ""
     one = "fun env => MemoryProgram.refines_of_blocks (old := old.at env) (new := new.at env)" if floats \
         else f"MemoryProgram.refines{kind}_of_blocks"

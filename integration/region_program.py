@@ -660,81 +660,38 @@ def rule_lines(step, names, head, tag, bindings, cases, certificates):
     return out
 
 
-def render(doc, graphs, certificates, compiled=False, contract=None):
-    """Lean source for one composition. `certificates` maps a name to (data, rewrite).
+def embedded_certificates(used, certificates, *, guarded=(), label="composition"):
+    """Assign each local theorem a stable namespace in both kinds of composition."""
+    cases, local = {}, []
+    for k, name in enumerate(used):
+        require(name in certificates, label + " certificate " + str(name))
+        cases[name] = k
+        source = certificate_source(*certificates[name], guarded=name in guarded)
+        local.append(proof.namespaced(k, source, "").replace(proof.AUDIT, ""))
+    return cases, local
 
-    `compiled` is the development mode: each side condition runs as compiled code
-    (`native_decide`). That adds an axiom for each use, so its result is never a proof.
-    `contract` supplies function entry premises. Without it only the universal lemma is rendered.
-    """
-    require(doc["conclusion"] in (CONCLUSION, TOTAL), "composition.conclusion")
-    total = doc["conclusion"] == TOTAL
-    require(total == ("termination" in doc), "composition.termination")
-    require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
-    from region_float import is_fp, lean_steps
-    real = programs(graphs)
-    # With a choice site on one side, both sides are a `ChoiceProgram`. A step without a site has the same
-    # theorem as before, and `ChoicesSim.det` carries it over.
-    choices, floats = real["old"].CHOICES, real["old"].FLOATS
-    prefix = "FP" if floats else "Choice" * choices
-    if choices and total:
-        from region_unread import only_unread_picks, unread
-        if not only_unread_picks(real):
-            raise Unsupported("nondeterministic-value: total correctness")
-    # Each contextual step has its certificate, and a document without facts has no such step.
-    region_context.certificates(doc)
-    # A step numbers the new side by an instruction of the old side or by a position after all of them.
-    # The rename step writes tables as long as the largest number, so a larger one is rejected here.
-    # Only the rounding directions extend the limit: `Composer` numbers them after the results of MIR. The other
-    # registers that MIR does not have get no number from the document.
-    ups = {s: [n for name, n in real[s].names.items() if name.endswith(UP)] for s in ("old", "new")}
-    size = max([real["old"].size, *(n + 1 for n in ups["old"])]) + real["new"].size + len(ups["new"])
-    # LLVM gives some operations a result on a range of operands only. Then the claim holds in all readings of a
-    # poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean, GMIR/FPReading.lean), and both sides stay in the range
-    # (GMIR/InRange.lean).
-    each = region_partial.needs_check(*real.values())
-    if vectors.joint.applies(doc):
-        require(not compiled, "composition.jointReturn transport")
-        return vectors.joint.render(doc, graphs, real, contract)
-    if each and total:
-        raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
-    if each and floats and "facts" in doc:
-        # `FPProgram.refines_of_factBlocks` gives `Refines` only, and this claim needs `RefinesInEach`.
-        raise Unsupported(region_partial.REASON + "contextual facts in a function with a floating-point site have no theorem "
-                          "for each reading of a poison operand")
-    if each and "selection" in doc:
-        # `FPProgram.Refines.chosen` gives `Refines` only.
-        raise Unsupported(region_partial.REASON + "a selected result of a fast-math flag has no theorem for each reading "
-                          "of a poison operand")
-    ranges = {}
-    if each:
-        try:
-            ranges = {s: region_partial.range_proof(real[s], target) for s in ("old", "new")}
-        except LookupError as exc:
-            raise Unsupported(region_partial.REASON + str(exc)) from exc
-    aligned = doc["names"]["new"]
-    require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
-            "composition.names range")
-    order, schedule, selection = doc.get("blockOrder"), doc.get("schedule"), doc.get("selection")
-    sides = steps_of(doc, graphs, real)
-    numbers = {sides["new"].names[k]: n for k, n in real["new"].names.items()}
-    renamed = any(a != b for a, b in numbers.items())
-    count = len(sides["old"].blocks)
-    require(len(sides["new"].blocks) == count and len(doc["blocks"]) == count and len(doc["gamma"]) == count,
-            "composition block count")
-    region_edges.check(doc, sides)
+
+def append_chain(names, arity, *, applied=False):
+    """Build a right-associated proof without repeatedly copying a growing suffix."""
+    start = "".join(f"(({name}).append " if applied else f"({name}.append " for name in names)
+    return start + "(.nil" + " _" * arity + ")" + ")" * len(names)
+
+
+def block_spine(count, applied=None):
+    start = "".join(f"(.cons (blk_{b}{applied}) " if applied is not None else f"(.cons blk_{b} " for b in range(count))
+    return start + "(.nil _)" + ")" * count
+
+
+def composition_prelude(doc, certificates, choices, floats, each):
+    """Declare the local lemmas and relations used by all the blocks."""
     relations = doc["relations"]
     out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
            "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES]
     steps = [s for b in doc["blocks"] for s in b["steps"] if s["kind"] in CERTIFIED]
     used = sorted({s["certificate"] for s in steps} | {x["certificate"] for x in doc.get("contexts", [])})
     planned = {s["certificate"] for s in steps if s["kind"] == "planned"}
-    cases = {}
-    for k, name in enumerate(used):
-        require(name in certificates, "composition certificate " + str(name))
-        cases[name] = k
-        body = proof.namespaced(k, certificate_source(*certificates[name], guarded=name in planned), "")
-        out.append(body.replace(proof.AUDIT, ""))
+    cases, local = embedded_certificates(used, certificates, guarded=planned)
+    out.extend(local)
     # Without this the elaborator reduces a theorem type through `BlockSim` and runs the whole
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
     out.append(SEQUENTIAL)
@@ -767,6 +724,13 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         require(type(i) is int and 0 <= i < len(relations), "composition relation index")
         return f"R{i}"
     out.append(f"def G : Nat → Rel := {region_reads.by_block(map(rel, doc['gamma']), rel(doc['gamma'][0]))}")
+    return out, cases, rel
+
+
+def composition_blocks(doc, sides, certificates, choices, floats, each, prefix):
+    """Check instruction coverage and emit each block and its simulation theorem."""
+    from region_float import is_fp, lean_steps
+    out, cases, rel = composition_prelude(doc, certificates, choices, floats, each)
     # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean, GMIR/ChoiceFacts.lean and
     # GMIR/FPFacts.lean).
     facts = region_context.Facts(doc, sides["old"].blocks, lean_inst, {
@@ -949,9 +913,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             out.append(f"def {side}Block_{b} : {prefix}Block := "
                        f"⟨{region_reads.joined(parts[side])}, {lean_term(sides[side].blocks[b][1])}⟩")
         pieces.append(list(zip(parts["old"], [step["old"] for step in block["steps"]], strict=True)))
-        term = f"(.nil _{' _' * (bool(facts) + floats)})"
-        for name in reversed(chain):
-            term = f"({name}.append {term})"
+        term = append_chain(chain, 1 + bool(facts) + floats)
         claim, jump = (("FPEachBlock" if floats else "EachChoiceBlock" if choices else "EachBlock") if each else prefix + "BlockSim") + " G", ""
         if facts:
             lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
@@ -963,6 +925,72 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                       f"{bodies['new'][-1]} := .mk {term} {jump}{end}")
     if facts:
         facts.joins.finish()
+    return out, bodies, proofs, pieces, facts
+
+
+def render(doc, graphs, certificates, compiled=False, contract=None):
+    """Lean source for one composition. `certificates` maps a name to (data, rewrite).
+
+    `compiled` is the development mode: each side condition runs as compiled code
+    (`native_decide`). That adds an axiom for each use, so its result is never a proof.
+    `contract` supplies function entry premises. Without it only the universal lemma is rendered.
+    """
+    require(doc["conclusion"] in (CONCLUSION, TOTAL), "composition.conclusion")
+    total = doc["conclusion"] == TOTAL
+    require(total == ("termination" in doc), "composition.termination")
+    require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
+    real = programs(graphs)
+    # With a choice site on one side, both sides are a `ChoiceProgram`. A step without a site has the same
+    # theorem as before, and `ChoicesSim.det` carries it over.
+    choices, floats = real["old"].CHOICES, real["old"].FLOATS
+    prefix = "FP" if floats else "Choice" * choices
+    if choices and total:
+        from region_unread import only_unread_picks, unread
+        if not only_unread_picks(real):
+            raise Unsupported("nondeterministic-value: total correctness")
+    # Each contextual step has its certificate, and a document without facts has no such step.
+    region_context.certificates(doc)
+    # A step numbers the new side by an instruction of the old side or by a position after all of them.
+    # The rename step writes tables as long as the largest number, so a larger one is rejected here.
+    # Only the rounding directions extend the limit: `Composer` numbers them after the results of MIR. The other
+    # registers that MIR does not have get no number from the document.
+    ups = {s: [n for name, n in real[s].names.items() if name.endswith(UP)] for s in ("old", "new")}
+    size = max([real["old"].size, *(n + 1 for n in ups["old"])]) + real["new"].size + len(ups["new"])
+    # LLVM gives some operations a result on a range of operands only. Then the claim holds in all readings of a
+    # poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean, GMIR/FPReading.lean), and both sides stay in the range
+    # (GMIR/InRange.lean).
+    each = region_partial.needs_check(*real.values())
+    if vectors.joint.applies(doc):
+        require(not compiled, "composition.jointReturn transport")
+        return vectors.joint.render(doc, graphs, real, contract)
+    if each and total:
+        raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
+    if each and floats and "facts" in doc:
+        # `FPProgram.refines_of_factBlocks` gives `Refines` only, and this claim needs `RefinesInEach`.
+        raise Unsupported(region_partial.REASON + "contextual facts in a function with a floating-point site have no theorem "
+                          "for each reading of a poison operand")
+    if each and "selection" in doc:
+        # `FPProgram.Refines.chosen` gives `Refines` only.
+        raise Unsupported(region_partial.REASON + "a selected result of a fast-math flag has no theorem for each reading "
+                          "of a poison operand")
+    ranges = {}
+    if each:
+        try:
+            ranges = {s: region_partial.range_proof(real[s], target) for s in ("old", "new")}
+        except LookupError as exc:
+            raise Unsupported(region_partial.REASON + str(exc)) from exc
+    aligned = doc["names"]["new"]
+    require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
+            "composition.names range")
+    order, schedule, selection = doc.get("blockOrder"), doc.get("schedule"), doc.get("selection")
+    sides = steps_of(doc, graphs, real)
+    numbers = {sides["new"].names[k]: n for k, n in real["new"].names.items()}
+    renamed = any(a != b for a, b in numbers.items())
+    count = len(sides["old"].blocks)
+    require(len(sides["new"].blocks) == count and len(doc["blocks"]) == count and len(doc["gamma"]) == count,
+            "composition block count")
+    region_edges.check(doc, sides)
+    out, bodies, proofs, pieces, facts = composition_blocks(doc, sides, certificates, choices, floats, each, prefix)
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists. `FPProgram` also has the
     # condition that each instruction has a meaning in its denormal mode (`FPInst.direct`).
     kind, valid = prefix + "Program", ", by decide +kernel" * (2 if floats else 1)
@@ -990,9 +1018,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(f"def numbers : Shifts := {table(numbers, size)}")
         out.append(f"def new : {kind} := new{stages[-2]}.rename (tableMap {size} numbers)")
     out.extend(proofs)
-    spine = "(.nil _)"
-    for b in reversed(range(count)):
-        spine = f"(.cons blk_{b} {spine})"
+    spine = block_spine(count)
     refines = "RefinesInEach" if each else "Refines"
     lift = f"{kind}.{'refinesInEach' if each else 'refines'}_of_" + ("factBlocks P G rfl" if facts else "blocks G")
     out.append(f"theorem top{first or stages[0] or chosen} : old{first or chosen}.{refines} new{first or stages[0]} := "

@@ -503,6 +503,14 @@ class KernelReport(unittest.TestCase):
         output = "\n".join(map(json.dumps, rows))
         return region_program.accepted(output, "source", self.sides, "claim", 7)
 
+    def test_proof_chains_preserve_order_and_application(self):
+        self.assertEqual(region_program.append_chain([], 1), "(.nil _)")
+        self.assertEqual(region_program.append_chain(["a", "b"], 2), "(a.append (b.append (.nil _ _)))")
+        self.assertEqual(region_program.append_chain(["a env"], 4, applied=True), "((a env).append (.nil _ _ _ _))")
+        self.assertEqual(region_program.block_spine(2), "(.cons blk_0 (.cons blk_1 (.nil _)))")
+        self.assertEqual(region_program.block_spine(1, ""), "(.cons (blk_0) (.nil _))")
+        self.assertEqual(region_program.block_spine(1, " env"), "(.cons (blk_0 env) (.nil _))")
+
     def test_program_digests_use_the_checked_echo(self):
         result = self.accept(self.echo, self.audit)
         self.assertEqual(result, dict(theorem="claim", axioms=["propext"], lean=digest("source"), leanMs=7,
