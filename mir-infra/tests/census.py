@@ -33,8 +33,11 @@ def main():
     if "Combiner Rule #361: simplify_demanded_bits;" not in table.read_text():
         raise ValueError("different combiner rule numbering")
     args.output.mkdir(parents=True)
-    gmir = ROOT / ".lake/build/bin/gmir"
-    env = dict(os.environ, GMIR_MIR_ENGINE="native", LLC=str(ROOT / ".build/mir/mir-llc"))
+    native = Path(os.environ.get("MIR_BUILD", ROOT / ".build/mir")).resolve()
+    gmir = ROOT / ".lake/build/bin/gmir" if args.proof else native / "gmir-native"
+    env = dict(os.environ, GMIR_MIR_ENGINE="native", LLC=str(native / "mir-llc"))
+    if not args.proof:
+        env["PATH"] = "/missing"
     rows = []
     errors = []
     diagnostics = []
