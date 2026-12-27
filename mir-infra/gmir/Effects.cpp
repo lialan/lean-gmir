@@ -973,6 +973,9 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   emitReads(S, obj(Streams[0]));
+  const auto &Write = arr(array(obj(Streams[0]), "insts").back());
+  unsigned Count = Write.size() == 8 ? integer(Write[7]) : 1;
+  unsigned LaneBits = integer(Write[1]) / Count;
   unsigned Kill = 0;
   for (unsigned Side : {0u, 1u}) {
     const auto &P = obj(Streams[Side]);
@@ -991,10 +994,22 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
       << ", aw := 64, addr := " << Store[4]
       << ", size := " << integer(Store[1]) / 8
       << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
-      << ", reg := " << Store[2] << ", origin := " << Store[0] << "}\ndef "
-      << Name << "P : MemoryProgram := ⟨[⟨reads ++ ((" << Name
-      << ".map ChoiceInst.det).map MemoryInst.pure ++ [.access " << Name
-      << "Store]), .ret \"" << str(P, "terminal")
+      << ", reg := " << Store[2] << ", origin := " << Store[0]
+      << ", lanes := " << Count << "}\n";
+    if (Count > 1) {
+      // Use the same fresh address temporary on both sides. The trailing
+      // range check rejects wrapping even when the access is underaligned.
+      S << "def " << Name << "Lanes : List (Nat × Nat) := (List.range " << Count
+        << ").map fun k => (" << first + 2048 << ", " << Name
+        << "Store.reg + k)\ndef " << Name << "Writes := (" << Name
+        << "Store.vector " << LaneBits / 8 << " " << Name << "Lanes (some "
+        << first + 2049 << ")).get (by decide +kernel)\n";
+    } else
+      S << "def " << Name << "Writes : List MemoryInst := [.access " << Name
+        << "Store]\n";
+    S << "def " << Name << "P : MemoryProgram := ⟨[⟨reads ++ ((" << Name
+      << ".map ChoiceInst.det).map MemoryInst.pure ++ " << Name
+      << "Writes), .ret \"" << str(P, "terminal")
       << "\" []⟩], by decide +kernel, by decide +kernel⟩\n";
   }
   if (Negative)
@@ -1002,17 +1017,31 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   S << "def contract : MemoryContract := ⟨[]⟩\n";
   emitBodyRule(S, Binding);
   S << "def outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
-       "afterStore.addr),"
-       "(beforeStore.w, beforeStore.reg, afterStore.reg)]\n"
+       "afterStore.addr)] ++ (List.range "
+    << Count << ").map fun k => (" << LaneBits
+    << ", beforeStore.reg + k, afterStore.reg + k)\n"
     << "def post : Rel := {kill := 2^" << Kill << " - 1, pairs := outs}\n"
     << R"(theorem link : regionRule before after ins [] [] outs = rewrite := rfl
 theorem front : InstsSim {} before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
-theorem programVerified : beforeP.Refines contract afterP :=
+theorem writes : MemorySim post {} beforeWrites afterWrites post {} :=
+)";
+  if (Count == 1)
+    S << "  MemorySim.store (eo:=beforeStore) (en:=afterStore) (by decide "
+         "+kernel)\n";
+  else
+    S << "  (MemorySim.storeLanes (D:=post) (a:=beforeStore) (z:=afterStore) "
+         "(b:="
+      << LaneBits / 8
+      << ") (k:=0) (xs:=beforeLanes) (ys:=afterLanes) (by decide "
+         "+kernel)).append\n"
+      << "    (MemorySim.load (eo:=beforeStore.range " << first + 2049
+      << ") (en:=afterStore.range " << first + 2049
+      << ") (D':=post) (J':={}) (by decide +kernel))\n";
+  S << R"(theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
     (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
-      ((MemorySim.pure (J':={}) (.det front) (by decide +kernel)).append
-      (MemorySim.store (eo:=beforeStore) (en:=afterStore) (J':={}) (by decide +kernel))))
+      ((MemorySim.pure (J':={}) (.det front) (by decide +kernel)).append writes))
       (by decide +kernel)) (.nil 1))
 )";
 }
@@ -1065,8 +1094,14 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
     S << "(" << W << "," << first + Slot << "," << Value << ")";
     ++Slot;
   }
-  S << "],[(0,4096,8,2)]," << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]")
-    << R"(,1,[[]],(List.range 8).map (fun i => (0,4096+i))⟩
+  unsigned Bytes = 8;
+  if (str(Binding, "exit") == "memory") {
+    auto &Code = array(obj(array(Binding, "effects")[0]), "insts");
+    Bytes = std::max<unsigned>(Bytes, integer(arr(Code.back())[1]) / 8);
+  }
+  S << "],[(0,4096," << Bytes << ",2)],"
+    << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]") << ",1,[[]],(List.range "
+    << Bytes << R"().map (fun i => (0,4096+i))⟩
 theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
@@ -1089,7 +1124,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   if (Exit == "memory") {
     const auto &Old = arr(array(l, "insts").back());
     const auto &New = arr(array(r, "insts").back());
-    if (Old[1] != New[1] || Old[6] != New[6])
+    if (Old[1] != New[1] || Old[6] != New[6] || Old.size() != New.size() ||
+        (Old.size() == 8 && Old[7] != New[7]))
       return nullptr;
   } else if (field(l, "location") != field(r, "location") ||
              field(l, "width") != field(r, "width"))

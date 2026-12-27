@@ -123,6 +123,13 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       require(!StringRef(str(Mem, "bytes")).getAsInteger(10, Bytes),
               "store size");
       unsigned Payload = reg.at(v);
+      auto Count = Shapes.at(v).Count;
+      if (Count > 1) {
+        // Each lane occupies its own register, starting at Payload.
+        insts.push_back(A{i, Bytes * 8, Payload, "G_STORE", reg.at(p),
+                          str(Mem, "align"), num(Mem, "addressSpace"), Count});
+        continue;
+      }
       auto Convert = [&](StringRef Op, unsigned From, unsigned To) {
         unsigned Dst = insts.size();
         insts.push_back(A{i, To, Dst, Op, A{V(A{"read", From, Payload})}});

@@ -145,6 +145,7 @@ import GMIR.MemoryForms
 import GMIR.FPRefute
 import GMIR.MemoryModel
 import GMIR.MemoryVector
+import GMIR.MemoryVectorSim
 import GMIR.PackedStore
 import GMIR.MemoryWeave
 import GMIR.MemoryOrigin

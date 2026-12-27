@@ -1033,6 +1033,70 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_wide_stores(self):
+        ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
+        pair = "$vgpr2_vgpr3"
+        quad = pair + "_vgpr4_vgpr5"
+
+        def store(reg, ty, align=4):
+            return f"G_STORE %{reg}({ty}), %0(p1) :: (store ({ty}), align {align}, addrspace 1)"
+
+        def rebuild(swap):
+            ty = "<2 x s32>"
+            args = "%3(s32), %2(s32)" if swap else "%2(s32), %3(s32)"
+            return [ptr, f"%1:_({ty}) = COPY {pair}",
+                    "%2:_(s32), %3:_(s32) = G_UNMERGE_VALUES %1(<2 x s32>)",
+                    f"%4:_({ty}) = G_BUILD_VECTOR {args}", store(4, ty), "S_ENDPGM 0"]
+
+        def direct(ty, src):
+            return [ptr, f"%1:_({ty}) = COPY {src}", store(1, ty), "S_ENDPGM 0"]
+
+        def copied(ty, src):
+            return [*direct(ty, src)[:2], f"%2:_({ty}) = COPY %1({ty})", store(2, ty), "S_ENDPGM 0"]
+
+        def wide(value):
+            return [ptr, f"%1:_(s128) = G_CONSTANT i128 {value}", store(1, "s128", 16)]
+
+        lanes = direct("<2 x s32>", pair)
+        pairs = {"rebuild": (lanes, rebuild(False)), "swap": (lanes, rebuild(True)),
+                 "top_byte": (wide(0), wide(1 << 120)),
+                 "volatile": (lanes, [*lanes[:2], lanes[2].replace("(store", "(volatile store"), lanes[3]])}
+        for name, ty, src in (("doubleword", "s64", pair), ("quadword", "s128", quad),
+                              ("vector", "<4 x s32>", quad)):
+            pairs[name] = direct(ty, src), copied(ty, src)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            paths = [root / name for name in ("old.mir", "new.mir")]
+            for k, path in enumerate(paths):
+                path.write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            run = gmir("diff", *paths, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name in ("rebuild", "doubleword", "quadword", "vector"):
+                row = rows[name]
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("PROVED", "PROVED"), row)
+                self.assertEqual(row["scope"], "Function")
+            for name, addr, values in (("swap", 4096, [2, 3]), ("top_byte", 4111, [0, 1])):
+                row = rows[name]
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), ("REFUTED", "REFUTED"), row)
+                self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
+                self.assertIn([[0, addr], values], row["witness"][1])
+                self.assertIn([[0, addr], values[::-1]], row["reverse"]["witness"][1])
+            self.assertEqual(rows["volatile"]["status"], "UNSUPPORTED")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            path = out / f"binding-{rows['vector']['index']}.json"
+            binding = json.loads(path.read_bytes())
+            self.assertEqual(len(binding["dag"]["outputs"]), 5)
+            write = binding["effects"][1]["insts"][-1]
+            self.assertEqual(write[7], 4)
+            write[7] = 2
+            path.write_text(json.dumps(binding))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_narrow_stores(self):
         ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
         arg = "%1:_(i32) = COPY $vgpr2"

@@ -260,7 +260,7 @@ struct Scalar {
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
         if (!gpu || Wave || Group || Workitem || Mixed ||
-            (choice && !FixChoices) || FinalStore || (memory && !Reads))
+            (choice && !FixChoices) || (memory && !Reads && !FinalStore))
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -502,8 +502,10 @@ struct Scalar {
         unsigned Storage = alignTo(Type.Width, 8u);
         unsigned align;
         if (!values.count(v) || !values.count(ptr) || !pointers.count(ptr) ||
-            pointers.count(v) || !Type.Width || Type.Count != 1 ||
-            Type.Width > width[v] || Storage > 64 ||
+            pointers.count(v) || !Type.Width ||
+            Type.Count != Shapes.at(v).Count || Type.Width > width[v] ||
+            (Type.Count > 1 && (!FinalStore || Type.Width != width[v] ||
+                                Storage != Type.Width)) ||
             (!FinalStore &&
              (Type.Width != width[v] || Storage != Type.Width)) ||
             num(m, "addressSpace") != pointers.at(ptr) ||
@@ -511,7 +513,7 @@ struct Scalar {
             num(m, "flags") != MachineMemOperand::MOStore ||
             num(m, "success") || num(m, "failure") || !flag(m, "precise") ||
             flag(m, "scalable") || !PlainObject(m) ||
-            str(m, "bytes") != std::to_string(Storage / 8) ||
+            str(m, "bytes") != std::to_string(Storage * Type.Count / 8) ||
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
           return fail("unsupported store");
@@ -524,11 +526,17 @@ struct Scalar {
           // G_STORE truncates to the MMO type. Unused bits of the last
           // byte are zero, even if the input register is wider.
           V Payload = values.at(v);
-          if (Type.Width < width[v])
-            Payload = appendScalar(nodes, "G_TRUNC", A{Type.Width}, A{Payload});
-          if (Storage != Type.Width)
-            Payload = appendScalar(nodes, "G_ZEXT", A{Storage}, A{Payload});
-          results.push_back(std::move(Payload));
+          if (Type.Count > 1) {
+            for (const auto &Lane : arr(arr(Payload)[1]))
+              results.push_back(Lane);
+          } else {
+            if (Type.Width < width[v])
+              Payload =
+                  appendScalar(nodes, "G_TRUNC", A{Type.Width}, A{Payload});
+            if (Storage != Type.Width)
+              Payload = appendScalar(nodes, "G_ZEXT", A{Storage}, A{Payload});
+            results.push_back(std::move(Payload));
+          }
           if (Fallthrough)
             ret = "memory";
         }
@@ -536,7 +544,7 @@ struct Scalar {
         continue;
       }
       if (FinalStore && last) {
-        if (results.size() != 2 || !writes.empty() ||
+        if (!SawStore || !writes.empty() ||
             (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
                  : n.op != ReturnOp || !a.empty()))
           return fail("store exit");
@@ -623,7 +631,7 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
-        if (split || (merge && pointers.count(d) && w != 64) ||
+        if ((merge && pointers.count(d) && w != 64) ||
             (FinalStore && pointers.count(d) && !pointers.at(d) && !merge) ||
             end || (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
@@ -634,8 +642,8 @@ struct Scalar {
         for (unsigned k = 1; k < a.size(); ++k)
           if ((obj(a[k]).get("vreg") &&
                pointers.count(num(obj(a[k]), "vreg"))) ||
-              (obj(a[k]).get("phys") && pairReg(str(obj(a[k]), "phys")) !=
-                                            (pointers.count(d) && w == 64)))
+              (obj(a[k]).get("phys") && pointers.count(d) &&
+               pairReg(str(obj(a[k]), "phys")) != (w == 64)))
             return fail("pointer use");
       }
       unsigned Count = Shapes.at(d).Count;
@@ -1266,7 +1274,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile) {
   if (s.choice || s.memory) {
     if ((s.memory && !s.Reads && !s.FinalStore &&
          (x.size() != 1 || left != "VGPR0")) ||
-        inputs.size() > 4 || old.nodes.size() > 128 || now.nodes.size() > 128)
+        inputs.size() > (s.FinalStore && s.Vector ? 16 : 4) ||
+        old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("effect profile");
     A streams{program(old, s.ports, left, s.Mixed),
               program(now, s.ports, right, s.Mixed)};
@@ -1303,6 +1312,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile) {
       // A read-modify-write can depend on both pairs of address words
       // plus the loaded value. Keep the poison case split bounded.
       unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
+      if (s.Vector && s.FinalStore)
+        Limit = 16;
       if (Widths.size() > 16 || x.size() > 64 ||
           array(obj(Dag), "nodes").size() > 64 ||
           referencedInputs(obj(Dag)).size() > Limit)
