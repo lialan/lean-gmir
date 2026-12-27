@@ -35,12 +35,13 @@ static A splitLines(StringRef Text) {
 // LLVM may scan a damaged key before returning the previous value. llc
 // indents continuations by at least two spaces. At a shallower line, ask
 // LLVM if the preceding field was complete. An open list still owns its error.
-static bool isFieldCompleteBeforeError(StringRef Text) {
+static bool isFieldCompleteBeforeError(StringRef Text, bool IsName) {
   StringRef Rest = Text;
   while (!Rest.empty()) {
     Rest = Rest.split('\n').second;
     StringRef Line = Rest.split('\n').first.ltrim(" \r");
-    if (Rest.starts_with("  ") || Line.empty() || Line.starts_with("#"))
+    if ((!IsName && Rest.starts_with("  ")) || Line.empty() ||
+        Line.starts_with("#"))
       continue;
     SourceMgr Sources;
     Sources.setDiagHandler([](const SMDiagnostic &, void *) {});
@@ -62,12 +63,21 @@ static void diagnoseMIR(const SMDiagnostic &Error, void *Data) {
     // field. Keep both the reported token and the key that owns the value.
     if (auto Offset = Context.Fields.getInteger("fieldOffset")) {
       size_t Start = *Offset;
+      auto Loc = SMLoc::getFromPointer(Buffer->getBufferStart() + Start);
+      bool IsName = Context.Fields.getString("field") == "name";
       if (isFieldCompleteBeforeError(
-              Buffer->getBuffer().slice(Start, ErrorOffset + 1))) {
+              Buffer->getBuffer().slice(Start, ErrorOffset + 1), IsName)) {
+        // llc prints the name on one line. YAML may have folded an indented
+        // key into the symbol or failed before returning the symbol at all.
+        if (IsName) {
+          Context.locateSource(Buffer->getBuffer(),
+                               Sources->FindLineNumber(Loc),
+                               /*IsMIR=*/true);
+          Context.Fields.erase("path");
+        }
         Context.Fields.erase("field");
         Context.Fields.erase("fieldOffset");
       } else {
-        auto Loc = SMLoc::getFromPointer(Buffer->getBufferStart() + Start);
         Context.Fields["fieldLine"] = Sources->FindLineNumber(Loc);
         if (auto Name = Context.Fields.getString("function"))
           Context.Fields["path"] =

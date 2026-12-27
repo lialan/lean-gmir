@@ -198,6 +198,12 @@ check_pair() {
           jq -e '.reason == "old digest" and .function == "main" and
                  .missingOldPath == ["functions","main","body",4] and
                  (has("oldOffset") or has("edit") | not)' location >/dev/null
+          # YAML can fold an indented key into the preceding function name.
+          sed 's/^alignment:/ alignment:/' after.mir >wrong.mir
+          expect_diagnostic "$bin/mir" diff-mir before.mir wrong.mir
+          jq -e '.code == "INVALID_MIR_FILE" and .function == "main" and
+                 .column == 11 and (.sourceLine | startswith(" alignment:")) and
+                 .field == null and (has("path") | not)' location >/dev/null
           # A corrupt key after a scalar, list or mapping is not part of it.
           for key in selected liveins fixedStack body; do
             sed "s/^$key:/@$key:/" after.mir >wrong.mir

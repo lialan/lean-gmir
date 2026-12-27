@@ -1824,6 +1824,22 @@ body: |
                     self.assertEqual(error["path"], ["functions", "f", "registers"])
                     self.assertEqual(error["fieldLine"], 3)
 
+    def test_mir_file_name_lookahead(self):
+        old, new = self.root / "old.mir", self.root / "new.mir"
+        old.write_text(fixture(OLD))
+        for scalar, name in (("main", "main"), ("''", "#1"), ("'#0'", "##0"),
+                             (r'"two\nlines"', "two\nlines")):
+            for broken in (" alignment:", "  alignment:", "\tvalues:", "@values:", "[values:"):
+                with self.subTest(scalar=scalar, broken=broken):
+                    text = f"---\nname: ''\n...\n---\nname: {scalar}\n{broken} 4\n...\n"
+                    new.write_bytes(text.replace("\n", "\r\n").encode())
+                    error = self.diagnostic("mir", "diff-mir", old, new)
+                    self.assertEqual((error["code"], error["function"]), ("INVALID_MIR_FILE", name))
+                    self.assertEqual((error["line"], error["sourceLine"]), (6, broken + " 4"))
+                    self.assertIsNone(error["field"])
+                    self.assertNotIn("fieldOffset", error)
+                    self.assertNotIn("path", error)
+
     def test_mir_file_quoted_names(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         for scalar, name in ((r'"\x01-[MyFunction Name:]"', "\x01-[MyFunction Name:]"),
