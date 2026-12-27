@@ -25,6 +25,7 @@ that its operands are in the range.
 """
 import fixed_point
 import region_ranges
+from region_instructions import is_site
 from region_core.exec import POISON
 
 FIELDS = region_ranges.FIELDS
@@ -72,10 +73,6 @@ def at_edge(inst):
     """`Inst.atEdge true`: the other answer for one instruction."""
     w, dst, expr = inst
     return (w, dst, (expr[0], fixed_point.at_edge(expr[1]), *expr[2:])) if on_edge(expr) else inst
-
-
-def is_site(inst):
-    return type(inst[0]) is str
 
 
 def settled(lists):

@@ -16,6 +16,29 @@ from test_regions import gmir
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/phase211-smin3"
 TARGET = ["-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-mattr=+wavefrontsize32"]
 PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
+RETURN = ["$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"]
+
+
+class VGPRPairs:
+    """Run and replay both sides of a gfx1250 pair returning one i32 in vgpr0."""
+    @classmethod
+    def setUpClass(cls):
+        from docs.gfx1250.capture import verify
+        from test_choice_production import run_texts
+
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name) / "pairs"
+        cls.texts = [fx.module({name: fx.number(body[side] + RETURN) for name, *body, _ in cls.pairs()})
+                     for side in (0, 1)]
+        for text in cls.texts:
+            verify(fx.LLC, TARGET, text.encode())
+        cls.rows, checked = run_texts(cls.root, cls.texts)
+        cls.again = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
+
+    def evidence(self, name):
+        path, = self.root.glob(f"out/evidence/*-{name}")
+        return path
 
 
 class Baseline(unittest.TestCase):

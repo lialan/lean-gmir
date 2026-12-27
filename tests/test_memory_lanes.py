@@ -14,11 +14,7 @@ import region_fixtures as fx
 import region_graph
 import region_program
 import region_vector
-
-
-def lanes_of(ty):
-    m = re.fullmatch(r"<(\d+) x i(\d+)>", ty)
-    return (int(m[1]), int(m[2])) if m else (None, int(ty[1:]))
+from vector_cases import lanes_of, rows_of as operands_of
 
 
 def vector_op(code, ty, values):
@@ -80,15 +76,6 @@ def document(types, code, to):
     lines = fx.number([*lines, f"%r:_({to}) = {code}", f"S_ENDPGM 0, implicit %r({to})"])
     # The family `vectors` has lowered the document. A second call does not change it.
     return region_vector.lower(region_graph.graph_of(fx.module({"f": lines}), "f", "old").doc)
-
-
-def operands_of(types):
-    out, at = [], 0
-    for t in types:
-        n = lanes_of(t)[0] or 1
-        out.append([*range(at, at + n)])
-        at += n
-    return out
 
 
 class Meaning(unittest.TestCase):

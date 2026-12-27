@@ -4,10 +4,8 @@
 tests/RegionChoice.lean and compares the Lean programs with the Python ones.
 """
 import json
-import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import unittest
 
@@ -597,15 +595,8 @@ bb.4:
 class Lean(unittest.TestCase):
     """These tests run `lake env lean`, so they need the built library."""
 
-    def lean(self, path):
-        run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True,
-                             env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
-        if run.returncode:
-            self.fail(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
-        return run.stdout
-
     def test_theorems(self):
-        output = self.lean("tests/RegionChoice.lean")
+        output = fx.lean("tests/RegionChoice.lean")
         self.assertNotIn("sorry", output)
         audits = re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output)
         self.assertGreaterEqual(len(audits), 20)
@@ -632,7 +623,7 @@ class Lean(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Refutations.lean"
             path.write_text("\n".join(text) + "\n")
-            output = self.lean(path)
+            output = fx.lean(path)
         audits = dict(re.findall(r"'(\w+)' depends on axioms: \[([^\]]*)\]", output))
         self.assertEqual(sorted(audits), sorted(names))
         for name, axioms in audits.items():
@@ -661,7 +652,7 @@ class Lean(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Moves.lean"
             path.write_text("\n".join(text) + "\n")
-            self.assertEqual(self.lean(path), "")
+            self.assertEqual(fx.lean(path), "")
 
     def test_programs_and_executions_agree(self):
         """Lean prints each program and the default choice execution of every entry. Python computes both again."""
@@ -681,7 +672,7 @@ class Lean(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Choices.lean"
             path.write_text("\n".join(text) + "\n")
-            got = [json.loads(s) for s in self.lean(path).splitlines()]
+            got = [json.loads(s) for s in fx.lean(path).splitlines()]
         self.assertEqual(got, json.loads(json.dumps(want)))
 
 

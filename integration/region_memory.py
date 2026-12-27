@@ -83,7 +83,7 @@ from region_core.contract import REFINES
 from region_core.storage import clashing
 from region_float import floating, is_fp
 from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
-                            check_entry, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
+                            check_entry, first_outputs, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
 from target import COPY_ABI, byte_order
 
 ACCESS = re.compile(
@@ -1086,9 +1086,8 @@ def lean_certified(name, step, old, new, at, case):
     ins, outs, constants = (triples(step[k], 3, k) for k in ("ins", "outs", "constants"))
     head = f"regionRule {lean_list(old)} {lean_list(new)} {ins} [] {constants}"
     slots, count = step.get("slots"), len(step["outs"])
-    require(slots is None or len(slots) == count and slots == sorted(slots) and
-            sorted(set(slots)) == list(range(len(set(slots)))) and len(set(slots)) < count, "memory step slots")
-    first = step["outs"] if slots is None else [step["outs"][slots.index(n)] for n in sorted(set(slots))]
+    first = step["outs"] if slots is None else [
+        step["outs"][i] for i in first_outputs(slots, count, "memory step slots")]
     local = f"{head} {triples(first, 3, 'outs')}"
     lines = [f"theorem r_{name} : {local} = {case}.rewrite := rfl",
              f"theorem w_{name} : ({local}).Valid := r_{name} ▸ {case}.verified"]

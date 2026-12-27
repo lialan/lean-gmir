@@ -15,16 +15,14 @@ import region_capture
 import region_program
 from region_core import check
 from region_replay import project, strict
-from test_choice_production import run_texts
 from test_extension_reuse import seal
 from test_region_report import replay
 from test_regions import gmir
-from test_smin3 import PIN, TARGET
+from test_smin3 import RETURN, VGPRPairs, PIN, TARGET
 import test_scalar_pairs
 from docs.gfx1250.capture import verify
 
 HIGH, LOW = "G_AMDGPU_FFBH_U32", "G_AMDGPU_FFBL_B32"
-RETURN = ["$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"]
 
 
 def pairs():
@@ -97,22 +95,8 @@ class ZeroPoison(unittest.TestCase):
 
 
 @fx.real_library_check
-class Production(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
-        cls.root = Path(tmp.name) / "pairs"
-        cls.texts = [fx.module({name: fx.number(body[side] + RETURN) for name, *body, _ in pairs()})
-                     for side in (0, 1)]
-        for text in cls.texts:
-            verify(fx.LLC, TARGET, text.encode())
-        cls.rows, checked = run_texts(cls.root, cls.texts)
-        cls.again = {Path(r["evidence"]).name.split("-", 1)[1]: r for r in checked}
-
-    def evidence(self, name):
-        path, = self.root.glob(f"out/evidence/*-{name}")
-        return path
+class Production(VGPRPairs, unittest.TestCase):
+    pairs = staticmethod(pairs)
 
     def test_results(self):
         for name, _, _, expected in pairs():

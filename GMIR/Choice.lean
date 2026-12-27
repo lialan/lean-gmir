@@ -1,4 +1,5 @@
 import GMIR.Refute
+import GMIR.AllDone
 
 /-!
 Programs with nondeterministic values (Phase 2.6, C01).
@@ -929,51 +930,18 @@ theorem ChoiceProgram.refines_of_blocks {old new : ChoiceProgram} (Γ : Nat → 
 One target behavior and a proof about ALL source choices. One run of each side
 is not evidence. -/
 
-/-- Each execution from `c` returns within `n` steps, and `P` holds for each
-    observation. So the source has no undefined behavior and no divergence. -/
-def ChoiceProgram.AllDone (p : ChoiceProgram) (P : Obs → Prop) : Nat → Config → Prop
-  | 0, _ => False
-  | n+1, c => ¬ p.StepTo c .undef ∧ (∀ o, p.StepTo c (.done o) → P o) ∧
-      ∀ d, p.StepTo c (.next d) → ChoiceProgram.AllDone p P n d
+abbrev ChoiceProgram.AllDone (p : ChoiceProgram) (P : Obs → Prop) : Nat → Config → Prop :=
+  GMIR.AllDone p.machine P
 
 theorem ChoiceProgram.AllDone.follow {p : ChoiceProgram} {P : Obs → Prop} :
     ∀ {k n : Nat} {c t : Config}, p.AllDone P n c → p.machine.Steps k c t →
-      ∃ m, p.AllDone P m t ∧ m + k = n
-  | 0, n, c, t, h, st => by
-    have e : c = t := NMachine.Steps.zero_eq st
-    rw [← e]
-    exact ⟨n, h, rfl⟩
-  | k+1, 0, c, t, h, st => False.elim h
-  | k+1, n+1, c, t, h, st => by
-    obtain ⟨_, _, later⟩ := h
-    obtain ⟨u, hs, rest⟩ := NMachine.Steps.succ_cases st
-    obtain ⟨m, a, e⟩ := ChoiceProgram.AllDone.follow (later u hs) rest
-    exact ⟨m, a, by omega⟩
+      ∃ m, p.AllDone P m t ∧ m + k = n :=
+  fun h st => GMIR.AllDone.follow h st
 
 theorem ChoiceProgram.AllDone.returns {p : ChoiceProgram} {P : Obs → Prop} {n : Nat} {c : Config}
     (h : p.AllDone P n c) : ∀ s : Outcome Empty Obs, p.machine.behaviors c s →
-      ∃ o, s = .ret [] o ∧ P o
-  | .ret l o, ⟨t, ⟨k, st⟩, d, e⟩ => by
-    obtain ⟨m, a, _⟩ := h.follow st
-    cases m with
-    | zero => exact False.elim a
-    | succ m =>
-      obtain ⟨_, result, _⟩ := a
-      exact ⟨o, congrArg (fun l => Outcome.ret l o) e.symm, result o d⟩
-  | .ub l, ⟨t, ⟨k, st⟩, d, _⟩ => by
-    obtain ⟨m, a, _⟩ := h.follow st
-    cases m with
-    | zero => exact False.elim a
-    | succ m =>
-      obtain ⟨safe, _⟩ := a
-      exact absurd d safe
-  | .div d, ⟨f, path, _⟩ => by
-    have st := path.steps 0 n
-    rw [path.1] at st
-    obtain ⟨m, a, e⟩ := h.follow st
-    have z : m = 0 := by omega
-    subst z
-    exact False.elim a
+      ∃ o, s = .ret [] o ∧ P o :=
+  GMIR.AllDone.returns h
 
 /-- Soundness of refutation: no source choice allows the target behavior `t`. -/
 theorem ChoiceProgram.not_refinesOn_of_allDone {old new : ChoiceProgram} {z : Regs} {n : Nat}
@@ -1111,10 +1079,7 @@ def ChoiceProgram.allDoneB (p : ChoiceProgram) (P : Obs → Bool) : Nat → Conf
     match p.blocks[c.pc]? with
     | none => false
     | some b => (allRuns b.insts c.regs).all fun m =>
-      match Jump.after b.term m with
-      | .undef => false
-      | .done o => P o
-      | .next d => ChoiceProgram.allDoneB p P n d
+      checkResult P (p.allDoneB P n) (Jump.after b.term m)
 
 theorem ChoiceProgram.allDoneB_sound {p : ChoiceProgram} {P : Obs → Bool} :
     ∀ {n : Nat} {c : Config}, p.allDoneB P n c = true → p.AllDone (fun o => P o = true) n c
@@ -1131,22 +1096,8 @@ theorem ChoiceProgram.allDoneB_sound {p : ChoiceProgram} {P : Obs → Bool} :
         · have same : b = b' := Option.some.inj (e.symm.trans g)
           rw [← same] at run z
           exact ⟨m, run.mem_allRuns, z.symm⟩
-      refine ⟨fun st => ?_, fun o st => ?_, fun d st => ?_⟩
-      · obtain ⟨m, mem, f⟩ := step _ st
-        have x := all m mem
-        try dsimp only at x
-        rw [f] at x
-        cases x
-      · obtain ⟨m, mem, f⟩ := step _ st
-        have x := all m mem
-        try dsimp only at x
-        rw [f] at x
-        exact x
-      · obtain ⟨m, mem, f⟩ := step _ st
-        have x := all m mem
-        try dsimp only at x
-        rw [f] at x
-        exact ChoiceProgram.allDoneB_sound x
+      exact GMIR.AllDone.of_all (p := p.machine) (P := P) (finish := Jump.after b.term)
+        (next := p.allDoneB P n) step all (fun h => ChoiceProgram.allDoneB_sound h)
 
 /-- The kernel test of a refutation: `coins` gives one target execution, and
     each source execution returns within `fuel` steps with a result that does

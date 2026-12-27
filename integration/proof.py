@@ -22,6 +22,7 @@ from family import atoms, semantic_scope
 from float_format import DOUBLE, HALF, SINGLE
 from library_check import STATS, Rejected, check_library, count, replay_limit
 from mir import INTRINSIC, Invalid, Unsupported, encode_inputs, replay_input, conditions, evaluate, group_inputs, read_rewrite, parse
+from statement_nodes import NodeTable
 from verdict import equivalence
 from worker import HEADER, LEAN_GUARD, ROOT, call, canonical, digest, run_tree, toolchain, evaluate_for, validate_evaluation
 
@@ -44,8 +45,12 @@ def checker_digest():
 
 
 @cache
-def capabilities():
-    return call("capabilities", [])["checked"]
+def registry_indices():
+    """Keep the first lemma for each exact DAG, in the order reported by Lean."""
+    indices = {}
+    for i, dag in enumerate(call("capabilities", [])["checked"]):
+        indices.setdefault(canonical(dag), i)
+    return indices
 
 
 def high_product(nodes, pair, single):
@@ -515,7 +520,8 @@ def conversion_inputs(dag, i):
 
 def observation_dag(dag, refs):
     """Add conversion operands immediately before the guarded trap output."""
-    nodes, outputs = list(dag["nodes"]), list(dag["outputs"])
+    table, outputs = NodeTable(dag["nodes"]), list(dag["outputs"])
+    nodes = table.nodes
     # coversTraps requires the condition pair last and its source conditions on
     # every source value. Never introduce a source division on the target side.
     guards, end = [], outputs[-1][0]
@@ -526,12 +532,7 @@ def observation_dag(dag, refs):
     for pos, ref in enumerate(refs):
         kind, k, slot = ref
         width = nodes[k][1][slot] if kind == "n" else k if kind == "lit" else slot
-        value = list(ref)
-        for guard in reversed(guards):
-            node = ["require", [width], [guard, value]]
-            if node not in nodes:
-                nodes.append(node)
-            value = ["n", nodes.index(node), 0]
+        value = table.guarded(list(ref), width, guards)
         outputs.insert(start + pos, [value, traps.literal(width, 0)])
     nodes, outputs = reordered(nodes, outputs)
     return dict(dag, nodes=nodes, outputs=outputs), start
@@ -577,9 +578,9 @@ def direct(names, dag, layout=None):
         return dict(model=dag["model"])
     if more_results(layout):
         return None
-    registry = capabilities()
-    if dag in registry:
-        return dict(registry=registry.index(dag))
+    index = registry_indices().get(canonical(dag))
+    if index is not None:
+        return dict(registry=index)
     steps = congruence_steps(dag)
     steps = [step or known_and(dag,s,t) or ("transfer" if transfer_step(dag,s,t) else None) or specialized_step(dag,s,t)[0]
              for step,(s,t) in zip(steps,dag["outputs"],strict=True)]

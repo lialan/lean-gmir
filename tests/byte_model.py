@@ -9,10 +9,7 @@ import re
 import sys
 from unittest.mock import patch
 
-import region_fixtures as fx
-import region_memory
-import region_memory_search
-import region_program
+import region_fixtures  # noqa: F401 (sets the module path)
 import test_memory
 import test_stores
 from slots import each
@@ -188,13 +185,6 @@ class ModelPairs(test_stores.StorePairs):
             with patch.object(test_stores, "run", run), patch.object(sys.modules[__name__], "EQUAL", [equal]):
                 super().test_the_verdicts_agree_with_langref()
 
-    def reasons(self, wanted):
-        """Each function has no verdict, and the answer names the reason."""
-        for name, reason in wanted.items():
-            row = self.all[1][name]
-            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertIn(reason, (row.get("function") or {}).get("reason") or row["reason"], name)
-
     def steps(self, name, rule):
         doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
         return [s for b in doc["blocks"] for s in b["steps"] if s["rule"] == rule]
@@ -204,14 +194,7 @@ class WrongSearch:
     """The search is not trusted: if one of its rules is wrong, it gives a proposal that Lean refuses."""
 
     def verdict(self, pair):
-        graphs, made = test_memory.documents("f", *pair[:2])
-        try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
-        except region_memory_search.Failure:
-            return "no proof"
-        except region_program.Rejected as exc:
-            return "rejected" if "Lean rejected" in str(exc) else str(exc)
-        return "proved"
+        return test_memory.kernel_verdict('f', pair)
 
     def refused(self, pairs, target, **wrong):
         """Without the wrong rules the search has no proof. With them the kernel refuses the proposal."""

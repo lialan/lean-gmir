@@ -16,7 +16,6 @@ import form_cases
 import region_fixtures as fx
 import region_flow_search
 import region_memory
-import region_memory_search
 import region_program
 import region_replay
 import test_loads
@@ -199,13 +198,6 @@ class FormPairs(test_loads.LoadPairs):
             if reason:
                 self.assertIn(reason, str(found.exception))
 
-    def reasons(self, wanted):
-        """Each function has no verdict, and the answer names the reason."""
-        for name, reason in wanted.items():
-            row = self.all[1][name]
-            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
-            self.assertIn(reason, (row.get("function") or {}).get("reason") or row["reason"], name)
-
 
 class Indexed(FormPairs, unittest.TestCase):
     """28B09, and the indexed loads of 28A13 to 28A15."""
@@ -376,18 +368,9 @@ class Reader(unittest.TestCase):
 
 
 @fx.real_library_check
-class Kernel(unittest.TestCase):
+class Kernel(test_memory.KernelSearch, unittest.TestCase):
     """The Lean text. A wrong fact is refused, and the instructions of the importer are those of the theorems."""
-
-    def verdict(self, name):
-        graphs, made = test_memory.documents(name, *CASES[name][:2])
-        try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
-        except region_memory_search.Failure:
-            return "no proof"
-        except region_program.Rejected as exc:
-            return "rejected" if "Lean rejected" in str(exc) else str(exc)
-        return "proved"
+    cases = CASES
 
     def test_a_search_with_wrong_facts_gets_no_proof(self):
         """The search is not trusted. Here it believes one source of a join, and the kernel asks for both."""

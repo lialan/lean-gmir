@@ -355,7 +355,7 @@ class Protocol(unittest.TestCase):
         self.assertIn(b"diagnostic", raw)
         self.assertNotEqual(subprocess.run([BIN], input=b'\xff'*4, capture_output=True).returncode, 0)
         with self.assertRaises(ValueError):
-            exchange([("verifyBatch", [xor()])], binary="/bin/true")
+            exchange([("verifyBatch", [xor()])], binary="true")
         with self.assertRaises(subprocess.TimeoutExpired):
             exchange([("verifyBatch", [xor()])], timeout=0)
 

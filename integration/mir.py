@@ -6,6 +6,7 @@ import re
 import fixed_point
 from families import OPERATIONS, modeled
 from float_format import DOUBLE, HALF, SINGLE
+from statement_nodes import NodeTable
 from worker import call, canonical, evaluate_encoded, evaluation_purpose, unique
 
 
@@ -1057,7 +1058,8 @@ def read_rewrite(text, *, reverse=False):
     if len(inputs) > 16 or len(array(obj["outputs"])) > 64:
         raise Unsupported("too many inputs or outputs")
     expect(obj["outputs"], "missing live-outs")
-    nodes, indices = [], {}
+    table = NodeTable()
+    nodes = table.nodes
 
     def side(key):
         definitions, emitted = {}, {}
@@ -1093,13 +1095,6 @@ def read_rewrite(text, *, reverse=False):
                 raise Unsupported("variable bitfield range" if op in ("G_SBFX", "G_UBFX") else "range of " + op)
             definitions[x] = (op, ws, args)
 
-        def intern(node):
-            k = canonical(node)
-            if k not in indices:
-                indices[k] = len(nodes)
-                nodes.append(node)
-            return indices[k]
-
         def expanded(op, ws, args):
             """The nodes of an operation with `expand`. An operand becomes a node when the tree reaches it."""
             kinds = [a[1] if type(a) is list else inputs[a][2] if a in inputs else
@@ -1114,7 +1109,7 @@ def read_rewrite(text, *, reverse=False):
                 if tree[0] == "lit":
                     return list(tree)
                 _, key, widths, slot, operands = tree
-                return ["n", intern([key, widths, [emit(x) for x in operands]]), slot]
+                return table.ref(key, widths, [emit(x) for x in operands], slot)
             return emit(decl.expand(ws[0], [("in", k, w) for k, w in enumerate(kinds)], extra))
 
         def ref(a):
@@ -1141,7 +1136,7 @@ def read_rewrite(text, *, reverse=False):
                         # The cast direction is known even when the 16-bit format is not.
                         expect(src < ws[0] if op == "G_FPEXT" else src > ws[0], "floating cast")
                         raise Unsupported("fp-format-unknown: JSON does not distinguish f16 from bf16")
-                emitted[x] = intern(node)
+                emitted[x] = table.intern(node)
             return emitted[x] if type(emitted[x]) is list else ["n", emitted[x], slot]
         return ref, definitions.keys(), emitted.keys()
 

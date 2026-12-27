@@ -19,6 +19,7 @@ import fixed_point
 import region_compose
 import region_invariants
 import region_joins
+import region_traps
 import traps
 from region_compose import Failure, fail, literal, reads
 from region_graph import Syntax
@@ -523,17 +524,15 @@ class ContextComposer(region_compose.Composer):
             rows.append((value, other[w, n]))
         rows = [*given, *rows]
         assume, show = (terms.shown([r[s] for r in rows]) for s in (0, 1))
-        if not set(assume) <= set(old_conditions) or not set(show) <= set(new_conditions):
-            fail("need-stronger-fact", "a condition of the local statement is not a condition of the region")
-        shared = list(dict.fromkeys(c for c in new_conditions if c not in show and c in old_conditions))
-        known = [*show, *shared]
-        if any(c not in known for c in new_conditions):
+        try:
+            positions = region_traps.positions(old_conditions, new_conditions, assume, show)
+        except region_traps.Unjustified:
             fail("need-stronger-fact", "a division condition of the new side has no reason")
+        except LookupError as exc:
+            fail("need-stronger-fact", str(exc))
         text, base = terms.render(rows, len(given))
         unit.update(
-            ins=ins, outs=outs, flips=flips, ca=[], cb=consts, text=text, traps=dict(
-                assume=[old_conditions.index(c) for c in assume], show=[new_conditions.index(c) for c in show],
-                shared=[old_conditions.index(c) for c in shared], all=[known.index(c) for c in new_conditions]),
+            ins=ins, outs=outs, flips=flips, ca=[], cb=consts, text=text, traps=positions,
             context=dict(region=row["regionId"], defs=[list(x) for x in defs],
                          conds=[list(x) for x in conditions], base=base))
 

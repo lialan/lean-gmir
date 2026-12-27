@@ -9,11 +9,9 @@ tests/RegionArithSites.lean and compares the Lean functions with the Python exec
 import json
 import math
 import operator
-import os
 from pathlib import Path
 import re
 import struct
-import subprocess
 import tempfile
 import unittest
 
@@ -29,7 +27,7 @@ from explicit_semantics import behaviors
 from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program
 from region_replay import project
-from test_float_sites import AXIOMS, CODES, ROOT, entry, host, program
+from test_float_sites import AXIOMS, CODES, entry, host, program
 from test_regions import gmir
 
 OPERATORS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul}
@@ -264,15 +262,8 @@ class Production(unittest.TestCase):
 class Lean(unittest.TestCase):
     """These tests run `lake env lean`, so they need the built library."""
 
-    def lean(self, path):
-        run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True,
-                             env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
-        if run.returncode:
-            self.fail(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
-        return run.stdout
-
     def test_theorems_are_about_the_imported_programs(self):
-        output = self.lean("tests/RegionArithSites.lean")
+        output = fx.lean("tests/RegionArithSites.lean")
         self.assertNotIn("sorry", output)
         audits = dict(re.findall(r"'([\w.'₂]+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
         for name, axioms in audits.items():
@@ -307,7 +298,7 @@ class Lean(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"
             path.write_text(text)
-            got = [x for line in self.lean(path).splitlines() for x in json.loads(line)]
+            got = [x for line in fx.lean(path).splitlines() for x in json.loads(line)]
         self.assertEqual([r for r, g, w in zip(rows, got, want, strict=True) if g != w], [])
 
 

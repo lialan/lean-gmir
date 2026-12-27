@@ -616,18 +616,9 @@ class Reader(unittest.TestCase):
 
 
 @fx.real_library_check
-class Kernel(unittest.TestCase):
+class Kernel(test_memory.KernelSearch, unittest.TestCase):
     """The Lean text. The search is not trusted: each wrong alias rule gives a proposal that Lean refuses."""
-
-    def verdict(self, name):
-        graphs, made = test_memory.documents(name, *CASES[name][:2])
-        try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
-        except region_memory_search.Failure:
-            return "no proof"
-        except region_program.Rejected as exc:
-            return "rejected" if "Lean rejected" in str(exc) else str(exc)
-        return "proved"
+    cases = CASES
 
     def refused(self, names, target, **wrong):
         """Without the wrong rules the search has no proof. With them the kernel refuses the proposal."""

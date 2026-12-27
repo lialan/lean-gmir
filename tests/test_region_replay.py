@@ -14,7 +14,7 @@ import region_fixtures as fx
 import dependencies
 import proof
 import region_replay
-from region_core import evidence, instances, proofplan
+from region_core import evidence, instances, proofplan, schema
 from region_core.canon import RegionError, canonical, digest, loads, local_id, sha256
 from region_core.check import FUNCTION, KINDS
 from region_core.discovery import discover
@@ -26,6 +26,14 @@ from test_regions import gmir
 def setUpModule():
     # The subject is strict replay, tampering or the library audit.
     fx.real_library_checks()
+
+
+def version_two(doc):
+    doc.update(schema="ComparisonContract/v2", revision=schema.load("ComparisonContract/v2")[0])
+    del doc["availableExtensions"], doc["semanticExtensions"]
+    for side in ("source", "target"):
+        del doc[side]["semanticExtensions"]
+    schema.check(doc, "ComparisonContract/v2")
 
 
 def edit(directory, name, change):

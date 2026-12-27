@@ -49,8 +49,9 @@ from region_core.exec import POISON
 import families
 from region_graph import check_operands, integer, results
 import region_vector
+from region_instructions import is_site, site_fields, site_reads as site_reads
 from region_program import (FUEL, LOCATIONS, UP, Program, Unsupported, declared, echo_inst, echo_term, inexact, is_result, lean_atom,
-                            lean_inst, lean_list, lean_term, signature, site_fields, triples, width)
+                            lean_inst, lean_list, lean_term, signature, triples, width)
 from region_semantics import function, traps
 
 REASON = "nondeterministic-value"
@@ -323,20 +324,10 @@ class ChoiceProgram(Program):
         return f"⟨{lean_list(blocks)}, by decide +kernel⟩"
 
 
-def is_site(inst):
-    return type(inst[0]) is str
-
-
 def lean_site(inst):
     if is_site(inst):
         return "." + " ".join(map(str, inst))
     return f".det {lean_inst(inst)}"
-
-
-def site_reads(inst):
-    """The registers `(width, number)` that a site reads."""
-    site, fields = site_fields(inst)
-    return site.reads(fields)
 
 
 def written_value(inst):

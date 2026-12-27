@@ -46,7 +46,7 @@ class Terms:
 
 def of_statement(terms, dag, side):
     """The conditions that `traps.expand` writes for one side, in its order."""
-    ids, found = {}, []
+    ids, found = {}, {}
 
     def ref(a):
         if a[0] == "in":
@@ -60,9 +60,9 @@ def of_statement(terms, dag, side):
         # A copy has no node in the certificate and is no operation of the program. Nor have a scalar G_BITCAST and a barrier.
         ids[n] = refs[0] if op in ("COPY", "G_BITCAST", "G_CONSTANT_FOLD_BARRIER") else terms.node("op", op, frozenset(flags), types[0], *refs)
         key = terms.trap(op, int(types[0][1:]), refs)
-        if key and key not in found:
-            found.append(key)
-    return found
+        if key:
+            found[key] = None
+    return list(found)
 
 
 def of_instructions(terms, insts, inputs, consts, condition=None, state=None):
@@ -111,11 +111,28 @@ def plan(lists, ins, consts, dag=None):
     if not marked and not new:
         return None
     assume, show = (of_statement(terms, dag, s) for s in (0, 1)) if marked else ([], [])
-    if not set(assume) <= set(old) or not set(show) <= set(new):
+    return positions(old, new, assume, show)
+
+
+class Unjustified(LookupError):
+    """A new division has no matching condition."""
+
+
+def positions(old, new, assume, show):
+    """Use the first occurrence of each condition, including repeated results."""
+    def first(keys):
+        indices = {}
+        for i, key in enumerate(keys):
+            indices.setdefault(key, i)
+        return indices
+
+    source, target = first(old), first(new)
+    if not source.keys() >= set(assume) or not target.keys() >= set(show):
         raise LookupError("a condition of the local statement is not a condition of the region")
-    shared = list(dict.fromkeys(k for k in new if k not in show and k in old))
-    known = [*show, *shared]
-    if missing := {k for k in new if k not in known}:
-        raise LookupError(f"{len(missing)} division conditions of the new side have no reason")
-    return dict(assume=[old.index(k) for k in assume], show=[new.index(k) for k in show],
-                shared=[old.index(k) for k in shared], all=[known.index(k) for k in new])
+    known = first(show)
+    shared = [k for k in target if k not in known and k in source]
+    known.update((k, i) for i, k in enumerate(shared, len(show)))
+    if missing := target.keys() - known.keys():
+        raise Unjustified(f"{len(missing)} division conditions of the new side have no reason")
+    return dict(assume=[source[k] for k in assume], show=[target[k] for k in show],
+                shared=[source[k] for k in shared], all=[known[k] for k in new])

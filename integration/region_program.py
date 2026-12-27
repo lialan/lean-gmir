@@ -21,7 +21,6 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import families
 import proof
@@ -35,9 +34,11 @@ import traps
 from families import vectors
 from family import PARTS, Flagged, atom_width
 from mir import FLAGS
-from region_core.canon import RegionError, canonical, digest, require
+from region_instructions import is_site, site_fields as site_fields, target
+from region_core.canon import RegionError as RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
 from region_core.storage import overlapping, view
+from statement_nodes import NodeTable
 from worker import LEAN_GUARD, run_tree
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -229,7 +230,7 @@ def echo_inst(inst):
     w, dst, expr = inst
     if expr[0] != "op":
         return [w, dst, list(expr), []]
-    nodes = []
+    table = NodeTable()
 
     def emit(tree):
         # `Expr.emit` prints the operands from left to right, then the node. It gives a node that it
@@ -237,11 +238,8 @@ def echo_inst(inst):
         if tree[0] != "node":
             return list(tree)
         _, op, widths, slot, operands = tree
-        item = [op, widths, [emit(x) for x in operands]]
-        if item not in nodes:
-            nodes.append(item)
-        return ["n", nodes.index(item), slot]
-    return [w, dst, emit(tree_of(expr[1], w, expr[3])), nodes]
+        return table.ref(op, widths, [emit(x) for x in operands], slot)
+    return [w, dst, emit(tree_of(expr[1], w, expr[3])), table.nodes]
 
 
 def lean_list(items):
@@ -460,27 +458,9 @@ def programs(graphs):
     return sides
 
 
-def is_site(inst):
-    return type(inst[0]) is str
-
-
 def wide_anyext(program):
     """A defined operand would exceed the source choice enumeration budget."""
     return any(i[0] == "anyext" and i[2] - i[1] > SOURCE_BITS for body, _ in program.blocks for i in body)
-
-
-def site_fields(inst):
-    """The family declaration of a choice site and its fields by name."""
-    site = families.SITES[inst[0]]
-    return site, SimpleNamespace(**dict(zip(site.fields, inst[1:], strict=True)))
-
-
-def target(inst):
-    """The register `(width, number)` that an instruction or a choice site writes."""
-    if not is_site(inst):
-        return inst[:2]
-    fields = site_fields(inst)[1]
-    return fields.w, fields.dst
 
 
 STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "planned", "float")
@@ -507,6 +487,18 @@ def table(pairs, size):
         half = len(rows) // 2
         return f"(.node {rows[half][0]} {tree(rows[:half])} {tree(rows[half:])})"
     return tree(leaves)
+
+
+def first_outputs(slots, count, message):
+    """Index the first output of each consecutive run of the same certificate slot."""
+    require(type(slots) is list and len(slots) == count, message)
+    first = []
+    for i, slot in enumerate(slots):
+        require(type(slot) is int and slot >= 0 and len(first) - 1 <= slot <= len(first), message)
+        if slot == len(first):
+            first.append(i)
+    require(len(first) < count, message)  # An identity map must be omitted.
+    return first
 
 
 def triples(rows, size, name):
@@ -598,6 +590,74 @@ def steps_of(doc, graphs, real):
         require(type(schedule) is dict and schedule.keys() == {"old", "new"}, "composition.schedule")
         sides = {s: region_schedule.arranged(sides[s], schedule[s]) for s in ("old", "new")}
     return sides
+
+
+def rule_lines(step, names, head, tag, bindings, cases, certificates):
+    """Prove one region or congruence step without contextual facts.
+
+    First prove the certificate's outputs, then restore repeated slots and
+    finally the shared producers. Trap obligations follow the same order.
+    """
+    ins, ca, cb = bindings
+    region = step["kind"] == "region"
+    count = len(step["outs"])
+    keep = step.get("keep", 0) if region else 0
+    slots, flips = step.get("slots"), step.get("flips")
+    require(type(keep) is int and 0 <= keep < count, "composition step keep")
+    require("slots" not in step or region and slots is not None, "composition step slots")
+    proper = range(keep, count)
+    certified = proper if slots is None else [
+        keep + i for i in first_outputs(slots, len(proper), "composition step slots")]
+    constructor = "regionRule" if flips is None else "flipRule"
+
+    def rule(indices):
+        rows = [step["outs"][i] for i in indices]
+        outs = triples(rows, 3, "outs") if flips is None else marked(
+            [[flips[i], *r] for i, r in zip(indices, rows, strict=True)])
+        return f"{constructor} {names['old']} {names['new']} {ins} {ca} {cb} {outs}"
+
+    full = rule(range(count))
+    trapped = "traps" in step
+    lemma, given = "region" if flips is None else "flipRegion", ""
+    lift = constructor + "_keep"
+    if trapped:
+        plan = step["traps"]
+        assume, show, shared, every = region_context.trap_rows(plan)
+        cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
+        ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
+        lemma = "traps" if flips is None else "flipTraps"
+        given = f" (us := {shared}) (ks := {every})"
+        lift = "TrapValid.keep" if flips is None else "TrapValid.flipKeep"
+
+    def valid(term):
+        return f"TrapValid {cs} {ct} ({term})" if trapped else f"({term}).Valid"
+
+    out = []
+    local = full if not keep and slots is None else rule(certified)
+    guarded = False
+    if region:
+        key = step["certificate"]
+        case = f"Case{cases[key]}"
+        guarded = trapped and certificates[key][1].startswith(traps.HEADER.encode() + b"\n")
+        shown = f"guardRule {cs} {ct} ({local})" if guarded else local
+        out.append(f"theorem b{tag} : {shown} = {case}.rewrite := rfl")
+        proved = f"b{tag} ▸ {case}.verified"
+    else:
+        require(count == 1 and flips is None, "composition congruent outputs")
+        proved = "regionRule_refl rfl"
+    if trapped:
+        require(guarded or not plan["assume"] and not plan["show"], "composition step traps")
+        proved = f"guardRule_valid.1 ({proved})" if guarded else f".plain ({proved})"
+    if region or trapped:
+        out.append(f"theorem w{tag} : {valid(local)} := {proved}")
+        proved = f"w{tag}"
+        if slots is not None:
+            out.append(f"theorem d{tag} : {valid(rule(proper))} := .at {lean_list(map(str, slots))} w{tag} rfl rfl")
+            proved = f"d{tag}"
+        proved = f"{lift} rfl (" * keep + proved + ")" * keep
+    out.append(f"theorem v{tag} : {valid(full)} := {proved}")
+    out.append(f"{head} .{lemma}{given} v{tag} {'rfl ' if given else ''}(by decide +kernel)")
+    return out
 
 
 def render(doc, graphs, certificates, compiled=False, contract=None):
@@ -836,88 +896,20 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     lemma = "safeOnly" if can_trap(given_lists["new"][0]) else "newOnly"
                     out.append(f"{head} .{lemma} (by decide +kernel)")
                 else:
-                    # `flips` marks the outputs that are the complement of the old value, in the order of `outs`.
+                    ins, ca, cb = (triples(step[x], 3, x) for x in ("ins", "oldConst", "newConst"))
                     flips = step.get("flips")
                     require(flips is None or type(flips) is list and len(flips) == len(step["outs"]) and any(flips),
                             "composition step flips")
-
-                    # The first `keep` outputs come from shared producers that joined the region. `slots` gives the output
-                    # of the certificate for each other one, if two of them have the same output there.
-                    count_outs = len(step["outs"])
-                    keep, slots = step.get("keep", 0) if kind == "region" else 0, step.get("slots")
-                    require(type(keep) is int and 0 <= keep < count_outs, "composition step keep")
-                    require("slots" not in step or kind == "region" and type(slots) is list and len(slots) == count_outs - keep
-                            and all(type(n) is int for n in slots) and slots == sorted(slots)
-                            and sorted(set(slots)) == list(range(len(set(slots)))) and len(set(slots)) < len(slots),
-                            "composition step slots")
-
-                    def outputs(at):
-                        rows = [step["outs"][n] for n in at]
-                        return triples(rows, 3, "outs") if flips is None else marked(
-                            [[flips[n], *r] for n, r in zip(at, rows, strict=True)])
-                    proper = range(keep, count_outs)
-                    certified = proper if slots is None else [keep + slots.index(n) for n in sorted(set(slots))]
-                    ins, outs = triples(step["ins"], 3, "ins"), outputs(range(count_outs))
-                    ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
-                    head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
-                    rule = f"{head_rule} {outs}"
-                    lemma, given = "region" if flips is None else "flipRegion", ""
                     if "context" in step:
-                        # The local statement has the facts before the step as premises (`InstsSimUnder.context`).
                         require(kind == "region" and facts is not None, "composition step context")
+                        require(type(step.get("keep", 0)) is int and step["outs"], "composition step keep")
+                        flags = flips or [False] * len(step["outs"])
                         out.extend(facts.region(
                             b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
-                            marked([[f, *r] for f, r in zip(flips or [False] * count_outs, step["outs"], strict=True)]),
+                            marked([[f, *r] for f, r in zip(flags, step["outs"], strict=True)]),
                             f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1]))
-                    elif "traps" in step:
-                        # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
-                        # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
-                        names_of = step["traps"]
-                        require(type(names_of) is dict and names_of.keys() == {"assume", "show", "shared", "all"} and all(
-                            type(x) is list and all(type(n) is int and n >= 0 for n in x) for x in names_of.values()),
-                            "composition step traps")
-                        assume, show, common, every = (lean_list(map(str, names_of[x]))
-                                                       for x in ("assume", "show", "shared", "all"))
-                        cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
-                        ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
-                        lemma, given = "traps" if flips is None else "flipTraps", f" (us := {common}) (ks := {every})"
-                        local = f"{head_rule} {outputs(certified)}"
-                        if kind == "region":
-                            case = f"Case{cases[step['certificate']]}"
-                            guarded = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
-                            shown = f"guardRule {cs} {ct} ({local})" if guarded else local
-                            out.append(f"theorem b{tag} : {shown} = {case}.rewrite := rfl")
-                            proved = f"b{tag} ▸ {case}.verified"
-                            proved = f"guardRule_valid.1 ({proved})" if guarded else f".plain ({proved})"
-                        else:
-                            require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
-                            proved, guarded = ".plain (regionRule_refl rfl)", False
-                        require(guarded or not names_of["assume"] and not names_of["show"], "composition step traps")
-                        out.append(f"theorem w{tag} : TrapValid {cs} {ct} ({local}) := {proved}")
-                        base = f"w{tag}"
-                        if slots is not None:
-                            base = f"d{tag}"
-                            out.append(f"theorem {base} : TrapValid {cs} {ct} ({head_rule} {outputs(proper)}) := "
-                                       f".at {lean_list(map(str, slots))} w{tag} rfl rfl")
-                        out.append(f"theorem v{tag} : TrapValid {cs} {ct} ({rule}) := "
-                                   + f"TrapValid.{'keep' if flips is None else 'flipKeep'} rfl (" * keep + base + ")" * keep)
-                    elif kind == "region":
-                        case = f"Case{cases[step['certificate']]}"
-                        local = f"{head_rule} {outputs(certified)}"
-                        out.append(f"theorem b{tag} : {local} = {case}.rewrite := rfl")
-                        out.append(f"theorem w{tag} : ({local}).Valid := b{tag} ▸ {case}.verified")
-                        base = f"w{tag}"
-                        if slots is not None:
-                            base = f"d{tag}"
-                            out.append(f"theorem {base} : ({head_rule} {outputs(proper)}).Valid := "
-                                       f".at {lean_list(map(str, slots))} w{tag} rfl rfl")
-                        out.append(f"theorem v{tag} : ({rule}).Valid := "
-                                   + f"{'regionRule' if flips is None else 'flipRule'}_keep rfl (" * keep + base + ")" * keep)
                     else:
-                        require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
-                        out.append(f"theorem v{tag} : ({rule}).Valid := regionRule_refl rfl")
-                    if "context" not in step:
-                        out.append(f"{head} .{lemma}{given} v{tag} {'rfl ' if given else ''}(by decide +kernel)")
+                        out.extend(rule_lines(step, names, head, tag, (ins, ca, cb), cases, certificates))
                 if lifted:
                     under = "context" in step
                     if under and edges:
@@ -986,7 +978,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(f"def old : {kind} := oldSteps.reorder {back_to['old']}")
         out.append(f"def new{stages[0]} : {kind} := newSteps.reorder {back_to['new']}")
     if order is not None:
-        back = [order.index(k) for k in range(count)]
+        back = region_schedule.inverse(order)
         out.append(f"def new{stages[1]} : {kind} := newAligned.relabel "
                    f"{lean_list(map(str, back))} {lean_list(map(str, order))}")
     if renamed:

@@ -17,7 +17,7 @@ block entry. It starts from all facts and removes what an edge cannot keep,
 so a loop needs no separate invariant search: the fixed point at the header
 is the invariant.
 """
-from collections import Counter
+from collections import Counter, deque
 
 from region_core.canon import digest, expand
 
@@ -27,8 +27,8 @@ import region_program
 import region_schedule
 import region_traps
 from region_choice import REASON as CHOICE_GAP
-from region_program import CHUNK, CONCLUSION, Unsupported, can_trap, is_site, numbering, opcode, target
-from region_unread import reads
+from region_program import CHUNK, CONCLUSION, can_trap, is_site, numbering, opcode, target
+from region_instructions import following, reads, terminal
 
 
 class Failure(Exception):
@@ -280,11 +280,11 @@ class Composer:
         used, open_ = set(self.partner.values()), {}
         for index, ins in enumerate(self.graphs["old"]["instrs"]):
             if (index, 0) not in used and region_program.inexact(ins["opKey"]):
-                open_.setdefault((ins["opKey"], *ins["defs"]), []).append((index, 0))
+                open_.setdefault((ins["opKey"], *ins["defs"]), deque()).append((index, 0))
         for index, ins in enumerate(self.graphs["new"]["instrs"]):
             mates = open_.get((ins["opKey"], *ins["defs"]))
             if mates and self.partner.get((index, 0)) is None:
-                self.partner[index, 0] = mates.pop(0)
+                self.partner[index, 0] = mates.popleft()
 
     def items(self, side, index):
         """The results of one instruction as alignment units."""
@@ -294,15 +294,7 @@ class Composer:
         """Backward data flow. Return the live set at each block entry and keep it after each instruction."""
         prog = self.old if side == "old" else self.new
         count = len(prog.blocks)
-        ends = []
-        for insts, term in prog.blocks:
-            if term[0] == "ret":
-                used, phis = set(map(tuple, term[2])), []
-            elif term[0] == "brcond":
-                used, phis = {(1, term[1])}, [*term[3], *term[5]]
-            else:
-                used, phis = set(), term[2]
-            ends.append(used | {r for inst in phis for r in reads(inst)})
+        ends = [terminal(term) for _, term in prog.blocks]
         entry = [set() for _ in range(count)]
         self.after = getattr(self, "after", {})
         changed = True
@@ -311,7 +303,7 @@ class Composer:
             rows = []
             for b in reversed(range(count)):
                 insts, term = prog.blocks[b]
-                targets = [term[1]] if term[0] == "br" else [term[2], term[4]] if term[0] == "brcond" else []
+                targets = following(term)
                 live = set(ends[b]).union(*(entry[t] for t in targets if 0 <= t < count))
                 row = [live]
                 for inst in reversed(insts):
@@ -509,6 +501,7 @@ class Composer:
     def block_units(self, b):
         olds, news = self.order["old"][b], self.order["new"][b]
         i = j = 0
+        positions = {}
         units = []
         while i < len(olds) or j < len(news):
             ko = self.kinds["old"].get(olds[i]) if i < len(olds) else None
@@ -568,8 +561,8 @@ class Composer:
                 k = ko[1] if ko and ko[0] == "region" else kn[1]
                 row = self.instances[k]
                 limit = {s: len(self.graphs[s]["instrs"]) for s in ("old", "new")}
-                want = {s: [x for index in expand(row["coveredIds"][s], limit[s]) for x in self.items(s, index)
-                            if x in (self.old if s == "old" else self.new).where] for s in ("old", "new")}
+                want = {s: {x for index in expand(row["coveredIds"][s], limit[s]) for x in self.items(s, index)
+                            if x in (self.old if s == "old" else self.new).where} for s in ("old", "new")}
                 for side, prog in (("old", self.old), ("new", self.new)):
                     if len({prog.where[x][0] for x in want[side]}) > 1:
                         fail("try-other-cut", f"region {row['regionId']} has instructions in two blocks",
@@ -578,9 +571,11 @@ class Composer:
                 for side, order, at in (("old", olds, i), ("new", news, j)):
                     # The region takes every instruction up to its last member. A constant between
                     # two members joins the region: it reads nothing, so the rule is the same.
-                    last = max((order.index(x) for x in want[side] if x in order), default=at - 1)
+                    if side not in positions:
+                        positions[side] = {x: pos for pos, x in enumerate(order)}
+                    last = max((positions[side].get(x, at - 1) for x in want[side]), default=at - 1)
                     span[side] = order[at:last + 1]
-                    if not set(want[side]) <= set(span[side]):
+                    if not want[side].issubset(span[side]):
                         fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
                 # A shared instruction between the members, or in another place on the other side,
                 # joins the region on both sides. Its output stays related.
@@ -642,7 +637,7 @@ class Composer:
     def exchanged(self, b):
         """The two conditional branches of a block have the same two successors in the opposite order."""
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
-        return told[0] == tnew[0] == "brcond" and told[2] != told[4] and (told[2], told[4]) == (tnew[4], tnew[2])
+        return region_edges.exchanged(told, tnew)
 
     @staticmethod
     def partners(xs, ys):
@@ -662,8 +657,7 @@ class Composer:
         return []
 
     def targets(self, b):
-        term = self.old.blocks[b][1]
-        return [term[1]] if term[0] == "br" else [term[2], term[4]] if term[0] == "brcond" else []
+        return list(following(self.old.blocks[b][1]))
 
     def related(self, facts, w, a, b):
         return (w, a, b) in facts[0] or (a == b and (w, a) not in self.kill)
@@ -750,10 +744,10 @@ class Composer:
             if order[a] is not None:
                 return None
             order[a] = b
-        free = [b for b in range(count) if b not in votes]
+        free = (b for b in range(count) if b not in votes)
         for a in range(count):
             if order[a] is None:
-                order[a] = free.pop(0)
+                order[a] = next(free)
         if order[0] != 0 or order == list(range(count)):
             return None
         return order

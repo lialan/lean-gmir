@@ -29,6 +29,12 @@ class Order(unittest.TestCase):
         self.assertEqual(code, [1, 2])
         self.assertEqual([row.pop(k) for k in code] + row, [0, 1, 2, 3, 4])
 
+    def test_long_mixed_order(self):
+        row = [*range(0, 513, 2), *range(1, 513, 2)]
+        code, = region_schedule.codes([row])
+        self.assertEqual([row.pop(i) for i in code] + row, list(range(513)))
+        self.assertNotEqual(code[-1], 0)
+
     def test_dependencies(self):
         """A read, a write after a read and a second write keep their order."""
         insts = [(32, 1, "a"), (32, 2, "b"), (32, 1, "c"), (32, 3, "d")]

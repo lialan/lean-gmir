@@ -244,10 +244,7 @@ def lower_pairs(widths, outputs, *, defined=None):
             else:
                 results = [width,width if op in DIVREM else 1]
             require(0 <= slot < len(results) and results[slot] == w, "scalar result slot")
-            node = [op,results,[scalar(a) for a in args]]
-            if node not in graph.nodes:
-                graph.nodes.append(node)
-            return ["n",graph.nodes.index(node),slot]
+            return graph.ref(op, results, [scalar(a) for a in args], slot)
         require((scalar_op(key) or key == "G_MERGE_VALUES") and
                 not ops.lanes(w), "unexpected scalar expression")
         return graph.visit((key, w, [scalar(a) for a in args]))

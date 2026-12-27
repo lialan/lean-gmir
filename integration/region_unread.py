@@ -7,21 +7,13 @@ search and the renderer remove such an instruction from the source, and Lean pro
 A choice with a reader stays. If it has many results, `lowered` gives it one of them, and a proof must show that the source
 refines this program (`MemoryProgram.not_refines_through`).
 """
-from region_choice import is_site, site_reads
-from region_program import LOCATIONS, target
+from region_instructions import following, is_site, reads, target, terminal
+from region_program import LOCATIONS
 
 
 def defined(inst):
     """The register that a site writes."""
     return target(inst)[1]
-
-
-def reads(inst):
-    if is_site(inst):
-        return site_reads(inst)
-    expr = inst[2]
-    atoms = expr[3] if expr[0] == "op" else [expr]
-    return [(a[2], a[1]) for a in atoms if a[0] == "in"]
 
 
 def operands(inst):
@@ -33,10 +25,7 @@ def operands(inst):
 
 
 def ends(term):
-    if term[0] == "ret":
-        return {r for _, r in term[2]}
-    phis = term[2] if term[0] == "br" else [*term[3], *term[5]]
-    return {r for i in phis for r in operands(i)} | ({term[1]} if term[0] == "brcond" else set())
+    return {r for _, r in terminal(term)}
 
 
 def unread(blocks):
@@ -102,11 +91,6 @@ def large(blocks, bits):
     gone = set(unread(blocks))
     return [[b, k] for b, (insts, _) in enumerate(blocks) for k, i in enumerate(insts) if i[0] in ("anyext", "pick")
             and defined(i) not in gone and (i[2] - i[1] if i[0] == "anyext" else i[1]) > bits]
-
-
-def following(term):
-    """The blocks that can come after a terminator."""
-    return {"br": term[1:2], "brcond": term[2:5:2]}.get(term[0], ())
 
 
 def reached(blocks, first, gone=None):

@@ -6,9 +6,7 @@ only. `Lean` compares the Lean functions with the Python executor. `Production` 
 """
 from fractions import Fraction
 import json
-import os
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 
@@ -211,13 +209,6 @@ class Execution(unittest.TestCase):
 class Lean(unittest.TestCase):
     """This test runs `lake env lean`, so it needs the built library."""
 
-    def lean(self, path):
-        run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True,
-                             env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
-        if run.returncode:
-            self.fail(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
-        return run.stdout
-
     def test_the_lean_functions_give_the_same_results(self):
         rows, want = [], []
         for a, b, x, modes, reading, n, result, _ in mode_cases.SITES.values():
@@ -233,7 +224,7 @@ class Lean(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"
             path.write_text(text)
-            got = [x for line in self.lean(path).splitlines() for x in json.loads(line)]
+            got = [x for line in fx.lean(path).splitlines() for x in json.loads(line)]
         self.assertEqual([(r, g, w) for r, g, w in zip(rows, got, want, strict=True) if g != w], [])
 
 

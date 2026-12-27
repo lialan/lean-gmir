@@ -15,7 +15,7 @@ from region_core import evidence, schema
 from region_core.canon import canonical, digest
 from test_machine_add import INPUT, ARGS, RETURN
 from test_regions import gmir
-from test_region_replay import edit
+from test_region_replay import edit, version_two
 
 
 def read(path):
@@ -208,14 +208,7 @@ class Production(unittest.TestCase):
         _, auto = self.compare("auto", self.generic, self.selected, "auto", "PROVED")
         self.assertEqual(auto["contractHash"], row["contractHash"])
 
-        def old_contract(doc):
-            doc.update(schema="ComparisonContract/v2", revision=schema.load("ComparisonContract/v2")[0])
-            del doc["availableExtensions"], doc["semanticExtensions"]
-            for side in ("source", "target"):
-                del doc[side]["semanticExtensions"]
-            schema.check(doc, "ComparisonContract/v2")
-
-        edit(path, "contract.json", old_contract)
+        edit(path, "contract.json", version_two)
         reseal(path)
         with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v2.*regenerate.*original MIR"):
             region_replay.strict(path)

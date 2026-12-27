@@ -25,11 +25,19 @@ def check(rows, prog):
                 "composition.schedule is not an order of the block")
 
 
+def inverse(order):
+    """Position of each member of a checked permutation."""
+    positions = [0] * len(order)
+    for at, k in enumerate(order):
+        positions[k] = at
+    return positions
+
+
 def arranged(prog, rows):
     """The same program with the instructions of each block in the order of `rows`."""
     check(rows, prog)
     out = copy(prog)
-    place = [{k: at for at, k in enumerate(row)} for row in rows]
+    place = [inverse(row) for row in rows]
     out.blocks = [([insts[k] for k in row], term) for row, (insts, term) in zip(rows, prog.blocks)]
     out.where = {i: (b, place[b][k]) for i, (b, k) in prog.where.items()}
     return out
@@ -39,10 +47,16 @@ def codes(rows):
     """The numbers for `pullInsts`: they take the instructions back to the order of the program."""
     out = []
     for row in rows:
-        rest, code = list(row), []
-        for k in range(len(row)):
-            code.append(rest.index(k))
-            rest.pop(code[-1])
+        if row == list(range(len(row))):
+            out.append([])
+            continue
+        # Count still-present positions before each pull. Bit i is cleared
+        # when the instruction at position i leaves the row.
+        remaining, code = (1 << len(row)) - 1, []
+        for pos in inverse(row):
+            bit = 1 << pos
+            code.append((remaining & (bit - 1)).bit_count())
+            remaining ^= bit
         while code and code[-1] == 0:
             code.pop()  # The rest is in order already.
         out.append(code)
@@ -53,15 +67,14 @@ def depends(insts, reads, target):
     """The earlier positions that must stay before each instruction."""
     writer, readers, out = {}, {}, []
     for k, inst in enumerate(insts):
-        before, own = set(), target(inst)
-        for key in reads(inst):
-            before |= {writer[key]} if key in writer else set()
-        before |= {writer[own]} if own in writer else set()
-        before |= readers.pop(own, set())
-        for key in reads(inst):
+        own = target(inst)
+        inputs = tuple(reads(inst))
+        before = {writer[key] for key in (*inputs, own) if key in writer}
+        before.update(readers.pop(own, ()))
+        for key in inputs:
             readers.setdefault(key, set()).add(k)
         writer[own] = k
-        out.append(before - {k})
+        out.append(before)
     return out
 
 

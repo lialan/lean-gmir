@@ -17,6 +17,7 @@ import unittest
 
 import region_fixtures  # noqa: F401 (sets the module path)
 import families
+from batch_results import cases
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent))     # As in `python3 -m unittest` from the root: some tests import `bot` and `tests`.
@@ -166,14 +167,6 @@ def place(module):
 
 def p0_lean():
     return P0_LEAN | {Path(x).stem for x in families.tests() if x.endswith(".lean")}
-
-
-def cases(suite):
-    for x in suite:
-        if isinstance(x, unittest.TestSuite):
-            yield from cases(x)
-        else:
-            yield x
 
 
 def jobs():

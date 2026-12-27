@@ -15,7 +15,7 @@ from region_core import profiles, schema
 from region_core.canon import digest, RegionError
 from test_region_capture import COMMAND
 from test_region_repairs import case_of
-from test_region_replay import edit, rebuild, reseal
+from test_region_replay import edit, rebuild, reseal, version_two
 from test_regions import RETURN, gmir
 
 LLC = os.environ.get("GMIR_TEST_PROFILE_LLC", fx.LLC)
@@ -141,13 +141,6 @@ class Profiles(unittest.TestCase):
         reseal(legacy)
         with self.assertRaisesRegex(proof.Rejected, "ComparisonContract/v1"):
             region_replay.strict(legacy)
-
-        def version_two(doc):
-            doc.update(schema="ComparisonContract/v2", revision=schema.load("ComparisonContract/v2")[0])
-            del doc["availableExtensions"], doc["semanticExtensions"]
-            for side in ("source", "target"):
-                del doc[side]["semanticExtensions"]
-            schema.check(doc, "ComparisonContract/v2")
 
         old = shutil.copytree(original.parent, original.parent.parent / "version-two")
         edit(old, "contract.json", version_two)

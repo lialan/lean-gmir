@@ -159,6 +159,16 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
 
 
+def strengthen_literal(d, fact):
+    """A stronger fact, in each place."""
+    for refs in [*d["facts"], *(s["facts"] for b in d["blocks"] for s in b["steps"]),
+                 *(s["context"]["defs"] for b in d["blocks"] for s in b["steps"] if "context" in s),
+                 *([r["fact"]] for r in d["joins"]), *(r["defs"] for r in d["joins"])]:
+        for r in refs:
+            if r == fact:
+                r[4] = "00000007"
+
+
 def evidence(path):
     """The composition, the graphs and the certificates of one function."""
     doc = json.loads((path / "composition.json").read_text())
@@ -252,15 +262,6 @@ class Production(test_flags.Pairs, unittest.TestCase):
         latch, = (k for k, r in enumerate(doc["joins"]) if r["from"] == 2)
         fact = doc["joins"][latch]["fact"]
 
-        def literal(d):
-            """A stronger fact, in each place."""
-            for refs in [*d["facts"], *(s["facts"] for b in d["blocks"] for s in b["steps"]),
-                         *(s["context"]["defs"] for b in d["blocks"] for s in b["steps"] if "context" in s),
-                         *([r["fact"]] for r in d["joins"]), *(r["defs"] for r in d["joins"])]:
-                for r in refs:
-                    if r == fact:
-                        r[4] = "00000007"
-
         def circular(d):
             """The latch gives the fact because the fact holds before it. No equation of the latch is used."""
             for refs in [d["facts"][2], *(s["facts"] for s in d["blocks"][2]["steps"])]:
@@ -271,7 +272,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
             row = d["joins"][latch]
             row["defs"] = [["def", x[1], x[2] - 1] if x[0] == "def" else x for x in row["defs"]]
         faults = dict(
-            literal=literal, circular=circular, shifted=shifted,
+            literal=lambda d: strengthen_literal(d, fact), circular=circular, shifted=shifted,
             entry=lambda d: d["facts"][0].append(fact),
             no_reason=lambda d: d["joins"].pop(latch),
             other_edge=lambda d: d["joins"][latch].update(slot=1),
@@ -457,14 +458,7 @@ class Floats(unittest.TestCase):
         latch, = (k for k, r in enumerate(doc["joins"]) if r["from"] == 2)
         fact = copy.deepcopy(doc["joins"][latch]["fact"])
 
-        def stronger(d):
-            for refs in [*d["facts"], *(s["facts"] for b in d["blocks"] for s in b["steps"]),
-                         *(s["context"]["defs"] for b in d["blocks"] for s in b["steps"] if "context" in s),
-                         *([r["fact"]] for r in d["joins"]), *(r["defs"] for r in d["joins"])]:
-                for r in refs:
-                    if r == fact:
-                        r[4] = "00000007"
-        faults = dict(stronger=stronger, no_reason=lambda d: d["joins"].pop(latch), entry=lambda d: d["facts"][0].append(fact),
+        faults = dict(stronger=lambda d: strengthen_literal(d, fact), no_reason=lambda d: d["joins"].pop(latch), entry=lambda d: d["facts"][0].append(fact),
                       no_premise=lambda d: d["joins"][latch].update(defs=[]))
         forged = {}
         for name, change in faults.items():

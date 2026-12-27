@@ -28,29 +28,35 @@ def source_tokens(text):
             yield word, line, pos
 
 
-def header(tokens, start):
+def header(tokens, start, *, decode=name_of, extended=False):
     """Read through the opening body brace, balancing aggregate types and arguments."""
     stack, refs, signature = [], [], []
     name = None
     arguments = False
+    operands = 0
     for word, _, pos in tokens:
         require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
                 "unsupported IR function header")
         signature.append(word)
         if not stack:
             if name is None and word.startswith("@"):
-                name = name_of(word)
+                name = decode(word)
                 require(name, "empty IR function name")
                 continue
             if name is not None and not arguments:
                 require(word == "(", "invalid IR function header")
                 arguments = True
             elif arguments:
-                if word == "{":
+                # Live selection can skip complete aggregate operands. The
+                # reference decoder rejects these unsupported header forms.
+                if operands:
+                    operands -= 1
+                elif word == "{":
                     return name, refs, signature
-                # A prefix or prologue constant can itself start with a brace.
-                require(word not in ("prefix", "prologue", "!"), "ambiguous IR function header")
-                if word.startswith("#"):
+                elif word in ("prefix", "prologue", "!"):
+                    require(extended, "ambiguous IR function header")
+                    operands = 1 if word == "!" else 2  # metadata tuple or type + constant
+                elif word.startswith("#"):
                     refs.append((pos, word))
         if word in OPEN:
             stack.append(CLOSE[OPEN.index(word)])

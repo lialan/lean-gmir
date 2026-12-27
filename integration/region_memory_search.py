@@ -17,6 +17,7 @@ facts of a value from two sources, region_weave_search.py the accesses with othe
 complete region, and region_bulk_search.py the steps for the test of a copy. After such a test, the rest of the block has two
 chains of steps.
 """
+from collections import deque
 from copy import copy
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -41,7 +42,8 @@ from families.logic import inverted_guard
 from region_alias_search import covers, resolve, store_of
 from region_choice import Exhausted, is_site
 from region_cycle import Transfer, read
-from region_compose import literal, reads as operands
+from region_compose import literal
+from region_instructions import following, reads, terminal
 from region_float import is_fp
 from region_core import evidence
 from region_core.canon import RegionError, digest, expand
@@ -78,34 +80,19 @@ class Chain:
         return [*self.steps, *(s for p in self.parts for s in p.every())]
 
 
-def reads(inst):
-    atoms = inst[2][3] if inst[2][0] == "op" else [inst[2]]
-    return {(a[2], a[1]) for a in atoms if a[0] == "in"}
-
-
 def used(inst):
     """The registers that an instruction of any kind reads."""
-    if is_fp(inst):
-        return {*operands(inst)}
     if inst[0] == "access":
         e = inst[1]
         out = {(e["aw"], e["addr"])} | ({(e["w"], e["reg"])} if e["kind"] == "store" else set())
         return out | ({(e["aw"], e["place"][2])} if e["place"][0] == "frame" else set())
-    if not is_site(inst):
-        return reads(inst)
-    kind, *rest = inst
-    return {"pick": set(), "freeze": {(rest[0], rest[-1])}, "anyext": {(rest[0], rest[-1])},
-            "use": {(rest[0], rest[2]), (1, rest[-1])} if kind == "use" else set()}[kind]
+    return set(reads(inst))
 
 
 def defined(inst):
-    if is_fp(inst):
-        return target(inst)
     if inst[0] == "access":
         return (inst[1]["w"], inst[1]["reg"]) if inst[1]["kind"] == "load" else None
-    if is_site(inst):
-        return (inst[2], inst[3]) if inst[0] == "anyext" else (inst[1], inst[2])
-    return inst[0], inst[1]
+    return target(inst)
 
 
 # The relation of the memories. Each function is the function of the same name in GMIR/MemorySim.lean.
@@ -252,6 +239,20 @@ def address(inst):
     return {(e["aw"], e["addr"])} | ({(e["aw"], e["place"][2])} if e["place"][0] == "frame" else set())
 
 
+def reachable_after(old, new):
+    """Nonempty paths in the union of both CFGs. A loop can reach its own header."""
+    successors = [set(following(a)) | set(following(b)) for (_, a), (_, b) in zip(old, new, strict=True)]
+    after = []
+    for row in successors:
+        seen, work = row.copy(), list(row)
+        while work:
+            unseen = successors[work.pop()] - seen
+            seen.update(unseen)
+            work.extend(unseen)
+        after.append(seen)
+    return after
+
+
 class Planner:
     def __init__(self, graphs, request, records=(), regions=False, contexts=(), sides=None):
         """`contexts` has changed calculations with a certificate under facts (region_memory_facts.py).
@@ -277,15 +278,7 @@ class Planner:
         self.prefer_extend = set()
         # What each block reads, and the blocks that can run after it.
         self.reads = [[terminal(t).union(*map(used, insts)) for insts, t in p.blocks] for p in (self.old, self.new)]
-        self.after = []
-        for b in range(len(self.old.blocks)):
-            seen, work = set(), [b]
-            while work:
-                for p in (self.old, self.new):
-                    work += [t for t in targets(p.blocks[work[0]][1]) if t not in seen]
-                    seen.update(work[1:])
-                work.pop(0)
-            self.after.append(seen)
+        self.after = reachable_after(self.old.blocks, self.new.blocks)
         self.certified = [r for r in map(self.region, records) if r] + list(contexts)
 
     def region(self, row):
@@ -841,11 +834,7 @@ class Planner:
 
     def written_after(self, b):
         """The old registers that an instruction can write after the entry of the block `b`."""
-        seen, work = set(), [b]
-        while work:
-            if (at := work.pop()) not in seen:
-                seen.add(at)
-                work += [t for t, *_ in self.edges(at)]
+        seen = region_unread.reached(self.old.blocks, [b])
         return {x for at in seen for x in (*map(defined, self.old.blocks[at][0]), *(p[:2] for e in self.edges(at) for p in e[1]))}
 
     def cross(self, pairs, xs, ys):
@@ -882,13 +871,13 @@ class Planner:
         size = len(self.old.blocks)
         gamma, entry, plans, rounds = [None] * size, [None] * size, [None] * size, [0] * size
         again = [self.written_after(b) for b in range(size)]
-        gamma[0], entry[0], work = frozenset(), Memory(big=self.old.big), [0]
+        gamma[0], entry[0], work = frozenset(), Memory(big=self.old.big), deque([0])
         self.reached = gamma, plans
 
         def old(at):
             return self.old.blocks[at[0]][0][at[1]]
         while work:
-            b = work.pop(0)
+            b = work.popleft()
             rounds[b] += 1
             self.at = b, gamma[b]       # After a Failure this is the block without a proof.
             plans[b] = self.block(b, gamma[b], entry[b])
@@ -974,17 +963,6 @@ class Planner:
                      constants=[[list(x) for x in c] for _, c in relations],
                      memories=[Memory(*k).document() for k in memories],
                      gamma=starts, entry=facts, blocks=blocks)
-
-
-def targets(term):
-    return {"br": term[1:2], "brcond": term[2:5:2]}.get(term[0], ())
-
-
-def terminal(term):
-    if term[0] == "ret":
-        return set(map(tuple, term[2]))
-    phis = term[2] if term[0] == "br" else [*term[3], *term[5]]
-    return {r for i in phis for r in reads(i)} | ({(1, term[1])} if term[0] == "brcond" else set())
 
 
 def compose(graphs, request, records=(), contexts=()):

@@ -446,18 +446,9 @@ class Views(unittest.TestCase):
 
 
 @fx.real_library_check
-class Kernel(unittest.TestCase):
+class Kernel(test_memory.KernelSearch, unittest.TestCase):
     """The Lean text. A wrong fact or a wrong effect is refused."""
-
-    def verdict(self, name):
-        graphs, made = test_memory.documents(name, *CASES[name][:2])
-        try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
-        except region_memory_search.Failure:
-            return "no proof"
-        except region_program.Rejected as exc:
-            return "rejected" if "Lean rejected" in str(exc) else str(exc)
-        return "proved"
+    cases = CASES
 
     def test_a_search_with_wrong_facts_gets_no_proof(self):
         """The search is not trusted. Here it believes a wrong rule, and the kernel does not."""

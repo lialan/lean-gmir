@@ -6,8 +6,26 @@ has equal functions without a claim. `choices` has the pairs with a nondetermini
 value. Their third entry is the result of the contract, which test_vector.py checks
 with an enumeration of the choices. `build` contains them too.
 """
+import re
+
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
+
+
+def lanes_of(ty):
+    m = re.fullmatch(r"<(\d+) x i(\d+)>", ty)
+    return (int(m[1]), int(m[2])) if m else (None, int(ty[1:]))
+
+
+def rows_of(types):
+    """The registers of each operand, from 0 on."""
+    out, at = [], 0
+    for t in types:
+        n = lanes_of(t)[0] or 1
+        out.append([*range(at, at + n)])
+        at += n
+    return out
+
 
 SAME = "NO_GMIR_CHANGE"
 Q0, Q1 = "$vgpr0_vgpr1_vgpr2_vgpr3", "$vgpr4_vgpr5_vgpr6_vgpr7"

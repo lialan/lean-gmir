@@ -27,6 +27,7 @@ import vector_cases
 import vector_ops_cases
 from mir import Invalid, Unsupported
 from test_region_replay import edit, reseal
+from vector_cases import rows_of
 from test_vector import allowed, answers, entry_types, flat, function_of, graph, lanes_of, lean, machine_errors
 
 TRAP = test_flags.TRAP
@@ -200,16 +201,6 @@ def run(lines, inputs, high=0):
         regs.update(zip(places, found, strict=True))
         types.update(zip(places, to))
     raise AssertionError("no return")
-
-
-def rows_of(types):
-    """The registers of each operand, from 0 on."""
-    out, at = [], 0
-    for t in types:
-        n = lanes_of(t)[0] or 1
-        out.append([*range(at, at + n)])
-        at += n
-    return out
 
 
 def lane_forms():

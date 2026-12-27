@@ -24,6 +24,13 @@ def rows(value, name):
     return "[" + ", ".join(map(str, value)) + "]"
 
 
+def trap_rows(plan):
+    """Indices into old, new and shared conditions, in the order checked by Lean."""
+    keys = ("assume", "show", "shared", "all")
+    require(type(plan) is dict and plan.keys() == set(keys), "composition step traps")
+    return tuple(rows(plan[key], "composition step traps") for key in keys)
+
+
 def guarded(text):
     """The certificate has premises or trap conditions, so its statement is a `guardRule`."""
     return any(conditions(text.decode()))
@@ -152,12 +159,12 @@ class Facts:
         context, plan, a, c = step["context"], step.get("traps"), names["old"], names["new"]
         # This rule states each output of its certificate on its own.
         require(step["oldConst"] == [] and not step.get("keep") and "slots" not in step, "composition step context constants")
-        require(type(plan) is dict and plan.keys() == {"assume", "show", "shared", "all"}, "composition step traps")
+        assume, show, shared, every = trap_rows(plan)
         used = [*context["defs"], *context["conds"]]
         require(all(x in before for x in used), "composition step context without a fact")
         x = f"X_{b}_{k}"
-        cs = f"({x}.given [] ++ pick ({x}.oldConds {a} []) {rows(plan['assume'], 'composition step traps')})"
-        ct = f"(pick ({x}.newConds {c} {ins} [] {consts}) {rows(plan['show'], 'composition step traps')})"
+        cs = f"({x}.given [] ++ pick ({x}.oldConds {a} []) {assume})"
+        ct = f"(pick ({x}.newConds {c} {ins} [] {consts}) {show})"
         rule = f"({x}.rule {a} {c} {ins} [] {consts} {outs})"
         guard = guarded(text)
         require(guard or not (plan["assume"] or plan["show"] or context["conds"]), "composition step context premises")
@@ -169,7 +176,7 @@ class Facts:
             + (f"guardRule_valid.1 ({proved})" if guard else f".plain ({proved})"),
             f"theorem {'i' if self.each else 's'}_{b}_{k} : InstsSimUnder {self.list(before)} {relations[0]} {a} {c} {relations[1]} := "
             f".context (qs := {self.used(before, step)}) "
-            f"(us := {rows(plan['shared'], 'composition step traps')}) (ks := {rows(plan['all'], 'composition step traps')}) "
+            f"(us := {shared}) (ks := {every}) "
             f"rfl v_{b}_{k} rfl (by decide +kernel)"]
 
     @staticmethod

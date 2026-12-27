@@ -8,7 +8,6 @@ The references here use the host only to test the integer code. The product code
 """
 from fractions import Fraction
 import json
-import os
 from pathlib import Path
 import re
 import struct
@@ -363,15 +362,8 @@ class Production(unittest.TestCase):
 class Lean(unittest.TestCase):
     """These tests run `lake env lean`, so they need the built library."""
 
-    def lean(self, path):
-        run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True,
-                             env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
-        if run.returncode:
-            self.fail(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
-        return run.stdout
-
     def test_theorems_are_about_the_imported_programs(self):
-        output = self.lean("tests/RegionFloatSites.lean")
+        output = fx.lean("tests/RegionFloatSites.lean")
         self.assertNotIn("sorry", output)
         audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
         for name, axioms in audits.items():
@@ -395,7 +387,7 @@ class Lean(unittest.TestCase):
             path = Path(tmp) / "Values.lean"
             path.write_text("set_option maxRecDepth 100000\n".join(text.split("\n", 1)[:1]) + "\nset_option maxRecDepth 100000\n"
                             + text.split("\n", 1)[1])
-            got = json.loads(self.lean(path))
+            got = json.loads(fx.lean(path))
         self.assertEqual([r for r, g, w in zip(rows, got, want, strict=True) if g != w], [])
 
 

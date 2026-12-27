@@ -1,7 +1,7 @@
 """Translate pinned consumer inputs independently of the worker and solver."""
-from pathlib import Path
 import subprocess
 
+from statement_nodes import NodeTable
 from worker import ROOT, digest, load, require
 
 CONSUMER = ROOT / ".consumer"
@@ -26,18 +26,12 @@ def literal(w, n):
     return ["lit", w, bits(w, n)]
 
 
-class Graph:
-    def __init__(self):
-        self.nodes = []
-
+class Graph(NodeTable):
     def visit(self, tree):
         if isinstance(tree, list):
             return tree
         op, w, args = tree
-        node = [op, [w], [self.visit(a) for a in args]]
-        if node not in self.nodes:
-            self.nodes.append(node)
-        return ["n", self.nodes.index(node), 0]
+        return self.ref(op, [w], [self.visit(a) for a in args])
 
     def dag(self, ws, guard, pairs):
         outputs = [[self.visit(a), self.visit(b)] for a, b in pairs]

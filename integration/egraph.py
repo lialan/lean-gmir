@@ -373,8 +373,8 @@ def piece_instances(name, drops):
                 return (b,a) if reverse else (a,b)
 
             def split(a,n):
-                g.nodes.append(["G_UNMERGE_VALUES",[w]*n,[a]])
-                return [["n",len(g.nodes)-1,i] for i in range(n)]
+                node = g.intern(["G_UNMERGE_VALUES", [w] * n, [a]])
+                return [["n", node, i] for i in range(n)]
 
             if name.endswith("-to-trunc"):
                 for wide in WIDTHS:
@@ -701,8 +701,7 @@ def divrem_instances(lhs, rhs):
                 replacement = (single,w,args)
                 if reverse:
                     g.visit(replacement)
-                i = len(g.nodes)
-                g.nodes.append([pair,[w,w],args])
+                i = g.intern([pair, [w, w], args])
                 projected = ["n",i,slot]
                 other = ["n",i,1-slot]
                 change = (replacement,projected) if reverse else (projected,replacement)
@@ -845,8 +844,7 @@ def statements(lhs, rhs, drops, w):
                     return g.visit(tree)
                 opcode, index = tree[0].split(":")
                 require(int(index) == slot, "mismatched result slots")
-                g.nodes.append([opcode,[w,1],tree[2]])
-                return ["n",len(g.nodes)-1,slot]
+                return g.ref(opcode, [w, 1], tree[2], slot)
             src, dst = (visit(t) for t in ((b,a) if reverse else (a,b)))
             if carry:
                 # Couple the compared sum to the wrapped result of UADDO.

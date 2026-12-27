@@ -9,7 +9,7 @@ import subprocess
 import compilers
 import gisel
 import target_slices
-from ir import source_tokens
+from ir import header, source_tokens
 from live_slices import bf16_fma_signs, call_argument, contraction_signs, interleave, lane_arguments, riscv_select, riscv_splat
 from slices import OUTPUT, fresh_prefix
 from target import CLOSE, OPEN, name_of as decode_name
@@ -45,38 +45,7 @@ def index_tokens(text):
 
 def definition_header(tokens, start):
     """Find the body for live selection, including prefix data and inline metadata."""
-    stack, refs, signature = [], [], []
-    name = None
-    arguments = False
-    operands = 0
-    for word, _, pos in tokens:
-        require(pos - start < 1 << 16 and word not in ("define", "declare", "attributes"),
-                "unsupported IR function header")
-        signature.append(word)
-        if not stack:
-            if name is None and word.startswith("@"):
-                name = name_of(word)
-                require(name, "empty IR function name")
-                continue
-            if name is not None and not arguments:
-                require(word == "(", "invalid IR function header")
-                arguments = True
-            elif arguments:
-                if operands:
-                    operands -= 1
-                elif word == "{":
-                    return name, refs, signature
-                elif word in ("prefix", "prologue"):
-                    operands = 2  # type and constant, each possibly an aggregate
-                elif word == "!":
-                    operands = 1  # inline metadata tuple
-                elif word.startswith("#"):
-                    refs.append((pos, word))
-        if word in OPEN:
-            stack.append(CLOSE[OPEN.index(word)])
-        elif word in CLOSE:
-            require(stack and stack.pop() == word, "unbalanced IR function header")
-    raise ValueError("incomplete IR function header")
+    return header(tokens, start, decode=name_of, extended=True)
 
 
 def named_types(words):
@@ -255,7 +224,7 @@ def module_index(text, *, unresolved=(), bodies=None):
     signatures, uses, attachments = {}, {}, {}
     top_level = []
     end = 0
-    last_name = None
+    last_name, last_begin, last_close = None, 0, 0
     for word, start, pos in tokens:
         top_level.append(word)
         if word == "attributes":

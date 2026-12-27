@@ -10,7 +10,10 @@ only, so generation and strict replay write the same text.
 
 A span is `(ulo, uhi, slo, shi)`: the limits of the unsigned and of the signed integer of a register.
 """
+from collections import deque
+
 import fixed_point
+from region_instructions import is_site
 
 FIELDS = ("G_UBFX", "G_SBFX")
 TRUTH = "TRUTH"         # A truth value of more than one bit (integration/families/truths.py).
@@ -117,10 +120,6 @@ def parts(key):
     name, _, slot = key.partition("#")
     op, _, extra = name.split("+")[0].partition(":")
     return op, extra, slot
-
-
-def is_site(inst):
-    return type(inst[0]) is str
 
 
 def ranged(expr):
@@ -323,9 +322,10 @@ def certificate(program, target):
             yield to, (facts if condition is None else facts.assume(condition, value)).carried(phis, tracked)
 
     def flow(start):
-        todo = list(start)
+        todo, pending = deque(start), set(start)
         while todo:
-            b = todo.pop(0)
+            b = todo.popleft()
+            pending.remove(b)
             try:
                 rows = list(leave(b))
             except LookupError:
@@ -346,14 +346,16 @@ def certificate(program, target):
                     if (merged.spans, merged.tests) == (old.spans, old.tests):
                         continue
                     entry[to] = merged
-                if to not in todo:
+                if to not in pending:
                     todo.append(to)
+                    pending.add(to)
 
     flow([0])
     # A block that no edge reaches has no facts, and the kernel examines it too.
-    while missing := [b for b in range(len(blocks)) if b not in entry]:
-        entry[missing[0]] = Facts()
-        flow(missing[:1])
+    for b in range(len(blocks)):
+        if b not in entry:
+            entry[b] = Facts()
+            flow([b])
     for b in sorted(failed):
         list(leave(b))
     return sorted(tracked), [(sorted(entry[b].spans.items()), sorted(entry[b].tests)) for b in range(len(blocks))]

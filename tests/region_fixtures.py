@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -384,6 +385,15 @@ def projected():
             with mock.patch.object(region_graph, "declarations", return_value=SAMPLE_TABLE):
                 doc = project(texts[key], name, side)[2].doc
             yield f"{path}.{side}.json", doc
+
+
+def lean(path):
+    """Run one test file against the built library, with bounded error output."""
+    run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True,
+                         env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
+    if run.returncode:
+        raise AssertionError(f"lean exited with {run.returncode}\n{run.stdout[:6000]}\n{run.stderr[:2000]}")
+    return run.stdout
 
 
 def prove_local(case, directory, answers=None):

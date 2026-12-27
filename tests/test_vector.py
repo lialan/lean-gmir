@@ -28,6 +28,7 @@ import region_schedule
 import region_vector
 import test_flags
 import vector_cases
+from vector_cases import lanes_of
 from mir import Invalid, Unsupported
 from region_core.canon import InvalidProgram, RegionError, loads
 from region_core.exec import POISON
@@ -39,11 +40,6 @@ AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 OPCODE = re.compile(r"(?:[a-z]+ )*(G_[A-Z_]+|COPY|IMPLICIT_DEF)")
 # The mark of a register without a value. COPY and G_PHI move it. Each other instruction takes a new value for the register.
 NOTHING = "nothing"
-
-
-def lanes_of(ty):
-    m = re.fullmatch(r"<(\d+) x i(\d+)>", ty)
-    return (int(m[1]), int(m[2])) if m else (None, int(ty[1:]))
 
 
 def split_mask(code):
@@ -447,18 +443,15 @@ RET_ReallyLR implicit $w0"""
 
 class Schedule(unittest.TestCase):
     def test_the_way_back(self):
-        """`codes` undoes an order with the rule of `pullInsts`."""
-        self.assertEqual(region_schedule.codes([[], [0, 1]]), [[], []])
-        row = [2, 0, 3, 1, 4]
-        code, = region_schedule.codes([row])
-        self.assertEqual(code, [1, 2])
-        self.assertEqual([row.pop(k) for k in code] + row, [0, 1, 2, 3, 4])
+        """An interleaved pair of three-lane producers can be grouped lane by lane."""
+        row = [0, 3, 1, 4, 2, 5]
+        self.assertEqual(region_schedule.codes([row]), [[0, 1, 2]])
 
     def test_dependencies(self):
-        """A read, a write after a read and a second write keep their order."""
-        insts = [(32, 1, "a"), (32, 2, "b"), (32, 1, "c"), (32, 3, "d")]
-        reads = dict(a=[(32, 9)], b=[(32, 1)], c=[(32, 8)], d=[(32, 8)])
-        self.assertEqual(region_schedule.depends(insts, lambda i: reads[i[2]], lambda i: i[:2]), [set(), {0}, {0, 1}, set()])
+        """Independent lanes share a source. Overwriting it must wait for both readers."""
+        insts = [(32, 1, 0), (32, 2, 0), (32, 0, 1)]
+        self.assertEqual(region_schedule.depends(insts, lambda i: [(i[0], i[2])], lambda i: i[:2]),
+                         [set(), set(), {0, 1}])
 
     def test_a_floating_point_site_keeps_its_order(self):
         """`FPProgram` has no theorem about another order, so neither the composer nor the renderer accepts one."""

@@ -2,7 +2,7 @@
 import sys
 
 from candidates import proof_identity, prove
-from catalog import TOOL, literal
+from catalog import Graph, TOOL, literal
 from worker import canonical, require
 
 sys.path.insert(0, str(TOOL))
@@ -10,7 +10,7 @@ from girs import ir, ops, sibling
 
 
 def _lower(widths, pairs):
-    nodes = []
+    graph = Graph()
 
     def visit(expr):
         key, w, *args = expr
@@ -21,13 +21,10 @@ def _lower(widths, pairs):
         info, _, slot = ops.parse(key)
         results = [e[1] for e in sibling.results_of(expr,widths)]
         require(results[slot] == w and (len(results) == 1 or results[1] == 1), "result slot")
-        node = [info.name if len(results) > 1 else key, results, [visit(a) for a in args]]
-        if node not in nodes:
-            nodes.append(node)
-        return ["n",nodes.index(node),slot]
+        return graph.ref(info.name if len(results) > 1 else key, results, [visit(a) for a in args], slot)
 
     outputs = [[visit(a),visit(b)] for a,b in pairs]
-    return dict(inputs=list(widths), guard=["true"], nodes=nodes, outputs=outputs)
+    return dict(inputs=list(widths), guard=["true"], nodes=graph.nodes, outputs=outputs)
 
 
 def schedules(widths, root, siblings, replacement, others, maps):

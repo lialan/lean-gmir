@@ -32,8 +32,8 @@ directions have the same ones. `expand` writes this direction from the text. `re
 from the decoded statement, which does not say which conditions are premises.
 """
 from families import OPERATIONS
-from mir import UNDEFINED as HEADER, Unsupported, by_name, expect, nan_choices
-from worker import canonical
+from mir import UNDEFINED as HEADER, Unsupported, by_name, expect, nan_choices  # noqa: F401 (public header)
+from statement_nodes import NodeTable
 
 # The operations with immediate undefined behavior. The conditions below are those of an integer division, so a
 # fixed-point division, whose condition also depends on the scale and the rounding direction, is not one of them.
@@ -182,8 +182,8 @@ def reverse(dag):
     is the source: its values get its conditions, and the values of the old source lose theirs. The result
     keeps the unused nodes. `proof.reverse_dag` removes them.
     """
-    nodes = [list(n) for n in dag["nodes"]]
-    index = {canonical(n): k for k, n in enumerate(nodes)}
+    table = NodeTable(list(n) for n in dag["nodes"])
+    nodes = table.nodes
 
     def conditions(ref):
         found = []
@@ -195,18 +195,10 @@ def reverse(dag):
     def width(ref):
         return dag["inputs"][ref[1]] if ref[0] == "in" else ref[1] if ref[0] == "lit" else nodes[ref[1]][1][ref[2]]
 
-    def under(ref, given):
-        for c in reversed(given):
-            node = ["require", [width(ref)], [c, ref]]
-            if (key := canonical(node)) not in index:
-                index[key] = len(nodes)
-                nodes.append(node)
-            ref = ["n", index[key], 0]
-        return ref
     *values, (source, target) = dag["outputs"]
     old, new, outputs = conditions(source), conditions(target), []
     for s, t in values:
         for _ in old:
             s = nodes[s[1]][2][1]
-        outputs.append([under(t, new), s])
+        outputs.append([table.guarded(t, width(t), new), s])
     return dict(dag, nodes=nodes, outputs=[*outputs, [target, source]])
