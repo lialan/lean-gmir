@@ -548,6 +548,10 @@ class NativeBatch(unittest.TestCase):
         twice = [*volatile[:-1], "%3:_(i32) = G_SEXTLOAD %0(p1) :: (volatile load (i8), addrspace 1)",
                  volatile[-1]]
         pairs = {
+            "offset": (scalar("G_ZEXTLOAD", "load (i8) from unknown-address + 4, align 4"),
+                       [ptr, "%1:_(i8) = G_LOAD %0(p1) :: (load (i8) from unknown-address - 4, align 4, addrspace 1)",
+                        "%2:_(i32) = G_ZEXT %1(i8)", "$vgpr2 = COPY %2(i32)"]),
+            "offset_alignment": (scalar("G_ZEXTLOAD", "load (i8) from unknown-address + 2, basealign 8"), byte),
             "narrow": (masked(255), byte),
             "wrong_mask": (masked(127), byte),
             "narrow_volatile": (masked(255, "volatile load"),
@@ -630,7 +634,12 @@ class NativeBatch(unittest.TestCase):
             second = rows["second_output"]
             self.assertEqual(second["forwardStatus"], "REFUTED", second)
             self.assertEqual(second["witness"][1], [[4294967168, 4294967168], [4294967168, 384]])
-            for name in ("redundant", "two_lanes"):
+            alignment = rows["offset_alignment"]
+            self.assertEqual(alignment["forwardStatus"], "REFUTED", alignment)
+            self.assertEqual(alignment["ends"], {"old": "returns", "new": "undefined"})
+            self.assertEqual(alignment["witness"][0][1][0], [[0, [2, [1, 1]]]])
+            self.assertEqual(alignment["reverse"]["status"], "PROVED")
+            for name in ("redundant", "two_lanes", "offset"):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
                 self.assertEqual(row["reverse"]["status"], "PROVED")
@@ -824,6 +833,8 @@ class NativeBatch(unittest.TestCase):
                   "%6:_(i32) = G_ASHR %4, %5(i32)", old[-2].replace("%4", "%6"), "SI_RETURN"]
         pairs = {
             "flat": (folded, old),
+            "offset_store": (folded, [*old[:-2], old[-2].replace("store (i32)", "store (i32) into unknown-address + 4"),
+                                      old[-1]]),
             "address": (old, flat(4100, 1)),
             "value": (old, flat(4096, 2)),
             "volatile": (old, flat(4096, 1, True)),
@@ -840,7 +851,7 @@ class NativeBatch(unittest.TestCase):
                        "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(run.returncode, 4, run.stderr)
             rows = json.loads(run.stdout)["runs"][0]["functions"]
-            for name, space in (("flat", 0), ("banked", 1)):
+            for name, space in (("flat", 0), ("offset_store", 0), ("banked", 1)):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
                 self.assertEqual(row["reverse"]["status"], "PROVED")

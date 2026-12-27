@@ -205,8 +205,9 @@ struct Scalar {
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
     std::set<unsigned> ScalarBooleans, EntryWords;
-    // IR object names describe provenance. They imply no disjointness or
-    // permissions in the sequential byte model. Keep frame objects excluded.
+    // The MMO offset describes provenance, not an addition to the address
+    // operand. LLVM already accounts for it in getAlign(). Do not infer
+    // permissions or disjointness from IR objects. Exclude frame objects.
     auto PlainObject = [](const O &Mem) {
       const auto &Object = field(Mem, "object");
       return Object == V(nullptr) ||
@@ -427,7 +428,7 @@ struct Scalar {
                                     MachineMemOperand::MOVolatile))) ||
             num(Mem, "success") || num(Mem, "failure") ||
             !flag(Mem, "precise") || flag(Mem, "scalable") ||
-            !PlainObject(Mem) || str(Mem, "offset") != "0" ||
+            !PlainObject(Mem) ||
             str(Mem, "bytes") != std::to_string(Type.Width * Type.Count / 8) ||
             StringRef(str(Mem, "align")).getAsInteger(10, Align) ||
             !isPowerOf2_32(Align))
@@ -478,7 +479,6 @@ struct Scalar {
             integerShape(m.getString("llt").value_or("")).Count != 1 ||
             num(m, "flags") != 2 || num(m, "success") || num(m, "failure") ||
             !flag(m, "precise") || flag(m, "scalable") || !PlainObject(m) ||
-            str(m, "offset") != "0" ||
             str(m, "bytes") != std::to_string(width[v] / 8) ||
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
