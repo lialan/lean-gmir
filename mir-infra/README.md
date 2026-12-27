@@ -49,6 +49,7 @@ mir info sample/run
 mir events sample/run >sample/events.json
 mir analyze sample/run >sample/report.json
 mir-check check sample/run sample/report.json
+mir graph sample/run 1 old >sample/graph.json
 mir side sample/run 1 old >sample/old.json
 mir side sample/run 1 new >sample/new.json
 mir diff sample/old.json sample/new.json >sample/diff.json
@@ -71,7 +72,9 @@ mir compare sample/a sample/b >sample/comparison.json
 mir-check check-compare sample/a sample/b sample/comparison.json
 ```
 
-Imported inputs pair by unique function name. A direct comparison records
+Imported inputs pair by unique function name. The public driver imports
+the two files in different directories with the same basename to avoid
+an artificial change to LLVM's default module ID and source filename. A direct comparison records
 supplied provenance. For a single pair, `--joint=OLD_MI:NEW_MI` forces a
 checked interface. MI indices start at zero and refer to one side only.
 `--budget=N` admits structural matching when the total number of nodes
@@ -98,8 +101,9 @@ proof boundary.
   frozen graph. Register units give conservative within-block physical
   dependencies. A regmask invalidates the local reaching-write map.
 * `src/Align.cpp` interns full ordered structural keys across the two
-  graphs. A hash collision cannot establish identity. A second pass
-  synchronizes consumers and admits mutually unique proposals. A context
+  graphs. A hash collision cannot establish identity. The matcher
+  synchronizes consumers, admits mutually unique proposals, then rechecks
+  residual pairs of repeated shapes with a matching nonliteral input. A context
   pair can still need an input relation. Position changes have separate
   drift, reorder and cross-block records. Movement keeps execution and
   ordering obligations.
@@ -150,11 +154,21 @@ C++ projector, Lean installation and built libraries are trusted inputs.
 Hashes bind the evidence to those inputs and do not authenticate its author.
 
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
-gfx1250 VGPR0 fallthrough, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
+gfx1250 fallthrough with up to four consecutive VGPR outputs, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
 renders the actual instruction lists separately from the expression DAG.
 Lean checks their link with `regionRule` and proves `Program.Refines` or its
-negation. A long common context can be composed around one closed interior
-rewrite. A bounded gfx1250 SGPR profile also handles explicit branches,
+negation. For one closed interior rewrite, the projection can compose a long
+common context, up to 16,384 source instructions per side. Above 512
+instructions the renderer breaks the common parts into blocks of at most
+192 instructions and uses a parametric terminal proof. Size, source byte
+and time limits still apply. The test suite exercises the 5,000-step
+chain in each half. The optional 50,000-step stress case exceeds the limit.
+
+Local statements carry at most four inputs and four outputs. Identical
+statements in one job reuse a checked claim by full canonical comparison.
+A local counterexample is reported separately. The function verdict
+requires an independent program theorem, including for a refutation.
+A bounded gfx1250 SGPR profile also handles explicit branches,
 parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
 cover all instructions and edges independently of candidate matching.
 Failure to prove a local rewrite cannot refute a whole program.
@@ -173,12 +187,14 @@ empty result. Read the summary.
 ```sh
 sh mir-infra/tests/capture.sh ../.build/samples
 sh mir-infra/tests/standalone.sh ../.build/samples
+sh mir-infra/tests/full-sides.sh ../.build/samples
+sh mir-infra/tests/no-fallback.sh .build/dispatch
 MIR_SAMPLES="$PWD/.build/samples" python3 mir-infra/tests/test_native.py -v
 sh mir-infra/tests/workflows.sh
 sh mir-infra/tests/isolated.sh .build/isolated
 ```
 
-The first two paths are relative to `mir-infra`. Capture compares compiler
+The first three paths are relative to `mir-infra`. Capture compares compiler
 output and diagnostics with capture off and on. The core tools are run with
 `PATH=/missing`. The Python black-box suite is a test harness only. The
 workflow suite invokes the original repository tests using the public
@@ -186,3 +202,15 @@ executable. The isolation test stages a runtime with just the bridge, removes
 the search executable for replay and rejects a missing request and a forged
 claim. Tests using real library checks can take several minutes each.
 
+
+The full-side test checks every complete source, delta and reconstructed
+target for the original 40 pairs. The dispatch test runs the public CLI
+with an empty executable search path and checks both missing backend and
+missing search errors. The negative tests also reseal mutated streams.
+The local checker can check structure against such a stream. Strict
+workflow replay additionally checks it against fresh compiler output.
+
+The workflow script selects the migrated original tests. The broader
+legacy test suite also examines historical Python objects and files.
+For those tests use the paired setting explicitly and a compatible llc.
+A successful native workflow run does not imply legacy suite parity.

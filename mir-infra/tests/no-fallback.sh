@@ -1,0 +1,26 @@
+#!/bin/sh
+# Use the real public dispatcher. Neither old Python nor Lean tools are on PATH.
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+mkdir "$1"
+cd "$1"
+mkdir -p .lake/build/bin .build/mir
+cp "$root/.lake/build/bin/gmir" .lake/build/bin/
+unset GMIR_MIR_ENGINE PYTHONPATH
+gm=.lake/build/bin/gmir
+sample=$root/tests/gmir/legalize-i8.ll
+if PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only >missing.out 2>missing.err; then exit 1; fi
+grep -q 'build the LLVM backend' missing.err
+for tool in mir-llc mir mir-check gmir-native; do
+  cp "$root/.build/mir/$tool" .build/mir/
+done
+PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only --output evidence >result
+grep -q '"engine":"llvm-cpp"' result
+grep -q '"GMIR_CHANGE":2' result
+mv .build/mir/mir disabled-search
+PATH=/missing "$gm" replay --strict --evidence evidence >checked
+grep -q '"status":"ACCEPTED"' checked
+if PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only >search.out 2>search.err; then exit 1; fi
+grep -Eq 'executable not found|subprocess failed: .*No such file or directory' search.err
+echo 'Public dispatch, missing backend, missing search and isolated structural replay passed'
