@@ -152,6 +152,34 @@ class NativeBatch(unittest.TestCase):
         rows = self.check_scalar_pairs(pairs)
         self.assertEqual(rows["masked_AND"]["witness"], [[1 << 28], [[0, 0xfffffff0]]])
 
+    def test_resolved_extensions(self):
+        source = ["%0:_(s32) = COPY $vgpr0", "%1:_(s64) = G_ANYEXT %0",
+                  "%2:_(s32), %3:_(s32) = G_UNMERGE_VALUES %1",
+                  "$vgpr0 = COPY %2", "$vgpr1 = COPY %3", RETURN + ", implicit $vgpr1"]
+        target = [source[0], "%1:_(s32) = G_CONSTANT i32 0",
+                  "$vgpr0 = COPY %0", "$vgpr1 = COPY %1", source[-1]]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for name, a, b in (("before", source, target), ("after", target, source)):
+                (root / f"{name}.mir").write_text(fx.module({"resolve": a, "introduce": b}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stdout + trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(rows["resolve"]["forwardStatus"], "PROVED", rows)
+            self.assertEqual(rows["introduce"]["reverse"]["status"], "PROVED", rows)
+            for name in ("resolve", "introduce"):
+                self.assertEqual(rows[name]["status"], "REFUTED", rows[name])
+                self.assertEqual(rows[name]["composition"], "choice-extension")
+            for bad in (rows["resolve"]["reverse"], rows["introduce"]):
+                self.assertEqual(bad["conclusion"], "counterexample")
+                self.assertEqual(bad["scope"], "Function")
+                self.assertEqual([end[2] for end in bad["witness"][1]], [[0, 0], [0, 1]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
     def test_choice_outputs(self):
         prefix = ["%0:_(s32) = COPY $vgpr0", "%1:_(s32) = G_CONSTANT i32 0",
                   "%2:_(s32) = G_ADD %0, %1"]

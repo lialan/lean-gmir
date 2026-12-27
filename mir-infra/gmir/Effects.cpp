@@ -219,7 +219,7 @@ static void emitReads(raw_ostream &S, const O &Old) {
 }
 // The pure computation receives raw loaded values immediately after
 // the physical inputs, in the same locations as the ordered reads.
-static void emitMemoryRule(raw_ostream &S, const O &Binding) {
+static void emitBodyRule(raw_ostream &S, const O &Binding) {
   const auto &Dag = object(Binding, "dag");
   const auto &Widths = array(Binding, "widths");
   S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
@@ -235,13 +235,7 @@ static void emitMemoryRule(raw_ostream &S, const O &Binding) {
   }
   S << "]\n";
 }
-// Both streams have exactly the same raw loads, including the address
-// register and alignment. Each extension remains in its own pure program.
-static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
-  const auto &Streams = array(Binding, "effects");
-  const auto &Old = obj(Streams[0]);
-  const auto &Widths = array(Binding, "widths");
-  bool Volatile = str(object(Binding, "memory"), "model") == "volatile-read";
+static void emitObservations(raw_ostream &S, const O &Old) {
   S << "def obs : List (Nat × Nat) := [";
   if (auto *Obs = Old.getArray("observations")) {
     unsigned I = 0;
@@ -253,6 +247,100 @@ static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   } else
     S << "(" << num(Old, "width") << "," << num(Old, "location") << ")";
   S << "]\n";
+}
+static void emitBodySimulation(raw_ostream &S, const O &Binding,
+                               unsigned Kill) {
+  emitBodyRule(S, Binding);
+  S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
+    << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
+theorem link : regionRule before after ins [] [] outs = rewrite := rfl
+theorem tailSim : InstsSim {} before after post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+)";
+}
+// Only the source can be specialized to a particular choice. In the
+// opposite direction, check a concrete target run against every source run.
+static bool emitExtensionProof(raw_ostream &S, const O &Binding,
+                               bool Negative) {
+  const auto &Streams = array(Binding, "effects");
+  const auto &Old = obj(Streams[0]);
+  const auto &Before = array(Old, "insts");
+  bool SourceChoice =
+      llvm::any_of(Before, [](const V &I) { return arr(I)[3] == "G_ANYEXT"; });
+  if (SourceChoice == Negative)
+    return false;
+  emitObservations(S, Old);
+  unsigned Kill = 0;
+  for (unsigned Side : {0u, 1u}) {
+    const auto &P = obj(Streams[Side]);
+    const auto &Code = array(P, "insts");
+    Kill = std::max<unsigned>(Kill, Code.size());
+    bool HasSites = Side == unsigned(Negative);
+    StringRef Name = Side ? "after" : "before";
+    S << "def " << Name
+      << (HasSites ? "Sites : List ChoiceInst" : " : List Inst") << " := [";
+    unsigned I = 0;
+    for (const auto &Item : Code) {
+      const auto &MI = arr(Item);
+      if (I++)
+        S << ",\n";
+      if (MI[3] == "G_ANYEXT") {
+        const auto &Src = arr(arr(MI[4])[0]);
+        S << ".anyext " << Src[1] << " " << MI[1] << " " << MI[2] << " "
+          << Src[2];
+      } else {
+        if (HasSites)
+          S << ".det ";
+        emitInstruction(S, MI);
+      }
+    }
+    S << "]\ndef " << Name << "P : ChoiceProgram := ⟨[⟨" << Name
+      << (HasSites ? "Sites" : ".map ChoiceInst.det") << ", ";
+    emitReturn(S, P);
+  }
+  if (Negative) {
+    S << "def regs : List (Nat × Nat × Nat) := [";
+    unsigned Index = 0;
+    for (const auto &Width : array(Binding, "widths")) {
+      if (Index)
+        S << ",";
+      S << "(" << Width << "," << first + Index << ",0)";
+      ++Index;
+    }
+    S << R"(]
+def coins := [afterSites.map fun i => match i with
+  | .anyext v _ _ _ => 2^v
+  | _ => 0]
+def input := entryRegs regs
+theorem returnsNormally : (match afterP.follow coins (Program.init input) with
+    | .done _ => true | _ => false) = true := by decide +kernel
+theorem programVerified : ¬beforeP.Refines afterP :=
+  ChoiceProgram.not_refines_of_refutes (z:=input) (fuel:=1) (coins:=coins) (by decide +kernel)
+#eval IO.println ("WITNESS " ++ (Lean.toJson ((regs, coins),
+  (beforeP.traceEnd [[]] input, afterP.traceEnd coins input))).compress)
+)";
+    return true;
+  }
+  S << R"(def fixes := beforeSites.map fun i => match i with
+  | .anyext .. => Fix.extend false
+  | _ => Fix.keep
+def before := (fixAll beforeSites fixes).get (by decide +kernel)
+)";
+  emitBodySimulation(S, Binding, Kill);
+  S << R"(theorem programVerified : beforeP.Refines afterP :=
+  ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk (ChoicesSim.fixed (fs:=fixes) (by rfl) tailSim) (by decide +kernel)) (.nil 1))
+)";
+  return true;
+}
+// Both streams have exactly the same raw loads, including the address
+// register and alignment. Each extension remains in its own pure program.
+static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
+  const auto &Streams = array(Binding, "effects");
+  const auto &Old = obj(Streams[0]);
+  const auto &Widths = array(Binding, "widths");
+  bool Volatile = str(object(Binding, "memory"), "model") == "volatile-read";
+  emitObservations(S, Old);
   if (!Volatile) {
     S << "def contract : MemoryContract := ⟨[]⟩\n";
     emitReads(S, Old);
@@ -332,13 +420,7 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
     return;
   }
-  emitMemoryRule(S, Binding);
-  S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
-    << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
-theorem link : regionRule before after ins [] [] outs = rewrite := rfl
-theorem tailSim : InstsSim {} before after post :=
-  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
-)";
+  emitBodySimulation(S, Binding, Kill);
   if (Volatile) {
     S << R"(theorem programVerified : beforeRead.Refines afterRead beforeP afterP :=
   VolatileRead.same (Program.refines_of_blocks (fun _ => {}) (by decide +kernel)
@@ -384,7 +466,7 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   if (Negative)
     return;
   S << "def contract : MemoryContract := ⟨[]⟩\n";
-  emitMemoryRule(S, Binding);
+  emitBodyRule(S, Binding);
   S << "def outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
        "afterStore.addr),"
        "(beforeStore.w, beforeStore.reg, afterStore.reg)]\n"
@@ -463,7 +545,8 @@ def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
 )";
 }
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
-                const A &origins, const A &nodes, StringRef Exit) {
+                const A &Origins, const A &Nodes, StringRef Exit,
+                bool FixExtensions) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   unsigned Space = 1;
   bool Volatile = false;
@@ -508,8 +591,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       {"entry", A(inputs)},
       {"widths", A(widths)},
       {"exit", Exit.str()}};
-  if (choice) {
-    if (!cutChoice(b, streams, widths, origins, nodes))
+  if (FixExtensions) {
+    b["fixExtensions"] = "zero";
+  } else if (choice) {
+    if (!cutChoice(b, streams, widths, Origins, Nodes))
       return nullptr;
   } else if (Volatile) {
     b["memory"] = O{{"model", "volatile-read"}, {"spaces", A{1}}};
@@ -526,16 +611,20 @@ std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
   bool FinalStore = memory && str(b, "exit") == "memory";
   bool Reads = memory && !FinalStore && b.getObject("dag");
-  if (!Reads && !FinalStore && negative != memory)
+  bool Fixed = b.get("fixExtensions");
+  if (!Fixed && !Reads && !FinalStore && negative != memory)
     return {};
   std::string source;
   raw_string_ostream s(source);
   s << "import GMIR\nopen GMIR RegionCore\nset_option maxRecDepth "
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
-  if (Reads)
+  if (Fixed) {
+    if (!emitExtensionProof(s, b, negative))
+      return {};
+  } else if (Reads) {
     emitReadProof(s, b, negative);
-  else if (memory) {
+  } else if (memory) {
     if (FinalStore)
       emitFinalStore(s, b, negative);
     else

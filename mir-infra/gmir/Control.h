@@ -2,7 +2,7 @@
 #include "Binding.h"
 namespace mir {
 V effectBinding(bool, A &, const A &, const A &, const A &, const A &,
-                StringRef);
+                StringRef, bool);
 std::string effectSource(const O &, bool);
 V controlBinding(const Graph &, const Graph &, const O &);
 std::string sequenceSource(const O &);

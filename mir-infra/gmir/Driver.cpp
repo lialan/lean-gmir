@@ -240,7 +240,8 @@ struct Session {
           if (status == "REFUTED")
             row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         } else {
-          row["composition"] = "choice-lockstep";
+          row["composition"] =
+              b.get("fixExtensions") ? "choice-extension" : "choice-lockstep";
           row["coverage"] = "partial";
           row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
         }
@@ -249,10 +250,8 @@ struct Session {
           if (kind != "Control") {
             auto &e = *reverse.getArray("effects");
             std::swap(e[0], e[1]);
-            if (kind == "Choice") {
-              auto &c = *reverse.getArray("cuts");
-              std::swap(c[0], c[1]);
-            }
+            if (auto *Cuts = reverse.getArray("cuts"))
+              std::swap((*Cuts)[0], (*Cuts)[1]);
             if (b.getObject("dag")) {
               auto &d = object(b, "dag");
               A roots;

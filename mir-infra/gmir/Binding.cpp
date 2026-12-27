@@ -33,6 +33,7 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
+  bool FixExtensions = false;
   bool Reads = false, FinalStore = false;
   bool Wave = false, Group = false;
   A Selectors;
@@ -365,7 +366,13 @@ struct Scalar {
                                   : width[*Src] != width[d]))
             return fail("choice source");
         }
-        values.emplace(d, A{"pick", i, width[d]});
+        // A candidate source witness only. The independent program keeps
+        // every ANYEXT and Lean checks the simultaneous choice with fixAll.
+        if (FixExtensions)
+          values.emplace(d, appendScalar(nodes, "G_ZEXT", A{width[d]},
+                                         A{values.at(num(obj(a[1]), "vreg"))}));
+        else
+          values.emplace(d, A{"pick", i, width[d]});
         source.push_back(A{i, d, values.at(d)});
         continue;
       }
@@ -919,6 +926,18 @@ V bindGMIR(const Pair &p, const O &analysis) {
     if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
       return gap("unsupported wave width");
   }
+  if (s.choice && !s.Wave) {
+    auto HasExtension = [](const Graph &G) {
+      return llvm::any_of(G.nodes,
+                          [](const auto &N) { return N.op == "G_ANYEXT"; });
+    };
+    s.FixExtensions = HasExtension(old) != HasExtension(now);
+    for (auto *G : {&old, &now})
+      for (const auto &N : G->nodes)
+        if (N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE" ||
+            N.op == "S_SETPC_B64_return")
+          s.FixExtensions = false;
+  }
   if (!s.choice && !s.memory)
     for (auto &Gap : array(analysis, "gaps")) {
       // Keep structural gaps visible. The full program checks unused
@@ -970,14 +989,14 @@ V bindGMIR(const Pair &p, const O &analysis) {
       return gap("effect profile");
     A streams{program(old, s.ports, left), program(now, s.ports, right)};
     auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
-                                 s.nodes, left);
+                                 s.nodes, left, s.FixExtensions);
     if (!binding.getAsObject())
       return gap("unresolved effect");
     if (s.Wave) {
       AttachWave(*binding.getAsObject());
       return binding;
     }
-    if (s.Reads || s.FinalStore) {
+    if (s.Reads || s.FinalStore || s.FixExtensions) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
         Widths.push_back(W);
@@ -990,9 +1009,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
       if (Widths.size() > 16 || x.size() > 64 ||
           array(obj(Dag), "nodes").size() > 64 ||
           referencedInputs(obj(Dag)).size() > Limit)
-        return gap("memory rule budget");
+        return gap(s.FixExtensions ? "choice rule budget"
+                                   : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
-      if (s.FinalStore || s.Vector) {
+      if (s.FinalStore || s.Vector || s.FixExtensions) {
         (*binding.getAsObject())["regions"] = A{};
         return binding;
       }
