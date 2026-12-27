@@ -586,7 +586,7 @@ if test -n "$stopped"; then
   done <global
   expected_count=311
   if test "$suite" = --translator; then
-    expected_count=289
+    expected_count=292
     test "$rejected:$debug" = 8:1
     echo "Verified $rejected expected LLVM rejections"
   fi

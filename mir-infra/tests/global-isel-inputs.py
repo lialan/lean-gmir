@@ -1,5 +1,6 @@
 """List pinned GlobalISel .ll inputs for mir-files.sh without executing RUN lines."""
 
+from os.path import relpath
 from pathlib import Path
 import re
 import shlex
@@ -13,7 +14,7 @@ from lit import TestRunner
 # do not select a SelectionDAG run.
 global_isel = re.compile(
     r"(?<!\S)--?(?:global-isel(?:=1|=true)?|"
-    r"stop-(?:before|after)=(?:ir-translator|legalizer|reg-bank-select|instruction-select))(?!\S)"
+    r"stop-(?:before|after)(?:=|\s+)(?:ir-translator|legalizer|reg-bank-select|instruction-select))(?!\S)"
 )
 
 
@@ -28,7 +29,7 @@ def run_lines(source):
 # For explicit stops keep each target configuration and its FileCheck
 # prefixes. Never execute a RUN line or forward arbitrary options to llc.
 stop = re.compile(
-    r"(?<!\S)--?stop-(before|after)=(ir-translator|legalizer|reg-bank-select|instruction-select|"
+    r"(?<!\S)--?stop-(before|after)(?:=|\s+)(ir-translator|legalizer|reg-bank-select|instruction-select|"
     r"amdgpu-reg-bank-legalize|localizer|aarch64-(?:pre|post)legalizer-combiner|"
     r"riscv-prelegalizer-combiner)(?!\S)"
 )
@@ -43,6 +44,8 @@ def stopped_runs(source, translator):
         side, stage = match.groups()
         if (stage == "ir-translator") != translator:
             continue
+        # llc accepts both -stop-after=pass and -stop-after pass.
+        line = line[: match.start()] + line[match.end() :]
         commands = [part.strip() for part in line.split("|")]
         check = commands.pop()
         mode = "none"
@@ -74,7 +77,6 @@ def stopped_runs(source, translator):
                 "-",
                 "<",
                 "2>&1",
-                match[0],
                 "-global-isel-abort=0",
                 "-global-isel-abort=1",
                 "-global-isel-abort=2",
@@ -188,10 +190,10 @@ def arguments(source, outside):
 
 root = Path(sys.argv[1])
 if sys.argv[2:] in (["--stops"], ["--translator"]):
-    for source in sorted(root.rglob("*.ll")):
+    for source in sorted(root.parent.rglob("*.ll")):
         if b"-stop-" in source.read_bytes():
             for args in stopped_runs(source, sys.argv[2] == "--translator"):
-                print(source.relative_to(root).with_suffix(""), *args, sep="|")
+                print(relpath(source.with_suffix(""), root), *args, sep="|")
     sys.exit()
 
 outside = sys.argv[2:] == ["--outside"]

@@ -299,7 +299,7 @@ This suite needs only SPIR-V from the extra build.
 
 ### Explicit IRTranslator stops
 
-Run every explicit IRTranslator stop in the pinned CodeGen IR tests with
+Run every explicit IRTranslator stop in the pinned LLVM IR tests with
 the extra targets above and the matching LLVM utilities.
 
 ```sh
@@ -307,11 +307,13 @@ ninja -C "$llvm/out" opt not
 MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --translator
 ```
 
-The 297 RUN lines across 217 files produce 289 reconstructed pairs and
+The 300 RUN lines across 220 files produce 292 reconstructed pairs and
 eight expected RISC-V failures checked with LLVM's `not` and FileCheck.
 The suite preserves different target configurations, both AMDGPU `opt`
 pipelines and the AArch64 MIR reimport.
-It runs FileCheck on 288 successful configurations.
+It runs FileCheck on 291 successful configurations, including the
+space-separated stop in `irtranslator-weird-alloca-size.ll` and both
+AArch64 tests under `DebugInfo`.
 For `irtranslator-dilocation.ll`, it checks the four debug locations in
 the rebuilt body and leaves the assertion-only debug trace untested.
 
