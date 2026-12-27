@@ -208,10 +208,21 @@ void emitValid(raw_ostream &s, const O &dag) {
   // Close them before reducing Refines to cases on individual bits.
   if (array(dag, "outputs").size() > 1)
     s << "  all_goals try exact Refines.refl _\n";
-  s << "  all_goals ";
-  for (unsigned i : referencedInputs(dag))
-    s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
-      << " <;> ";
+  auto Used = referencedInputs(dag);
+  if (Used.size() > 4 && !Division) {
+    // After splitting on output membership, case-split only reads still
+    // present in that goal. A missing pattern leaves the goal untouched.
+    for (unsigned I : Used)
+      s << "  all_goals try\n    conv => pattern e.read " << integer(inputs[I])
+        << " " << I << "\n    cases h" << I << " : e.read "
+        << integer(inputs[I]) << " " << I << "\n";
+    s << "  all_goals ";
+  } else {
+    s << "  all_goals ";
+    for (unsigned I : Used)
+      s << "cases h" << I << " : e.read " << integer(inputs[I]) << " " << I
+        << " <;> ";
+  }
   if (Division) {
     divisionProof(s, dag);
     return;
@@ -293,6 +304,21 @@ def rewrite : Rule := gmir% r#")"
       uint64_t Input = uint64_t(1) << (Width - Shift);
       if (!llvm::is_contained(Samples, Input))
         Samples.push_back(Input);
+    }
+    // A zero shift can make the expanded funnel poison, while equal
+    // operands hide a swap. Change one input with all other inputs nonzero.
+    if (llvm::any_of(array(dag, "nodes"), [](const V &Node) {
+          return arr(Node)[0] == "G_FSHL" || arr(Node)[0] == "G_FSHR";
+        })) {
+      for (unsigned I : referencedInputs(dag)) {
+        if (!first)
+          s << ",";
+        first = false;
+        s << "[";
+        for (unsigned J = 0; J < inputs.size(); ++J)
+          s << (J ? "," : "") << (I == J ? 0 : 1);
+        s << "]";
+      }
     }
     for (uint64_t n : Samples) {
       for (unsigned i = 0; i <= inputs.size(); i++) {

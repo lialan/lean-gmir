@@ -1104,8 +1104,17 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     return budget("division DAG limit");
   if (inputs.size() > 16 || roots.size() > 64)
     return budget("rule interface limit");
-  if (referencedInputs(obj(dag)).size() > 4)
-    return budget("poison case split limit");
+  if (referencedInputs(obj(dag)).size() > 4) {
+    // Each output is a separate refinement goal. Bound its dependencies
+    // without dropping any entry, output or cross-lane use from the rule.
+    if (s.Division || roots.size() == 1 || array(obj(dag), "nodes").size() > 64)
+      return budget("poison case split limit");
+    for (const auto &Root : roots) {
+      auto Pair = Canonical{s.nodes}.dag(s.inputs, A{Root});
+      if (referencedInputs(obj(Pair)).size() > 4)
+        return budget("poison case split limit");
+    }
+  }
   // Result slots can refer to unrelated nodes after a vector unmerge.
   for (auto &Side : s.origins)
     for (auto &Record : *Side.getAsArray()) {

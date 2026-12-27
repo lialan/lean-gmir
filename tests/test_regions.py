@@ -141,6 +141,21 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(checked["status"], "ACCEPTED")
             self.assertEqual(checked["summary"], report["summary"])
 
+    def test_independent_outputs(self):
+        ty = "<2 x i32>"
+        live = [f"%{i}:_({ty}) = COPY $vgpr{2*i}_vgpr{2*i+1}" for i in range(3)]
+        use = [f"$vgpr6_vgpr7 = COPY %8({ty})"]
+        expanded = [*live, "%3:_(i32) = G_CONSTANT i32 32",
+                    f"%4:_({ty}) = G_SPLAT_VECTOR %3(i32)", f"%5:_({ty}) = G_SUB %4, %2",
+                    f"%6:_({ty}) = G_SHL %0, %2", f"%7:_({ty}) = G_LSHR %1, %5",
+                    f"%8:_({ty}) = G_OR %7, %6", *use]
+        folded = [*live, f"%8:_({ty}) = G_FSHL %0, %1, %2", *use]
+        swapped = [*live, f"%8:_({ty}) = G_FSHL %1, %0, %2", *use]
+        self.check_scalar_pairs({
+            "funnel": (expanded, folded, "PROVED"),
+            "swapped": (expanded, swapped, "REFUTED"),
+        })
+
     def test_shift_folds(self):
         from flag_cases import shift_folds
 
