@@ -225,6 +225,37 @@ class Native(unittest.TestCase):
         self.assertEqual([(v["old"], v["new"]) for v in a["ports"]],
                          [([2, 0], [2, 1]), ([2, 1], [2, 0])])
 
+    def test_overflow_binding(self):
+        out = self.root / "overflow"
+        doc = json.loads(run("gmir-native", "pass", REAL / "legalize-uaddo.mir",
+                             "--pass", "legalizer", "--diff-only", "--output", out))
+        functions = doc["runs"][0]["functions"]
+        index = functions["test_uaddo_s64"]["index"]
+        path = out / f"binding-{index}.json"
+        rule = json.loads(path.read_text())
+        self.assertEqual(rule["kind"], "Rule")
+        ports = json.loads((out / "machine.json").read_text())["pairs"][index]["analysis"]["ports"]
+        self.assertEqual([(p["old"], p["new"]) for p in ports],
+                         [([2, 1], [5, 1]), ([2, 0], [6, 0])])
+        self.assertEqual(rule["sourceMap"][0][2][2::2], [["n", 0, 0], ["n", 0, 1]])
+        insts = rule["programs"][1]["insts"]
+        low, flag, high, carry = [i for i in insts if i[3] in ("G_UADDO", "G_UADDE")]
+        self.assertEqual([(i[3], i[1], i[5]) for i in (low, flag, high, carry)],
+                         [("G_UADDO", 32, 0), ("G_UADDO", 1, 1),
+                          ("G_UADDE", 32, 0), ("G_UADDE", 1, 1)])
+        self.assertEqual(high[4], carry[4])
+        self.assertEqual(high[4][2], ["read", 1, flag[2]])
+        vec = functions["test_uaddo_v2s16"]["index"]
+        dag = json.loads((out / f"binding-{vec}.json").read_text())["dag"]
+        self.assertEqual([node[1:] for node in dag["nodes"] if node[0] == "G_UADDO"],
+                         [[[16, 1], [["in", k, 16], ["in", k + 2, 16]]] for k in range(2)])
+        self.assertEqual(len(dag["outputs"]), 4)
+        replay = ("gmir-native", "replay", "--strict", "--evidence", out)
+        self.assertEqual(json.loads(run(*replay))["libraryChecks"], 0)
+        high[4][2][2] = low[2]
+        path.write_text(json.dumps(rule, sort_keys=True, separators=(",", ":")) + "\n")
+        self.assertEqual(self.diagnostic(*replay)["reason"], f"mismatched {path.name}")
+
     def test_memory_types(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x i8>) = G_LOAD %1 :: (load (<2 x i8>))

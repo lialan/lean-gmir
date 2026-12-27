@@ -14,6 +14,12 @@ inline unsigned pointerWidth(StringRef Type) {
 inline bool isPlainLoad(StringRef Op) {
   return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
 }
+inline bool isOverflowPair(StringRef Op) {
+  return Op == "G_UADDO" || Op == "G_SADDO" || Op == "G_USUBO" ||
+         Op == "G_SSUBO" || Op == "G_UMULO" || Op == "G_SMULO" ||
+         Op == "G_UADDE" || Op == "G_SADDE" || Op == "G_USUBE" ||
+         Op == "G_SSUBE";
+}
 inline bool isDivision(StringRef Op) {
   return Op == "G_UDIV" || Op == "G_UREM" || Op == "G_SDIV" || Op == "G_SREM";
 }

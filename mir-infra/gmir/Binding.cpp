@@ -312,6 +312,8 @@ struct Scalar {
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
+      bool Pair = isOverflowPair(n.op);
+      unsigned DefCount = Pair ? 2 : split && !a.empty() ? a.size() - 1 : 1;
       bool end = gpu && n.op == "S_ENDPGM";
       bool last = (!ReturnOp.empty() || end) && i + 1 == g.nodes.size();
       auto op = scalarOp(g, i);
@@ -356,8 +358,7 @@ struct Scalar {
               (j != 0 || n.op != "COPY" || a.size() != 2 ||
                !obj(a[1]).get("phys") || !pairReg(str(obj(a[1]), "phys"))))
             return fail("unsupported pointer use");
-          if (flag(o, "def") != ((j == 0 || (split && j + 1 < a.size())) &&
-                                 !last && !Store) ||
+          if (flag(o, "def") != (j < DefCount && !last && !Store) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
@@ -834,6 +835,32 @@ struct Scalar {
           else
             ref = std::move(Result);
         }
+      } else if (Pair) {
+        auto Flag = x.getInteger("vreg");
+        if (a.size() != (StringRef(n.op).ends_with("E") ? 5 : 4) || !Flag ||
+            *Flag == d || values.count(*Flag) || width[*Flag] != 1 ||
+            Shapes.at(*Flag).Count != Count)
+          return fail("overflow result shape");
+        for (unsigned J = 2; J < a.size(); ++J) {
+          auto Src = obj(a[J]).getInteger("vreg");
+          if (!Src || !values.count(*Src) || width[*Src] != (J == 4 ? 1 : w) ||
+              Shapes.at(*Src).Count != Count)
+            return fail("overflow operand shape");
+        }
+        A Words, Flags;
+        for (unsigned K = 0; K < Count; ++K) {
+          A Args;
+          for (unsigned J = 2; J < a.size(); ++J) {
+            const auto &Value = values.at(num(obj(a[J]), "vreg"));
+            Args.push_back(Count == 1 ? Value : arr(arr(Value)[1])[K]);
+          }
+          Words.push_back(A{"n", nodes.size(), 0});
+          Flags.push_back(A{"n", nodes.size(), 1});
+          nodes.push_back(A{n.op, A{w, 1}, std::move(Args)});
+        }
+        ref = Count == 1 ? Words[0] : V(A{"lanes", std::move(Words)});
+        values.emplace(*Flag,
+                       Count == 1 ? Flags[0] : V(A{"lanes", std::move(Flags)}));
       } else if (split || merge) {
         if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
           return fail("word operands");
@@ -995,12 +1022,11 @@ struct Scalar {
       }
       values.emplace(d, ref);
       A Row{i, d, ref};
-      if (split)
-        for (unsigned J = 1; J + 1 < a.size(); ++J) {
-          unsigned Dst = num(obj(a[J]), "vreg");
-          Row.push_back(Dst);
-          Row.push_back(values.at(Dst));
-        }
+      for (unsigned J = 1; J < DefCount; ++J) {
+        unsigned Dst = num(obj(a[J]), "vreg");
+        Row.push_back(Dst);
+        Row.push_back(values.at(Dst));
+      }
       source.push_back(std::move(Row));
     }
     CurrentMI.reset();

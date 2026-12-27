@@ -34,6 +34,7 @@ for f in *.run; do
       ;;
   esac
 done
+"$fc" legalize-uaddo.mir <overflow.on
 "$fc" finalizebundle.mir <bundle.on
 "$fc" machine-outliner-create-lr-livein.mir <P2143.on
 tool mir dump P2143.run new >checked/outlined.mir

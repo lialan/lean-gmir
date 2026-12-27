@@ -143,6 +143,25 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                         str(Mem, "align"), num(Mem, "addressSpace")});
       continue;
     }
+    if (isOverflowPair(g.nodes[i].op)) {
+      // Keep each result in its own contiguous lane range. Both projections
+      // read the original operands, including the incoming carry or borrow.
+      for (unsigned Slot : {0u, 1u}) {
+        unsigned Result = num(obj(ops[Slot]), "vreg");
+        auto Shape = Shapes.at(Result);
+        reg.emplace(Result, insts.size());
+        for (unsigned K = 0; K < Shape.Count; ++K) {
+          A Args;
+          for (unsigned J = 2; J < ops.size(); ++J) {
+            unsigned Src = num(obj(ops[J]), "vreg");
+            Args.push_back(A{"read", width.at(Src), reg.at(Src) + K});
+          }
+          insts.push_back(A{i, Shape.Width, insts.size(), g.nodes[i].op,
+                            std::move(Args), Slot});
+        }
+      }
+      continue;
+    }
     if (g.nodes[i].op == "G_UNMERGE_VALUES") {
       unsigned Src = num(obj(ops.back()), "vreg");
       for (unsigned Slot = 0; Slot + 1 < ops.size(); ++Slot) {
@@ -510,7 +529,14 @@ void emitInstruction(raw_ostream &s, const A &mi) {
       ++close;
     }
   }
-  if (isDivision(op))
+  if (isOverflowPair(op)) {
+    bool Flag = integer(mi[5]);
+    if (op.ends_with("E"))
+      s << (Flag ? ".carryOut ." : ".carryLow .");
+    else
+      s << (Flag ? ".overflow ." : ".wrapped .");
+    s << op.drop_front(2).drop_back().lower();
+  } else if (isDivision(op))
     s << ".division " << (op.starts_with("G_S") ? "true" : "false") << " false "
       << (op.ends_with("REM") ? "true" : "false");
   else if (op.starts_with("G_ICMP:"))
