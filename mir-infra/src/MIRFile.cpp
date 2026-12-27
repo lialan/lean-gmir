@@ -32,23 +32,47 @@ static A splitLines(StringRef Text) {
   return Result;
 }
 
+// LLVM may scan a damaged key before returning the previous value. llc
+// indents continuations by at least two spaces. At a shallower line, ask
+// LLVM if the preceding field was complete. An open list still owns its error.
+static bool isFieldCompleteBeforeError(StringRef Text) {
+  StringRef Rest = Text;
+  while (!Rest.empty()) {
+    Rest = Rest.split('\n').second;
+    StringRef Line = Rest.split('\n').first.ltrim(" \r");
+    if (Rest.starts_with("  ") || Line.empty() || Line.starts_with("#"))
+      continue;
+    SourceMgr Sources;
+    Sources.setDiagHandler([](const SMDiagnostic &, void *) {});
+    return yaml::Stream(Text.drop_back(Rest.size()), Sources).validate();
+  }
+  return false;
+}
+
 static void diagnoseMIR(const SMDiagnostic &Error, void *Data) {
   auto &Context = *static_cast<Diagnostic *>(Data);
   if (Error.getLineNo() > 0) {
     const auto *Sources = Error.getSourceMgr();
     auto *Buffer = Sources->getMemoryBuffer(Sources->getMainFileID());
-    Context.Fields["offset"] =
-        Error.getLoc().getPointer() - Buffer->getBufferStart();
+    size_t ErrorOffset = Error.getLoc().getPointer() - Buffer->getBufferStart();
+    Context.Fields["offset"] = ErrorOffset;
     Context.Fields["line"] = Error.getLineNo();
     Context.Fields["column"] = Error.getColumnNo() + 1;
     // A flow collection may stay open until the scanner reaches a later
     // field. Keep both the reported token and the key that owns the value.
     if (auto Offset = Context.Fields.getInteger("fieldOffset")) {
-      auto Loc = SMLoc::getFromPointer(Buffer->getBufferStart() + *Offset);
-      Context.Fields["fieldLine"] = Sources->FindLineNumber(Loc);
-      if (auto Name = Context.Fields.getString("function"))
-        Context.Fields["path"] =
-            A{"functions", Name->str(), str(Context.Fields, "field")};
+      size_t Start = *Offset;
+      if (isFieldCompleteBeforeError(
+              Buffer->getBuffer().slice(Start, ErrorOffset + 1))) {
+        Context.Fields.erase("field");
+        Context.Fields.erase("fieldOffset");
+      } else {
+        auto Loc = SMLoc::getFromPointer(Buffer->getBufferStart() + Start);
+        Context.Fields["fieldLine"] = Sources->FindLineNumber(Loc);
+        if (auto Name = Context.Fields.getString("function"))
+          Context.Fields["path"] =
+              A{"functions", Name->str(), str(Context.Fields, "field")};
+      }
     }
     // Before YAML decoding or during byte comparison only the raw lines
     // are available. Keep the parser's own field names when present.

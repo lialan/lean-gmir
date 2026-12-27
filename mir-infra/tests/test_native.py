@@ -1799,6 +1799,31 @@ body: |
                                          ["functions", "test", field, 0] if field else None)
                         self.assertNotIn("block", error)
 
+    def test_mir_file_yaml_lookahead(self):
+        old, new = self.root / "old.mir", self.root / "new.mir"
+        old.write_text(fixture(OLD))
+        for newline in (b"\n", b"\r\n"):
+            for value in (b"true", b"[]", b"\n  - { id: 0 }", b"\n  stackSize: 0"):
+                for broken in (b"@body:", b"[body:", b"*body:", b'"body:', b" body:", b"\tbody:"):
+                    with self.subTest(newline=newline, value=value, broken=broken):
+                        text = (b"---\nname: f\nfield: " + value + b"\n # note\n"
+                                + broken + b" |\n  bb.0:\n...\n")
+                        new.write_bytes(text.replace(b"\n", newline))
+                        error = self.diagnostic("mir", "diff-mir", old, new)
+                        self.assertEqual((error["code"], error["function"]), ("INVALID_MIR_FILE", "f"))
+                        self.assertIsNone(error["field"])
+                        self.assertNotIn("fieldOffset", error)
+                        self.assertNotIn("fieldLine", error)
+                        self.assertNotIn("path", error)
+
+            for value in (b"]", b"}", b"[", b"{", b"\n  - { id: ["):
+                with self.subTest(newline=newline, value=value):
+                    text = b"---\nname: f\nregisters: " + value + b"\nliveins: []\n...\n"
+                    new.write_bytes(text.replace(b"\n", newline))
+                    error = self.diagnostic("mir", "diff-mir", old, new)
+                    self.assertEqual(error["path"], ["functions", "f", "registers"])
+                    self.assertEqual(error["fieldLine"], 3)
+
     def test_mir_file_quoted_names(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         for scalar, name in ((r'"\x01-[MyFunction Name:]"', "\x01-[MyFunction Name:]"),

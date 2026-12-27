@@ -103,6 +103,17 @@ check_pair() {
                  .valueOffset == ("regBankSelected: " | length) and
                  [.expectedByte,.actualByte] == ("lt" | explode)' location >/dev/null
           check_old_location after.mir regBankSelected: true
+        elif test "$stage" = ir-translator; then
+          # A corrupt key after a scalar, list or mapping is not part of it.
+          for key in selected liveins fixedStack body; do
+            sed "s/^$key:/@$key:/" after.mir >wrong.mir
+            expect_diagnostic "$bin/mir" diff-mir before.mir wrong.mir
+            jq -e --arg key "$key" '
+              .code == "INVALID_MIR_FILE" and .function == "main" and
+              .column == 1 and (.sourceLine | startswith("@" + $key + ":")) and
+              .field == null and (has("fieldOffset") or has("fieldLine") or has("path") | not)
+            ' location >/dev/null
+          done
         fi ;;
       Generic/BasicInstrs)
         if test "$stage" = legalizer; then
