@@ -96,8 +96,7 @@ struct Session {
         recorded ? readFile((opt.out / name).native()) : std::string();
     for (bool negative : {false, true}) {
       bool cfg = binding.getArray("blocks");
-      if (negative && (cfg || binding.getObject("slice") ||
-                       array(object(binding, "dag"), "outputs").size() != 1))
+      if (negative && (cfg || binding.getObject("slice")))
         break;
       auto claim = cfg ? controlSource(binding) : leanSource(binding, negative);
       if (recorded && claim != expected)

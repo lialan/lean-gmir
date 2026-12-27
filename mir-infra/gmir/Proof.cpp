@@ -139,8 +139,13 @@ def rewrite : Rule := gmir% r#")"
 def nativeWitnessInputs : List Nat := (samples.find? fun xs =>
   (rewrite.observations (sample xs)).any fun (x,y) => x.isSome && x != y).getD []
 def witness := sample nativeWitnessInputs
-theorem verified : ¬rewrite.Valid :=
-  witness.refute rewrite 0 (by decide) (by decide) (by decide)
+)";
+    bool many = array(dag, "outputs").size() > 1;
+    if (many)
+      s << "def failingSlot := (rewrite.observations witness).findIdx fun "
+           "(x,y) => x.isSome && x != y\n";
+    s << "theorem verified : ¬rewrite.Valid :=\n  witness.refute rewrite "
+      << (many ? "failingSlot" : "0") << R"( (by decide) (by decide) (by decide)
 #eval IO.println ("WITNESS " ++ (Lean.toJson (nativeWitnessInputs, rewrite.observations witness)).compress)
 )";
   }

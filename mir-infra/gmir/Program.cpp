@@ -220,6 +220,8 @@ theorem programVerified : beforeP.Refines afterP :=
 )";
     return;
   }
+  if (a.getArray("observations"))
+    return refuteTuple(s, a);
   s << "def observation (x : Value " << w << ") : Obs := ⟨\""
     << str(a, "terminal") << "\", [⟨" << w << "," << num(a, "location")
     << ",x⟩]⟩\n"
