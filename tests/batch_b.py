@@ -117,6 +117,10 @@ def preisel_reference(doc):
     These functions are identical in both runs of the capture. The mutations affect other functions.
     """
     cases = dict(doc["cases"])
+    # Closure now retains unread rounding choices as explicit coverage gaps.
+    for name in ("rounding:smulfix_new", "rounding:umulfix_new"):
+        if cases[name].get("reason") == "unowned-node":
+            cases[name] = dict(cases[name], reason="nondeterministic-value")
     widened = ["carry:test_add_s7", *(f"legalizer:{op}_i8" for op in
                                     ("add", "sub", "mul", "add_nuw", "shl", "lshr", "ashr", "freeze"))]
     for key in ["combiner:test_or_mask_hi_with_merge_unmerge", *widened]:
