@@ -414,9 +414,9 @@ theorem Sym.Describes.env {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
   funext w i
   exact h w i
 
-theorem Sym.Describes.set {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
-    (h : σ.Describes read s) (x : Inst) :
-    (σ.set x.w x.dst (x.e.subst σ)).Describes read (s.set x.w x.dst (x.e.eval s.env)) := by
+theorem Sym.Describes.put {σ τ : Sym} {read : (w i : Nat) → Value w} {s t : Regs} (h : σ.Describes read s)
+    (k : τ.Describes read t) (x : Inst) :
+    (τ.set x.w x.dst (x.e.subst σ)).Describes read (t.set x.w x.dst (x.e.eval s.env)) := by
   intro w i
   unfold Sym.set Regs.set
   by_cases hw : w = x.w
@@ -425,9 +425,14 @@ theorem Sym.Describes.set {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
     · simp only [hi, dite_true, ite_true]
       rw [Expr.eval_subst, h.env]
     · simp only [hi, dite_true, ite_false]
-      exact h _ i
+      exact k _ i
   · simp only [hw, dite_false]
-    exact h w i
+    exact k w i
+
+theorem Sym.Describes.set {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
+    (h : σ.Describes read s) (x : Inst) :
+    (σ.set x.w x.dst (x.e.subst σ)).Describes read (s.set x.w x.dst (x.e.eval s.env)) :=
+  h.put h x
 
 theorem symExec_eval (A : List Inst) (σ : Sym) (s : Regs) (read : (w i : Nat) → Value w)
     (h : ∀ w i, (σ w i).eval (plainEnv read) = s w i) :
@@ -695,6 +700,20 @@ def plainOuts (outs : List (Bool × Nat × Nat × Nat)) : List (Nat × Nat × Na
 def flipOuts (outs : List (Bool × Nat × Nat × Nat)) : List (Nat × Nat) :=
   outs.filterMap fun o => if o.1 then some o.2.2 else none
 
+theorem of_plainOuts {outs : List (Bool × Nat × Nat × Nat)} {x : Nat × Nat × Nat}
+    (m : x ∈ plainOuts outs) : (false, x) ∈ outs := by
+  obtain ⟨⟨flag, y⟩, mem, h⟩ := List.mem_filterMap.1 m
+  cases flag <;> simp at h
+  subst h
+  exact mem
+
+theorem of_flipOuts {outs : List (Bool × Nat × Nat × Nat)} {x : Nat × Nat}
+    (m : x ∈ flipOuts outs) : ∃ w, (true, w, x) ∈ outs := by
+  obtain ⟨⟨flag, w, y⟩, mem, h⟩ := List.mem_filterMap.1 m
+  cases flag <;> simp at h
+  subst h
+  exact ⟨w, mem⟩
+
 def flipRegionOK (D : Rel) (A B : List Inst) (ins ca cb : List (Nat × Nat × Nat))
     (outs : List (Bool × Nat × Nat × Nat)) (D' : Rel) : Bool :=
   ins.all (fun x => D.related x.1 x.2.1 x.2.2) &&
@@ -715,25 +734,13 @@ theorem flip_outputs {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
     ∀ a b, (a, b) ∈ flipOuts outs → Refines (flip (to 1 a)) (tn 1 b) := by
   constructor
   · intro w a b m
-    simp only [plainOuts, List.mem_filterMap] at m
-    obtain ⟨⟨c, x⟩, m, h⟩ := m
-    cases c with
-    | true => simp at h
-    | false =>
-      simp only [Bool.false_eq_true, ite_false, Option.some.injEq] at h
-      subst h
-      rw [← high w b]
-      exact (low _ m).trans (vals _ (List.mem_map.2 ⟨_, m, rfl⟩))
+    have m := of_plainOuts m
+    rw [← high w b]
+    exact (low _ m).trans (vals _ (List.mem_map.2 ⟨_, m, rfl⟩))
   · intro a b m
-    simp only [flipOuts, List.mem_filterMap] at m
-    obtain ⟨⟨c, v, x⟩, m, h⟩ := m
-    cases c with
-    | false => simp at h
-    | true =>
-      simp only [ite_true, Option.some.injEq] at h
-      subst h
-      rw [← high 1 b]
-      exact (flip_mono (low _ m)).trans (vals _ (List.mem_map.2 ⟨_, m, rfl⟩))
+    obtain ⟨_, m⟩ := of_flipOuts m
+    rw [← high 1 b]
+    exact (flip_mono (low _ m)).trans (vals _ (List.mem_map.2 ⟨_, m, rfl⟩))
 
 theorem InstsSim.flipRegion {D D' : Rel} {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
     {outs : List (Bool × Nat × Nat × Nat)} (valid : (flipRule A B ins ca cb outs).Valid)

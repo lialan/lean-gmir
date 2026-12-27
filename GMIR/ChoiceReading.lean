@@ -335,30 +335,32 @@ theorem EachChoices.det {D D' : Rel} {A B : List Inst} (h : EachSim D A B D')
     map_id_of fun i hi => by simp only [Inst.atEdge, Expr.atEdge_free true i.e (all i hi)]
   exact .detEdges h h (same ok.1) (same ok.2)
 
+/-- An instruction in the reading `r` ends the run, or it has the result of the poison reading. -/
+theorem ChoiceInst.read_run (r : Reading) (i : ChoiceInst) (s : Regs) (n : Nat) :
+    (i.read r).run s n = none ∨ (i.read r).run s n = i.run s n := by
+  cases i with
+  | det i =>
+    simp only [ChoiceInst.read, ChoiceInst.onDet, ChoiceInst.run, Inst.exec, Inst.read, Expr.read_eval]
+    by_cases t : (i.e.read r).traps s.env = true
+    · exact .inl (by simp [t])
+    · have t : (i.e.read r).traps s.env = false := by simpa using t
+      have u := ((Expr.read_traps r s.env i.e).1 t).1
+      exact .inr (by simp [t, u])
+  | _ => exact .inr rfl
+
 /-- A run in the poison reading is a run in each reading, or the operation without a result ends that run. -/
 theorem Runs.read (r : Reading) : ∀ {A : List ChoiceInst} {s : Regs} {m : Option Regs}, Runs A s m →
     Runs (A.map (ChoiceInst.read r)) s none ∨ Runs (A.map (ChoiceInst.read r)) s m
   | [], _, _, h => by cases h; exact .inr (.nil _)
   | i :: A, s, m, h => by
-    have one : ∀ n, (i.read r).run s n = none ∨ (i.read r).run s n = i.run s n := by
-      intro n
-      cases i with
-      | det i =>
-        simp only [ChoiceInst.read, ChoiceInst.onDet, ChoiceInst.run, Inst.exec, Inst.read, Expr.read_eval]
-        by_cases t : (i.e.read r).traps s.env = true
-        · exact .inl (by simp [t])
-        · have t : (i.e.read r).traps s.env = false := by simpa using t
-          have u := ((Expr.read_traps r s.env i.e).1 t).1
-          exact .inr (by simp [t, u])
-      | _ => exact .inr rfl
     rw [List.map_cons]
     cases h with
     | @trap _ _ _ n e =>
-      rcases one n with t | t
+      rcases i.read_run r s n with t | t
       · exact .inl (.trap t)
       · exact .inr (.trap (t.trans e))
     | @cons _ _ _ u n _ e rest =>
-      rcases one n with t | t
+      rcases i.read_run r s n with t | t
       · exact .inl (.trap t)
       · have go := t.trans e
         rcases Runs.read r rest with a | a

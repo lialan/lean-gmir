@@ -1009,40 +1009,26 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
     · simpa [Function.comp_def] using no
     · simpa [Function.comp_def] using no
     · intro w a b m
-      simp only [plainOuts, List.mem_filterMap] at m
-      obtain ⟨⟨f, x⟩, m, h⟩ := m
-      cases f with
-      | true => simp at h
-      | false =>
-        simp only [Bool.false_eq_true, ite_false, Option.some.injEq] at h
-        subst h
-        have v := vals _ m
-        obtain ⟨o', m', eo⟩ := List.mem_map.1 m
-        have q := hout o' m'
-        rw [eo] at q
-        simp only [Bool.false_eq_true, ite_false, Bool.and_eq_true] at q
-        have v : Refines ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) w a).eval _)
-          ((symExec (bs.map coined) (initSym (newRegs ins) cb) w b).eval _) := v
-        rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
-        exact (below w a q.1).trans v
+      have m := of_plainOuts m
+      have v := vals _ m
+      obtain ⟨o', m', eo⟩ := List.mem_map.1 m
+      have q := hout o' m'
+      rw [eo] at q
+      simp only [Bool.false_eq_true, ite_false, Bool.and_eq_true] at q
+      have v : Refines ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) w a).eval _)
+        ((symExec (bs.map coined) (initSym (newRegs ins) cb) w b).eval _) := v
+      rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
+      exact (below w a q.1).trans v
     · intro a b m
-      simp only [flipOuts, List.mem_filterMap] at m
-      obtain ⟨⟨f, x⟩, m, h⟩ := m
-      cases f with
-      | false => simp at h
-      | true =>
-        simp only [ite_true, Option.some.injEq] at h
-        have v := vals _ m
-        obtain ⟨o', m', eo⟩ := List.mem_map.1 m
-        have q := hout o' m'
-        rw [eo] at q
-        simp only [ite_true, Bool.and_eq_true] at q
-        obtain ⟨y, x⟩ := x
-        have h : x = (a, b) := h
-        subst h
-        have v : Refines (flip ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) 1 a).eval _))
-          ((symExec (bs.map coined) (initSym (newRegs ins) cb) 1 b).eval _) := v
-        rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
-        exact (flip_mono (below 1 a q.1)).trans v
+      obtain ⟨_, m⟩ := of_flipOuts m
+      have v := vals _ m
+      obtain ⟨o', m', eo⟩ := List.mem_map.1 m
+      have q := hout o' m'
+      rw [eo] at q
+      simp only [ite_true, Bool.and_eq_true] at q
+      have v : Refines (flip ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) 1 a).eval _))
+        ((symExec (bs.map coined) (initSym (newRegs ins) cb) 1 b).eval _) := v
+      rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
+      exact (flip_mono (below 1 a q.1)).trans v
 
 end GMIR

@@ -26,21 +26,6 @@ theorem FactFlow.append {fs A : List Inst} {x : Option Inst} {phis gs hs : List 
 def symTransfer (xs : List Inst) (σ : Sym) : Sym :=
   xs.foldl (fun τ i => τ.set i.w i.dst (i.e.subst σ)) σ
 
-theorem Sym.Describes.put {σ τ : Sym} {read : (w i : Nat) → Value w} {s t : Regs} (h : σ.Describes read s)
-    (k : τ.Describes read t) (x : Inst) :
-    (τ.set x.w x.dst (x.e.subst σ)).Describes read (t.set x.w x.dst (x.e.eval s.env)) := by
-  intro w i
-  unfold Sym.set Regs.set
-  by_cases hw : w = x.w
-  · subst hw
-    by_cases hi : i = x.dst
-    · simp only [hi, dite_true, ite_true]
-      rw [Expr.eval_subst, h.env]
-    · simp only [hi, dite_true, ite_false]
-      exact k _ i
-  · simp only [hw, dite_false]
-    exact k w i
-
 theorem Sym.Describes.transfer {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs} (h : σ.Describes read s)
     (xs : List Inst) : (symTransfer xs σ).Describes read (GMIR.transfer xs s) := by
   have go : ∀ (ys : List Inst) (τ : Sym) (t : Regs), τ.Describes read t →

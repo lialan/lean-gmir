@@ -379,25 +379,13 @@ theorem InstsSimUnder.context {fs : List Inst} {D D' : Rel} {C : Context} {A B :
   refine ⟨pureExec B sn, runs, hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) ?_
     (pureExec_lits A so) (pureExec_lits B sn) ?_⟩
   · intro w a b m
-    simp only [plainOuts, List.mem_filterMap] at m
-    obtain ⟨⟨c, x⟩, m, h⟩ := m
-    cases c with
-    | true => simp at h
-    | false =>
-      simp only [Bool.false_eq_true, ite_false, Option.some.injEq] at h
-      subst h
-      rw [← low w a]
-      exact (vals _ (List.mem_map.2 ⟨_, m, rfl⟩)).trans (high w b (hmono _ m))
+    have m := of_plainOuts m
+    rw [← low w a]
+    exact (vals _ (List.mem_map.2 ⟨_, m, rfl⟩)).trans (high w b (hmono _ m))
   · intro a b m
-    simp only [flipOuts, List.mem_filterMap] at m
-    obtain ⟨⟨c, v, x⟩, m, h⟩ := m
-    cases c with
-    | false => simp at h
-    | true =>
-      simp only [ite_true, Option.some.injEq] at h
-      subst h
-      rw [← low 1 a]
-      exact (vals _ (List.mem_map.2 ⟨_, m, rfl⟩)).trans (high 1 b (hmono _ m))
+    obtain ⟨_, m⟩ := of_flipOuts m
+    rw [← low 1 a]
+    exact (vals _ (List.mem_map.2 ⟨_, m, rfl⟩)).trans (high 1 b (hmono _ m))
 
 /-! ## Blocks and programs -/
 

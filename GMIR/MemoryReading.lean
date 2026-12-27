@@ -130,19 +130,6 @@ theorem EachMemory.append {D D₁ D₂ : Rel} {J J₁ J₂ : MemRel} {A B A' B' 
   rw [List.map_append, List.map_append]
   exact (h e r).append (g e r)
 
-/-- An instruction in the reading `r` ends the run, or it has the result of the poison reading. -/
-theorem ChoiceInst.read_run (r : Reading) (i : ChoiceInst) (s : Regs) (n : Nat) :
-    (i.read r).run s n = none ∨ (i.read r).run s n = i.run s n := by
-  cases i with
-  | det i =>
-    simp only [ChoiceInst.read, ChoiceInst.onDet, ChoiceInst.run, Inst.exec, Inst.read, Expr.read_eval]
-    by_cases t : (i.e.read r).traps s.env = true
-    · exact .inl (by simp [t])
-    · have t : (i.e.read r).traps s.env = false := by simpa using t
-      have u := ((Expr.read_traps r s.env i.e).1 t).1
-      exact .inr (by simp [t, u])
-  | _ => exact .inr rfl
-
 theorem MemoryInst.read_run (r : Reading) (i : MemoryInst) (x : World) (n : Nat) :
     (i.read false r).run x n = none ∨ (i.read false r).run x n = i.run x n := by
   cases i with
