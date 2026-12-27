@@ -1753,6 +1753,34 @@ body: |
                 self.assertEqual((error["function"], error["field"], error.get("block")),
                                  ("test", field, block))
 
+    def test_mir_file_quoted_names(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        for scalar, name in ((r'"\x01-[MyFunction Name:]"', "\x01-[MyFunction Name:]"),
+                             ("'it''s a function' # comment", "it's a function"),
+                             ("'#0'", "##0"),
+                             (r'"two\nlines"', "two\nlines")):
+            with self.subTest(scalar=scalar):
+                text = fixture(OLD).replace("name: test", "name: " + scalar)
+                old.write_text(text)
+                new.write_text(text.replace("G_ADD", "G_SUB", 1))
+                data = run("mir", "diff-mir", old, new)
+                delta.write_bytes(data)
+                path = json.loads(data)["edits"][0]["path"]
+                self.assertEqual(path[1], name)
+                error = self.diagnostic("mir-check", "check-mir", old, delta, old)
+                self.assertEqual(error["path"], path)
+                self.assertEqual((error["function"], error["field"]), (name, "body"))
+                new.write_bytes(text.encode().replace(b"G_ADD", b"\xff", 1))
+                error = self.diagnostic("mir", "diff-mir", old, new)
+                self.assertEqual(error["function"], name)
+                self.assertEqual(error["path"], path)
+
+        # A second error in the name must not obscure the original failure.
+        new.write_bytes(b'---\nname: "unterminated\nbody: |\n  \xff\n')
+        error = self.diagnostic("mir", "diff-mir", old, new)
+        self.assertEqual((error["reason"], error["line"]), ("invalid UTF-8", 4))
+        self.assertIsNone(error["function"])
+
     def test_mir_file_usage(self):
         for command, args in (("diff-mir", ["old"]), ("apply-mir", []),
                               ("check-mir", ["old", "delta"])):

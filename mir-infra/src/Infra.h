@@ -17,6 +17,7 @@ std::string bytes(const V &v);
 inline constexpr size_t MaxFileBytes = 512 * 1024 * 1024;
 std::string readFile(StringRef path);
 V parse(StringRef Data, bool AllowTrailingNewlines = false);
+std::string getMIRFunctionKey(StringRef Name, unsigned &Anonymous);
 V readMIRFile(StringRef Text, StringRef File, StringRef Side);
 std::string renderMIRFile(const V &Endpoint, StringRef File);
 void checkMIRFile(StringRef Rebuilt, StringRef File, StringRef Delta);

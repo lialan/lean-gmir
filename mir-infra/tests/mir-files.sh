@@ -65,6 +65,10 @@ check_pair() {
         "-stop-$side=$stage" "$tests/$file.ll" -o "$side.mir"
     done
     check_output
+    case "$file" in
+      ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
+      AArch64/cgdata-no-merge-unnamed) check_location 2 '"#1"' ;;
+    esac
     if test -n "$prefix"; then
       "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
     fi
@@ -72,6 +76,25 @@ check_pair() {
   ) >"$count/log" 2>&1 &
   jobs="$jobs $count:$!"
   if [ $((count % 25)) = 0 ]; then finish_batch; fi
+}
+
+# Corrupt a single instruction in the independent file. The diagnostic
+# must name the same function and line as the original edit, even for
+# escaped symbols and the second of two anonymous functions.
+check_location() {
+  awk -v target="$1" '/^name:/ { ++fn }
+      fn == target && sub(/G_CONSTANT/, "G_INVALID") { target = -1 }
+      { print }' after.mir >wrong.mir
+  status=0
+  PATH=/missing "$bin/mir-check" check-mir before.mir delta.json wrong.mir 2>error || status=$?
+  test "$status" = 2
+  sed -n 's/^mir-diagnostic: //p' error >location
+  jq -e --argjson key "$2" --slurpfile diag location '
+    $diag[0] as $d | $d.code == "MIR_ENDPOINT_MISMATCH" and
+    $d.function == $key and ($d.sourceLine | contains("G_INVALID")) and
+    any(.edits[]; .path == $d.path and .path[1] == $d.function and
+        .path[2] == "body" and .new == (($d.sourceLine | sub("G_INVALID"; "G_CONSTANT")) + "\n"))
+  ' delta.json >/dev/null
 }
 
 check_output() {
@@ -191,6 +214,8 @@ if [ "$suite" = --generic ]; then
   test "$count" = 195 && test "$failed" = 4 && test "$empty" = 7
   exit $?
 fi
+check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
+check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
 check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
 check_pair ir-translator Generic/allow-check -mtriple=aarch64 -O3 -fast-isel=0
 check_pair ir-translator AArch64/GlobalISel/arm64-irtranslator-switch -mtriple=aarch64 \
@@ -217,5 +242,5 @@ check_pair legalizer X86/GlobalISel/GV -mtriple=x86_64-linux-gnu -verify-machine
 check_pair legalizer X86/GlobalISel/add-ext -mtriple=x86_64-unknown-unknown
 finish_batch
 test "$errors" = 0
-test "$count" = 26
+test "$count" = 28
 echo "Reconstructed $count LLVM MIR pairs"

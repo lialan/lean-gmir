@@ -140,7 +140,9 @@ use zero-based byte offsets and one-based lines and byte columns. Edit
 failures include the zero-based edit index and the operation and path
 when available. Digest failures report both digests. A mismatch against
 the independent file reports the first differing byte on each side,
-with `null` for EOF. Each input file and the emitted delta must fit the
+with `null` for EOF. For a line in an llc machine function field, `path`
+identifies the location in the independent file using the same function
+key and field-relative line index as the delta. Each input file and the emitted delta must fit the
 512 MiB file limit. An oversized delta fails before any bytes are written
 and reports the encoded size and the limit.
 
@@ -149,7 +151,7 @@ The script runs up to 25 pairs at a time, reports failures in input order
 and gives both standalone tools an empty executable search path.
 
 ```sh
-sh mir-infra/tests/mir-files.sh             # 26 pairs across six targets
+sh mir-infra/tests/mir-files.sh             # 28 pairs across six targets
 sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
 sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
 ```

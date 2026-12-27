@@ -49,6 +49,16 @@ static void diagnoseMIR(const SMDiagnostic &Error, void *Data) {
   require(false, Error.getMessage());
 }
 
+// LLVM prints every unnamed IR function as name: ''. Escape the reserved
+// prefix so a literal '#0' remains distinct from the first unnamed function.
+std::string getMIRFunctionKey(StringRef Name, unsigned &Anonymous) {
+  if (Name.empty())
+    return "#" + std::to_string(Anonymous++);
+  if (Name.front() == '#')
+    return ("#" + Name).str();
+  return Name.str();
+}
+
 // LLVM's YAML scanner supplies the exact start of each top-level field.
 // Retain the bytes between successive keys, including comments and document
 // separators. Never interpret the target-specific contents of the body here.
@@ -118,15 +128,10 @@ V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
         auto *Scalar = dyn_cast_or_null<yaml::ScalarNode>(Value);
         Check(Scalar, Loc, "expected a scalar function name");
         Storage.clear();
-        Name = Scalar->getValue(Storage).str();
-        Check(json::isUTF8(Name), Loc, "invalid UTF-8 in function name");
+        auto Symbol = Scalar->getValue(Storage);
+        Check(json::isUTF8(Symbol), Loc, "invalid UTF-8 in function name");
+        Name = getMIRFunctionKey(Symbol, Anonymous);
         Context.Fields["function"] = Name;
-        // LLVM prints every unnamed IR function as name: ''. Escape the
-        // reserved prefix so a literal '#0' remains a distinct function.
-        if (Name.empty())
-          Name = "#" + std::to_string(Anonymous++);
-        else if (Name.front() == '#')
-          Name.insert(Name.begin(), '#');
         Check(!Functions.get(Name), Loc, "duplicate machine function");
       }
       if (Field == "body")

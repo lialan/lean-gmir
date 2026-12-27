@@ -7,6 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "Diagnostic.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/YAMLParser.h"
 
 namespace mir {
 thread_local Diagnostic *Diagnostic::Current = nullptr;
@@ -115,11 +118,11 @@ void Diagnostic::emit(StringRef Reason) const {
   Out << " [" << str(Record, "code") << ']';
   for (const auto *Key : {"side", "function", "block", "opcode"})
     if (auto Value = Record.getString(Key))
-      Out << ' ' << *Value;
+      Out << ' ' << yaml::escape(*Value, /*EscapePrintable=*/false);
   if (auto Index = Record.getInteger("mi"))
     Out << " MI #" << *Index;
   if (auto Field = Record.getString("field"))
-    Out << " field " << *Field;
+    Out << " field " << yaml::escape(*Field, /*EscapePrintable=*/false);
   if (auto Index = Record.getInteger("edit"))
     Out << " edit #" << *Index;
   if (auto *Location = Record.get("path"))
@@ -128,10 +131,31 @@ void Diagnostic::emit(StringRef Reason) const {
   errs() << Text;
 }
 
+// Decode the same name as the file differ, including YAML escapes in LLVM
+// symbols. A damaged name must not replace the original diagnostic.
+static std::string decodeFunctionKey(StringRef Scalar, unsigned &Anonymous) {
+  SourceMgr Sources;
+  Sources.setDiagHandler([](const SMDiagnostic &, void *) {});
+  yaml::Stream Stream(Scalar, Sources);
+  auto Doc = Stream.begin();
+  if (Doc == Stream.end())
+    return {};
+  auto *Name = dyn_cast_or_null<yaml::ScalarNode>(Doc->getRoot());
+  if (!Name || Stream.failed())
+    return {};
+  SmallString<64> Storage;
+  auto Value = Name->getValue(Storage);
+  if (Stream.failed() || !json::isUTF8(Value))
+    return {};
+  return getMIRFunctionKey(Value, Anonymous);
+}
+
 // The original bytes are copied unchanged to llc's private input. Only use
 // source context for display, never to reconstruct or accept an instruction.
 void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
-  StringRef Function, Field, Block;
+  std::string Function;
+  StringRef Field, Block;
+  unsigned Anonymous = 0, FieldLine = 0;
   for (unsigned I = 1; !Input.empty(); ++I) {
     auto [Raw, Rest] = Input.split('\n');
     Input = Rest;
@@ -140,13 +164,16 @@ void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
       // llc prints top-level keys at column zero. Indented module text and
       // block labels also contain colons and must not change the field.
       if (Raw.starts_with("---") || Text == "...") {
-        Function = Field = Block = {};
+        Function.clear();
+        Field = Block = {};
       } else if (Raw.starts_with(Text) && !Text.starts_with("#") &&
                  Text.contains(':')) {
         Field = Text.split(':').first;
+        FieldLine = I;
         Block = {};
         if (Field == "name")
-          Function = Text.split(':').second.trim().trim("'\"");
+          Function =
+              decodeFunctionKey(Text.split(':').second.trim(), Anonymous);
       } else if (Field == "body" && Text.starts_with("bb.") &&
                  Text.contains(':')) {
         Block = Text.split(':').first.split(' ').first;
@@ -157,8 +184,12 @@ void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
     Fields["sourceLine"] = json::fixUTF8(Raw.rtrim("\r"));
     if (!Field.empty())
       Fields["field"] = json::fixUTF8(Field);
-    if (!Function.empty())
-      Fields["function"] = json::fixUTF8(Function);
+    if (!Function.empty()) {
+      Fields["function"] = Function;
+      if (!Field.empty() && Fields.getString("stage") != "llvm-input")
+        Fields["path"] =
+            A{"functions", Function, json::fixUTF8(Field), Line - FieldLine};
+    }
     if (!Block.empty())
       Fields["block"] = json::fixUTF8(Block);
     return;
