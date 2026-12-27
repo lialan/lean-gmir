@@ -234,7 +234,7 @@ class Native(unittest.TestCase):
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v4")
+        self.assertEqual(facts["format"], "MachineSnapshot/v5")
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]
@@ -271,6 +271,13 @@ body: |
         facts = next(e["side"]["facts"] for e in events if "side" in e)
         gpu = facts["amdgpu"]
         self.assertEqual(gpu["workitemX"], {"reg": "VGPR31", "max": 1023, "mask": 1023})
+        self.assertIs(gpu.pop("wholeWave"), False)
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        self.assertIs(gpu.pop("initWholeWave"), False)
+        facts["format"] = "MachineSnapshot/v4"
+        reseal(path, events)
+        run("mir", "info", path)
         del gpu["workitemX"]["mask"]
         reseal(path, events)
         run("mir", "info", path, ok=False)

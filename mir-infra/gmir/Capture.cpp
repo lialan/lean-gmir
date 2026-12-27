@@ -323,6 +323,11 @@ V request(const Options &o) {
         o.Offline.Build.empty() ? "CaptureRequest/v3" : "OfflineRequest/v3";
     Request["leanSeconds"] = o.LeanSeconds;
   }
+  if (o.Profile != "auto") {
+    Request["format"] =
+        o.Offline.Build.empty() ? "CaptureRequest/v4" : "OfflineRequest/v4";
+    Request["semanticProfile"] = o.Profile;
+  }
   return Request;
 }
 Run capture(const Options &o, const O &req) {
@@ -332,7 +337,14 @@ Run capture(const Options &o, const O &req) {
   bool Offline = mode == "offline";
   std::string Schema = Offline ? "OfflineRequest" : "CaptureRequest";
   bool Limited = req.get("leanSeconds");
-  Schema += Limited ? "/v3" : Total ? "/v2" : "/v1";
+  bool Explicit = req.get("semanticProfile");
+  if (Explicit) {
+    auto Profile = str(req, "semanticProfile");
+    require(Profile == "gmir-v1" || Profile == "gmir-to-machine" ||
+                Profile == "machine",
+            "invalid semantic profile");
+  }
+  Schema += Explicit ? "/v4" : Limited ? "/v3" : Total ? "/v2" : "/v1";
   if (Limited) {
     unsigned Seconds = num(req, "leanSeconds");
     require(!flag(req, "diffOnly") && Seconds > 0 &&
@@ -340,7 +352,7 @@ Run capture(const Options &o, const O &req) {
             "invalid Lean budget");
   }
   bool ValidRequest = str(req, "format") == Schema &&
-                      req.size() == 7u + Offline + Total + Limited &&
+                      req.size() == 7u + Offline + Total + Limited + Explicit &&
                       (!Offline || str(req, "build") == o.Offline.Build);
   require(ValidRequest && !(Total && flag(req, "diffOnly")) &&
               (mode == "diff" || flag(req, "forward")) &&

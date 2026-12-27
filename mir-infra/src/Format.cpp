@@ -96,15 +96,20 @@ bool flag(const O &o, StringRef k) {
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
   auto Version = str(Facts, "format");
+  bool WaveMode = Version == "MachineSnapshot/v5";
+  bool Preload = WaveMode || Version == "MachineSnapshot/v4";
   require(Version == "MachineSnapshot/v1" || Version == "MachineSnapshot/v2" ||
-              Version == "MachineSnapshot/v3" ||
-              Version == "MachineSnapshot/v4",
+              Version == "MachineSnapshot/v3" || Preload,
           "snapshot version");
-  if (Version == "MachineSnapshot/v3" || Version == "MachineSnapshot/v4") {
+  if (Version == "MachineSnapshot/v3" || Preload) {
     const auto &Target = field(Facts, "amdgpu");
     if (Target != V(nullptr)) {
       const auto &GPU = obj(Target);
-      if (Version == "MachineSnapshot/v4") {
+      if (WaveMode) {
+        flag(GPU, "wholeWave");
+        flag(GPU, "initWholeWave");
+      }
+      if (Preload) {
         const auto &X = field(GPU, "workitemX");
         if (X != V(nullptr)) {
           str(obj(X), "reg");

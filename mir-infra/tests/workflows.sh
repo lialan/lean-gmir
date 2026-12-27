@@ -8,7 +8,7 @@ unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
 test -x "$LLC"
 python3 -m unittest -v \
   test_region_alignment.Compiler.test_machine_loops test_region_alignment.Compiler.test_long_inputs \
-  test_region_loop_mutants.NativeLoopMutants test_regions.NativeBatch test_memory_kernel.NativeCompute \
+  test_region_loop_mutants.NativeLoopMutants test_regions.NativeBatch test_memory_kernel.NativeCompute test_native_selected \
   test_region_capture.Directory.test_verdict_follows_the_output test_region_capture.Directory.test_offline_strict_pairing \
   test_region_capture.Directory.test_offline_dump_frames test_region_capture.Directory.test_wrong_digest test_region_capture.Compiler \
   test_region_baseline.RealInputs.test_real_changes test_region_baseline.RealInputs.test_second_return_refuted \

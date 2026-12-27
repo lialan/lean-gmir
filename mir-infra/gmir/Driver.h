@@ -14,6 +14,7 @@ std::vector<OfflineInput> offlineInputs(StringRef Manifest,
 struct Options {
   fs::path bin, root, out, tmp, source, other;
   std::string command, run, pass;
+  std::string Profile = "auto";
   Strings sources;
   OfflineInput Offline;
   static constexpr unsigned MaxLeanSeconds = 90;

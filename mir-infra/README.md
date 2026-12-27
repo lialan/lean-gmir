@@ -99,12 +99,12 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v4`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v5`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
-  intrinsic IDs and base names, AMDGPU wave size, LDS context and the
+  intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
   workitem X preload register, mask and maximum ID when available.
-  Structural tools still read v1 through v3 snapshots. Strict replay requires
+  Structural tools still read v1 through v4 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * `MachineReport/v1` binds each complete side by digest. Its
@@ -190,6 +190,17 @@ Native witness arrays use JSON integers through `2^64 - 1` and decimal
 strings for larger unsigned bit patterns. This preserves all bits across
 the LLVM JSON reader and strict replay. Evidence generated before this
 change to the Lean model must be regenerated.
+
+Use `--semantic-profile auto` (the default), `gmir-v1`, `gmir-to-machine`
+or `machine`. Explicit profile requests are recorded in v4 capture and
+offline requests and must agree with the captured stages. The selected
+SSA profiles cover a gfx1250 HSA Wave32 block with a single VGPR add,
+physical input and output COPYs and SI_RETURN. The checker tracks the
+full incoming frame, EXEC, SCC, memory and logical continuation. It checks
+operand commutation, register renaming and supported overflow flags.
+An extra inline V_WRITELANE_B32 or S_CMP_EQ_U32 can distinguish the
+blocks even with EXEC zero. Lean checks every reported counterexample.
+Unsupported stages or effects remain explicit gaps.
 
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
 gfx1250 fallthrough or S_ENDPGM with up to four consecutive VGPR outputs

@@ -130,7 +130,9 @@ struct Session {
     for (unsigned Attempt = 0; Attempt < (CFG ? 3u : 2u); ++Attempt) {
       bool Negative = Attempt != 0;
       bool Cycles = Attempt == 2;
-      auto Claim = binding.getArray("effects") ? effectSource(binding, Negative)
+      auto Claim = binding.get("selected") ? selectedSource(binding, Negative)
+                   : binding.getArray("effects")
+                       ? effectSource(binding, Negative)
                    : Negative && (Total || CFG || binding.getObject("slice") ||
                                   binding.getObject("reverseDag"))
                        ? programRefutation(binding, Cycles, Total)
@@ -194,7 +196,7 @@ struct Session {
             }
             row["cycles"] = std::move(Cyclic);
           }
-        } else if (binding.getObject("memory")) {
+        } else if (binding.getObject("memory") || binding.get("selected")) {
           row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         }
       }
@@ -294,7 +296,8 @@ struct Session {
       auto &analysis = object(obj(pairs[i]), "analysis");
       Function = fn;
       O Location;
-      auto binding = bindGMIR(p, analysis, Location);
+      auto Profile = obj(req).getString("semanticProfile").value_or("auto");
+      auto binding = bindGMIR(p, analysis, Location, Profile);
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
@@ -341,13 +344,27 @@ struct Session {
       row["structural"] = O{{"regions", array(analysis, "regions").size()},
                             {"ports", array(analysis, "ports").size()},
                             {"gaps", A(array(analysis, "gaps"))}};
+      if (Profile != "auto")
+        row["requestedProfile"] = Profile.str();
       std::string status = kind;
       if (o.diffOnly)
         status = "GMIR_CHANGE";
-      else if (o.Total && (kind == "Memory" || kind == "Choice" ||
-                           obj(binding).getObject("wave"))) {
+      else if (o.Total &&
+               (kind == "Selected" || kind == "Memory" || kind == "Choice" ||
+                obj(binding).getObject("wave"))) {
         status = "UNSUPPORTED";
         row["reason"] = "totality requires a deterministic scalar program";
+      } else if (kind == "Selected") {
+        if (!needsModel)
+          bindModel();
+        needsModel = true;
+        auto &B = obj(binding);
+        row["semanticProfile"] = field(B, "selected");
+        for (auto Key : {"target", "features", "waveSize", "entry", "returns",
+                         "observations", "assumptions"})
+          row[Key] = field(B, Key);
+        row["semanticKey"] = sha(bytes(binding));
+        status = prove(B, row, i);
       } else if (kind == "Control" || kind == "Memory" || kind == "Choice") {
         if (!needsModel)
           bindModel();
@@ -686,6 +703,8 @@ struct Session {
         require(flag(obj(Left), "diffOnly") == flag(obj(Right), "diffOnly") &&
                     obj(Left).getBoolean("total") ==
                         obj(Right).getBoolean("total") &&
+                    obj(Left).getString("semanticProfile") ==
+                        obj(Right).getString("semanticProfile") &&
                     obj(Left).getInteger("leanSeconds") ==
                         obj(Right).getInteger("leanSeconds"),
                 "mixed offline proof modes");
@@ -790,9 +809,13 @@ int mainImpl(int argc, char **argv) {
       o.Total = true;
     else if (arg == "--forward")
       o.forward = true;
-    else if (arg == "--semantic-profile")
-      require(next() == "auto", "only auto semantic profile is available");
-    else if (arg == "--no-cache" || arg == "--kernel-only")
+    else if (arg == "--semantic-profile") {
+      o.Profile = next();
+      require(!o.replay &&
+                  (o.Profile == "auto" || o.Profile == "gmir-v1" ||
+                   o.Profile == "gmir-to-machine" || o.Profile == "machine"),
+              "unsupported semantic profile");
+    } else if (arg == "--no-cache" || arg == "--kernel-only")
       continue;
     else if (arg.starts_with("-"))
       require(false, "unsupported argument " + arg);

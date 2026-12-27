@@ -1022,7 +1022,7 @@ std::string normalized(StringRef text) {
   return s;
 }
 } // namespace
-V bindGMIR(const Pair &p, const O &analysis, O &Location) {
+V bindGMIR(const Pair &p, const O &analysis, O &Location, StringRef Profile) {
   auto &a = obj(p.old), &b = obj(p.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   auto gap = [](StringRef why) -> V {
@@ -1031,6 +1031,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   for (auto k : {"cpu", "features", "layout", "triple", "ssa"})
     if (field(f, k) != field(h, k))
       return gap("target or SSA transition");
+  auto Selected = [](const O &Facts) {
+    return StringRef(str(Facts, "properties")).contains(", Selected");
+  };
+  bool FromMachine = Selected(f), ToMachine = Selected(h);
+  StringRef Expected =
+      ToMachine ? (FromMachine ? "machine" : "gmir-to-machine") : "gmir-v1";
+  if ((FromMachine && !ToMachine) || (Profile != "auto" && Profile != Expected))
+    return gap("incompatible semantic profile for machine stages");
   O l = f, r = h;
   l.erase("properties");
   r.erase("properties");
@@ -1048,7 +1056,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       Properties.erase(NoPHIs, StringRef(", NoPHIs").size());
     return Properties;
   };
-  if (l == r && props(f) == props(h) &&
+  if (!ToMachine && l == r && props(f) == props(h) &&
       normalized(str(a, "mir")) == normalized(str(b, "mir")) &&
       field(a, "module") == field(b, "module"))
     return O{{"kind", "NO_GMIR_CHANGE"}};
@@ -1059,7 +1067,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
               StringRef(str(f, "triple")).starts_with("amdgpu")) &&
              StringRef(str(f, "cpu")).starts_with("gfx");
   if ((!gpu && !StringRef(str(f, "triple")).starts_with("aarch64")) ||
-      props(f) != props(h))
+      (!ToMachine && props(f) != props(h)))
     return gap("profile");
   for (auto *facts : {&f, &h}) {
     auto *frame = facts->getObject("frame");
@@ -1071,6 +1079,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       if (flag(*frame, role))
         return gap("unsupported frame state");
   }
+  if (ToMachine)
+    return bindSelected(f, h, !FromMachine, Location);
   Graph old(p.old), now(p.now);
   auto Locate = [&](const Graph &G, unsigned I) {
     Location["side"] = &G == &old ? "old" : "new";

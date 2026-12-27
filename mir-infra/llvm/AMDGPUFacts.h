@@ -39,6 +39,8 @@ inline llvm::json::Value amdgpuFacts(const llvm::MachineFunction &MF) {
   return json::Object{
       {"workitemX", std::move(Preload)},
       {"waveSize", ST.getWavefrontSize()},
+      {"wholeWave", Info->isWholeWaveFunction()},
+      {"initWholeWave", Info->hasInitWholeWave()},
       {"ldsSize", Info->getLDSSize()},
       {"ldsLimit", ST.getAddressableLocalMemorySize()},
       {"dynamicAlign", std::to_string(Info->getDynLDSAlign().value())},
