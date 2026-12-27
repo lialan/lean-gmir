@@ -35,6 +35,12 @@ ROOT = fx.ROOT
 CHECK = """import json, sys
 sys.path[:0] = ["integration", "region-core/python"]
 import proof
+if len(sys.argv) > 1:
+    from pathlib import Path
+    def observe(event, args):
+        if event == "fcntl.flock":
+            Path(sys.argv[1]).touch()
+    sys.addaudithook(observe)
 proof.check_library("")
 print(json.dumps(proof.STATS))
 """
@@ -236,8 +242,11 @@ class Fake(unittest.TestCase):
                          delta["library_reuse_count"] if kw.get("replaying") else 0)
         return delta["library_check_count"], delta["library_reuse_count"]
 
-    def process(self, env=None):
-        child = subprocess.Popen([sys.executable, "-S", "-c", CHECK], cwd=ROOT, stdout=subprocess.PIPE,
+    def process(self, env=None, *, marker=None):
+        args = [sys.executable, "-S", "-c", CHECK]
+        if marker is not None:
+            args.append(marker)
+        child = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True, env=env)
 
         def stop():
@@ -261,11 +270,13 @@ class Fake(unittest.TestCase):
             self.assertLess(time.monotonic(), end, "the other process did not reach the expected state")
             time.sleep(0.02)
 
-    def waits(self, child):
-        """The process has the lock file open, so it computed its key before."""
-        with contextlib.suppress(OSError):
-            return any(os.path.realpath(f).endswith(".lock") for f in Path(f"/proc/{child.pid}/fd").iterdir())
-        return False
+    def waiter(self):
+        """The key is computed before the first attempt to take the owner's lock."""
+        marker = self.root / "waiting"
+        child = self.process(marker=marker)
+        self.until(marker.exists)
+        self.assertIsNone(child.poll())
+        return child
 
     def test_a_success_is_reused(self):
         self.assertEqual(self.check(), (1, 0))
@@ -801,8 +812,7 @@ class Fake(unittest.TestCase):
         self.write(self.root / "slow", "600")
         owner = self.process()
         self.until(self.ran)
-        waiting = self.process()
-        self.until(lambda: self.waits(waiting))
+        waiting = self.waiter()
         (self.root / "slow").unlink()
         time.sleep(0.5)
         self.assertIsNone(waiting.poll())
@@ -817,8 +827,7 @@ class Fake(unittest.TestCase):
         self.tool("leanchecker", f'cd "{self.root}"\necho "$@" >> calls\nwhile [ ! -e gate ]; do sleep 0.1; done')
         owner = self.process()
         self.until(self.ran)
-        waiting = self.process()
-        self.until(lambda: self.waits(waiting))
+        waiting = self.waiter()
         self.write(self.library / "GMIR.olean", "new")
         gate.touch()
         self.assertEqual(self.answer(owner), (1, 0))
