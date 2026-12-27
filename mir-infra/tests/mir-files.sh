@@ -94,6 +94,11 @@ check_pair() {
         check_field registers 's/:/: [/' ;;
     esac
     if test -n "$prefix"; then
+      # A damaged body key must not point at the preceding machineFunctionInfo.
+      sed '1,/^body:/s/^body:/body /' after.mir >wrong.mir
+      expect_diagnostic "$bin/mir-check" check-mir before.mir delta.json wrong.mir
+      jq -e '.code == "MIR_ENDPOINT_MISMATCH" and .column == 5 and
+             .path == ["functions","byte_arg_ret_b32","body",0]' location >/dev/null
       "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
     fi
     if test "$suite" = --opcodes; then inventory; fi

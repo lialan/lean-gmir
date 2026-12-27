@@ -8,6 +8,7 @@
 
 #include "Diagnostic.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/YAMLParser.h"
 
@@ -169,14 +170,21 @@ void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
       if (Raw.starts_with("---") || Text == "...") {
         Function.clear();
         Field = Block = {};
-      } else if (Raw.starts_with(Text) && !Text.starts_with("#") &&
-                 Text.contains(':')) {
-        Field = Text.split(':').first;
+      } else if (!Text.empty() && Raw.starts_with(Text) &&
+                 !Text.starts_with("#")) {
+        // A damaged separator still ends the previous field. Only report
+        // a path when the key itself is intact.
+        Field = Text.take_until([](char C) { return C == ':' || isSpace(C); });
+        if (!json::isUTF8(Field) || !isAlpha(Text.front()))
+          Field = {};
         FieldLine = I;
         Block = {};
-        if (Field == "name")
-          Function =
-              decodeFunctionKey(Text.split(':').second.trim(), Anonymous);
+        if (Field == "name") {
+          auto Value = Text.drop_front(Field.size()).ltrim();
+          Function = Value.consume_front(":")
+                         ? decodeFunctionKey(Value.trim(), Anonymous)
+                         : std::string();
+        }
       } else if (Field == "body" && Text.starts_with("bb.") &&
                  Text.contains(':')) {
         Block = Text.split(':').first.split(' ').first;
@@ -186,12 +194,12 @@ void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
       continue;
     Fields["sourceLine"] = json::fixUTF8(Raw.rtrim("\r"));
     if (!Field.empty())
-      Fields["field"] = json::fixUTF8(Field);
+      Fields["field"] = Field.str();
     if (!Function.empty()) {
       Fields["function"] = Function;
       if (!Field.empty() && Fields.getString("stage") != "llvm-input")
         Fields["path"] =
-            A{"functions", Function, json::fixUTF8(Field), Line - FieldLine};
+            A{"functions", Function, Field.str(), Line - FieldLine};
     }
     if (!Block.empty())
       Fields["block"] = json::fixUTF8(Block);

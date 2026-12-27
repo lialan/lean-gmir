@@ -1753,6 +1753,25 @@ body: |
                 self.assertEqual((error["function"], error["field"], error.get("block")),
                                  ("test", field, block))
 
+    def test_mir_file_damaged_header(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        original = fixture(OLD).encode()
+        old.write_bytes(original)
+        delta.write_bytes(run("mir", "diff-mir", old, old))
+        for key in (b"tracksRegLiveness", b"body"):
+            for token, field in ((key + b" ", key.decode()), (key + b"\xff", None),
+                                 (key[:-1] + b"\xff:", None)):
+                with self.subTest(token=token):
+                    new.write_bytes(original.replace(key + b":", token))
+                    errors = [self.diagnostic("mir-check", "check-mir", old, delta, new)]
+                    if field is None:
+                        errors.append(self.diagnostic("mir", "diff-mir", old, new))
+                    for error in errors:
+                        self.assertEqual((error["function"], error["field"]), ("test", field))
+                        self.assertEqual(error.get("path"),
+                                         ["functions", "test", field, 0] if field else None)
+                        self.assertNotIn("block", error)
+
     def test_mir_file_quoted_names(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         for scalar, name in ((r'"\x01-[MyFunction Name:]"', "\x01-[MyFunction Name:]"),
