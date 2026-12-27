@@ -161,7 +161,14 @@ class NativeBatch(unittest.TestCase):
                   "%5:_(s32) = G_ZEXT %4", "$vgpr0 = COPY %5", RETURN]
         shorter = [*prefix[:1], "%2:_(s32) = COPY %0"]
         crossed = split[:2] + ["$vgpr0 = COPY %5", "$vgpr1 = COPY %4", split[-1]]
+        jump = "S_SETPC_B64_return undef $sgpr30_sgpr31, implicit $vgpr0, implicit $vgpr1"
+        old_pc = prefix + split[:-1] + [jump]
+        new_pc = shorter + split[:-1] + [jump]
         pairs = {
+            "indirect": (old_pc, new_pc),
+            "defined_pc": (old_pc, new_pc[:-1] + [jump.replace("undef ", "")]),
+            "changed_pc": (old_pc, new_pc[:-1] + [jump.replace("30_sgpr31", "28_sgpr29")]),
+            "missing_value": (old_pc, new_pc[:-1] + [jump.split(", implicit $vgpr1")[0]]),
             "extend": (prefix + split, shorter + split),
             "frozen": (prefix + freeze, shorter + freeze),
             "crossed": (prefix + split, shorter + crossed),
@@ -177,10 +184,17 @@ class NativeBatch(unittest.TestCase):
                          "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(trial.returncode, 6, trial.stdout + trial.stderr)
             rows = json.loads(trial.stdout)["runs"][0]["functions"]
-            for name in ("extend", "frozen"):
+            for name in ("extend", "frozen", "indirect"):
                 self.assertEqual(rows[name]["status"], "PROVED", rows[name])
                 self.assertEqual(rows[name]["composition"], "choice-lockstep")
                 self.assertEqual(rows[name]["theorem"], "programVerified")
+            for name in ("defined_pc", "changed_pc", "missing_value"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            pc = json.loads((out / f"binding-{rows['indirect']['index']}.json").read_text())
+            for program in pc["effects"]:
+                self.assertEqual(program["undefPC"], "SGPR30_SGPR31")
+                self.assertEqual(program["observations"][-1], [64, 1048576 + 255])
+                self.assertEqual(len(program["observations"]), 3)
             for name in ("crossed", "extra_choice"):
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
                 self.assertEqual(rows[name]["reason"], "unresolved effect")

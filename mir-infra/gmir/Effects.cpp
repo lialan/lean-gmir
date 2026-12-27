@@ -100,6 +100,7 @@ void choiceProof(raw_ostream &s, const O &b) {
   emitValid(s, d);
   auto &streams = array(b, "effects");
   auto &p = obj(streams[0]);
+  bool SetPC = p.get("undefPC");
   auto &cuts = array(b, "cuts");
   auto &choice = arr(array(p, "insts")[integer(cuts[0])]);
   bool Pick = choice[3] == "G_IMPLICIT_DEF";
@@ -126,7 +127,13 @@ void choiceProof(raw_ostream &s, const O &b) {
     s << choice[1] << " " << choice[2];
     if (!Pick)
       s << " " << arr(arr(choice[4])[0])[2];
-    s << "] ++ suffixCode.map ChoiceInst.det), ";
+    s << "] ++ ";
+    if (SetPC)
+      s << "(suffixCode.map ChoiceInst.det ++ [.pick 64 "
+        << arr(array(p, "observations").back())[1] << "])";
+    else
+      s << "suffixCode.map ChoiceInst.det";
+    s << "), ";
     emitReturn(s, p);
   }
   s << "def ins : List (Nat × Nat × Nat) := [";
@@ -159,8 +166,13 @@ theorem )"
     (.cons (.mk ((ChoicesSim.det front).append ((ChoicesSim.)"
     << Site << " (D':=post) " << (Pick ? "" : "(by decide +kernel) ")
     << R"((by decide +kernel)).append
-       (ChoicesSim.det tailSim))) (by decide +kernel)) (.nil 1))
-)";
+       ()";
+  if (SetPC)
+    s << "(ChoicesSim.det tailSim).append (ChoicesSim.pick (D':=post) (by "
+         "decide +kernel))";
+  else
+    s << "ChoicesSim.det tailSim";
+  s << "))) (by decide +kernel)) (.nil 1))\n";
 }
 } // namespace
 static void emitReads(raw_ostream &S, const O &Old) {
@@ -455,7 +467,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   unsigned Space = 1;
   bool Volatile = false;
-  if (field(l, "terminal") != field(r, "terminal"))
+  if (l.getString("undefPC") != r.getString("undefPC") ||
+      field(l, "terminal") != field(r, "terminal"))
     return nullptr;
   if (Exit == "memory") {
     const auto &Old = arr(array(l, "insts").back());

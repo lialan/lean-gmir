@@ -262,6 +262,13 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                             : "fallthrough"}};
   if (!Loads.empty())
     result["loads"] = std::move(Loads);
+  if (g.nodes.back().op == "S_SETPC_B64_return") {
+    // The explicit undef operand is a fresh choice at the return. Preserve
+    // the jump target as an observation alongside the implicit register uses.
+    const auto &Args = array(g.mi(g.nodes.size() - 1), "operands");
+    result["undefPC"] = str(obj(Args.front()), "phys");
+    observations.push_back(A{64, first + 255});
+  }
   if (observations.size() > 1)
     result["observations"] = std::move(observations);
   return result;

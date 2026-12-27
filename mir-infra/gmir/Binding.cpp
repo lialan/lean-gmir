@@ -290,14 +290,16 @@ struct Scalar {
       bool Div = isDivision(n.op);
       bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
       bool Size = Group && n.op == "G_INTRINSIC";
-      if ((Site || Store || Load || Div || Lane || Size) &&
+      bool SetPC = last && n.op == "S_SETPC_B64_return";
+      if ((Site || Store || Load || Div || Lane || Size || SetPC) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
            flag(mi, "sideEffects") || flag(mi, "convergent") != Lane ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane) ||
+      if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane &&
+           !SetPC) ||
           op.empty() || num(mi, "mmoCount") != unsigned(Store || Load) ||
           flag(mi, "branch") || flag(mi, "return") != last ||
           flag(mi, "terminator") != last || flag(mi, "barrier") != last)
@@ -305,6 +307,16 @@ struct Scalar {
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
         if (o.get("def")) {
+          if (SetPC && j == 0) {
+            auto Reg = o.getString("phys");
+            if (!Reg || !Reg->starts_with("SGPR") || units(*Reg).size() != 2 ||
+                flag(o, "def") || flag(o, "debug") || flag(o, "implicit") ||
+                !flag(o, "undef") || flag(o, "readsReg") ||
+                flag(o, "internal") || flag(o, "earlyClobber") ||
+                num(o, "sub") || o.get("tiedTo") || o.get("vreg"))
+              return fail("unsupported return address");
+            continue;
+          }
           // A dead pointer COPY still reads the full physical input. No
           // integer operation or return may consume that pointer as bits.
           if (!memory && o.get("vreg") && pointers.count(num(o, "vreg")) &&
@@ -469,10 +481,12 @@ struct Scalar {
         continue;
       }
       if (last) {
-        if (n.op != ReturnOp || a.size() != writes.size() || writes.empty())
+        if (n.op != ReturnOp || a.size() != writes.size() + unsigned(SetPC) ||
+            writes.empty())
           return fail("exit arity");
-        for (unsigned j = 0; j < a.size(); j++)
-          if (!obj(a[j]).get("phys") || field(obj(a[j]), "phys") != writes[j])
+        for (unsigned J = SetPC; J < a.size(); J++)
+          if (!obj(a[J]).get("phys") ||
+              field(obj(a[J]), "phys") != writes[J - SetPC])
             return fail("exit observation");
         source.push_back(A{i, "exit", ret});
         continue;
@@ -924,7 +938,9 @@ V bindGMIR(const Pair &p, const O &analysis) {
     s.ReturnOp = "RET_ReallyLR";
   else if (!old.nodes.empty() &&
            (old.nodes.back().op == "SI_RETURN_TO_EPILOG" ||
-            old.nodes.back().op == "SI_RETURN"))
+            old.nodes.back().op == "SI_RETURN" ||
+            (s.choice && !s.Wave &&
+             old.nodes.back().op == "S_SETPC_B64_return")))
     s.ReturnOp = old.nodes.back().op;
   if (gpu && !old.nodes.empty() && !now.nodes.empty() &&
       (flag(old.mi(old.nodes.size() - 1), "return") ||
