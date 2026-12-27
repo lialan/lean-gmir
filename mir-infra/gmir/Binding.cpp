@@ -349,8 +349,8 @@ struct Scalar {
               (j != 0 || n.op != "COPY" || a.size() != 2 ||
                !obj(a[1]).get("phys") || !pairReg(str(obj(a[1]), "phys"))))
             return fail("unsupported pointer use");
-          if (flag(o, "def") !=
-                  ((j == 0 || (split && j == 1)) && !last && !Store) ||
+          if (flag(o, "def") != ((j == 0 || (split && j + 1 < a.size())) &&
+                                 !last && !Store) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
@@ -779,19 +779,46 @@ struct Scalar {
                 appendScalar(nodes, "G_SELECT", A{w}, A{Match, Lanes[K], ref});
           }
         }
-      } else if (split && a.size() == 3 && x.get("vreg") &&
-                 obj(a[2]).get("vreg") &&
-                 Shapes.at(num(obj(a[2]), "vreg")).Count == 2) {
-        // Vector unmerge exposes each lane directly, including its poison.
-        // Packing first would make either poison lane affect both results.
-        unsigned High = num(x, "vreg"), Src = num(obj(a[2]), "vreg");
-        if (Count != 1 || Shapes.at(High).Count != 1 || width[High] != w ||
-            width[Src] != w || High == d || values.count(High) ||
-            !values.count(Src))
+      } else if (n.op == "G_CONCAT_VECTORS") {
+        unsigned Parts = a.size() - 1;
+        if (Parts < 2 || Count % Parts || Count / Parts < 2)
+          return fail("vector concatenation shape");
+        A Lanes;
+        for (unsigned J = 1; J < a.size(); ++J) {
+          auto Src = obj(a[J]).getInteger("vreg");
+          if (!Src || !values.count(*Src) || width[*Src] != w ||
+              Shapes.at(*Src).Count != Count / Parts)
+            return fail("vector concatenation operand");
+          for (auto &Lane : arr(arr(values.at(*Src))[1]))
+            Lanes.push_back(Lane);
+        }
+        ref = A{"lanes", std::move(Lanes)};
+      } else if (split && obj(a.back()).get("vreg") &&
+                 Shapes.at(num(obj(a.back()), "vreg")).Count > 1) {
+        // Split consecutive lanes directly. Packing first would spread a
+        // single poison lane to every result of the unmerge.
+        unsigned Src = num(obj(a.back()), "vreg"), Parts = a.size() - 1;
+        if (Parts < 2 || !values.count(Src) || width[Src] != w ||
+            Shapes.at(Src).Count != Parts * Count)
           return fail("vector unmerge shape");
         const auto &Lanes = arr(arr(values.at(Src))[1]);
-        ref = Lanes[0];
-        values.emplace(High, Lanes[1]);
+        for (unsigned J = 0; J < Parts; ++J) {
+          auto Dst = obj(a[J]).getInteger("vreg");
+          if (!Dst || (J && *Dst == d) || values.count(*Dst) ||
+              width[*Dst] != w || Shapes.at(*Dst).Count != Count)
+            return fail("vector unmerge result");
+          V Result = Lanes[J * Count];
+          if (Count > 1) {
+            A Part;
+            for (unsigned K = 0; K < Count; ++K)
+              Part.push_back(Lanes[J * Count + K]);
+            Result = A{"lanes", std::move(Part)};
+          }
+          if (J)
+            values.emplace(*Dst, std::move(Result));
+          else
+            ref = std::move(Result);
+        }
       } else if (split || merge) {
         if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
           return fail("word operands");
@@ -947,11 +974,14 @@ struct Scalar {
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       }
       values.emplace(d, ref);
+      A Row{i, d, ref};
       if (split)
-        source.push_back(
-            A{i, d, ref, num(x, "vreg"), values.at(num(x, "vreg"))});
-      else
-        source.push_back(A{i, d, ref});
+        for (unsigned J = 1; J + 1 < a.size(); ++J) {
+          unsigned Dst = num(obj(a[J]), "vreg");
+          Row.push_back(Dst);
+          Row.push_back(values.at(Dst));
+        }
+      source.push_back(std::move(Row));
     }
     CurrentMI.reset();
     if (Wave) {
@@ -1320,13 +1350,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
                   ? V(A{"unobserved", Row[0], Slot})
                   : V(A{"n", arr(It->second)[1], arr(Ref)[2]});
       };
-      if (Row[2].getAsArray() && arr(Row[2])[0] == "lanes") {
-        for (auto &Lane : *(*Row[2].getAsArray())[1].getAsArray())
-          Remap(Lane, 0);
-      } else {
-        Remap(Row[2], 0);
-        if (Row.size() == 5)
-          Remap(Row[4], 1);
+      for (unsigned J = 2; J < Row.size(); J += 2) {
+        auto &Ref = Row[J];
+        unsigned Slot = J / 2 - 1;
+        if (Ref.getAsArray() && arr(Ref)[0] == "lanes") {
+          for (auto &Lane : *(*Ref.getAsArray())[1].getAsArray())
+            Remap(Lane, Slot);
+        } else
+          Remap(Ref, Slot);
       }
     }
   A programs{program(old, s.ports, left), program(now, s.ports, right)};

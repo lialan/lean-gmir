@@ -1299,6 +1299,30 @@ class NativeBatch(unittest.TestCase):
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn(f"mismatched {path.name}", rejected.stderr)
 
+    def test_vector_partitions(self):
+        def partition(count, part, order):
+            vector = f"<{count * part} x i{32 // part}>"
+            element = "i32" if part == 1 else "<2 x i16>"
+            reg = "_".join(f"vgpr{k}" for k in range(count))
+            start = f"%0:_({vector}) = COPY ${reg}"
+            end = f"${reg} = COPY %9({vector})"
+            defs = ", ".join(f"%{i + 1}:_({element})" for i in range(count))
+            args = ", ".join(f"%{i + 1}({element})" for i in order)
+            op = "G_BUILD_VECTOR" if part == 1 else "G_CONCAT_VECTORS"
+            return ([start, f"%9:_({vector}) = COPY %0", end],
+                    [start, f"{defs} = G_UNMERGE_VALUES %0({vector})",
+                     f"%9:_({vector}) = {op} {args}", end])
+
+        rows = self.check_scalar_pairs({
+            "three_words": (*partition(3, 1, [0, 1, 2]), "PROVED"),
+            "repeat_second": (*partition(3, 1, [0, 1, 1]), "REFUTED"),
+            "two_halves": (*partition(2, 2, [0, 1]), "PROVED"),
+            "swap_halves": (*partition(2, 2, [1, 0]), "REFUTED"),
+        })
+        for name, order in (("repeat_second", [0, 1, 1]), ("swap_halves", [2, 3, 0, 1])):
+            inputs, outputs = rows[name]["witness"]
+            self.assertEqual(outputs, [[x, inputs[i]] for x, i in zip(inputs, order, strict=True)])
+
     def test_fixed_vector_lanes(self):
         reg = "$vgpr0_vgpr1"
         ty = "<2 x i32>"

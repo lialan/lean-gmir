@@ -137,19 +137,31 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       continue;
     }
     if (g.nodes[i].op == "G_UNMERGE_VALUES") {
-      auto src = num(obj(ops[2]), "vreg");
-      for (unsigned slot = 0; slot < 2; slot++) {
-        unsigned dst = insts.size();
-        reg.emplace(num(obj(ops[slot]), "vreg"), dst);
-        if (Shapes.at(src).Count == 2) {
-          insts.push_back(
-              A{i, width.at(src), dst, "COPY",
-                A{V(A{"read", width.at(src), reg.at(src) + slot})}});
+      unsigned Src = num(obj(ops.back()), "vreg");
+      for (unsigned Slot = 0; Slot + 1 < ops.size(); ++Slot) {
+        unsigned Result = num(obj(ops[Slot]), "vreg");
+        auto Shape = Shapes.at(Result);
+        reg.emplace(Result, insts.size());
+        if (Shapes.at(Src).Count == 1) {
+          insts.push_back(A{i, Shape.Width, insts.size(), "G_UNMERGE_VALUES",
+                            A{V(A{"read", width.at(Src), reg.at(Src)})}, Slot});
           continue;
         }
-        insts.push_back(A{i, width.at(num(obj(ops[slot]), "vreg")), dst,
-                          "G_UNMERGE_VALUES",
-                          A{V(A{"read", width.at(src), reg.at(src)})}, slot});
+        unsigned Base = reg.at(Src) + Slot * Shape.Count;
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                            A{V(A{"read", Shape.Width, Base + K})}});
+      }
+      continue;
+    }
+    if (g.nodes[i].op == "G_CONCAT_VECTORS") {
+      reg.emplace(num(d, "vreg"), insts.size());
+      for (unsigned J = 1; J < ops.size(); ++J) {
+        unsigned Src = num(obj(ops[J]), "vreg");
+        auto Shape = Shapes.at(Src);
+        for (unsigned K = 0; K < Shape.Count; ++K)
+          insts.push_back(A{i, Shape.Width, insts.size(), "COPY",
+                            A{V(A{"read", Shape.Width, reg.at(Src) + K})}});
       }
       continue;
     }

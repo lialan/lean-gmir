@@ -87,7 +87,7 @@ static A project(const Graph &old, const Graph &now, const O &plan,
     bool ok = true;
     auto lookup = [&](unsigned side, unsigned i, unsigned slot) -> V {
       auto &row = arr(arr(origins[side])[i]);
-      if (slot > 1 || 2 + 2 * slot >= row.size()) {
+      if (2 + 2 * slot >= row.size()) {
         ok = false;
         return nullptr;
       }
