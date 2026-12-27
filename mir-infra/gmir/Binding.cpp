@@ -202,7 +202,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
   bool gpu = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
              str(f, "cpu") == "gfx1250" &&
              StringRef(str(f, "features")).contains("+wavefrontsize32");
-  bool epilog = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
+  bool epilog = (StringRef(str(f, "triple")).starts_with("amdgcn-") ||
+                 str(f, "triple") == "amdgpu6.00") &&
                 str(f, "cpu") == "gfx600";
   if ((!gpu && !epilog &&
        !StringRef(str(f, "triple")).starts_with("aarch64")) ||

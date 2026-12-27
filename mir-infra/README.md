@@ -1,0 +1,188 @@
+# LLVM Machine IR capture and comparison
+
+The tools in this directory work on LLVM MachineFunctions, including selected
+target instructions. The Lean adapter supports a smaller set of programs.
+The two layers can be built and run separately from the old Python analyzer.
+
+## Build in a worktree
+
+Use the project's LLVM mirror, or set `MIR_LLVM_REPO` to the path of a local
+bare llvm-project repository containing commit
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The tested host is macOS arm64
+with Apple Clang, Git, patch, shasum, CMake and Ninja. LLVM's own build
+uses Python. Run from the project root.
+
+```sh
+export MIR_LLVM_REPO="$HOME/.cache/lean-gmir/llvm.git"
+JOBS=2 sh mir-infra/bootstrap.sh
+export PATH="$PWD/.build/mir:$PATH"
+```
+
+The bootstrap extracts upstream sources under `.build/llvm/src`, builds
+static LLVM libraries, llc and FileCheck under `.build/llvm/out`, and runs
+`build.sh`. For an existing matching static Ninja build in this layout,
+use `LLVM_ROOT=/path/to/tree sh mir-infra/build.sh`. The build checks the
+three hook sites against the pin, patches private copies, and relinks the
+driver. Use a clean build directory when changing compiler, LLVM tree, or
+ABI. The relink recipe consumes the pinned Ninja link command. It has
+not been ported to shared-library builds or Windows.
+
+The `tools` target needs only LLVM headers, generated headers, LLVMSupport
+and LLVMDemangle from that build. The `capture` target rebuilds only
+`mir-llc`. The binaries in `.build/mir` have separate roles.
+
+| Tool | Inputs and responsibilities |
+| --- | --- |
+| `mir-llc` | Native legacy MachineFunctionPass and new PM callbacks, or file import using LLVM's MIR parser |
+| `mir` | Decode, graph, structural diff, candidate alignment, ports, regions, coverage and diagnostics |
+| `mir-check` | Check submitted correspondence, edits, ownership and obligations without linking the matcher |
+| `gmir-native` | C++ workflow driver, evidence, semantic projection, generation of Lean claims and strict verification |
+
+## Run the standalone tools
+
+```sh
+mkdir sample
+MIR_CAPTURE=sample/run MIR_PASSES=legalizer mir-llc \
+  -mtriple=aarch64 -global-isel -global-isel-abort=1 \
+  tests/gmir/legalize-i8.ll -o - >sample/output.s
+mir info sample/run
+mir events sample/run >sample/events.json
+mir analyze sample/run >sample/report.json
+mir-check check sample/run sample/report.json
+mir side sample/run 1 old >sample/old.json
+mir side sample/run 1 new >sample/new.json
+mir diff sample/old.json sample/new.json >sample/diff.json
+mir-check apply sample/old.json sample/diff.json >sample/rebuilt.json
+cmp sample/new.json sample/rebuilt.json
+```
+
+`MIR_CAPTURE` requires a fresh path and a named input file. Use a
+comma-separated pass selector. `@trace` records callback order without
+the snapshot bodies. The trace describes the pass manager, with no
+attribution to a particular internal combine. A missing callback is
+reported explicitly. A module pass with no MachineFunction callbacks
+cannot produce a pair. `mir info` returns 7 for zero pairs and zero imports.
+
+```sh
+dir=tests/gmir/fixtures/24.0.0git/chain-n10
+MIR_CAPTURE=sample/a MIR_PASSES=@import mir-llc -run-pass=none "$dir/before.mir" -o - >/dev/null
+MIR_CAPTURE=sample/b MIR_PASSES=@import mir-llc -run-pass=none "$dir/after.mir" -o - >/dev/null
+mir compare sample/a sample/b >sample/comparison.json
+mir-check check-compare sample/a sample/b sample/comparison.json
+```
+
+Imported inputs pair by unique function name. A direct comparison records
+supplied provenance. For a single pair, `--joint=OLD_MI:NEW_MI` forces a
+checked interface. MI indices start at zero and refer to one side only.
+`--budget=N` admits structural matching when the total number of nodes
+and resolved reads fits. Exhaustion leaves an explicit gap. Use
+`mir explain RUN PAIR_INDEX old|new MI_INDEX` to follow downstream users,
+then collect their prerequisites. This diagnostic does not determine a
+proof boundary.
+
+## Format and checks
+
+* `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
+  JSON frames. A trailer commits the preceding bytes. The events carry
+  sequence, parent, invocation, occurrence, PM, function and selector. Each
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v1`
+  with ordered instruction, register, memory and CFG facts. Unsupported
+  operands refer to the raw MIR and block ordinary value matching.
+* `MachineReport/v1` binds each complete side by digest. Its
+  `MachineDiff/v1` edits the facts field. The explicit `mir diff` command can
+  edit complete side documents, including raw text. Apply checks the source,
+  each old field, target digest and canonical edit order. Replay compares
+  the reconstructed facts with the independently frozen target.
+* `src/Graph.cpp` checks MRI indices, dominance and PHI incoming edges.
+  LLVM GraphTraits, dominators, postdominators, loops and SCCs operate on the
+  frozen graph. Register units give conservative within-block physical
+  dependencies. A regmask invalidates the local reaching-write map.
+* `src/Align.cpp` interns full ordered structural keys across the two
+  graphs. A hash collision cannot establish identity. A second pass
+  synchronizes consumers and admits mutually unique proposals. A context
+  pair can still need an input relation. Position changes have separate
+  drift, reorder and cross-block records. Movement keeps execution and
+  ordering obligations.
+* `src/Regions.cpp` follows unmatched definitions from paired use slots.
+  Shared rewritten producers join outputs. Constants and matched inputs
+  stop a slice. Explicit joints record cross-region interfaces. The builder
+  uses IntEqClasses. Replay checks the supplied plan via connected components
+  and a separate forward scan of use sites and live-outs in `src/Audit.cpp`.
+  Unresolved effects, unclassified nodes and non-SSA transitions stay
+  visible. A structural check alone establishes no semantic verdict.
+
+## Public workflow
+
+Build the Lean executable and libraries with the repository's pinned toolchain.
+Put the corresponding `lake` and Python 3 on PATH. Use a new output directory.
+
+```sh
+lake build gmir
+gm=.lake/build/bin/gmir
+"$gm" pass tests/gmir/legalize-i8.ll --pass legalizer --strict-ci --output sample/proof
+"$gm" replay --strict --evidence sample/proof
+"$gm" diff "$dir/before.mir" "$dir/after.mir" --forward --output sample/diff
+```
+
+`pass`, `diff`, `offline` and directory `replay` dispatch to C++ by default.
+`GMIR_MIR_ENGINE=native` makes that selection explicit. Missing binaries and
+unsupported options fail closed. `GMIR_MIR_ENGINE=paired` selects the old
+implementation for comparisons and old evidence. Existing standalone rewrite,
+PR and ValueTracking commands retain their own routes.
+
+The native driver runs local llc RUN lines using a restricted argument list,
+with no shell evaluation. FileCheck is run separately by the test suite.
+`--llc` must identify the local `mir-llc`. `--diff-only` skips Lean entirely.
+`offline` accepts one unpatched local `Capture/v1` base pair with fixed names,
+matching model pin and verified file and optional log hashes. It imports the
+files through LLVM. It makes no pass-pair assertion about supplied logs.
+For proof jobs the only Python process in the native workflow is
+`python3 -I -S integration/lean_bridge.py`. It transports a fresh task to
+Lean, runs leanchecker and the model trust check, and enforces timeouts.
+
+Evidence contains the request, inputs, run streams, structural report,
+per-pair bindings and verdicts. Proofs add the model identity and Lean
+claims. Replay recaptures inputs with the local compiler, compares the
+timeline and snapshots, runs only the structural checker, regenerates
+bindings and claims, and checks the generated source in a private directory.
+It never executes code from the evidence directory. The local compiler,
+C++ projector, Lean installation and built libraries are trusted inputs.
+Hashes bind the evidence to those inputs and do not authenticate its author.
+
+The supported straight-line profiles include a scalar AArch64 W0/X0 return,
+gfx1250 VGPR0 fallthrough, and gfx600 SGPR0_SGPR1 epilog. The C++ generator
+renders the actual instruction lists separately from the expression DAG.
+Lean checks their link with `regionRule` and proves `Program.Refines` or its
+negation. A long common context can be composed around one closed interior
+rewrite. A bounded gfx1250 SGPR profile also handles explicit branches,
+parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
+cover all instructions and edges independently of candidate matching.
+Failure to prove a local rewrite cannot refute a whole program.
+
+The scalar profiles are deliberately bounded. General memory, vector,
+floating point, arbitrary flags, register aliases, changed control flow,
+multiple compiler builds, patched inputs and arbitrary target instructions
+need further model support. Unknowns and unsupported inputs retain their
+verdicts. Strict exits are 0 for proof, 3 for unsupported, 4 for refutation,
+5 for unknown, 6 for partial and 7 for empty. Malformed requests fail with
+a diagnostic. A successful strict replay can confirm a refutation or an
+empty result. Read the summary.
+
+## Regressions
+
+```sh
+sh mir-infra/tests/capture.sh ../.build/samples
+sh mir-infra/tests/standalone.sh ../.build/samples
+MIR_SAMPLES="$PWD/.build/samples" python3 mir-infra/tests/test_native.py -v
+sh mir-infra/tests/workflows.sh
+sh mir-infra/tests/isolated.sh .build/isolated
+```
+
+The first two paths are relative to `mir-infra`. Capture compares compiler
+output and diagnostics with capture off and on. The core tools are run with
+`PATH=/missing`. The Python black-box suite is a test harness only. The
+workflow suite invokes the original repository tests using the public
+executable. The isolation test stages a runtime with just the bridge, removes
+the search executable for replay and rejects a missing request and a forged
+claim. Tests using real library checks can take several minutes each.
+

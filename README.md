@@ -22,6 +22,15 @@ Try `gmir verify examples/weak.mir`. It leaves the lowest bit of `y`
 unconstrained. Lean refutes the rewrite with `x = y = 1`. The original
 returns `0` and the replacement returns `1`.
 
+## LLVM Machine IR workflows
+
+The region commands `gmir pass`, `gmir diff`, `gmir offline` and directory
+replay use the C++ backend by default. [Build the pinned LLVM tools and
+run the native checks](mir-infra/README.md) before using those commands.
+The standalone comparator and structural replay run without Python or Lean.
+For old region evidence, explicitly set `GMIR_MIR_ENGINE=paired`.
+The native and legacy evidence formats and semantic coverage differ.
+
 ## Equivalence and refinement
 
 Each file describes one rewrite. Write the original code above `=>` and
