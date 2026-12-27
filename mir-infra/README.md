@@ -97,6 +97,73 @@ and resolved reads fits. Exhaustion leaves an explicit gap. Use
 then collect their prerequisites. This diagnostic does not determine a
 proof boundary.
 
+## Reconstruct llc MIR files byte for byte
+
+For a file comparison, save the two MIR outputs from the same input and
+target. For example, from the repository root with the tools on PATH, run
+
+```sh
+llvm=${LLVM_ROOT:-.build/llvm}
+input="$llvm/src/llvm/test/CodeGen/Generic/GlobalISel/irtranslator-byte-type.ll"
+for side in before after; do
+  "$llvm/out/bin/llc" -mtriple=aarch64-linux-gnu -O0 -global-isel \
+    -global-isel-abort=1 "-stop-$side=ir-translator" "$input" -o "$side.mir"
+done
+mir diff-mir before.mir after.mir >delta.json
+mir-check apply-mir before.mir delta.json >rebuilt.mir
+cmp after.mir rebuilt.mir
+mir-check check-mir before.mir delta.json after.mir
+```
+
+`apply-mir` reads only the old file and the delta. It verifies the old
+digest, edit paths and old values, the reconstructed digest and canonical
+edit order. It renders the result and reads it back to check the layout.
+`check-mir` then opens the independent new file and checks every byte.
+
+The file reader uses LLVM's YAML scanner to locate the machine function
+fields in UTF-8 MIR output. It preserves embedded IR, comments, document
+markers, field order, line endings and the final newline if present.
+`MachineDiff/v1` binds the two canonical `MIRFile/v1` layouts. Paths under
+`prefix` refer to the leading lines, including the IR module. Paths under
+`order` describe function order, field order and trailing separators.
+For example, `["functions","foo","body",5]` identifies the sixth line of
+the body field, counting the header as line zero. Unnamed functions use
+`#0`, `#1` and so on. A literal leading `#` in a name is doubled.
+Inserting a line can change many subsequent positions. This comparison
+preserves instruction spelling without interpreting opcodes or checking
+legality. Use the LLVM import path above for instruction diagnostics.
+
+Errors exit with status 2 and include a `mir-diagnostic:` JSON record on
+stderr. Look for `command`, `stage`, `code`, `file`, `side` and `reason`.
+Unknown source locations, functions and fields are null. Source locations
+use zero-based byte offsets and one-based lines and byte columns. Edit
+failures include the zero-based edit index and the operation and path
+when available. Digest failures report both digests. A mismatch against
+the independent file reports the first differing byte on each side,
+with `null` for EOF. Each input file and the emitted delta must fit the
+512 MiB file limit. An oversized delta fails before any bytes are written
+and reports the encoded size and the limit.
+
+Run one of the following suites with the pinned LLVM build and `jq`.
+The script runs up to 25 pairs at a time, reports failures in input order
+and gives both standalone tools an empty executable search path.
+
+```sh
+sh mir-infra/tests/mir-files.sh             # 26 pairs across six targets
+sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
+sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
+```
+
+The Generic suite checks 195 output pairs from 193 files, including seven
+module-only pairs and four expected IRTranslator failures with `failedISel`
+set. The suite checks all 11 affected function names and prints LLVM's
+missed translation remarks. It checks the invalid IR diagnostic in
+`fast-math-flags.ll` with FileCheck. The opcode suite counts 282 of the
+283 pinned generic opcodes in edits across 54 LLVM IR inputs. It checks
+`G_INSERT` separately using
+LLVM's AArch64 `select-insert-extract.mir` and FileCheck. These counts
+measure file reconstruction coverage only.
+
 ## Format and checks
 
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8

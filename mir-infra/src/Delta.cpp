@@ -1,4 +1,6 @@
+#include "Diagnostic.h"
 #include "Infra.h"
+#include "llvm/ADT/STLExtras.h"
 namespace mir {
 // Stable coordinates: visit common indices first, drop tails in descending
 // order.
@@ -35,69 +37,94 @@ static void walk(A &edits, A &path, const V *a, const V *b) {
     edits.push_back(std::move(edit));
   }
 }
+static A collectEdits(const V &Old, const V &New) {
+  A Edits, Path;
+  walk(Edits, Path, &Old, &New);
+  return Edits;
+}
 V delta(const V &a, const V &b) {
-  A edits, path;
-  walk(edits, path, &a, &b);
   return O{{"format", "MachineDiff/v1"},
            {"before", sha(bytes(a))},
            {"after", sha(bytes(b))},
-           {"edits", std::move(edits)}};
+           {"edits", collectEdits(a, b)}};
 }
 V applyDelta(const V &a, const V &deltaDoc) {
-  const O &d = obj(deltaDoc);
-  require(str(d, "format") == "MachineDiff/v1" &&
-              str(d, "before") == sha(bytes(a)),
-          "old digest");
+  require(deltaDoc.getAsObject(), "expected delta object");
+  const O &Doc = *deltaDoc.getAsObject();
+  require(str(Doc, "format") == "MachineDiff/v1", "unknown delta format");
+  Diagnostic::checkDigest(str(Doc, "before"), sha(bytes(a)), "old digest");
+  const A &Edits = array(Doc, "edits");
+  auto After = str(Doc, "after");
+  require(Doc.size() == 4, "unexpected delta field");
   V result = a;
-  for (auto &v : array(d, "edits")) {
-    auto &e = obj(v);
-    auto &path = array(e, "path");
-    require(!path.empty(), "empty path");
-    V *at = &result;
-    for (unsigned i = 0; i + 1 < path.size(); i++) {
-      if (auto k = path[i].getAsString()) {
-        require(at->getAsObject() && at->getAsObject()->get(*k),
-                "missing parent");
-        at = at->getAsObject()->get(*k);
+  for (const auto &[Index, Edit] : llvm::enumerate(Edits)) {
+    Diagnostic::locateEdit(Index, Edit);
+    require(Edit.getAsObject(), "expected edit object");
+    const O &Operation = *Edit.getAsObject();
+    const A &Path = array(Operation, "path");
+    require(!Path.empty(), "empty path");
+    V *Parent = &result;
+    for (unsigned I = 0; I + 1 < Path.size(); ++I) {
+      if (auto Name = Path[I].getAsString()) {
+        auto *Object = Parent->getAsObject();
+        Parent = Object ? Object->get(*Name) : nullptr;
+        require(Parent, "missing parent");
       } else {
-        auto idx = integer(path[i]);
-        require(idx < arr(*at).size(), "index");
-        at = &(*at->getAsArray())[idx];
+        auto Slot = integer(Path[I]);
+        auto *Array = Parent->getAsArray();
+        require(Array, "index on non-array");
+        require(Slot < Array->size(), "parent index out of range");
+        Parent = &(*Array)[Slot];
       }
     }
-    auto key = path.back();
-    auto op = str(e, "op");
-    if (auto k = key.getAsString()) {
-      auto *o = at->getAsObject();
-      require(o, "key on non-object");
-      if (op == "insert")
-        require(!o->get(*k), "overwrite");
+    const V &Key = Path.back();
+    auto Op = str(Operation, "op");
+    require(Op == "insert" || Op == "drop" || Op == "replace",
+            "invalid edit operation");
+    if (auto Name = Key.getAsString()) {
+      auto *Object = Parent->getAsObject();
+      require(Object, "key on non-object");
+      if (Op == "insert")
+        require(!Object->get(*Name), "overwrite");
       else
-        require(field(*o, *k) == field(e, "old"), "unexpected old value");
-      if (op == "drop")
-        o->erase(*k);
+        require(field(*Object, *Name) == field(Operation, "old"),
+                "unexpected old value");
+      if (Op == "drop")
+        Object->erase(*Name);
       else
-        (*o)[k->str()] = field(e, "new");
+        (*Object)[Name->str()] = field(Operation, "new");
     } else {
-      auto i = integer(key);
-      auto *x = at->getAsArray();
-      require(x, "index on non-array");
-      if (op == "insert") {
-        require(i == x->size(), "non-tail insert");
-        x->push_back(field(e, "new"));
+      auto I = integer(Key);
+      auto *Array = Parent->getAsArray();
+      require(Array, "index on non-array");
+      if (Op == "insert") {
+        require(I == Array->size(), "non-tail insert");
+        Array->push_back(field(Operation, "new"));
       } else {
-        require(i < x->size() && (*x)[i] == field(e, "old"),
+        require(I < Array->size(), "array index out of range");
+        require((*Array)[I] == field(Operation, "old"),
                 "unexpected array value");
-        if (op == "drop") {
-          require(i + 1 == x->size(), "non-tail drop");
-          x->pop_back();
-        } else
-          (*x)[i] = field(e, "new");
+        if (Op == "drop") {
+          require(I + 1 == Array->size(), "non-tail drop");
+          Array->pop_back();
+        } else {
+          (*Array)[I] = field(Operation, "new");
+        }
       }
     }
   }
-  require(str(d, "after") == sha(bytes(result)), "reconstruction digest");
-  require(bytes(delta(a, result)) == bytes(deltaDoc), "noncanonical delta");
+  Diagnostic::clearEdit();
+  Diagnostic::checkDigest(After, sha(bytes(result)), "reconstruction digest");
+  // The header and both digests have already been checked. Compare canonical
+  // edit bytes to retain exact JSON number spellings and locate the first gap.
+  auto Canonical = collectEdits(a, result);
+  for (const auto &[Index, Edit] : llvm::enumerate(Edits)) {
+    if (Index < Canonical.size() && bytes(Canonical[Index]) == bytes(Edit))
+      continue;
+    Diagnostic::locateEdit(Index, Edit);
+    require(false, "noncanonical delta");
+  }
+  require(Edits.size() == Canonical.size(), "incomplete delta");
   return result;
 }
 } // namespace mir

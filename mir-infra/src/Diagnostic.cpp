@@ -33,6 +33,41 @@ void Diagnostic::locateUse(const O &User, unsigned Operand, const O &Def,
   Record["producerOperand"] = DefOperand;
 }
 
+void Diagnostic::checkDigest(StringRef Expected, StringRef Actual,
+                             StringRef Reason) {
+  if (Expected == Actual)
+    return;
+  if (Current) {
+    Current->Fields["expectedDigest"] = Expected.str();
+    Current->Fields["actualDigest"] = Actual.str();
+  }
+  require(false, Reason);
+}
+
+void Diagnostic::locateJSON(StringRef Input, size_t Offset) {
+  // Framed runs already report the start offset of the failing frame.
+  if (!Current || Current->Fields.getString("code") != "INVALID_JSON")
+    return;
+  StringRef Prefix = Input.take_front(Offset);
+  Current->Fields["offset"] = Prefix.size();
+  Current->Fields["line"] = Prefix.count('\n') + 1;
+  auto Last = Prefix.rfind('\n');
+  Current->Fields["column"] =
+      Last == StringRef::npos ? Prefix.size() + 1 : Prefix.size() - Last;
+}
+
+void Diagnostic::locateEdit(unsigned Index, const V &Edit) {
+  if (!Current)
+    return;
+  Current->EditIndex = Index;
+  Current->ActiveEdit = &Edit;
+}
+
+void Diagnostic::clearEdit() {
+  if (Current)
+    Current->ActiveEdit = nullptr;
+}
+
 void Diagnostic::reportError(StringRef Reason) {
   if (Current)
     Current->emit(Reason);
@@ -43,6 +78,35 @@ void Diagnostic::reportError(StringRef Reason) {
 void Diagnostic::emit(StringRef Reason) const {
   O Record = Fields;
   Record["reason"] = Reason.str();
+  // Read the path from the original object. Adding context to Record can
+  // invalidate pointers into its DenseMap.
+  const A *Path = Fields.getArray("path");
+  if (ActiveEdit) {
+    Record["edit"] = EditIndex;
+    if (auto *Object = ActiveEdit->getAsObject()) {
+      Path = Object->getArray("path");
+      for (const auto *Key : {"path", "op"})
+        if (auto *Value = Object->get(Key))
+          Record[Key] = *Value;
+    }
+  }
+  if (Path && Path->size() >= 2 && (*Path)[0].getAsString() == "functions") {
+    if (auto Name = (*Path)[1].getAsString())
+      Record["function"] = Name->str();
+    if (Path->size() >= 3 && (*Path)[2].getAsString())
+      Record["field"] = (*Path)[2];
+  }
+  const Diagnostic *Root = this;
+  while (Root->Previous)
+    Root = Root->Previous;
+  if (auto Command = Root->Fields.getString("command")) {
+    Record["command"] = Command->str();
+    if (*Command == "diff-mir" || *Command == "apply-mir" ||
+        *Command == "check-mir")
+      for (const char *Key :
+           {"side", "function", "field", "offset", "line", "column"})
+        Record.try_emplace(Key, nullptr);
+  }
   std::string Text;
   raw_string_ostream Out(Text);
   Out << "mir: " << str(Record, "file");
@@ -54,41 +118,49 @@ void Diagnostic::emit(StringRef Reason) const {
       Out << ' ' << *Value;
   if (auto Index = Record.getInteger("mi"))
     Out << " MI #" << *Index;
+  if (auto Field = Record.getString("field"))
+    Out << " field " << *Field;
+  if (auto Index = Record.getInteger("edit"))
+    Out << " edit #" << *Index;
+  if (auto *Location = Record.get("path"))
+    Out << ' ' << *Location;
   Out << ": " << Reason << "\nmir-diagnostic: " << V(std::move(Record)) << '\n';
   errs() << Text;
 }
 
 // The original bytes are copied unchanged to llc's private input. Only use
 // source context for display, never to reconstruct or accept an instruction.
-static void addSourceContext(O &Fields, StringRef Input, unsigned Line,
-                             bool IsMIR) {
-  StringRef Function, Block;
-  bool InBody = false;
+void Diagnostic::locateSource(StringRef Input, unsigned Line, bool IsMIR) {
+  StringRef Function, Field, Block;
   for (unsigned I = 1; !Input.empty(); ++I) {
     auto [Raw, Rest] = Input.split('\n');
     Input = Rest;
     auto Text = Raw.trim();
     if (IsMIR) {
-      if (Text.starts_with("---") || Text == "...") {
-        Function = Block = {};
-        InBody = false;
-      } else if (Text.consume_front("name:")) {
-        Function = Text.trim().trim("'\"");
+      // llc prints top-level keys at column zero. Indented module text and
+      // block labels also contain colons and must not change the field.
+      if (Raw.starts_with("---") || Text == "...") {
+        Function = Field = Block = {};
+      } else if (Raw.starts_with(Text) && !Text.starts_with("#") &&
+                 Text.contains(':')) {
+        Field = Text.split(':').first;
         Block = {};
-        InBody = false;
-      } else if (Text.starts_with("body:")) {
-        InBody = true;
-      } else if (InBody && Text.starts_with("bb.") && Text.contains(':')) {
+        if (Field == "name")
+          Function = Text.split(':').second.trim().trim("'\"");
+      } else if (Field == "body" && Text.starts_with("bb.") &&
+                 Text.contains(':')) {
         Block = Text.split(':').first.split(' ').first;
       }
     }
     if (I != Line)
       continue;
-    Fields["sourceLine"] = Raw.rtrim("\r").str();
+    Fields["sourceLine"] = json::fixUTF8(Raw.rtrim("\r"));
+    if (!Field.empty())
+      Fields["field"] = json::fixUTF8(Field);
     if (!Function.empty())
-      Fields["function"] = Function.str();
+      Fields["function"] = json::fixUTF8(Function);
     if (!Block.empty())
-      Fields["block"] = Block.str();
+      Fields["block"] = json::fixUTF8(Block);
     return;
   }
 }
@@ -126,7 +198,7 @@ void Diagnostic::locateLLVM(StringRef Input, StringRef Name, StringRef Log) {
     Fields["line"] = Line;
     Fields["column"] = Column;
     Fields["message"] = Message.str();
-    addSourceContext(Fields, Input, Line, Name.ends_with(".mir"));
+    locateSource(Input, Line, Name.ends_with(".mir"));
     return;
   }
 }

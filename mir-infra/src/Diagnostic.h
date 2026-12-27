@@ -17,6 +17,10 @@ namespace mir {
 class Diagnostic {
   static thread_local Diagnostic *Current;
   Diagnostic *Previous = Current;
+  // Borrow the current operation until clearEdit(). Copy its path only if a
+  // diagnostic is emitted, including for deltas with many thousands of edits.
+  const V *ActiveEdit = nullptr;
+  unsigned EditIndex = 0;
 
 public:
   O Fields;
@@ -26,9 +30,15 @@ public:
   ~Diagnostic() { Current = Previous; }
 
   void emit(StringRef Reason) const;
+  void locateSource(StringRef Input, unsigned Line, bool IsMIR);
   void locateLLVM(StringRef Input, StringRef Name, StringRef Log);
   static void locateUse(const O &User, unsigned Operand, const O &Def,
                         unsigned DefOperand);
+  static void checkDigest(StringRef Expected, StringRef Actual,
+                          StringRef Reason);
+  static void locateJSON(StringRef Input, size_t Offset);
+  static void locateEdit(unsigned Index, const V &Edit);
+  static void clearEdit();
   static void reportError(StringRef Reason);
 };
 } // namespace mir

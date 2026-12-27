@@ -1,0 +1,54 @@
+aarch64-postlegalizer-combiner AArch64/arm64-indexed-memory -mtriple=arm64-apple-ios -force-legal-indexing -verify-machineinstrs
+aarch64-prelegalizer-combiner AArch64/arm64-memset-to-bzero -mtriple=arm64-apple-ios
+instruction-select AMDGPU/GlobalISel/ubfx -mtriple=amdgpu8.03-amd-amdpal
+instruction-select AMDGPU/sub.v2i16 -mtriple=amdgpu9.00-amd-amdhsa
+instruction-select RISCV/GlobalISel/clmul-rv32 -mtriple=riscv32 -mattr=+zbc -verify-machineinstrs
+ir-translator ../Assembler/atomic -mtriple=aarch64-linux-gnu -mattr=+lsfe,+fullfp16 -O0 -start-before=ir-translator
+ir-translator AArch64/GlobalISel/arm64-irtranslator -O0 -aarch64-enable-atomic-cfg-tidy=0 -mattr=+lse -use-constant-int-for-fixed-length-splat=false
+ir-translator AArch64/GlobalISel/irtranslator-constrained-fcmp --mtriple=aarch64--
+ir-translator AArch64/GlobalISel/irtranslator-fixed-point-intrinsics -mtriple=aarch64--
+ir-translator AArch64/GlobalISel/irtranslator-stepvector -O0 -mtriple=aarch64-linux-gnu -mattr=+sve -aarch64-enable-gisel-sve=1
+ir-translator AArch64/GlobalISel/irtranslator-subvector -O0 -mtriple=aarch64-linux-gnu -mattr=+sve -aarch64-enable-gisel-sve=1
+ir-translator AArch64/GlobalISel/irtranslator-sucmp -O0 -mtriple=aarch64-linux-gnu
+ir-translator AArch64/bf16-v4-instructions -mtriple=aarch64 -mattr=-bf16
+ir-translator AArch64/ptrauth-invoke -mtriple=arm64e-apple-darwin
+ir-translator AArch64/vector-compress -mtriple=aarch64-apple-darwin -verify-machineinstrs
+ir-translator AMDGPU/GlobalISel/irtranslator-constrained-fp -mtriple=amdgpu6.00
+ir-translator AMDGPU/GlobalISel/irtranslator-sat -mtriple=amdgpu6.00
+ir-translator AMDGPU/llvm.amdgcn.init.whole.wave-w64 -mtriple=amdgpu12.00 -mattr=+wavefrontsize64 -O2
+ir-translator AMDGPU/llvm.fptrunc.round.err -mtriple=amdgpu10.30
+ir-translator AMDGPU/llvm.set.rounding -mtriple=amdgpu6.00
+ir-translator AMDGPU/strict_ldexp.f32 -mtriple=amdgpu6.00
+ir-translator Generic/expand-experimental-reductions -mtriple=aarch64-linux-gnu
+ir-translator Generic/fp128-math-libcalls -mtriple=aarch64-linux-gnu
+ir-translator RISCV/GlobalISel/fp128 -mtriple=riscv32
+ir-translator RISCV/GlobalISel/irtranslator/vararg -mtriple=riscv32
+ir-translator RISCV/GlobalISel/jumptable -mtriple=riscv32 -code-model=small -verify-machineinstrs
+ir-translator RISCV/GlobalISel/scalablevec-combiner-crash -mtriple=riscv64 -mattr=+v
+ir-translator RISCV/atomic-rmw -mtriple=riscv64 -mattr=+a
+ir-translator RISCV/llvm.sincos -mtriple=riscv64-linux-gnu -mattr=+d
+ir-translator X86/GlobalISel/calllowering-tailcall -mtriple=x86_64-linux-gnu
+ir-translator X86/isel-traps -mtriple=x86_64-linux-gnu
+legalizer AArch64/GlobalISel/arm64-atomic-128 -mtriple=arm64-linux-gnu -mattr=+lse
+legalizer AArch64/GlobalISel/prefetch-darwin-no-fold-global
+legalizer AArch64/arm64-neon-aba-abd -mtriple=aarch64 -verify-machineinstrs
+legalizer AArch64/arm64-vmovn -mtriple=aarch64 -verify-machineinstrs
+legalizer AArch64/hadd-combine -mtriple=aarch64 -verify-machineinstrs
+legalizer AArch64/i256-math -mtriple=aarch64 -verify-machineinstrs
+legalizer AMDGPU/GlobalISel/fmin3-fmax3-combine -mtriple=amdgpu10.10-amd-mesa3d
+legalizer AMDGPU/GlobalISel/llvm.atomic.cmpxchg -mtriple=amdgpu9.00
+legalizer AMDGPU/GlobalISel/llvm.memcpy.inline -mtriple=amdgpu6.00 -mem-intrinsic-expand-size=3
+legalizer AMDGPU/GlobalISel/llvm.memset.inline -mtriple=amdgpu6.00 -mem-intrinsic-expand-size=3
+legalizer AMDGPU/GlobalISel/sdivrem -amdgpu-codegenprepare-idiv-expansion=0 -amdgpu-bypass-slow-div=0 -mtriple=amdgpu8.02-amd-amdhsa
+legalizer AMDGPU/GlobalISel/udivrem -amdgpu-codegenprepare-idiv-expansion=0 -amdgpu-bypass-slow-div=0 -mtriple=amdgpu8.02-amd-amdhsa
+legalizer AMDGPU/GlobalISel/urem.i64 -amdgpu-codegenprepare-idiv-expansion=0 -mtriple=amdgpu6.00-amd-amdpal -denormal-fp-math-f32=preserve-sign -mattr=+mad-mac-f32-insts
+legalizer ARM/GlobalISel/fpenv -mtriple=arm-eabi -mattr=+vfp2 --verify-machineinstrs
+legalizer Mips/GlobalISel/llvm-ir/cttz-mips16 -mtriple=mipsel-linux-gnu -mcpu=mips32 -mattr=+mips16 -verify-machineinstrs
+legalizer RISCV/GlobalISel/clmulr-rv32 -mtriple=riscv32 -mattr=+zbc -verify-machineinstrs
+legalizer RISCV/GlobalISel/float-fclass -mtriple=riscv32 -mattr=+f
+legalizer RISCV/GlobalISel/get-register-noreserve -mtriple=riscv32
+legalizer RISCV/GlobalISel/readsteadycounter -mtriple=riscv32
+legalizer RISCV/GlobalISel/rv32zbb-zbkb -mtriple=riscv32 -verify-machineinstrs
+legalizer RISCV/GlobalISel/rv64p -mtriple=riscv64 -mattr=+experimental-p,+zbb -verify-machineinstrs
+legalizer RISCV/GlobalISel/rv64zbb -mtriple=riscv64 -verify-machineinstrs
+legalizer X86/fp-stack-ret-conv -mtriple=i686-linux-gnu -mattr=-sse,-sse2,+x87 -verify-machineinstrs

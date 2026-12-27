@@ -1,0 +1,221 @@
+#!/bin/sh
+# Exercise unmodified llc output with the standalone differ and checker.
+set -euf
+case ${1:-} in
+  ''|--generic|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--opcodes]" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
+llvm=$(cd "${LLVM_ROOT:-../.build/llvm}" && pwd)
+tests=$llvm/src/llvm/test/CodeGen
+cases=$PWD/tests/mir-opcodes.txt
+export LC_ALL=C
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+count=0
+failed=0
+empty=0
+expected_failed=
+prefix=
+jobs=
+errors=0
+suite=${1:-}
+
+# Keep each pair isolated, then report failures in input order. A bad
+# endpoint must not hide later diagnostics or leave stale files for reuse.
+finish_batch() {
+  for job in $jobs; do
+    dir=${job%:*}
+    if ! wait "${job#*:}"; then
+      echo "Failed pair $dir" >&2
+      cat "$dir/log" >&2
+      errors=$((errors + 1))
+      continue
+    fi
+    if test -f "$dir/failedISel"; then
+      failed=$((failed + 1))
+      cat "$dir/log"
+    fi
+    if test -f "$dir/empty"; then empty=$((empty + 1)); fi
+    if test "$suite" = --opcodes; then cat "$dir/seen" >>seen; fi
+  done
+  jobs=
+  echo "Checked $count pairs ($errors errors)"
+}
+
+check_pair() {
+  count=$((count + 1))
+  mkdir "$count"
+  (
+    cd "$count"
+    stage=$1
+    file=$2
+    shift 2
+    abort=1
+    if test -n "$expected_failed"; then
+      abort=2
+      set -- "$@" -pass-remarks-missed=gisel
+    fi
+    for side in before after; do
+      echo "llc -global-isel -global-isel-abort=$abort $* -stop-$side=$stage $tests/$file.ll -o $side.mir"
+      "$llvm/out/bin/llc" -global-isel -global-isel-abort="$abort" "$@" \
+        "-stop-$side=$stage" "$tests/$file.ll" -o "$side.mir"
+    done
+    check_output
+    if test -n "$prefix"; then
+      "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
+    fi
+    if test "$suite" = --opcodes; then inventory; fi
+  ) >"$count/log" 2>&1 &
+  jobs="$jobs $count:$!"
+  if [ $((count % 25)) = 0 ]; then finish_batch; fi
+}
+
+check_output() {
+  PATH=/missing "$bin/mir" diff-mir before.mir after.mir >delta.json
+  if test -n "$expected_failed"; then
+    awk '/^name:/ {fn=$2} /^failedISel: +true/ {print fn}' after.mir >failedISel
+    printf '%s\n' $expected_failed >expected
+    diff -u expected failedISel
+  elif grep -Eq '^failedISel: +true' before.mir after.mir; then
+    echo "unexpected failedISel in $file" >&2
+    exit 1
+  fi
+  if grep -q '^name:' after.mir; then
+    if ! jq -e 'any(.edits[]; .path[0]=="functions" and .path[2]=="body")' delta.json >/dev/null; then
+      echo "missing machine body edit in $file" >&2
+      exit 1
+    fi
+  else
+    touch empty
+  fi
+  # An omitted body must not put document markers in machineFunctionInfo.
+  if grep -Eq '"(old|new)":"(\.\.\.|---)\\n"' delta.json; then
+    echo "unexpected document marker edit in $file" >&2
+    exit 1
+  fi
+  PATH=/missing "$bin/mir-check" apply-mir before.mir delta.json >rebuilt.mir
+  if ! cmp after.mir rebuilt.mir; then
+    PATH=/missing "$bin/mir-check" check-mir before.mir delta.json after.mir
+    exit 1
+  fi
+}
+
+if [ "$suite" = --opcodes ]; then
+  # Only count instructions carried by actual body edits. The embedded IR
+  # and instructions common to both sides must not inflate coverage.
+  inventory() {
+    jq -jr '.edits[] | select(.path[0]=="functions" and .path[2]=="body")
+            | (.old,.new) | .. | strings' delta.json >changes
+    sed -nE 's/^( +|.* = )([a-z][-a-z0-9]* )*(G_[A-Z0-9_]+)( .*)?$/\3/p' changes >>seen
+  }
+  while read -r pass name flags; do
+    # The checked-in arguments are whitespace-separated, with no shell syntax.
+    check_pair "$pass" "$name" $flags
+  done <"$cases"
+  finish_batch
+  test "$errors" = 0
+  sed -nE 's/^HANDLE_TARGET_OPCODE\((G_[A-Z0-9_]+)\)$/\1/p' \
+    "$llvm/src/llvm/include/llvm/Support/TargetOpcodes.def" | sort -u >defined
+  sort -u seen >observed
+  comm -23 defined observed >missing
+  echo "Missing from .ll body edits of $count pairs"
+  cat missing
+  test "$count" = 54
+  test "$(wc -l <defined)" -eq 283
+  test "$(cat missing)" = G_INSERT
+
+  # The .ll corpus does not expose G_INSERT at a pass boundary. Keep the
+  # upstream MIR test separate and use llc to print both endpoints.
+  file=AArch64/GlobalISel/select-insert-extract.mir
+  echo "$file instruction-select"
+  for pass in none instruction-select; do
+    side=before
+    if [ "$pass" = instruction-select ]; then side=after; fi
+    "$llvm/out/bin/llc" -mtriple=aarch64-- -global-isel-abort=1 \
+      -run-pass="$pass" "$tests/$file" -o "$side.mir"
+  done
+  check_output
+  "$llvm/out/bin/FileCheck" "$tests/$file" <rebuilt.mir
+  inventory
+  sort -u seen >observed
+  comm -23 defined observed >missing
+  test ! -s missing
+  echo "All 283 generic opcodes in body edits including the MIR supplement"
+  exit 0
+fi
+
+for triple in aarch64-linux-gnu amdgpu6.00--mesa-mesa3d x86_64-linux-gnu; do
+  case "$triple" in
+    aarch64*) prefix=AARCH64 ;;
+    amdgpu*) prefix=AMDGPU ;;
+    x86*) prefix=X86 ;;
+  esac
+  check_pair ir-translator Generic/GlobalISel/irtranslator-byte-type -O0 -mtriple="$triple"
+done
+prefix=
+
+if [ "$suite" = --generic ]; then
+  find "$tests/Generic" -name '*.ll' | sort >inputs
+  while read -r input; do
+    name=${input#"$tests/"}
+    expected_failed=
+    set -- -mtriple=aarch64-linux-gnu
+    case "$name" in
+      Generic/GlobalISel/irtranslator-byte-type.ll) continue ;;
+      Generic/fast-math-flags.ll)
+        echo "$name expected invalid IR"
+        if "$llvm/out/bin/llc" "$input" -o /dev/null 2>error; then exit 1; fi
+        "$llvm/out/bin/FileCheck" "$input" <error
+        continue ;;
+      Generic/cfi-sections.ll) set -- -mtriple=arm-linux -mcpu=cortex-a7 -mattr=v7 ;;
+      # Stop at IRTranslator and require the failedISel flag in the output.
+      Generic/2007-04-27-InlineAsm-X-Dest.ll|Generic/2007-04-27-LargeMemObject.ll)
+        expected_failed=test
+        set -- -mtriple=x86_64-unknown-linux-gnu -no-integrated-as ;;
+      Generic/machine-function-splitter.ll) expected_failed=foo20 ;;
+      Generic/overloaded-intrinsic-name.ll)
+        expected_failed="test_iAny test_fAny test_aAny test_vAny test_struct test_literal_struct test_i32_struct test_broken_names" ;;
+      *) if grep -q '^target triple = "x86_64' "$input"; then
+           set -- -mtriple=x86_64-unknown-linux-gnu
+         fi ;;
+    esac
+    check_pair ir-translator "${name%.ll}" "$@"
+  done <inputs
+  finish_batch
+  test "$errors" = 0
+  echo "Reconstructed $count Generic MIR pairs ($failed failedISel, $empty module-only)"
+  test "$count" = 195 && test "$failed" = 4 && test "$empty" = 7
+  exit $?
+fi
+check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
+check_pair ir-translator Generic/allow-check -mtriple=aarch64 -O3 -fast-isel=0
+check_pair ir-translator AArch64/GlobalISel/arm64-irtranslator-switch -mtriple=aarch64 \
+  -aarch64-min-jump-table-entries=4 -O0 -aarch64-enable-atomic-cfg-tidy=0 -simplify-mir
+check_pair ir-translator AArch64/GlobalISel/irtranslator-debug-instr-metadata -mtriple=aarch64 -simplify-mir
+check_pair ir-translator AMDGPU/GlobalISel/irtranslator-invariant -mtriple=amdgpu6.00 -simplify-mir
+check_pair ir-translator RISCV/GlobalISel/irtranslator/vec-alu -mtriple=riscv32 -mattr=+v -simplify-mir
+check_pair ir-translator AArch64/GlobalISel/combine-ctls-debug -mtriple=aarch64
+check_pair ir-translator AArch64/GlobalISel/arm64-callingconv-ios -O0
+check_pair ir-translator AArch64/GlobalISel/sve-load-store -mtriple=aarch64 -mattr=+sve -aarch64-enable-gisel-sve=1
+check_pair ir-translator MIR/AArch64/unnamed-stack -march=aarch64 -O0
+check_pair ir-translator AMDGPU/GlobalISel/inline-asm -mtriple=amdgpu9.08-amd-amdhsa -O0
+check_pair ir-translator ARM/GlobalISel/arm-irtranslator -mtriple=arm-unknown -mattr=+vfp2,+v4t
+check_pair ir-translator Mips/GlobalISel/irtranslator/aggregate_struct_return -O0 -mtriple=mipsel-linux-gnu
+check_pair ir-translator Mips/GlobalISel/irtranslator/big-endian -O0 -mtriple=mips-linux-gnu
+check_pair ir-translator X86/GlobalISel/bitinsert-bitextract -mtriple=x86_64-unknown-linux-gnu
+check_pair legalizer AArch64/GlobalISel/arm64-atomic-128 -mtriple=arm64-linux-gnu -verify-machineinstrs
+check_pair legalizer AMDGPU/GlobalISel/add.v2i16 -mtriple=amdgpu7.01-amd-amdpal
+check_pair legalizer AMDGPU/GlobalISel/atomic_load_flat -mtriple=amdgpu7.00-amd-amdhsa
+check_pair legalizer ARM/GlobalISel/arm-isel-divmod -mtriple=arm-gnueabi -mattr=+v6t2,+hwdiv-arm
+check_pair legalizer RISCV/GlobalISel/phi -mtriple=riscv32
+check_pair legalizer RISCV/GlobalISel/atomic-cmpxchg -mtriple=riscv32
+check_pair legalizer X86/GlobalISel/GV -mtriple=x86_64-linux-gnu -verify-machineinstrs
+check_pair legalizer X86/GlobalISel/add-ext -mtriple=x86_64-unknown-unknown
+finish_batch
+test "$errors" = 0
+test "$count" = 26
+echo "Reconstructed $count LLVM MIR pairs"

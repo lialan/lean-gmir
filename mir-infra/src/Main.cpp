@@ -1,22 +1,77 @@
 #include "Diagnostic.h"
 #include "Graph.h"
 namespace mir {
-static V load(const char *p) {
-  Diagnostic Context("decode", "INVALID_JSON", p);
-  auto s = readFile(p);
-  return parse(StringRef(s).rtrim("\n"));
+static V load(const char *Path, StringRef Side = {}) {
+  Diagnostic Context("decode", "JSON_FILE_IO", Path);
+  if (!Side.empty())
+    Context.Fields["side"] = Side.str();
+  auto Contents = readFile(Path);
+  Context.Fields["code"] = "INVALID_JSON";
+  return parse(Contents, /*AllowTrailingNewlines=*/true);
 }
 static int run(int argc, char **argv) {
-  require(argc >= 3,
+  Diagnostic Usage("arguments", "INVALID_ARGUMENTS", argv[0]);
+  require(argc >= 2,
           "usage: mir info|analyze|side|module|check RUN ... | compare "
-          "LEFT RIGHT | diff|apply OLD NEW_OR_DELTA");
+          "LEFT RIGHT | diff|apply|diff-mir|apply-mir OLD NEW_OR_DELTA | "
+          "check-mir OLD DELTA NEW");
   StringRef cmd = argv[1];
-  if (cmd == "diff" || cmd == "apply") {
-    require(argc == 4, "two operands needed");
-    auto a = load(argv[2]), b = load(argv[3]);
-    outs() << (cmd == "diff" ? delta(a, b) : applyDelta(a, b)) << "\n";
+  Usage.Fields["command"] = cmd.str();
+  bool CheckFile = cmd == "check-mir";
+  bool MIRFile = cmd == "diff-mir" || cmd == "apply-mir" || CheckFile;
+  bool Apply = cmd == "apply" || cmd == "apply-mir" || CheckFile;
+  if (MIRFile || Apply || cmd == "diff") {
+    StringRef Operands = CheckFile ? " OLD DELTA NEW"
+                         : Apply   ? " OLD DELTA"
+                                   : " OLD NEW";
+    require(argc == (CheckFile ? 5 : 4), Twine("usage: ") + cmd + Operands);
+    Diagnostic Context(Apply ? "apply" : "diff",
+                       Apply ? "INVALID_DELTA" : "MIR_DIFF", argv[3]);
+    Context.Fields["oldFile"] = std::string(argv[2]);
+    auto Read = [&](const char *Path, StringRef Side) {
+      if (!MIRFile)
+        return load(Path, Side);
+      Diagnostic Input("mir-file", "MIR_FILE_IO", Path);
+      Input.Fields["side"] = Side.str();
+      return readMIRFile(readFile(Path), Path, Side);
+    };
+    auto Old = Read(argv[2], "old");
+    if (!Apply) {
+      // A delta can be larger than both inputs. Reject it before emitting
+      // a file that the independent checker cannot read.
+      auto Encoded = bytes(delta(Old, Read(argv[3], "new")));
+      if (Encoded.size() >= MaxFileBytes) {
+        Diagnostic Output("write", "DELTA_TOO_LARGE", "<stdout>");
+        Output.Fields["side"] = "delta";
+        Output.Fields["bytes"] = Encoded.size() + 1;
+        Output.Fields["limit"] = MaxFileBytes;
+        require(false, "delta exceeds input file limit");
+      }
+      outs() << Encoded << "\n";
+    } else {
+      Context.Fields["side"] = "delta";
+      auto Result = applyDelta(Old, load(argv[3], "delta"));
+      if (!MIRFile) {
+        outs() << Result << "\n";
+      } else {
+        auto Rebuilt = renderMIRFile(Result, argv[3]);
+        if (CheckFile)
+          checkMIRFile(Rebuilt, argv[4], argv[3]);
+        else
+          outs() << Rebuilt;
+      }
+    }
+    // Handle a partial delta or reconstruction before LLVM tears down stdout.
+    outs().flush();
+    if (auto Error = outs().error()) {
+      outs().clear_error();
+      Diagnostic Output("write", "OUTPUT_IO", "<stdout>");
+      Output.Fields["side"] = Apply ? "rebuilt" : "delta";
+      require(false, Error.message());
+    }
     return 0;
   }
+  require(argc >= 3, Twine("missing input for ") + cmd);
   SearchOptions options;
   if (cmd == "compare" || cmd == "analyze") {
     while (argc > 3) {

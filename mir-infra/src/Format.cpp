@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Infra.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
@@ -28,41 +29,82 @@ std::string bytes(const V &v) {
 }
 std::string readFile(StringRef path) {
   auto b = MemoryBuffer::getFile(path);
-  require(bool(b), Twine("cannot open ") + path);
-  require((*b)->getBufferSize() <= 512 * 1024 * 1024, "file too large");
+  if (!b)
+    require(false,
+            Twine("cannot open ") + path + ": " + b.getError().message());
+  require((*b)->getBufferSize() <= MaxFileBytes, "file too large");
   return (*b)->getBuffer().str();
 }
-V parse(StringRef data) {
-  int depth = 0;
-  bool q = false, escape = false;
-  for (char c : data) {
-    if (escape) {
-      escape = false;
+V parse(StringRef Data, bool AllowTrailingNewlines) {
+  int Depth = 0;
+  bool Quoted = false, Escape = false;
+  for (auto [Index, Ch] : llvm::enumerate(Data)) {
+    if (Escape) {
+      Escape = false;
       continue;
     }
-    if (q && c == '\\') {
-      escape = true;
+    if (Quoted && Ch == '\\') {
+      Escape = true;
       continue;
     }
-    if (c == '"')
-      q = !q;
-    if (q)
+    if (Ch == '"')
+      Quoted = !Quoted;
+    if (Quoted)
       continue;
-    if (c == '{' || c == '[')
-      require(++depth <= 96, "nesting");
-    if (c == '}' || c == ']')
-      require(--depth >= 0, "nesting");
+    if (Ch == '{' || Ch == '[')
+      ++Depth;
+    if (Ch == '}' || Ch == ']')
+      --Depth;
+    if (Depth < 0)
+      break;
+    if (Depth > 96) {
+      Diagnostic::locateJSON(Data, Index);
+      require(false, "nesting");
+    }
   }
-  require(!depth && !q, "truncated record");
-  auto val = json::parse(data);
-  if (!val) {
-    Diagnostic::reportError(toString(val.takeError()));
-    std::exit(2);
+  // Let LLVM diagnose earlier syntax errors even in an incomplete record.
+  // The extra whitespace distinguishes consuming a bad final byte from
+  // looking for the next token at EOF. Never include it in canonical data.
+  auto Value =
+      Depth || Quoted ? json::parse((Data + "\n").str()) : json::parse(Data);
+  if (!Value) {
+    // LLVM's ParseError exposes the byte offset only in its log message.
+    std::string Message = toString(Value.takeError());
+    auto Location = StringRef(Message).split("byte=").second;
+    size_t Offset;
+    if (Location.consumeInteger(10, Offset) || !Location.consume_front("]: "))
+      require(false, Message);
+    // Syntax errors usually follow next(), which consumes the offending
+    // character. UTF-8 validation and trailing input point at it directly.
+    if (Location == "Invalid \\u escape sequence") {
+      // LLVM reads all four digits before checking them.
+      auto Start =
+          Data.take_front(Offset).find("\\u", Offset > 6 ? Offset - 6 : 0);
+      if (Start != StringRef::npos) {
+        Offset = Start + 2;
+        while (Offset < Data.size() && isHexDigit(Data[Offset]))
+          ++Offset;
+      }
+    } else if (Offset && Location != "Invalid UTF-8 sequence" &&
+               Location != "Text after end of document" &&
+               Location != "Unexpected EOF") {
+      --Offset;
+    }
+    Diagnostic::locateJSON(Data, Offset);
+    require(false, Location);
   }
   // Capture and derived files have one canonical spelling. This rejects
   // duplicate keys, alternate integer encodings and reordered documents.
-  require(bytes(*val) == data, "noncanonical record");
-  return std::move(*val);
+  // Keep file terminators in the input until LLVM has located any errors.
+  if (AllowTrailingNewlines)
+    Data = Data.rtrim("\n");
+  std::string Canonical = bytes(*Value);
+  if (Canonical != Data) {
+    auto Difference = llvm::mismatch(Data, Canonical);
+    Diagnostic::locateJSON(Data, Difference.first - Data.begin());
+    require(false, "noncanonical record");
+  }
+  return std::move(*Value);
 }
 const O &obj(const V &v) {
   require(v.getAsObject(), "object");
@@ -77,12 +119,20 @@ const V &field(const O &o, StringRef k) {
   require(p, Twine("missing ") + k);
   return *p;
 }
-const O &object(const O &o, StringRef k) { return obj(field(o, k)); }
-const A &array(const O &o, StringRef k) { return arr(field(o, k)); }
-std::string str(const O &o, StringRef k) {
-  auto p = o.getString(k);
-  require(bool(p), k);
-  return p->str();
+const O &object(const O &Object, StringRef Key) {
+  auto *Value = field(Object, Key).getAsObject();
+  require(Value, Twine("expected object for ") + Key);
+  return *Value;
+}
+const A &array(const O &Object, StringRef Key) {
+  auto *Value = field(Object, Key).getAsArray();
+  require(Value, Twine("expected array for ") + Key);
+  return *Value;
+}
+std::string str(const O &Object, StringRef Key) {
+  auto Value = field(Object, Key).getAsString();
+  require(Value.has_value(), Twine("expected string for ") + Key);
+  return Value->str();
 }
 unsigned integer(const V &v) {
   auto n = v.getAsInteger();

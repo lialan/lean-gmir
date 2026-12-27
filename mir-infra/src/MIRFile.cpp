@@ -1,0 +1,250 @@
+//===- MIRFile.cpp - Lossless LLVM MIR file endpoints ---------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+
+#include "Diagnostic.h"
+#include "Infra.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/YAMLParser.h"
+#include <algorithm>
+
+namespace mir {
+// Keep the spelling and terminators of every line. In particular, printing a
+// parsed MachineFunction again can renumber registers and metadata.
+static A splitLines(StringRef Text) {
+  A Result;
+  while (!Text.empty()) {
+    size_t End = Text.find('\n');
+    size_t Size = End == StringRef::npos ? Text.size() : End + 1;
+    Result.push_back(Text.take_front(Size).str());
+    Text = Text.drop_front(Size);
+  }
+  return Result;
+}
+
+static void diagnoseMIR(const SMDiagnostic &Error, void *Data) {
+  auto &Context = *static_cast<Diagnostic *>(Data);
+  if (Error.getLineNo() > 0) {
+    const auto *Sources = Error.getSourceMgr();
+    auto *Buffer = Sources->getMemoryBuffer(Sources->getMainFileID());
+    Context.Fields["offset"] =
+        Error.getLoc().getPointer() - Buffer->getBufferStart();
+    Context.Fields["line"] = Error.getLineNo();
+    Context.Fields["column"] = Error.getColumnNo() + 1;
+    // Before YAML decoding or during byte comparison only the raw lines
+    // are available. Keep the parser's own field names when present.
+    if (!Context.Fields.get("document"))
+      Context.locateSource(Buffer->getBuffer(), Error.getLineNo(),
+                           /*IsMIR=*/true);
+    Context.Fields["sourceLine"] = json::fixUTF8(Error.getLineContents());
+  }
+  require(false, Error.getMessage());
+}
+
+// LLVM's YAML scanner supplies the exact start of each top-level field.
+// Retain the bytes between successive keys, including comments and document
+// separators. Never interpret the target-specific contents of the body here.
+V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
+  Diagnostic Context("mir-file", "INVALID_MIR_FILE", File);
+  Context.Fields["side"] = Side.str();
+  SourceMgr Sources;
+  Sources.setDiagHandler(diagnoseMIR, &Context);
+  size_t Offset = 0;
+  if (!json::isUTF8(Text, &Offset)) {
+    Sources.AddNewSourceBuffer(
+        MemoryBuffer::getMemBuffer(Text, File,
+                                   /*RequiresNullTerminator=*/false),
+        SMLoc());
+    Sources.PrintMessage(SMLoc::getFromPointer(Text.begin() + Offset),
+                         SourceMgr::DK_Error, "invalid UTF-8");
+  }
+  yaml::Stream Stream(Text, Sources);
+  O Functions;
+  A Order;
+  std::vector<size_t> Starts;
+  unsigned Anonymous = 0;
+  auto Check = [&](bool Valid, SMLoc Loc, StringRef Reason) {
+    if (!Valid)
+      Sources.PrintMessage(Loc, SourceMgr::DK_Error, Reason);
+  };
+  unsigned Document = 0;
+  for (auto &Doc : Stream) {
+    Context.Fields["document"] = ++Document;
+    Context.Fields.erase("function");
+    Context.Fields.erase("field");
+    yaml::Node *Root = Doc.getRoot();
+    if (Document == 1 && isa_and_nonnull<yaml::BlockScalarNode>(Root))
+      continue;
+    auto *Mapping = dyn_cast_or_null<yaml::MappingNode>(Root);
+    SMLoc StartLoc =
+        Root ? Root->getSourceRange().Start : SMLoc::getFromPointer(Text.end());
+    Check(Mapping, StartLoc, "expected a machine function mapping");
+    O Fields;
+    A Keys;
+    std::string Name;
+    for (auto &Entry : *Mapping) {
+      auto *Key = dyn_cast_or_null<yaml::ScalarNode>(Entry.getKey());
+      Check(Key, Entry.getSourceRange().Start,
+            "expected a scalar MIR field name");
+      auto Loc = Key->getSourceRange().Start;
+      size_t Start = Loc.getPointer() - Text.begin();
+      require(Start >= Offset && Start < Text.size(), "invalid field offset");
+      Starts.push_back(Start);
+      Offset = Start;
+      SmallString<64> Storage;
+      std::string Field = Key->getValue(Storage).str();
+      Check(json::isUTF8(Field), Loc, "invalid UTF-8 in MIR field name");
+      Context.Fields["field"] = Field;
+      Check(!Fields.get(Field), Loc, "duplicate MIR field");
+      Keys.push_back(Field);
+      Fields[Field] = nullptr;
+      auto *Value = Entry.getValue();
+      // YAML allows a key alone to denote an implicit null. A truncated
+      // llc field must not silently become such a key.
+      if (isa_and_nonnull<yaml::NullNode>(Value)) {
+        auto Tail = Text.drop_front(Start + Key->getRawValue().size());
+        Check(Tail.ltrim(" \t").starts_with(":"), Loc,
+              "missing ':' after MIR field name");
+      }
+      if (Field == "name") {
+        auto *Scalar = dyn_cast_or_null<yaml::ScalarNode>(Value);
+        Check(Scalar, Loc, "expected a scalar function name");
+        Storage.clear();
+        Name = Scalar->getValue(Storage).str();
+        Check(json::isUTF8(Name), Loc, "invalid UTF-8 in function name");
+        Context.Fields["function"] = Name;
+        // LLVM prints every unnamed IR function as name: ''. Escape the
+        // reserved prefix so a literal '#0' remains a distinct function.
+        if (Name.empty())
+          Name = "#" + std::to_string(Anonymous++);
+        else if (Name.front() == '#')
+          Name.insert(Name.begin(), '#');
+        Check(!Functions.get(Name), Loc, "duplicate machine function");
+      }
+      if (Field == "body")
+        Check(isa_and_nonnull<yaml::BlockScalarNode, yaml::ScalarNode>(Value),
+              Loc, "expected a scalar MIR body");
+    }
+    Context.Fields.erase("field");
+    Check(Fields.get("name"), StartLoc, "missing machine function name");
+    Order.push_back(A{Name, std::move(Keys)});
+    Functions[Name] = std::move(Fields);
+  }
+  require(!Stream.failed() && Document, "empty or invalid MIR stream");
+  Starts.push_back(Text.size());
+  A Prefix = splitLines(Text.take_front(Starts.front()));
+  size_t Index = 0;
+  for (auto &Entry : Order) {
+    A &Item = *Entry.getAsArray();
+    auto &Fields = *Functions.getObject(*Item[0].getAsString());
+    const A &Keys = arr(Item[1]);
+    StringRef Suffix;
+    for (const auto &Key : Keys) {
+      StringRef Raw = Text.slice(Starts[Index], Starts[Index + 1]);
+      ++Index;
+      // Keep LLVM's column-zero document markers separate from the last
+      // field, even when -simplify-mir omits an empty body.
+      if (&Key == &Keys.back()) {
+        auto End = std::min(Raw.find("\n..."), Raw.find("\n---"));
+        if (End != StringRef::npos) {
+          Suffix = Raw.drop_front(End + 1);
+          Raw = Raw.take_front(End + 1);
+        }
+      }
+      Fields[*Key.getAsString()] = splitLines(Raw);
+    }
+    Item.push_back(Suffix.str());
+  }
+  return O{{"format", "MIRFile/v1"},
+           {"prefix", std::move(Prefix)},
+           {"order", std::move(Order)},
+           {"functions", std::move(Functions)}};
+}
+
+std::string renderMIRFile(const V &Endpoint, StringRef File) {
+  Diagnostic Context("render-mir", "INVALID_MIR_LAYOUT", File);
+  Context.Fields["side"] = "rebuilt";
+  const O &Doc = obj(Endpoint);
+  require(str(Doc, "format") == "MIRFile/v1", "expected a MIR file endpoint");
+  std::string Text;
+  auto Append = [&](const A &Lines) {
+    for (const auto &[Index, Line] : llvm::enumerate(Lines)) {
+      auto S = Line.getAsString();
+      if (!S) {
+        Context.Fields.getArray("path")->push_back(Index);
+        require(false, "expected MIR line");
+      }
+      Text.append(*S);
+    }
+  };
+  Context.Fields["path"] = A{"prefix"};
+  Append(array(Doc, "prefix"));
+  Context.Fields.erase("path");
+  const O &Functions = object(Doc, "functions");
+  const auto &Order = array(Doc, "order");
+  require(Order.size() == Functions.size(), "wrong MIR function count");
+  StringSet<> SeenFunctions;
+  for (const auto &[Index, Entry] : llvm::enumerate(Order)) {
+    Context.Fields["path"] = A{"order", Index};
+    const A &Item = arr(Entry);
+    require(Item.size() == 3 && Item[0].getAsString() && Item[2].getAsString(),
+            "invalid MIR order");
+    auto Function = *Item[0].getAsString();
+    require(SeenFunctions.insert(Function).second, "repeated MIR function");
+    Context.Fields["path"] = A{"functions", Function};
+    const O &Fields = object(Functions, Function);
+    StringSet<> SeenFields;
+    Context.Fields["path"] = A{"order", Index, 1};
+    for (const auto &[I, Key] : llvm::enumerate(arr(Item[1]))) {
+      Context.Fields["path"] = A{"order", Index, 1, I};
+      auto Name = Key.getAsString();
+      require(Name.has_value(), "invalid MIR field name");
+      require(SeenFields.insert(*Name).second, "repeated MIR field");
+      Context.Fields["path"] = A{"functions", Function, *Name};
+      Append(array(Fields, *Name));
+    }
+    Text.append(*Item[2].getAsString());
+  }
+  V Parsed = readMIRFile(Text, File, "rebuilt");
+  if (Parsed != Endpoint) {
+    // Reuse the canonical walk to identify the first inconsistent field.
+    V Difference = delta(Endpoint, Parsed);
+    const auto &First = array(obj(Difference), "edits").front();
+    Context.Fields["path"] = field(obj(First), "path");
+    require(false, "inconsistent MIR file layout");
+  }
+  return Text;
+}
+
+// Open the independent endpoint only after applying and rendering the delta.
+void checkMIRFile(StringRef Rebuilt, StringRef File, StringRef Delta) {
+  Diagnostic Context("check-mir", "MIR_FILE_IO", File);
+  Context.Fields["side"] = "new";
+  Context.Fields["delta"] = Delta.str();
+  std::string Expected = readFile(File);
+  if (Expected == Rebuilt)
+    return;
+  Context.Fields["code"] = "MIR_ENDPOINT_MISMATCH";
+  auto [Want, Got] = llvm::mismatch(Expected, Rebuilt);
+  Context.Fields["expectedByte"] = Want == Expected.end()
+                                       ? V(nullptr)
+                                       : V(static_cast<unsigned char>(*Want));
+  Context.Fields["rebuiltByte"] =
+      Got == Rebuilt.end() ? V(nullptr) : V(static_cast<unsigned char>(*Got));
+  SourceMgr Sources;
+  Sources.setDiagHandler(diagnoseMIR, &Context);
+  Sources.AddNewSourceBuffer(MemoryBuffer::getMemBuffer(Expected, File),
+                             SMLoc());
+  Sources.PrintMessage(
+      SMLoc::getFromPointer(Expected.data() + (Want - Expected.begin())),
+      SourceMgr::DK_Error, "reconstructed MIR differs from new file");
+}
+} // namespace mir

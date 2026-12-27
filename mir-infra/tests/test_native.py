@@ -95,8 +95,8 @@ class Native(unittest.TestCase):
         run("mir-check", "check-compare", left, right, path)
         return json.loads(data)["pairs"][0]["analysis"]
 
-    def diagnostic(self, *args, status=2):
-        result = subprocess.run([BIN / args[0], *args[1:]], capture_output=True,
+    def diagnostic(self, *args, status=2, stdout=subprocess.PIPE):
+        result = subprocess.run([BIN / args[0], *args[1:]], stdout=stdout, stderr=subprocess.PIPE,
                                 text=True, timeout=90, env=dict(os.environ, PATH="/missing"))
         self.assertEqual(result.returncode, status, result.stderr[:900])
         records = [json.loads(line.removeprefix("mir-diagnostic: "))
@@ -1677,6 +1677,250 @@ body: |
         run("gmir-native", *args, ok=False)
         extra.unlink()
         run("gmir-native", *args)
+
+    def test_mir_file_layout(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        prefix = b"--- |\r\n  ; IR\r\n...\r\n"
+        anon = b"---\r\nname: ''\r\n...\r\n"
+        named = b"---\r\nname: '#0'\r\n...\r\n"
+        old.write_bytes(prefix + anon * 2 + named)
+        new.write_bytes(prefix + named + anon + anon[:-5] + b"body: |\r\n  bb.0:\r\n...")
+        empty = self.root / "module.mir"
+        empty.write_bytes(prefix)
+        for a, b in ((old, new), (new, old), (new, new), (empty, new), (new, empty)):
+            data = run("mir", "diff-mir", a, b)
+            delta.write_bytes(data)
+            edits = json.loads(data)["edits"]
+            if a == b:
+                self.assertEqual(edits, [])
+            elif empty in (a, b):
+                self.assertIn(["functions", "##0"], [e["path"] for e in edits])
+            else:
+                self.assertIn(["functions", "#1", "body"], [e["path"] for e in edits])
+                self.assertFalse(any("name" in e["path"] for e in edits))
+            self.assertEqual(run("mir-check", "apply-mir", a, delta), b.read_bytes())
+
+    def test_mir_file_fields(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        new.write_text(fixture(OLD).replace("tracksRegLiveness: true", "tracksRegLiveness: false")
+                       .replace("G_ADD", "G_SUB", 1).replace("  define", "  ; comment\n  define"))
+        delta.write_bytes(run("mir", "diff-mir", old, new))
+        paths = [e["path"] for e in json.loads(delta.read_bytes())["edits"]]
+        self.assertEqual([p for p in paths if p[0] == "functions"],
+                         [["functions", "test", "body", 5],
+                          ["functions", "test", "tracksRegLiveness", 0]])
+        self.assertIn(["prefix", 2], paths)
+        wanted = new.read_bytes()
+        new.unlink()
+        self.assertEqual(run("mir-check", "apply-mir", old, delta), wanted)
+        error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+        self.assertEqual((error["stage"], error["side"]), ("check-mir", "new"))
+
+    def test_mir_file_endpoint(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        new.write_text(fixture(PAIRED))
+        delta.write_bytes(run("mir", "diff-mir", old, new))
+        run("mir-check", "check-mir", old, delta, new)
+        wanted = new.read_bytes()
+        for other in (wanted.replace(b"G_SUB", b"G_ADD"), wanted[:-1], wanted + b"\n"):
+            new.write_bytes(other)
+            error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+            self.assertEqual(error["code"], "MIR_ENDPOINT_MISMATCH")
+            i = next((j for j, (x, y) in enumerate(zip(wanted, other)) if x != y),
+                     min(len(wanted), len(other)))
+            self.assertEqual((error["offset"], error["line"]), (i, other[:i].count(b"\n") + 1))
+            if len(other) == len(wanted):
+                self.assertEqual((error["function"], error["field"], error["block"]),
+                                 ("test", "body", "bb.0"))
+            self.assertEqual(error["expectedByte"], other[i] if i < len(other) else None)
+            self.assertEqual(error["rebuiltByte"], wanted[i] if i < len(wanted) else None)
+
+    def test_mir_file_error_context(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        delta.write_bytes(run("mir", "diff-mir", old, old))
+        for token, field, block in ((b"true", "tracksRegLiveness", None),
+                                    (b"G_ADD", "body", "bb.0")):
+            for bad in (b"wrong", b"\xff"):
+                new.write_bytes(old.read_bytes().replace(token, bad, 1))
+                if bad == b"\xff":
+                    error = self.diagnostic("mir", "diff-mir", old, new)
+                else:
+                    error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+                self.assertEqual(error["offset"], old.read_bytes().index(token))
+                self.assertEqual((error["function"], error["field"], error.get("block")),
+                                 ("test", field, block))
+
+    def test_mir_file_usage(self):
+        for command, args in (("diff-mir", ["old"]), ("apply-mir", []),
+                              ("check-mir", ["old", "delta"])):
+            error = self.diagnostic("mir" if command == "diff-mir" else "mir-check",
+                                    command, *args)
+            self.assertEqual((error["code"], error["command"]), ("INVALID_ARGUMENTS", command))
+            self.assertIn(command, error["reason"])
+
+    @unittest.skipUnless(Path("/dev/full").exists(), "requires a failing output device")
+    def test_mir_file_write_failure(self):
+        old, delta = self.root / "old.mir", self.root / "delta"
+        old.write_text(fixture(OLD))
+        delta.write_bytes(run("mir", "diff-mir", old, old))
+        with open("/dev/full", "wb") as full:
+            for tool, cmd, other, side in (("mir", "diff-mir", old, "delta"),
+                                           ("mir-check", "apply-mir", delta, "rebuilt")):
+                error = self.diagnostic(tool, cmd, old, other, stdout=full)
+                self.assertEqual((error["code"], error["command"], error["side"]),
+                                 ("OUTPUT_IO", cmd, side))
+
+    def test_mir_file_invalid_layout(self):
+        old, delta = self.root / "old.mir", self.root / "delta"
+        old.write_text("---\nname: f\nbody: |\n  bb.0:\n...\n")
+        # Use the generic differ to produce valid edits and matching digests
+        # for an invalid reconstructed MIR layout.
+        fields = {"name": ["name: f\n"], "body": ["body: |\n", "  bb.0:\n"]}
+        doc = {"format": "MIRFile/v1", "prefix": ["---\n"], "functions": {"f": fields},
+               "order": [["f", ["name", "body"], "...\n"]]}
+        before, after = self.root / "before", self.root / "after"
+        before.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        for body, index, reason in ((["body: |\n", None], 1, "expected MIR line"),
+                                    (["body: |\n  bb.0:\n"], 0, "inconsistent MIR file layout")):
+            fields["body"] = body
+            after.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            delta.write_bytes(run("mir", "diff", before, after))
+            error = self.diagnostic("mir-check", "apply-mir", old, delta)
+            self.assertEqual((error["code"], error["side"], error["reason"]),
+                             ("INVALID_MIR_LAYOUT", "rebuilt", reason))
+            self.assertEqual(error["path"], ["functions", "f", "body", index])
+
+    def test_mir_file_diagnostics(self):
+        old, new = self.root / "old.mir", self.root / "new.mir"
+        old.write_text(fixture(OLD))
+        error = self.diagnostic("mir", "diff-mir", old, new)
+        self.assertEqual((error["code"], error["side"]), ("MIR_FILE_IO", "new"))
+        self.assertEqual(error["command"], "diff-mir")
+        for key in ("function", "field", "offset", "line", "column"):
+            self.assertIsNone(error[key])
+        for text, line, col, reason in (
+                (b"---\nname: f\n'body': |\n  x\nbody: |\n", 5, 1, "duplicate MIR field"),
+                (b"---\nname: f\n...\n---\nname: f\n", 5, 1, "duplicate machine function"),
+                (b"---\nbody: |\n  x\n", 2, 1, "missing machine function name"),
+                (b'---\nname: "\\uD800"\n', 2, 1, "invalid UTF-8 in function name"),
+                (b"---\nname: f\nregisters\n", 3, 1, "missing ':'"),
+                (b"---\nname: f\nbody: []\n", 3, 1, "expected a scalar MIR body"),
+                (b"---\nname: f\nregisters: [\n", 3, 13, "closing ]"),
+                (b"---\nname: f\nbody: \xff\n", 3, 7, "invalid UTF-8")):
+            with self.subTest(text=text):
+                new.write_bytes(text)
+                error = self.diagnostic("mir", "diff-mir", old, new)
+                self.assertEqual((error["file"], error["side"]), (str(new), "new"))
+                self.assertEqual((error["line"], error["column"]), (line, col))
+                self.assertEqual(error["offset"], sum(map(len, text.splitlines(True)[:line-1])) + col-1)
+                self.assertIn(reason, error["reason"])
+                if line == 5:
+                    self.assertEqual(error["function"], "f")
+                    self.assertEqual(error["sourceLine"], text.splitlines()[4].decode())
+
+    def test_mir_file_json_locations(self):
+        old, delta = self.root / "old.mir", self.root / "delta"
+        old.write_text(fixture(OLD))
+        error = self.diagnostic("mir-check", "apply-mir", old, delta)
+        self.assertEqual((error["code"], error["side"]), ("JSON_FILE_IO", "delta"))
+        for content, offset in ((b'{"a":\n[', 7), (b'{"a": 2}', 5),
+                                (b'{"a":\n?}', 6), (b'{}]', 2), (b'[' * 97, 96),
+                                (b'{} ?', 3), (b'{"a":"\xff"}', 6), (b' ', 1),
+                                (b'{"a":true,}', 10), (b'{"a" 0}', 5),
+                                (b'{"a":\n?', 6), (b'{"a":trueX,', 9),
+                                (b'{"a":', 5), (b'{"a":1', 6),
+                                (b'{"a":"hi', 8), (b'{"a":"\\z"', 7),
+                                (b'{"a":\n\n', 7), (b'{"a":[\r\n', 8),
+                                (b'{"a":"\\u1\\u2"}', 9),
+                                (b'{"a":"\\u0x00"}', 9), (b'{"a":"\\u12', 10)):
+            with self.subTest(content=content):
+                delta.write_bytes(content)
+                error = self.diagnostic("mir-check", "apply-mir", old, delta)
+                self.assertEqual((error["code"], error["file"], error["side"]),
+                                 ("INVALID_JSON", str(delta), "delta"))
+                self.assertEqual(error["offset"], offset, error)
+                prefix = content[:offset]
+                self.assertEqual((error["line"], error["column"]),
+                                 (prefix.count(b"\n") + 1, offset - prefix.rfind(b"\n")))
+
+    def test_mir_file_delta(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        old.write_text(fixture(OLD))
+        new.write_text(fixture(PAIRED))
+        data = run("mir", "diff-mir", old, new)
+        self.assertEqual(data, run("mir", "diff-mir", old, new))
+        for content, reason in ((b"[]", "expected delta object"),
+                                (b"{}", "missing format"),
+                                (b'{"format":0}', "expected string for format"),
+                                (b'{"format":"MachineDiff/v1"}', "missing before")):
+            delta.write_bytes(content)
+            error = self.diagnostic("mir-check", "apply-mir", old, delta)
+            self.assertEqual((error["code"], error["reason"]), ("INVALID_DELTA", reason))
+        for replacement, reason in (
+                (None, "expected edit object"),
+                ({"path": None}, "expected array for path"),
+                ({"path": []}, "empty path"),
+                ({"path": ["order", 300, 0]}, "parent index out of range"),
+                ({"path": ["functions", 0, "body"]}, "index on non-array"),
+                ({"path": ["functions", "test", "body", 300], "op": "drop"},
+                 "array index out of range")):
+            doc = json.loads(data)
+            doc["edits"][0] = replacement
+            delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            error = self.diagnostic("mir-check", "apply-mir", old, delta)
+            self.assertEqual((error["edit"], error["reason"]), (0, reason))
+        for key, value, reason in (("old", "wrong", "unexpected array value"),
+                                   ("op", "move", "invalid edit operation"),
+                                   ("path", ["functions", "missing", "body"], "missing parent"),
+                                   ("path", ["functions", "test", "body", True], "expected u32")):
+            doc = json.loads(data)
+            edit = doc["edits"][1]
+            edit[key] = value
+            delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            error = self.diagnostic("mir-check", "apply-mir", old, delta)
+            self.assertEqual((error["edit"], error["op"], error["path"]), (1, edit["op"], edit["path"]))
+            self.assertEqual((error["code"], error["reason"]), ("INVALID_DELTA", reason))
+            self.assertEqual((error["side"], error["function"], error["field"]),
+                             ("delta", edit["path"][1], "body"))
+        for change in ("duplicate", "reorder", "redundant"):
+            doc = json.loads(data)
+            edits = doc["edits"]
+            if change == "duplicate":
+                edits.insert(1, edits[0])
+            elif change == "reorder":
+                edits[0], edits[1] = edits[1], edits[0]
+            else:
+                edits.insert(0, dict(edits[0], new=edits[0]["old"]))
+            delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            error = self.diagnostic("mir-check", "apply-mir", old, delta)
+            self.assertEqual(error["edit"], 1 if change == "duplicate" else 0)
+            if change != "duplicate":
+                self.assertEqual(error["reason"], "noncanonical delta")
+        doc = json.loads(data)
+        doc["edits"].pop()
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "apply-mir", old, delta)
+        self.assertEqual(error["reason"], "reconstruction digest")
+        self.assertNotIn("edit", error)
+        delta.write_bytes(data)
+        error = self.diagnostic("mir-check", "apply-mir", new, delta)
+        self.assertEqual(error["reason"], "old digest")
+        self.assertEqual(error["expectedDigest"], doc["before"])
+        self.assertEqual(error["actualDigest"], doc["after"])
+        doc = json.loads(data)
+        doc["edits"][0]["extra"] = True
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+        self.assertEqual(error["reason"], "noncanonical delta")
+        self.assertEqual(error["edit"], 0)
+        doc = json.loads(data)
+        doc["extra"] = True
+        delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        error = self.diagnostic("mir-check", "apply-mir", old, delta)
+        self.assertEqual(error["reason"], "unexpected delta field")
 
     def test_report_delta(self):
         source = REAL / "i8.run"
