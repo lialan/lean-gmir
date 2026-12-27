@@ -1381,17 +1381,13 @@ def validate(args):
 
 def dump_functions(text):
     """Read a YAML snapshot or one complete debug dump per machine function."""
+    from analysis import snapshot_frames
     from region_graph import read_functions
     from region_capture import instruction_lines
-    result = functions(text, "dump", forward=True)
-    names = re.findall(r"^# Machine code for function (.+?): .*", text, re.M)
-    if not names:
-        return result
-    ends = re.findall(r"^# End machine code for function (.+)\.$", text, re.M)
-    require(not result and names == ends and len(set(names)) == len(names), "ambiguous machine dump")
-    parsed = read_functions(text)
-    require(list(parsed) == names, "inconsistent machine dump")
-    for name, function in parsed.items():
+    if not snapshot_frames(text):
+        return functions(text, "dump", forward=True)
+    result = {}
+    for name, function in read_functions(text).items():
         result[name] = staged(list(instruction_lines(function)), function, "dump")
     return result
 

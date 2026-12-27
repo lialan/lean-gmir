@@ -104,7 +104,10 @@ def program(function):
 
 
 def same_function(yaml_text, frame_text, name):
-    left, right = read_functions(yaml_text).get(name), read_functions(frame_text).get(name)
+    try:
+        left, right = read_functions(yaml_text).get(name), read_functions(frame_text).get(name)
+    except Invalid:
+        return False
     return (left is not None and right is not None and "later" not in left and "later" not in right
             and flags_of(left) == flags_of(right)
             and verification_flags(left) == verification_flags(right) and program(left) == program(right))

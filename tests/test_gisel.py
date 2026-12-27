@@ -9,7 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"integration"))
 import gisel
-from region_fixtures import check_slice
+import region_fixtures as fx
 import mir
 
 
@@ -118,7 +118,7 @@ RET_ReallyLR implicit $x0""".splitlines()
         with tempfile.TemporaryDirectory() as tmp:
             cache = {}
             for layout in ("e-p270:32:32", "e-p0:64:64:64:64"):
-                result = check_slice(Path(tmp), gisel.compare(left, right, None, cache, False, layout))
+                result = fx.check_slice(Path(tmp), gisel.compare(left, right, None, cache, False, layout))
                 self.assertEqual(result["status"], "PROVED", result)
                 for direction in ("forward", "reverse"):
                     self.assertEqual(result[direction]["replay"], "ACCEPTED")
@@ -179,6 +179,46 @@ RET_ReallyLR implicit $x0""".splitlines()
             bad = BODY.replace(field + ": false", field + ": true")
             self.assertIsNone(gisel.functions(bad, "legalizer")["f"])
         self.assertIsNone(gisel.functions(BODY, "reg-bank-select")["f"])
+
+    def test_debug_frames_after_embedded_ir(self):
+        module = "--- |\n  define void @g() { unreachable }\n...\n"
+        start = "# Machine code for function g: IsSSA\nbb.0:\n  S_ENDPGM 0\n"
+        end = "# End machine code for function g.\n"
+        frame = start + end
+        self.assertEqual(gisel.dump_functions(module + frame), {"g": (["S_ENDPGM 0"], 0)})
+        interrupted = start + "# *** IR Dump After Legalizer (legalizer) ***:\n  $vgpr0 = COPY %0(i32)\n" + end
+        misplaced = frame.replace("bb.0:", "  S_CMP_EQ_U32 0, 0, implicit-def $scc\nbb.0:")
+        for text in (start, end, end + start, start + frame + end, frame + frame, BODY + frame, frame + BODY,
+                     interrupted, misplaced):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "ambiguous machine dump"):
+                gisel.dump_functions(module + text)
+
+    @fx.real_library_check
+    def test_conflicting_debug_snapshots(self):
+        import region_capture
+        import region_replay
+
+        fixture = ROOT / "tests/gmir/fixtures/pr-241191"
+        module = (fixture / "module.mir").read_text()
+        log = (fixture / "parent.log").read_text()
+        pair = region_capture.instances(region_capture.frames(log))[0]
+        self.assertEqual(pair["function"], "shl_and_positive_control")
+        after = pair["after"]
+        self.assertEqual(after.count("G_CONSTANT i32 4"), 1)
+        changed = after.replace("G_CONSTANT i32 4", "G_CONSTANT i32 3")
+        first = after.replace("# End machine", " # End machine")
+        second = changed.replace("# Machine", " # Machine")
+        conflict = module + first + second
+        with self.assertRaisesRegex(ValueError, "ambiguous machine dump"):
+            gisel.dump_functions(conflict)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshots = {"base.before": dict(sha256=region_capture.store(tmp, (module + pair["before"]).encode())),
+                         "base.after": dict(sha256=region_capture.store(tmp, conflict.encode()))}
+            capture = dict(captureCompiler=None, snapshots=snapshots)
+            ident = dict(function=pair["function"], comparison="base.after_refines_base.before")
+            with self.assertRaisesRegex(region_replay.BindingError, r"graph\.new\.json: ambiguous machine dump"):
+                region_replay.Adapter().rebuild(tmp, capture, ident, "new")
 
     def test_pr(self):
         pr = dict(head=dict(sha="a"*40), base=dict(sha="b"*40), changed_files=2)

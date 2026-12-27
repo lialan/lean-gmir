@@ -290,7 +290,7 @@ class Cut(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, no_trials(), ExitStack() as stack:
             root = Path(tmp)
-            args = Namespace(command="verify", pr=["1"], base_llc=None, head_llc=None,
+            args = Namespace(command="verify", pr=["1"], pr_tools=None, base_llc=None, head_llc=None,
                              equiv=False, explain=False, output=root / "slices")
             stack.enter_context(patch.object(live_pr, "fetch_lock", nullcontext))
             stack.enter_context(patch.object(live_pr, "current_main", return_value=PR["base"]["sha"]))
@@ -308,7 +308,7 @@ class Cut(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, no_trials():
             root = Path(tmp)
-            args = Namespace(command="verify", pr=["1"], base_llc=root / "base", head_llc=root / "head",
+            args = Namespace(command="verify", pr=["1"], pr_tools=None, base_llc=root / "base", head_llc=root / "head",
                              equiv=False, explain=False, output=root / "review")
             for file, lines in zip((args.base_llc, args.head_llc), fx.pairs()["two_adjacent"], strict=True):
                 mir = fx.module({"f": lines}).replace("legalized:       true", "legalized:       false")

@@ -755,12 +755,17 @@ def read_functions(text):
 
     Callers share the result and do not change it.
     """
+    names = analysis.snapshot_frames(text)
     found = {}
-    analysis.read_dump(text, found)
+    analysis.read_dump(text, found, snapshot=names)
+    if names and list(found) != names:
+        raise Invalid("inconsistent machine dump")
     for f in found.values():
-        for x in (f, *f.get("later", [])):
-            if "properties" in x:
-                analysis.index_cfg(x)
+        # Analysis logs may retain several passes. A snapshot must identify one body.
+        if "later" in f:
+            raise Invalid("ambiguous machine dump")
+        if "properties" in f:
+            analysis.index_cfg(f)
     return found
 
 

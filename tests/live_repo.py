@@ -4,7 +4,7 @@ import os
 import subprocess
 
 
-def verify(binary, root, changes, *, initial=None, main=None, conflict=False):
+def verify(binary, root, changes, *, initial=None, main=None, conflict=False, tools=None):
     repo = root/"upstream"
     repo.mkdir()
 
@@ -45,7 +45,12 @@ def verify(binary, root, changes, *, initial=None, main=None, conflict=False):
                XDG_CACHE_HOME=str(root), GIT_CONFIG_COUNT="1",
                GIT_CONFIG_KEY_0=f"url.{repo.as_uri()}.insteadOf",
                GIT_CONFIG_VALUE_0="https://github.com/llvm/llvm-project.git")
-    process = subprocess.run([binary, "verify", "--pr", *numbers], env=env, stdout=subprocess.PIPE)
+    command = [binary, "verify", "--pr", *numbers]
+    if tools is not None:
+        manifest = root/"tools.json"
+        manifest.write_text(json.dumps(tools))
+        command.extend(["--pr-tools", manifest])
+    process = subprocess.run(command, env=env, stdout=subprocess.PIPE)
     if process.returncode != int(conflict):
         raise AssertionError((process.returncode, process.stdout))
     result = json.loads(process.stdout)

@@ -6,10 +6,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from textwrap import indent
 import unittest
 
 import region_fixtures as fx
+import gisel
 import proof
+import region_capture
 import region_replay
 from region_core import profiles, schema
 from region_core.canon import digest, RegionError
@@ -168,6 +171,111 @@ class Profiles(unittest.TestCase):
         for key in ("entryPolicy", "semanticProfile", "registerMapping", "memoryModel", "observationPolicy"):
             with self.assertRaisesRegex(RegionError, key):
                 schema.check(dict(contract, **{key: "unreviewed"}), "ComparisonContract/v3")
+
+    def check_ambiguous_dump(self, before, conflict, *names):
+        with self.assertRaisesRegex(ValueError, "ambiguous machine dump"):
+            gisel.dump_functions(conflict)
+        for text in (before, conflict):
+            region_capture.store(self.root, text.encode())
+        for name in names:
+            case = case_of([before, conflict], name)
+            self.assertEqual((case.problem, case.reason), ("INVALID_INPUT", "ambiguous machine dump"))
+            with self.assertRaisesRegex(region_replay.BindingError, r"graph\.new\.json: ambiguous machine dump"):
+                region_replay.Adapter().rebuild(self.root, case.capture, case.identity, "new")
+
+    def test_implicit_yaml_in_swapped_debug_frames(self):
+        before = fx.module(dict(f=[*fx.block("%r = G_SUB %x, %y", "%r"), RETURN],
+                                g=[*fx.block("%r = G_SUB %y, %x", "%r"), RETURN]))
+        module, f, g = before.split("---\n")
+
+        def frame(name, doc):
+            return (f"# Machine code for function {name}: IsSSA, TracksLiveness\n"
+                    + indent(doc.removesuffix("...\n"), "  ")
+                    + f"# End machine code for function {name}.\n...\n")
+
+        # LLVM binds each unchanged body by its YAML name even without a document start.
+        after = module + frame("g", f) + frame("f", g)
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        left.write_text(before)
+        right.write_text(after)
+        self.verify_mir(left, right)
+        self.check_ambiguous_dump(before, after, "f", "g")
+
+    def test_yaml_inside_debug_frame(self):
+        before, after = pair()
+        first = after.replace("---\n", "---\n# Machine code for function f: IsSSA\n").removesuffix("...\n")
+        second = "--- # second\n" + indent(before.split("---\n")[1].removesuffix("...\n"), "  ")
+        end = "# End machine code for function f.\n"
+        # The first document computes y - x. The second defines f again as x - y.
+        for conflict in (first + "...\n" + second + "...\n" + end,
+                         first + second + end,
+                         first + end + "...\n" + second + "...\n"):
+            with self.subTest(conflict=conflict):
+                self.check_ambiguous_dump(before, conflict, "f")
+
+    def test_debug_frame_in_ir_comment_has_no_machine_function(self):
+        before, after = pair()
+        module = after.split("...\n")[0]
+        body = after[after.index("  bb.0:"):].removesuffix("...\n")
+        commented = (module + "  /*\n  # Machine code for function f: IsSSA, TracksLiveness\n"
+                     + body + "  # End machine code for function f.\n  */\n...\n")
+        path = self.root / "comment.mir"
+        path.write_text(commented)
+        self.verify_mir(path)
+        self.assertEqual(gisel.dump_functions(commented), {})
+        region_capture.store(self.root, commented.encode())
+        case = case_of([before, commented])
+        self.assertEqual((case.problem, case.reason), ("UNSUPPORTED", "function missing from snapshot: f"))
+        with self.assertRaisesRegex(region_replay.BindingError, "function missing from snapshot: f"):
+            region_replay.Adapter().rebuild(self.root, case.capture, case.identity, "new")
+
+    def test_footer_in_ir_comment_preserves_refutation(self):
+        before, after = pair()
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        left.write_text(before)
+        right.write_text(after.replace("...\n", "  /*\n  # End machine code for function f.\n  */\n...\n", 1))
+        self.verify_mir(left, right)
+        out, row, _ = self.compare("footer", "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
+        self.claim(out, row, "REFUTED")
+
+    def test_new_pm_incomplete_footer(self):
+        old, new = fx.pairs()["two_adjacent"]
+        before, after = (fx.module(dict(f=lines)) for lines in (old, new))
+        module = after.split("---\n")[0]
+        body = after[after.index("  bb.0:"):].removesuffix("...\n")
+        start = ("; *** IR Dump After Legalizer on f ***\n"
+                 "# Machine code for function f: IsSSA, TracksLiveness\n")
+        end = "# End machine code for function f.\n"
+        frame = module + start + body
+        self.assertEqual(gisel.dump_functions(frame + end), {"f": (new, 0)})
+        # Stopping at the first marker would hide the overwrite of the result.
+        conflict = frame + end.replace(".\n", "\n") + "  $vgpr0 = COPY %0(i32)\n" + end
+        self.check_ambiguous_dump(before, conflict, "f")
+
+    def test_footer_in_yaml_header_preserves_refutation(self):
+        before, after = pair()
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        left.write_text(before)
+        # A pass marker in the header must not redirect the body to a different function.
+        commented = after.replace("name:", "# End machine code for function f.\nname:")
+        notes = ("# End machine code for function f.\n"
+                 "# *** IR Dump After Legalizer (legalizer) ***:\n"
+                 "# Machine code for function g: IsSSA, TracksLiveness\n")
+        footer = "# End machine code for function f.\n"
+        commented = commented.replace("body:", notes + "body:").replace("...\n", "...\n" + footer, 1)
+        right.write_text(footer + commented.removesuffix("...\n") + footer + "...\n" + footer)
+        self.verify_mir(left, right)
+        out, row, _ = self.compare("header", "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
+        self.claim(out, row, "REFUTED")
+
+    def test_machine_codegen_comment(self):
+        before, after = pair()
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        left.write_text(before)
+        right.write_text(after.replace("---\n", "---\n# End machine codegen notes\n"))
+        self.verify_mir(left, right)
+        out, row, _ = self.compare("comment", "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
+        self.claim(out, row, "REFUTED")
 
     def test_invalid_stages(self):
         before, after = pair()

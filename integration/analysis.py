@@ -6,7 +6,7 @@ from pathlib import Path
 from mir import (ASSERTIONS, REGISTER, TYPE, Invalid, Unsupported, assertion_size, literal,
                  compatible, element, expect, parse_text, printer_fields, printer_guards,
                  read_rewrite, shape)
-from target import YAML_START, yaml_breaks
+from target import DOCUMENT, YAML_START, yaml_breaks
 
 
 # The dump may describe types outside the standalone proof profile.
@@ -132,6 +132,12 @@ def arguments(text):
         yield text[start:].strip()
 
 
+FRAME_OBJECT = re.compile(r"fi#(-?\d+): (?:id=(\d+) )?(dead|size=\d+|variable sized)"
+                          r"(?:, align=(\d+))?(?:, fixed)?(?:, at location \[SP([+-]\d+)?\])?")
+JUMP_TABLE = re.compile(r"(%jump-table\.\d+):((?: %bb\.\d+)*)")
+POOL_ENTRY = re.compile(r"cp#(\d+): (.*), align=(\d+)")
+
+
 def index_preamble(function):
     """Link the human-readable tables to the operand IDs printed by LLVM."""
     group = function.get("preamble", {})
@@ -141,8 +147,7 @@ def index_preamble(function):
             function[point + "Points"] = group[title]
     frames = {}
     for line in group.get("Frame Objects", []):
-        m = re.fullmatch(r"fi#(-?\d+): (?:id=(\d+) )?(dead|size=\d+|variable sized)"
-                         r"(?:, align=(\d+))?(?:, fixed)?(?:, at location \[SP([+-]\d+)?\])?", line)
+        m = FRAME_OBJECT.fullmatch(line)
         if not m:
             continue
         index = int(m[1])
@@ -164,10 +169,10 @@ def index_preamble(function):
             (f"%fixed-stack.{i-first}" if i < 0 else f"%stack.{i}"): frame
             for i, frame in frames.items()}
     for line in group.get("Jump Tables", []):
-        if m := re.fullmatch(r"(%jump-table\.\d+):((?: %bb\.\d+)*)", line):
+        if m := JUMP_TABLE.fullmatch(line):
             function.setdefault("jumpTables", {})[m[1]] = m[2].split()
     for line in group.get("Constant Pool", []):
-        if m := re.fullmatch(r"cp#(\d+): (.*), align=(\d+)", line):
+        if m := POOL_ENTRY.fullmatch(line):
             function.setdefault("constantPool", {})["%const." + m[1]] = dict(value=m[2], align=int(m[3]))
     for live in function.get("Function Live Ins", []):
         if " in " in live:
@@ -551,6 +556,77 @@ def function_name(name, mode):
     return name
 
 
+MACHINE_HEADER = re.compile(r"# Machine code for function (.*):(?: (.*))?")
+MACHINE_END = re.compile(r"# End machine code for function (.*)\.")
+LIVE_IN = r"\$[\w.]+(?: in %\w+)?"
+PREAMBLE = re.compile(r"Frame Objects:|save/restore points:|(?:save|restore) points(?::| are empty)"
+                      r"|%bb\.\d+|Jump Tables:|Constant Pool:"
+                      rf"|Function Live Ins: {LIVE_IN}(?:, {LIVE_IN})*")
+
+
+def machine_lines(text):
+    """Keep the IR for target and metadata lookup, but never parse its contents as machine code."""
+    embedded = False
+    for raw in text.removeprefix("\ufeff").split("\n"):
+        if embedded and (not raw.strip() or raw.startswith(" ")):
+            continue
+        marker = DOCUMENT.fullmatch(raw) if raw.startswith(("---", "...")) else None
+        embedded = bool(marker and marker[2])
+        yield raw
+
+
+def snapshot_frames(text):
+    """A snapshot may have one IR module followed by complete, unique debug frames."""
+    if "# Machine code for function " not in text and "# End machine code for function " not in text:
+        return []
+    text = yaml_breaks(text)
+    if any(re.match(r" *(?:name|body)\s*:", raw) for raw in machine_lines(text)):
+        # A YAML comment can look exactly like a frame delimiter, even
+        # between documents. Require the whole stream to be MIR in this case.
+        from gisel import mir_documents
+        try:
+            docs = list(mir_documents(enumerate(text.split("\n"), 1)))
+        except ValueError as error:
+            raise Invalid("ambiguous machine dump") from error
+        expect(docs and not any(line.lstrip().startswith("#") for doc in docs for _, line in doc.body or ()),
+               "ambiguous machine dump")
+        return []
+    names = []
+    current = None
+    outside = []
+    for raw in machine_lines(text):
+        line = raw.strip()
+        if header := MACHINE_HEADER.fullmatch(line):
+            expect(current is None and header[1], "ambiguous machine dump")
+            current = header[1]
+            names.append(current)
+            preamble = True
+        elif end := MACHINE_END.fullmatch(line):
+            expect(current == end[1], "ambiguous machine dump")
+            current = None
+        elif current is None:
+            if line and not line.startswith(("#", ";", "*** IR Dump ")):
+                outside.append((len(names), raw))
+        else:
+            expect(not line.startswith("# End machine code for function "), "ambiguous machine dump")
+            # A pass switch or YAML property can end the body early in read_dump.
+            expect(not re.match(r"(?:[#;] )?\*\*\* IR Dump |(?:name|body)\s*:|---|\.\.\.", line),
+                   "ambiguous machine dump")
+            if preamble and line and not line.startswith(("#", ";")):
+                preamble = not re.match(r"(?:(?:\d+[Berd]|invalid)\t\s*)?bb\.\d+[^:]*:", line)
+                if preamble:
+                    expect(any(p.fullmatch(line) for p in (PREAMBLE, FRAME_OBJECT, JUMP_TABLE, POOL_ENTRY)),
+                           "ambiguous machine dump")
+    expect(current is None and len(set(names)) == len(names), "ambiguous machine dump")
+    if names and outside:
+        # Never mix a machine mapping (including an implicit one) with debug frames.
+        expect(len(outside) == 2 and all(not count for count, _ in outside), "ambiguous machine dump")
+        start, end = (DOCUMENT.fullmatch(raw) for _, raw in outside)
+        expect(start and start[1] == "---" and start[2] and end and end[1] == "..." and not end[2],
+               "ambiguous machine dump")
+    return names
+
+
 # A new-PM printer's report is between its Before and After snapshots.
 # Either snapshot can be suppressed. Never attach facts to a different pass.
 PASS_DUMP = re.compile(r"^; \*\*\* IR Dump (Before|After) (\S+) on ([^\n]*) \*\*\*\n"
@@ -595,11 +671,13 @@ def read_pass_dumps(text, functions, pass_name):
                "unmatched machine dump or printer report")
 
 
-def read_dump(text, functions, *, pass_name=None):
+def read_dump(text, functions, *, pass_name=None, snapshot=None):
     if "\r" in text:
         expect(YAML_START.match(text), "unexpected carriage return in machine dump")
         text = yaml_breaks(text)
-    if PASS_DUMP.search(text):
+    # A snapshot already has validated frame boundaries. Only analysis logs
+    # need the separate pass splitter to attach adjacent printer reports.
+    if snapshot is None and PASS_DUMP.search(text):
         return read_pass_dumps(text, functions, pass_name)
     # -print-after-all interleaves IR and MachineFunction dumps. A metadata
     # number in an earlier IR snapshot cannot identify a later MIR range.
@@ -617,7 +695,11 @@ def read_dump(text, functions, *, pass_name=None):
     indent = 0
     # Use the same line boundary as region_capture.frames. Check the full
     # header before stripping whitespace can hide a control character.
-    for raw in text.split("\n"):
+    for raw in machine_lines(text):
+        # An empty frame list identifies YAML. Only debug dumps and
+        # analysis logs use hash comments as pass or function delimiters.
+        if snapshot == [] and raw.lstrip().startswith("#"):
+            continue
         if raw.lstrip().startswith("# Machine code for function "):
             expect(raw.isprintable(), "invalid machine function header")
         raw = raw.rstrip()
@@ -647,7 +729,7 @@ def read_dump(text, functions, *, pass_name=None):
         if mode == "body" and isinstance(function["properties"], dict) and re.match(
                 r"[\w-]+\s*:", raw):
             mode = "header"
-        human = re.fullmatch(r"# Machine code for function (.*):(?: (.*))?", line)
+        human = MACHINE_HEADER.fullmatch(line)
         yaml = re.fullmatch(r"name\s*:\s+(.+)", raw) if mode != "ir" else None
         if human or yaml:
             name = (human or yaml)[1]
@@ -681,7 +763,7 @@ def read_dump(text, functions, *, pass_name=None):
                     yaml_functions.append(function)
                     function["properties"] = pending
                     pending = {}
-        elif raw in ("...", "---") or line.startswith("# End machine code"):
+        elif raw in ("...", "---") or MACHINE_END.fullmatch(line):
             expect(not pending, "missing machine function name")
             mode = "pending" if raw == "---" else None
             indent = 0
