@@ -41,8 +41,8 @@ public:
   size_t locateMismatch(StringRef Expected, StringRef Actual,
                         StringRef ActualKey);
   static void locateValue(const A &Path, const V *Expected, const V *Actual);
-  static void checkDigest(StringRef Expected, const V &Endpoint,
-                          const A *Edits = nullptr);
+  static void checkDigest(StringRef Expected, const V &Endpoint, const A *Edits,
+                          bool Rebuilt);
   static void locateJSON(StringRef Input, size_t Offset);
   static void locateEdit(unsigned Index, const V &Edit);
   static void clearEdit();

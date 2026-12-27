@@ -152,7 +152,11 @@ delta and `actualByte` from the value at the edit path. Either can be
 When the value at this path still matches the old file, `oldOffset`,
 `oldLine` and `oldColumn` locate the difference in `oldFile`. These
 coordinates are omitted if a prior edit has already changed that value.
-Digest failures report both digests.
+Digest failures report both digests. For an old file digest mismatch,
+the checker compares recorded replacement and deletion values with
+the supplied input before applying any edits. It identifies the first
+conflict at an existing path. If only unedited bytes changed, the delta
+cannot locate them and the diagnostic omits the edit index.
 If reconstruction fails its digest check, `check-mir` consults the
 independent file for diagnostics only. When that file matches the expected
 digest, the checker reports the first differing path in edit order and

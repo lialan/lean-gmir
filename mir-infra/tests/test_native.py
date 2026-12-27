@@ -1987,6 +1987,37 @@ body: |
                 self.assertEqual((error["oldLine"], error["oldColumn"]), (line, column))
                 self.assertEqual(old.read_bytes()[error["oldOffset"]:][:3], b"old")
 
+    def test_mir_file_old_digest(self):
+        old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
+        text = fixture(OLD).replace("\n", "\r\n")
+        for drop in (False, True):
+            old.write_bytes(text.encode())
+            new.write_bytes((text.split("---\r\nname:")[0] if drop else
+                             text.replace("G_ADD", "G_SUB", 1)).encode())
+            data = run("mir", "diff-mir", old, new)
+            delta.write_bytes(data)
+            old.write_bytes(text.replace("G_ADD", "G_AND", 1).encode())
+            new.unlink()
+            error = self.diagnostic("mir-check", "check-mir", old, delta, new)
+            self.assertEqual(error["reason"], "old digest")
+            self.assertEqual(error["op"], "drop" if drop else "replace")
+            self.assertEqual(error.get("valuePath", error["path"]), ["functions", "test", "body", 5])
+            self.assertEqual(error["oldOffset"], old.read_bytes().index(b"ND"))
+            self.assertEqual((error["expectedByte"], error["actualByte"]), (ord("D"), ord("N")))
+            self.assertNotIn("newFileError", error)
+
+        # Neither the missing path nor an untouched IR line gives us a
+        # conflicting old value. Malformed edits must not mask the digest.
+        old.write_bytes(text.replace("aarch64", "x86_64").encode())
+        doc = json.loads(data)
+        for path in (["functions", "missing"], ["order", -1], ["functions", 0], None):
+            doc["edits"][0]["path"] = path
+            delta.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            error = self.diagnostic("mir-check", "apply-mir", old, delta)
+            self.assertEqual(error["reason"], "old digest")
+            self.assertNotIn("edit", error)
+            self.assertNotIn("oldOffset", error)
+
     def test_mir_file_dropped_function(self):
         old, new, delta = (self.root / n for n in ("old.mir", "new.mir", "delta"))
         old.write_text(fixture(OLD))

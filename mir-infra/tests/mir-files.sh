@@ -146,6 +146,16 @@ check_pair() {
             [$d.expectedByte, $d.actualByte] == ("US" | explode)
           ' delta.json >/dev/null
           check_file_location old before.mir G_SREM SREM
+          # The same conflict in the input file must fail before application.
+          sed 's/G_SREM/G_UREM/' before.mir >wrong.mir
+          expect_diagnostic "$bin/mir-check" apply-mir wrong.mir delta.json
+          jq -e --slurpfile diag location '
+            $diag[0] as $d | .edits[$d.edit] as $e |
+            $d.reason == "old digest" and $d.expectedDigest == .before and
+            $d.path == $e.path and $d.path[1:3] == ["srem", "body"] and
+            [$d.expectedByte, $d.actualByte] == ("SU" | explode)
+          ' delta.json >/dev/null
+          check_file_location old wrong.mir G_UREM UREM
         fi ;;
       SPIRV/debug-info/debug-value-postlegalizer-order)
         "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir ;;

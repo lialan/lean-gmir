@@ -1,5 +1,6 @@
 #include "Diagnostic.h"
 #include "Infra.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include <algorithm>
@@ -62,16 +63,65 @@ void requireEqual(const V &Expected, const V &Actual, StringRef Reason) {
        });
 }
 
+// Application requires the parent of each edit. For an old digest failure
+// only inspect paths that still exist, without applying any edits.
+template <typename ValueT>
+static ValueT *lookup(ValueT &Root, ArrayRef<V> Path, bool Required) {
+  auto *Value = &Root;
+  for (const auto &Key : Path) {
+    if (auto Name = Key.getAsString()) {
+      auto *Object = Value->getAsObject();
+      Value = Object ? Object->get(*Name) : nullptr;
+      if (!Value) {
+        require(!Required, "missing parent");
+        return nullptr;
+      }
+      continue;
+    }
+    uint64_t Slot =
+        Required ? integer(Key) : Key.getAsUINT64().value_or(UINT64_MAX);
+    auto *Array = Value->getAsArray();
+    if (!Array || Slot >= Array->size()) {
+      require(!Required,
+              Array ? "parent index out of range" : "index on non-array");
+      return nullptr;
+    }
+    Value = &(*Array)[Slot];
+  }
+  return Value;
+}
+
 void Diagnostic::checkDigest(StringRef Expected, const V &Endpoint,
-                             const A *Edits) {
+                             const A *Edits, bool Rebuilt) {
   auto Actual = sha(bytes(Endpoint));
   if (Expected == Actual)
     return;
-  StringRef Reason = Edits ? "reconstruction digest" : "old digest";
+  StringRef Reason = Rebuilt ? "reconstruction digest" : "old digest";
   require(Current, Reason);
   auto &Record = Current->Fields;
   Record["expectedDigest"] = Expected.str();
   Record["actualDigest"] = Actual;
+  if (!Rebuilt) {
+    // Only a replace or drop records the old value. A different digest
+    // alone cannot identify changes outside those edits.
+    require(Current->OldMIR && Edits, Reason);
+    for (const auto &[Index, Edit] : llvm::enumerate(*Edits)) {
+      const auto *Op = Edit.getAsObject();
+      if (!Op ||
+          (Op->getString("op") != "replace" && Op->getString("op") != "drop"))
+        continue;
+      const auto *Path = Op->getArray("path");
+      const auto *Old = Op->get("old");
+      if (!Path || Path->empty() || !Old)
+        continue;
+      if (const auto *Value = lookup(Endpoint, *Path, /*Required=*/false)) {
+        locateEdit(Index, Edit);
+        requireEqual(*Old, *Value, Reason);
+        clearEdit();
+      }
+    }
+    require(false, Reason);
+  }
   // Only check-mir has an independent endpoint. Consult it after a failed
   // reconstruction, and only attribute differences if its digest agrees.
   auto File = Record.getString("newFile");
@@ -117,7 +167,8 @@ V applyDelta(const V &a, const V &deltaDoc) {
   require(deltaDoc.getAsObject(), "expected delta object");
   const O &Doc = *deltaDoc.getAsObject();
   require(str(Doc, "format") == "MachineDiff/v1", "unknown delta format");
-  Diagnostic::checkDigest(str(Doc, "before"), a);
+  Diagnostic::checkDigest(str(Doc, "before"), a, Doc.getArray("edits"),
+                          /*Rebuilt=*/false);
   const A &Edits = array(Doc, "edits");
   auto After = str(Doc, "after");
   require(Doc.size() == 4, "unexpected delta field");
@@ -128,20 +179,8 @@ V applyDelta(const V &a, const V &deltaDoc) {
     const O &Operation = *Edit.getAsObject();
     const A &Path = array(Operation, "path");
     require(!Path.empty(), "empty path");
-    V *Parent = &result;
-    for (unsigned I = 0; I + 1 < Path.size(); ++I) {
-      if (auto Name = Path[I].getAsString()) {
-        auto *Object = Parent->getAsObject();
-        Parent = Object ? Object->get(*Name) : nullptr;
-        require(Parent, "missing parent");
-      } else {
-        auto Slot = integer(Path[I]);
-        auto *Array = Parent->getAsArray();
-        require(Array, "index on non-array");
-        require(Slot < Array->size(), "parent index out of range");
-        Parent = &(*Array)[Slot];
-      }
-    }
+    V *Parent =
+        lookup(result, ArrayRef<V>(Path).drop_back(), /*Required=*/true);
     const V &Key = Path.back();
     auto Op = str(Operation, "op");
     require(Op == "insert" || Op == "drop" || Op == "replace",
@@ -179,7 +218,7 @@ V applyDelta(const V &a, const V &deltaDoc) {
     }
   }
   Diagnostic::clearEdit();
-  Diagnostic::checkDigest(After, result, &Edits);
+  Diagnostic::checkDigest(After, result, &Edits, /*Rebuilt=*/true);
   // The header and both digests have already been checked. Compare canonical
   // edit bytes to retain exact JSON number spellings and locate the first gap.
   auto Canonical = collectEdits(a, result);
