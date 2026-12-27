@@ -334,6 +334,67 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(task))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_terminal_stores(self):
+        def flat(address, value, volatile=False):
+            return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
+                    f"%2:_(i32) = G_CONSTANT i32 {address}",
+                    "%3:_(p0) = G_MERGE_VALUES %2(i32), %1(i32)",
+                    f"%4:_(i32) = G_CONSTANT i32 {value}",
+                    "G_STORE %4(i32), %3(p0) :: (" + ("volatile " if volatile else "") + "store (i32))",
+                    "SI_RETURN"]
+
+        def banked(op, pred="ne"):
+            return ["%0:sgpr(p1) = COPY $vgpr0_vgpr1", "%1:sgpr(i32) = COPY $sgpr0",
+                    "%2:sgpr(i32) = G_CONSTANT i32 1",
+                    f"%3:sreg_32(i32) = G_ICMP intpred({pred}), %1, %2",
+                    f"%4:sgpr(i32) = {op}",
+                    "G_STORE %4(i32), %0(p1) :: (store (i32), addrspace 1)", "S_ENDPGM 0"]
+
+        old = flat(4096, 1)
+        folded = [*old[:4], "%4:_(i32) = G_CONSTANT i32 2", "%5:_(i32) = G_CONSTANT i32 1",
+                  "%6:_(i32) = G_ASHR %4, %5(i32)", old[-2].replace("%4", "%6"), "SI_RETURN"]
+        pairs = {
+            "flat": (folded, old),
+            "address": (old, flat(4100, 1)),
+            "value": (old, flat(4096, 2)),
+            "volatile": (old, flat(4096, 1, True)),
+            "second": (old, [*old[:-1], *old[-2:]]),
+            "banked": (banked("G_AND %3, %2"), banked("COPY %3(i32)")),
+            "predicate": (banked("COPY %3(i32)"), banked("COPY %3(i32)", "eq")),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            run = gmir("diff", root / "before.mir", root / "after.mir",
+                       "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            for name, space in (("flat", 0), ("banked", 1)):
+                row = rows[name]
+                self.assertEqual(row["status"], "PROVED", row)
+                self.assertEqual(row["reverse"]["status"], "PROVED")
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["memory"]["spaces"], [space])
+            for name, change in (("address", [1, 0]), ("value", [1, 2]), ("predicate", [0, 1])):
+                row = rows[name]
+                self.assertEqual(row["status"], "REFUTED", row)
+                self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
+                self.assertIn([[0, 4096], change], row["witness"][1])
+                self.assertIn([[0, 4096], change[::-1]], row["reverse"]["witness"][1])
+            self.assertIn([[0, 4100], [0, 1]], rows["address"]["witness"][1])
+            for name in ("volatile", "second"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{rows['flat']['index']}.json"
+            task = json.loads(binding.read_text())
+            task["effects"][1]["insts"][-1][4] = 0
+            binding.write_text(json.dumps(task))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_fixed_vector_lanes(self):
         reg = "$vgpr0_vgpr1"
         ty = "<2 x i32>"

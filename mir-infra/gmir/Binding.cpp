@@ -31,7 +31,7 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
-  bool Reads = false;
+  bool Reads = false, FinalStore = false;
   A LoadedWidths;
   StringRef ReturnOp;
   // A tuple is one atomic value only when no other view of any of
@@ -141,6 +141,9 @@ struct Scalar {
     for (auto &v : array(block, "live")) {
       auto &l = obj(v);
       auto reg = str(l, "reg");
+      // A repeated full live-in names exactly the same physical register.
+      if (gpu && str(l, "lanes") == "18446744073709551615" && live.count(reg))
+        continue;
       if (str(l, "lanes") != "18446744073709551615" || !live.insert(reg).second)
         return fail("live-in lanes");
       if (gpu) {
@@ -186,24 +189,33 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::set<unsigned> pointers;
+    std::set<unsigned> Flat, ScalarBooleans;
     std::map<unsigned, V> values;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
-      if (gpu && !choice && l == "p1" &&
-          StringRef(str(f, "layout")).contains("-p1:64:") &&
-          field(o, "class") == V(nullptr) && field(o, "bank") == V(nullptr)) {
+      bool IsFlat = FinalStore && l == "p0";
+      if (gpu && !choice && (l == "p1" || IsFlat) &&
+          StringRef(str(f, "layout")).contains(IsFlat ? "-p:64:" : "-p1:64:") &&
+          field(o, "class") == V(nullptr) &&
+          (field(o, "bank") == V(nullptr) ||
+           (FinalStore && o.getString("bank") == "SGPR"))) {
         auto r = num(o, "vreg");
         pointers.insert(r);
+        if (IsFlat)
+          Flat.insert(r);
         Shapes[r] = {1, 64};
         width[r] = 64;
         continue;
       }
       auto Shape = integerShape(l.value_or(""));
-      if (!Shape.Width || field(o, "class") != V(nullptr) ||
-          (field(o, "bank") != V(nullptr) &&
-           !(gpu &&
-             (o.getString("bank") == "SGPR" || o.getString("bank") == "VGPR"))))
+      if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
+          Shape.Width == 32 && field(o, "bank") == V(nullptr))
+        ScalarBooleans.insert(num(o, "vreg"));
+      else if (!Shape.Width || field(o, "class") != V(nullptr) ||
+               (field(o, "bank") != V(nullptr) &&
+                !(gpu && (o.getString("bank") == "SGPR" ||
+                          o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
         if (!gpu || choice || (memory && !Reads) || Division)
@@ -368,6 +380,8 @@ struct Scalar {
         continue;
       }
       if (Store) {
+        if (FinalStore && i + 2 != g.nodes.size())
+          return fail("multiple or nonterminal stores");
         if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
             !writes.empty() || array(mi, "memory").size() != 1)
           return fail("store role");
@@ -376,15 +390,31 @@ struct Scalar {
         unsigned align;
         if (!values.count(v) || !values.count(ptr) || !pointers.count(ptr) ||
             pointers.count(v) || width[v] % 8 || width[v] > 64 ||
-            num(m, "addressSpace") != 1 || num(m, "flags") != 2 ||
-            num(m, "success") || num(m, "failure") || !flag(m, "precise") ||
-            flag(m, "scalable") || field(m, "object") != V(nullptr) ||
-            str(m, "offset") != "0" ||
+            num(m, "addressSpace") != (Flat.count(ptr) ? 0u : 1u) ||
+            !StringRef(str(f, "layout")).starts_with("e-") ||
+            integerShape(m.getString("llt").value_or("")).Width != width[v] ||
+            integerShape(m.getString("llt").value_or("")).Count != 1 ||
+            num(m, "flags") != 2 || num(m, "success") || num(m, "failure") ||
+            !flag(m, "precise") || flag(m, "scalable") ||
+            field(m, "object") != V(nullptr) || str(m, "offset") != "0" ||
             str(m, "bytes") != std::to_string(width[v] / 8) ||
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
           return fail("unsupported store");
+        if (FinalStore) {
+          results.push_back(values.at(ptr));
+          results.push_back(values.at(v));
+        }
         source.push_back(A{i, "store", v, ptr});
+        continue;
+      }
+      if (FinalStore && last) {
+        if (results.size() != 2 || !writes.empty() ||
+            (end ? a.size() != 1 || obj(a[0]).getString("imm") != "0"
+                 : n.op != ReturnOp || !a.empty()))
+          return fail("store exit");
+        ret = "memory";
+        source.push_back(A{i, "exit", ret});
         continue;
       }
       if (end) {
@@ -461,9 +491,10 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
-        if (split || merge || end)
+        if (split || merge != bool(Flat.count(d)) || end ||
+            (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
-        if (pointers.count(d) &&
+        if (!merge && pointers.count(d) &&
             (n.op != "COPY" || !x.get("phys") || !pairReg(str(x, "phys"))))
           return fail("pointer producer");
         for (unsigned k = 1; k < a.size(); ++k)
@@ -607,7 +638,8 @@ struct Scalar {
             a.size() != (compare || select || funnel || extract || Median ? 4
                          : trunc || ext || copy                           ? 2
                                                 : 3) ||
-            (compare && w != 1))
+            (compare && w != 1 &&
+             (!ScalarBooleans.count(d) || num(mi, "flags"))))
           return fail("unsupported " + n.op);
         if (Count > 1 && (extract || Median || isAssertion(n.op) ||
                           n.op == "G_PEXT" || n.op == "G_PDEP"))
@@ -654,6 +686,12 @@ struct Scalar {
               size[2].getAsString()->getAsInteger(16, count) || !count ||
               start >= w || count > w - start)
             return fail("bitfield range");
+        }
+        // SI's scalar boolean contents are ZeroOrOneBooleanContent.
+        if (compare && w == 32) {
+          auto Bit = appendScalar(nodes, op, A{1}, args);
+          op = "G_ZEXT";
+          args = A{std::move(Bit)};
         }
         if (Div)
           recordDivision(old, n.op, w, args);
@@ -745,11 +783,19 @@ V bindGMIR(const Pair &p, const O &analysis) {
         s.choice |= (wave32 && n.op == "G_IMPLICIT_DEF") ||
                     n.op == "G_ANYEXT" || n.op == "G_FREEZE";
         s.Reads |= isPlainLoad(n.op);
-        s.memory |= wave32 && n.op == "G_STORE";
+        s.memory |= n.op == "G_STORE";
       }
   for (auto *G : {&old, &now})
     for (auto &N : G->nodes)
       s.Division |= isDivision(N.op);
+  auto EndsWithStore = [](const Graph &G) {
+    return G.nodes.size() >= 2 && G.nodes[G.nodes.size() - 2].op == "G_STORE" &&
+           (G.nodes.back().op == "SI_RETURN" ||
+            G.nodes.back().op == "S_ENDPGM");
+  };
+  s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
+  if (s.memory && !wave32 && !s.FinalStore)
+    return gap("unsupported store profile");
   if (s.Reads && s.memory)
     return gap("mixed reads and writes");
   s.memory |= s.Reads;
@@ -790,7 +836,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
   if (s.choice || s.memory) {
-    if ((s.memory && !s.Reads && (x.size() != 1 || left != "VGPR0")) ||
+    if ((s.memory && !s.Reads && !s.FinalStore &&
+         (x.size() != 1 || left != "VGPR0")) ||
         inputs.size() > 4 || old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("effect profile");
     A streams{program(old, s.ports, left), program(now, s.ports, right)};
@@ -798,7 +845,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
                                  s.nodes, left);
     if (!binding.getAsObject())
       return gap("unresolved effect");
-    if (s.Reads) {
+    if (s.Reads || s.FinalStore) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
         Widths.push_back(W);
@@ -808,7 +855,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
       if (Widths.size() > 16 || x.size() > 64 ||
           array(obj(Dag), "nodes").size() > 64 ||
           referencedInputs(obj(Dag)).size() > 4)
-        return gap("load rule budget");
+        return gap("memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
       (*binding.getAsObject())["regions"] = A{};
       return binding;

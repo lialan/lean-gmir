@@ -13,7 +13,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   for (auto &v : array(g.facts, "vregs")) {
     auto &o = obj(v);
     auto Type = str(o, "llt");
-    auto Shape = Type == "p1" ? IntegerShape{1, 64} : integerShape(Type);
+    auto Shape = (Type == "p1" || Type == "p0") ? IntegerShape{1, 64}
+                                                : integerShape(Type);
     require(Shape.Width, "register width");
     Shapes.emplace(num(o, "vreg"), Shape);
     width.emplace(num(o, "vreg"), Shape.Width);
@@ -69,7 +70,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     if (g.nodes[i].op == "G_STORE") {
       unsigned v = num(d, "vreg"), p = num(obj(ops[1]), "vreg");
       insts.push_back(A{i, width.at(v), reg.at(v), "G_STORE", reg.at(p),
-                        str(obj(array(mi, "memory")[0]), "align")});
+                        str(obj(array(mi, "memory")[0]), "align"),
+                        num(obj(array(mi, "memory")[0]), "addressSpace")});
       continue;
     }
     if (g.nodes[i].op == "G_UNMERGE_VALUES") {
@@ -203,7 +205,21 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     else if (op == "G_UBFX" || op == "G_SBFX")
       for (unsigned k : {1u, 2u})
         args[k] = literals.at(integer(arr(args[k])[2]));
+    if (op == "G_ICMP" && w == 32) {
+      insts.push_back(A{i, 1, dst, scalarOp(g, i), std::move(args)});
+      reg.at(num(d, "vreg")) = insts.size();
+      insts.push_back(A{i, w, insts.size(), "G_ZEXT", A{V(A{"read", 1, dst})}});
+      continue;
+    }
     insts.push_back(A{i, w, dst, scalarOp(g, i), std::move(args)});
+  }
+  if (exit == "memory") {
+    require(observations.empty() && !insts.empty() &&
+                arr(insts.back())[3] == "G_STORE",
+            "missing terminal store");
+    return O{{"insts", std::move(insts)},
+             {"terminal", g.nodes.back().op},
+             {"observations", A{}}};
   }
   require(!observations.empty() && names == exit, "physical write mismatch");
   O result{{"insts", std::move(insts)},

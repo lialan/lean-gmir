@@ -269,42 +269,102 @@ theorem programVerified : beforeP.Refines contract afterP :=
       (MemorySim.pure (J':={}) (.det tailSim) (by decide +kernel))) (by decide +kernel)) (.nil 1))
 )";
 }
-void memoryProof(raw_ostream &s, const O &b) {
-  auto &streams = array(b, "effects");
-  for (unsigned k : {0u, 1u}) {
-    auto &p = obj(streams[k]);
-    s << "def " << (k ? "afterP" : "beforeP") << " : MemoryProgram := ⟨[⟨[";
-    unsigned i = 0;
-    for (auto &v : array(p, "insts")) {
-      if (i++)
-        s << ",\n";
-      auto &a = arr(v);
-      if (a[3] == "G_STORE") {
-        s << ".access {kind := .store, place := .space 1, aw := 64, addr := "
-          << a[4] << ", size := " << integer(a[1]) / 8
-          << ", align := " << *a[5].getAsString() << ", w := " << a[1]
-          << ", reg := " << a[2] << ", origin := " << a[0] << "}";
+} // namespace
+// The pure prefix must refine both the address and the stored value.
+// The final store still executes, even when the exit has no register slots.
+static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
+  const auto &Streams = array(Binding, "effects");
+  unsigned Kill = 0;
+  for (unsigned Side : {0u, 1u}) {
+    const auto &P = obj(Streams[Side]);
+    const auto &Code = array(P, "insts");
+    const auto &Store = arr(Code.back());
+    const auto *Name = Side ? "after" : "before";
+    S << "def " << Name << " : List Inst := [";
+    for (unsigned K = 0; K + 1 < Code.size(); ++K) {
+      if (K)
+        S << ",\n";
+      emitInstruction(S, arr(Code[K]));
+    }
+    Kill = std::max<unsigned>(Kill, Code.size() - 1);
+    S << "]\ndef " << Name
+      << "Store : MemoryEffect := {kind := .store, place := .space " << Store[6]
+      << ", aw := 64, addr := " << Store[4]
+      << ", size := " << integer(Store[1]) / 8
+      << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
+      << ", reg := " << Store[2] << ", origin := " << Store[0] << "}\ndef "
+      << Name << "P : MemoryProgram := ⟨[⟨(" << Name
+      << ".map ChoiceInst.det).map MemoryInst.pure ++ [.access " << Name
+      << "Store], .ret \"" << str(P, "terminal")
+      << "\" []⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  if (Negative)
+    return;
+  const auto &Dag = object(Binding, "dag");
+  S << "def contract : MemoryContract := ⟨[]⟩\ndef rewrite : Rule := gmir% r#\""
+    << V(O(Dag)) << "\"#\n";
+  emitValid(S, Dag);
+  S << "def ins : List (Nat × Nat × Nat) := [";
+  unsigned Slot = 0;
+  for (auto &W : array(Dag, "inputs")) {
+    if (Slot)
+      S << ",";
+    S << "(" << W << "," << first + Slot << "," << first + Slot << ")";
+    ++Slot;
+  }
+  S << "]\ndef outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
+       "afterStore.addr),"
+       "(beforeStore.w, beforeStore.reg, afterStore.reg)]\n"
+    << "def post : Rel := {kill := 2^" << Kill << " - 1, pairs := outs}\n"
+    << R"(theorem link : regionRule before after ins [] [] outs = rewrite := rfl
+theorem front : InstsSim {} before after post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((MemorySim.pure (J':={}) (.det front) (by decide +kernel)).append
+      (MemorySim.store (eo:=beforeStore) (en:=afterStore) (J':={}) (by decide +kernel)))
+      (by decide +kernel)) (.nil 1))
+)";
+}
+static void emitStorePrograms(raw_ostream &S, const O &B) {
+  for (unsigned Side : {0u, 1u}) {
+    auto &P = obj(array(B, "effects")[Side]);
+    S << "def " << (Side ? "afterP" : "beforeP") << " : MemoryProgram := ⟨[⟨[";
+    unsigned I = 0;
+    for (auto &Item : array(P, "insts")) {
+      if (I++)
+        S << ",\n";
+      auto &MI = arr(Item);
+      if (MI[3] == "G_STORE") {
+        S << ".access {kind := .store, place := .space 1, aw := 64, addr := "
+          << MI[4] << ", size := " << integer(MI[1]) / 8
+          << ", align := " << *MI[5].getAsString() << ", w := " << MI[1]
+          << ", reg := " << MI[2] << ", origin := " << MI[0] << "}";
       } else {
-        s << ".pure (.det ";
-        emitInstruction(s, a);
-        s << ")";
+        S << ".pure (.det ";
+        emitInstruction(S, MI);
+        S << ")";
       }
     }
-    s << "],.ret \"" << str(p, "terminal") << "\" [(" << num(p, "width") << ","
-      << num(p, "location") << ")]⟩],by decide +kernel,by decide +kernel⟩\n";
+    S << "],.ret \"" << str(P, "terminal") << "\" [(" << num(P, "width") << ","
+      << num(P, "location") << ")]⟩],by decide +kernel,by decide +kernel⟩\n";
   }
-  // The permission table is keyed by storage, not pointer space.
-  s << "def contract : MemoryContract := ⟨[]⟩\ndef witness : MemoryWitness := "
+}
+static void emitStoreWitness(raw_ostream &S, const O &Binding) {
+  // Flat pointers assembled from two input words need a zero high half.
+  bool Flat = array(object(Binding, "memory"), "spaces")[0] == 0;
+  S << "def contract : MemoryContract := ⟨[]⟩\ndef witness : MemoryWitness := "
        "⟨[";
-  unsigned i = 0;
-  for (auto &w : array(b, "widths")) {
-    if (i)
-      s << ",";
-    s << "(" << w << "," << first + i << ","
-      << (integer(w) == 64 ? 4096 : i + 1) << ")";
-    ++i;
+  unsigned Slot = 0;
+  for (auto &W : array(Binding, "widths")) {
+    if (Slot)
+      S << ",";
+    unsigned Value =
+        Flat ? (Slot ? 0 : 4096) : (integer(W) == 64 ? 4096 : Slot + 1);
+    S << "(" << W << "," << first + Slot << "," << Value << ")";
+    ++Slot;
   }
-  s << R"(],[(0,4096,8,2)],[],1,[[]],(List.range 8).map (fun i => (0,4096+i))⟩
+  S << R"(],[(0,4096,8,2)],[],1,[[]],(List.range 8).map (fun i => (0,4096+i))⟩
 theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
@@ -318,13 +378,21 @@ def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
 #eval IO.println ("WITNESS " ++ (Lean.toJson (witness.regs, probed)).compress)
 )";
 }
-} // namespace
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                 const A &origins, const A &nodes, StringRef Exit) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
-  for (auto k : {"terminal", "location", "width"})
-    if (field(l, k) != field(r, k))
+  unsigned Space = 1;
+  if (field(l, "terminal") != field(r, "terminal"))
+    return nullptr;
+  if (Exit == "memory") {
+    const auto &Old = arr(array(l, "insts").back());
+    const auto &New = arr(array(r, "insts").back());
+    if (Old[1] != New[1] || Old[6] != New[6])
       return nullptr;
+    Space = integer(Old[6]);
+  } else if (field(l, "location") != field(r, "location") ||
+             field(l, "width") != field(r, "width"))
+    return nullptr;
   if (l.get("observations") || r.get("observations"))
     if (!l.get("observations") || !r.get("observations") ||
         field(l, "observations") != field(r, "observations"))
@@ -345,15 +413,16 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     b["memory"] = O{{"model", "sequential"},
                     {"scope", "one-execution-context"},
                     {"interference", "no-other-agent"},
-                    {"spaces", A{1}}};
+                    {"spaces", A{Space}}};
   }
   b["effects"] = std::move(streams);
   return b;
 }
 std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
-  bool Reads = memory && b.getObject("dag");
-  if (!Reads && negative != memory)
+  bool FinalStore = memory && str(b, "exit") == "memory";
+  bool Reads = memory && !FinalStore && b.getObject("dag");
+  if (!Reads && !FinalStore && negative != memory)
     return {};
   std::string source;
   raw_string_ostream s(source);
@@ -362,9 +431,14 @@ std::string effectSource(const O &b, bool negative) {
        "linter.unusedSimpArgs false\n";
   if (Reads)
     emitReadProof(s, b, negative);
-  else if (memory)
-    memoryProof(s, b);
-  else
+  else if (memory) {
+    if (FinalStore)
+      emitFinalStore(s, b, negative);
+    else
+      emitStorePrograms(s, b);
+    if (negative)
+      emitStoreWitness(s, b);
+  } else
     choiceProof(s, b);
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
     << (negative ? "``returnsNormally" : "``verified") << R"(] do
