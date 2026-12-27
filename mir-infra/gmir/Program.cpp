@@ -1,5 +1,6 @@
 #include "Control.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineMemOperand.h"
 namespace mir {
 // A second lowering retains all instruction boundaries and physical writes.
 // Do not read the expression DAG here. Lean checks that executing this code
@@ -62,8 +63,11 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       unsigned Dst = num(d, "vreg"), Ptr = num(obj(ops[1]), "vreg");
       const auto &Mem = obj(array(mi, "memory")[0]);
       auto Type = integerShape(str(Mem, "llt"));
-      Loads.push_back(A{i, Addresses.at(Ptr), NextLoad, Type.Width, Type.Count,
-                        str(Mem, "align")});
+      A Load{i,          Addresses.at(Ptr), NextLoad,
+             Type.Width, Type.Count,        str(Mem, "align")};
+      if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
+        Load.push_back("volatile");
+      Loads.push_back(std::move(Load));
       reg.emplace(Dst, insts.size());
       const auto *Op = g.nodes[i].op == "G_LOAD"       ? "COPY"
                        : g.nodes[i].op == "G_SEXTLOAD" ? "G_SEXT"

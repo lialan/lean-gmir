@@ -81,11 +81,11 @@ class NativeBatch(unittest.TestCase):
         proved = """and_zero_forward chain_i16 chain_n10 chain_n100 chain_n10_i32 chain_n10_permuted
                     chain_n10_s32 chain_n10_shift20000 changed_48 count_mask diamond distinct_32 drop_nuw
                     drop_samesign dup_input nondeterministic_value reorder_first reorder_second same_256 suffix_mask swapped_outputs_same
-                    two_adjacent two_consumers_ok two_independent two_sequential virtual_output""".split()
+                    two_adjacent two_consumers_ok two_independent two_sequential virtual_output volatile_same""".split()
         refuted = """add_nuw add_samesign and_zero_exchanged chain_n100_mask14 count_mask_bad_backedge
                      diamond_swapped extra_store multi_result_wrong_slot same_name_different_source swapped_outputs_crossed
                      two_consumers_wrong""".split()
-        gaps = "irreducible_loop no_observation unknown_implicit_write volatile_op volatile_same".split()
+        gaps = "irreducible_loop no_observation unknown_implicit_write volatile_op".split()
         limits = ["changed_70", "seventeen_live_ins"]
         expected = {name: status for status, group in (("PROVED", proved), ("REFUTED", refuted),
                     ("UNSUPPORTED", gaps), ("UNKNOWN", limits)) for name in group}
@@ -104,6 +104,7 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(result["unchangedFunctions"], ["unchanged"])
             self.assertEqual(set(rows), set(corpus) - {"unchanged"})
             self.assertEqual(set(rows), set(expected))
+            self.assertEqual(rows["volatile_same"]["composition"], "volatile-read")
             store = rows["extra_store"]
             self.assertEqual(store["memory"]["model"], "sequential")
             self.assertEqual(store["ends"], {"old": "returns", "new": "returns"})
@@ -286,19 +287,26 @@ class NativeBatch(unittest.TestCase):
                 code.append("%2:_(i32) = G_SEXT_INREG %1, 8")
             return code + ["$vgpr2 = COPY " + ("%2" if extra else "%1") + "(i32)"]
 
-        def vector(extra):
-            code = [ptr, "%1:_(<2 x i8>) = G_LOAD %0(p1) :: (load (<2 x i8>), addrspace 1)",
+        def vector(extra, access="load"):
+            code = [ptr, f"%1:_(<2 x i8>) = G_LOAD %0(p1) :: ({access} (<2 x i8>), addrspace 1)",
                     "%2:_(<2 x i32>) = G_SEXT %1(<2 x i8>)"]
             if extra:
                 code.append("%3:_(<2 x i32>) = G_SEXT_INREG %2, 8")
             return code + ["$vgpr2_vgpr3 = COPY " + ("%3" if extra else "%2") + "(<2 x i32>)"]
 
         signed = scalar("G_SEXTLOAD")
+        volatile = scalar("G_SEXTLOAD", "volatile load (i8)")
+        twice = [*volatile[:-1], "%3:_(i32) = G_SEXTLOAD %0(p1) :: (volatile load (i8), addrspace 1)",
+                 volatile[-1]]
         pairs = {
             "redundant": (scalar("G_SEXTLOAD", extra=True), signed),
             "wrong_extension": (signed, scalar("G_ZEXTLOAD")),
             "two_lanes": (vector(True), vector(False)),
-            "volatile_read": (signed, scalar("G_SEXTLOAD", "volatile load (i8)")),
+            "volatile_read": (signed, volatile),
+            "volatile_vector": (vector(True, "volatile load"), vector(False, "volatile load")),
+            "volatile_wrong": (volatile, scalar("G_ZEXTLOAD", "volatile load (i8)")),
+            "volatile_twice": (twice, volatile),
+            "volatile_aligned": (volatile, scalar("G_SEXTLOAD", "volatile load (i8), align 4")),
             "wider_read": (signed, scalar("G_SEXTLOAD", "load (i16)")),
             "more_aligned": (signed, scalar("G_SEXTLOAD", "load (i8), align 4")),
         }
@@ -322,11 +330,29 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
             self.assertEqual(bad["witness"][1], [[4294967168], [128]])
             self.assertEqual(bad["reverse"]["witness"][1], [[128], [4294967168]])
-            for name in ("volatile_read", "wider_read", "more_aligned"):
+            event = rows["volatile_vector"]
+            self.assertEqual(event["status"], "PROVED", event)
+            self.assertEqual(event["reverse"]["status"], "PROVED")
+            self.assertEqual(event["memory"]["model"], "volatile-read")
+            self.assertEqual(event["scope"], "Function")
+            wrong = rows["volatile_wrong"]
+            self.assertEqual(wrong["status"], "REFUTED", wrong)
+            self.assertEqual(wrong["ends"], {"old": "returns", "new": "returns"})
+            self.assertEqual(wrong["witness"], [[[4096, [1, [8, 1]]], [128]], [[4294967168], [128]]])
+            self.assertEqual(wrong["reverse"]["witness"][1], [[128], [4294967168]])
+            for name in ("volatile_read", "volatile_twice", "volatile_aligned", "wider_read", "more_aligned"):
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            request = out / f"binding-{event['index']}.json"
+            original = request.read_bytes()
+            changed = json.loads(original)
+            for stream in changed["effects"]:
+                self.assertEqual(stream["loads"][0].pop(), "volatile")
+            request.write_text(json.dumps(changed))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+            request.write_bytes(original)
             binding = out / f"binding-{rows['two_lanes']['index']}.json"
             task = json.loads(binding.read_text())
             for stream in task["effects"]:

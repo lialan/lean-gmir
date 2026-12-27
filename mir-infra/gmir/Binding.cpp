@@ -2,6 +2,7 @@
 #include "Projection.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineMemOperand.h"
 #include <optional>
 namespace mir {
 // LLT is printed by LLVM in the capture. Preserve the view in both the
@@ -360,7 +361,11 @@ struct Scalar {
             Type.Count != Result.Count ||
             (n.op == "G_LOAD" ? Type.Width != Result.Width
                               : Type.Width >= Result.Width) ||
-            num(Mem, "addressSpace") != 1 || num(Mem, "flags") != 1 ||
+            num(Mem, "addressSpace") != 1 ||
+            (num(Mem, "flags") != MachineMemOperand::MOLoad &&
+             (FinalStore ||
+              num(Mem, "flags") != (MachineMemOperand::MOLoad |
+                                    MachineMemOperand::MOVolatile))) ||
             num(Mem, "success") || num(Mem, "failure") ||
             !flag(Mem, "precise") || flag(Mem, "scalable") ||
             !PlainObject(Mem) || str(Mem, "offset") != "0" ||
@@ -873,8 +878,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
           referencedInputs(obj(Dag)).size() > Limit)
         return gap("memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
-      (*binding.getAsObject())["regions"] = A{};
-      return binding;
+      if (s.FinalStore || s.Vector) {
+        (*binding.getAsObject())["regions"] = A{};
+        return binding;
+      }
     }
     auto records = projectRegions(old, now, analysis, s.origins, s.nodes, true);
     A slices;

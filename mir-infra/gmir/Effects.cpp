@@ -227,7 +227,7 @@ static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   const auto &Old = obj(Streams[0]);
   const auto &Widths = array(Binding, "widths");
-  S << "def contract : MemoryContract := ⟨[]⟩\n";
+  bool Volatile = str(object(Binding, "memory"), "model") == "volatile-read";
   S << "def obs : List (Nat × Nat) := [";
   if (auto *Obs = Old.getArray("observations")) {
     unsigned I = 0;
@@ -239,7 +239,10 @@ static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   } else
     S << "(" << num(Old, "width") << "," << num(Old, "location") << ")";
   S << "]\n";
-  emitReads(S, Old);
+  if (!Volatile) {
+    S << "def contract : MemoryContract := ⟨[]⟩\n";
+    emitReads(S, Old);
+  }
   unsigned Kill = 0;
   for (unsigned K : {0u, 1u}) {
     const auto &P = obj(Streams[K]);
@@ -252,10 +255,44 @@ static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
       emitInstruction(S, arr(MI));
     }
     Kill = std::max(Kill, I);
+    if (Volatile) {
+      const auto &Read = arr(array(P, "loads")[0]);
+      S << "]\ndef " << Name << "Read : VolatileRead := ⟨" << Read[1] << ","
+        << *Read[5].getAsString() << "," << Read[3] << "," << Read[4] << ","
+        << Read[2] << "⟩\ndef " << Name << "P : Program := ⟨[⟨" << Name
+        << ", .ret \"" << str(P, "terminal")
+        << "\" obs⟩], by decide +kernel⟩\n";
+      continue;
+    }
     S << "]\ndef " << Name << "P : MemoryProgram := ⟨[⟨reads ++ (" << Name
       << ".map ChoiceInst.det).map MemoryInst.pure, .ret \""
       << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  if (Volatile && Negative) {
+    S << R"(def input := entryRegs [(64, beforeRead.addr, 4096)]
+def response (_ : Nat) : Value beforeRead.width :=
+  .val (BitVec.ofNat _ (2^(beforeRead.width - 1)))
+def resumed := beforeRead.resume input response
+def ending := Ending.stop 1
+theorem returnsNormally : beforeP.endsAs resumed ending .returns = true ∧
+    afterP.endsAs resumed ending .returns = true := by decide +kernel
+theorem programVerified : ¬beforeRead.Refines afterRead beforeP afterP := by
+  intro h
+  exact Program.not_refinesOn_of_refutes (old:=beforeP) (new:=afterP)
+    (A:=fun s => s = resumed) (z:=resumed) (eo:=ending) (en:=ending)
+    rfl (by decide +kernel) ((h.2 input).2 response (by decide +kernel))
+def observed (p : Program) : List (Option Nat) :=
+  match p.fate resumed ending with
+  | some (.returns o) => o.values.map fun v => match v.value with
+    | .val bits => some bits.toNat
+    | .poison => none
+  | _ => []
+#eval IO.println ("WITNESS " ++ (Lean.toJson ((beforeRead.request input,
+  (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1)),
+  (observed beforeP, observed afterP))).compress)
+)";
+    return;
   }
   if (Negative) {
     S << "def witness : MemoryWitness := ⟨[";
@@ -287,7 +324,15 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 theorem link : regionRule before after ins [] [] outs = rewrite := rfl
 theorem tailSim : InstsSim {} before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
-theorem programVerified : beforeP.Refines contract afterP :=
+)";
+  if (Volatile) {
+    S << R"(theorem programVerified : beforeRead.Refines afterRead beforeP afterP :=
+  VolatileRead.same (Program.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk tailSim (by decide +kernel)) (.nil 1)))
+)";
+    return;
+  }
+  S << R"(theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
     (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
       (MemorySim.pure (J':={}) (.det tailSim) (by decide +kernel))) (by decide +kernel)) (.nil 1))
@@ -407,6 +452,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                 const A &origins, const A &nodes, StringRef Exit) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   unsigned Space = 1;
+  bool Volatile = false;
   if (field(l, "terminal") != field(r, "terminal"))
     return nullptr;
   if (Exit == "memory") {
@@ -430,10 +476,17 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       return nullptr;
     // The MIR instruction index is provenance only. Retain both indices in
     // the binding, and compare the complete ordered accesses modulo that index.
-    for (unsigned Index = 0; Index < Before.size(); ++Index)
-      if (ArrayRef<V>(arr(Before[Index])).drop_front() !=
+    for (unsigned Index = 0; Index < Before.size(); ++Index) {
+      const auto &Load = arr(Before[Index]);
+      if (ArrayRef<V>(Load).drop_front() !=
           ArrayRef<V>(arr(After[Index])).drop_front())
         return nullptr;
+      if (Load.back() == "volatile") {
+        if (Before.size() != 1 || Load[1].getAsArray() || Exit == "memory")
+          return nullptr;
+        Volatile = true;
+      }
+    }
   }
   O b{{"kind", choice ? "Choice" : "Memory"},
       {"direction", "new_refines_old"},
@@ -443,6 +496,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
   if (choice) {
     if (!cutChoice(b, streams, widths, origins, nodes))
       return nullptr;
+  } else if (Volatile) {
+    b["memory"] = O{{"model", "volatile-read"}, {"spaces", A{1}}};
   } else {
     b["memory"] = O{{"model", "sequential"},
                     {"scope", "one-execution-context"},

@@ -232,7 +232,10 @@ struct Session {
           row["composition"] = "block-lockstep";
           row["blocks"] = array(b, "blocks").size();
         } else if (kind == "Memory") {
-          row["composition"] = "sequential-memory";
+          row["composition"] =
+              str(object(b, "memory"), "model") == "volatile-read"
+                  ? "volatile-read"
+                  : "sequential-memory";
           row["memory"] = field(b, "memory");
           if (status == "REFUTED")
             row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
