@@ -82,6 +82,16 @@ V analyze(const Pair &p, const SearchOptions &options) {
       if (context.count(i) || used.count(j) ||
           !compatible(old.nodes[i], now.nodes[j]))
         return;
+      // A literal change belongs inside its consumer. Treating the
+      // consumer as context would create a false obligation to relate the
+      // two distinct literals in isolation and fragment the real rewrite.
+      auto &x = old.nodes[i], &y = now.nodes[j];
+      if (!x.phi && !x.defs.empty())
+        for (unsigned k = 0; k < x.inputs.size(); k++) {
+          auto u = x.inputs[k].def, v = y.inputs[k].def;
+          if (old.nodes[u].constant && now.nodes[v].constant && a[u] != b[v])
+            return;
+        }
       context.emplace(i, j);
       used.insert(j);
       queue.emplace_back(i, j);
@@ -152,6 +162,69 @@ V analyze(const Pair &p, const SearchOptions &options) {
           }
       }
     };
+    synchronize();
+    // Match repeated consumer chains only when the dataflow orders the
+    // occurrences. Each adjacent pair must be connected by a single
+    // variable path through the intervening arithmetic. An already
+    // matched, non-literal operand anchors each occurrence, and the last
+    // pair must be observed by a synchronized consumer. Never zip an
+    // unordered set of duplicate expressions by position alone.
+    auto chain = [](const Graph &g, unsigned first, unsigned end,
+                    unsigned operand) {
+      auto at = g.nodes[end].inputs[operand].def;
+      while (first < at && at < end) {
+        auto &n = g.nodes[at];
+        if (n.bb != g.nodes[first].bb || n.phi || n.uncertain ||
+            n.defs.size() != 1)
+          return false;
+        unsigned next = UINT32_MAX;
+        for (auto &use : n.inputs) {
+          if (g.nodes[use.def].constant)
+            continue;
+          if (next != UINT32_MAX || use.slot != 0 || use.def >= at)
+            return false;
+          next = use.def;
+        }
+        at = next;
+      }
+      return at == first;
+    };
+    for (auto &group : l) {
+      auto &is = group.second;
+      auto &js = r[group.first];
+      if (is.size() < 2 || js.size() != is.size() ||
+          !context.count(is.back()) || context.at(is.back()) != js.back())
+        continue;
+      auto valid = [&] {
+        for (unsigned idx = 0; idx < is.size(); ++idx) {
+          auto i = is[idx], j = js[idx];
+          auto &x = old.nodes[i], &y = now.nodes[j];
+          if ((context.count(i) ? context.at(i) != j : used.count(j)) ||
+              !compatible(x, y) || x.phi || x.inputs.size() != 2 ||
+              x.defs.size() != 1 || x.bb != old.nodes[is.front()].bb ||
+              y.bb != now.nodes[js.front()].bb)
+            return false;
+          bool found = false;
+          for (unsigned k = 0; k < 2; k++) {
+            auto &u = x.inputs[k], &v = y.inputs[k];
+            auto anchor = context.find(u.def);
+            if (anchor == context.end() || anchor->second != v.def ||
+                old.nodes[u.def].constant || u.slot != v.slot ||
+                x.inputs[1 - k].slot || y.inputs[1 - k].slot)
+              continue;
+            if (!idx || (chain(old, is[idx - 1], i, 1 - k) &&
+                         chain(now, js[idx - 1], j, 1 - k)))
+              found = true;
+          }
+          if (!found)
+            return false;
+        }
+        return true;
+      };
+      if (valid())
+        for (unsigned k = 0; k < is.size(); k++)
+          pair(is[k], js[k]);
+    }
     synchronize();
     // A repeated consumer shape may have become unique after the return
     // was aligned. Reconsider remaining pairs once, with a nonliteral

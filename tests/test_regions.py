@@ -76,6 +76,57 @@ def gmir(*args, **kw):
 @real_library_check
 @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
 class NativeBatch(unittest.TestCase):
+    def test_native_composition(self):
+        corpus = cases()
+        proved = """and_zero_forward chain_i16 chain_n10 chain_n100 chain_n10_i32 chain_n10_permuted
+                    chain_n10_s32 chain_n10_shift20000 changed_48 count_mask diamond distinct_32 drop_nuw
+                    drop_samesign dup_input reorder_first reorder_second same_256 suffix_mask swapped_outputs_same
+                    two_adjacent two_consumers_ok two_independent two_sequential virtual_output""".split()
+        refuted = """add_nuw add_samesign and_zero_exchanged chain_n100_mask14 count_mask_bad_backedge
+                     diamond_swapped multi_result_wrong_slot same_name_different_source swapped_outputs_crossed
+                     two_consumers_wrong""".split()
+        gaps = "irreducible_loop no_observation unknown_implicit_write volatile_op volatile_same".split()
+        limits = ["changed_70", "seventeen_live_ins"]
+        expected = {name: status for status, group in (("PROVED", proved), ("REFUTED", refuted),
+                    ("UNSUPPORTED", gaps), ("UNKNOWN", limits)) for name in group}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            out = d / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (d / side).write_text(fx.module({n: pair[k] for n, pair in corpus.items()}))
+            run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--strict-ci",
+                       "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["engine"], "llvm-cpp")
+            result, = report["runs"]
+            rows = result["functions"]
+            self.assertEqual(result["unchangedFunctions"], ["unchanged"])
+            self.assertEqual(set(rows), set(corpus) - {"unchanged"})
+            for name, status in expected.items():
+                row = rows[name]
+                self.assertEqual(row["status"], status, name)
+                if status in ("PROVED", "REFUTED"):
+                    self.assertEqual(row["scope"], "Function")
+                    self.assertEqual(row["theorem"], "programVerified")
+                    self.assertTrue((out / row["claim"]).is_file())
+                    if status == "REFUTED":
+                        self.assertTrue(row["witness"])
+                else:
+                    self.assertTrue(row["reason"])
+            for name, count, distinct in (("same_256", 256, 1), ("distinct_32", 32, 32),
+                                           ("changed_48", 1, 1), ("swapped_outputs_crossed", 1, 1)):
+                regions = rows[name]["regions"]
+                self.assertEqual(len(regions), count)
+                self.assertEqual(len({r["statementKey"] for r in regions}), distinct)
+                if name in proved:
+                    self.assertTrue(all(r["status"] == "REGION_PROVED" for r in regions))
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            checked = json.loads(replay.stdout)
+            self.assertEqual(checked["status"], "ACCEPTED")
+            self.assertEqual(checked["summary"], report["summary"])
+
     def test_partition_and_liveouts(self):
         # Reuse the exact E03 and E04 inputs of Batch with the public C++ path.
         inputs = fx.pairs()

@@ -2,9 +2,12 @@
 #include "Binding.h"
 namespace mir {
 V controlBinding(const Graph &, const Graph &, const O &);
+std::string sequenceSource(const O &);
 std::string controlSource(const O &);
 void emitContext(raw_ostream &, StringRef, StringRef, const A &, unsigned,
                  unsigned);
+void emitProgram(raw_ostream &, StringRef, const O &);
+std::string programRefutation(const O &);
 void emitInstruction(raw_ostream &, const A &);
 void emitValid(raw_ostream &, const O &);
 } // namespace mir

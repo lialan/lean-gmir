@@ -8,7 +8,15 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, epilog = false;
+  static bool vgpr(StringRef name) {
+    unsigned index;
+    return name.consume_front("VGPR") && !name.empty() &&
+           !name.getAsInteger(10, index) && index < 256 &&
+           name == std::to_string(index);
+  }
   static unsigned regWidth(StringRef reg) {
+    if (reg.ends_with("_LO16"))
+      return 16;
     return reg.starts_with("X") || reg == "SGPR0_SGPR1" ? 64 : 32;
   }
   A inputs, nodes, origins;
@@ -34,20 +42,40 @@ struct Scalar {
           !live.insert(reg).second ||
           (epilog ? (reg != "SGPR0_SGPR1" && reg != "SGPR2" && reg != "SGPR0" &&
                      reg != "SGPR1")
-           : gpu  ? !(StringRef(reg).starts_with("VGPR") && reg.size() == 5 &&
-                     reg[4] >= '0' && reg[4] <= '7')
+           : gpu  ? !vgpr(reg)
                   : (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
                     reg[1] < '0' || reg[1] > '7')))
         return fail("unsupported live-in");
       for (auto &other : live)
-        if (other != reg && other.back() == reg.back())
+        if (!gpu && other != reg && other.back() == reg.back())
           return fail("alias");
     }
     if (live.count("SGPR0_SGPR1") &&
         (live.count("SGPR0") || live.count("SGPR1")))
       return fail("overlapping SGPRs");
-    if (live.size() > 4)
-      return fail("case budget");
+    // The AMDGPU MIR parser expands the block live-in list to the parent
+    // VGPR. Derive the observed view from the actual physical COPY reads.
+    if (gpu) {
+      std::map<std::string, std::string> views;
+      for (unsigned i = 0; i < g.nodes.size(); i++) {
+        auto &ops = array(g.mi(i), "operands");
+        if (g.nodes[i].op != "COPY" || ops.size() != 2 ||
+            !obj(ops[1]).get("phys"))
+          continue;
+        auto name = str(obj(ops[1]), "phys");
+        StringRef parent(name);
+        parent.consume_back("_LO16");
+        if (!live.count(parent.str()))
+          return fail("unbound VGPR");
+        auto [it, fresh] = views.emplace(parent.str(), name);
+        if (!fresh && it->second != name)
+          return fail("overlapping VGPR views");
+      }
+      for (auto &[parent, view] : views) {
+        live.erase(parent);
+        live.insert(view);
+      }
+    }
     for (auto &r : live) {
       if (old) {
         ports[r] = inputs.size();
@@ -77,8 +105,10 @@ struct Scalar {
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
-      bool last = !gpu && i + 1 == g.nodes.size();
-      if (n.uncertain || num(mi, "flags") || num(mi, "mmoCount") ||
+      bool end = gpu && n.op == "S_ENDPGM";
+      bool last = (!gpu || end) && i + 1 == g.nodes.size();
+      auto op = scalarOp(g, i);
+      if (n.uncertain || op.empty() || num(mi, "mmoCount") ||
           flag(mi, "branch") || flag(mi, "return") != last ||
           flag(mi, "terminator") != last || flag(mi, "barrier") != last)
         return fail("effects or flags");
@@ -88,11 +118,41 @@ struct Scalar {
           if (flag(o, "def") != ((j == 0 || (split && j == 1)) && !last) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
-              num(o, "sub") || o.get("tiedTo") ||
-              bool(o.get("vreg")) == bool(o.get("phys")))
+              flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
+              o.get("tiedTo") || bool(o.get("vreg")) == bool(o.get("phys")))
             return fail("register role");
-        } else if (num(o, "targetFlags") || n.op != "G_CONSTANT" || j != 1)
+        } else if (end && j == 0 && o.getString("imm") == "0" &&
+                   !num(o, "targetFlags")) {
+          continue;
+        } else if (num(o, "targetFlags") ||
+                   (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
           return fail("non-register");
+      }
+      if (end) {
+        if (!last || a.size() < 2 || a.size() > 5 ||
+            obj(a[0]).getString("imm") != "0")
+          return fail("no observable output");
+        if (writes.empty()) {
+          // Observations are indexed by slot, independent of local vreg IDs.
+          for (unsigned j = 1; j < a.size(); j++) {
+            auto id = obj(a[j]).getInteger("vreg");
+            if (!id || !values.count(*id))
+              return fail("virtual observation");
+            if (j > 1)
+              ret += ",";
+            ret += "virtual" + std::to_string(j - 1);
+            results.push_back(values.at(*id));
+          }
+        } else {
+          if (a.size() != 1 + writes.size())
+            return fail("physical exit arity");
+          for (unsigned j = 1; j < a.size(); j++)
+            if (!obj(a[j]).get("phys") ||
+                field(obj(a[j]), "phys") != writes[j - 1])
+              return fail("physical exit identity");
+        }
+        source.push_back(A{i, "exit", ret});
+        continue;
       }
       if (last) {
         if (n.op != (epilog ? "SI_RETURN_TO_EPILOG" : "RET_ReallyLR") ||
@@ -121,7 +181,10 @@ struct Scalar {
                      live.count("SGPR0_SGPR1") || ret == "SGPR0_SGPR1")
             return fail("epilog register");
         } else if (gpu) {
-          if (slot >= 4 || reg != "VGPR" + std::to_string(slot))
+          auto expected = "VGPR" + std::to_string(slot);
+          if (slot >= 4 || (reg != expected && reg != expected + "_LO16") ||
+              (reg == expected && live.count(expected + "_LO16")) ||
+              (reg != expected && live.count(expected)))
             return fail("output register");
         } else if (slot || (reg != "W0" && reg != "X0"))
           return fail("AArch64 exit");
@@ -147,16 +210,16 @@ struct Scalar {
         unsigned lo = num(x, "vreg"), hi = num(obj(a[2]), "vreg");
         ref = A{"n", nodes.size(), 0};
         if (split) {
-          if (w != 32 || width[lo] != 32 || width[hi] != 64 ||
-              !values.count(hi) || values.count(lo) || lo == d)
+          if (width[lo] != w || width[hi] != 2 * w || !values.count(hi) ||
+              values.count(lo) || lo == d)
             return fail("unmerge shape");
           values.emplace(lo, A{"n", nodes.size(), 1});
-          nodes.push_back(A{n.op, A{32, 32}, A{values.at(hi)}});
+          nodes.push_back(A{n.op, A{w, w}, A{values.at(hi)}});
         } else {
-          if (w != 64 || width[lo] != 32 || width[hi] != 32 ||
+          if (w != 2 * width[lo] || width[hi] != width[lo] ||
               !values.count(lo) || !values.count(hi))
             return fail("merge shape");
-          nodes.push_back(A{n.op, A{64}, A{values.at(lo), values.at(hi)}});
+          nodes.push_back(A{n.op, A{w}, A{values.at(lo), values.at(hi)}});
         }
       } else if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
         auto r = str(x, "phys");
@@ -174,27 +237,45 @@ struct Scalar {
         ref = A{"lit", w, std::string((w + 3) / 4 - bits.size(), '0') + bits};
       } else {
         static const std::set<std::string> binary = {
-            "G_ADD", "G_SUB", "G_MUL",  "G_AND", "G_OR",
-            "G_XOR", "G_SHL", "G_LSHR", "G_ASHR"};
+            "G_ADD",      "G_SUB",       "G_MUL",      "G_AND",
+            "G_OR",       "G_XOR",       "G_SHL",      "G_LSHR",
+            "G_ASHR",     "G_UMIN",      "G_UMAX",     "G_SMIN",
+            "G_SMAX",     "G_UADDSAT",   "G_SADDSAT",  "G_USUBSAT",
+            "G_SSUBSAT",  "G_UMULH",     "G_SMULH",    "G_UAVGFLOOR",
+            "G_UAVGCEIL", "G_SAVGFLOOR", "G_SAVGCEIL", "G_ABDS",
+            "G_ABDU",     "G_CLMUL",     "G_CLMULH",   "G_CLMULR",
+            "G_PEXT",     "G_PDEP"};
         bool trunc = n.op == "G_TRUNC",
              ext = n.op == "G_ZEXT" || n.op == "G_SEXT";
-        if (!(trunc || ext || binary.count(n.op)) ||
-            a.size() != ((trunc || ext) ? 2 : 3))
+        bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
+             copy = n.op == "COPY";
+        bool shift = n.op == "G_SHL" || n.op == "G_LSHR" || n.op == "G_ASHR";
+        if (!(compare || select || copy || trunc || ext ||
+              binary.count(n.op)) ||
+            a.size() != (compare || select      ? 4
+                         : trunc || ext || copy ? 2
+                                                : 3) ||
+            (compare && w != 1))
           return fail("unsupported " + n.op);
         A args;
-        for (unsigned k = 1; k < a.size(); k++) {
+        unsigned firstWidth = 0;
+        for (unsigned k = compare ? 2 : 1; k < a.size(); k++) {
           auto &v = obj(a[k]);
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
-          if (!values.count(r) || !(trunc ? width[r] > w
-                                    : ext ? width[r] < w
-                                          : width[r] == w))
+          if (!firstWidth)
+            firstWidth = width[r];
+          if (!values.count(r) || !(trunc              ? width[r] > w
+                                    : ext              ? width[r] < w
+                                    : compare          ? width[r] == firstWidth
+                                    : select && k == 1 ? width[r] == 1
+                                    : shift && k == 2  ? width[r] > 0
+                                                       : width[r] == w))
             return fail("width or use");
           args.push_back(values.at(r));
         }
-        ref = A{"n", nodes.size(), 0};
-        nodes.push_back(A{n.op, A{w}, std::move(args)});
+        ref = copy ? args[0] : appendScalar(nodes, op, A{w}, args);
       }
       values.emplace(d, ref);
       if (split)
@@ -289,13 +370,27 @@ V bindGMIR(const Pair &p, const O &analysis) {
   for (unsigned i = 0; i < x.size(); i++)
     roots.push_back(A{x[i], y[i]});
   auto dag = encoder.dag(s.inputs, roots);
+  auto budget = [&](StringRef why) -> V {
+    return O{{"kind", "UNKNOWN"},  {"reason", why.str()},
+             {"entry", A(inputs)}, {"exit", left},
+             {"dag", dag},         {"regions", A(locals)}};
+  };
+  if (inputs.size() > 4)
+    return budget(inputs.size() > 16 ? "rule input limit"
+                                     : "poison case split limit");
   for (auto &side : s.origins)
     for (auto &record : *side.getAsArray()) {
       auto &ref = (*record.getAsArray())[2];
       if (ref.getAsArray() && arr(ref)[0] == "n") {
         auto id = integer(arr(ref)[1]);
-        if (!encoder.seen.count(id))
-          return gap("unobserved definition");
+        if (!encoder.seen.count(id)) {
+          // Only total, side-effect-free operations reach this projection.
+          // Keep their instructions in the program and label dead DAG roots.
+          ref = A{"unobserved", arr(record)[0], 0};
+          if (arr(record).size() == 5)
+            (*record.getAsArray())[4] = A{"unobserved", arr(record)[0], 1};
+          continue;
+        }
         ref = A{"n", arr(encoder.seen.at(id))[1], arr(ref)[2]};
         if (arr(record).size() == 5)
           (*record.getAsArray())[4] = A{"n", arr(ref)[1], 1};
@@ -312,7 +407,11 @@ V bindGMIR(const Pair &p, const O &analysis) {
           return gap("multi-result composition limit");
     slice = splicePlan(programs, analysis, locals);
     if (!slice.getAsObject())
-      return gap("large DAG without a closed single rewrite");
+      return budget("large DAG without closed cuts");
+    auto &plan = obj(slice);
+    if (auto *local = plan.getObject("dag"))
+      if (array(*local, "nodes").size() > 64)
+        return budget("local DAG limit");
   }
   return O{{"kind", "Rule"},
            {"profile", epilog ? "gfx600-scalar-epilog/v1"

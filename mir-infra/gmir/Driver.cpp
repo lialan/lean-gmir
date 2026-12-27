@@ -101,9 +101,10 @@ struct Session {
         recorded ? readFile((opt.out / name).native()) : std::string();
     for (bool negative : {false, true}) {
       bool cfg = binding.getArray("blocks");
-      if (negative && (cfg || binding.getObject("slice")))
-        break;
-      auto claim = cfg ? controlSource(binding) : leanSource(binding, negative);
+      auto claim = negative && (cfg || binding.getObject("slice"))
+                       ? programRefutation(binding)
+                   : cfg ? controlSource(binding)
+                         : leanSource(binding, negative);
       if (recorded && claim != expected)
         continue;
       std::string response;
@@ -189,7 +190,8 @@ struct Session {
               std::to_string(num(p.identity, "occurrence"));
         require(seen.insert(fn).second, "duplicate identity");
       }
-      auto binding = bindGMIR(p, object(obj(pairs[i]), "analysis"));
+      auto &analysis = object(obj(pairs[i]), "analysis");
+      auto binding = bindGMIR(p, analysis);
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
@@ -203,6 +205,9 @@ struct Session {
             {"direction", "new_refines_old"},
             {"index", i},
             {"binding", sha(bytes(binding))}};
+      row["structural"] = O{{"regions", array(analysis, "regions").size()},
+                            {"ports", array(analysis, "ports").size()},
+                            {"gaps", A(array(analysis, "gaps"))}};
       std::string status = kind;
       if (o.diffOnly)
         status = "GMIR_CHANGE";
@@ -243,12 +248,16 @@ struct Session {
           row["reverse"] = std::move(rev);
           row["direction"] = "both";
           row["comparison"] = "equivalence";
-          if (back != "PROVED")
+          if (back == "REFUTED" || status == "REFUTED")
+            status = "REFUTED";
+          else if (back != "PROVED" || status != "PROVED")
             status = "UNKNOWN";
-          row["conclusion"] =
-              status == "PROVED" ? "behavioral_equivalence" : "unresolved";
-          row["basis"] =
-              status == "PROVED" ? "two-function-theorems" : "incomplete";
+          row["conclusion"] = status == "PROVED"    ? "behavioral_equivalence"
+                              : status == "REFUTED" ? "counterexample"
+                                                    : "unresolved";
+          row["basis"] = status == "PROVED"    ? "two-function-theorems"
+                         : status == "REFUTED" ? "function-refutation"
+                                               : "incomplete";
         }
       } else if (kind == "Rule") {
         if (!needsModel)
@@ -269,7 +278,8 @@ struct Session {
             if (sameRule && status == "PROVED") {
               item["status"] = "REGION_PROVED";
               item["claim"] = field(row, "claim");
-            } else if (sameRule && status == "REFUTED") {
+            } else if (sameRule && !b.getObject("slice") &&
+                       status == "REFUTED") {
               item["status"] = "REGION_REFUTED";
               item["claim"] = field(row, "claim");
               item["witness"] = field(row, "witness");
@@ -303,10 +313,22 @@ struct Session {
           reverse["programs"] = A{programs[1], programs[0]};
           if (auto *cut = b.getObject("slice")) {
             O swapped = *cut;
-            auto &sub = object(*cut, "dag");
-            auto &ends = arr(array(sub, "outputs")[0]);
-            swapped["dag"] = Canonical{array(sub, "nodes")}.dag(
-                array(sub, "inputs"), A{A{ends[1], ends[0]}});
+            auto flip = [](O &piece) {
+              auto &sub = object(piece, "dag");
+              auto &ends = arr(array(sub, "outputs")[0]);
+              auto reversed = Canonical{array(sub, "nodes")}.dag(
+                  array(sub, "inputs"), A{A{ends[1], ends[0]}});
+              piece["dag"] = std::move(reversed);
+            };
+            if (auto *steps = swapped.getArray("segments")) {
+              std::swap(swapped["oldConstants"], swapped["newConstants"]);
+              for (auto &v : *steps) {
+                auto &step = *v.getAsObject();
+                std::swap(step["old"], step["new"]);
+                flip(step);
+              }
+            } else
+              flip(swapped);
             reverse["slice"] = std::move(swapped);
           }
           O rev{{"direction", "old_refines_new"}};

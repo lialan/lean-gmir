@@ -18,8 +18,23 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   std::string names;
   for (unsigned i = 0; i < g.nodes.size(); i++) {
     auto &mi = g.mi(i);
-    if (flag(mi, "return"))
+    if (flag(mi, "return")) {
+      if (g.nodes[i].op == "S_ENDPGM" && observations.empty()) {
+        // Copy each virtual value into a distinct observation register.
+        // Observation locations are disjoint from both SSA and live-ins.
+        auto &args = array(mi, "operands");
+        for (unsigned j = 1; j < args.size(); j++) {
+          auto v = num(obj(args[j]), "vreg"), w = width.at(v),
+               loc = first + 256 + j;
+          if (j > 1)
+            names += ",";
+          names += "virtual" + std::to_string(j - 1);
+          insts.push_back(A{i, w, loc, "COPY", A{A{"read", w, reg.at(v)}}});
+          observations.push_back(A{w, loc});
+        }
+      }
       continue;
+    }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
     if (g.nodes[i].op == "G_UNMERGE_VALUES") {
@@ -27,8 +42,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       for (unsigned slot = 0; slot < 2; slot++) {
         unsigned dst = insts.size();
         reg.emplace(num(obj(ops[slot]), "vreg"), dst);
-        insts.push_back(A{i, 32, dst, "G_UNMERGE_VALUES",
-                          A{A{"read", 64, reg.at(src)}}, slot});
+        insts.push_back(A{i, width.at(num(obj(ops[slot]), "vreg")), dst,
+                          "G_UNMERGE_VALUES",
+                          A{A{"read", width.at(src), reg.at(src)}}, slot});
       }
       continue;
     }
@@ -49,7 +65,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       observations.push_back(A{w, dst});
     }
     A args;
-    for (unsigned k = 1; k < ops.size(); k++) {
+    for (unsigned k = g.nodes[i].op == "G_ICMP" ? 2 : 1; k < ops.size(); k++) {
       auto &o = obj(ops[k]);
       if (o.get("phys"))
         args.push_back(A{"read", w, first + entry.at(str(o, "phys"))});
@@ -59,7 +75,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       } else
         args.push_back(A{"lit", w, str(o, "bits")});
     }
-    insts.push_back(A{i, w, dst, g.nodes[i].op, std::move(args)});
+    insts.push_back(A{i, w, dst, scalarOp(g, i), std::move(args)});
   }
   require(!observations.empty() && names == exit, "physical write mismatch");
   O result{{"insts", std::move(insts)},
@@ -74,21 +90,45 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
 }
 void emitInstruction(raw_ostream &s, const A &mi) {
   unsigned w = integer(mi[1]), dst = integer(mi[2]);
-  auto op = *mi[3].getAsString();
+  auto [op, flags] = mi[3].getAsString()->split('!');
   s << "⟨" << w << "," << dst << ",";
   if (op == "G_MERGE_VALUES") {
     auto &args = arr(mi[4]);
-    s << ".merge (.more (.input (n:=32) " << arr(args[0])[2]
-      << ") (.last (.input (n:=32) " << arr(args[1])[2] << ")))⟩";
+    s << ".merge (.more (.input (n:=" << w / 2 << ") " << arr(args[0])[2]
+      << ") (.last (.input (n:=" << w / 2 << ") " << arr(args[1])[2] << ")))⟩";
     return;
   }
   if (op == "G_UNMERGE_VALUES") {
-    s << ".part (.input (n:=64) " << arr(arr(mi[4])[0])[2] << ") " << mi[5]
-      << "⟩";
+    s << ".part (.input (n:=" << 2 * w << ") " << arr(arr(mi[4])[0])[2] << ") "
+      << mi[5] << "⟩";
     return;
   }
-  if (op == "G_ICMP:eq")
-    s << ".cmp .eq";
+  unsigned close = 0;
+  auto inputs = [&]() {
+    for (auto &v : arr(mi[4])) {
+      auto &x = arr(v);
+      require(x[0] == "read", "expected flag operand");
+      s << " (.input (n:=" << x[1] << ") " << x[2] << ")";
+    }
+  };
+  if (flags == "same") {
+    s << ".requireBit (.cmp .sge (.bin .xor";
+    inputs();
+    s << ") (.lit 0)) (";
+    ++close;
+  } else {
+    for (auto it = flags.rbegin(); it != flags.rend(); ++it) {
+      s << ".requireBit (.cmp .eq (.overflow ." << *it
+        << op.drop_front(2).lower();
+      inputs();
+      s << ") (.lit 0)) (";
+      ++close;
+    }
+  }
+  if (op.starts_with("G_ICMP:"))
+    s << ".cmp ." << op.drop_front(7);
+  else if (op == "G_SELECT")
+    s << ".select";
   else if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")
     s << ".resize " << (op == "G_SEXT" ? "true" : "false");
   else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
@@ -102,9 +142,8 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     else
       s << " (.input (n:=" << integer(a[1]) << ") " << integer(a[2]) << ")";
   }
-  s << "⟩";
+  s << std::string(close, ')') << "⟩";
 }
-namespace {
 void emitProgram(raw_ostream &s, StringRef name, const O &p) {
   s << "def " << name << " : Program := ⟨[⟨[\n";
   bool first = true;
@@ -126,7 +165,6 @@ void emitProgram(raw_ostream &s, StringRef name, const O &p) {
     s << "(" << num(p, "width") << "," << num(p, "location") << ")";
   s << "]⟩], by decide⟩\n";
 }
-} // namespace
 void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
                  const O *plan) {
   auto &a = obj(pair[0]), &b = obj(pair[1]);

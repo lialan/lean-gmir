@@ -18,6 +18,7 @@ struct Layout {
   std::vector<BlockData> blocks;
   std::map<unsigned, unsigned> id, width;
   std::set<std::string> live;
+  std::string bank;
   unsigned reg(const V &operand) const {
     auto *v = obj(operand).get("vreg");
     if (!v || !id.count(integer(*v)))
@@ -36,8 +37,11 @@ struct Layout {
         return false;
       for (auto &v : array(bb, "live")) {
         auto r = str(obj(v), "reg");
-        if (b || str(obj(v), "lanes") != "18446744073709551615" ||
-            (r != "SGPR0" && r != "SGPR1") || !live.insert(r).second)
+        if (bank.empty())
+          bank = r.substr(0, 4);
+        if ((bank != "SGPR" && bank != "VGPR") || b ||
+            str(obj(v), "lanes") != "18446744073709551615" ||
+            (r != bank + "0" && r != bank + "1") || !live.insert(r).second)
           return false;
       }
     }
@@ -98,7 +102,7 @@ struct Layout {
       }
       if (end) {
         if (a.size() != 2 || obj(a[0]).getString("imm") != "0" ||
-            obj(a[1]).getString("phys") != "SGPR0" || block.body.empty() ||
+            obj(a[1]).getString("phys") != bank + "0" || block.body.empty() ||
             integer(arr(block.body.back())[2]) != phys)
           return false;
         block.terminal = true;
@@ -121,8 +125,9 @@ struct Layout {
       auto d = reg(a[0]);
       if (d == UINT32_MAX) {
         if (n.op != "COPY" || a.size() != 2 ||
-            obj(a[0]).getString("phys") != "SGPR0" || i + 1 >= g.nodes.size() ||
-            g.nodes[i + 1].op != "S_ENDPGM" || g.nodes[i + 1].bb != n.bb)
+            obj(a[0]).getString("phys") != bank + "0" ||
+            i + 1 >= g.nodes.size() || g.nodes[i + 1].op != "S_ENDPGM" ||
+            g.nodes[i + 1].bb != n.bb)
           return false;
         d = phys;
       }
@@ -158,16 +163,15 @@ struct Layout {
         auto r = str(obj(a[1]), "phys");
         if (n.bb || !live.count(r) || a.size() != 2 || w != 32 || d >= phys)
           return false;
-        auto src = phys + unsigned(r == "SGPR1");
+        auto src = phys + unsigned(r == bank + "1");
         args.push_back(A{"read", 32, src});
         block.copies.push_back(A{src, d});
       } else {
         bool cmp = op == "G_ICMP";
         if (cmp) {
-          if (a.size() != 4 || w != 1 ||
-              obj(a[1]).getString("integerPredicate") != "eq")
+          op = scalarOp(g, i);
+          if (op.empty() || w != 1)
             return false;
-          op = "G_ICMP:eq";
         } else if (op == "COPY") {
           if (a.size() != 2 || d != phys)
             return false;
@@ -330,12 +334,10 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
                       {"oldCondition", l.cond},
                       {"newCondition", r.cond}});
   }
-  return O{{"kind", "Control"},
-           {"profile", "gfx1250-scalar-cfg/v1"},
-           {"direction", "new_refines_old"},
-           {"blocks", std::move(steps)},
-           {"oldConst", A(a.literals)},
-           {"newConst", A(b.literals)},
-           {"coverage", sha(bytes(V(O(analysis))))}};
+  return O{
+      {"kind", "Control"},          {"profile", "gfx1250-scalar-cfg/v1"},
+      {"registerBank", x.bank},     {"direction", "new_refines_old"},
+      {"blocks", std::move(steps)}, {"oldConst", A(a.literals)},
+      {"newConst", A(b.literals)},  {"coverage", sha(bytes(V(O(analysis))))}};
 }
 } // namespace mir

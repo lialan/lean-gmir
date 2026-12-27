@@ -61,13 +61,14 @@ A projectRegions(const Graph &old, const Graph &now, const O &plan,
         A args;
         for (auto &r : graph.nodes[i].inputs)
           args.push_back(lookup(side, r.def, r.slot));
-        if (args.size() != arr(raw[2]).size()) {
+        if (!ok || graph.nodes[i].op == "COPY" ||
+            args.size() != arr(raw[2]).size()) {
           ok = false;
           break;
         }
+        auto id = appendScalar(local, scalarOp(graph, i), arr(raw[1]), args);
         for (unsigned z = 0; z < arr(raw[1]).size(); z++)
-          values[side].emplace(Site{i, z}, A{"n", local.size(), z});
-        local.push_back(A{raw[0], raw[1], std::move(args)});
+          values[side].emplace(Site{i, z}, A{"n", arr(id)[1], z});
       }
     }
     for (auto &id : array(region, "ports")) {

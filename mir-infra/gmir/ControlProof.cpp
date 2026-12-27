@@ -46,6 +46,75 @@ void block(raw_ostream &s, const O &b, bool old) {
   s << "⟩";
 }
 } // namespace
+// A failing local rewrite or a failure to match PHIs does not establish
+// a program error. Execute the complete programs including all edge copies.
+// Only a checked clash of actual endings can yield a function refutation.
+std::string programRefutation(const O &binding) {
+  std::string code;
+  raw_string_ostream s(code);
+  s << R"(import GMIR
+import GMIR.Refute
+open GMIR
+set_option maxRecDepth 8192
+set_option maxHeartbeats 3000000
+)";
+  std::set<std::pair<unsigned, unsigned>> reads;
+  if (auto *blocks = binding.getArray("blocks")) {
+    for (bool old : {true, false}) {
+      s << "def " << (old ? "beforeP" : "afterP") << " : Program := ⟨[";
+      for (unsigned i = 0; i < blocks->size(); i++) {
+        if (i)
+          s << ",";
+        block(s, obj((*blocks)[i]), old);
+      }
+      s << "],by decide +kernel⟩\n";
+    }
+    for (auto &v : array(obj((*blocks)[0]), "inputs"))
+      reads.emplace(integer(arr(v)[0]), integer(arr(v)[1]));
+  } else {
+    auto &ps = array(binding, "programs");
+    emitProgram(s, "beforeP", obj(ps[0]));
+    emitProgram(s, "afterP", obj(ps[1]));
+    for (auto &v : array(obj(ps[0]), "insts"))
+      for (auto &a : arr(arr(v)[4]))
+        if (arr(a)[0] == "read" && integer(arr(a)[2]) >= (1u << 20))
+          reads.emplace(integer(arr(a)[1]), integer(arr(a)[2]));
+  }
+  s << "def entry (xs : List Nat) : Regs := entryRegs [";
+  unsigned k = 0;
+  for (auto [w, i] : reads) {
+    if (k)
+      s << ",";
+    s << "(" << w << "," << i << ",(xs[" << k << "]?.getD 0))";
+    ++k;
+  }
+  s << "]\ndef arity := " << k << "\n";
+  s << R"(def candidates : List (List Nat) :=
+  [1,0,2,3,15,16,255,256,65535,2147483647,2147483648,4294967295].flatMap fun n =>
+    (List.range (arity+1)).map fun i =>
+      (List.range arity).map fun j => if i == j || i == arity then n else 0
+def ending := Ending.stop 32
+def bad (xs : List Nat) := beforeP.refutes afterP (entry xs) ending ending
+def inputs := (candidates.find? bad).getD []
+theorem programVerified : ¬beforeP.Refines afterP :=
+  Program.not_refines_of_refutes (z:=entry inputs) (eo:=ending) (en:=ending) (by decide +kernel)
+def observation (p : Program) : List (Option Nat) :=
+  match p.fate (entry inputs) ending with
+  | some (.returns o) => o.values.map fun x =>
+    match x.value with
+    | .val v => some v.toNat
+    | .poison => none
+  | _ => []
+#eval IO.println ("WITNESS " ++ (Lean.toJson (inputs, (observation beforeP).zip (observation afterP))).compress)
+open Lean
+run_cmd do
+  for ax in (← collectAxioms ``programVerified) do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "unexpected axiom {ax}"
+  IO.println "KERNEL_CHECKED"
+)";
+  return code;
+}
 std::string controlSource(const O &binding) {
   auto &blocks = array(binding, "blocks");
   std::string source;

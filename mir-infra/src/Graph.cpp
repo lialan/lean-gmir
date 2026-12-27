@@ -180,6 +180,14 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     n.uncertain = n.event || n.op == "G_FREEZE" || n.op == "IMPLICIT_DEF" ||
                   n.op == "G_IMPLICIT_DEF" || flag(m, "bundlePred") ||
                   flag(m, "bundleSucc") || flag(m, "debug");
+    // Match an explicit GPU termination as an observation site. Retain
+    // its effect and ordering obligation even when its shape is paired.
+    if (n.op == "S_ENDPGM" && flag(m, "return") && flag(m, "terminator") &&
+        flag(m, "barrier") && !flag(m, "load") && !flag(m, "store") &&
+        !flag(m, "call") && !flag(m, "bundlePred") && !flag(m, "bundleSucc") &&
+        !flag(m, "debug") && !num(m, "flags") && !num(m, "mmoCount") &&
+        !flag(m, "convergent") && !flag(m, "mayRaiseFPException"))
+      n.uncertain = false;
     O shape = m;
     for (auto k : {"bb", "pos", "i"})
       shape.erase(k);

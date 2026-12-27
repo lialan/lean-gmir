@@ -85,14 +85,17 @@ void emitValid(raw_ostream &s, const O &dag) {
     s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
       << " <;> ";
   s << R"(simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
-    extractBits, insertBits, requireBit, compareVal, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.and_assoc] at hg ⊢
+    extractBits, insertBits, requireBit, compareVal, Overflow.eval, uaddo, BitVec.ofBool, BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.and_assoc] at hg ⊢
 )";
   if (!wordProof(s, dag))
-    s << "  all_goals first | rfl | grind\n";
+    s << "  all_goals first | rfl | grind | (split <;> simp_all [Refines, "
+         "choose])\n";
 }
 std::string leanSource(const O &binding, bool refute) {
   auto *plan = binding.getObject("slice");
   require(!refute || !plan, "local witnesses do not refute whole programs");
+  if (plan && plan->getArray("segments"))
+    return sequenceSource(binding);
   auto &dag = object(plan ? *plan : binding, "dag");
   auto &inputs = array(dag, "inputs");
   std::string source;
@@ -121,7 +124,10 @@ def rewrite : Rule := gmir% r#")"
     }
     s << "  return a\ndef samples : List (List Nat) := [";
     bool first = true;
-    for (unsigned n : {1, 0, 2, 255, 256, 65535, 2147483647}) {
+    for (uint64_t n :
+         {1ULL, 0ULL, 2ULL, 255ULL, 256ULL, 65535ULL, 2147483647ULL,
+          4294967295ULL, 2147483648ULL, 65536ULL, 32768ULL, 128ULL,
+          0xffffffffffffffffULL, 0x7fffffffffffffffULL}) {
       for (unsigned i = 0; i <= inputs.size(); i++) {
         if (!first)
           s << ",";
