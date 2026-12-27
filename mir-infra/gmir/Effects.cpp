@@ -325,7 +325,7 @@ theorem returnsNormally : (match afterP.follow coins (Program.init input) with
     | .done _ => true | _ => false) = true := by decide +kernel
 theorem programVerified : ¬beforeP.Refines afterP :=
   ChoiceProgram.not_refines_of_refutes (z:=input) (fuel:=1) (coins:=coins) (by decide +kernel)
-#eval IO.println ("WITNESS " ++ (Lean.toJson ((regs, coins),
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((regs, coins),
   (beforeP.traceEnd [[]] input, afterP.traceEnd coins input))).compress)
 )";
     return true;
@@ -740,7 +740,7 @@ def observed (p : ChoiceProgram) (cs : List (List Nat)) : List (Option Nat) :=
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (Lean.toJson ((beforeRead.request input,
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input,
   (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1), coins),
   (observed beforeP [[]], observed afterP coins))).compress)
 )";
@@ -760,7 +760,7 @@ def observed (p : Program) : List (Option Nat) :=
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (Lean.toJson ((beforeRead.request input,
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((beforeRead.request input,
   (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1)),
   (observed beforeP, observed afterP))).compress)
 )";
@@ -801,8 +801,16 @@ def observed (p : Program) : List (Option Nat) :=
         << "(List.range beforeRead.size).map (fun i => (beforeRead.place.store,"
         << Address << "+i,255))";
     } else {
+      // Seed the sign bit of each shared load, including wide accesses.
+      // The kernel checks the resulting bytes against both full programs.
+      unsigned Bytes = 2;
+      for (const auto &Load : array(Old, "loads"))
+        Bytes = std::max(Bytes, unsigned(divideCeil(integer(arr(Load)[3]), 8)));
       S << "],readStores.map (fun k => (k,4096,256,1)),"
-           "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
+           "readStores.flatMap (fun k => [(k,4096,128)";
+      for (unsigned J = 1; J < Bytes; ++J)
+        S << ",(k," << 4096 + J << ",255)";
+      S << "])";
     }
     S << ",1," << (TryCoins ? "coins offset" : "[[]]") << ",";
     if (Mixed)
@@ -834,7 +842,7 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
     if (Mixed)
       emitProbes(S);
-    S << R"(#eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells)"
+    S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ((witness.regs, witness.rows, witness.cells)"
       << (Mixed      ? ", probed"
           : TryCoins ? ", witness.coins"
                      : "")
@@ -1002,7 +1010,7 @@ theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
 )";
   emitProbes(S);
-  S << R"(#eval IO.println ("WITNESS " ++ (Lean.toJson ()"
+  S << R"(#eval IO.println ("WITNESS " ++ (GMIR.witnessJson ()"
     << (Reads ? "(witness.regs, witness.rows, witness.cells)" : "witness.regs")
     << R"(, probed)).compress)
 )";

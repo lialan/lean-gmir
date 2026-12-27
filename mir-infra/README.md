@@ -186,6 +186,11 @@ claims retain their own budget. Strict replay rejects a timed-out check
 of a recorded theorem. The bridge source is part of the model identity,
 so proof packages from before this bridge change require regeneration.
 
+Native witness arrays use JSON integers through `2^64 - 1` and decimal
+strings for larger unsigned bit patterns. This preserves all bits across
+the LLVM JSON reader and strict replay. Evidence generated before this
+change to the Lean model must be regenerated.
+
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
 gfx1250 fallthrough or S_ENDPGM with up to four consecutive VGPR outputs
 or ordered virtual observations, and gfx600 SGPR0_SGPR1 epilog. The C++ generator

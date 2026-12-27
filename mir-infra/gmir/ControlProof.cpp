@@ -216,7 +216,7 @@ def describe (p : Program) (e : Ending) : String × List (Option Nat) :=
 def left := describe beforeP oldEnd
 def right := describe afterP newEnd
 #eval IO.println ("ENDS " ++ (Lean.toJson (left.1, right.1)).compress)
-#eval IO.println ("WITNESS " ++ (Lean.toJson (inputs, (left.2, right.2))).compress)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (inputs, (left.2, right.2))).compress)
 )";
   } else {
     s << R"(def ending := Ending.stop 32
@@ -247,7 +247,7 @@ def observation (p : Program) : List (Option Nat) :=
     | .val v => some v.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (Lean.toJson (inputs, (observation beforeP).zip (observation afterP))).compress)
+#eval IO.println ("WITNESS " ++ (GMIR.witnessJson (inputs, (observation beforeP).zip (observation afterP))).compress)
 )";
   }
   if (!Total)

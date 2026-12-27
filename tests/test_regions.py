@@ -619,6 +619,65 @@ class NativeBatch(unittest.TestCase):
             evidence.write_text(json.dumps(changed))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_merge_loaded_words(self):
+        ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
+        out = "$vgpr0_vgpr1_vgpr2_vgpr3 = COPY "
+        mem = "%0(p1) :: (load (i64), addrspace 1)"
+
+        def extended(op):
+            return [ptr, f"%1:_(i128) = {op} {mem}", out + "%1(i128)"]
+
+        def merged(shift):
+            high = (["%2:_(i32) = G_CONSTANT i32 63", "%3:_(i64) = G_ASHR %1, %2(i32)"]
+                    if shift else ["%3:_(i64) = G_CONSTANT i64 0"])
+            return [ptr, f"%1:_(i64) = G_LOAD {mem}", *high,
+                    "%4:_(i128) = G_MERGE_VALUES %1(i64), %3(i64)", out + "%4(i128)"]
+
+        def address(value):
+            return ["%0:_(i32) = COPY $vgpr0", f"%1:_(i32) = G_CONSTANT i32 {value}",
+                    "%2:_(p1) = G_MERGE_VALUES %0(i32), %1(i32)",
+                    "%3:_(i32) = G_LOAD %2(p1) :: (load (i32), addrspace 1)", "$vgpr2 = COPY %3(i32)"]
+
+        pairs = {"sign": (extended("G_SEXTLOAD"), merged(True)),
+                 "zero": (extended("G_ZEXTLOAD"), merged(False)),
+                 "wrong_high": (extended("G_SEXTLOAD"), merged(False)),
+                 "address": (address(0), address(1))}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "proof"
+            paths = [root / name for name in ("before.mir", "after.mir")]
+            for k, path in enumerate(paths):
+                path.write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            run = gmir("diff", *paths, "--strict-ci", "--output", evidence, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            rows = json.loads(run.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name in ("sign", "zero", "wrong_high"):
+                row = rows[name]
+                status = "REFUTED" if name == "wrong_high" else "PROVED"
+                self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (status, status), row)
+                self.assertEqual(row["scope"], "Function")
+                binding = json.loads((evidence / f"binding-{row['index']}.json").read_bytes())
+                old, new = binding["effects"]
+                self.assertEqual(old["loads"], new["loads"])
+                self.assertEqual(new["insts"][-2][3], "G_MERGE_VALUES")
+                self.assertEqual(new["width"], 128)
+            (old,), (new,) = rows["wrong_high"]["witness"][1]
+            self.assertEqual(new, (1 << 64) - 128)
+            self.assertEqual(old, str((1 << 128) - 128))
+            self.assertEqual(rows["wrong_high"]["reverse"]["witness"][1], [[new], [old]])
+            self.assertEqual(rows["address"]["status"], "UNSUPPORTED")
+            self.assertEqual(rows["address"]["reason"], "load address requires two entry words")
+            replay = gmir("replay", "--strict", "--evidence", evidence, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            report = evidence / "report.json"
+            self.assertIn(old, report.read_text())
+            report.write_text(report.read_text().replace(old, str(int(old) + 1)))
+            rejected = gmir("replay", "--strict", "--evidence", evidence, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("mismatched report.json", rejected.stderr)
+
     def test_padded_signed_loads(self):
         def load(bits, promoted=False, opcode="G_SEXTLOAD"):
             width = (bits + 7) // 8 * 8 if promoted else bits
