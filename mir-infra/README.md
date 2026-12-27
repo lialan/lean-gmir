@@ -223,6 +223,32 @@ verdicts. Strict exits are 0 for proof, 3 for unsupported, 4 for refutation,
 a diagnostic. A successful strict replay can confirm a refutation or an
 empty result. Read the summary.
 
+## Diagnosing a failed input
+
+The native driver prints the LLVM error, a short summary and a single-line
+`mir-diagnostic: ` JSON record on stderr. The record uses `MirDiagnostic/v1`.
+For example, inspect errors from a comparison with
+
+```sh
+gmir-native diff before.mir after.mir --diff-only 2>diagnostics.log
+sed -n 's/^mir-diagnostic: //p' diagnostics.log | jq .
+```
+
+Use `stage`, `code` and `reason` to group failures. LLVM input errors include
+the original file, side, pass, command arguments and compiler stderr. When
+LLVM reports a location, `line` and `column` are one-based. MIR function and
+block names inferred from surrounding text are display hints. For an SSA or
+semantic gap tied to a captured instruction, inspect its zero-based `mi`,
+`opcode` and `instruction` object. A transformed instruction may have no
+source location. For a malformed run, `mir` and `mir-check` report the frame
+number and byte offset when available.
+
+Diagnostics leave stdout, evidence and exit codes unchanged. A coverage gap
+can appear during a successful structural comparison or replay. The census
+stores pass diagnostics and failed replay diagnostics in `summary.json` under
+`diagnostics`, with counts under `summary.diagnosticCodes`. It skips duplicate
+diagnostics from successful replay.
+
 ## Regressions
 
 ```sh

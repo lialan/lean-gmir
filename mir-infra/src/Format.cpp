@@ -1,4 +1,5 @@
 #include "Infra.h"
+#include "Diagnostic.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/Support/Endian.h"
@@ -8,7 +9,7 @@
 namespace mir {
 void require(bool ok, const Twine &what) {
   if (!ok) {
-    errs() << "mir: " << what << "\n";
+    Diagnostic::reportError(what.str());
     std::exit(2);
   }
 }
@@ -53,7 +54,7 @@ V parse(StringRef data) {
   require(!depth && !q, "truncated record");
   auto val = json::parse(data);
   if (!val) {
-    errs() << toString(val.takeError()) << "\n";
+    Diagnostic::reportError(toString(val.takeError()));
     std::exit(2);
   }
   // Capture and derived files have one canonical spelling. This rejects
@@ -133,6 +134,7 @@ static V side(const O &o) {
   return v;
 }
 Run decode(StringRef file) {
+  Diagnostic Context("decode", "INVALID_RUN", file);
   auto data = readFile(file);
   StringRef rest(data);
   Run r;
@@ -146,8 +148,10 @@ Run decode(StringRef file) {
   std::map<std::string, unsigned> matched;
   std::map<std::pair<std::string, std::string>, unsigned> instances;
   while (!rest.empty()) {
-    require(!end && rest.size() >= 4, "trailing bytes");
     auto offset = data.size() - rest.size();
+    Context.Fields["frame"] = seq + 1;
+    Context.Fields["offset"] = offset;
+    require(!end && rest.size() >= 4, "trailing bytes");
     unsigned n = support::endian::read32be(rest.data());
     rest = rest.drop_front(4);
     require(n && n <= 64 * 1024 * 1024 && rest.size() >= n, "frame length");

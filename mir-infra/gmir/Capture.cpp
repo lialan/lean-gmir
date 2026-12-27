@@ -1,4 +1,5 @@
 #include "Driver.h"
+#include "Diagnostic.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Program.h"
 #include <fstream>
@@ -10,24 +11,31 @@ void save(fs::path p, StringRef text) {
   out.close();
   require(out.good(), "write error");
 }
-int execute(Strings args, fs::path output, fs::path input, unsigned timeout) {
+static int runCommand(const Strings &Args, fs::path Output, fs::path Input,
+                      unsigned Timeout, fs::path Log, std::string &Error) {
   // LLVM redirects through open(2) without O_TRUNC on Darwin. Reusing a
   // longer failure log must not append stale diagnostics to a later proof.
-  if (!output.empty()) {
-    std::ofstream clean(output, std::ios::binary | std::ios::trunc);
-    require(clean.good(), "cannot truncate subprocess output");
+  if (!Output.empty()) {
+    std::ofstream Clean(Output, std::ios::binary | std::ios::trunc);
+    require(Clean.good(), "cannot truncate subprocess output");
   }
-  auto prog = sys::findProgramByName(args.front());
-  require(bool(prog), "executable not found: " + args.front());
-  SmallVector<StringRef> argv;
-  for (auto &arg : args)
-    argv.push_back(arg);
-  std::optional<StringRef> io[3] = {input.native(), output.native(),
+  auto Program = sys::findProgramByName(Args.front());
+  require(bool(Program), "executable not found: " + Args.front());
+  SmallVector<StringRef> Argv;
+  for (auto &Arg : Args)
+    Argv.push_back(Arg);
+  std::optional<StringRef> IO[3] = {Input.native(), Output.native(),
                                     std::nullopt};
-  std::string err;
-  int rc = sys::ExecuteAndWait(*prog, argv, std::nullopt, io, timeout, 0, &err);
-  require(rc >= 0, "subprocess failed: " + err);
-  return rc;
+  if (!Log.empty())
+    IO[2] = Log.native();
+  return sys::ExecuteAndWait(*Program, Argv, std::nullopt, IO, Timeout, 0,
+                             &Error);
+}
+int execute(Strings Args, fs::path Output, fs::path Input, unsigned Timeout) {
+  std::string Error;
+  int Status = runCommand(Args, Output, Input, Timeout, {}, Error);
+  require(Status >= 0, "subprocess failed: " + Error);
+  return Status;
 }
 Strings commands(StringRef text) {
   Strings result;
@@ -213,6 +221,10 @@ Run capture(const Options &o, const O &req) {
       path = o.source / (i ? "base.after.mir" : "base.before.mir");
       require(!fs::is_symlink(path), "offline snapshot is a link");
     }
+    Diagnostic Context("capture", "LLVM_CAPTURE", path.native());
+    Context.Fields["side"] = diff ? (i ? "new" : "old") : "input";
+    Context.Fields["pass"] = pass;
+    Context.Fields["run"] = str(req, "run");
     auto data = readFile(path.native());
     if (mode == "offline")
       require(sha(data) == hashes[i], "offline snapshot digest");
@@ -232,11 +244,27 @@ Run capture(const Options &o, const O &req) {
     require(!setenv("MIR_CAPTURE", name, 1) &&
                 !setenv("MIR_PASSES", pass.c_str(), 1),
             "capture environment");
-    int status = execute(args, {});
+    auto Log = dir / "llc.stderr";
+    std::string Error;
+    int Status = runCommand(args, {}, {}, 180, Log, Error);
     unsetenv("MIR_CAPTURE");
     unsetenv("MIR_PASSES");
     fs::current_path(cwd);
-    require(!status, "llc failed");
+    auto Messages = fs::exists(Log) ? readFile(Log.native()) : std::string();
+    errs() << Messages;
+    if (Status) {
+      if (!Messages.empty() && Messages.back() != '\n')
+        errs() << '\n';
+      // Expose a direct invocation with the caller's input, outside scratch.
+      args[args.size() - 3] = path.string();
+      Context.Fields["argv"] = A(args);
+      Context.Fields["exit"] = Status;
+      Context.locateLLVM(data, arg, Messages);
+      auto Reason = Context.Fields.getString("message").value_or(
+          Error.empty() ? StringRef("llc failed") : StringRef(Error));
+      require(false, Reason);
+    }
+    Context.Fields["code"] = "CAPTURE_MISMATCH";
     auto frozen = decode((dir / name).native());
     require(frozen.missing.empty(), "missing pass or occurrence");
     require(str(frozen.header, "inputHash") == sha(data) &&

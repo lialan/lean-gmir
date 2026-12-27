@@ -37,6 +37,14 @@ def main():
     env = dict(os.environ, GMIR_MIR_ENGINE="native", LLC=str(ROOT / ".build/mir/mir-llc"))
     rows = []
     errors = []
+    diagnostics = []
+
+    def collect(result, phase):
+        for line in result.stderr.split("\n"):
+            if line.startswith("mir-diagnostic: "):
+                record = json.loads(line.removeprefix("mir-diagnostic: "))
+                diagnostics.append(dict(record, phase=phase))
+
     jobs = [(path, names.copy(), args.llvm / path, "pin") for path, names in sorted(cases.items())]
     if args.historical:
         meta = json.loads((ROOT / "tests/gmir/fixtures/pr-241191/fix.json").read_text())
@@ -51,17 +59,19 @@ def main():
 
         def call(*argv):
             return subprocess.run([gmir, *argv], env=env, cwd=ROOT, text=True,
-                                  capture_output=True, timeout=2400)
+                                  capture_output=True, errors="replace", timeout=2400)
         run = call("pass", src, "--forward", "--output", out, *([] if args.proof else ["--diff-only"]))
+        collect(run, "pass")
         if run.returncode not in (0, 4):
-            errors.append([path, run.returncode, run.stderr[-500:]])
+            errors.append([path, run.returncode, run.stderr])
             continue
         doc = json.loads(run.stdout)
         if doc["engine"] != "llvm-cpp":
             raise RuntimeError("backend selection")
         check = call("replay", "--strict", "--evidence", out)
         if check.returncode or json.loads(check.stdout)["status"] != "ACCEPTED":
-            errors.append([path, "replay", check.stderr[-500:]])
+            collect(check, "replay")
+            errors.append([path, "replay", check.stderr])
             continue
         seen = set()
         for job in doc["runs"]:
@@ -83,10 +93,11 @@ def main():
             errors.append([path, "missing changes", sorted(names - seen)])
         print(src.stem, len(seen), "/", len(names), flush=True)
     summary = dict(selected=sum(map(len, cases.values())), files=len(cases),
+                   diagnosticCodes=collections.Counter(r["code"] for r in diagnostics),
                    status=collections.Counter(r["status"] for r in rows),
                    bindings=collections.Counter(r["kind"] for r in rows))
     (args.output / "summary.json").write_text(json.dumps(
-        dict(summary=summary, errors=errors, rows=rows), indent=2) + "\n")
+        dict(summary=summary, errors=errors, diagnostics=diagnostics, rows=rows), indent=2) + "\n")
     print(summary, errors)
     return int(bool(errors))
 

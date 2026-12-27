@@ -1,6 +1,8 @@
+#include "Diagnostic.h"
 #include "Graph.h"
 namespace mir {
 static V load(const char *p) {
+  Diagnostic Context("decode", "INVALID_JSON", p);
   auto s = readFile(p);
   return parse(StringRef(s).rtrim("\n"));
 }
@@ -38,6 +40,10 @@ static int run(int argc, char **argv) {
   bool compare = cmd == "compare" || cmd == "check-compare";
   bool checking = cmd == "check" || cmd == "check-compare";
   require(!compare || argc >= 4, "missing second run");
+  Diagnostic Context(checking ? "check" : "analysis",
+                     checking ? "STRUCTURAL_CHECK" : "MIR_ANALYSIS", argv[2]);
+  if (compare && argc >= 4)
+    Context.Fields["right"] = std::string(argv[3]);
   Run r = compare ? supplied(argv[2], argv[3]) : decode(argv[2]);
   require(options.joints.empty() || r.pairs.size() == 1,
           "joint requires one pair");
@@ -109,6 +115,8 @@ static int run(int argc, char **argv) {
     require(array(obj(submitted), "pairs").size() == r.pairs.size(),
             "pair count");
   for (auto &p : r.pairs) {
+    Context.Fields["function"] = str(p.identity, "fn");
+    Context.Fields["pair"] = rows.size();
     O row = p.identity;
     row["old"] = sha(bytes(p.old));
     row["new"] = sha(bytes(p.now));
@@ -132,6 +140,8 @@ static int run(int argc, char **argv) {
     }
     rows.push_back(std::move(row));
   }
+  Context.Fields.erase("function");
+  Context.Fields.erase("pair");
   report["pairs"] = std::move(rows);
   if (checking) {
     require(bytes(submitted) == bytes(V(std::move(report))),

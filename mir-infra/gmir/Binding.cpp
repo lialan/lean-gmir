@@ -129,6 +129,7 @@ struct Scalar {
   }
   std::map<std::string, unsigned> ports;
   std::string error;
+  std::optional<unsigned> CurrentMI;
   bool fail(StringRef reason) {
     error = reason.str();
     return false;
@@ -169,6 +170,7 @@ struct Scalar {
       std::map<std::string, std::string> views;
       live.clear();
       for (unsigned i = 0; i < g.nodes.size(); ++i) {
+        CurrentMI = i;
         auto &ops = array(g.mi(i), "operands");
         if (g.nodes[i].op != "COPY" || ops.size() != 2 ||
             !obj(ops[1]).get("phys"))
@@ -186,6 +188,7 @@ struct Scalar {
         }
         live.insert(name);
       }
+      CurrentMI.reset();
       for (auto &part : lanes)
         if (!views.count(part))
           live.insert(part);
@@ -243,6 +246,7 @@ struct Scalar {
     }
     std::map<std::string, IntegerShape> Views;
     for (unsigned I = 0; I < g.nodes.size(); ++I) {
+      CurrentMI = I;
       auto &Ops = array(g.mi(I), "operands");
       if (g.nodes[I].op != "COPY" || Ops.size() != 2 ||
           !obj(Ops[1]).get("phys") || !obj(Ops[0]).get("vreg"))
@@ -253,6 +257,7 @@ struct Scalar {
           Views.emplace(Reg, Shape).first->second.Count != Shape.Count)
         return fail("inconsistent input view");
     }
+    CurrentMI.reset();
     unsigned InputCount = 0;
     for (auto &Reg : live) {
       auto Shape =
@@ -276,6 +281,7 @@ struct Scalar {
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
+      CurrentMI = i;
       auto &n = g.nodes[i];
       auto &mi = g.mi(i);
       auto &a = array(mi, "operands");
@@ -811,6 +817,7 @@ struct Scalar {
       else
         source.push_back(A{i, d, ref});
     }
+    CurrentMI.reset();
     if (Wave) {
       if (ReadsFrom.empty() || (!old && Selectors != ReadsFrom))
         return fail("different convergent reads");
@@ -835,7 +842,7 @@ std::string normalized(StringRef text) {
   return s;
 }
 } // namespace
-V bindGMIR(const Pair &p, const O &analysis) {
+V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   auto &a = obj(p.old), &b = obj(p.now);
   auto &f = object(a, "facts"), &h = object(b, "facts");
   auto gap = [](StringRef why) -> V {
@@ -878,6 +885,13 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return gap("unsupported frame state");
   }
   Graph old(p.old), now(p.now);
+  auto Locate = [&](const Graph &G, unsigned I) {
+    Location["side"] = &G == &old ? "old" : "new";
+    Location["mi"] = I;
+    Location["block"] = "bb." + std::to_string(G.nodes[I].bb);
+    Location["opcode"] = G.nodes[I].op;
+    Location["instruction"] = O(G.mi(I));
+  };
   if (wave32 && array(f, "blocks").size() > 1) {
     auto binding = controlBinding(old, now, analysis);
     if (!binding.getAsObject())
@@ -943,14 +957,20 @@ V bindGMIR(const Pair &p, const O &analysis) {
       // Keep structural gaps visible. The full program checks unused
       // assertions and discharges division traps even for dead results.
       auto *Item = Gap.getAsArray();
-      if (!Item || Item->size() != 3)
+      if (!Item || Item->size() != 3) {
+        Location["gaps"] = A(array(analysis, "gaps"));
         return gap("incomplete coverage");
+      }
       auto &G = (*Item)[0] == "old" ? old : now;
       auto &Op = G.nodes[integer((*Item)[1])].op;
       if (!(((*Item)[2] == "unpaired-event" &&
              (isDivision(Op) || (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
-            ((*Item)[2] == "unresolved" && isAssertion(Op))))
+            ((*Item)[2] == "unresolved" && isAssertion(Op)))) {
+        Locate(G, integer((*Item)[1]));
+        Location["gap"] = (*Item)[2];
+        Location["gaps"] = A(array(analysis, "gaps"));
         return gap("incomplete coverage");
+      }
     }
   s.gpu = gpu;
   if (!gpu)
@@ -968,8 +988,13 @@ V bindGMIR(const Pair &p, const O &analysis) {
     return gap("different return instruction");
   A x, y;
   std::string left, right;
-  if (!s.project(old, true, x, left) || !s.project(now, false, y, right))
+  bool OldOK = s.project(old, true, x, left);
+  if (!OldOK || !s.project(now, false, y, right)) {
+    Location["side"] = OldOK ? "new" : "old";
+    if (s.CurrentMI)
+      Locate(OldOK ? now : old, *s.CurrentMI);
     return gap(s.error);
+  }
   if (left != right || x.size() != y.size())
     return gap("return register");
   auto AttachWave = [&](O &Binding) {

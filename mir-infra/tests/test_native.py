@@ -67,6 +67,11 @@ PAIRED = OLD.replace("i32 1", "i32 -1").replace("i32 2", "i32 -2").replace("G_AD
 SHARED = PAIRED.replace("i32 3", "i32 -3").replace("G_ADD %0", "G_SUB %0")
 
 
+def single_output():
+    body = "\n".join(line for line in OLD.splitlines() if not line.startswith(("%4:", "%6:")))
+    return fixture(body).replace("    $w1 = COPY %6(i32)\n", "").replace(", implicit $w1", "")
+
+
 class Native(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -89,6 +94,83 @@ class Native(unittest.TestCase):
         path.write_bytes(data)
         run("mir-check", "check-compare", left, right, path)
         return json.loads(data)["pairs"][0]["analysis"]
+
+    def diagnostic(self, *args, status=2):
+        result = subprocess.run([BIN / args[0], *args[1:]], capture_output=True,
+                                text=True, timeout=90, env=dict(os.environ, PATH="/missing"))
+        self.assertEqual(result.returncode, status, result.stderr[:900])
+        records = [json.loads(line.removeprefix("mir-diagnostic: "))
+                   for line in result.stderr.splitlines() if line.startswith("mir-diagnostic: ")]
+        self.assertTrue(records, result.stderr[:900])
+        self.assertEqual(records[-1]["format"], "MirDiagnostic/v1")
+        return records[-1]
+
+    def test_diagnose_llvm_input(self):
+        left, right = self.root / "a.mir", self.root / "bad input.mir"
+        left.write_text(fixture(OLD))
+        bad = "G_INVALID_" + "X" * 600
+        right.write_text(fixture(OLD.replace("G_ADD", bad, 1)))
+        result = self.diagnostic("gmir-native", "diff", left, right, "--diff-only")
+        self.assertEqual(result["code"], "LLVM_MIR_INPUT")
+        self.assertEqual((result["file"], result["side"]), (str(right), "new"))
+        self.assertEqual((result["function"], result["block"]), ("test", "bb.0"))
+        self.assertEqual((result["line"], result["column"]), (13, 17))
+        self.assertEqual(result["sourceLine"], right.read_text().splitlines()[12])
+        self.assertIn("unknown machine instruction name", result["reason"])
+        self.assertIn(bad, result["stderr"])
+        self.assertIn(str(right), result["argv"])
+        left.write_text(fixture(OLD).replace("tracksRegLiveness", "unknownAttribute"))
+        result = self.diagnostic("gmir-native", "diff", left, right, "--diff-only")
+        self.assertEqual((result["code"], result["line"], result["side"]),
+                         ("LLVM_YAML_INPUT", 7, "old"))
+        self.assertNotIn("block", result)
+        path = self.root / "bad.ll"
+        path.write_text("define void @foo() { ret vxxx }\n")
+        result = self.diagnostic("gmir-native", "pass", path, "--pass", "legalizer",
+                                 "--run", "llc -mtriple=aarch64 -global-isel %s", "--diff-only")
+        self.assertEqual((result["code"], result["line"], result["column"]),
+                         ("LLVM_IR_INPUT", 1, 26))
+
+    def test_diagnose_binding_and_replay(self):
+        left, right, out = self.root / "a.mir", self.root / "b.mir", self.root / "evidence"
+        text = single_output()
+        left.write_text(text)
+        right.write_text(text.replace("G_ADD", "G_FADD", 1))
+        result = self.diagnostic("gmir-native", "diff", left, right, "--output", out,
+                                 "--strict-ci", status=3)
+        self.assertEqual((result["code"], result["side"], result["file"]),
+                         ("UNSUPPORTED_BINDING", "new", str(right)))
+        self.assertEqual((result["mi"], result["instruction"]["mnemonic"]), (2, "G_FADD"))
+        self.assertNotIn("line", result)
+        self.assertEqual(json.loads((out / "report.json").read_text())["counts"], {"UNSUPPORTED": 1})
+        run("gmir-native", "replay", "--strict", "--evidence", out)
+        (out / "report.json").write_text("{}")
+        result = self.diagnostic("gmir-native", "replay", "--strict", "--evidence", out)
+        self.assertEqual((result["code"], result["reason"]), ("REPLAY_FAILED", "mismatched report.json"))
+
+    def test_diagnose_coverage_and_bridge(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        text = single_output()
+        left.write_text(text.replace("    %5:", "    %4:_(i32) = G_SUB %0, %1\n    %5:"))
+        right.write_text(text)
+        result = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
+        self.assertEqual((result["code"], result["side"], result["opcode"]),
+                         ("SSA_COVERAGE", "old", "G_SUB"))
+        self.assertIn(["old", result["mi"], "unresolved"], result["gaps"])
+        # The helper deliberately runs with an empty executable search path.
+        left.write_text(text.replace("G_ADD", "G_SUB", 1))
+        result = self.diagnostic("gmir-native", "diff", left, right)
+        self.assertEqual((result["stage"], result["code"], result["claim"]),
+                         ("proof", "LEAN_BRIDGE", "claim-0.lean"))
+        self.assertIn("python3", result["reason"])
+
+    def test_diagnose_invalid_run(self):
+        path = self.root / "bad.run"
+        path.write_bytes(b"\xff" * 4)
+        for tool in ("mir", "mir-check"):
+            result = self.diagnostic(tool, "info", path)
+            self.assertEqual((result["code"], result["file"]), ("INVALID_RUN", str(path)))
+            self.assertEqual((result["frame"], result["offset"], result["reason"]), (1, 0, "frame length"))
 
     def test_separate(self):
         a = self.compare(fixture(OLD), fixture(PAIRED))

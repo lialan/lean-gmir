@@ -1,4 +1,5 @@
 #include "Control.h"
+#include "Diagnostic.h"
 #include "Projection.h"
 #include "Report.h"
 #include "llvm/Support/FileSystem.h"
@@ -57,6 +58,7 @@ struct Session {
   Options opt;
   bool audited = false;
   V identity = nullptr;
+  std::string Function;
   void bindModel() {
     if (identity == V(nullptr))
       identity = model(opt);
@@ -96,6 +98,12 @@ struct Session {
     if (local)
       name += "-" + std::to_string(num(binding, "region"));
     name += ".lean";
+    Diagnostic Proof("proof", "LEAN_BRIDGE",
+                     (opt.replay ? opt.out : opt.source).native());
+    Proof.Fields["function"] = Function;
+    Proof.Fields["pair"] = i;
+    Proof.Fields["claim"] = name;
+    A Failures;
     bool recorded = opt.replay && fs::exists(opt.out / name);
     auto expected =
         recorded ? readFile((opt.out / name).native()) : std::string();
@@ -110,9 +118,13 @@ struct Session {
       if (claim.empty() || (recorded && claim != expected))
         continue;
       std::string response;
-      if (!kernel(claim, response))
+      if (!kernel(claim, response)) {
+        Failures.push_back(O{{"refutation", negative}, {"response", response}});
         continue;
+      }
+      Proof.Fields["code"] = "LEAN_AUDIT";
       audit();
+      Proof.Fields["code"] = opt.replay ? "LEAN_REPLAY_REJECTED" : "LEAN_RESULT";
       artifact(opt, name, claim);
       row["claim"] = name;
       row["digest"] = sha(claim);
@@ -143,14 +155,24 @@ struct Session {
       }
       return negative ? "REFUTED" : "PROVED";
     }
+    Proof.Fields["attempts"] = std::move(Failures);
+    Proof.Fields["code"] =
+        recorded ? "LEAN_REPLAY_REJECTED" : "LEAN_UNDISCHARGED";
     require(!recorded, "claim rejected");
-    row["reason"] = "kernel did not discharge the complete claim";
+    StringRef Reason = "kernel did not discharge the complete claim";
+    Proof.emit(Reason);
+    row["reason"] = Reason;
     return "UNKNOWN";
   }
   V runOne() {
     auto &o = opt;
+    Diagnostic Job(o.replay ? "replay" : "request",
+                   o.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
+                   (o.replay ? o.out : o.source).native());
     V req = o.replay ? load(o.out / "request.json") : request(o);
     artifact(o, "request.json", bytes(req) + "\n");
+    Job.Fields["pass"] = str(obj(req), "pass");
+    Job.Fields["run"] = str(obj(req), "run");
     auto r = capture(o, obj(req));
     bool diff = str(obj(req), "mode") != "pass";
     expected.insert(o.out /
@@ -175,12 +197,19 @@ struct Session {
                     (o.out / "input.run").string()};
     if (diff)
       args.push_back((o.out / "right.run").string());
-    if (!o.replay)
+    if (!o.replay) {
+      Job.Fields["stage"] = "analysis";
+      Job.Fields["code"] = "MIR_ANALYSIS";
       require(!execute(args, report), "native analysis");
+    }
     args[0] = (o.bin / "mir-check").string();
     args[1] = diff ? "check-compare" : "check";
     args.push_back(report.string());
+    Job.Fields["stage"] = "check";
+    Job.Fields["code"] = "STRUCTURAL_CHECK";
     require(!execute(args, o.tmp / "check"), "structural audit");
+    Job.Fields["stage"] = o.replay ? "replay" : "evidence";
+    Job.Fields["code"] = o.replay ? "REPLAY_FAILED" : "EVIDENCE_FAILED";
     auto doc = load(report);
     auto &pairs = array(obj(doc), "pairs");
     require(pairs.size() == r.pairs.size(), "request cardinality");
@@ -201,10 +230,40 @@ struct Session {
         require(seen.insert(fn).second, "duplicate identity");
       }
       auto &analysis = object(obj(pairs[i]), "analysis");
-      auto binding = bindGMIR(p, analysis);
+      Function = fn;
+      O Location;
+      auto binding = bindGMIR(p, analysis, Location);
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
                bytes(binding) + "\n");
+      if (kind == "UNSUPPORTED" || kind == "UNKNOWN") {
+        bool Right = Location.getString("side") == "new";
+        auto File = o.source;
+        if (o.replay)
+          File = o.out / (diff && Right            ? "right.mir"
+                          : flag(obj(req), "file") ? "input.mir"
+                                                   : "input.ll");
+        else if (str(obj(req), "mode") == "offline")
+          File /= Right ? "base.after.mir" : "base.before.mir";
+        else if (diff && Right)
+          File = o.other;
+        bool Structural = Location.getArray("gaps");
+        Diagnostic Gap(Structural          ? "analysis"
+                       : kind == "UNKNOWN" ? "proof"
+                                           : "semantics",
+                       Structural          ? "SSA_COVERAGE"
+                       : kind == "UNKNOWN" ? "PROOF_LIMIT"
+                                           : "UNSUPPORTED_BINDING",
+                       File.native());
+        for (auto &Entry : Location)
+          Gap.Fields[Entry.first] = std::move(Entry.second);
+        Gap.Fields["function"] = fn;
+        Gap.Fields["pair"] = i;
+        Gap.Fields["pass"] = str(obj(req), "pass");
+        Gap.Fields["run"] = str(obj(req), "run");
+        Gap.Fields["binding"] = kind;
+        Gap.emit(str(obj(binding), "reason"));
+      }
       if (kind == "NO_GMIR_CHANGE") {
         unchanged.push_back(fn);
         continue;
@@ -471,6 +530,9 @@ struct Session {
 
   int run() {
     const Options base = opt;
+    Diagnostic Context(base.replay ? "replay" : "request",
+                       base.replay ? "REPLAY_FAILED" : "INVALID_REQUEST",
+                       (base.replay ? base.out : base.source).native());
     if (base.replay)
       inventory(base.out);
     std::vector<Options> jobs;
@@ -485,6 +547,7 @@ struct Session {
     } else if (base.command == "pass") {
       for (auto &file : base.sources) {
         auto src = fs::absolute(file);
+        Context.Fields["file"] = src.string();
         auto specs = base.run.empty() ? commands(readFile(src.native()))
                                       : Strings{base.run};
         for (auto &cmd : specs) {

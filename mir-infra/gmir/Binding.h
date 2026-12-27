@@ -26,6 +26,6 @@ void emitBadReturn(raw_ostream &, const O *, StringRef);
 void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
                  const O *);
 void emitWaveProof(raw_ostream &, const O &, bool);
-V bindGMIR(const Pair &p, const O &analysis);
+V bindGMIR(const Pair &p, const O &analysis, O &Location);
 std::string leanSource(const O &binding, bool refute);
 } // namespace mir
