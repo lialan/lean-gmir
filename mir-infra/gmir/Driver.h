@@ -4,10 +4,18 @@
 namespace mir {
 namespace fs = std::filesystem;
 using Strings = std::vector<std::string>;
+struct OfflineInput {
+  std::string Build, Hashes[2], LogHash, Log, Pass;
+  unsigned Occurrence = 0;
+  bool NewPM = false;
+};
+std::vector<OfflineInput> offlineInputs(StringRef Manifest,
+                                        const fs::path &Dir);
 struct Options {
   fs::path bin, root, out, tmp, source, other;
   std::string command, run, pass;
   Strings sources;
+  OfflineInput Offline;
   bool forward = false, replay = false, diffOnly = false, strict = false;
 };
 void save(fs::path path, StringRef text);

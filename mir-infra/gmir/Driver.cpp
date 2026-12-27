@@ -58,7 +58,7 @@ struct Session {
   Options opt;
   bool audited = false;
   V identity = nullptr;
-  std::string Function;
+  std::string Function, Manifest;
   void bindModel() {
     if (identity == V(nullptr))
       identity = model(opt);
@@ -192,6 +192,20 @@ struct Session {
     artifact(o, "request.json", bytes(req) + "\n");
     Job.Fields["pass"] = str(obj(req), "pass");
     Job.Fields["run"] = str(obj(req), "run");
+    const auto &Build = o.Offline.Build;
+    bool Logged = !o.Offline.LogHash.empty();
+    if (!Build.empty()) {
+      artifact(o, "capture.json", Manifest);
+      if (Logged) {
+        auto Path = (o.replay ? o.out : o.source) / (Build + ".log");
+        require(!fs::is_symlink(Path), "offline log is a link");
+        o.Offline.Log = readFile(Path.native());
+        require(!o.Offline.Log.empty() &&
+                    sha(o.Offline.Log) == o.Offline.LogHash,
+                "offline log digest");
+        artifact(o, Build + ".log", o.Offline.Log);
+      }
+    }
     auto r = capture(o, obj(req));
     bool diff = str(obj(req), "mode") != "pass";
     expected.insert(o.out /
@@ -201,14 +215,6 @@ struct Session {
     if (diff) {
       expected.insert(o.out / "right.mir");
       expected.insert(o.out / "right.run");
-    }
-    if (str(obj(req), "mode") == "offline") {
-      expected.insert(o.out / "capture.json");
-      auto manifest = json::parse(readFile((o.out / "capture.json").native()));
-      require(bool(manifest), "malformed capture");
-      auto *logs = object(obj(*manifest), "pairing").getObject("logFiles");
-      if (logs && !logs->empty())
-        expected.insert(o.out / "base.log");
     }
     o.diffOnly = flag(obj(req), "diffOnly");
     auto report = o.out / "machine.json";
@@ -233,6 +239,12 @@ struct Session {
     auto &pairs = array(obj(doc), "pairs");
     require(pairs.size() == r.pairs.size(), "request cardinality");
     O functions, run, counts;
+    std::string Comparison = "base.after_refines_base.before";
+    if (!Build.empty()) {
+      Comparison = Build + ".after_refines_" + Build + ".before";
+      run["comparison"] = Comparison;
+      run["build"] = Build;
+    }
     bool needsModel = false;
     A unchanged;
 
@@ -263,7 +275,7 @@ struct Session {
                           : flag(obj(req), "file") ? "input.mir"
                                                    : "input.ll");
         else if (str(obj(req), "mode") == "offline")
-          File /= Right ? "base.after.mir" : "base.before.mir";
+          File /= Build + (Right ? ".after.mir" : ".before.mir");
         else if (diff && Right)
           File = o.other;
         bool Structural = Location.getArray("gaps");
@@ -287,9 +299,11 @@ struct Session {
         unchanged.push_back(fn);
         continue;
       }
-      O row{{"pairCheck", diff ? "not-run" : "pass"},
-            {"captureSource", diff ? "supplied" : "native"},
-            {"comparison", "base.after_refines_base.before"},
+      O row{{"pairCheck", diff && !Logged ? "not-run" : "pass"},
+            {"captureSource", Logged ? "paired-replay"
+                              : diff ? "supplied"
+                                     : "native"},
+            {"comparison", Comparison},
             {"direction", "new_refines_old"},
             {"index", i},
             {"binding", sha(bytes(binding))}};
@@ -579,6 +593,28 @@ struct Session {
       }
     } else
       jobs.push_back(base);
+    // Derive the ordered job list from a single manifest on both paths.
+    // Each child must carry the same manifest, even during strict replay.
+    auto First = jobs.size() == 1 ? base.out : base.out / "run-0";
+    bool Offline = base.replay ? str(obj(load(First / "request.json")),
+                                     "mode") == "offline"
+                               : base.command == "offline";
+    if (Offline) {
+      auto Dir = base.replay ? First : base.source;
+      require(!fs::is_symlink(Dir / "capture.json"),
+              "offline manifest is a link");
+      Manifest = readFile((Dir / "capture.json").native());
+      auto Inputs = offlineInputs(Manifest, Dir);
+      require(!base.replay || Inputs.size() == jobs.size(),
+              "offline batch length");
+      jobs.resize(Inputs.size(), base);
+      for (unsigned I = 0; I < Inputs.size(); ++I)
+        jobs[I].Offline = std::move(Inputs[I]);
+      if (base.replay && jobs.size() == 2)
+        require(flag(obj(load(First / "request.json")), "diffOnly") ==
+                    flag(obj(load(base.out / "run-1" / "request.json")), "diffOnly"),
+                "mixed offline proof modes");
+    }
     V result(nullptr);
     if (jobs.size() == 1) {
       opt = jobs.front();

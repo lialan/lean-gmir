@@ -266,6 +266,7 @@ class Directory(unittest.TestCase):
             return run.stderr
         return json.loads((self.root / f"out{k}" / "report.json").read_text())
 
+    @real_library_check
     def test_verdict_follows_the_output(self):
         good = fx.saved("chain-n10")
         lie = "# CHECK-LABEL: name: long_chain\n# CHECK: G_CONSTANT i32 99\n# CHECK-NOT: G_XOR\n"
@@ -273,7 +274,28 @@ class Directory(unittest.TestCase):
         bad = dict(good, after=re.sub(r"G_CONSTANT i32 15\b", "G_CONSTANT i32 14", good["after"]))
         self.assertNotEqual(bad["after"], good["after"])
         bad.pop("log")
-        report = self.check(dict(base=good, patched=bad))
+        sides = dict(base=good, patched=bad)
+        if os.environ.get("GMIR_MIR_ENGINE") == "paired":
+            report = self.check(sides)
+        else:
+            source = fx.offline(self.root / "in", sides)
+            out = self.root / "out"
+            run = gmir("offline", source, "--strict-ci", "--output", out)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            report = json.loads((out / "report.json").read_text())
+            self.assertEqual(report["engine"], "llvm-cpp")
+            self.assertEqual(report["counts"], {"PROVED": 1, "REFUTED": 1})
+            self.assertEqual(report["libraryChecks"], 1)
+            self.assertEqual([r["build"] for r in report["runs"]], ["base", "patched"])
+            for r in report["runs"]:
+                row = r["functions"]["long_chain"]
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["comparison"], r["comparison"])
+            shutil.rmtree(source)
+            replay = gmir("replay", "--strict", "--evidence", out)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout), dict(status="ACCEPTED", summary=report["summary"],
+                                                           libraryChecks=1))
         rows = [r["functions"]["long_chain"] for r in report["runs"]]
         self.assertEqual([r["status"] for r in rows], ["PROVED", "REFUTED"])
         self.assertEqual([(r["captureSource"], r["pairCheck"]) for r in rows],
@@ -281,6 +303,66 @@ class Directory(unittest.TestCase):
         self.assertEqual([r["comparison"] for r in report["runs"]],
                          ["base.after_refines_base.before", "patched.after_refines_patched.before"])
         self.assertEqual([r["regions"][0]["status"] for r in rows], ["REGION_PROVED", "REGION_REFUTED"])
+
+    @real_library_check
+    @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native offline evidence")
+    def test_offline_strict_pairing(self):
+        saved = fx.saved("chain-n10")
+        source = fx.offline(self.root / "in", dict(base=saved, patched=fx.saved("count-mask")))
+        out = self.root / "out"
+        run = gmir("offline", source, "--output", out, "--diff-only")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["counts"], {"GMIR_CHANGE": 2})
+        replay = gmir("replay", "--strict", "--evidence", out)
+        self.assertEqual(replay.returncode, 0, replay.stderr)
+        self.assertEqual(json.loads(replay.stdout)["libraryChecks"], 0)
+        second = out / "run-1"
+        for file, reason in (("capture.json", "mismatched capture.json"), ("patched.log", "offline log digest"),
+                             ("right.mir", "offline snapshot digest")):
+            with self.subTest(file=file):
+                path = second / file
+                data = path.read_bytes()
+                path.write_bytes(data + b" ")
+                replay = gmir("replay", "--strict", "--evidence", out)
+                self.assertNotEqual(replay.returncode, 0)
+                self.assertIn(reason, replay.stderr)
+                path.write_bytes(data)
+        replay = gmir("replay", "--strict", "--evidence", out / "run-0")
+        self.assertNotEqual(replay.returncode, 0)
+        self.assertIn("offline batch length", replay.stderr)
+
+    @unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native offline evidence")
+    def test_offline_dump_frames(self):
+        saved = fx.saved("chain-n10")
+        wrong = saved["log"].replace("G_CONSTANT i32 15", "G_CONSTANT i32 14")
+        self.assertNotEqual(saved["log"], wrong)
+        # All hashes are correct, including those of the mismatched frames.
+        for i, (log, occurrence, reason) in enumerate((
+                (wrong, 0, "snapshot differs"),
+                (saved["log"], 1, "occurrence mismatch"),
+                (saved["log"].replace("Dump After", "Dump Before"), 0, "pass mismatch"),
+                (saved["log"] + saved["log"].splitlines()[0], 0, "incomplete offline dump"),
+                (wrong + saved["log"], 1, None))):
+            with self.subTest(i=i):
+                source = fx.offline(self.root / f"in{i}", dict(patched=dict(saved, log=log)), occurrence=occurrence)
+                run = gmir("offline", source, "--diff-only")
+                if reason:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn(reason, run.stderr)
+                else:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    row, = json.loads(run.stdout)["runs"]
+                    self.assertEqual(row["build"], "patched")
+                    self.assertEqual(row["functions"]["long_chain"]["pairCheck"], "pass")
+        name = "AMDGPUPostLegalizerCombiner"
+        log = re.sub(r"^# \*\*\* IR Dump (Before|After) \S+ \(\S+\) \*\*\*:$",
+                     rf"; *** IR Dump \1 {name} on long_chain ***", saved["log"], flags=re.M)
+        source = fx.offline(self.root / "new", dict(base=dict(saved, log=log)), name=name)
+        manifest = source / "capture.json"
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), passManager="new")))
+        run = gmir("offline", source, "--diff-only")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["runs"][0]["functions"]["long_chain"]["pairCheck"], "pass")
 
     def test_nothing_succeeds_without_evidence(self):
         s = fx.saved("chain-n10")
@@ -535,8 +617,8 @@ define i64 @sub(i64 %x, i64 %y) {
                     self.assertEqual((row["scope"], row["basis"], row["status"]),
                                      ("Function", "function-theorem", "PROVED"))
                     self.assertEqual(row["direction"], "new_refines_old")
-                    self.assertEqual(row["captureSource"], "native" if k == 0 else "supplied")
-                    self.assertEqual(row["pairCheck"], "pass" if k == 0 else "not-run")
+                    self.assertEqual(row["captureSource"], ("native", "paired-replay", "supplied")[k])
+                    self.assertEqual(row["pairCheck"], "pass" if k < 2 else "not-run")
                     binding = json.loads((directory / "binding-0.json").read_text())
                     local, = binding["regions"]
                     self.assertTrue(local["dag"]["nodes"] and local["dag"]["outputs"])

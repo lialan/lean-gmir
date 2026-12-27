@@ -1,5 +1,5 @@
-#include "Driver.h"
 #include "Diagnostic.h"
+#include "Driver.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Program.h"
 #include <fstream>
@@ -144,6 +144,129 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
     args.push_back("-run-pass=" + pass.str());
   return args;
 }
+std::vector<OfflineInput> offlineInputs(StringRef Manifest,
+                                        const fs::path &Dir) {
+  auto Parsed = json::parse(Manifest);
+  require(bool(Parsed), "invalid capture manifest");
+  const auto &M = obj(*Parsed);
+  require(str(M, "schema") == "Capture/v1" && num(M, "revision") == 1 &&
+              str(M, "modelPin") ==
+                  "37a1706d0eac1774701a0a44d9fb4fa542f56fde" &&
+              str(object(M, "trust"), "capture") == "local-files",
+          "untrusted offline schema or pin");
+  require(!fs::exists(Dir / "patch.diff") && !object(M, "trust").get("paths"),
+          "patched capture requires separate format and opcode review");
+  const auto &Pairing = object(M, "pairing");
+  const auto *Logs = Pairing.getObject("logFiles");
+  require(!Pairing.get("logFiles") || Logs, "invalid offline log list");
+  const auto &Snapshots = object(M, "snapshots");
+  require(Snapshots.size() == 4, "invalid offline snapshot list");
+  std::vector<OfflineInput> Inputs;
+  unsigned LogCount = 0;
+  for (std::string Build : {"base", "patched"}) {
+    OfflineInput Input;
+    Input.Build = Build;
+    unsigned Present = 0;
+    for (unsigned I = 0; I < 2; ++I) {
+      auto Name = Build + (I ? ".after" : ".before");
+      const auto &Entry = object(Snapshots, Name);
+      if (!Entry.get("file")) {
+        require(str(Entry, "missing") == "not captured",
+                "offline compilation failed");
+        continue;
+      }
+      require(str(Entry, "file") == Name + ".mir" && !Entry.get("missing"),
+              "nonstandard offline path");
+      Input.Hashes[I] = str(Entry, "sha256");
+      ++Present;
+    }
+    if (!Present)
+      continue;
+    require(Present == 2, "incomplete offline capture");
+    if (Logs && Logs->get(Build)) {
+      const auto &Entry = object(*Logs, Build);
+      require(str(Entry, "file") == Build + ".log", "unsupported log path");
+      Input.LogHash = str(Entry, "sha256");
+      require(Input.LogHash.size() == 64, "invalid log hash");
+      Input.Pass = str(Pairing, "pass");
+      Input.Occurrence = num(Pairing, "occurrence");
+      auto Manager = str(M, "passManager");
+      Input.NewPM = Manager == "new";
+      require(word(Input.Pass) && (Input.NewPM || Manager == "legacy"),
+              "unsupported offline pass");
+      ++LogCount;
+    }
+    Inputs.push_back(std::move(Input));
+  }
+  require(!Inputs.empty() && (!Logs || Logs->size() == LogCount),
+          "missing offline pair or unmatched log");
+  return Inputs;
+}
+
+// Compare LLVM's own MachineFunction printer output for the imported
+// snapshots. Only the enclosing dump headers differ between the two runs.
+static void checkOfflineLog(const OfflineInput &Input,
+                            const std::string (&Dumps)[2], const Run &Result) {
+  auto Frames = [](StringRef Text, StringRef Marker) {
+    SmallVector<StringRef> Parts;
+    require(Text.consume_front(Marker), "missing offline dump header");
+    Text.split(Parts, ("\n" + Marker).str());
+    return Parts;
+  };
+  constexpr StringLiteral Marker = "# *** IR Dump ";
+  auto Saved =
+      Frames(Input.Log, Input.NewPM && StringRef(Input.Log).starts_with(";")
+                            ? "; *** IR Dump "
+                            : Marker);
+  auto Before = Frames(Dumps[0], Marker);
+  auto After = Frames(Dumps[1], Marker);
+  require(Saved.size() % 2 == 0 && Before.size() == Result.pairs.size() &&
+              After.size() == Before.size(),
+          "incomplete offline dump");
+  std::map<std::string, unsigned> Occurrences;
+  std::map<std::string, std::pair<StringRef, StringRef>> Selected;
+  for (size_t I = 0; I < Saved.size(); I += 2) {
+    auto [First, Old] = Saved[I].split('\n');
+    auto [Last, New] = Saved[I + 1].split('\n');
+    require(First.consume_front("Before ") && Last.consume_front("After ") &&
+                First == Last,
+            "offline pass mismatch");
+    auto Header = Old.split('\n').first;
+    require(Header.consume_front("# Machine code for function "),
+            "invalid dump header");
+    auto Name = Header.split(':').first.str();
+    auto End = "# End machine code for function " + Name + ".";
+    require(!Name.empty() &&
+                llvm::all_of(Name,
+                             [](char C) {
+                               return isAlnum(C) ||
+                                      StringRef("-_.$").contains(C);
+                             }),
+            "unsafe offline function name");
+    require(Input.NewPM ? First == Input.Pass + " on " + Name + " ***"
+                        : First.ends_with(" (" + Input.Pass + ") ***:"),
+            "offline pass mismatch");
+    for (auto Body : {Old, New})
+      require(Body.starts_with("# Machine code for function " + Name + ":") &&
+                  Body.rtrim().ends_with(End) &&
+                  Body.count("# End machine code for function") == 1 &&
+                  Body.count("# Machine code for function") == 1,
+              "incomplete offline function");
+    if (Occurrences[Name]++ == Input.Occurrence)
+      Selected[Name] = {Old.rtrim("\n"), New.rtrim("\n")};
+  }
+  require(Selected.size() == Before.size() &&
+              Occurrences.size() == Before.size(),
+          "offline occurrence mismatch");
+  for (unsigned I = 0; I < Before.size(); ++I) {
+    auto Name = str(Result.pairs[I].identity, "fn");
+    auto It = Selected.find(Name);
+    require(It != Selected.end() &&
+                Before[I].split('\n').second.rtrim("\n") == It->second.first &&
+                After[I].split('\n').second.rtrim("\n") == It->second.second,
+            "snapshot differs from its dump frame");
+  }
+}
 V request(const Options &o) {
   bool diff = o.command != "pass";
   bool file = diff || o.source.extension() == ".mir";
@@ -157,68 +280,44 @@ V request(const Options &o) {
     }
   }
   require(diff || word(pass), "--pass required");
-  return O{{"format", "CaptureRequest/v1"},
-           {"mode", o.command},
-           {"file", file},
-           {"run", cmd},
-           {"pass", pass},
-           {"diffOnly", o.diffOnly},
-           {"forward", o.command != "diff" || o.forward}};
+  O Request{{"format", "CaptureRequest/v1"},
+            {"mode", o.command},
+            {"file", file},
+            {"run", cmd},
+            {"pass", pass},
+            {"diffOnly", o.diffOnly},
+            {"forward", o.command != "diff" || o.forward}};
+  if (!o.Offline.Build.empty()) {
+    Request["format"] = "OfflineRequest/v1";
+    Request["build"] = o.Offline.Build;
+  }
+  return Request;
 }
 Run capture(const Options &o, const O &req) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
   bool diff = mode == "diff" || mode == "offline", file = flag(req, "file");
-  require(str(req, "format") == "CaptureRequest/v1" && req.size() == 7 &&
-              (mode == "diff" || flag(req, "forward")) &&
+  bool ValidRequest =
+      mode == "offline"
+          ? str(req, "format") == "OfflineRequest/v1" && req.size() == 8 &&
+                str(req, "build") == o.Offline.Build
+          : str(req, "format") == "CaptureRequest/v1" && req.size() == 7;
+  require(ValidRequest && (mode == "diff" || flag(req, "forward")) &&
               (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
                     : mode == "pass" && word(pass)),
           "invalid request");
-  std::string hashes[2];
-  if (mode == "offline") {
-    auto text =
-        readFile(((o.replay ? o.out : o.source) / "capture.json").native());
-    auto manifest = json::parse(text);
-    require(bool(manifest), "invalid capture manifest");
-    auto &m = obj(*manifest);
-    require(str(m, "schema") == "Capture/v1" && num(m, "revision") == 1 &&
-                str(m, "modelPin") ==
-                    "37a1706d0eac1774701a0a44d9fb4fa542f56fde" &&
-                str(object(m, "trust"), "capture") == "local-files",
-            "untrusted offline schema or pin");
-    auto dir = o.replay ? o.out : o.source;
-    require(!fs::exists(dir / "patch.diff") && !object(m, "trust").get("paths"),
-            "patched capture requires separate format and opcode review");
-    auto &pairing = object(m, "pairing");
-    if (auto *logs = pairing.getObject("logFiles"); logs && !logs->empty()) {
-      auto &entry = object(*logs, "base");
-      require(logs->size() == 1 && str(entry, "file") == "base.log" &&
-                  !fs::is_symlink(dir / "base.log"),
-              "unsupported log path");
-      auto log = readFile((dir / "base.log").native());
-      require(sha(log) == str(entry, "sha256"), "offline log digest");
-      if (!o.replay)
-        save(o.out / "base.log", log);
-    }
-    auto &snap = object(m, "snapshots");
-    require(snap.size() == 4 && !object(snap, "patched.before").get("file") &&
-                !object(snap, "patched.after").get("file"),
-            "multi-build captures unsupported");
-    for (unsigned k = 0; k < 2; k++) {
-      auto &e = object(snap, k ? "base.after" : "base.before");
-      require(str(e, "file") == (k ? "base.after.mir" : "base.before.mir"),
-              "nonstandard offline path");
-      hashes[k] = str(e, "sha256");
-    }
-    if (!o.replay)
-      save(o.out / "capture.json", text);
-  }
+  const auto &Input = o.Offline;
+  require((mode == "offline") == !Input.Build.empty(), "mixed capture modes");
+  bool CheckLog = !Input.Log.empty();
+  std::string Dumps[2];
   auto flags = arguments(str(req, "run"), diff ? "none" : pass, file);
+  if (CheckLog)
+    flags.push_back("-print-before=machineverifier");
   for (unsigned i = 0; i < (diff ? 2 : 1); i++) {
     auto input = i ? "right.mir" : file ? "input.mir" : "input.ll";
     auto name = i ? "right.run" : "input.run";
     fs::path path = o.replay ? o.out / input : (i ? o.other : o.source);
     if (mode == "offline" && !o.replay) {
-      path = o.source / (i ? "base.after.mir" : "base.before.mir");
+      path = o.source / (Input.Build + (i ? ".after.mir" : ".before.mir"));
       require(!fs::is_symlink(path), "offline snapshot is a link");
     }
     Diagnostic Context("capture", "LLVM_CAPTURE", path.native());
@@ -227,7 +326,7 @@ Run capture(const Options &o, const O &req) {
     Context.Fields["run"] = str(req, "run");
     auto data = readFile(path.native());
     if (mode == "offline")
-      require(sha(data) == hashes[i], "offline snapshot digest");
+      require(sha(data) == Input.Hashes[i], "offline snapshot digest");
     // The parser derives ModuleID and an omitted source_filename from argv.
     // Use identical basenames for both imports, without rewriting explicit
     // metadata or conflating the two files in the evidence directory.
@@ -251,7 +350,10 @@ Run capture(const Options &o, const O &req) {
     unsetenv("MIR_PASSES");
     fs::current_path(cwd);
     auto Messages = fs::exists(Log) ? readFile(Log.native()) : std::string();
-    errs() << Messages;
+    if (CheckLog && !Status)
+      Dumps[i] = std::move(Messages);
+    else
+      errs() << Messages;
     if (Status) {
       if (!Messages.empty() && Messages.back() != '\n')
         errs() << '\n';
@@ -293,6 +395,8 @@ Run capture(const Options &o, const O &req) {
   auto result =
       diff ? supplied(left, (o.out / "right.run").string()) : decode(left);
   require(!result.pairs.empty(), "no requested invocation");
+  if (CheckLog)
+    checkOfflineLog(Input, Dumps, result);
   return result;
 }
 } // namespace mir

@@ -142,9 +142,14 @@ PR and ValueTracking commands retain their own routes.
 The native driver runs local llc RUN lines using a restricted argument list,
 with no shell evaluation. FileCheck is run separately by the test suite.
 `--llc` must identify the local `mir-llc`. `--diff-only` skips Lean entirely.
-`offline` accepts one unpatched local `Capture/v1` base pair with fixed names,
-matching model pin and verified file and optional log hashes. It imports the
-files through LLVM. It makes no pass-pair assertion about supplied logs.
+`offline` accepts local `Capture/v1` directories with a base pair, a patched
+pair, or both. It checks the pin, fixed names, hashes and complete pairs.
+Each supplied log must match the requested pass and occurrence and LLVM's
+printer output for both snapshots. A pair without a log stays
+`supplied` with `pairCheck: not-run`. A separate patch or sensitive paths
+still require format review. Strict replay checks the ordered builds against
+the same manifest in each run. Older offline requests lack this build binding
+and require recapture.
 For proof jobs the only Python process in the native workflow is
 `python3 -I -S integration/lean_bridge.py`. It transports a fresh task to
 Lean, runs leanchecker and the model trust check, and enforces timeouts.
