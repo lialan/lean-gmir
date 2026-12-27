@@ -372,6 +372,117 @@ static bool hasAnyExt(const O &Stream) {
                       [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
 }
 
+// A repeated load reads the same bytes, but extending loads can choose
+// different high bits. Match all source extensions to one target choice
+// and check that this single execution accounts for every observation.
+static void emitRepeatedReadProof(raw_ostream &S, const O &Binding,
+                                  unsigned Kill, bool Split) {
+  const auto &Streams = array(Binding, "effects");
+  const auto &Old = obj(Streams[0]), &New = obj(Streams[1]);
+  S << R"(def loaded := ({} : MemRel).loaded beforeRead
+theorem front : MemorySim {} {} [.access beforeRead] [.access afterRead] {} loaded :=
+  MemorySim.load (by decide +kernel)
+def shared : Rel := {kill := 2^extraRead.reg, pairs := [(extraRead.w, )"
+    << (Split ? "beforeRead.reg, extraRead.reg"
+              : "extraRead.reg, afterRead.reg")
+    << ")]}\ntheorem duplicate : MemorySim {} loaded ";
+  if (Split)
+    S << R"([] [.access extraRead] shared {} :=
+  MemorySim.newLoad (g:=beforeRead) (v:=beforeRead.reg) (by decide +kernel)
+)";
+  else
+    S << R"([.access extraRead] [] shared {} :=
+  MemorySim.oldLoad [(beforeRead.reg, afterRead.reg)] (by decide +kernel)
+)";
+  S << "def post : Rel := {kill := shared.kill ||| (2^" << Kill << " - 1)}\n"
+    << "def outs := obs.map fun p => (p.1, p.2, p.2)\n"
+    << "def ins := (beforeRead.w, beforeRead.reg, afterRead.reg) :: "
+       "shared.pairs\n"
+    << "theorem verified : ChoiceValid "
+    << (hasAnyExt(Old) ? "beforeSites" : "(before.map ChoiceInst.det)")
+    << (hasAnyExt(New) ? " afterSites" : " (after.map ChoiceInst.det)")
+    << " ins outs := by\n  apply ChoiceValid.of_coins\n  intro so sn h _ _ "
+       "ns\n  refine ⟨[";
+  bool TargetChoice = hasAnyExt(New);
+  unsigned Index = 0;
+  for (const auto &MI : array(New, "insts")) {
+    if (arr(MI)[3] == "G_ANYEXT")
+      break;
+    ++Index;
+  }
+  unsigned I = 0;
+  for (const auto &MI : array(Old, "insts")) {
+    if (I++)
+      S << ",";
+    if (arr(MI)[3] == "G_ANYEXT" && TargetChoice)
+      S << "ns[" << Index << "]?.getD 0";
+    else
+      S << "0";
+  }
+  S << "], ?_⟩\n  simp only [" << (hasAnyExt(Old) ? "beforeSites" : "before")
+    << ", " << (hasAnyExt(New) ? "afterSites" : "after")
+    << R"(, List.map, runWith, ChoiceInst.run, Inst.exec,
+    Expr.traps, Bool.false_eq_true, ↓reduceIte]
+  refine ⟨_, rfl, ?_⟩
+  simp [ins, shared, beforeRead, afterRead, extraRead, List.forall_mem_cons, refines_iff] at h
+  simp [outs, obs, Regs.set, Regs.env, Expr.eval, Op.eval]
+)";
+  if (Split) {
+    const auto &Read = arr(array(Old, "loads")[0]);
+    S << "  cases hs : so " << Read[3] << " " << Read[2] << R"( with
+  | poison => simp [refines_iff, anyext, sub, strict, resizeVal]
+  | val x =>
+    simp [hs] at h
+    rw [← h.1, ← h.2]
+    simp [refines_iff, anyext, sub, strict, resizeVal]
+)";
+  } else {
+    S << R"(  rcases h with ⟨h1|h1,h2|h2⟩ <;> simp_all [refines_iff] <;>
+    simp_all [refines_iff, anyext, sub, strict, resizeVal]
+)";
+  }
+  S << R"(theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((front.append duplicate).append (MemorySim.pure (J':={})
+      (ChoicesSim.region (D':=post) verified (by decide +kernel)) (by decide +kernel)))
+      (by decide +kernel)) (.nil 1))
+)";
+}
+
+// Avoid enumerating arbitrary high bits only when the kernel proves that
+// fixing them preserves every possible source result.
+static void emitFixedReadSource(raw_ostream &S, const O &Old) {
+  const auto &Read = arr(array(Old, "loads")[0]);
+  S << R"(def fixes := beforeSites.map fun i => match i with
+  | .anyext .. => Fix.extend false
+  | _ => Fix.keep
+def fixed := (fixAll beforeSites fixes).get (by decide +kernel)
+def mid : MemoryProgram := ⟨[⟨.access beforeRead :: (fixed.map ChoiceInst.det).map MemoryInst.pure, .ret ")"
+    << str(Old, "terminal") << R"(" obs⟩], by decide +kernel, by decide +kernel⟩
+def ins := [(beforeRead.w, beforeRead.reg, beforeRead.reg)]
+def outs := obs.map fun p => (p.1, p.2, p.2)
+def post : Rel := {kill := 2^)"
+    << array(Old, "insts").size() << R"( - 1}
+theorem verified : ChoiceValid (fixed.map ChoiceInst.det) beforeSites ins outs := by
+  apply ChoiceValid.of_coins
+  intro so sn h _ _ ns
+  refine ⟨[], ?_⟩
+  simp only [fixed, fixes, ChoiceInst.fix, fixAll, beforeSites, List.map, runWith, ChoiceInst.run, Inst.exec,
+    Expr.traps, Bool.false_eq_true, ↓reduceIte]
+  refine ⟨_, rfl, ?_⟩
+  simp [ins, beforeRead, List.forall_mem_cons, refines_iff] at h
+  simp [outs, obs, Regs.set, Regs.env, Expr.eval, Op.eval]
+  rcases h with h|h <;> rw [h] <;> cases sn )"
+    << Read[3] << " " << Read[2] << R"( <;>
+    simp [refines_iff, anyext, sub, strict, resizeVal]
+theorem allows : mid.Refines contract beforeP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((MemorySim.load (eo:=beforeRead) (en:=beforeRead) (D':={}) (J':={}) (by decide +kernel)).append
+      (MemorySim.pure (J':={}) (ChoicesSim.region (D':=post) verified (by decide +kernel))
+        (by decide +kernel))) (by decide +kernel)) (.nil 1))
+)";
+}
+
 // Common reads share a prefix. Keep distinct accesses in their respective
 // programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
@@ -385,11 +496,16 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool Separate = Binding.get("separateReads");
   bool Added = !Old.get("loads");
   bool Removed = !obj(Streams[1]).get("loads");
+  bool Split =
+      Separate && !Removed && array(obj(Streams[1]), "loads").size() == 2;
+  bool Repeated =
+      Split || (Separate && !Added && array(Old, "loads").size() == 2);
+  bool Through = Split && Negative && SourceChoice;
   if (Added && !Negative)
     return false;
   // MemoryProgram.refutes enumerates every source execution. Bound the
   // search to eight free bits across the whole instruction stream.
-  if (Negative && SourceChoice) {
+  if (Negative && SourceChoice && !Through) {
     if (Volatile)
       return false;
     unsigned Bits = 0;
@@ -447,7 +563,7 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     }
     Kill = std::max(Kill, I);
     S << "]\n";
-    if (Sites && !K && !TargetChoice && !Negative)
+    if (Sites && !K && !TargetChoice && !Negative && !Repeated)
       S << "def fixes := beforeSites.map fun i => match i with\n"
         << "  | .anyext .. => Fix.extend "
         << (Binding.get("loadFix") ? "true" : "false") << R"(
@@ -470,23 +586,46 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
       const auto &Read = arr(array(P, "loads")[0]);
       S << "def " << Name << "Read : MemoryEffect := ";
       emitLoadEffect(S, Read, Read[1]);
+      if (array(P, "loads").size() == 2) {
+        const auto &Extra = arr(array(P, "loads")[1]);
+        S << "\ndef extraRead : MemoryEffect := ";
+        emitLoadEffect(S, Extra, Extra[1]);
+      }
       S << "\n";
     }
     S << "def " << Name << "P : MemoryProgram := ⟨[⟨";
     if (!Separate)
       S << "reads ++ ";
-    else if (P.get("loads"))
+    else if (P.get("loads")) {
       S << ".access " << Name << "Read :: ";
+      if (array(P, "loads").size() == 2)
+        S << ".access extraRead :: ";
+    }
     S << "(";
     S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
   }
+  if (Repeated && !Negative) {
+    emitRepeatedReadProof(S, Binding, Kill, Split);
+    return true;
+  }
+  if (Through)
+    emitFixedReadSource(S, Old);
   if (Negative && TargetChoice && !Added) {
     // The sequential machine consumes a coin for each hoisted read too.
-    S << (Volatile ? "def coins := ["
-                   : "def coins (offset : Nat) := [reads.map (fun _ => 0) ++ ")
-      << "(afterSites.map fun i => match i with\n"
-      << "  | .anyext v _ _ _ => 2^" << (Volatile ? "v" : "(v + offset)") << R"(
+    if (Repeated)
+      S << "def coins (offset : Nat) := [List.replicate " << (Split ? 2 : 1)
+        << " 0 ++ (afterSites.map fun i => match i with\n"
+        << "  | .anyext v _ _ r => if r = afterRead.reg then 2^(v + offset) "
+           "else 0\n"
+        << "  | _ => 0)]\n";
+    else
+      S << (Volatile
+                ? "def coins := ["
+                : "def coins (offset : Nat) := [reads.map (fun _ => 0) ++ ")
+        << "(afterSites.map fun i => match i with\n"
+        << "  | .anyext v _ _ _ => 2^" << (Volatile ? "v" : "(v + offset)")
+        << R"(
   | _ => 0)]
 )";
   }
@@ -598,7 +737,9 @@ def observed (p : Program) : List (Option Nat) :=
            "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
     }
     S << ",1," << (TryCoins ? "coins offset" : "[[]]") << ",[]⟩\n";
-    if (TryCoins)
+    if (TryCoins && Repeated)
+      S << "def witness := candidate 0\n";
+    else if (TryCoins)
       S << R"(def witness : MemoryWitness :=
   candidate (((List.range 64).find? fun k =>
     MemoryProgram.refutes contract beforeP afterP (candidate k)).getD 0)
@@ -607,7 +748,9 @@ def observed (p : Program) : List (Option Nat) :=
       << " : MemoryProgram.traps contract afterP witness = "
       << (Trap ? "true" : "false") << R"( := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
-  MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
+  )" << (Through ? "MemoryProgram.not_refines_through allows (" : "")
+      << "MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)"
+      << (Through ? ")" : "") << R"(
 def observed (p : MemoryProgram) : List (Option Nat) :=
   match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
   | .done o => o.seen.values.map fun v => match v.value with
@@ -820,11 +963,25 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     Separate = true;
   } else if (l.get("loads")) {
     const auto &Before = array(l, "loads"), &After = array(r, "loads");
-    if (Before.size() != After.size())
-      return nullptr;
+    if (Before.size() != After.size()) {
+      const auto &Pair = Before.size() == 2 ? Before : After;
+      const auto &Single = Before.size() == 2 ? After : Before;
+      if (Exit == "memory" || Pair.size() != 2 || Single.size() != 1)
+        return nullptr;
+      const auto &First = arr(Pair[0]), &Second = arr(Pair[1]);
+      if (First.size() != 8 || First[1].getAsArray() || First[4] != 1 ||
+          First[1] != Second[1] ||
+          ArrayRef<V>(First).drop_front(3) !=
+              ArrayRef<V>(Second).drop_front(3) ||
+          ArrayRef<V>(First).drop_front() !=
+              ArrayRef<V>(arr(Single[0])).drop_front())
+        return nullptr;
+      Separate = true;
+    }
     // The MIR instruction index is provenance only. Retain both indices in
     // the binding, and compare the complete ordered accesses modulo that index.
-    for (unsigned Index = 0; Index < Before.size(); ++Index) {
+    for (unsigned Index = 0; Index < std::min(Before.size(), After.size());
+         ++Index) {
       const auto &Load = arr(Before[Index]);
       const auto &Target = arr(After[Index]);
       Spaces.insert(integer(Load[6]));

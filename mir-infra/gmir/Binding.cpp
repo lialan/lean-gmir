@@ -36,7 +36,7 @@ struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
-  bool LoadChoice = false, SignWitness = false;
+  bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
   bool Wave = false, Group = false, Workitem = false;
   std::string Preload;
   A Selectors;
@@ -442,7 +442,7 @@ struct Scalar {
         }
         A Lanes;
         for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
-          if (old || OneSidedRead)
+          if (old || OneSidedRead || RepeatedRead)
             LoadedWidths.push_back(Type.Width);
           else if (Loaded >= LoadedWidths.size() ||
                    (LoadedWidths[Loaded] != Type.Width &&
@@ -908,7 +908,7 @@ struct Scalar {
         return fail("different convergent reads");
       Selectors = std::move(ReadsFrom);
     }
-    if (!OneSidedRead && Loaded != LoadedWidths.size())
+    if (!OneSidedRead && !RepeatedRead && Loaded != LoadedWidths.size())
       return fail("different load count");
     origins.push_back(std::move(source));
     return !ret.empty();
@@ -1028,6 +1028,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     return gap("mixed reads and writes");
   if (s.Reads && !s.memory) {
     s.OneSidedRead = !OldLoads || !NewLoads;
+    // Separate programs bind their own raw load registers. Only the
+    // ordered effects can establish that both reads use the same bytes.
+    s.RepeatedRead =
+        (OldLoads == 2 && NewLoads == 1) || (OldLoads == 1 && NewLoads == 2);
     s.LoadChoice = AnyExt;
     // Try the target's extension for a single read. Lean validates the
     // candidate on the complete source stream, including all uses.
