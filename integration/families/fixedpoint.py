@@ -4,7 +4,7 @@ In a program, an operation has the rounding direction of the execution as a thir
 multiplication with the scale 0 is exact, so only this form is an operation of the table.
 """
 import fixed_point
-from family import POISON, Family, Immediate, Operation, Strategy, same
+from family import POISON, Family, Immediate, Operation, Strategy, same, input_cases, rewrite_intro
 
 
 def operation(name):
@@ -39,14 +39,10 @@ def range_candidate(dag, layout):
 
 
 def range_theorem(dag):
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     return f"""
 set_option linter.all false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval, Pieces.eval]
     {cases}

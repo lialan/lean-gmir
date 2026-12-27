@@ -1,5 +1,5 @@
 """Unsigned byte conversions of amdgpu-gmir-v1. See docs/families/amdgpu_ubyte.md."""
-from family import TargetOperation
+from family import TargetOperation, rewrite_intro
 
 # applyCvtF32UByteN preserves the conversion's f32 destination on extended LLTs.
 OPERATIONS = tuple(
@@ -19,10 +19,7 @@ def theorem(dag):
     return f"""
 set_option linter.unusedSimpArgs false in
 open AMDGPUGMIR in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp only [rewrite, Guard.holds, Bool.and_eq_true] at hg
     simp (disch := first | decide | exact hg | grind) only

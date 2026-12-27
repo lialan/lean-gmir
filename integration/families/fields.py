@@ -1,6 +1,6 @@
 """Composition and extraction of bit fields (M02). The least significant part comes first."""
 from families import _scalars
-from family import NUMBER, PARTS, Family, Operation, Step, Strategy, semantic_scope, signed
+from family import NUMBER, PARTS, Family, Operation, Step, Strategy, semantic_scope, signed, input_cases, rewrite_intro
 
 # The widest packed container needed for sixteen 64-bit lanes.
 PACKED_WIDTH = 1024
@@ -120,30 +120,23 @@ def theorem(dag):
 private theorem evalPart {{w u : Nat}} (a : Expr u) (i : Nat) (e : Env) :
     (Expr.part a i : Expr w).eval e = extractBits (i * w) (a.eval e) := rfl
 
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp only [evalPart, {rules}]
     exact refineEq rfl
 """
-    intro = ""
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    intro = "clear he hg"
+    cases = input_cases(dag)
     if len(dag["inputs"]) == 1 and dag["guard"] == ["defined", dag["inputs"][0], 0]:
-        intro = f"""
-  simp only [rewrite, Guard.holds] at hg
+        intro = f"""simp only [rewrite, Guard.holds] at hg
   cases pick : e.read {dag["inputs"][0]} 0
-  case poison => simp [pick] at hg"""
+  case poison => simp [pick] at hg
+  clear he hg"""
         cases = "simp -failIfUnchanged (disch := decide +kernel) only [pick, repeatedHalves]"
     return f"""
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 4000000 in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho{intro}
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], intro)}
   all_goals
     simp only [Expr.eval, Pieces.eval_more, Pieces.eval_last, Op.eval]
     {cases} <;>
@@ -169,15 +162,11 @@ def premise_candidate(dag, layout):
 
 def premise_theorem(dag):
     """The operands of the two fields are equal under the premises (GMIR/FieldFolds.lean)."""
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     return f"""
 set_option linter.all false in
 open GMIR.DivisionFolds GMIR.FactFolds GMIR.FieldFolds in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases}

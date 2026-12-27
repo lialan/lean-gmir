@@ -7,6 +7,8 @@ combine two carries become conditions.
 """
 # One record holds both results of these operations, so their relation is kept.
 # G_UMULL and G_SMULL are not generic opcodes of the model pin (integration/opcodes.txt).
+from family import rewrite_intro
+
 OVERFLOW = {"G_UADDO", "G_SADDO", "G_USUBO", "G_SSUBO", "G_UMULO", "G_SMULO"}
 CARRY = {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
 DIVREM = {"G_SDIVREM", "G_UDIVREM"}
@@ -56,11 +58,7 @@ def theorem(dag):
     products = "".join(f", pairSmul (w := {w}) (by decide)" for w in widths)
     return PRELUDE + f"""
 set_option linter.unusedSimpArgs false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  {guard}
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], guard)}
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval, Overflow.eval]
     {cases} <;>

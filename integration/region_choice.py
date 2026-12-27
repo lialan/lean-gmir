@@ -49,7 +49,7 @@ from region_core.exec import POISON
 import families
 from region_graph import check_operands, integer, results
 import region_vector
-from region_instructions import is_site, site_fields, site_reads as site_reads
+from region_instructions import is_site, site_fields, site_reads as site_reads, source as source
 from region_program import (FUEL, LOCATIONS, UP, Program, Unsupported, declared, echo_inst, echo_term, inexact, is_result, lean_atom,
                             lean_inst, lean_list, lean_term, signature, triples, width)
 from region_semantics import function, traps
@@ -71,11 +71,6 @@ def pure_choice(ins):
 def nondeterministic(graph):
     """The function has an instruction whose only gap is its nondeterministic value."""
     return any(ins["valueIdentity"] != "structural" and pure_choice(ins) for ins in graph["instrs"])
-
-
-def source(read):
-    """The definition or the location that an operand reads."""
-    return read.get("def", read.get("loc"))
 
 
 def moves(graph):

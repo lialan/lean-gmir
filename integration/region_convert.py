@@ -15,6 +15,7 @@ wide for that gets one site with one rounding (`intValue` in GMIR/FPSemantics.le
 Semantic sources at the model pin: LangRef.md, `fptoui`, `fptosi`, `uitofp`, `sitofp`, `llvm.fptoui.sat.*` and
 `llvm.fptosi.sat.*`; GenericOpcodes.td. GMIR/FPInteger.lean has the theorems.
 """
+from family import input_cases, rewrite_intro
 from fractions import Fraction
 
 from float_format import DOUBLE, HALF, SINGLE, rounded
@@ -161,15 +162,11 @@ def trip_candidate(dag, layout):
 
 def trip_theorem(dag):
     """The bound of the integer comes from its value or from a premise of the statement (`boundFact`)."""
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     return f"""
 set_option linter.all false in
 open GMIR.DivisionFolds GMIR.FactFolds GMIR.FPConvert GMIR.FloatingFold in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases}

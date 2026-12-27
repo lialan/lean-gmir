@@ -1,5 +1,5 @@
 """Counts of bits. The result can have any width that holds the largest count."""
-from family import Family, Operation, Strategy
+from family import Family, Operation, Strategy, input_cases, rewrite_intro
 
 
 def leading(x, w):
@@ -41,7 +41,7 @@ def candidate(dag, layout):
 
 
 def theorem(dag):
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     masks = set()
     for op, _, args in dag["nodes"]:
         if op == "G_AND" and args[1][0] == "lit":
@@ -53,10 +53,7 @@ def theorem(dag):
     facts = ", ".join(sorted(masks) + ["Count.masked", "BitVec.toNat_cpop_setWidth_eq_of_le"])
     return f"""
 set_option linter.unusedSimpArgs false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases} <;> simp [Count.eval, Refines, resizeVal, strict, band]

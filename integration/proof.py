@@ -18,7 +18,7 @@ import models
 import traps
 from dependencies import checker_files
 from families import STEPS, STRATEGIES
-from family import atoms, semantic_scope
+from family import atoms, semantic_scope, input_cases, rewrite_intro
 from float_format import DOUBLE, HALF, SINGLE
 from library_check import STATS, Rejected, check_library, count, replay_limit
 from mir import INTRINSIC, Invalid, Unsupported, encode_inputs, replay_input, conditions, evaluate, group_inputs, read_rewrite, parse
@@ -871,10 +871,7 @@ def observation_theorem(dag):
     return f"""
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 400000 in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(steps))}
+{rewrite_intro(steps, None)}
 {"".join(steps)}
 """
 
@@ -925,10 +922,7 @@ def semantic_theorem(dag):
     return f"""
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 400000 in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
     {cases} <;>
@@ -955,10 +949,7 @@ def fact_theorem(dag):
     sound = "\n    ".join(f"have hs{i} := he {w} {i}" for i,w in enumerate(dag["inputs"]))
     return f"""
 set_option linter.unusedSimpArgs false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     {sound}
     simp only [rewrite, Guard.holds, Bool.and_eq_true, Expr.eval, Op.eval] at hg ⊢
@@ -1048,11 +1039,7 @@ def enumerate_theorem(dag, layout):
     return f"""
 open GMIR.FactFolds in
 set_option linter.all false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval]
 {body}
@@ -1065,15 +1052,11 @@ theorem verified : rewrite.Valid := by
 
 
 def premise_theorem(dag):
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     return f"""
 set_option linter.all false in
 open GMIR.DivisionFolds GMIR.FactFolds in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases}

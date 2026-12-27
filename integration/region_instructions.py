@@ -4,6 +4,11 @@ from types import SimpleNamespace
 import families
 
 
+def source(read):
+    """The definition or location read by a graph operand."""
+    return read.get("def", read.get("loc"))
+
+
 def is_site(inst):
     return type(inst[0]) is str
 

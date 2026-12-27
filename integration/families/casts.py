@@ -1,5 +1,5 @@
 """Changes of the integer width, and the operations that keep each bit."""
-from family import Family, Immediate, Operation, Strategy, clamp, node, same, signed
+from family import Family, Immediate, Operation, Strategy, clamp, node, same, signed, rewrite_intro
 
 
 def narrower(outs, ins, extra):
@@ -67,10 +67,7 @@ def masked_theorem(dag):
     cases = " <;> ".join(f"cases h{i} : e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
     return f"""
 set_option linter.unusedSimpArgs false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
     {cases} <;>

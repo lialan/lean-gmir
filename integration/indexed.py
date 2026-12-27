@@ -9,6 +9,8 @@ one lane is left and both sides read it, so the lanes stay arbitrary values.
 The result is a proof attempt. Lean can reject it, and then the next strategy runs.
 """
 
+from family import rewrite_intro
+
 SCALAR = {"G_AND": "&&&", "G_OR": "|||", "G_XOR": "^^^", "G_ADD": "+", "G_SUB": "-"}
 MAX_CASES = 160
 MAX_NODES = 400
@@ -289,11 +291,7 @@ def theorem(dag):
     head = f"""
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 1000000 in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval]
 """
@@ -323,11 +321,7 @@ def lane_theorem(dag, index, width, n):
                       for j, w in enumerate(dag["inputs"]) if j != index)
     return f"""
 set_option linter.unusedSimpArgs false in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval]
     cases e.read {width} {index} with

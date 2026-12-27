@@ -1,5 +1,5 @@
 """Shifts, rotations and funnel shifts. The last operand is an amount of any width."""
-from family import Family, Operation, Strategy, amount, clamp, node, signed
+from family import Family, Operation, Strategy, amount, clamp, node, signed, rewrite_intro
 
 
 def restored(back):
@@ -58,10 +58,7 @@ def fold_theorem(dag):
     return f"""
 set_option linter.unusedSimpArgs false in
 open GMIR.ShiftFolds in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     -- Even simp only rewrites (true = true) to True inside the signed
     -- scaling lambda. Keep the original guard until ShiftFolds.step matches.

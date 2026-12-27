@@ -749,12 +749,12 @@ def interleaved_store(lines):
     k = int(store[1])
     if len(dst) != k+4 or dst[:-2] != src[:k+2] or dst[-1] != "RET_ReallyLR":
         return
-    inputs = []
+    inputs, n = [], None
     for i, line in enumerate(dst[2:-2]):
         m = re.fullmatch(rf"({REGISTER}):_\(<([24]) x i32>\) = COPY \$([dq]){i}", line)
         if not m or (m[2], m[3]) not in (("2", "d"), ("4", "q")):
             return
-        if i and n != int(m[2]):
+        if n is not None and n != int(m[2]):
             return
         n = int(m[2])
         inputs.append(m[1])

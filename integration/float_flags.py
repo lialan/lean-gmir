@@ -54,6 +54,7 @@ Each other form is a gap with the reason `fp-flags`.
 """
 from float_format import BFLOAT, FORMATS, UNIQUE, Gap, constant, format_of
 from float_wide import MODED, ROUNDING
+from region_instructions import source as node
 
 VALUE = ("nnan", "ninf", "nsz", "nneg")
 REWRITE = ("contract", "reassoc", "arcp", "afn")        # The order of `GMIR.FPPermit`.
@@ -119,11 +120,6 @@ def name_of(ins):
 def flagged(ins):
     """`Flags.expand` must read the instruction."""
     return bool(ins["flags"]) and name_of(ins) in LEGAL
-
-
-def node(read):
-    """The register or the location of an operand."""
-    return read.get("def", read.get("loc"))
 
 
 class Flags:

@@ -3,6 +3,7 @@
 The statements have merges, unmerges and carry chains, as LegalizerHelper::narrowScalarAddSub makes them. The lemmas
 and the macro `wordFold` are in GMIR/WordFolds.lean. This file selects the statements and writes the poison cases.
 """
+from family import input_cases, rewrite_intro
 import pairs
 
 OPS = {"G_ADD", "G_SUB", "G_MUL", "G_UMULH", "G_TRUNC", "G_ZEXT", "G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_UADDO",
@@ -24,15 +25,11 @@ def candidate(dag, layout):
 
 
 def theorem(dag):
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     return f"""
 set_option linter.all false in
 open GMIR.WordFolds in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval, Overflow.eval]
     {cases}

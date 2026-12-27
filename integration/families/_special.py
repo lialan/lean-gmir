@@ -4,6 +4,7 @@ The operations are the averages, the saturating truncations, the three-way compa
 products with a literal. The lemmas are in GMIR/SpecialFolds.lean. This file selects the statements and writes the
 poison cases and the instances of the lemmas for the literals of the statement.
 """
+from family import rewrite_intro
 import pairs
 
 AVERAGES = {"G_SAVGFLOOR", "G_SAVGCEIL", "G_UAVGFLOOR", "G_UAVGCEIL"}
@@ -73,11 +74,7 @@ def theorem(dag):
 
 set_option linter.all false in
 open GMIR.SpecialFolds in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases}

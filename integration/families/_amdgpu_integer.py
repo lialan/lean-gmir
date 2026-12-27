@@ -1,5 +1,5 @@
 """Integer declarations of amdgpu-gmir-v1. See docs/families/amdgpu_integer.md."""
-from family import TargetOperation
+from family import TargetOperation, rewrite_intro
 
 
 def scan(name, count, low):
@@ -45,10 +45,7 @@ def scan_theorem(dag):
     return f"""
 set_option linter.unusedSimpArgs false in
 open AMDGPUGMIR in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp (disch := decide) only [Expr.eval, high_select, low_select, high_cap, low_cap, scan_zero]
     first
@@ -75,10 +72,7 @@ def median_theorem(dag):
     return f"""
 set_option linter.unusedSimpArgs false in
 open AMDGPUGMIR in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"], None)}
   all_goals
     simp only [Expr.eval, smed_network, umed_network]
     try simp (disch := decide) only [smed_clamp, umed_clamp]

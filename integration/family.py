@@ -468,3 +468,17 @@ def semantic_scope(dag):
     """The budget of a case split: each input adds a poison case."""
     return ("nodes" in dag and len(dag["nodes"]) <= 32 and
             len(dag["inputs"]) <= 4 and len(dag["outputs"]) * 2**len(dag["inputs"]) <= 64)
+
+
+def input_cases(dag):
+    """Split each input into the concrete and poison cases, in binder order."""
+    return " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+
+
+def rewrite_intro(outputs, prepare="clear he hg"):
+    """Give each output its own goal. A strategy can keep or specialize the guard."""
+    setup = f"\n  {prepare}" if prepare else ""
+    return f"""theorem verified : rewrite.Valid := by
+  intro e he hg o ho{setup}
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(outputs))}"""

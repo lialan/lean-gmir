@@ -4,6 +4,8 @@ The operands have equal signs because of the flag `samesign`, or because both ar
 the lemmas and the macro `orderFold`. The strategy runs after the general case split, so each statement that an earlier
 strategy proves keeps its proof.
 """
+from family import input_cases, rewrite_intro
+
 OPS = {"G_ZEXT", "G_XOR", "G_SELECT", "G_TRUNC", "TRUTH", "require"}
 
 
@@ -16,15 +18,11 @@ def candidate(dag, layout):
 
 
 def theorem(dag):
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    cases = input_cases(dag)
     return f"""
 set_option linter.all false in
 open GMIR.TruthFolds in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+{rewrite_intro(dag["outputs"])}
   all_goals
     simp only [Expr.eval, Op.eval]
     {cases}
