@@ -37,28 +37,48 @@ def held():
     return int(os.environ[HELD]) if HELD in os.environ else getattr(HERE, "slot", None)
 
 
+def try_lock(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
 @contextmanager
-def slot(directory=None, stopped=lambda: False):
+def slot(directory=None, stopped=None):
     """Hold one slot. In a command or in a thread that has a slot, use that one. `stopped` ends the wait: no slot, None."""
     if held() is not None:
         yield held()
         return
     directory = Path(directory or Path(tempfile.gettempdir()) / f"gmir-test-slots-{os.getuid()}")
     directory.mkdir(mode=0o700, exist_ok=True)
-    while not stopped():
-        for k in range(limit()):
-            with (directory / str(k)).open("w") as file:
-                try:
-                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                HERE.slot = k
-                try:
-                    yield k
-                finally:
-                    HERE.slot = None
-                return
-        time.sleep(0.1)
+    # Only one waiter scans the slots. A worker finishing a job cannot
+    # immediately take the next free slot ahead of that waiter.
+    with (directory / "admission").open("a") as gate:
+        if stopped is None:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+        else:
+            while not try_lock(gate):
+                if stopped():
+                    yield None
+                    return
+                time.sleep(0.05)
+        delay = 0.001
+        while stopped is None or not stopped():
+            for k in range(limit()):
+                with (directory / str(k)).open("a") as file:
+                    if not try_lock(file):
+                        continue
+                    gate.close()
+                    HERE.slot = k
+                    try:
+                        yield k
+                    finally:
+                        HERE.slot = None
+                    return
+            time.sleep(delay)
+            delay = min(0.05, delay * 1.3)
     yield None
 
 

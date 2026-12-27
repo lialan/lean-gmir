@@ -545,6 +545,17 @@ class Slots(Folder):
                 t.join()
         self.assertEqual((running, most), (0, 3))
 
+    def test_cancel_waiting_for_admission_or_capacity(self):
+        for name in ("admission", "0"):
+            with self.subTest(name=name), patch.dict(os.environ, GMIR_TEST_JOBS="1"):
+                with (self.root / name).open("a") as busy:
+                    self.assertTrue(slots.try_lock(busy))
+                    stop = iter((False, True))
+                    with slot(self.root, stopped=lambda: next(stop)) as number:
+                        self.assertIsNone(number)
+                with slot(self.root) as number:
+                    self.assertEqual(number, 0)
+
     def test_another_process_holds_a_slot(self):
         code = ("import sys; sys.path.insert(0, sys.argv[1])\nfrom slots import slot\n"
                 "with slot(sys.argv[2]) as k:\n    print(k, flush=True)\n    sys.stdin.read()\n")
