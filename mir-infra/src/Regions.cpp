@@ -1,5 +1,7 @@
 #include "Graph.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/bit.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
@@ -8,6 +10,36 @@
 #include "llvm/Support/Alignment.h"
 #include "llvm/Support/MathExtras.h"
 namespace mir {
+// An opaque target pseudo can keep values live through implicit reads.
+// Only anchor identical events with fully resolved virtual inputs. Their
+// unmodeled effects and relative order remain obligations on both sides.
+static bool isImplicitConsumer(const Graph &G, unsigned I) {
+  const auto &MI = G.mi(I);
+  const auto &N = G.nodes[I];
+  if (!N.event || N.inputs.empty() || MI.getString("domain") != "target" ||
+      G.facts.getString("format") == "MachineSnapshot/v1" ||
+      !flag(MI, "pseudo") || !flag(MI, "sideEffects") || flag(MI, "call") ||
+      flag(MI, "load") || flag(MI, "store") || flag(MI, "terminator") ||
+      flag(MI, "branch") || flag(MI, "return") || flag(MI, "barrier") ||
+      flag(MI, "debug") || flag(MI, "bundlePred") || flag(MI, "bundleSucc") ||
+      flag(MI, "convergent") || flag(MI, "mayRaiseFPException") ||
+      num(MI, "flags") || num(MI, "mmoCount"))
+    return false;
+  unsigned Reads = 0;
+  for (const auto &Arg : array(MI, "operands")) {
+    const auto &Op = obj(Arg);
+    if (Op.get("imm") && !Op.get("def") && !num(Op, "targetFlags"))
+      continue;
+    if (!Op.get("vreg") || flag(Op, "def") || !flag(Op, "readsReg") ||
+        !flag(Op, "implicit") || flag(Op, "debug") || flag(Op, "undef") ||
+        flag(Op, "internal") || flag(Op, "earlyClobber") || num(Op, "sub") ||
+        Op.get("tiedTo"))
+      return false;
+    ++Reads;
+  }
+  return Reads == N.inputs.size();
+}
+
 // Observations are consumer anchors only. They never acquire a common value
 // number, and both effects or choices still need separate evidence.
 static bool isObservation(const Graph &G, unsigned I) {
@@ -400,8 +432,10 @@ static unsigned matchSplit(const Graph &G, unsigned I, const Graph &H,
     unsigned J = Parts[K];
     const O *Piece = getAccess(H, J);
     uint64_t Width;
-    if (!Piece || G.nodes[I].op != H.nodes[J].op || Type == nullptr ||
-        getPointerType(H, J) != Type ||
+    // A split load may extend individual pieces differently. Each
+    // descriptor retains the opcode and the full register result type.
+    if (!Piece || flag(G.mi(I), "load") != flag(H.mi(J), "load") ||
+        Type == nullptr || getPointerType(H, J) != Type ||
         StringRef(str(*Piece, "bytes")).getAsInteger(10, Width) || !Width ||
         Width >= Size || Width > Size - Offset)
       return 0;
@@ -422,6 +456,51 @@ static unsigned matchSplit(const Graph &G, unsigned I, const Graph &H,
   return 0;
 }
 
+// For a changed source type, use the physical destination as the anchor.
+// Exclude overlapping writes and register masks in the same block. A unit
+// identifies overlap. The value relation still needs a separate check.
+static std::map<std::pair<unsigned, std::string>, unsigned>
+findUniqueWritebacks(const Graph &G) {
+  DenseMap<std::pair<unsigned, unsigned>, unsigned> Writes;
+  DenseSet<unsigned> Clobbered;
+  for (unsigned I = 0; I < G.nodes.size(); ++I) {
+    unsigned Block = G.nodes[I].bb;
+    for (const auto &Arg : array(G.mi(I), "operands")) {
+      const auto &Op = obj(Arg);
+      if (Op.get("preserved"))
+        Clobbered.insert(Block);
+      if (Op.get("phys") && flag(Op, "def"))
+        for (const auto &Unit : array(Op, "units"))
+          ++Writes[{Block, integer(Unit)}];
+    }
+  }
+  std::map<std::pair<unsigned, std::string>, unsigned> Result;
+  for (unsigned I = 0; I < G.nodes.size(); ++I) {
+    const auto &N = G.nodes[I];
+    const auto &MI = G.mi(I);
+    const auto &Args = array(MI, "operands");
+    if (num(MI, "opcode") != TargetOpcode::COPY || N.op != "COPY" ||
+        N.uncertain || Clobbered.count(N.bb) || Args.size() != 2 ||
+        N.inputs.size() != 1 || N.inputs.front().operand != 1)
+      continue;
+    const auto &Dst = obj(Args[0]), &Src = obj(Args[1]);
+    if (!Dst.get("phys") || !flag(Dst, "def") || flag(Dst, "implicit") ||
+        flag(Dst, "readsReg") || num(Dst, "sub") || Dst.get("tiedTo") ||
+        !Src.get("vreg") || flag(Src, "def") || flag(Src, "implicit") ||
+        num(Src, "sub") || Src.get("tiedTo") || array(Dst, "units").empty() ||
+        !llvm::all_of(array(Dst, "units"), [&](const V &Unit) {
+          return Writes.lookup({N.bb, integer(Unit)}) == 1;
+        }))
+      continue;
+    O Key = MI;
+    Key.erase("i");
+    Key.erase("pos");
+    (*Key.getArray("operands"))[1].getAsObject()->erase("vreg");
+    Result.emplace(std::make_pair(N.bb, bytes(std::move(Key))), I);
+  }
+  return Result;
+}
+
 Context observationPairs(const Graph &G, const Graph &H,
                          std::vector<AccessGroup> *Groups) {
   auto Events = [](const Graph &Side) {
@@ -440,6 +519,15 @@ Context observationPairs(const Graph &G, const Graph &H,
   const bool SameBlocks = field(G.facts, "blocks") == field(H.facts, "blocks");
   auto Right = Events(H);
   Context Result;
+  if (SameBlocks) {
+    auto Destinations = findUniqueWritebacks(H);
+    for (const auto &[Key, I] : findUniqueWritebacks(G)) {
+      auto It = Destinations.find(Key);
+      if (It != Destinations.end() &&
+          G.nodes[I].shape != H.nodes[It->second].shape)
+        Result.emplace(I, It->second);
+    }
+  }
   for (const auto &[Key, Left] : Events(G)) {
     bool Terminators = Key.second;
     const auto &Other = Right[Key];
@@ -482,6 +570,11 @@ Context observationPairs(const Graph &G, const Graph &H,
       }
       L = L.drop_front();
       R = R.drop_front();
+      if (!Terminators && G.nodes[I].shape == H.nodes[J].shape &&
+          isImplicitConsumer(G, I) && isImplicitConsumer(H, J)) {
+        Matched.emplace(I, J);
+        continue;
+      }
       bool Anchor = Terminators
                         ? flag(G.mi(I), "branch") && !G.nodes[I].uncertain &&
                               !H.nodes[J].uncertain
@@ -533,6 +626,13 @@ bool canAlign(const Graph &G, const Graph &H, unsigned Budget) {
   return true;
 }
 
+// Even aligned values need an explicit relation when their consumer
+// changes the predicate or the representation of a physical write.
+bool requiresPort(const Graph &G, unsigned I, const Graph &H, unsigned J) {
+  return (flag(G.mi(I), "branch") || G.nodes[I].op == "COPY") &&
+         G.nodes[I].shape != H.nodes[J].shape;
+}
+
 Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints,
              unsigned Budget) {
   if (!pairs.empty() || !joints.empty()) {
@@ -554,7 +654,8 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints,
                 ((a.shape == b.shape && !a.uncertain && !b.uncertain) ||
                  (Observations.count(i) && Observations.at(i) == j)),
             "context shape");
-    bool ChangedBranch = a.shape != b.shape && flag(g.mi(i), "branch");
+    bool Demand = requiresPort(g, i, h, j);
+    bool ChangedBranch = Demand && flag(g.mi(i), "branch");
     bool Selected = ChangedBranch && a.op != b.op;
     if (ChangedBranch && !Selected) {
       const auto &Dest = obj(array(g.mi(i), "operands").back());
@@ -574,9 +675,9 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints,
         require(x.operand == y.operand && x.location == y.location,
                 "context read");
       }
-      if (auto It = p.pairs.find(x.def);
-          !ChangedBranch && It != p.pairs.end() && It->second == y.def &&
-          x.slot == y.slot)
+      if (auto It = p.pairs.find(x.def); !Demand && It != p.pairs.end() &&
+                                         It->second == y.def &&
+                                         x.slot == y.slot)
         continue;
       p.ports.push_back({x, y, i, j});
     }
@@ -845,6 +946,20 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
              {"consumers", A{q.user, q.mate}},
              {"operand", q.old.operand},
              {"location", q.old.location}};
+    if (num(g.mi(q.user), "opcode") == TargetOpcode::COPY &&
+        requiresPort(g, q.user, h, q.mate)) {
+      auto Source = [](const Graph &Side, unsigned Index) -> const V & {
+        const auto &Arg = obj(array(Side.mi(Index), "operands")[1]);
+        return Side.RegisterAttrs.at(num(Arg, "vreg"));
+      };
+      const auto &Dst = obj(array(g.mi(q.user), "operands").front());
+      obligations.push_back(O{{"class", "physical-write"},
+                              {"port", ports.size()},
+                              {"register", field(Dst, "phys")},
+                              {"units", field(Dst, "units")},
+                              {"old", Source(g, q.user)},
+                              {"new", Source(h, q.mate)}});
+    }
     if (g.nodes[q.user].phi) {
       Output["newOperand"] = q.now.operand;
       Output["predecessor"] = field(

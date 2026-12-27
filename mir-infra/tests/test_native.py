@@ -835,6 +835,101 @@ body: |
                              "region or coverage mismatch")
             a["obligations"].append(demand)
 
+    def test_constant_load_legalization(self):
+        source = REAL / "loads.run"
+        report = self.root / "report"
+        data = run("mir", "analyze", source)
+        self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+        report.write_bytes(data)
+        run("mir-check", "check", source, report)
+        doc = json.loads(data)
+        rows = {p["fn"]: p["analysis"] for p in doc["pairs"]}
+        self.assertEqual(len(rows), 114)
+        self.assertFalse([name for name, a in rows.items() if a["gaps"]])
+        wide = rows["test_load_constant_s160_align4"]
+        self.assertEqual(wide["ports"][0]["consumers"], [2, 8])
+        self.assertEqual(wide["regions"], [{"old": [1], "new": [1, 3, 4, 5, 6, 7], "ports": [0, 1]}])
+        for side, i in (("old", 2), ("new", 8)):
+            self.assertIn([i, 0, i, "S_NOP"], wide[side]["events"])
+            self.assertIn([side, i, "effect-state-and-order"], wide["obligations"])
+
+        for align, last in ((1, 35), (4, 25)):
+            a = rows[f"test_load_constant_v3s8_align{align}"]
+            write, group = a["ports"]
+            self.assertEqual(write["consumers"], [4, last])
+            self.assertEqual(a["regions"][0]["ports"], [0, 1])
+            self.assertIn(["old", 3, "choice"], a["obligations"])
+            self.assertIn(["new", 16 if align == 1 else 6, "choice"], a["obligations"])
+            self.assertEqual(group["kind"], "memory-group")
+            if align == 1:
+                self.assertEqual([(m["opcode"], m["memory"]["offset"]) for m in group["new"]],
+                                 [("G_ZEXTLOAD", "0"), ("G_ZEXTLOAD", "1"), ("G_LOAD", "2")])
+            else:
+                self.assertIn({"class": "load-range", "port": 1, "old": ["p4", "3"],
+                               "new": ["p4", "4"]}, a["obligations"])
+
+        vector = rows["test_load_constant_v8s8_align8"]
+        physical, = [o for o in vector["obligations"]
+                     if isinstance(o, dict) and o["class"] == "physical-write"]
+        self.assertEqual(physical["register"], "VGPR0_VGPR1")
+        self.assertEqual(len(physical["units"]), 4)
+        self.assertEqual((physical["old"][0], physical["new"][0]), ("<2 x s32>", "<2 x i32>"))
+        self.assertEqual(vector["ports"][physical["port"]]["consumers"], [3, 2])
+        physical["units"].pop()
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+        self.assertEqual(self.diagnostic("mir-check", "check", source, report)["reason"],
+                         "region or coverage mismatch")
+
+    def test_typed_writeback(self):
+        def source(ty, dst="$w1", extra=""):
+            return fixture(f"""%1:_(p0) = COPY $x2
+%5:_({ty}) = G_LOAD %1 :: (load (i32))
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2").split(
+                "    $w0 = COPY")[0] + f"    {dst} = COPY %5({ty})\n{extra}...\n"
+
+        a = self.compare(source("i32"), source("s32"))
+        self.assertFalse(a["gaps"])
+        self.assertIn([2, 2], a["context"])
+        port, = a["ports"]
+        self.assertEqual((port["old"], port["new"], port["consumers"]), ([2, 0], [2, 0], [4, 4]))
+        write, = [o for o in a["obligations"] if isinstance(o, dict) and o["class"] == "physical-write"]
+        self.assertEqual((write["register"], write["old"][0], write["new"][0]), ("W1", "i32", "s32"))
+        for i, changed in enumerate((source("s32", "$w2"), source("s32", extra="    $x1 = COPY %1(p0)\n"))):
+            a = self.compare(source("i32"), changed, suffix=str(i))
+            self.assertIn(["old", 4, "unresolved"], a["gaps"])
+            self.assertNotIn([4, 4], a["context"])
+            path = self.root / "report"
+            doc = json.loads(path.read_bytes())
+            doc["pairs"][0]["analysis"]["context"].append([4, 4])
+            path.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            error = self.diagnostic("mir-check", "check-compare", self.root / f"before{i}",
+                                    self.root / f"after{i}", path)
+            self.assertEqual(error["reason"], "context shape")
+
+    def test_implicit_consumer(self):
+        old = """--- |
+  target triple = "amdgpu8.03"
+  define void @test() { ret void }
+...
+---
+name: test
+body: |
+  bb.0:
+    %0:_(i32) = G_CONSTANT i32 2
+    %1:_(i32) = G_ADD %0, %0
+    S_NOP 0, implicit %1(i32)
+...
+"""
+        new = old.replace("G_ADD", "G_SUB")
+        a = self.compare(old, new)
+        self.assertEqual(a["ports"][0]["consumers"], [2, 2])
+        self.assertIn(["new", 2, "effect-state-and-order"], a["obligations"])
+        for i, change in enumerate(("S_NOP 1, implicit %1(i32)", "S_NOP 0, implicit %1(i32), implicit %0(i32)",
+                                    "S_NOP 0, implicit %1(i32), implicit-def $scc")):
+            a = self.compare(old, new.replace("S_NOP 0, implicit %1(i32)", change), suffix=str(i))
+            self.assertIn(["new", 2, "unpaired-event"], a["gaps"])
+            self.assertNotIn([2, 2], a["context"])
+
     def test_load_range_controls(self):
         def read(mmo):
             return fixture(f"""%1:_(p0) = COPY $x2

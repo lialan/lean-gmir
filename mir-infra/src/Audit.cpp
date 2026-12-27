@@ -106,8 +106,7 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
       if (peer[i] != UINT32_MAX) {
         auto &mate = other.nodes[peer[i]].inputs[k];
         if (peer[r.def] == mate.def && r.slot == mate.slot &&
-            (!flag(g.mi(i), "branch") ||
-             user.shape == other.nodes[peer[i]].shape))
+            !requiresPort(g, i, other, peer[i]))
           continue;
         auto it = consumed.find({i, r.operand, r.def, r.slot, r.location});
         require(it != consumed.end(), "uncertified live-out");

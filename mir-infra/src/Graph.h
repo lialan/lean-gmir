@@ -28,6 +28,7 @@ using Context = std::map<unsigned, unsigned>;
 struct AccessGroup {
   Ids Old, New;
 };
+bool requiresPort(const Graph &G, unsigned I, const Graph &H, unsigned J);
 bool canAlign(const Graph &G, const Graph &H, unsigned Budget);
 Context observationPairs(const Graph &G, const Graph &H,
                          std::vector<AccessGroup> *Groups = nullptr);
