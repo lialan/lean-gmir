@@ -338,6 +338,59 @@ body: |
                     self.assertTrue(a["gaps"] or a["new"]["gaps"])
         self.assertEqual(json.loads(run("mir", "info", REAL / "file.run"))["imports"], 9)
 
+    def test_finalized_bundle(self):
+        source = REAL / "bundle.run"
+        path = self.root / "report"
+        path.write_bytes(run("mir", "analyze", source))
+        run("mir-check", "check", source, path)
+        report = json.loads(path.read_bytes())
+        self.assertEqual(len(report["pairs"]), 6)
+        after = {p["fn"]: p["analysis"]["new"] for p in report["pairs"]}
+        self.assertEqual(after["test_dead_redef"]["dependencies"],
+                         [[2, 1, 1, 0, "VGPR1"], [3, 1, 2, 0, "VGPR0"]])
+        self.assertEqual(after["test_overlap"]["dependencies"],
+                         [[2, 2, 1, 0, "VGPR1_VGPR2"]])
+        deps = after["test_tied"]["dependencies"]
+        self.assertEqual(deps, [[2, 1, 1, 0, ""], [2, 2, 1, 0, ""]])
+        self.assertEqual(after["test_tied"]["owner"], ["gap"] * 3)
+        deps[0][2] = 0
+        path.write_text(json.dumps(report, sort_keys=True, separators=(",", ":")))
+        run("mir-check", "check", source, path, ok=False)
+
+        for mutation, reason in (("disconnect", "broken bundle"),
+                                 ("separate", "multiple definitions in SSA"),
+                                 ("opcode", "multiple definitions in SSA"),
+                                 ("explicit", "multiple definitions in SSA"),
+                                 ("internal", "invalid internal bundle read")):
+            with self.subTest(mutation=mutation):
+                events = list(unpack(source))
+                facts = next(e["side"]["facts"] for e in events
+                             if e["phase"] == "exit" and e["fn"] == "test_tied" and "side" in e)
+                self.assertEqual(sorted(facts["vregs"][0]["defs"]), [[0, 0], [1, 0]])
+                header, copy, user = facts["mi"]
+                self.assertTrue(user["operands"][1]["internal"])
+                if mutation == "disconnect":
+                    copy["bundlePred"] = False
+                elif mutation == "separate":
+                    copy["bundleSucc"] = user["bundlePred"] = False
+                elif mutation == "opcode":
+                    header["opcode"] = copy["opcode"]
+                elif mutation == "explicit":
+                    header["operands"][0]["implicit"] = False
+                else:
+                    copy["operands"][1].update(internal=True, readsReg=False)
+                reseal(path, events)
+                error = self.diagnostic("mir", "analyze", path)
+                self.assertEqual((error["function"], error["reason"]), ("test_tied", reason))
+
+    def test_dominance_diagnostic(self):
+        source = self.capture("cycle", fixture(OLD.replace("G_ADD %0", "G_ADD %2")))
+        error = self.diagnostic("mir", "compare", source, source)
+        self.assertEqual((error["reason"], error["function"]), ("dominance", "test"))
+        self.assertEqual((error["mi"], error["opcode"], error["operand"]), (2, "G_ADD", 1))
+        self.assertEqual((error["producer"], error["producerOpcode"], error["producerOperand"]),
+                         (2, "G_ADD", 0))
+
     def test_module_capture(self):
         source = REAL / "P2143.run"
         info = json.loads(run("mir", "info", source))

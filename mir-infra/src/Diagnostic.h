@@ -27,6 +27,8 @@ public:
 
   void emit(StringRef Reason) const;
   void locateLLVM(StringRef Input, StringRef Name, StringRef Log);
+  static void locateUse(const O &User, unsigned Operand, const O &Def,
+                        unsigned DefOperand);
   static void reportError(StringRef Reason);
 };
 } // namespace mir

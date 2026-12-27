@@ -116,6 +116,10 @@ proof boundary.
   LLVM GraphTraits, dominators, postdominators, loops and SCCs operate on the
   frozen graph. Register units give conservative within-block physical
   dependencies. A regmask invalidates the local reaching-write map.
+  Finalized bundles retain all MRI sites. A virtual definition repeated
+  on the bundle header resolves to the member's actual result slot.
+  Internal reads depend on earlier members. Header summaries do not
+  overwrite incoming physical registers. Bundles remain opaque to matching.
 * `src/Align.cpp` interns full ordered structural keys across the two
   graphs. A hash collision cannot establish identity. The matcher
   synchronizes consumers, admits mutually unique proposals, then rechecks

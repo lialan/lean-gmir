@@ -1,10 +1,12 @@
 #include "Graph.h"
+#include "Diagnostic.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/GraphTraits.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/Support/GenericDomTreeConstruction.h"
 #include "llvm/Support/GenericLoopInfoImpl.h"
 #include "llvm/Support/JSON.h"
@@ -160,6 +162,7 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
             "duplicate register");
   }
   nodes.resize(rows.size());
+  Ids BundleStart(rows.size());
   std::map<unsigned, unsigned> position;
   for (unsigned i = 0; i < rows.size(); ++i) {
     auto &m = mi(i);
@@ -168,6 +171,12 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     n.pos = num(m, "pos");
     block(n.bb);
     require(i == num(m, "i") && n.pos == position[n.bb]++, "MI position");
+    bool Continues = i && flag(mi(i - 1), "bundleSucc");
+    require(flag(m, "bundlePred") == Continues &&
+                (!Continues || nodes[i - 1].bb == n.bb) &&
+                (!flag(m, "bundleSucc") || i + 1 < rows.size()),
+            "broken bundle");
+    BundleStart[i] = Continues ? BundleStart[i - 1] : i;
     n.op = str(m, "mnemonic");
     n.constant = n.op == "G_CONSTANT";
     n.phi = flag(m, "phi");
@@ -237,10 +246,24 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     require(sites(array(o, "defs")) == defs[r] &&
                 sites(array(o, "usesNoDbg")) == uses[r],
             "MRI index mismatch");
-    if (ssa)
-      require(defs[r].size() <= 1, "multiple definitions in SSA");
-    if (defs[r].size() == 1)
-      require(num(o, "uniqueMI") == defs[r][0].first, "MRI unique def");
+    auto &Defs = defs[r];
+    if (Defs.size() == 1)
+      require(num(o, "uniqueMI") == Defs[0].first, "MRI unique def");
+    if (!ssa || Defs.size() <= 1)
+      continue;
+    // finalizeBundle copies local defs onto the BUNDLE header. Keep the
+    // original MRI sites in the snapshot and use the member's result slot.
+    auto [Header, Operand] = Defs.front();
+    const auto &Summary = obj(array(mi(Header), "operands")[Operand]);
+    require(Defs.size() == 2 && nodes[Header].op == "BUNDLE" &&
+                num(mi(Header), "opcode") == TargetOpcode::BUNDLE &&
+                Header != Defs.back().first &&
+                nodes[Defs.back().first].op != "BUNDLE" &&
+                BundleStart[Defs.back().first] == Header &&
+                flag(Summary, "implicit") && !num(Summary, "sub") &&
+                field(o, "uniqueMI") == nullptr,
+            "multiple definitions in SSA");
+    Defs.erase(Defs.begin());
   }
   std::map<unsigned, std::map<unsigned, Read>> state;
   unsigned reads = 0, phis = 0;
@@ -251,7 +274,12 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     Block *use = block(n.bb);
     for (unsigned j = 0; j < ops.size(); j++) {
       auto &o = obj(ops[j]);
-      if (!o.get("def") || flag(o, "debug") || !flag(o, "readsReg"))
+      if (!o.get("def") || flag(o, "debug"))
+        continue;
+      // readsReg excludes values produced within the bundle.
+      bool Internal = flag(o, "internal") && !flag(o, "undef") &&
+                      !flag(o, "def") && flag(mi(i), "bundlePred");
+      if (!flag(o, "readsReg") && !Internal)
         continue;
       if (o.get("phys")) {
         // Local unit reaching writes are diagnostic, not a proof of bit
@@ -259,6 +287,10 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
         std::set<Site> seenWrites;
         for (auto &u : array(o, "units")) {
           auto p = st.find(integer(u));
+          if (Internal)
+            require(p != st.end() &&
+                        BundleStart[p->second.def] == BundleStart[i],
+                    "invalid internal bundle read");
           if (p != st.end() &&
               seenWrites.insert({p->second.def, p->second.slot}).second) {
             n.inputs.push_back(
@@ -271,11 +303,16 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
         continue;
       auto &loc = defs[num(o, "vreg")];
       if (loc.size() != 1 || flag(o, "def")) {
+        require(!Internal, "invalid internal bundle read");
         n.uncertain = true;
         gaps.push_back("unresolved-use");
         continue;
       }
       auto [d, k] = loc[0];
+      if (Internal)
+        require(BundleStart[d] == BundleStart[i] && d < i &&
+                    nodes[d].op != "BUNDLE",
+                "invalid internal bundle read");
       auto *src = block(nodes[d].bb), *at = use;
       if (n.phi) {
         require(j + 1 < ops.size(), "PHI slot");
@@ -283,14 +320,20 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
         require(is_contained(at->Next, use), "PHI edge");
         ++phis;
       }
-      if (seen.test(at->ID))
-        require(DT.dominates(src, at) &&
-                    (src != at || n.phi || nodes[d].pos < n.pos),
-                "dominance");
+      if (seen.test(at->ID) &&
+          (!DT.dominates(src, at) ||
+           (src == at && !n.phi && nodes[d].pos >= n.pos))) {
+        Diagnostic::locateUse(mi(i), j, mi(d), k);
+        require(false, "dominance");
+      }
       n.inputs.push_back(
           {j, d, num(obj(array(mi(d), "operands")[k]), "defOrdinal"), ""});
       ++reads;
     }
+    // Summary defs must not clobber the incoming physical units before
+    // the members have read them. Record each actual write in program order.
+    if (n.op == "BUNDLE" && flag(mi(i), "bundleSucc"))
+      continue;
     for (auto &x : ops) {
       auto &o = obj(x);
       if (o.get("preserved"))

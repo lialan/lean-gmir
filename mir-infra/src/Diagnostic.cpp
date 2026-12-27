@@ -19,6 +19,20 @@ Diagnostic::Diagnostic(StringRef Stage, StringRef Code, StringRef File)
   Current = this;
 }
 
+void Diagnostic::locateUse(const O &User, unsigned Operand, const O &Def,
+                           unsigned DefOperand) {
+  if (!Current)
+    return;
+  auto &Record = Current->Fields;
+  Record["mi"] = num(User, "i");
+  Record["opcode"] = str(User, "mnemonic");
+  Record["operand"] = Operand;
+  Record["instruction"] = O(User);
+  Record["producer"] = num(Def, "i");
+  Record["producerOpcode"] = str(Def, "mnemonic");
+  Record["producerOperand"] = DefOperand;
+}
+
 void Diagnostic::reportError(StringRef Reason) {
   if (Current)
     Current->emit(Reason);

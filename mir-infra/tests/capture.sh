@@ -64,3 +64,4 @@ sample P2477 AArch64/GlobalISel/irtranslator-stack-protector-trap-unreachable.ll
 sample P2478 AArch64/GlobalISel/invoke-result-phi.ll legalizer -O0 -mtriple=aarch64 -global-isel=1 -global-isel-abort=1 -stop-after=legalizer
 sample P2479 AMDGPU/GlobalISel/load-legalize-range-metadata.ll legalizer -global-isel -mtriple=amdgpu7.01-amd-amdhsa -stop-after=legalizer
 sample P2483 RISCV/GlobalISel/irtranslator-inline-asm.ll legalizer -mtriple=riscv32 -O0 -global-isel -stop-after=legalizer
+sample bundle AMDGPU/finalizebundle.mir finalizebundle-test -mtriple=amdgpu12.00 -passes=finalizebundle-test
