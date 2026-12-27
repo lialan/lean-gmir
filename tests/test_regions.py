@@ -429,21 +429,35 @@ class NativeBatch(unittest.TestCase):
                          "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(trial.returncode, 4, trial.stderr)
             rows = json.loads(trial.stdout)["runs"][0]["functions"]
-            for name in ("choose_zero", "choose_volatile", "narrow"):
+            for name in ("choose_zero", "choose_volatile"):
                 row = rows[name]
                 self.assertEqual(row["forwardStatus"], "PROVED", row)
                 self.assertEqual(row["scope"], "Function")
                 self.assertEqual(row["reverse"]["status"], "UNKNOWN")
                 self.assertEqual(row["status"], "UNKNOWN")
                 claim = (out / row["claim"]).read_text()
-                if name == "narrow":
-                    self.assertIn("MemorySim.narrow", claim)
-                else:
-                    self.assertIn(".anyext 8 32", claim)
-                    self.assertIn("ChoicesSim.fixed", claim)
-            self.assertEqual(rows["wrong_mask"]["forwardStatus"], "UNKNOWN")
-            for name in ("narrow_volatile", "narrow_aligned"):
-                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+                self.assertIn(".anyext 8 32", claim)
+                self.assertIn("ChoicesSim.fixed", claim)
+            narrow = rows["narrow"]
+            self.assertEqual(narrow["forwardStatus"], "PROVED", narrow)
+            self.assertEqual(narrow["scope"], "Function")
+            self.assertIn("MemorySim.narrow", (out / narrow["claim"]).read_text())
+            self.assertEqual(narrow["status"], "REFUTED")
+            for bad in (narrow["reverse"], rows["wider_read"], rows["more_aligned"], rows["narrow_aligned"]):
+                self.assertEqual(bad.get("forwardStatus", bad["status"]), "REFUTED", bad)
+                self.assertEqual(bad["scope"], "Function")
+                self.assertEqual(bad["ends"], {"old": "returns", "new": "undefined"})
+                self.assertEqual(bad["witness"][1][1], [])
+                self.assertIn("theorem targetEnding", (out / bad["claim"]).read_text())
+            self.assertEqual(narrow["reverse"]["witness"][0][1][0], [[0, [4096, [1, 1]]]])
+            self.assertEqual(rows["more_aligned"]["witness"][0][1][0], [[0, [1, [1, 1]]]])
+            self.assertEqual(rows["narrow_aligned"]["witness"][0][1][0], [[0, [4, [4, 1]]]])
+            self.assertEqual(rows["more_aligned"]["reverse"]["status"], "PROVED")
+            wrong = rows["wrong_mask"]
+            self.assertEqual(wrong["forwardStatus"], "REFUTED", wrong)
+            self.assertEqual(wrong["ends"], {"old": "returns", "new": "returns"})
+            self.assertEqual(wrong["witness"][1], [[127], [255]])
+            self.assertEqual(rows["narrow_volatile"]["status"], "UNSUPPORTED")
             self.assertEqual(rows["introduced_choice"]["status"], "UNSUPPORTED")
             for name in ("redundant", "two_lanes"):
                 row = rows[name]
@@ -466,7 +480,7 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(wrong["ends"], {"old": "returns", "new": "returns"})
             self.assertEqual(wrong["witness"], [[[4096, [1, [8, 1]]], [128]], [[4294967168], [128]]])
             self.assertEqual(wrong["reverse"]["witness"][1], [[128], [4294967168]])
-            for name in ("volatile_read", "volatile_twice", "volatile_aligned", "wider_read", "more_aligned"):
+            for name in ("volatile_read", "volatile_twice", "volatile_aligned"):
                 self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)

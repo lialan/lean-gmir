@@ -368,8 +368,8 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
 )";
   return true;
 }
-// Common reads share a prefix. For a shorter read retain both accesses
-// and prove the permission and byte relation before checking outputs.
+// Common reads share a prefix. Keep distinct accesses in their respective
+// programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   const auto &Old = obj(Streams[0]);
@@ -380,13 +380,29 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
                         [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
   };
   bool Choices = HasChoice(Old);
-  bool Narrow = Binding.get("narrowRead");
-  if (HasChoice(obj(Streams[1])) || ((Choices || Narrow) && Negative))
+  bool Separate = Binding.get("separateReads");
+  if (HasChoice(obj(Streams[1])) || (Choices && Negative))
     return false;
+  unsigned Address = 4096;
+  bool Trap = false;
+  if (Separate) {
+    const auto &From = arr(array(Old, "loads")[0]);
+    const auto &To = arr(array(obj(Streams[1]), "loads")[0]);
+    unsigned Align, NewAlign;
+    if (From[5].getAsString()->getAsInteger(10, Align) ||
+        To[5].getAsString()->getAsInteger(10, NewAlign))
+      return false;
+    // Grant only the source bytes. For a stronger alignment, choose an
+    // address that satisfies exactly the source alignment.
+    Address = NewAlign > Align ? Align : std::max(Address, Align);
+    Trap = NewAlign > Align || integer(To[3]) > integer(From[3]);
+    if (Trap && !Negative)
+      return false;
+  }
   emitObservations(S, Old);
   if (!Volatile) {
     S << "def contract : MemoryContract := ⟨[]⟩\n";
-    if (!Narrow)
+    if (!Separate)
       emitReads(S, Old);
   }
   unsigned Kill = 0;
@@ -431,21 +447,21 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
         << "\" obs⟩], by decide +kernel⟩\n";
       continue;
     }
-    if (Narrow) {
+    if (Separate) {
       const auto &Read = arr(array(P, "loads")[0]);
       S << "def " << Name << "Read : MemoryEffect := ";
       emitLoadEffect(S, Read, Read[1]);
       S << "\n";
     }
     S << "def " << Name << "P : MemoryProgram := ⟨[⟨";
-    if (Narrow)
+    if (Separate)
       S << ".access " << Name << "Read :: (";
     else
       S << "reads ++ (";
     S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
   }
-  if (Narrow) {
+  if (Separate && !Negative) {
     S << R"(def frame : Rel := {kill := killSet (beforeRead.reg :: (before ++ after).map Inst.dst)}
 def loaded := ({} : MemRel).loaded beforeRead
 def mid := MemRel.afterAll (before.map ChoiceInst.det) loaded
@@ -494,11 +510,20 @@ def observed (p : Program) : List (Option Nat) :=
     for (auto &W : Widths) {
       if (I)
         S << ",";
-      S << "(" << W << "," << first + I << ",4096)";
+      S << "(" << W << "," << first + I << "," << Address << ")";
       ++I;
     }
-    S << R"(],[(0,4096,256,1)],[(0,4096,128),(0,4097,255)],1,[[]],[]⟩
-theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
+    if (Separate) {
+      S << "],[(0," << Address << ",beforeRead.size,1)],"
+        << "(List.range beforeRead.size).map (fun i => (0," << Address
+        << "+i,255))";
+    } else {
+      S << "],[(0,4096,256,1)],[(0,4096,128),(0,4097,255)]";
+    }
+    S << ",1,[[]],[]⟩\ntheorem "
+      << (Separate ? "targetEnding" : "returnsNormally")
+      << " : MemoryProgram.traps contract afterP witness = "
+      << (Trap ? "true" : "false") << R"( := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
 def observed (p : MemoryProgram) : List (Option Nat) :=
@@ -509,6 +534,10 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
   | _ => []
 #eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells),
   (observed beforeP, observed afterP))).compress)
+)";
+    if (Separate)
+      S << R"(#eval IO.println ("ENDS " ++ (Lean.toJson ("returns",
+  if MemoryProgram.traps contract afterP witness then "undefined" else "returns")).compress)
 )";
     return true;
   }
@@ -655,7 +684,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                 bool FixChoices) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   unsigned Space = 1;
-  bool Volatile = false, Narrow = false;
+  bool Volatile = false, Separate = false;
   if (l.getString("undefPC") != r.getString("undefPC") ||
       field(l, "terminal") != field(r, "terminal"))
     return nullptr;
@@ -687,9 +716,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         if (Before.size() != 1 || Exit == "memory" || Load.size() != 6 ||
             Target.size() != 6 || Load[1].getAsArray() ||
             Load[1] != Target[1] || Load[4] != 1 || Target[4] != 1 ||
-            integer(Target[3]) >= integer(Load[3]) || Load[5] != Target[5])
+            llvm::any_of(array(l, "insts"),
+                         [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; }))
           return nullptr;
-        Narrow = true;
+        Separate = true;
       }
       if (Load.back() == "volatile") {
         if (Before.size() != 1 || Load[1].getAsArray() || Exit == "memory")
@@ -721,8 +751,8 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                     {"interference", "no-other-agent"},
                     {"spaces", A{Space}}};
   }
-  if (Narrow)
-    b["narrowRead"] = true;
+  if (Separate)
+    b["separateReads"] = true;
   b["effects"] = std::move(streams);
   return b;
 }
@@ -730,7 +760,7 @@ std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
   bool FinalStore = memory && str(b, "exit") == "memory";
   bool Reads =
-      memory && !FinalStore && (b.getObject("dag") || b.get("narrowRead"));
+      memory && !FinalStore && (b.getObject("dag") || b.get("separateReads"));
   bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
   if (!Fixed && !Reads && !FinalStore && negative != memory)
     return {};
@@ -758,7 +788,10 @@ std::string effectSource(const O &b, bool negative) {
       emitWaveProof(s, *Wave, true);
   }
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
-    << (negative ? "``returnsNormally" : "``verified") << R"(] do
+    << (negative
+            ? (b.get("separateReads") ? "``targetEnding" : "``returnsNormally")
+            : "``verified")
+    << R"(] do
     for ax in (← collectAxioms theoremName) do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "unexpected axiom {ax}"

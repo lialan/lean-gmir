@@ -434,7 +434,6 @@ struct Scalar {
           if (old)
             LoadedWidths.push_back(Type.Width);
           else if (Loaded >= LoadedWidths.size() ||
-                   integer(LoadedWidths[Loaded]) < Type.Width ||
                    (LoadedWidths[Loaded] != Type.Width &&
                     (FinalStore || LoadChoice || LoadedWidths.size() != 1)))
             return fail("different load widths");
@@ -1095,9 +1094,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       AttachWave(*binding.getAsObject());
       return binding;
     }
-    // A shorter read has a different raw input. Compare both memory
-    // programs directly instead of supplying a shared value to the DAG.
-    if (binding.getAsObject()->get("narrowRead")) {
+    // Different access requirements need separate memory programs, even
+    // when the loaded values have the same width.
+    if (binding.getAsObject()->get("separateReads")) {
       (*binding.getAsObject())["regions"] = A{};
       return binding;
     }

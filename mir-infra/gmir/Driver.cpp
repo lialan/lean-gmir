@@ -147,7 +147,7 @@ struct Session {
         require(bool(w) && arr(*w).size() == 2, "witness feedback");
         row["witness"] = std::move(*w);
         if (CFG || binding.getObject("slice") ||
-            binding.getObject("reverseDag")) {
+            binding.getObject("reverseDag") || binding.get("separateReads")) {
           auto Ends = json::parse(
               StringRef(response).split("ENDS ").second.split('\n').first);
           require(bool(Ends) && arr(*Ends).size() == 2,
@@ -168,6 +168,8 @@ struct Session {
             }
             row["cycles"] = std::move(Cyclic);
           }
+        } else if (binding.getObject("memory")) {
+          row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         }
       }
       return Negative ? "REFUTED" : "PROVED";
@@ -313,8 +315,6 @@ struct Session {
                   ? "volatile-read"
                   : "sequential-memory";
           row["memory"] = field(b, "memory");
-          if (status == "REFUTED")
-            row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         } else {
           row["composition"] = b.get("fixExtensions") ? "choice-extension"
                                : b.get("fixChoices")  ? "choice-value"
