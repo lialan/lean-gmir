@@ -3,7 +3,7 @@
 Straight chains count as one block and empty jump blocks count as part of an
 edge. The result is a proposal. Guards stay as open obligations.
 """
-from collections import Counter
+from collections import Counter, deque
 
 from ..keys import inert
 
@@ -73,9 +73,9 @@ def lockstep(old, new, flips):
     flips = set(flips)
     pairs, routes, gaps, open_choices = {}, [], [], []
     back = {}
-    todo = [(old.graph.entry, new.graph.entry)]
+    todo = deque([(old.graph.entry, new.graph.entry)])
     while todo:
-        a, b = todo.pop(0)
+        a, b = todo.popleft()
         if a in pairs or b in back:
             if pairs.get(a) != b:
                 gaps.append(("route-mismatch", a, b))

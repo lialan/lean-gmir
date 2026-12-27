@@ -32,6 +32,7 @@ The IR. A program text:
     X:
       ret a
 """
+from collections import ChainMap
 import hashlib
 import json
 from tempfile import TemporaryDirectory
@@ -51,6 +52,14 @@ BUDGET = dict(iterations=12, pathSteps=64, nodes=250000, leanSeconds=300, candid
 
 # ---------------------------------------------------------------------------
 # Programs
+
+def first_indices(names):
+    """First position of each name, in declaration order."""
+    indices = {}
+    for i, name in enumerate(names):
+        indices.setdefault(name, i)
+    return indices
+
 
 class Prog:
     def __init__(self, text, name):
@@ -83,21 +92,26 @@ class Prog:
                     self.blocks[cur]["term"] = line
                 else:
                     self.blocks[cur]["instrs"].append(line)
-        regs = list(self.params) + list(self.frees)
+        self._pcs = first_indices(self.order)
+        self.inputs = first_indices(self.params)
+        regs = self.params + self.frees
+        seen = set(regs)
         for b in self.order:
             for ins in self.blocks[b]["instrs"]:
                 if ins.split()[0] != "store":
                     d = ins.split("=")[0].strip()
-                    if d not in regs:
+                    if d not in seen:
+                        seen.add(d)
                         regs.append(d)
         self.regs = regs + (["mem"] if self.mem else [])
+        self._identity = {r: ("v", r) for r in self.regs}
         self.summary = {b: self._summarize(b) for b in self.order}
 
     def kind(self, r):
         return "m" if r == "mem" and self.mem else "b" if r in self.bools else "w"
 
     def pc(self, b):
-        return self.order.index(b)
+        return self._pcs[b]
 
     # -- parsing of operands and conditions
     def _opnd(self, tok):
@@ -120,7 +134,9 @@ class Prog:
         return out
 
     def _summarize(self, b):
-        env = {r: ("v", r) for r in self.regs}
+        # Only writes need their own entries. Every block starts with the
+        # same symbolic register names, including the initial memory.
+        env = ChainMap({}, self._identity)
         for ins in self.blocks[b]["instrs"]:
             if ins.startswith("store"):
                 a, v = ins[len("store"):].split(",")
@@ -189,14 +205,14 @@ def leaves(e):
 def follow(prog, seq, side, env0=None):
     """Symbolic execution along a block sequence from tagged cut variables.
     Returns (conditions [(expr, bool)], env)."""
-    env = env0 or {r: (side, r) for r in prog.regs}
+    env = {r: env0[r] if env0 else (side, r) for r in prog.regs}
     conds = []
     for b, nxt in zip(seq, seq[1:]):
         benv, term = prog.summary[b]
-        sub = {r: env[r] for r in prog.regs}
         if term[0] == "br":
-            conds.append((subst_v(term[1], sub), nxt == term[2]))
-        env = {r: subst_v(benv[r], sub) for r in prog.regs}
+            conds.append((subst_v(term[1], env), nxt == term[2]))
+        # Substitute all right-hand sides in the incoming state before writing any.
+        env.update({r: subst_v(e, env) for r, e in benv.maps[0].items()})
     return conds, env
 
 
@@ -722,8 +738,8 @@ class Discovery:
                 width = 1 if prog.kind(r) == "b" else W
                 if prog.kind(r) == "m":
                     env[side, r] = ("mem" if shared else side, ())
-                elif entry and r in prog.params:
-                    env[side, r] = logic.word(("input", prog.params.index(r)), width)
+                elif entry and r in prog.inputs:
+                    env[side, r] = logic.word(("input", prog.inputs[r]), width)
                 elif entry and r not in prog.frees:
                     env[side, r] = logic.constant(0, width)
                 else:
@@ -1077,6 +1093,8 @@ class Render:
         self.out = []
         self.obligations = 0
         self.L = " L" if self.lanes else ""
+        self.slot_numbers = {side: first_indices(r for r, _ in self.slots(prog))
+                             for side, prog in (("o", self.case.old), ("n", self.case.new))}
 
     def emit(self, s=""):
         self.out.append(s)
@@ -1206,8 +1224,7 @@ class Render:
         return out
 
     def slot(self, side, r):
-        prog = self.case.old if side == "o" else self.case.new
-        return [s for s, _ in self.slots(prog)].index(r)
+        return self.slot_numbers[side][r]
 
     def readers(self):
         for side, prog, name in (("o", self.case.old, "oldRd"), ("n", self.case.new, "newRd")):
@@ -1710,8 +1727,8 @@ class Render:
         for side, prog, name, S in (("o", old, "entryO", self.S("o")), ("n", new, "entryN", self.S("n"))):
             vals = ["0"]
             for r in prog.regs:
-                if r in prog.params:
-                    vals.append(f"z.i{prog.params.index(r)}")
+                if r in prog.inputs:
+                    vals.append(f"z.i{prog.inputs[r]}")
                 elif r in prog.frees:
                     vals.append(f"z.f{side}_{r}")
                 elif r == "mem" and prog.mem:

@@ -3,6 +3,7 @@
 Closure computes inputs, outputs and frame. It never moves a cut. When a
 region cannot close it reports a gap and the planner decides what to do.
 """
+from collections import deque
 from dataclasses import dataclass, field
 
 from .. import profiles, schema, statement
@@ -134,9 +135,9 @@ def definition_path(graphs, names, r, others, budget=16):
     i = g.producer(start)
     if i is None or g.is_phi[i]:
         return None
-    parent, queue = {i: None}, [i]
+    parent, queue = {i: None}, deque([i])
     while queue and len(parent) <= budget:
-        i = queue.pop(0)
+        i = queue.popleft()
         if g.instrs[i]["valueIdentity"] != "structural" or not only_traps(g.instrs[i]) or g.is_phi[i]:
             continue
         for v in g.operands[i]:

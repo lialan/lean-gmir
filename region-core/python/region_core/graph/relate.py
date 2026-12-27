@@ -113,7 +113,6 @@ class Steps:
         for cut in cuts.values():
             if cut.get("phase", "sync") == "sync":
                 self.pair(self.block(cut, "old"), self.block(cut, "new"))
-        ids = [{e["id"]: k for k, e in enumerate(g.edges)} for g in (old, new)]
         seen = set()
         for arc in plan["arcs"]:
             require(arc["from"] in cuts and arc["to"] in cuts, "arcs[].from")
@@ -125,7 +124,8 @@ class Steps:
                 require(all(arc[key]["steps"] for key in ("oldRoute", "newRoute")), "missing phase step")
                 self.gaps.append(dict(name="phase-relation", blocks="composition", old=arc["from"], new=arc["to"]))
             routes = []
-            for g, table, name in ((old, ids[0], "oldRoute"), (new, ids[1], "newRoute")):
+            for g, name in ((old, "oldRoute"), (new, "newRoute")):
+                table = g.edge_index
                 route = arc[name]
                 require(all(e in table for e in route["edges"]), f"arcs[].{name}.edges")
                 edges = [table[e] for e in route["edges"]]

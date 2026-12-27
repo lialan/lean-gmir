@@ -311,6 +311,25 @@ def atom_index(sol, cut, shown):
 
 
 class Symbolic(unittest.TestCase):
+    def test_block_writes_use_the_incoming_state(self):
+        prog = rf.Prog("""in x y z
+A:
+  t = copy x
+  x = copy y
+  y = copy t
+  jmp B
+B:
+  t = copy z
+  jmp C
+C:
+  ret x, y, z
+""", "swap")
+        initial = {r: ("o", r) for r in prog.regs}
+        _, out = rf.follow(prog, prog.order, "o", initial)
+        self.assertEqual(out, dict(x=("o", "y"), y=("o", "x"), z=("o", "z"), t=("o", "z")))
+        self.assertEqual(initial, {r: ("o", r) for r in prog.regs})
+        self.assertEqual(rf.follow(prog, ["B", "C"], "n")[1]["x"], ("n", "x"))
+
     def test_public_interfaces(self):
         from region_core import discovery
         from region_core.discovery import autoalign

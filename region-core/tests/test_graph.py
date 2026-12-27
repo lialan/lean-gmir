@@ -4,7 +4,7 @@ import time
 import unittest
 
 from support import closed, flow, load, setup, stored
-from region_core.graph import cfg
+from region_core.graph import cfg, gate
 from region_core.keys import locate_changes
 from region_core.canon import RegionError
 
@@ -71,6 +71,14 @@ class Analysis(unittest.TestCase):
         rid = done.regions[0]["id"]
         self.assertEqual(len(done.statements[rid]["dag"]["nodes"]), 2 * 65)
         self.assertEqual(done.failures[rid][1], "verifier-limit")
+
+    def test_walk_checks_the_source_after_each_edge(self):
+        graph = flow.graph("P:\n  -> L\nL:\n  -> J\nJ:\n  ret $x\n")
+        first, second = (e["id"] for e in graph.edges)
+        self.assertEqual(gate.walk(graph, "route", dict(edges=[first, second]), 0, 2), (0, 1))
+        for path in ([first, first], [second], ["missing"]):
+            with self.assertRaisesRegex(RegionError, "not connected"):
+                gate.walk(graph, "route", dict(edges=path), 0, 2)
 
     def test_definition_order(self):
         bad = flow.parse("P:\n  a = add $x, 1\n  b = add a, 1\n  ret b\n", "old")

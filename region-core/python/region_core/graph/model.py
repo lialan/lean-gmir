@@ -151,6 +151,11 @@ class Graph:
                         pending.append(v)
         return {self.value[v][1] for v in needed if self.value[v][0] == "entry"}
 
+    @cached_property
+    def edge_index(self):
+        """Positions of the validated, unique edge IDs in document order."""
+        return {edge["id"]: i for i, edge in enumerate(self.edges)}
+
     def source(self, e):
         return self.block_index[self.edges[e]["from"]]
 

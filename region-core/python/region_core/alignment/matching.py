@@ -2,7 +2,8 @@
 
 Each synchronized port needs a producer obligation.
 """
-from collections import Counter
+from collections import Counter, deque
+from itertools import islice
 import heapq
 
 from ..graph.model import write_form
@@ -11,17 +12,18 @@ from ..keys import Classes, Interner, inert, number, operation, visit
 
 def pair_phis(old, new, left, right, control, alternative):
     """Pair phis of matched blocks by type, then by known incoming classes."""
-    ambiguous = []
-    heads = []
+    def values(g, block):
+        merges = (v for v in g.merges[block].values() if g.value[v][:2] == ("merge", block))
+        return [*g.phis[block], *sorted(merges)]
+
+    incoming = {}
+    for route in control["routes"]:
+        incoming.setdefault(tuple(route["end"]), []).append(route)
+    pairs, ambiguous = {}, []
     position = {b: k for k, b in enumerate(new.order)}
     for a, b in sorted(control["pairs"].items(), key=lambda p: position[p[1]]):
-        rows = [r for r in control["routes"] if r["end"] == (a, b)]
-        heads.append((b, a, rows))
-    pairs = {}
-    for b, a, rows in heads:
-        mine = [v for v in old.phis[a]] + sorted(v for v in old.merges[a].values() if old.value[v][:2] == ("merge", a))
-        theirs = [v for v in new.phis[b]] + sorted(v for v in new.merges[b].values() if new.value[v][:2] == ("merge", b))
-        yield b, (mine, theirs, rows, pairs, ambiguous, alternative)
+        rows = incoming.get((a, b), [])
+        yield b, (values(old, a), values(new, b), rows, pairs, ambiguous, alternative)
 
 
 def choose_phis(old, new, left, right, work):
@@ -207,14 +209,14 @@ def match(old, new, control, *, alternative=0, short=hash):
                     table_for = indexes[op, mask] = {}
                     for o in buckets.get(op, ()):
                         rest = tuple(left.operand(v) for k, v in enumerate(old.operands[o]) if k not in mask)
-                        table_for.setdefault(rest, []).append(o)
+                        table_for.setdefault(rest, deque()).append(o)
                 rows = indexes[op, mask].get(tuple(c for k, c in enumerate(key) if k not in mask), [])
                 while rows and rows[0] in taken:
-                    rows.pop(0)
+                    rows.popleft()
                 # Without an established operand, require a unique consumer.
                 bare = len(mask) == len(key) > 1
                 alone = len(buckets.get(op, ())) == 1 == totals[op]
-                for o in (() if bare and not alone else rows[:8]):
+                for o in (() if bare and not alone else islice(rows, 8)):
                     stats["candidateExpansions"] += 1
                     if o in taken:
                         continue

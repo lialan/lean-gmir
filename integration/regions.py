@@ -3,7 +3,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-import re
 import resource
 import sys
 import time
@@ -755,7 +754,7 @@ class Case:
             p.retry(self.release, p.plan)
         else:
             p.log("realign", failure="try-other-cut", detail=reason)
-            p.plan = p.others.pop(0)
+            p.plan = p.others.popleft()
             p.retry()
         self.clock.retries += 1
         self.clock.retry_seconds += p.retry_seconds - prior

@@ -122,7 +122,6 @@ class Membership:
             for s in (0, 1):
                 for b in row[s]:
                     self.loops[s].setdefault(b, set()).add(k)
-        self.edges = [{e["id"]: k for k, e in enumerate(g.edges)} for g in graphs] if records else None
 
     def of(self, region):
         """Map a loop number to the kinds of its duties."""
@@ -148,7 +147,7 @@ class Membership:
                         for k in here:
                             add(k, "body")
                     elif use["kind"] in ("edge", "guard"):
-                        e = self.edges[s][use[name]]
+                        e = g.edge_index[use[name]]
                         a, b = loops.get(g.source(e), set()), loops.get(g.target(e), set())
                         here = a | b
                         for k in here:

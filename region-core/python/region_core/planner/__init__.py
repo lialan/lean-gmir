@@ -3,6 +3,7 @@
 The planner never edits a contract, an observation or a module's result. It
 asks the aligner for a plan with a new id and closes that plan again.
 """
+from collections import deque
 from itertools import islice
 import time
 
@@ -22,7 +23,7 @@ class Planner:
     def __init__(self, old, new, contract, budget, plans):
         self.old, self.new, self.contract, self.budget = old, new, contract, budget
         self.plans = list(plans)
-        self.plan, self.others = self.plans[0], self.plans[1:]
+        self.plan, self.others = self.plans[0], deque(self.plans[1:])
         self.attempts, self.expansions, self.last = [], 0, None
         self.closed = None
         self.retries, self.retry_seconds = 0, 0.0
@@ -41,10 +42,9 @@ class Planner:
         """Close regions and retry plans that exceed the verifier limits."""
         self.log("align", truncated=self.plan.doc["truncated"])
         self.closed = self.measured(self.plan)
-        while self.over_limit() and self.others:
-            region = self.over_limit()
+        while self.others and (region := self.over_limit()):
             self.log("close", failure="verifier-limit", at=region, detail=self.closed.failures[region][2])
-            self.plan = self.others.pop(0)
+            self.plan = self.others.popleft()
             self.log("realign", failure="try-other-cut", at=region)
             self.retry()
         if region := self.over_limit():

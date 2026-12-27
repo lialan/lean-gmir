@@ -1,4 +1,5 @@
 """Build AlignmentPlan/v1 and the context node map from a proposal."""
+from collections import deque
 from dataclasses import dataclass, field
 
 from .. import schema
@@ -264,10 +265,11 @@ def build(old, new, contract_hash, shapes, control, found, *, alternatives, trun
 
 def excluded_pairs(old, new, arcs):
     """Outcome pairs that no arc takes, each with the guard that forbids it."""
-    tables = [{e["id"]: e for e in g.edges} for g in (old, new)]
+    def condition(g, x):
+        return g.edges[g.edge_index[x]]["condition"]
 
-    def guard(s, part):
-        return next((x for x in part if tables[s][x]["condition"]), None)
+    def guard(g, part):
+        return next((x for x in part if condition(g, x)), None)
 
     def steps(arc):
         parts = []
@@ -278,23 +280,28 @@ def excluded_pairs(old, new, arcs):
                 parts[-1].append(tuple(edges[at:at + n]))
                 at += n
         return list(zip(*parts))
-    rows, todo = [], [([], [steps(a) for a in arcs])]
+    rows, todo = [], deque([([], [steps(a) for a in arcs])])
     if any(() in pair for route in todo[0][1] for pair in route):
         return rows
     while todo:
-        done, routes = todo.pop(0)
+        done, routes = todo.popleft()
         table = {}
         for r in routes:
             if len(r) > len(done):
                 table.setdefault(r[len(done)], []).append(r)
-        todo += [(done + [pair], rest) for pair, rest in table.items()]
-        for p in dict.fromkeys(p for p, _ in table):
-            for q in dict.fromkeys(q for _, q in table):
-                a, b = guard(0, p), guard(1, q)
-                mate = next((guard(1, y) for x, y in table if x == p), None)
-                if (p, q) in table or not (a and b and mate):
+        todo.extend((done + [pair], rest) for pair, rest in table.items())
+        mates, targets = {}, {}
+        for p, q in table:
+            mates.setdefault(p, q)
+            targets[q] = guard(new, q)
+        for p, first in mates.items():
+            a, mate = guard(old, p), targets[first]
+            if not (a and mate):
+                continue
+            view = "same" if condition(old, a)["when"] == condition(new, mate)["when"] else "not"
+            for q, b in targets.items():
+                if (p, q) in table or not b:
                     continue
-                view = "same" if tables[0][a]["condition"]["when"] == tables[1][mate]["condition"]["when"] else "not"
                 rows.append(dict(oldPrefix=[e for x, _ in done for e in x] + list(p),
                                  newPrefix=[e for _, y in done for e in y] + list(q),
                                  obligationId=local_id(dict(old=a, new=mate, view=view))))

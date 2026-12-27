@@ -108,16 +108,15 @@ def check_cuts(doc, graphs):
 
 def walk(g, name, route, start, end):
     """Follow one route edge by edge. Return edge indices."""
-    here, table, result = start, {g.edges[e]["id"]: e for e in g.out[start]}, []
+    here, result = start, []
     arrivals = 0
     for x in route["edges"]:
-        require(x in table, f"{name} is not connected at {x}")
-        e = table[x]
+        e = g.edge_index.get(x)
+        require(e is not None and g.source(e) == here, f"{name} is not connected at {x}")
         here = g.target(e)
         require(here is not None, f"{name} has no target at {x}")
         arrivals += here == end
         result.append(e)
-        table = {g.edges[f]["id"]: f for f in g.out[here]}
     require(here == end, f"{name} misses its end")
     if result:
         require(arrivals == route.get("stopHit", 1), f"{name}.stopHit")
