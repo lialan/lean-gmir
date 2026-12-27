@@ -72,3 +72,4 @@ sample shift-chain AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir a
 sample regbank-and AMDGPU/GlobalISel/regbankcombiner-redundant-and.mir amdgpu-regbank-combiner -mtriple=amdgpu10.10-amd-mesa3d -run-pass=amdgpu-regbank-combiner
 sample mask64 AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner
 sample urem AMDGPU/GlobalISel/combine-urem-pow-2.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00-mesa-mesa3d -run-pass=amdgpu-prelegalizer-combiner
+sample known AMDGPU/GlobalISel/known-fpclass-phi.mir legalizer -mtriple=amdgpu9.00-amd-amdhsa -run-pass=legalizer

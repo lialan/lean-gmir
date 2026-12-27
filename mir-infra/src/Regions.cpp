@@ -65,7 +65,9 @@ Context observationPairs(const Graph &G, const Graph &H) {
       continue;
     for (unsigned K = 0; K < Left.size(); ++K) {
       unsigned I = Left[K], J = Other[K];
-      if (isObservation(G, I) && isObservation(H, J) &&
+      bool Branch = flag(G.mi(I), "branch") && !G.nodes[I].uncertain &&
+                    !H.nodes[J].uncertain;
+      if ((Branch || (isObservation(G, I) && isObservation(H, J))) &&
           G.nodes[I].inputs.size() == H.nodes[J].inputs.size() &&
           std::equal(
               G.nodes[I].inputs.begin(), G.nodes[I].inputs.end(),
@@ -115,8 +117,16 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
             "context shape");
     for (unsigned k = 0; k < a.inputs.size(); k++) {
       auto &x = a.inputs[k], &y = b.inputs[k];
-      require(x.operand == y.operand && x.location == y.location,
-              "context read");
+      if (a.phi) {
+        const auto &Left = array(g.mi(i), "operands");
+        const auto &Right = array(h.mi(j), "operands");
+        require(num(obj(Left[x.operand + 1]), "block") ==
+                    num(obj(Right[y.operand + 1]), "block"),
+                "PHI predecessor");
+      } else {
+        require(x.operand == y.operand && x.location == y.location,
+                "context read");
+      }
       if (auto it = p.pairs.find(x.def);
           it != p.pairs.end() && it->second == y.def && x.slot == y.slot)
         continue;
@@ -348,11 +358,17 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
                         {"kind", "joint"}});
       continue;
     }
-    ports.push_back(O{{"old", A{q.old.def, q.old.slot}},
-                      {"new", A{q.now.def, q.now.slot}},
-                      {"consumers", A{q.user, q.mate}},
-                      {"operand", q.old.operand},
-                      {"location", q.old.location}});
+    O Output{{"old", A{q.old.def, q.old.slot}},
+             {"new", A{q.now.def, q.now.slot}},
+             {"consumers", A{q.user, q.mate}},
+             {"operand", q.old.operand},
+             {"location", q.old.location}};
+    if (g.nodes[q.user].phi) {
+      Output["newOperand"] = q.now.operand;
+      Output["predecessor"] = field(
+          obj(array(g.mi(q.user), "operands")[q.old.operand + 1]), "block");
+    }
+    ports.push_back(std::move(Output));
     if (!q.old.location.empty())
       gaps.push_back("physical-state");
   }

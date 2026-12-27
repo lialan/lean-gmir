@@ -71,7 +71,13 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
     require(d < part.size() && outputs[k] != UINT32_MAX, "unowned output");
     if (auto *consumers = o.getArray("consumers")) {
       unsigned use = integer((*consumers)[side]);
-      consumed.emplace(use, num(o, "operand"), d, slot, str(o, "location"));
+      unsigned Operand =
+          num(o, !before && o.get("newOperand") ? "newOperand" : "operand");
+      if (g.nodes[use].phi)
+        require(num(obj(array(g.mi(use), "operands")[Operand + 1]), "block") ==
+                    num(o, "predecessor"),
+                "incorrect PHI port");
+      consumed.emplace(use, Operand, d, slot, str(o, "location"));
       if (cuts.count(d))
         CheckRead(true, k, d, slot);
     }

@@ -228,6 +228,34 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
           uses[r].emplace_back(i, k);
       }
     }
+    // A PHI selects by predecessor. Normalize only the matching key and
+    // retain both original operand indices for coverage and replay.
+    if (ssa && n.phi && !n.uncertain) {
+      std::map<unsigned, unsigned> Incoming;
+      const auto &Preds = block(n.bb)->Prev;
+      if (ops.size() != 1 + 2 * Preds.size() || n.defs.size() != 1 ||
+          !flag(obj(ops.front()), "def"))
+        n.uncertain = true;
+      for (unsigned K = 1; !n.uncertain && K < ops.size(); K += 2) {
+        const auto &Value = obj(ops[K]);
+        unsigned Pred = num(obj(ops[K + 1]), "block");
+        if (!Value.get("attrs") || !flag(Value, "readsReg") ||
+            flag(Value, "implicit") || flag(Value, "debug") ||
+            Value.get("tiedTo") || !Incoming.emplace(Pred, K).second)
+          n.uncertain = true;
+      }
+      if (!n.uncertain) {
+        A Ordered{ops.front()};
+        for (const auto &Entry : Incoming)
+          for (unsigned K : {Entry.second, Entry.second + 1}) {
+            O Arg = obj(ops[K]);
+            Arg["operand"] = Ordered.size();
+            Ordered.push_back(std::move(Arg));
+          }
+        ops = std::move(Ordered);
+        shape["bb"] = n.bb;
+      }
+    }
     n.shape = bytes(V(std::move(shape)));
   }
   auto sites = [](const A &a) {
@@ -329,6 +357,14 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
       n.inputs.push_back(
           {j, d, num(obj(array(mi(d), "operands")[k]), "defOrdinal"), ""});
       ++reads;
+    }
+    if (ssa && n.phi && !n.uncertain) {
+      auto Predecessor = [&](const Read &R) {
+        return num(obj(ops[R.operand + 1]), "block");
+      };
+      llvm::sort(n.inputs, [&](const Read &L, const Read &R) {
+        return Predecessor(L) < Predecessor(R);
+      });
     }
     // Summary defs must not clobber the incoming physical units before
     // the members have read them. Record each actual write in program order.

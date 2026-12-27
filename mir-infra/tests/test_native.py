@@ -454,6 +454,77 @@ body: |
         reseal(path, events)
         run("mir", "info", path, ok=False)
 
+    def test_phi_backedge_constants(self):
+        source = REAL / "known.run"
+        report = self.root / "report"
+        data = run("mir", "analyze", source)
+        self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+        report.write_bytes(data)
+        run("mir-check", "check", source, report)
+        rows = json.loads(data)["pairs"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["fn"], "test_fminimum_phi_both_nnan")
+        a = rows[0]["analysis"]
+        self.assertFalse(a["gaps"])
+        self.assertEqual(a["old"]["cfg"]["loops"], 1)
+        self.assertEqual(a["old"]["cfg"]["phiReads"], 4)
+        for phi, producer in ((4, 9), (5, 10)):
+            self.assertIn([phi, phi], a["context"])
+            for side in ("old", "new"):
+                self.assertIn([phi, 3, producer, 0, ""], a[side]["dependencies"])
+        self.assertEqual(a["regions"], [{"old": [12], "new": [12, 13], "ports": [0]}])
+
+    def test_phi_edge_order(self):
+        left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
+        incoming = "%8(i32), %bb.1, %9(i32), %bb.2"
+        right = left.replace(incoming, "%9(i32), %bb.2, %8(i32), %bb.1")
+        a = self.compare(left, right)
+        self.assertFalse(a["gaps"] or a["ports"] or a["regions"])
+        for branch in (11, 13):
+            self.assertIn([branch, branch], a["context"])
+        self.assertIn([14, 3, 10, 0, ""], a["new"]["dependencies"])
+        self.assertIn([14, 1, 12, 0, ""], a["new"]["dependencies"])
+        report = self.root / "report"
+        self.assertTrue(json.loads(report.read_bytes())["pairs"][0]["diff"]["edits"])
+
+    def test_phi_changed_input(self):
+        left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
+        right = left.replace("%8(i32), %bb.1, %9(i32), %bb.2", "%9(i32), %bb.2, %8(i32), %bb.1")
+        report = self.root / "report"
+        changed = right.replace("G_ADD %7, %0", "G_SUB %7, %0")
+        a = self.compare(left, changed)
+        self.assertFalse(a["gaps"])
+        self.assertEqual(a["regions"], [{"old": [10], "new": [10], "ports": [0]}])
+        port, = a["ports"]
+        self.assertEqual(port["consumers"], [14, 14])
+        self.assertEqual((port["predecessor"], port["operand"], port["newOperand"]), (1, 1, 3))
+        original = report.read_bytes()
+        for key, value in (("predecessor", 2), ("newOperand", 1), ("operand", 3)):
+            doc = json.loads(original)
+            doc["pairs"][0]["analysis"]["ports"][0][key] = value
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+            failure = self.diagnostic("mir-check", "check-compare", self.root / "before",
+                                      self.root / "after", report)
+            self.assertEqual(failure["reason"], "region or coverage mismatch")
+
+    def test_phi_values_follow_edges(self):
+        text = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
+        left = text.replace("%8(i32), %bb.1, %9(i32), %bb.2", "%0(i32), %bb.1, %1(i32), %bb.2")
+        right = left.replace("%0(i32), %bb.1, %1(i32), %bb.2", "%0(i32), %bb.2, %1(i32), %bb.1")
+        a = self.compare(left, right)
+        self.assertEqual([(p["predecessor"], p["old"], p["new"]) for p in a["ports"]],
+                         [(1, [0, 0], [1, 0]), (2, [1, 0], [0, 0])])
+        frames = list(unpack(self.root / "after"))
+        facts = next(e["side"]["facts"] for e in frames if "side" in e)
+        facts["mi"][14]["operands"][2]["block"] = 1
+        reseal(self.root / "after", frames)
+        report = self.root / "report"
+        report.write_bytes(run("mir", "compare", self.root / "before", self.root / "after"))
+        run("mir-check", "check-compare", self.root / "before", self.root / "after", report)
+        a = json.loads(report.read_bytes())["pairs"][0]["analysis"]
+        self.assertIn(["new", 14, "unresolved"], a["gaps"])
+        self.assertNotIn([14, 14], a["context"])
+
     def test_store_observations(self):
         for name, functions, stores in (("shifts", ("combine_ashr2", "combine_shl"), [6, 4]),
                                         ("regbank-and", ("replaceRegWith_requires_copy",), [5, 5])):

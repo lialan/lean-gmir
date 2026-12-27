@@ -13,14 +13,16 @@ struct Classes {
         .first->second;
   }
   // Kahn traversal, independent of the order of blocks in the MIR file.
-  // PHI/backedges and independent choices cannot bootstrap a common class.
+  // A PHI can depend on a later definition without forming a data cycle.
+  // Only number it once every incoming value has a class. Cycles stay
+  // side-local, as do independent choices.
   Ids number(const Graph &g, StringRef side) {
     unsigned n = g.nodes.size();
     Ids ids(n), pending(n), queue;
     std::vector<Ids> users(n);
     for (unsigned i = 0; i < n; i++) {
       auto &x = g.nodes[i];
-      if (!x.phi && !x.uncertain)
+      if (!x.uncertain)
         for (auto &r : x.inputs) {
           users[r.def].push_back(i);
           ++pending[i];
@@ -31,12 +33,16 @@ struct Classes {
     for (unsigned k = 0; k < queue.size(); ++k) {
       auto i = queue[k];
       auto &x = g.nodes[i];
-      if (x.phi || x.uncertain)
+      if (x.uncertain)
         ids[i] = get((side + Twine(i)).str());
       else {
         A args;
-        for (auto &r : x.inputs)
-          args.push_back(A{r.operand, ids[r.def], r.slot, r.location});
+        for (const auto &R : x.inputs) {
+          unsigned Key = R.operand;
+          if (x.phi)
+            Key = num(obj(array(g.mi(i), "operands")[Key + 1]), "block");
+          args.push_back(A{Key, ids[R.def], R.slot, R.location});
+        }
         ids[i] = get(bytes(A{x.shape, std::move(args)}));
       }
       for (auto u : users[i])
@@ -55,7 +61,7 @@ bool compatible(const Node &x, const Node &y) {
     return false;
   for (unsigned k = 0; k < x.inputs.size(); k++) {
     auto &u = x.inputs[k], &v = y.inputs[k];
-    if (u.operand != v.operand || u.location != v.location)
+    if ((!x.phi && u.operand != v.operand) || u.location != v.location)
       return false;
   }
   return true;

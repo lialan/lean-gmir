@@ -34,6 +34,7 @@ for f in *.run; do
       ;;
   esac
 done
+"$fc" known-fpclass-phi.mir <known.on
 "$fc" combine-binop-s64-with-s32-mask.mir <mask64.on
 "$fc" combine-urem-pow-2.mir --check-prefix=GCN <urem.on
 "$fc" combine-shifts.mir <shifts.on
