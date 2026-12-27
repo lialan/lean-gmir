@@ -31,7 +31,7 @@ def run_lines(source):
 stop = re.compile(
     r"(?<!\S)--?stop-(before|after)(?:=|\s+)(ir-translator|legalizer|reg-bank-select|instruction-select|"
     r"amdgpu-reg-bank-legalize|localizer|aarch64-(?:pre|post)legalizer-combiner|"
-    r"riscv-prelegalizer-combiner)(?!\S)"
+    r"riscv-prelegalizer-combiner|(?P<late>[-a-z0-9]+))(?!\S)"
 )
 
 
@@ -41,14 +41,25 @@ def stopped_runs(source, translator):
         match = stop.search(line)
         if not match:
             continue
-        side, stage = match.groups()
+        side, stage, late = match.groups()
         if (stage == "ir-translator") != translator:
             continue
         # llc accepts both -stop-after=pass and -stop-after pass.
         line = line[: match.start()] + line[match.end() :]
         commands = [part.strip() for part in line.split("|")]
-        check = commands.pop()
         mode = "none"
+        if late:
+            if not global_isel.search(line):
+                continue
+            # Pair the last generic MIR with the requested later stop.
+            mode = "selected-" + side
+            side = "after"
+            if len(commands) == 1 and source.name == "pr35375.ll":
+                # This RUN line omits FileCheck despite the CHECK directive.
+                commands.append("FileCheck %s")
+        check = commands.pop() if len(commands) > 1 else None
+        if not check and not (late and stage == "machineverifier"):
+            raise ValueError(f"{source}: missing FileCheck in {line}")
         if commands[0].startswith("opt "):
             mode = commands.pop(0).removesuffix(" %s").removesuffix(" <")
             if mode not in (
@@ -82,6 +93,11 @@ def stopped_runs(source, translator):
                 "-global-isel-abort=2",
             ):
                 continue
+            if arg == "-print-after=finalize-isel" and mode == "selected-after":
+                mode = "selected-trace"
+                continue
+            if arg == "/dev/null" and mode == "selected-trace":
+                continue
             if arg == "-debug-only=ir-translator":
                 # Release builds emit MIR but lack the debug trace.
                 mode = "debug"
@@ -94,6 +110,8 @@ def stopped_runs(source, translator):
                 arg += "=" + next(options)
             if not re.fullmatch(
                 r"-(?:O[0-3]|simplify-mir|regbankselect-(?:fast|greedy)|"
+                r"debug-entry-values|aarch64-elf-ldtls-generation=1|"
+                r"start-after=codegenprepare|experimental-debug-variable-locations=false|"
                 r"debugify-and-strip-all-safe|verify-machineinstrs|force-legal-indexing|"
                 r"disable-expand-reductions|enable-arm-gisel-bigendian|enable-new-pm|"
                 r"(?:trap-unreachable|no-trap-after-noreturn|use-constant-int-for-fixed-length-splat)(?:=false)?|"
@@ -107,6 +125,9 @@ def stopped_runs(source, translator):
             ):
                 raise ValueError(f"{source}: unexpected llc option {arg}")
             flags.append(arg)
+        if not check:
+            yield stage, mode, "", "", " ".join(flags)
+            continue
         args = shlex.split(check)
         args.remove("%s")
         if args[0] != "FileCheck" or any(

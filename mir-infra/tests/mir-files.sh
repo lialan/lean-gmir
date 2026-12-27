@@ -68,7 +68,7 @@ prepare_input() {
       echo "$prep $input -o input.ll"
       "$opt" ${prep#opt } "$input" -o input.ll
       input=input.ll ;;
-    none|debug|reimport) ;;
+    none|debug|reimport|selected-*) ;;
     *)
       echo "sed $prep $input >input.ll"
       sed "$prep" "$input" >input.ll
@@ -104,8 +104,18 @@ check_pair() {
       set -- -global-isel -global-isel-abort="$abort" "$@"
     fi
     for side in before after; do
-      echo "$llc $* -stop-$side=$stage $input -o $side.mir"
-      "$llc" "$@" "-stop-$side=$stage" "$input" -o "$side.mir"
+      stop=-stop-$side=$stage
+      case "$prep:$side" in
+        selected-*:before) stop=-stop-before=instruction-select ;;
+        selected-before:after) stop=-stop-before=$stage ;;
+        selected-trace:after) set -- "$@" "-print-after=$stage" ;;
+      esac
+      echo "$llc $* $stop $input -o $side.mir"
+      if test "$prep:$side" = selected-trace:after; then
+        "$llc" "$@" "$stop" "$input" -o "$side.mir" 2>trace || { cat trace; exit 1; }
+      else
+        "$llc" "$@" "$stop" "$input" -o "$side.mir"
+      fi
     done
     check_output
     if test -n "$stopped"; then
@@ -114,6 +124,18 @@ check_pair() {
         "$llvm/out/bin/FileCheck" "$tests/$file.ll" $before_check <before.mir
       fi
       checked=rebuilt.mir
+      case "$prep" in
+        selected-*)
+          # Simplified MIR omits the original false flag.
+          grep '^name:' before.mir >names
+          grep '^name:' rebuilt.mir | diff -u names -
+          if grep -q '^selected: *true' before.mir ||
+             test "$(grep -c '^selected: *true' rebuilt.mir)" -ne "$(wc -l <names)"; then
+            echo "missing instruction selection transition in $file" >&2
+            exit 1
+          fi
+          if test "$prep" = selected-trace; then checked=trace; fi ;;
+      esac
       if test "$prep" = reimport; then
         checked=checked.mir
         "$llc" -x mir -march=aarch64 -run-pass=none -o "$checked" rebuilt.mir
@@ -216,9 +238,13 @@ check_pair() {
       ../DebugInfo/AArch64/pr40709)
         grep -q ' DBG_VALUE %0(p0), 0, !' rebuilt.mir ;;
       ../DebugInfo/X86/debug_value_list_selectiondag)
-        "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefixes=CHECK,GLOBAL <rebuilt.mir ;;
+        if test -z "$stopped"; then
+          "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefixes=CHECK,GLOBAL <rebuilt.mir
+        fi ;;
       ../DebugInfo/X86/dont-drop-dbg-assigns-in-isels|SPIRV/debug-info/debug-value-postlegalizer-order)
-        "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir ;;
+        if test -z "$stopped"; then
+          "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir
+        fi ;;
       SPIRV/passes/translate-aggregate-uaddo)
         # -print-after annotates operands differently from serialized MIR.
         case "$stage" in
@@ -604,7 +630,7 @@ if test -n "$stopped"; then
     fi
     check_pair "$stage" "$file" $flags
   done <global
-  expected_count=311
+  expected_count=357
   if test "$suite" = --translator; then
     expected_count=292
     test "$rejected:$debug" = 8:1

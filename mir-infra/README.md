@@ -331,15 +331,24 @@ the rebuilt body and leaves the assertion-only debug trace untested.
 
 ### Explicit stops after translation
 
-The `--stops` suite pairs 312 upstream FileCheck directives from 140
-CodeGen IR files by input, pass and llc options. It checks both sides of
+The `--stops` suite groups 358 RUN lines from 166 LLVM IR files by
+input, pass and llc options. It checks both sides of
 Legalizer, RegBankSelect, InstructionSelect, Localizer, AMDGPU register
 bank legalization, both AArch64 legalizer combiners and the RISC-V
 prelegalizer combiner. Before checks read the original old file and
 after checks read the reconstruction. Explicit GlobalISel runs abort
 on failure. The suite needs M68k from the extra build.
 
-Of 311 pairs, 301 change a machine function body, five change only the
+For 46 explicit GlobalISel runs with later stops, the old file comes
+from immediately before InstructionSelect. The new file comes from the
+upstream stop, including 31 runs that stop before or after FinalizeISel.
+The suite checks the transition to selected MIR for 581 function instances.
+The X86 switch test checks the accompanying pass trace with FileCheck.
+The AArch64 TLS test requests a verifier stop without a FileCheck command.
+The ARM test `pr35375.ll` supplies a CHECK directive without invoking
+FileCheck, so the suite runs that check on the reconstruction.
+
+Of 357 pairs, 347 change a machine function body, five change only the
 legalization flag and five require an empty delta. The latter include
 one RISC-V combiner run and four default-selector configurations of
 `AMDGPU/shift-select.ll`.
