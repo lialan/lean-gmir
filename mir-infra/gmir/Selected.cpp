@@ -47,7 +47,8 @@ struct Block {
     auto Properties = str(Facts, "properties");
     StringRef Props(Properties);
     auto Version = str(Facts, "format");
-    if ((Version != "MachineSnapshot/v5" && Version != "MachineSnapshot/v6") ||
+    if ((Version != "MachineSnapshot/v5" && Version != "MachineSnapshot/v6" &&
+         Version != "MachineSnapshot/v7") ||
         !GPU || num(*GPU, "waveSize") != 32 || flag(*GPU, "wholeWave") ||
         flag(*GPU, "initWholeWave") || !flag(Facts, "ssa") ||
         Props.contains("FailsVerification") || Props.contains("NoVRegs") ||

@@ -1,5 +1,6 @@
 #pragma once
 #include "AMDGPUFacts.h"
+#include "Address.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -115,6 +116,9 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
         memory.push_back(std::move(mem));
       }
       mi["memory"] = std::move(memory);
+      if (I.mayLoadOrStore())
+        mi["addressMode"] = mircapture::getAddressMode(
+            I, TII, MF.getTarget().getTargetTriple());
       json::Array ops;
       for (const MachineOperand &O : I.operands()) {
         unsigned p = O.getOperandNo();
@@ -239,7 +243,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v6"},
+  return json::Object{{"format", "MachineSnapshot/v7"},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
                       {"frame", std::move(state)},
                       {"properties", Props},

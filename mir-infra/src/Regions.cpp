@@ -239,9 +239,84 @@ static bool matchesSelectedBranch(const Graph &G, unsigned I, const Graph &H,
          G.nodes[I].inputs.size() == H.nodes[J].inputs.size();
 }
 
+// A selected access can absorb an entire address expression. Keep the
+// instruction inside the region even when both address modes are identical.
+// Its value, effective address and ordering all need independent evidence.
+static const O *selectedAccess(const Graph &G, unsigned I) {
+  const auto &MI = G.mi(I);
+  const auto *Mode = MI.getObject("addressMode");
+  if (!Mode || G.facts.getString("format") != "MachineSnapshot/v7" ||
+      flag(MI, "debug") || flag(MI, "call") || flag(MI, "sideEffects") ||
+      flag(MI, "convergent") || flag(MI, "terminator") || flag(MI, "phi") ||
+      flag(MI, "mayRaiseFPException") || num(MI, "flags"))
+    return nullptr;
+  const auto &Args = array(MI, "operands");
+  bool Load = flag(MI, "load");
+  for (unsigned K = 0; K < Args.size(); ++K) {
+    const auto &Op = obj(Args[K]);
+    if (Op.get("imm") && !Op.get("def")) {
+      if (num(Op, "targetFlags"))
+        return nullptr;
+      continue;
+    }
+    bool Def = Load && K == num(*Mode, "value");
+    bool Register = K == num(*Mode, "value") || K == num(*Mode, "base") ||
+                    Mode->getInteger("index") == K;
+    if ((Register ? !Op.get("vreg") : !Op.get("noreg")) ||
+        flag(Op, "def") != Def || flag(Op, "readsReg") == Def ||
+        flag(Op, "implicit") || flag(Op, "debug") || flag(Op, "undef") ||
+        flag(Op, "internal") || flag(Op, "earlyClobber") || num(Op, "sub") ||
+        Op.get("tiedTo"))
+      return nullptr;
+  }
+  if (G.nodes[I].inputs.size() != 1u + !Load + bool(Mode->get("index")))
+    return nullptr;
+  const auto &Memory = array(MI, "memory");
+  if (Memory.size() != num(MI, "mmoCount") || Memory.size() > 1)
+    return nullptr;
+  if (!Memory.empty()) {
+    const auto &Mem = obj(Memory.front());
+    if (num(Mem, "flags") !=
+            (Load ? MachineMemOperand::MOLoad : MachineMemOperand::MOStore) ||
+        num(Mem, "success") || num(Mem, "failure") || !flag(Mem, "precise") ||
+        Mem.getBoolean("scalable") != false ||
+        Mem.getString("bytes") != std::to_string(num(*Mode, "bytes")))
+      return nullptr;
+  }
+  return Mode;
+}
+
+static bool matchesSelectedAccess(const Graph &G, unsigned I, const Graph &H,
+                                  unsigned J) {
+  const auto *Left = selectedAccess(G, I);
+  if (!Left)
+    return false;
+  const auto *Right = selectedAccess(H, J);
+  return Right && num(*Left, "bytes") == num(*Right, "bytes") &&
+         flag(G.mi(I), "load") == flag(H.mi(J), "load") &&
+         field(G.mi(I), "memory") == field(H.mi(J), "memory");
+}
+
 static O describeAccess(const Graph &Side, unsigned Index) {
   const auto &MI = Side.mi(Index);
   const auto &Args = array(MI, "operands");
+  if (const auto *Mode = selectedAccess(Side, Index)) {
+    const auto &Memory = array(MI, "memory");
+    auto Attrs = [&](StringRef Role) -> const V & {
+      return Side.RegisterAttrs.at(num(obj(Args[num(*Mode, Role)]), "vreg"));
+    };
+    O Access{{"mi", Index},
+             {"opcode", Side.nodes[Index].op},
+             {"load", flag(MI, "load")},
+             {"memory", Memory.empty() ? V(nullptr) : Memory.front()},
+             {"addressMode", O(*Mode)},
+             {"operands", A(Args)},
+             {"value", Attrs("value")},
+             {"address", Attrs("base")}};
+    if (Mode->get("index"))
+      Access["index"] = Attrs("index");
+    return Access;
+  }
   return O{{"mi", Index},
            {"opcode", Side.nodes[Index].op},
            {"memory", array(MI, "memory").front()},
@@ -278,6 +353,32 @@ static const O *getAccess(const Graph &G, unsigned I) {
   return &obj(array(G.mi(I), "memory").front());
 }
 
+static const V &getPointerType(const Graph &Side, unsigned Index) {
+  const auto &Arg = obj(array(Side.mi(Index), "operands")[1]);
+  return arr(Side.RegisterAttrs.at(num(Arg, "vreg"))).front();
+}
+
+// Widening a read or converting its pointer needs a relation on the two
+// address calculations and the entire accessed ranges. Keep both loads
+// inside the region. In particular, dereferenceable on the original MMO
+// does not by itself authorize reading any extra bytes.
+static bool matchesChangedLoad(const Graph &G, unsigned I, const Graph &H,
+                               unsigned J) {
+  if (G.nodes[I].op != H.nodes[J].op || !flag(G.mi(I), "load"))
+    return false;
+  const O *Left = getAccess(G, I), *Right = getAccess(H, J);
+  if (!Left || !Right)
+    return false;
+  const auto &Old = getPointerType(G, I), &New = getPointerType(H, J);
+  if (Old == nullptr || New == nullptr ||
+      (Old == New && field(*Left, "bytes") == field(*Right, "bytes")))
+    return false;
+  O Expected = *Left;
+  Expected["bytes"] = field(*Right, "bytes");
+  Expected["llt"] = field(*Right, "llt");
+  return Expected == *Right;
+}
+
 // Consume a complete, contiguous partition of a single ordinary access.
 // Do not skip intervening events or use equal byte counts as a value proof.
 static unsigned matchSplit(const Graph &G, unsigned I, const Graph &H,
@@ -293,18 +394,14 @@ static unsigned matchSplit(const Graph &G, unsigned I, const Graph &H,
       !isPowerOf2_64(Alignment) || Size > INT64_MAX ||
       Start > INT64_MAX - int64_t(Size))
     return 0;
-  auto PointerType = [](const Graph &Side, unsigned Index) -> const V & {
-    const auto &Arg = obj(array(Side.mi(Index), "operands")[1]);
-    return arr(Side.RegisterAttrs.at(num(Arg, "vreg"))).front();
-  };
-  const V &Type = PointerType(G, I);
+  const V &Type = getPointerType(G, I);
   uint64_t Offset = 0;
   for (unsigned K = 0; K < Parts.size(); ++K) {
     unsigned J = Parts[K];
     const O *Piece = getAccess(H, J);
     uint64_t Width;
     if (!Piece || G.nodes[I].op != H.nodes[J].op || Type == nullptr ||
-        PointerType(H, J) != Type ||
+        getPointerType(H, J) != Type ||
         StringRef(str(*Piece, "bytes")).getAsInteger(10, Width) || !Width ||
         Width >= Size || Width > Size - Offset)
       return 0;
@@ -353,9 +450,15 @@ Context observationPairs(const Graph &G, const Graph &H,
     }
     ArrayRef<unsigned> L = Left, R = Other;
     Context Matched;
-    std::vector<AccessGroup> Splits;
+    std::vector<AccessGroup> Accesses;
     while (!L.empty() && !R.empty()) {
       unsigned I = L.front(), J = R.front();
+      if (!Terminators && matchesSelectedAccess(G, I, H, J)) {
+        Accesses.push_back({{I}, {J}});
+        L = L.drop_front();
+        R = R.drop_front();
+        continue;
+      }
       if (G.nodes[I].shape != H.nodes[J].shape &&
           !(!Terminators && matchesObservation(G, I, H, J)) &&
           !(Terminators && SameBlocks &&
@@ -364,11 +467,14 @@ Context observationPairs(const Graph &G, const Graph &H,
           break;
         unsigned NewCount = matchSplit(G, I, H, R);
         unsigned OldCount = NewCount ? 1 : matchSplit(H, J, G, L);
-        if (!OldCount)
-          break;
+        if (!OldCount) {
+          if (!matchesChangedLoad(G, I, H, J))
+            break;
+          OldCount = 1;
+        }
         if (!NewCount)
           NewCount = 1;
-        Splits.push_back(
+        Accesses.push_back(
             {L.take_front(OldCount).vec(), R.take_front(NewCount).vec()});
         L = L.drop_front(OldCount);
         R = R.drop_front(NewCount);
@@ -396,7 +502,7 @@ Context observationPairs(const Graph &G, const Graph &H,
       continue;
     Result.insert(Matched.begin(), Matched.end());
     if (Groups)
-      llvm::append_range(*Groups, std::move(Splits));
+      llvm::append_range(*Groups, std::move(Accesses));
   }
   return Result;
 }
@@ -585,7 +691,9 @@ static A groups(unsigned n, unsigned m, const Edges &edges,
 static BitVector unusedValues(const Graph &G, unsigned Base,
                               const BitVector &Paired, const BitVector &Live) {
   BitVector Unused(G.nodes.size());
-  if (str(G.facts, "format") != "MachineSnapshot/v6" || !flag(G.facts, "ssa"))
+  auto Version = str(G.facts, "format");
+  if ((Version != "MachineSnapshot/v6" && Version != "MachineSnapshot/v7") ||
+      !flag(G.facts, "ssa"))
     return Unused;
 
   Ids Uses(G.nodes.size()), Work;
@@ -781,6 +889,19 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
         Accesses.push_back(describeAccess(Side, Index));
       return Accesses;
     };
+    if (Group.Old.size() == 1 && Group.New.size() == 1) {
+      unsigned I = Group.Old.front(), J = Group.New.front();
+      if (matchesChangedLoad(g, I, h, J)) {
+        auto Range = [](const Graph &Side, unsigned Index) {
+          return A{getPointerType(Side, Index),
+                   field(*getAccess(Side, Index), "bytes")};
+        };
+        obligations.push_back(O{{"class", "load-range"},
+                                {"port", ports.size()},
+                                {"old", Range(g, I)},
+                                {"new", Range(h, J)}});
+      }
+    }
     ports.push_back(O{{"kind", "memory-group"},
                       {"old", Describe(g, Group.Old)},
                       {"new", Describe(h, Group.New)}});

@@ -85,9 +85,9 @@ class Native(unittest.TestCase):
             MIR_CAPTURE=str(path), MIR_PASSES="@import")
         return path
 
-    def compare(self, old, new, *options):
-        left = self.capture("before", old)
-        right = self.capture("after", new)
+    def compare(self, old, new, *options, suffix=""):
+        left = self.capture("before" + suffix, old)
+        right = self.capture("after" + suffix, new)
         data = run("mir", "compare", left, right, *options)
         self.assertEqual(data, run("mir", "compare", left, right, *options, "--force-collisions"))
         path = self.root / "report"
@@ -388,7 +388,7 @@ class Native(unittest.TestCase):
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v6")
+        self.assertEqual(facts["format"], "MachineSnapshot/v7")
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]
@@ -798,6 +798,63 @@ body: |
             self.assertEqual(self.diagnostic("mir-check", "check", source, report)["reason"],
                              "region or coverage mismatch")
 
+    def test_changed_load_range(self):
+        source = REAL / "P2491.run"
+        report = self.root / "report"
+        raw = run("mir", "analyze", source)
+        self.assertEqual(raw, run("mir", "analyze", source, "--force-collisions"))
+        report.write_bytes(raw)
+        run("mir-check", "check", source, report)
+        doc = json.loads(raw)
+        cases = {p["fn"]: p["analysis"] for p in doc["pairs"]}
+        for name, port, old, new, pair in (
+                ("v3i8_arg", 0, ["p4", "3"], ["p4", "4"], [6, 6]),
+                ("byref_constant_32bit_i32_arg", 1, ["p6", "4"], ["p4", "4"], [7, 12])):
+            a = cases[name]
+            self.assertFalse(a["gaps"])
+            self.assertNotIn(pair, a["context"])
+            self.assertEqual(a["regions"][0]["ports"], [0, 1])
+            group = a["ports"][port]
+            self.assertEqual(group["kind"], "memory-group")
+            for side, index in zip(("old", "new"), pair):
+                access, = group[side]
+                self.assertEqual(access["mi"], index)
+                self.assertEqual(access["opcode"], "G_LOAD")
+                self.assertEqual(a[side]["owner"][index], "region")
+                self.assertIn([side, index, "effect-state-and-order"], a["obligations"])
+            if name == "v3i8_arg":
+                store = a["ports"][1]
+                self.assertEqual([m["memory"]["bytes"] for m in store["new"]], ["2", "1"])
+            else:
+                self.assertEqual(group["new"][0]["memory"]["addressSpace"], 6)
+                self.assertEqual(a["ports"][0]["consumers"], [8, 13])
+            demand = {"class": "load-range", "port": port, "old": old, "new": new}
+            a["obligations"].remove(demand)
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            self.assertEqual(self.diagnostic("mir-check", "check", source, report)["reason"],
+                             "region or coverage mismatch")
+            a["obligations"].append(demand)
+
+    def test_load_range_controls(self):
+        def read(mmo):
+            return fixture(f"""%1:_(p0) = COPY $x2
+%5:_(i32) = G_LOAD %1 :: ({mmo})
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2")
+
+        wide = read("load (i32), align 4")
+        narrow = read("load (i16), align 4")
+        for left, right, sizes in ((wide, narrow, ["4", "2"]), (narrow, wide, ["2", "4"])):
+            a = self.compare(left, right, suffix=sizes[0])
+            self.assertNotIn([2, 2], a["context"])
+            self.assertIn({"class": "load-range", "port": 1, "old": ["p0", sizes[0]],
+                           "new": ["p0", sizes[1]]}, a["obligations"])
+        for i, mmo in enumerate(("volatile load (i16), align 4", "load acquire (i16), align 4",
+                                 "load (i16), align 2", "load (i16) from unknown-address + 4, align 4")):
+            with self.subTest(mmo=mmo):
+                a = self.compare(wide, read(mmo), suffix=f"changed{i}")
+                self.assertFalse(any(p.get("kind") == "memory-group" for p in a["ports"]))
+                self.assertIn(["new", 2, "effect-state-and-order"], a["obligations"])
+
     def test_split_addresses(self):
         def loads(body):
             return fixture(f"""%1:_(p0) = COPY $x2
@@ -929,6 +986,127 @@ G_STORE %0, %{ptr} :: ({mode}store (s32))
             error = self.diagnostic("mir-check", "check-compare", left, volatile, report)
             self.assertEqual(error["reason"], "context shape")
 
+    def test_selected_addresses(self):
+        report = self.root / "report"
+        for name in ("fold", "m3", "flags"):
+            source = REAL / (name + ".run")
+            data = run("mir", "analyze", source)
+            self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+            report.write_bytes(data)
+            run("mir-check", "check", source, report)
+            doc = json.loads(data)
+            rows = {p["fn"]: p["analysis"] for p in doc["pairs"]}
+            for a in rows.values():
+                for port in a["ports"]:
+                    if port.get("kind") != "memory-group":
+                        continue
+                    for side in ("old", "new"):
+                        access, = port[side]
+                        i = access["mi"]
+                        self.assertEqual(a[side]["owner"][i], "region")
+                        self.assertIn([side, i, "effect-state-and-order"], a["obligations"])
+            if name == "fold":
+                self.assertEqual(len(rows), 8)
+                for fn, a in rows.items():
+                    self.assertFalse(a["gaps"], fn)
+                    self.assertEqual(len(a["ports"]), 4 if fn == "add_imm" else 2)
+                    self.assertEqual(len(a["regions"]), 1)
+                a = rows["add_imm"]
+                for side, offsets in (("old", [400, 1, 4000, -4]), ("new", [416, 17, 4016, 12])):
+                    ops = [p[side][0] for p in a["ports"]]
+                    self.assertEqual([op["load"] for op in ops], [True, True, False, False])
+                    self.assertEqual([int(op["addressMode"]["offset"]) for op in ops], offsets)
+                    self.assertEqual([op["addressMode"]["unit"] for op in ops], [4, 1, 4, 1])
+                    self.assertEqual(ops[0]["operands"][2]["imm"], str(offsets[0] // 4))
+                a = rows["sxtw_scaled"]
+                self.assertEqual(a["regions"], [{"old": [2, 3, 5], "new": [2, 3, 5, 6],
+                                                  "ports": [0, 1]}])
+                for op in a["ports"]:
+                    self.assertEqual(op["old"][0]["index"][1], "GPR64common")
+                    self.assertEqual(op["new"][0]["index"][1], "GPR32")
+                    self.assertFalse(op["old"][0]["addressMode"]["sign"])
+                    self.assertTrue(op["new"][0]["addressMode"]["sign"])
+                for fn in ("add_sxtw", "add_uxtw", "add_lsl_scaled", "add_lsl_unscaled"):
+                    for port in rows[fn]["ports"]:
+                        mode = port["new"][0]["addressMode"]
+                        self.assertEqual(mode["sign"], fn == "add_sxtw")
+                        self.assertEqual(mode["bytes"], 4)
+                        self.assertTrue(mode["scale"])
+                mode["scale"] = False
+            elif name == "m3":
+                a = rows["no_madd_mul_multi_use"]
+                self.assertFalse(a["gaps"])
+                store = a["ports"][0]["old"][0]
+                self.assertEqual(store["opcode"], "STRWui")
+                self.assertIsNone(store["memory"])
+                self.assertEqual(store["addressMode"]["bytes"], 4)
+                store["memory"] = {}
+            else:
+                a = rows["test_erased"]
+                self.assertEqual(a["gaps"], ["physical-state"])
+                load, store = [p["old"][0] for p in a["ports"] if p.get("kind") == "memory-group"]
+                self.assertEqual((load["opcode"], store["opcode"]), ("MOV64rm", "MOV64mr"))
+                self.assertEqual(load["addressMode"]["base"], 1)
+                self.assertEqual(store["addressMode"], dict(base=0, value=5, offset="0", unit=1, bytes=8))
+                self.assertIn([8, 0, 1, 0, ""], a["old"]["dependencies"])
+                self.assertIn([8, 5, 7, 0, ""], a["old"]["dependencies"])
+                store["addressMode"]["value"] = 0
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            run("mir-check", "check", source, report, ok=False)
+
+    def test_address_capture_validation(self):
+        path = self.root / "changed"
+        for name, opcode, key, value in (("fold", "LDRSui", "offset", "100"),
+                                         ("fold", "LDRSroX", "scale", False),
+                                         ("flags", "MOV64mr", "base", 5)):
+            events = list(unpack(REAL / (name + ".run")))
+            mi = next(m for e in events if "side" in e for m in e["side"]["facts"]["mi"]
+                      if m["mnemonic"] == opcode)
+            mi["addressMode"][key] = value
+            reseal(path, events)
+            run("mir", "info", path, ok=False)
+        events = list(unpack(REAL / "m3.run"))
+        for event in events:
+            if "side" in event:
+                facts = event["side"]["facts"]
+                facts["format"] = "MachineSnapshot/v6"
+                for mi in facts["mi"]:
+                    mi.pop("addressMode", None)
+        reseal(path, events)
+        legacy = json.loads(run("mir", "analyze", path))["pairs"][3]["analysis"]
+        self.assertIn(["old", 5, "unpaired-event"], legacy["gaps"])
+
+    def test_selected_effect_order(self):
+        def selected(load, store):
+            return """--- |
+  target triple = "aarch64"
+  define void @test() { ret void }
+...
+---
+name: test
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x0, $w1
+    %0:gpr64sp = COPY $x0
+    %1:gpr32 = COPY $w1
+    """ + load + "\n    " + store + """
+    RET_ReallyLR
+...
+"""
+        load, store = "%2:gpr32 = LDRWui %0, 1", "STRWui %1, %0, 2"
+        left = self.capture("original", selected(load, store))
+        for name, body in (("reversed", selected(store, load)),
+                           ("volatile", selected(load, store + " :: (volatile store (i32))")),
+                           ("narrow", selected(load, "STRHHui %1, %0, 2"))):
+            right = self.capture(name, body)
+            a = json.loads(run("mir", "compare", left, right))["pairs"][0]["analysis"]
+            self.assertFalse(a["ports"])
+            for side in ("old", "new"):
+                for i in (2, 3):
+                    self.assertIn([side, i, "unpaired-event"], a["gaps"])
+                    self.assertIn([side, i, "effect-state-and-order"], a["obligations"])
+
     def test_effect_reorder(self):
         lines = ["%1:_(p0) = COPY $x2", "G_STORE %0, %1 :: (store (s32))",
                  "%5:_(i32) = G_LOAD %1 :: (load (s32))", "%6:_(i32) = COPY %0"]
@@ -967,7 +1145,7 @@ G_STORE %0, %{ptr} :: ({mode}store (s32))
                     self.assertIn([1, 2, "cross-block-candidate"], a["placement"])
                     self.assertGreater(a["old"]["cfg"]["phiReads"], 0)
                 elif name == "flags":
-                    self.assertIn("EFLAGS", [q["location"] for q in a["ports"]])
+                    self.assertIn("EFLAGS", [q.get("location") for q in a["ports"]])
                 elif name == "exit":
                     self.assertIn("non-ssa", a["new"]["gaps"])
                 elif name == "exec":

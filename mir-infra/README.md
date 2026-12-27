@@ -102,13 +102,18 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v6`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v7`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
   workitem X preload register, mask and maximum ID when available.
   Version 6 records LLVM's `wouldBeTriviallyDead()` for each instruction.
-  Structural tools still read v1 through v5 snapshots. Strict replay requires
+  Version 7 adds an `addressMode` entry for each memory instruction.
+  AArch64 immediates carry both the byte unit and signed byte displacement.
+  Register offsets preserve the index operand, sign and scaling bits.
+  X86 supports a single base and immediate displacement with a precise
+  memory descriptor. Other modes use null.
+  Structural tools still read v1 through v6 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * Reports with function pairs use `MachineReport/v4`. Each pair's
@@ -165,6 +170,13 @@ proof boundary.
   matching pointer displacements within the split side. Relating the two
   base pointers and proving the values and memory states remain separate
   obligations. Scalar projection cannot consume this port as a value.
+  A change to a load's pointer type or byte count creates a one-to-one
+  group with a `load-range` obligation for both pointer types and sizes.
+  The original access does not establish that reading extra bytes is safe.
+  A selected access can also form a one-to-one group. Both instructions
+  stay in the region with all their operands, even when an address
+  expression folds into a single instruction. A missing memory descriptor
+  remains null. The access width does not establish an alias relation.
   Volatile, atomic and reordered accesses still need
   separate treatment. AMDGPU exits retain changes in bank or class in
   `exit-registers`. Returns with an undef SGPR address retain the address

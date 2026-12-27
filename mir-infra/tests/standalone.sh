@@ -15,6 +15,7 @@ mkdir checked
 "$fc" madd-combine.mir --check-prefix=APPLE-FAST <m3.on
 "$fc" madd-combine.mir --check-prefix=APPLE-SLOW <slow.on
 "$fc" machine-sink-zr.mir <sink.on
+"$fc" sink-and-fold-fp32.mir <fold.on
 "$fc" peephole-test-after-add.mir <flags.on
 tool() {
   cmd=$1

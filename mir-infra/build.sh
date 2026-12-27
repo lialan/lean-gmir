@@ -31,7 +31,7 @@ if [ "${1:-all}" != tools ]; then
   done
   patch -s -d "$build" -p1 < llvm/hooks.patch
   for file in "$build"/lib/CodeGen/MachineFunctionPass.cpp "$build"/tools/llc/lib/NewPMDriver.cpp "$build"/tools/llc/lib/llcdriver.cpp; do
-    compile -I"$src/lib/Target/AMDGPU" -I"$out/lib/Target/AMDGPU" "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
+    compile -I"$src/lib/Target/AMDGPU" -I"$out/lib/Target/AMDGPU" -I"$src/lib/Target/AArch64" -I"$out/lib/Target/AArch64" "-DMIR_LLVM_PIN=\"$pin\"" "-DMIR_ADAPTER_HASH=\"$hash\"" -c "$file" -o "$file.o" &
     objs="$objs $!"
   done
   for pid in $objs; do wait "$pid"; done

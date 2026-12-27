@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
+bin=$(cd "${MIR_BUILD:-.build/mir}" && pwd)
 mkdir "$1"
 cd "$1"
 mkdir -p .lake/build/bin .build/mir
@@ -13,7 +14,7 @@ sample=$root/tests/gmir/legalize-i8.ll
 if PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only >missing.out 2>missing.err; then exit 1; fi
 grep -q 'build the LLVM backend' missing.err
 for tool in mir-llc mir mir-check gmir-native; do
-  cp "$root/.build/mir/$tool" .build/mir/
+  cp "$bin/$tool" .build/mir/
 done
 PATH=/missing "$gm" pass "$sample" --pass legalizer --diff-only --output evidence >result
 grep -q '"engine":"llvm-cpp"' result

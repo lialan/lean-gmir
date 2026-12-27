@@ -93,14 +93,66 @@ bool flag(const O &o, StringRef k) {
   require(bool(p), k);
   return *p;
 }
+// Check the operand roles against the captured instruction before they
+// are used as indices. Unsupported modes have an explicit null entry.
+static void checkAddressMode(const O &MI) {
+  if (!flag(MI, "load") && !flag(MI, "store")) {
+    require(!MI.get("addressMode"), "unexpected address mode");
+    return;
+  }
+  const auto &Entry = field(MI, "addressMode");
+  if (Entry == nullptr)
+    return;
+  const auto &Mode = obj(Entry);
+  const auto &Args = array(MI, "operands");
+  unsigned Base = num(Mode, "base"), Value = num(Mode, "value");
+  bool X86 = Args.size() == 6;
+  bool Store = flag(MI, "store");
+  unsigned Width = num(Mode, "bytes");
+  require(MI.getString("domain") == "target" && !flag(MI, "pseudo") &&
+              !flag(MI, "bundlePred") && !flag(MI, "bundleSucc") &&
+              flag(MI, "load") != Store && Width &&
+              (X86 || Args.size() == 3 || Args.size() == 5) &&
+              Base == (X86 && Store ? 0u : 1u) &&
+              Value == (X86 && Store ? 5u : 0u) && obj(Args[Base]).get("def") &&
+              obj(Args[Value]).get("def"),
+          "address operands");
+  if (Args.size() == 5) {
+    require(
+        Mode.size() == 6 && num(Mode, "index") == 2 &&
+            obj(Args[2]).get("def") &&
+            obj(Args[3]).getString("imm") == (flag(Mode, "sign") ? "1" : "0") &&
+            obj(Args[4]).getString("imm") == (flag(Mode, "scale") ? "1" : "0"),
+        "indexed address");
+    return;
+  }
+  if (X86)
+    require(obj(Args[Base + 1]).getString("imm") == "1" &&
+                flag(obj(Args[Base + 2]), "noreg") &&
+                flag(obj(Args[Base + 4]), "noreg"),
+            "address tuple");
+  int64_t Imm, Offset;
+  unsigned Unit = num(Mode, "unit");
+  require(Mode.size() == 5 && Unit && (!X86 || Unit == 1) &&
+              !StringRef(str(Mode, "offset")).getAsInteger(10, Offset) &&
+              !StringRef(str(obj(Args[X86 ? Base + 3 : 2]), "imm"))
+                   .getAsInteger(10, Imm) &&
+              Offset % Unit == 0 && Offset / Unit == Imm,
+          "address displacement");
+}
+
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
   auto Version = str(Facts, "format");
-  bool Deadness = Version == "MachineSnapshot/v6";
+  bool Address = Version == "MachineSnapshot/v7";
+  bool Deadness = Address || Version == "MachineSnapshot/v6";
   bool WaveMode = Deadness || Version == "MachineSnapshot/v5";
   if (Deadness)
-    for (const auto &MI : array(Facts, "mi"))
+    for (const auto &MI : array(Facts, "mi")) {
       flag(obj(MI), "wouldBeTriviallyDead");
+      if (Address)
+        checkAddressMode(obj(MI));
+    }
   bool Preload = WaveMode || Version == "MachineSnapshot/v4";
   require(Version == "MachineSnapshot/v1" || Version == "MachineSnapshot/v2" ||
               Version == "MachineSnapshot/v3" || Preload,
