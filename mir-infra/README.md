@@ -162,6 +162,7 @@ and gives both standalone tools an empty executable search path.
 ```sh
 sh mir-infra/tests/mir-files.sh             # 30 pairs across six targets
 sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
+sh mir-infra/tests/mir-files.sh --legalizer # Generic .ll instruction changes
 sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
 ```
 
@@ -174,7 +175,15 @@ The Generic suite checks 195 output pairs from 193 files, including seven
 module-only pairs and four expected IRTranslator failures with `failedISel`
 set. The suite checks all 11 affected function names and prints LLVM's
 missed translation remarks. It checks the invalid IR diagnostic in
-`fast-math-flags.ll` with FileCheck. The opcode suite counts 282 of the
+`fast-math-flags.ll` with FileCheck.
+
+The Legalizer suite runs one configuration per selected Generic input.
+It checks 126 pairs across AArch64, X86, ARM and RISC-V. Each pair must
+change at least one generic instruction in the body edits and switch
+`legalized` from false to true for every machine function. Inputs with
+only flag changes are excluded from this suite.
+
+The opcode suite counts 282 of the
 283 pinned generic opcodes in edits across 54 LLVM IR inputs. It checks
 `G_INSERT` separately using
 LLVM's AArch64 `select-insert-extract.mir` and FileCheck. These counts

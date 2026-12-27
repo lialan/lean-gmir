@@ -2,8 +2,8 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--all|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--all|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--legalizer|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--legalizer|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
@@ -178,6 +178,21 @@ check_output() {
       all(.edits[]; .op == "replace" and (.old | endswith(" false\n")) and
                     (.new | endswith(" true\n")))
     ' delta.json >/dev/null
+  elif test "$suite" = --legalizer; then
+    # Require an actual legalization transition and an instruction edit.
+    jq -e --argjson functions "$(grep -c '^name:' before.mir)" '
+      [.edits[] | select(.path[2] == "legalized" and .op == "replace" and
+                         (.old | endswith(" false\n")) and (.new | endswith(" true\n")))]
+      | length == $functions and $functions > 0
+    ' delta.json >/dev/null || {
+      echo "missing legalized flag transition in $file" >&2
+      exit 1
+    }
+    inventory
+    test -s seen || {
+      echo "missing generic instruction edit in $file" >&2
+      exit 1
+    }
   elif grep -q '^name:' after.mir; then
     if ! jq -e 'any(.edits[]; .path[0]=="functions" and .path[2]=="body")' delta.json >/dev/null; then
       echo "missing machine body edit in $file" >&2
@@ -198,7 +213,7 @@ check_output() {
   fi
 }
 
-if [ "$suite" = --opcodes ]; then
+if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ]; then
   # Only count instructions carried by actual body edits. The embedded IR
   # and instructions common to both sides must not inflate coverage.
   inventory() {
@@ -209,9 +224,14 @@ if [ "$suite" = --opcodes ]; then
   while read -r pass name flags; do
     # The checked-in arguments are whitespace-separated, with no shell syntax.
     check_pair "$pass" "$name" $flags
-  done <"$scripts/mir-opcodes.txt"
+  done <"$scripts/mir-${suite#--}.txt"
   finish_batch
   test "$errors" = 0
+  if [ "$suite" = --legalizer ]; then
+    test "$count" = 126
+    echo "Reconstructed $count LLVM MIR pairs with generic instruction edits during legalization"
+    exit 0
+  fi
   sed -nE 's/^HANDLE_TARGET_OPCODE\((G_[A-Z0-9_]+)\)$/\1/p' \
     "$llvm/src/llvm/include/llvm/Support/TargetOpcodes.def" | sort -u >defined
   sort -u seen >observed
