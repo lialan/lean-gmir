@@ -424,9 +424,9 @@ struct Scalar {
             !isPowerOf2_32(Align))
           return fail("unsupported load");
         if (n.op == "G_LOAD" && Type.Width < Result.Width) {
-          // Only the source can choose the high bits. Keep the choice in
-          // the program and check the proposed zero extension in Lean.
-          if (!old || FinalStore)
+          // Zero extension is a candidate source witness only. Keep the
+          // choice in each program and never project it as a pure rewrite.
+          if (FinalStore)
             return fail("unresolved load extension");
           LoadChoice = true;
         }

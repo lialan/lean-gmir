@@ -368,6 +368,11 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
 )";
   return true;
 }
+static bool hasAnyExt(const O &Stream) {
+  return llvm::any_of(array(Stream, "insts"),
+                      [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
+}
+
 // Common reads share a prefix. Keep distinct accesses in their respective
 // programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
@@ -375,13 +380,13 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Old = obj(Streams[0]);
   const auto &Widths = array(Binding, "widths");
   bool Volatile = str(object(Binding, "memory"), "model") == "volatile-read";
-  auto HasChoice = [](const O &Stream) {
-    return llvm::any_of(array(Stream, "insts"),
-                        [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; });
-  };
-  bool Choices = HasChoice(Old);
+  bool SourceChoice = hasAnyExt(Old);
+  bool TargetChoice = hasAnyExt(obj(Streams[1]));
+  bool Choices = SourceChoice || TargetChoice;
   bool Separate = Binding.get("separateReads");
-  if (HasChoice(obj(Streams[1])) || (Choices && Negative))
+  // A single filling of unknown high bits can refute target refinement.
+  // It cannot establish it, nor rule out every source choice.
+  if (Negative ? SourceChoice : TargetChoice)
     return false;
   unsigned Address = 4096;
   bool Trap = false;
@@ -409,7 +414,7 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   for (unsigned K : {0u, 1u}) {
     const auto &P = obj(Streams[K]);
     const auto *Name = K ? "after" : "before";
-    bool Sites = Choices && !K;
+    bool Sites = K ? TargetChoice : SourceChoice;
     S << "def " << Name << (Sites ? "Sites : List ChoiceInst" : " : List Inst")
       << " := [";
     unsigned I = 0;
@@ -429,14 +434,14 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     }
     Kill = std::max(Kill, I);
     S << "]\n";
-    if (Sites)
+    if (Sites && !K)
       S << R"(def fixes := beforeSites.map fun i => match i with
   | .anyext .. => Fix.extend false
   | _ => Fix.keep
 def before := (fixAll beforeSites fixes).get (by decide +kernel)
 )";
     std::string Code =
-        Sites ? "beforeSites" : std::string(Name) + ".map ChoiceInst.det";
+        std::string(Name) + (Sites ? "Sites" : ".map ChoiceInst.det");
     if (Volatile) {
       const auto &Read = arr(array(P, "loads")[0]);
       S << "def " << Name << "Read : VolatileRead := ⟨" << Read[1] << ","
@@ -461,6 +466,14 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
     S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
   }
+  if (TargetChoice) {
+    // The sequential machine consumes a coin for each hoisted read too.
+    S << "def coins := [" << (Volatile ? "" : "reads.map (fun _ => 0) ++ ")
+      << R"((afterSites.map fun i => match i with
+  | .anyext v _ _ _ => 2^v
+  | _ => 0)]
+)";
+  }
   if (Separate && !Negative) {
     S << R"(def frame : Rel := {kill := killSet (beforeRead.reg :: (before ++ after).map Inst.dst)}
 def loaded := ({} : MemRel).loaded beforeRead
@@ -484,7 +497,28 @@ theorem programVerified : beforeP.Refines contract afterP :=
 def response (_ : Nat) : Value beforeRead.width :=
   .val (BitVec.ofNat _ (2^(beforeRead.width - 1)))
 def resumed := beforeRead.resume input response
-def ending := Ending.stop 1
+)";
+    if (TargetChoice) {
+      S << R"(theorem returnsNormally : (match afterP.follow coins (Program.init resumed) with
+    | .done _ => true | _ => false) = true := by decide +kernel
+theorem programVerified : ¬beforeRead.RefinesWith afterRead (beforeP.RefinesOn afterP) := by
+  intro h
+  exact ChoiceProgram.not_refinesOn_of_refutes (p:=beforeP) (q:=afterP) (z:=resumed)
+    (A:=fun s => s = resumed) (fuel:=1) (coins:=coins) rfl (by decide +kernel)
+    ((h.2 input).2 response (by decide +kernel))
+def observed (p : ChoiceProgram) (cs : List (List Nat)) : List (Option Nat) :=
+  match p.follow cs (Program.init resumed) with
+  | .done o => o.values.map fun v => match v.value with
+    | .val bits => some bits.toNat
+    | .poison => none
+  | _ => []
+#eval IO.println ("WITNESS " ++ (Lean.toJson ((beforeRead.request input,
+  (List.range beforeRead.lanes).map fun _ => 2^(beforeRead.width - 1), coins),
+  (observed beforeP [[]], observed afterP coins))).compress)
+)";
+      return true;
+    }
+    S << R"(def ending := Ending.stop 1
 theorem returnsNormally : beforeP.endsAs resumed ending .returns = true ∧
     afterP.endsAs resumed ending .returns = true := by decide +kernel
 theorem programVerified : ¬beforeRead.Refines afterRead beforeP afterP := by
@@ -520,7 +554,7 @@ def observed (p : Program) : List (Option Nat) :=
     } else {
       S << "],[(0,4096,256,1)],[(0,4096,128),(0,4097,255)]";
     }
-    S << ",1,[[]],[]⟩\ntheorem "
+    S << ",1," << (TargetChoice ? "coins" : "[[]]") << ",[]⟩\ntheorem "
       << (Separate ? "targetEnding" : "returnsNormally")
       << " : MemoryProgram.traps contract afterP witness = "
       << (Trap ? "true" : "false") << R"( := by decide +kernel
@@ -532,7 +566,8 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells),
+#eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells)"
+      << (TargetChoice ? ", witness.coins" : "") << R"(),
   (observed beforeP, observed afterP))).compress)
 )";
     if (Separate)
@@ -720,8 +755,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
         if (Before.size() != 1 || Exit == "memory" || Load.size() != 6 ||
             Target.size() != 6 || Load[1].getAsArray() ||
             Load[1] != Target[1] || Load[4] != 1 || Target[4] != 1 ||
-            llvm::any_of(array(l, "insts"),
-                         [](const V &MI) { return arr(MI)[3] == "G_ANYEXT"; }))
+            hasAnyExt(l) || hasAnyExt(r))
           return nullptr;
         Separate = true;
       }

@@ -447,8 +447,8 @@ class NativeBatch(unittest.TestCase):
                 row = rows[name]
                 self.assertEqual(row["forwardStatus"], "PROVED", row)
                 self.assertEqual(row["scope"], "Function")
-                self.assertEqual(row["reverse"]["status"], "UNKNOWN")
-                self.assertEqual(row["status"], "UNKNOWN")
+                self.assertEqual(row["reverse"]["status"], "REFUTED", row)
+                self.assertEqual(row["status"], "REFUTED")
                 claim = (out / row["claim"]).read_text()
                 self.assertIn(".anyext 8 32", claim)
                 self.assertIn("ChoicesSim.fixed", claim)
@@ -472,7 +472,14 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(wrong["ends"], {"old": "returns", "new": "returns"})
             self.assertEqual(wrong["witness"][1], [[127], [255]])
             self.assertEqual(rows["narrow_volatile"]["status"], "UNSUPPORTED")
-            self.assertEqual(rows["introduced_choice"]["status"], "UNSUPPORTED")
+            introduced = rows["introduced_choice"]
+            self.assertEqual(introduced["reverse"]["status"], "PROVED", introduced)
+            for bad in (introduced, rows["choose_zero"]["reverse"], rows["choose_volatile"]["reverse"]):
+                self.assertEqual(bad.get("forwardStatus", bad["status"]), "REFUTED", bad)
+                self.assertEqual(bad["scope"], "Function")
+                self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
+                self.assertEqual(bad["witness"][1], [[128], [384]])
+                self.assertIn("def coins", (out / bad["claim"]).read_text())
             for name in ("redundant", "two_lanes"):
                 row = rows[name]
                 self.assertEqual(row["status"], "PROVED", row)
