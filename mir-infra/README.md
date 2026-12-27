@@ -68,7 +68,7 @@ each named machine function's LLVM number, MIR and facts. Numbers can
 repeat when the pass creates functions. `mir info` returns 7 when there
 are no function pairs, module transitions or imports.
 
-Reports with module transitions use `MachineReport/v2`. The `modules` array
+Module-only reports use `MachineReport/v2`. The `modules` array
 contains a full delta for each invocation, including function insertion
 and deletion. The checker reconstructs each endpoint independently.
 `gmir pass --diff-only` reports the module change. Semantic checking of
@@ -111,11 +111,14 @@ proof boundary.
   Structural tools still read v1 through v5 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
-* `MachineReport/v1` binds each complete side by digest. Its
-  `MachineDiff/v1` edits the facts field. The explicit `mir diff` command can
-  edit complete side documents, including raw text. Apply checks the source,
-  each old field, target digest and canonical edit order. Replay compares
-  the reconstructed facts with the independently frozen target.
+* Reports with function pairs use `MachineReport/v3`. Each pair's
+  `diff` is a `MachineDiff/v1` over the complete `Side/v1`, including
+  facts, printed MIR and module text. Pass that object and the old side
+  to `mir-check apply` to recover the new side without the original run.
+  Apply checks the source, each old field, target digest and canonical edit
+  order. Replay compares the entire reconstruction with the independently
+  frozen target. Regenerate older facts-only reports and evidence before
+  replay with the new checker. Import-only inventories remain v1.
 * `src/Graph.cpp` checks MRI indices, dominance and PHI incoming edges.
   LLVM GraphTraits, dominators, postdominators, loops and SCCs operate on the
   frozen graph. Register units give conservative within-block physical

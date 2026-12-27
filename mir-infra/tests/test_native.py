@@ -1104,7 +1104,8 @@ body: |
         run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer", "--diff-only",
             "--output", out)
         run("gmir-native", *args)
-        for name in ("request.json", "input.ll", "input.run", "binding-1.json", "report.json", "new.mir"):
+        for name in ("request.json", "input.ll", "input.run", "machine.json", "binding-1.json",
+                     "report.json", "new.mir"):
             with self.subTest(name=name):
                 file = out / name
                 data = file.read_bytes()
@@ -1119,6 +1120,50 @@ body: |
         run("gmir-native", *args, ok=False)
         extra.unlink()
         run("gmir-native", *args)
+
+    def test_report_delta(self):
+        source = REAL / "i8.run"
+        report = self.root / "machine.json"
+        original = run("mir", "analyze", source)
+        report.write_bytes(original)
+        run("mir-check", "check", source, report)
+        doc = json.loads(original)
+        self.assertEqual(doc["format"], "MachineReport/v3")
+        old, new, delta = (self.root / name for name in ("old", "new", "delta"))
+        for i, row in enumerate(doc["pairs"]):
+            old.write_bytes(run("mir", "side", source, str(i), "old"))
+            new.write_bytes(run("mir", "side", source, str(i), "new"))
+            self.assertEqual((row["old"], row["new"]), (row["diff"]["before"], row["diff"]["after"]))
+            delta.write_text(json.dumps(row["diff"], sort_keys=True, separators=(",", ":")))
+            self.assertEqual(run("mir-check", "apply", old, delta), new.read_bytes())
+        for change, reason in (("version", "machine report version"), ("omit", "reconstruction digest"),
+                               ("forged", "endpoint mismatch")):
+            doc = json.loads(original)
+            row = doc["pairs"][1]
+            if change == "version":
+                doc["format"] = "MachineReport/v1"
+            elif change == "omit":
+                edits = row["diff"]["edits"]
+                edits.remove(next(e for e in edits if e["path"] == ["mir"]))
+            else:
+                # Even a valid delta with a fresh digest must match the frozen endpoint.
+                forged = json.loads(new.read_bytes())
+                forged["module"] += "; changed\n"
+                new.write_text(json.dumps(forged, sort_keys=True, separators=(",", ":")))
+                row["diff"] = json.loads(run("mir", "diff", old, new))
+                row["new"] = row["diff"]["after"]
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            self.assertEqual(self.diagnostic("mir-check", "check", source, report)["reason"], reason)
+
+    def test_import_delta(self):
+        self.compare(fixture(OLD), fixture(SHARED))
+        row, = json.loads((self.root / "report").read_bytes())["pairs"]
+        self.assertEqual({e["path"][0] for e in row["diff"]["edits"]}, {"facts", "mir", "module"})
+        old, delta = self.root / "old", self.root / "delta"
+        old.write_bytes(run("mir", "side", self.root / "before", "0", "import"))
+        delta.write_text(json.dumps(row["diff"], sort_keys=True, separators=(",", ":")))
+        self.assertEqual(run("mir-check", "apply", old, delta),
+                         run("mir", "side", self.root / "after", "0", "import"))
 
     def test_round_trip(self):
         old, new, delta = (self.root / n for n in ("old", "new", "delta"))

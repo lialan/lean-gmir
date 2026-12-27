@@ -174,9 +174,14 @@ static int run(int argc, char **argv) {
     }
     report["modules"] = std::move(Modules);
   }
-  if (checking)
+  if (!r.pairs.empty())
+    report["format"] = "MachineReport/v3";
+  if (checking) {
+    require(field(obj(submitted), "format") == field(report, "format"),
+            "machine report version");
     require(array(obj(submitted), "pairs").size() == r.pairs.size(),
             "pair count");
+  }
   for (auto &p : r.pairs) {
     Context.Fields["function"] = str(p.identity, "fn");
     Context.Fields["pair"] = rows.size();
@@ -184,16 +189,16 @@ static int run(int argc, char **argv) {
     row["old"] = sha(bytes(p.old));
     row["new"] = sha(bytes(p.now));
     if (cmd != "info") {
-      auto &a = field(obj(p.old), "facts"), &b = field(obj(p.now), "facts");
       if (checking) {
         const O &s = obj(array(obj(submitted), "pairs")[rows.size()]);
         auto &d = field(s, "diff");
-        require(bytes(applyDelta(a, d)) == bytes(b), "endpoint mismatch");
+        require(bytes(applyDelta(p.old, d)) == bytes(p.now),
+                "endpoint mismatch");
         row["diff"] = d;
         check(p, object(s, "analysis"));
         row["analysis"] = field(s, "analysis");
       } else {
-        row["diff"] = delta(a, b);
+        row["diff"] = delta(p.old, p.now);
 #ifdef MIR_CHECK_ONLY
         require(false, "checker does not perform search");
 #else
