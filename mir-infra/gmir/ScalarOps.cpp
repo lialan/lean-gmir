@@ -31,6 +31,13 @@ std::string scalarOp(const Graph &g, unsigned i) {
       return {};
     return op + ":" + std::to_string(w);
   }
+  if (flags == MachineInstr::FmNoNans &&
+      (op == "G_FABS" || op == "G_FNEG" || op == "G_FCOPYSIGN"))
+    return op + "!nnan";
+  // Legalization propagates fast-math flags onto integer bit operations.
+  // An integer OR has no floating arguments or result. Keep disjoint.
+  if (op == "G_OR")
+    flags &= ~unsigned(MachineInstr::FmNoNans);
   if (!flags)
     return op;
   if (op == "G_OR")
@@ -104,6 +111,15 @@ V appendScalar(A &nodes, StringRef tagged, const A &widths, const A &args) {
         A{"lit", widths[0], std::string((integer(widths[0]) + 3) / 4, '0')};
     auto Exact = push("G_ICMP:eq", A{1}, A{Rem, std::move(Zero)});
     return push("require", A(widths), A{Exact, value});
+  }
+  if (flags == "nnan") {
+    // Sign operations preserve the magnitude operand's NaN status.
+    // Mask 1020 includes every class except signaling and quiet NaNs.
+    for (const auto &Arg : args) {
+      auto Valid = push("G_IS_FPCLASS:1020", A{1}, A{Arg});
+      value = push("require", A(widths), A{Valid, value});
+    }
+    return value;
   }
   if (flags == "disjoint") {
     auto Common = push("G_AND", A(widths), A(args));

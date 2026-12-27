@@ -477,6 +477,13 @@ void emitInstruction(raw_ostream &s, const A &mi) {
     inputs();
     s << ") (.lit 0)) (";
     ++close;
+  } else if (flags == "nnan") {
+    for (const V &Arg : reverse(arr(mi[4]))) {
+      const auto &Read = arr(Arg);
+      s << ".requireBit (.fpClass 1020 (.input (n:=" << Read[1] << ") "
+        << Read[2] << ")) (";
+      ++close;
+    }
   } else if (flags == "disjoint") {
     s << ".requireBit (.cmp .eq (.bin .and";
     inputs();

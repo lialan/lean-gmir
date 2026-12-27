@@ -1173,8 +1173,15 @@ class NativeBatch(unittest.TestCase):
             return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",
                     f"%2:_(i32) = {flag}G_OR %0, %1", "$vgpr2 = COPY %2(i32)"]
 
+        def sign_only(flag):
+            return ["%0:_(i32) = G_CONSTANT i32 0", "%1:_(f32) = G_BITCAST %0(i32)",
+                    "%2:_(f32) = COPY $vgpr0", f"%3:_(f32) = {flag}G_FCOPYSIGN %1, %2",
+                    "$vgpr1 = COPY %3(f32)"]
+
         pairs = {
-            "overlap": (bit_or(""), bit_or("disjoint ")),
+            "overlap": (bit_or(""), bit_or("nnan disjoint ")),
+            "sign_nan": (sign_only(""), sign_only("nnan ")),
+            "other_flags": (copy_sign("ninf G_FCOPYSIGN %0, %1"), copy_sign("G_FCOPYSIGN %0, %1")),
             "magnitude": (vector(["G_FNEG", "G_FABS"]), vector(["G_FABS"])),
             "cancel": (vector(["G_FNEG", "G_FNEG"]), vector([])),
             "flip": (neg, xor),
@@ -1196,7 +1203,16 @@ class NativeBatch(unittest.TestCase):
                 status = "REFUTED" if name == "wrong_sign" else "PROVED"
                 self.assertEqual((row["forwardStatus"], row["reverse"]["status"]), (status, status), row)
                 self.assertEqual(row["scope"], "Function")
-            self.assertEqual(rows["flags"]["status"], "UNSUPPORTED")
+            self.assertEqual(rows["other_flags"]["status"], "UNSUPPORTED")
+            flags = rows["flags"]
+            self.assertEqual((flags["forwardStatus"], flags["reverse"]["status"]),
+                             ("PROVED", "REFUTED"), flags)
+            sign = rows["sign_nan"]
+            self.assertEqual((sign["forwardStatus"], sign["reverse"]["status"]),
+                             ("REFUTED", "PROVED"), sign)
+            (bits,), results = sign["witness"]
+            self.assertGreater(bits & 0x7fffffff, 0x7f800000)
+            self.assertEqual(results, [[bits & 0x80000000, None]])
             overlap = rows["overlap"]
             self.assertEqual((overlap["forwardStatus"], overlap["reverse"]["status"]),
                              ("REFUTED", "PROVED"), overlap)

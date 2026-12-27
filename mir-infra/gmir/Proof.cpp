@@ -227,11 +227,12 @@ void emitSignBits(raw_ostream &S) {
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
-  bool Sign = false, CopySign = false;
+  bool Sign = false, CopySign = false, ClassTest = false;
   for (auto &Node : array(dag, "nodes")) {
     auto &Op = arr(Node)[0];
     Sign |= Op == "G_FNEG" || Op == "G_FABS";
     CopySign |= Op == "G_FCOPYSIGN";
+    ClassTest |= Op == "G_IS_FPCLASS:1020";
     Division |= isDivision(*Op.getAsString());
     Saturating |= Op == "G_SSHLSAT" || Op == "G_USHLSAT";
     Modular |=
@@ -265,6 +266,10 @@ void emitValid(raw_ostream &s, const O &dag) {
   // Close them before reducing Refines to cases on individual bits.
   if (array(dag, "outputs").size() > 1)
     s << "  all_goals try exact Refines.refl _\n";
+  // A source poison check can be discharged by proving the stronger
+  // unguarded refinement. Never remove a target check.
+  if (ClassTest)
+    s << "  all_goals repeat apply dropCheck\n";
   auto Used = referencedInputs(dag);
   if (Used.size() > 4 && array(dag, "outputs").size() == 1 &&
       isModularSum(array(dag, "nodes"))) {

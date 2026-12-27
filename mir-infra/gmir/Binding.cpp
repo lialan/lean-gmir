@@ -211,7 +211,7 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
-    std::set<unsigned> ScalarBooleans, EntryCopies;
+    std::set<unsigned> ScalarBooleans, EntryCopies, IEEERegisters;
     // The MMO offset describes provenance, not an addition to the address
     // operand. LLVM already accounts for it in getAlign(). Do not infer
     // permissions or disjointness from IR objects. Exclude frame objects.
@@ -242,6 +242,13 @@ struct Scalar {
         width[r] = PtrWidth;
         continue;
       }
+      auto Element = l.value_or("");
+      if (Element.starts_with("<")) {
+        Element = Element.split(" x ").second;
+        Element.consume_back(">");
+      }
+      if (Element == "f16" || Element == "f32" || Element == "f64")
+        IEEERegisters.insert(num(o, "vreg"));
       auto Shape = integerShape(l.value_or(""));
       if (FinalStore && o.getString("class") == "SReg_32" && Shape.Count == 1 &&
           Shape.Width == 32 && field(o, "bank") == V(nullptr))
@@ -921,6 +928,11 @@ struct Scalar {
           if (!v.get("vreg"))
             return fail("source");
           unsigned r = num(v, "vreg");
+          // Class tests distinguish IEEE half from bfloat16. Width alone
+          // cannot establish the exponent layout of a sign operand.
+          if (StringRef(op).ends_with("!nnan") &&
+              (!IEEERegisters.count(d) || !IEEERegisters.count(r)))
+            return fail("requires IEEE floating LLT");
           if ((n.op == "G_ASSERT_SEXT" || n.op == "G_ASSERT_ZEXT") &&
               Banks.count(d) && Banks.at(d) != Banks[r])
             return fail("assertion bank");
