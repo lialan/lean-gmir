@@ -1,4 +1,4 @@
-#include "Binding.h"
+#include "Control.h"
 namespace mir {
 // A second lowering retains all instruction boundaries and physical writes.
 // Do not read the expression DAG here. Lean checks that executing this code
@@ -134,8 +134,12 @@ void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
     require(field(a, key) == field(b, key), "incompatible observation");
   auto w = num(a, "width");
   s << "\nopen RegionCore\n";
-  emitProgram(s, "beforeP", a);
-  emitProgram(s, "afterP", b);
+  bool large = plan && std::max(array(a, "insts").size(),
+                                array(b, "insts").size()) > 512;
+  if (!large) {
+    emitProgram(s, "beforeP", a);
+    emitProgram(s, "afterP", b);
+  }
   if (plan) {
     auto first = num(*plan, "prefix"), last = num(*plan, "suffix");
     auto chunk = [&](StringRef name, const O &p, unsigned start, unsigned end) {
@@ -149,10 +153,12 @@ void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
       s << "]\n";
     };
     auto n = array(a, "insts").size(), m = array(b, "insts").size();
-    chunk("prefixCode", a, 0, first);
+    if (!large)
+      chunk("prefixCode", a, 0, first);
     chunk("oldBody", a, first, n - last);
     chunk("newBody", b, first, m - last);
-    chunk("suffixCode", a, n - last, n);
+    if (!large)
+      chunk("suffixCode", a, n - last, n);
     s << "def ins : List (Nat × Nat × Nat) := [";
     unsigned k = 0;
     for (auto &v : array(*plan, "inputs")) {
@@ -167,15 +173,60 @@ void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
       << "def pre : Rel := {}\ndef post : Rel := {kill := 0";
     for (auto &i : array(*plan, "kill"))
       s << " + 2^" << i;
-    s << R"(, pairs := outs}
-theorem link : regionRule oldBody newBody ins [] [] outs = rewrite := rfl
-theorem prefixSim : InstsSim pre prefixCode prefixCode pre :=
-  InstsSim.same (by decide +kernel)
-theorem bodySim : InstsSim pre oldBody newBody post :=
+    s << ", pairs := outs}\n";
+    if (large) {
+      auto &l = array(a, "insts"), &r = array(b, "insts");
+      auto equal = [&](unsigned i, unsigned j) {
+        auto &x = arr(l[i]), &y = arr(r[j]);
+        require(x.size() == y.size() &&
+                    std::equal(x.begin() + 1, x.end(), y.begin() + 1),
+                "mismatched context");
+      };
+      for (unsigned k = 0; k < first; k++)
+        equal(k, k);
+      for (unsigned k = 0; k < last; k++)
+        equal(n - k - 1, m - k - 1);
+      emitContext(s, "prefix", "pre", l, 0, first);
+      emitContext(s, "suffix", "post", l, n - last, n);
+      for (bool old : {true, false})
+        s << "def " << (old ? "beforeP" : "afterP")
+          << " : Program := ⟨[⟨prefixCode ++ (" << (old ? "oldBody" : "newBody")
+          << " ++ suffixCode),.ret \"" << str(a, "terminal") << "\" [(" << w
+          << "," << num(a, "location") << ")]⟩],by decide⟩\n";
+    }
+    s << R"(theorem link : regionRule oldBody newBody ins [] [] outs = rewrite := rfl
+)";
+    if (!large)
+      s << "theorem prefixSim : InstsSim pre prefixCode prefixCode pre :=\n  "
+           "InstsSim.same (by decide +kernel)\n";
+    s << R"(theorem bodySim : InstsSim pre oldBody newBody post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
-theorem suffixSim : InstsSim post suffixCode suffixCode post :=
-  InstsSim.same (by decide +kernel)
+)";
+    if (!large)
+      s << "theorem suffixSim : InstsSim post suffixCode suffixCode post :=\n  "
+           "InstsSim.same (by decide +kernel)\n";
+    if (large) {
+      // Keep the final block proof parametric so Lean does not unfold a
+      // multi-thousand instruction list while checking the terminal jump.
+      require(!a.get("observations") && !b.get("observations"),
+              "tuple in splice");
+      s << "theorem closeProgram {a b : List Inst} (ok : InstsSim pre a b "
+           "post) :\n";
+      for (bool old : {true, false})
+        s << (old ? "    Program.Refines " : "                    ") << "⟨[⟨"
+          << (old ? "a" : "b") << ",.ret \"" << str(a, "terminal") << "\" [("
+          << w << "," << num(a, "location") << ")]⟩],by rfl⟩"
+          << (old ? "\n" : " :=\n");
+      s << R"(  Program.refines_of_blocks (fun _ => pre) (by decide)
+    (.cons (.mk ok (by decide +kernel)) (.nil 1))
 theorem programVerified : beforeP.Refines afterP :=
+  closeProgram (a := prefixCode ++ (oldBody ++ suffixCode))
+    (b := prefixCode ++ (newBody ++ suffixCode))
+    (prefixSim.append (bodySim.append suffixSim))
+)";
+      return;
+    }
+    s << R"(theorem programVerified : beforeP.Refines afterP :=
   Program.refines_of_blocks (fun _ => pre) (by decide)
     (.cons (.mk (prefixSim.append (bodySim.append suffixSim)) (by decide +kernel)) (.nil 1))
 )";

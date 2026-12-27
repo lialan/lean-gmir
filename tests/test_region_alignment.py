@@ -352,7 +352,17 @@ class Compiler(unittest.TestCase):
         identity = json.loads((fx.FROZEN / "identity.json").read_text())
         same = hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest() == identity["llc"]["sha256"]
         sizes = (5000, 50000) if os.environ.get("GMIR_LONG") else (5000,)
-        small = extract([fx.saved("chain-n10")[k] for k in ("before", "after")])[1]["regions"][0]["statementKey"]
+        native = Path(LLC).name == "mir-llc" and os.environ.get("GMIR_MIR_ENGINE") != "paired"
+        if native:
+            base = fx.FROZEN / "chain-n10"
+            with tempfile.TemporaryDirectory() as root:
+                out = Path(root) / "out"
+                short = gmir("diff", base / "before.mir", base / "after.mir", "--forward",
+                             "--diff-only", "--output", out)
+                self.assertEqual(short.returncode, 0, short.stderr)
+                reference = json.loads((out / "binding-0.json").read_bytes())["regions"][0]["dag"]
+        else:
+            small = extract([fx.saved("chain-n10")[k] for k in ("before", "after")])[1]["regions"][0]["statementKey"]
         for n in sizes:
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
@@ -368,7 +378,22 @@ class Compiler(unittest.TestCase):
                                          identity["generated"][f"chain-n{n}"][k], k)
                 run = gmir("diff", tmp / "before.mir", tmp / "after.mir", "--forward", "--output", tmp / "out")
                 self.assertEqual(run.returncode, 0, run.stderr)
-                row = json.loads((tmp / "out/report.json").read_text())["functions"]["long_chain"]
+                report = json.loads((tmp / "out/report.json").read_text())
+                if native:
+                    self.assertEqual(report["engine"], "llvm-cpp")
+                    row = report["runs"][0]["functions"]["long_chain"]
+                    binding = json.loads((tmp / "out/binding-0.json").read_bytes())
+                    local, = binding["regions"]
+                    self.assertEqual(local["dag"], reference)
+                    self.assertEqual([len(local["members"][s]) for s in ("old", "new")], [3, 1])
+                    self.assertEqual(binding["slice"]["prefix"], n + 2)
+                    self.assertEqual(binding["slice"]["suffix"], n + 1)
+                    self.assertEqual((row["status"], row["scope"], row["theorem"]),
+                                     ("PROVED", "Function", "programVerified"))
+                    self.assertEqual(row["regions"][0]["status"], "REGION_PROVED")
+                    self.assertIn("theorem prefixSim", (tmp / "out" / row["claim"]).read_text())
+                    continue
+                row = report["functions"]["long_chain"]
                 # Phase 2 composes the chain. Past the time limit the row stays at the region level.
                 self.assertNotIn("legacy", row)
                 if row["status"] == "PROVED":

@@ -70,7 +70,7 @@ struct Scalar {
       width[num(o, "vreg")] = w;
     }
     A source, writes;
-    if (g.nodes.size() > 512 || g.nodes.size() < 2)
+    if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
       auto &n = g.nodes[i];

@@ -53,7 +53,8 @@ V splicePlan(A &programs, const O &analysis, const A &regions) {
   }
   auto same = [&](unsigned i, unsigned j) {
     auto &a = arr(l[i]), &b = arr(renamed[j]);
-    return std::equal(a.begin() + 1, a.end(), b.begin() + 1);
+    return a.size() == b.size() &&
+           std::equal(a.begin() + 1, a.end(), b.begin() + 1);
   };
   unsigned start = 0, endL = l.size(), endR = r.size();
   while (start < std::min(x, y) && same(start, start))
