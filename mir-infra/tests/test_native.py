@@ -151,7 +151,7 @@ class Native(unittest.TestCase):
     def test_diagnose_coverage_and_bridge(self):
         left, right = self.root / "a.mir", self.root / "b.mir"
         text = single_output()
-        left.write_text(text.replace("    %5:", "    %4:_(i32) = G_SUB %0, %1\n    %5:"))
+        left.write_text(text.replace("    %5:", "    %4:_(i32) = G_SUB %0, %1\n    $w2 = COPY %4(i32)\n    %5:"))
         right.write_text(text)
         result = self.diagnostic("gmir-native", "diff", left, right, "--diff-only", status=0)
         self.assertEqual((result["code"], result["side"], result["opcode"]),
@@ -256,6 +256,57 @@ class Native(unittest.TestCase):
         path.write_text(json.dumps(rule, sort_keys=True, separators=(",", ":")) + "\n")
         self.assertEqual(self.diagnostic(*replay)["reason"], f"mismatched {path.name}")
 
+    def test_unused_chain(self):
+        right = single_output()
+        left = right.replace("    %5:", """    %7:_(i32), %8:_(i1) = G_UADDO %0, %1
+    %9:_(i32) = G_ZEXT %8(i1)
+    %10:_(i32) = G_SUB %7, %9
+    %5:""")
+        a = self.compare(left, right)
+        self.assertFalse(a["gaps"])
+        self.assertEqual(a["old"]["owner"][4:7], ["unused"] * 3)
+        # Older snapshots have no LLVM removal predicate.
+        path = self.root / "before"
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        for mi in facts["mi"]:
+            del mi["wouldBeTriviallyDead"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
+        facts["format"] = "MachineSnapshot/v5"
+        reseal(path, events)
+        legacy = json.loads(run("mir", "compare", path, self.root / "after"))
+        self.assertEqual(legacy["pairs"][0]["analysis"]["old"]["owner"][4:7], ["gap"] * 3)
+
+    def test_unused_effects(self):
+        right = single_output()
+        left = right.replace("    %5:", """    %7:_(i32), %8:_(i1) = G_UADDO %0, %1
+    %9:_(i32) = G_ZEXT %8(i1)
+    $w2 = COPY %9(i32)
+    %10:_(i32) = G_UDIV %0, %1
+    %5:""")
+        a = self.compare(left, right)
+        self.assertEqual(a["old"]["owner"][4:8], ["gap"] * 4)
+        self.assertIn(["old", 7, "unpaired-event"], a["gaps"])
+        report = self.root / "report"
+        data = report.read_bytes()
+        self.assertIn(b'"gap"', data)
+        report.write_bytes(data.replace(b'"gap"', b'"unused"', 1))
+        run("mir-check", "check-compare", self.root / "before", self.root / "after", report, ok=False)
+
+    def test_unused_vector_extension(self):
+        source = REAL / "mul-overflow.run"
+        report = self.root / "report"
+        report.write_bytes(run("mir", "analyze", source))
+        run("mir-check", "check", source, report)
+        rows = json.loads(report.read_bytes())["pairs"]
+        self.assertEqual(len(rows), 10)
+        self.assertFalse([gap for row in rows for gap in row["analysis"]["gaps"]])
+        a = rows[8]["analysis"]
+        self.assertEqual(a["old"]["owner"][11], "unused")
+        self.assertIn([11, 1, 10, 1, ""], a["old"]["dependencies"])
+        self.assertEqual(len(a["ports"]), 3)
+
     def test_memory_types(self):
         text = fixture("""%1:_(p0) = COPY $x2
 %2:_(<2 x i8>) = G_LOAD %1 :: (load (<2 x i8>))
@@ -265,7 +316,7 @@ class Native(unittest.TestCase):
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v5")
+        self.assertEqual(facts["format"], "MachineSnapshot/v6")
         self.assertIsNone(facts["amdgpu"])
         facts["format"] = "MachineSnapshot/v2"
         del facts["amdgpu"]

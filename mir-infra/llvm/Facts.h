@@ -75,6 +75,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
       mi["mayRaiseFPException"] = I.mayRaiseFPException();
       mi["convergent"] = I.isConvergent();
       mi["notDuplicable"] = I.isNotDuplicable();
+      mi["wouldBeTriviallyDead"] = I.wouldBeTriviallyDead();
       mi["bundlePred"] = I.isBundledWithPred();
       mi["bundleSucc"] = I.isBundledWithSucc();
       mi["descriptorFlags"] = std::to_string(I.getDesc().getFlags());
@@ -238,7 +239,7 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v5"},
+  return json::Object{{"format", "MachineSnapshot/v6"},
                       {"amdgpu", mircapture::amdgpuFacts(MF)},
                       {"frame", std::move(state)},
                       {"properties", Props},

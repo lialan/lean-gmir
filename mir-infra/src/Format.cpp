@@ -96,7 +96,11 @@ bool flag(const O &o, StringRef k) {
 static void checkSnapshot(const O &S) {
   const auto &Facts = object(S, "facts");
   auto Version = str(Facts, "format");
-  bool WaveMode = Version == "MachineSnapshot/v5";
+  bool Deadness = Version == "MachineSnapshot/v6";
+  bool WaveMode = Deadness || Version == "MachineSnapshot/v5";
+  if (Deadness)
+    for (const auto &MI : array(Facts, "mi"))
+      flag(obj(MI), "wouldBeTriviallyDead");
   bool Preload = WaveMode || Version == "MachineSnapshot/v4";
   require(Version == "MachineSnapshot/v1" || Version == "MachineSnapshot/v2" ||
               Version == "MachineSnapshot/v3" || Preload,

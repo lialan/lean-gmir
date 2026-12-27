@@ -66,3 +66,4 @@ sample P2479 AMDGPU/GlobalISel/load-legalize-range-metadata.ll legalizer -global
 sample P2483 RISCV/GlobalISel/irtranslator-inline-asm.ll legalizer -mtriple=riscv32 -O0 -global-isel -stop-after=legalizer
 sample bundle AMDGPU/finalizebundle.mir finalizebundle-test -mtriple=amdgpu12.00 -passes=finalizebundle-test
 sample overflow AMDGPU/GlobalISel/legalize-uaddo.mir legalizer -mtriple=amdgpu8.03-mesa-mesa3d -run-pass=legalizer
+sample mul-overflow AMDGPU/GlobalISel/legalize-umulo.mir legalizer -mtriple=amdgpu8.03-mesa-mesa3d -O0 -run-pass=legalizer

@@ -70,6 +70,16 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
         require(part[i] == part[r.def], "edge across regions");
     }
   }
+  // Check closure independently of the producer worklist, including uses
+  // that do not appear in the graph (e.g. undef operands).
+  for (const auto &Reg : array(g.facts, "vregs")) {
+    const auto &Defs = array(obj(Reg), "defs");
+    if (Defs.size() != 1 || owners[integer(arr(Defs[0])[0])] != "unused")
+      continue;
+    for (const auto &Use : array(obj(Reg), "usesNoDbg"))
+      require(owners[integer(arr(Use)[0])] == "unused",
+              "live use of unused value");
+  }
   require(consumed.empty(), "unnecessary port");
 }
 void check(const Pair &p, const O &result) {

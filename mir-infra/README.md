@@ -99,12 +99,13 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v5`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v6`
   with ordered instruction, register, memory and CFG facts. Memory operands
   include LLVM's LLT or null for an invalid type. The snapshot also records
   intrinsic IDs and base names, AMDGPU wave size, whole-wave mode, LDS context and the
   workitem X preload register, mask and maximum ID when available.
-  Structural tools still read v1 through v4 snapshots. Strict replay requires
+  Version 6 records LLVM's `wouldBeTriviallyDead()` for each instruction.
+  Structural tools still read v1 through v5 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
 * `MachineReport/v1` binds each complete side by digest. Its
@@ -132,6 +133,10 @@ proof boundary.
   stop a slice. Explicit joints record cross-region interfaces. The builder
   uses IntEqClasses. Replay checks the supplied plan via connected components
   and a separate forward scan of use sites and live-outs in `src/Audit.cpp`.
+  An `unused` owner requires a removable SSA instruction with only explicit
+  virtual register operands and no remaining non-debug users of any result.
+  The checker verifies this closure against MRI, including unresolved uses.
+  Older snapshots lack the removal predicate and retain gaps for these nodes.
   Unresolved effects, unclassified nodes and non-SSA transitions stay
   visible. A structural check alone establishes no semantic verdict.
 

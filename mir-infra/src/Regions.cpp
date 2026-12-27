@@ -106,6 +106,46 @@ static A groups(unsigned n, unsigned m,
   }
   return result;
 }
+// LLVM decides whether an instruction could be removed if all its results
+// were dead. Count actual MRI uses of every result, including uses that did
+// not resolve to graph edges. Only peel unmatched leaves and their producers.
+static BitVector unusedValues(const Graph &G, unsigned Base,
+                              const BitVector &Paired, const BitVector &Live) {
+  BitVector Unused(G.nodes.size());
+  if (str(G.facts, "format") != "MachineSnapshot/v6" || !flag(G.facts, "ssa"))
+    return Unused;
+
+  Ids Uses(G.nodes.size()), Work;
+  for (const auto &Reg : array(G.facts, "vregs")) {
+    const auto &Defs = array(obj(Reg), "defs");
+    if (Defs.size() == 1)
+      Uses[integer(arr(Defs[0])[0])] += array(obj(Reg), "usesNoDbg").size();
+  }
+  for (unsigned I = 0; I < G.nodes.size(); ++I)
+    if (!Uses[I])
+      Work.push_back(I);
+  while (!Work.empty()) {
+    unsigned I = Work.back();
+    Work.pop_back();
+    const auto &N = G.nodes[I];
+    const auto &MI = G.mi(I);
+    if (Paired[Base + I] || Live[Base + I] || N.constant || N.phi ||
+        N.uncertain || N.event || N.defs.empty() || num(MI, "mmoCount") ||
+        flag(MI, "terminator") || !flag(MI, "wouldBeTriviallyDead"))
+      continue;
+    if (llvm::any_of(array(MI, "operands"), [](const V &Arg) {
+          const auto &Op = obj(Arg);
+          return Op.get("def") && (!Op.get("vreg") || flag(Op, "implicit") ||
+                                   num(Op, "sub") || Op.get("tiedTo"));
+        }))
+      continue;
+    Unused.set(I);
+    for (const auto &Read : N.inputs)
+      if (Uses[Read.def] && !--Uses[Read.def])
+        Work.push_back(Read.def);
+  }
+  return Unused;
+}
 unsigned searchWork(const Graph &g, const Graph &h) {
   uint64_t cost = g.nodes.size() + h.nodes.size();
   for (auto *side : {&g, &h})
@@ -221,6 +261,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
       for (auto &r : graph.nodes[d].inputs)
         link(base + d, r.def);
     }
+    BitVector Unused = unusedValues(graph, base, paired, live);
     A owner;
     for (unsigned i = 0; i < graph.nodes.size(); ++i) {
       auto &node = graph.nodes[i];
@@ -239,6 +280,8 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
         owner.push_back("region");
       else if (node.constant)
         owner.push_back("constant");
+      else if (Unused[i])
+        owner.push_back("unused");
       else {
         owner.push_back("gap");
         gaps.push_back(A{before ? "old" : "new", i,
