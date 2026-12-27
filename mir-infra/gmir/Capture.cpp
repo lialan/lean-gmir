@@ -82,10 +82,24 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
           "expected llc RUN or --run");
   Strings args;
   bool run = false;
+  bool Redirected = false;
   for (unsigned i = 1; i < parts.size(); ++i) {
     StringRef s = parts[i];
     if (s == "%s" || s == "<")
       continue;
+    // lit redirects diagnostics to a temporary file for FileCheck. Capture
+    // already collects stderr privately. Never open a path from a RUN line.
+    if (s.consume_front("2>")) {
+      bool Merged = s == "&1";
+      if (s.empty()) {
+        require(++i < parts.size(), "missing diagnostic destination");
+        s = parts[i];
+      }
+      require(!Redirected && (Merged || s == "%t" || s == "%t.err"),
+              "unsupported diagnostic redirection");
+      Redirected = true;
+      continue;
+    }
     if (s == "-run-pass" || s == "--run-pass" || s == "-passes") {
       require(file && !run && ++i < parts.size() && parts[i] == pass,
               "pass mismatch");
@@ -99,6 +113,14 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
     }
     if (s.consume_front("--"))
       s = parts[i].drop_front();
+    if (s.consume_front("-pass-remarks-missed=")) {
+      if (s.consume_front("'"))
+        require(s.consume_back("'"), "unterminated remark filter");
+      require(s == "gisel" || s == "gisel*" || s == "gisel.*",
+              "unsupported remark filter");
+      args.push_back("-pass-remarks-missed=" + s.str());
+      continue;
+    }
     require(word(s), "illegal token");
     auto [k, value] = s.split('=');
     if (k == "-passes" || k == "-run-pass") {

@@ -480,6 +480,24 @@ body: |
         self.assertEqual(len(doc["pairs"]), 2)
         self.assertEqual(doc["missing"], ["legalizer"])
 
+    def test_remark_capture(self):
+        base = "llc -mtriple=aarch64 -global-isel %s -o - "
+        for index, redirect in enumerate(("2> %t", "2>%t", "2> %t.err", "2>&1")):
+            out = self.root / str(index)
+            command = base + "-pass-remarks-missed='gisel*' " + redirect + " | FileCheck %s"
+            run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer",
+                "--run", command, "--diff-only", "--output", out)
+            self.assertEqual(json.loads((out / "request.json").read_bytes())["run"], command)
+            header = next(unpack(out / "input.run"))
+            self.assertEqual(header["argv"], ["-mtriple=aarch64", "-global-isel",
+                                             "-pass-remarks-missed=gisel*", "input.ll", "-o", "-"])
+            run("gmir-native", "replay", "--strict", "--evidence", out)
+        for bad in ("2> file", "2>%t/extra", "2> %t 2>&1", "2>", "-pass-remarks-missed='.*'",
+                    "-pass-remarks-missed='gisel*", "-pass-remarks-missed=gisel*;echo"):
+            error = self.diagnostic("gmir-native", "pass", REAL / "legalize-i8.ll",
+                                    "--pass", "legalizer", "--run", base + bad, "--diff-only")
+            self.assertEqual(error["code"], "INVALID_REQUEST")
+
     def test_missing_or_bad_selector(self):
         for option in ["no-such-pass", "legalizer,legalizer"]:
             run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", option, "--diff-only", ok=False)
