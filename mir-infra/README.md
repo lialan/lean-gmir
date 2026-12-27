@@ -255,6 +255,7 @@ cmake -G Ninja -S "$llvm/src/llvm" -B "$llvm/extra" \
   -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION="$pin" -DLLVM_VERSION_SUFFIX="-gmir-$pin"
 ninja -C "$llvm/extra" -j "${JOBS:-2}" llc
 MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --all
+MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --outside
 ```
 
 The pinned corpus produces 1,267 reconstructed pairs across 11 targets,
@@ -263,6 +264,23 @@ failures. The harness checks the names of all 68 affected functions and
 requires exact flag edits in the four flag-only pairs. It stops at
 IRTranslator, before fallback selection. The two inputs rejected without
 usable MIR are checked separately with FileCheck.
+
+### GlobalISel runs outside those directories
+
+The separate `--outside` suite looks for explicit GlobalISel requests or
+stops at IRTranslator, Legalizer, RegBankSelect or InstructionSelect in
+other CodeGen IR tests. It takes one matching configuration per file,
+enabling the experimental AArch64 SVE translator for scalable IR unless
+the test specifies the option. It checks 1,217 IRTranslator pairs,
+including one module-only pair and 21 with expected failures in 432
+named functions. Another 16 inputs must exit with LLVM errors matching
+their upstream FileCheck directives.
+
+Four additional pairs cover two SPIR-V tests with target-specific or
+print-only RUN lines. They check debug value ordering after type assignment
+and follow an unsigned add with overflow through translation, prelegalization
+and instruction selection. Together these make 1,221 reconstructed pairs.
+This suite needs only SPIR-V from the extra build.
 
 ## Format and checks
 

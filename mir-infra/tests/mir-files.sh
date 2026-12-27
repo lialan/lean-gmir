@@ -2,8 +2,8 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--all|--legalizer|--regbank|--passes|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--all|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--outside|--legalizer|--regbank|--passes|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--outside|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
@@ -26,6 +26,7 @@ jobs=
 errors=0
 suite=${1:-}
 coverage=
+prep=
 
 # Keep each pair isolated, then report failures in input order. A bad
 # endpoint must not hide later diagnostics or leave stale files for reuse.
@@ -50,6 +51,23 @@ finish_batch() {
   echo "Checked $count pairs ($errors errors)"
 }
 
+prepare_input() {
+  case "$prep" in
+    *.ll)
+      echo "split-file $input parts"
+      "$llvm/out/bin/split-file" "$input" parts
+      if test "$file" = AArch64/stack_guard_remat; then
+        cat parts/a.ll parts/pic.ll >parts/b.ll
+      fi
+      input=parts/$prep ;;
+    none) ;;
+    *)
+      echo "sed $prep $input >input.ll"
+      sed "$prep" "$input" >input.ll
+      input=input.ll ;;
+  esac
+}
+
 check_pair() {
   count=$((count + 1))
   if test "$suite" = --passes; then
@@ -62,21 +80,11 @@ check_pair() {
     file=$2
     shift 2
     input=$tests/$file.ll
-    if test "$suite" = --all; then
+    if test -n "$prep"; then
       case "$file" in
         BPF/*|M68k/*|PowerPC/*|SPIRV/*|WebAssembly/*) llc=$extra ;;
       esac
-      case "$prep" in
-        split)
-          echo "split-file $input parts"
-          "$llvm/out/bin/split-file" "$input" parts
-          input=parts/ok.ll ;;
-        none) ;;
-        *)
-          echo "sed $prep $input >input.ll"
-          sed "$prep" "$input" >input.ll
-          input=input.ll ;;
-      esac
+      prepare_input
     fi
     abort=1
     if test -n "$expected_failed"; then
@@ -139,6 +147,26 @@ check_pair() {
           ' delta.json >/dev/null
           check_file_location old before.mir G_SREM SREM
         fi ;;
+      SPIRV/debug-info/debug-value-postlegalizer-order)
+        "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir ;;
+      SPIRV/passes/translate-aggregate-uaddo)
+        # -print-after annotates operands differently from serialized MIR.
+        case "$stage" in
+          ir-translator)
+            grep -q ' = G_PHI ' rebuilt.mir
+            grep -q ' = G_UADDO ' rebuilt.mir
+            grep -q ' FAKE_USE ' rebuilt.mir ;;
+          spirv-prelegalizer)
+            "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix=CHECK-PRE <rebuilt.mir ;;
+          instruction-select)
+            grep -q ' = OpIAddCarryS ' rebuilt.mir
+            test "$(grep -c ' = OpCompositeExtract ' rebuilt.mir)" = 2 ;;
+        esac ;;
+      SPIRV/pointers/global-vars-untyped)
+        # The new global moves the two separators ahead of the first function.
+        "$llvm/out/bin/FileCheck" "$tests/$file.ll" <rebuilt.mir
+        jq -e '[.edits[] | select(.path[0] == "prefix" and .op == "insert") |
+                   .new] == ["...\n", "---\n"]' delta.json >/dev/null ;;
       ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
       AArch64/cgdata-no-merge-unnamed)
         check_location 2 '"#1"'
@@ -238,6 +266,7 @@ check_output() {
   if test "$file" = AArch64/GlobalISel/fallback-nofastisel ||
      test "$file" = AArch64/GlobalISel/no-neon-no-fp ||
      test "$file" = AArch64/GlobalISel/optnone-sme ||
+     test "$file" = AArch64/sme-non-lazy-save-za ||
      test "$file" = PowerPC/GlobalISel/fconstant-unsupported; then
     # IRTranslator declines these functions before emitting any instructions.
     jq -e --rawfile names failedISel '
@@ -296,10 +325,15 @@ check_output() {
   else
     touch empty
   fi
-  # An omitted body must not put document markers in machineFunctionInfo.
-  if grep -Eq '"(old|new)":"(\.\.\.|---)\\n"' delta.json; then
-    echo "unexpected document marker edit in $file" >&2
-    exit 1
+  # Document markers may move within the IR prefix but must never become
+  # part of a machine function field, even when -simplify-mir omits its body.
+  if grep -Eq '"(\.\.\.|---)\\n"' delta.json; then
+    jq -e 'all(.edits[] | select(.path[0] == "functions") |
+               (.old,.new) | .. | strings; . != "...\n" and . != "---\n")' \
+      delta.json >/dev/null || {
+      echo "unexpected document marker edit in $file" >&2
+      exit 1
+    }
   fi
   PATH=/missing "$bin/mir-check" apply-mir before.mir delta.json >rebuilt.mir
   if ! cmp after.mir rebuilt.mir; then
@@ -401,7 +435,7 @@ case "$suite" in
 esac
 
 prep=none
-if [ "$suite" = --all ]; then
+if [ "$suite" = --all ] || [ "$suite" = --outside ]; then
   "$extra" --version >targets
   test -x "$llvm/out/bin/split-file" || {
     echo "Build split-file in $llvm/out first." >&2
@@ -411,37 +445,75 @@ if [ "$suite" = --all ]; then
     echo "Wrong LLVM revision in $extra" >&2
     exit 1
   }
-  for target in bpf m68k ppc32 spirv wasm32; do
+  targets="bpf m68k ppc32 spirv wasm32"
+  if [ "$suite" = --outside ]; then targets=spirv; fi
+  for target in $targets; do
     grep -qw "$target" targets || {
       echo "Missing $target in $extra. Set MIR_EXTRA_LLC for the extra targets." >&2
       exit 1
     }
   done
-  PYTHONPATH="$llvm/src/llvm/utils/lit" python3 -S "$scripts/global-isel-inputs.py" "$tests" >global
+  PYTHONPATH="$llvm/src/llvm/utils/lit" python3 -S "$scripts/global-isel-inputs.py" "$tests" "$suite" >global
 fi
-
-for triple in aarch64-linux-gnu amdgpu6.00--mesa-mesa3d x86_64-linux-gnu; do
-  case "$triple" in
-    aarch64*) prefix=AARCH64 ;;
-    amdgpu*) prefix=AMDGPU ;;
-    x86*) prefix=X86 ;;
-  esac
-  check_pair ir-translator Generic/GlobalISel/irtranslator-byte-type -O0 -mtriple="$triple"
-done
-prefix=
 
 # Some LLVM tests intentionally produce no usable MIR. Verify their
 # diagnostics separately and never count them as reconstructed pairs.
 check_rejection() {
-  input=$tests/$1
+  check_file=$1
+  input=$tests/$check_file
   check_prefix=$2
   shift 2
   echo "$input expected llc rejection"
+  prepare_input
   status=0
   "$llvm/out/bin/llc" "$@" "$input" -o /dev/null 2>error || status=$?
-  test "$status" = 1
-  "$llvm/out/bin/FileCheck" "$input" --check-prefix="$check_prefix" <error
+  if [ "$status" != 1 ]; then
+    cat error >&2
+    echo "expected llc exit 1 for $check_file, got $status" >&2
+    exit 1
+  fi
+  "$llvm/out/bin/FileCheck" "$tests/$check_file" --check-prefix="$check_prefix" <error
 }
+
+check_global() {
+  rejected=0
+  while IFS='|' read -r file prep expected_failed flags; do
+    case "$expected_failed" in
+      reject:*)
+        check_rejection "$file.ll" "${expected_failed#reject:}" \
+          -global-isel -global-isel-abort=1 -filetype=null $flags
+        rejected=$((rejected + 1)) ;;
+      *) check_pair ir-translator "$file" $flags ;;
+    esac
+  done <global
+}
+
+if [ "$suite" = --outside ]; then
+  check_global
+  test "$rejected" = 16
+  echo "Verified $rejected expected LLVM rejections"
+  # These RUN lines use a target-specific stop or -print-after.
+  prep=none
+  expected_failed=
+  check_pair spirv-postlegalizer SPIRV/debug-info/debug-value-postlegalizer-order \
+    -O0 -mtriple=spirv64-unknown-unknown --spirv-ext=+SPV_KHR_non_semantic_info
+  for pass in ir-translator spirv-prelegalizer instruction-select; do
+    check_pair "$pass" SPIRV/passes/translate-aggregate-uaddo -O0 -mtriple=spirv64-unknown-unknown
+  done
+  expected_count=1221
+  expected_failures=21
+  expected_empty=1
+else
+  for triple in aarch64-linux-gnu amdgpu6.00--mesa-mesa3d x86_64-linux-gnu; do
+    case "$triple" in
+      aarch64*) prefix=AARCH64 ;;
+      amdgpu*) prefix=AMDGPU ;;
+      x86*) prefix=X86 ;;
+    esac
+    check_pair ir-translator Generic/GlobalISel/irtranslator-byte-type -O0 -mtriple="$triple"
+  done
+  prefix=
+fi
 
 if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
   find "$tests/Generic" -name '*.ll' | sort >inputs
@@ -473,13 +545,11 @@ if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
   expected_empty=7
   if [ "$suite" = --all ]; then
     test "$count" = "$expected_count"
-    while IFS='|' read -r file prep expected_failed flags; do
-      check_pair ir-translator "$file" $flags
-    done <global
+    check_global
     expected_count=1267
     expected_failures=24
   fi
-else
+elif [ "$suite" != --outside ]; then
   check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
   check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
   check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
@@ -521,7 +591,8 @@ if [ "$count:$failed:$empty" != "$expected_count:$expected_failures:$expected_em
   echo "Observed $count pairs, $failed failedISel, $empty module-only" >&2
   exit 1
 fi
-if [ "$suite" != --generic ]; then
+if [ "$suite" = --all ] || [ -z "$suite" ]; then
+  prep=none
   check_rejection AMDGPU/GlobalISel/inline-asm-mismatched-size.ll ERR \
     -global-isel -mtriple=amdgpu8.03 -filetype=null
 fi
