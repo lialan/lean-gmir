@@ -293,6 +293,29 @@ class Replay(unittest.TestCase):
     def test_offline_log_binding(self):
         import region_capture
 
+        saved = fx.saved("chain-n10")
+        log = saved["log"]
+        truncated = log + log.splitlines(keepends=True)[0] + "# Machine code for function long_chain"
+        source = fx.offline(self.root / "truncated", dict(base=dict(saved, log=truncated)))
+        out = self.root / "unpaired"
+        run = gmir("offline", source, "--output", out, "--no-cache")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        row = loads((out / "report.json").read_bytes())["runs"][0]
+        self.assertEqual(row.get("status"), "PAIR_UNVERIFIED")
+        self.assertEqual((row["reason"], row["functions"]), ("incomplete dump frame", {}))
+
+        # Rebind both log digests while keeping the original complete pair.
+        path = self.copy("chain-n10")
+        sha = region_capture.store(path.parents[1], truncated.encode())
+
+        def rebind(doc):
+            doc["pairing"]["log"] = sha
+            doc["pairing"]["logFiles"]["base"]["sha256"] = sha
+
+        edit(path, "capture.json", rebind)
+        reseal(path)
+        self.rejected(path, "capture.pairCheck")
+
         for side, supplied in (("base", True), ("base", False), ("patched", True)):
             with self.subTest(side=side, supplied=supplied):
                 path = self.copy("chain-n10")

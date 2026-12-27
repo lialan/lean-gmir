@@ -213,6 +213,41 @@ class Profiles(unittest.TestCase):
             with self.subTest(conflict=conflict):
                 self.check_ambiguous_dump(before, conflict, "f")
 
+    def test_continued_yaml_keys_in_debug_frame(self):
+        before, after = pair()
+        module, doc = after.split("---\n")
+        body = doc.split("body:")[1].split("\n", 1)[1].removesuffix("...\n")
+        # LLVM decodes the continued key as failedISel despite the IsSSA comment.
+        mixed = (module + "--- # machine\n# Machine code for function f: IsSSA\n"
+                 '  "na\\\n    me": f\n  "failed\\\n    ISel": true\n  "bo\\\n    dy": |\n'
+                 + indent(body, "  ") + "# End machine code for function f.\n")
+        path = self.root / "continued.mir"
+        path.write_text(mixed)
+        self.verify_mir(path)
+        self.check_ambiguous_dump(before, mixed, "f")
+
+        # A valid refutation must not survive replacement of its after snapshot.
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        left.write_text(before)
+        right.write_text(after)
+        out, row, _ = self.compare("result", "diff", left, right, "--forward")
+        self.claim(out, row, "REFUTED")
+        evidence, = out.glob("evidence/*")
+        sha = region_capture.store(out, mixed.encode())
+        edit(evidence, "capture.json", lambda doc: doc["snapshots"]["base.after"].update(sha256=sha))
+        reseal(evidence)
+        with self.assertRaisesRegex(proof.Rejected, "ambiguous machine dump"):
+            region_replay.strict(evidence)
+
+    def test_indented_yaml_comment_preserves_proof(self):
+        left, right = self.root / "before.mir", self.root / "after.mir"
+        for path, body in zip((left, right), fx.pairs()["two_adjacent"], strict=True):
+            text = fx.module(dict(f=body))
+            path.write_text(text.replace("---\n", "---\n  # Machine code for function f follows: see below\n"))
+        self.verify_mir(left, right)
+        out, row, _ = self.compare("comment", "diff", left, right, "--forward", "--semantic-profile", "gmir-v1")
+        self.claim(out, row, "PROVED")
+
     def test_debug_frame_in_ir_comment_has_no_machine_function(self):
         before, after = pair()
         module = after.split("...\n")[0]

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 
+from analysis import MACHINE_END, MACHINE_HEADER
 from mir import Invalid, Unsupported
 from region_graph import build_graph, flags_of, read_functions, verification_flags
 from region_core import contract, schema
@@ -50,12 +51,16 @@ def frames(text):
     result = []
     for k, m in enumerate(marks):
         body = text[m.end():marks[k+1].start() if k + 1 < len(marks) else len(text)]
-        start = re.findall(r"^[^\S\n]*# Machine code for function (.+?):(?: .*)?$", body, re.M)
-        end = re.findall(r"^[^\S\n]*# End machine code for function (.+)\.[^\S\n]*$", body, re.M)
-        if not start and not end:
+        # A truncated marker still identifies a machine dump. Skipping it
+        # would let an earlier pair stand in for an incomplete log.
+        markers = re.findall(r"^[^\S\n]*(# (?:Machine|End machine) code for function\b.*)$", body, re.M)
+        if not markers:
             continue
-        complete = len(start) == len(end) == 1 and start == end and m[6] in (None, *start)
-        result.append(dict(index=k, position=m[1] or m[4], name=m[2] or m[5], id=m[3] or m[5], function=start[0] if start else "",
+        start = MACHINE_HEADER.fullmatch(markers[0].rstrip())
+        end = MACHINE_END.fullmatch(markers[-1].rstrip())
+        name = start[1] if start else ""
+        complete = len(markers) == 2 and bool(name) and end is not None and name == end[1] and m[6] in (None, name)
+        result.append(dict(index=k, position=m[1] or m[4], name=m[2] or m[5], id=m[3] or m[5], function=name,
                            manager="legacy" if m[1] else "new", text=body, complete=complete))
     return result
 

@@ -74,6 +74,22 @@ class Frames(unittest.TestCase):
         self.assertEqual(self.check(texts=dict(s, log=s["log"] + s["log"]), occurrence=2)["status"], "fail")
         self.assertEqual(self.check(texts=dict(s, log="noise\n" + s["log"]))["status"], "pass")
 
+    def test_truncated_machine_markers(self):
+        saved = fx.saved("chain-n10")
+        log = saved["log"]
+        banner = log.splitlines(keepends=True)[0]
+        for tail in ("# Machine code for function long_chain", "# End machine code for function long_chain",
+                     "# Machine code for function", "# Machine code for function long_chain: IsSSA"):
+            with self.subTest(tail=tail):
+                row = self.check(texts=dict(saved, log=log + banner + tail))
+                self.assertEqual(row["status"], "fail")
+                self.assertEqual(row["checks"]["reason"], "incomplete dump frame")
+        # Another marker inside a complete frame cannot be discarded either.
+        broken = log.replace("bb.0:", "# End machine code for function long_chain\nbb.0:", 1)
+        self.assertFalse(rc.frames(broken)[0]["complete"])
+        # Non-machine pass output may follow a complete pair.
+        self.assertEqual(self.check(texts=dict(saved, log=log + banner + "; ordinary IR\n"))["status"], "pass")
+
     def test_new_pass_manager_header(self):
         s = fx.saved("chain-n10")
         log = re.sub(r"^# \*\*\* IR Dump (Before|After) \S+ \(\S+\) \*\*\*:$",
