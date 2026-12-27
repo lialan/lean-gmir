@@ -220,11 +220,23 @@ changes. It checks the flag edits for all three affected functions and
 verifies the expected register constraint errors in AMDGPU's
 `inline-asm-mismatched-size.ll` separately with FileCheck.
 
-The Generic suite checks 195 output pairs from 193 files, including seven
-module-only pairs and four expected IRTranslator failures with `failedISel`
-set. The suite checks all 11 affected function names and prints LLVM's
-missed translation remarks. It checks the invalid IR diagnostic in
-`fast-math-flags.ll` with FileCheck.
+Run `sh mir-infra/tests/mir-files.sh --generic` to replay all 194 LLVM IR
+files under `CodeGen/Generic` after the build above.
+The suite checks the llc revision and compares the recursive file list
+with `tests/mir-generic.txt` before running any pairs.
+It regenerates both IRTranslator endpoints, applies each diff to the old
+file with `mir-check apply-mir` and requires byte-for-byte equality with
+the independent llc output using `cmp`.
+It then checks the successful input paths against the full list, accounting
+separately for the expected invalid IR diagnostic in `fast-math-flags.ll`
+verified with FileCheck.
+
+The other 193 files produce 195 pairs because `irtranslator-byte-type.ll`
+runs on AArch64, AMDGPU and X86.
+The pairs include seven module-only outputs and four expected IRTranslator
+failures with `failedISel` set.
+The suite checks all 11 affected function names and prints LLVM's missed
+translation remarks.
 
 The Legalizer suite runs one configuration per selected Generic input.
 It checks 126 pairs across AArch64, X86, ARM and RISC-V. Each pair must

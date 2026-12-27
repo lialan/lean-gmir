@@ -293,6 +293,10 @@ check_pair() {
       "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
     fi
     if test "$suite" = --opcodes; then inventory; fi
+    case "$suite:$file" in
+      --generic:Generic/*|--all:Generic/*)
+        printf '%s\n' "${input#"$tests/"}" >reconstructed ;;
+    esac
   ) >"$count/log" 2>&1 &
   jobs="$jobs $count:$!"
   if [ $((count % 25)) = 0 ]; then finish_batch; fi
@@ -455,8 +459,9 @@ check_output() {
       exit 1
     }
   fi
-  PATH=/missing "$bin/mir-check" apply-mir before.mir delta.json >rebuilt.mir
-  if ! cmp after.mir rebuilt.mir; then
+  if ! PATH=/missing "$bin/mir-check" apply-mir before.mir delta.json >rebuilt.mir ||
+     ! cmp after.mir rebuilt.mir; then
+    # Consult the independent endpoint for diagnostics only.
     PATH=/missing "$bin/mir-check" check-mir before.mir delta.json after.mir
     exit 1
   fi
@@ -609,6 +614,19 @@ check_global() {
   done <global
 }
 
+if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
+  pin=37a1706d0eac1774701a0a44d9fb4fa542f56fde
+  "$llc" --version >version
+  grep -F -- "gmir-$pin" version || {
+    echo "Expected LLVM revision $pin in $llc" >&2
+    exit 1
+  }
+  # Compare paths before launching llc so the diff names any missing test.
+  (cd "$tests" && find Generic -type f -name '*.ll') >paths
+  sort paths >inputs
+  diff -u "$scripts/mir-generic.txt" inputs
+fi
+
 if test -n "$stopped"; then
   opt=${MIR_OPT:-$llvm/out/bin/opt}
   not=${MIR_NOT:-$llvm/out/bin/not}
@@ -672,15 +690,14 @@ else
 fi
 
 if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
-  find "$tests/Generic" -name '*.ll' | sort >inputs
-  while read -r input; do
-    name=${input#"$tests/"}
+  while IFS= read -r name; do
     expected_failed=
     set -- -mtriple=aarch64-linux-gnu
     case "$name" in
       Generic/GlobalISel/irtranslator-byte-type.ll) continue ;;
       Generic/fast-math-flags.ll)
         check_rejection "$name" CHECK
+        printf '%s\n' "$name" >rejected
         continue ;;
       Generic/cfi-sections.ll) set -- -mtriple=arm-linux -mcpu=cortex-a7 -mattr=v7 ;;
       # Stop at IRTranslator and require the failedISel flag in the output.
@@ -690,17 +707,25 @@ if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
       Generic/machine-function-splitter.ll) expected_failed=foo20 ;;
       Generic/overloaded-intrinsic-name.ll)
         expected_failed="test_iAny test_fAny test_aAny test_vAny test_struct test_literal_struct test_i32_struct test_broken_names" ;;
-      *) if grep -q '^target triple = "x86_64' "$input"; then
+      *) if grep -q '^target triple = "x86_64' "$tests/$name"; then
            set -- -mtriple=x86_64-unknown-linux-gnu
          fi ;;
     esac
     check_pair ir-translator "${name%.ll}" "$@"
   done <inputs
+  finish_batch
+  test "$errors" = 0
+  # The byte-type test runs on three targets. Count its source only once.
+  find . -name reconstructed -exec cat {} + >pairs
+  sort -u pairs >sources
+  sort sources rejected >covered
+  diff -u inputs covered
+  echo "Generic: $(wc -l <covered) .ll inputs, $(wc -l <sources) reconstructed, 1 expected rejection"
   expected_count=195
   expected_failures=4
   expected_empty=7
   if [ "$suite" = --all ]; then
-    test "$count" = "$expected_count"
+    test "$count:$failed:$empty" = "$expected_count:$expected_failures:$expected_empty"
     check_global
     expected_count=1267
     expected_failures=24
