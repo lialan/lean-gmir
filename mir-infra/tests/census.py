@@ -27,6 +27,8 @@ def main():
     cases = collections.defaultdict(set)
     for row in json.loads(CENSUS.read_text())["supported"]:
         cases[row["file"]].add(row["function"])
+    if len(cases) != 35 or sum(map(len, cases.values())) != 152:
+        raise ValueError("different frozen census")
     # The LLVM release build accepts numeric rule IDs only. Verify that
     # the generated table agrees with the driver's pin before any capture.
     table = ROOT / ".build/llvm/out/lib/Target/AMDGPU/AMDGPUGenPostLegalizeGICombiner.inc"
@@ -85,9 +87,17 @@ def main():
             for fn, record in job["functions"].items():
                 if fn not in names:
                     continue
+                if fn in seen:
+                    errors.append([path, fn, "duplicate function"])
                 seen.add(fn)
                 binding = json.loads((folder / f"binding-{record['index']}.json").read_text())
+                structure = record["structural"]
+                if structure["gaps"] or not structure["regions"] or not structure["ports"]:
+                    errors.append([path, fn, "incomplete structural coverage", structure])
+                if binding["kind"] in ("UNKNOWN", "UNSUPPORTED", "NO_GMIR_CHANGE"):
+                    errors.append([path, fn, "missing binding", binding["kind"]])
                 rows.append(dict(file=path, source=rev, function=fn, status=record["status"],
+                                 structural=structure,
                                  directory=str(folder.relative_to(args.output)), index=record["index"],
                                  kind=binding["kind"], reason=record.get("reason", binding.get("reason"))))
             # The original census used the first combiner RUN of each file.
@@ -97,6 +107,8 @@ def main():
         print(src.stem, len(seen), "/", len(names), flush=True)
     summary = dict(selected=sum(map(len, cases.values())), files=len(cases),
                    diagnosticCodes=collections.Counter(r["code"] for r in diagnostics),
+                   regions=sum(r["structural"]["regions"] for r in rows),
+                   ports=sum(r["structural"]["ports"] for r in rows),
                    status=collections.Counter(r["status"] for r in rows),
                    bindings=collections.Counter(r["kind"] for r in rows))
     (args.output / "summary.json").write_text(json.dumps(

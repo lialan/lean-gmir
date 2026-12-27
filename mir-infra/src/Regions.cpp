@@ -1,7 +1,83 @@
 #include "Graph.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/IntEqClasses.h"
+#include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
 namespace mir {
+// Observations are consumer anchors only. They never acquire a common value
+// number, and both effects or choices still need separate evidence.
+static bool isObservation(const Graph &G, unsigned I) {
+  const auto &N = G.nodes[I];
+  const auto &MI = G.mi(I);
+  if ((N.op != "G_STORE" && N.op != "S_SETPC_B64_return") ||
+      str(G.facts, "format") == "MachineSnapshot/v1" ||
+      flag(MI, "bundlePred") || flag(MI, "bundleSucc") || flag(MI, "debug") ||
+      flag(MI, "load") || flag(MI, "call") || flag(MI, "sideEffects") ||
+      flag(MI, "branch") || flag(MI, "convergent") ||
+      flag(MI, "mayRaiseFPException") || num(MI, "flags"))
+    return false;
+  const auto &Args = array(MI, "operands");
+  bool Store = N.op == "G_STORE";
+  if (Args.empty() || flag(MI, "store") != Store ||
+      flag(MI, "return") == Store || flag(MI, "terminator") == Store ||
+      flag(MI, "barrier") == Store || num(MI, "mmoCount") != unsigned(Store) ||
+      array(MI, "memory").size() != unsigned(Store))
+    return false;
+  for (unsigned K = 0; K < Args.size(); ++K) {
+    const auto &Op = obj(Args[K]);
+    bool Address = !Store && !K;
+    if (!Op.get("def") || flag(Op, "def") || flag(Op, "debug") ||
+        flag(Op, "internal") || flag(Op, "earlyClobber") || num(Op, "sub") ||
+        Op.get("tiedTo") || flag(Op, "implicit") != (!Store && K) ||
+        flag(Op, "undef") != Address || flag(Op, "readsReg") == Address ||
+        bool(Op.get("vreg")) != Store || bool(Op.get("phys")) == Store)
+      return false;
+  }
+  if (!Store)
+    return StringRef(str(obj(Args.front()), "phys")).starts_with("SGPR") &&
+           array(obj(Args.front()), "units").size() == 2;
+  const auto &Mem = obj(array(MI, "memory").front());
+  return num(MI, "opcode") == TargetOpcode::G_STORE && Args.size() == 2 &&
+         N.inputs.size() == 2 &&
+         num(Mem, "flags") == MachineMemOperand::MOStore &&
+         !num(Mem, "success") && !num(Mem, "failure") && flag(Mem, "precise") &&
+         Mem.getString("llt") && Mem.getBoolean("scalable") == false &&
+         field(Mem, "object") == nullptr;
+}
+
+Context observationPairs(const Graph &G, const Graph &H) {
+  auto Events = [](const Graph &Side) {
+    std::map<unsigned, Ids> Blocks;
+    for (unsigned I = 0; I < Side.nodes.size(); ++I)
+      if (Side.nodes[I].event || flag(Side.mi(I), "terminator"))
+        Blocks[Side.nodes[I].bb].push_back(I);
+    return Blocks;
+  };
+  auto Right = Events(H);
+  Context Result;
+  for (const auto &[BB, Left] : Events(G)) {
+    const auto &Other = Right[BB];
+    if (Left.size() != Other.size() ||
+        !std::equal(Left.begin(), Left.end(), Other.begin(),
+                    [&](unsigned I, unsigned J) {
+                      return G.nodes[I].shape == H.nodes[J].shape;
+                    }))
+      continue;
+    for (unsigned K = 0; K < Left.size(); ++K) {
+      unsigned I = Left[K], J = Other[K];
+      if (isObservation(G, I) && isObservation(H, J) &&
+          G.nodes[I].inputs.size() == H.nodes[J].inputs.size() &&
+          std::equal(
+              G.nodes[I].inputs.begin(), G.nodes[I].inputs.end(),
+              H.nodes[J].inputs.begin(), [](const Read &A, const Read &B) {
+                return A.operand == B.operand && A.location == B.location;
+              }))
+        Result.emplace(I, J);
+    }
+  }
+  return Result;
+}
+
 // Result indices must agree with LLVM definition ordinals. Physical writes
 // and partial definitions need a state interface of their own.
 static bool canCut(const Graph &G, unsigned I) {
@@ -26,13 +102,16 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
               "incompatible subtarget");
   }
   Plan p{std::move(pairs), {}, A(joints)};
+  const auto Observations =
+      p.pairs.empty() ? Context() : observationPairs(g, h);
   std::set<unsigned> taken;
   for (auto [i, j] : p.pairs) {
     require(i < g.nodes.size() && j < h.nodes.size() && taken.insert(j).second,
             "bad correspondence");
     auto &a = g.nodes[i], &b = h.nodes[j];
     require(a.shape == b.shape && a.inputs.size() == b.inputs.size() &&
-                !a.uncertain && !b.uncertain,
+                ((!a.uncertain && !b.uncertain) ||
+                 (Observations.count(i) && Observations.at(i) == j)),
             "context shape");
     for (unsigned k = 0; k < a.inputs.size(); k++) {
       auto &x = a.inputs[k], &y = b.inputs[k];
@@ -320,6 +399,10 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
             A{i, read.operand, read.def, read.slot, read.location});
       if (node.event || flag(graph.mi(i), "terminator") || node.uncertain) {
         events.push_back(A{i, node.bb, node.pos, node.op});
+        if (paired[base + i] && node.uncertain && !node.event)
+          obligations.push_back(
+              A{before ? "old" : "new", i, "undef-return-address", 0,
+                str(obj(array(graph.mi(i), "operands").front()), "phys")});
         if (node.event)
           obligations.push_back(
               A{before ? "old" : "new", i, "effect-state-and-order"});

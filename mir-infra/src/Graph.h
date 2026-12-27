@@ -24,6 +24,7 @@ struct Graph {
   const O &mi(unsigned i) const { return obj(array(facts, "mi")[i]); }
 };
 using Context = std::map<unsigned, unsigned>;
+Context observationPairs(const Graph &G, const Graph &H);
 struct Port {
   Read old, now;
   unsigned user, mate;

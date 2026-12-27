@@ -136,6 +136,10 @@ proof boundary.
   stop a slice. Explicit joints record cross-region interfaces. The builder
   uses IntEqClasses. Replay checks the supplied plan via connected components
   and a separate forward scan of use sites and live-outs in `src/Audit.cpp`.
+  Corresponding ordinary G_STORE instructions and AMDGPU returns with
+  an undef SGPR address can anchor consumer slots when the block's ordered
+  event and terminator shapes agree. They keep separate effect or address
+  obligations on each side. The raw graph retains its opaque nodes.
   An `unused` owner requires a removable SSA instruction with only explicit
   virtual register operands and no remaining non-debug users of any result.
   The checker verifies this closure against MRI, including unresolved uses.
@@ -388,7 +392,9 @@ python3 mir-infra/tests/census.py .build/native-proofs --historical "$CONTROL_MI
 
 The default census mode executes public pass capture and strict structural
 replay for the files named by the frozen importer selection. It inventories
-bindings without running Lean. The proof mode also checks the generated
+bindings without running Lean. Each of the 152 selected functions must
+have a binding, a region and a port, with no unassigned instructions or
+unresolved ports in the structural report. The proof mode also checks the generated
 claims and replays them. The selected functions are a historical importer
 coverage set. Their membership alone says nothing about provability.
 

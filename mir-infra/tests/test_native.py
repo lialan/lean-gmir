@@ -429,6 +429,71 @@ body: |
         reseal(path, events)
         run("mir", "info", path, ok=False)
 
+    def test_store_observations(self):
+        for name, functions, stores in (("shifts", ("combine_ashr2", "combine_shl"), [6, 4]),
+                                        ("regbank-and", ("replaceRegWith_requires_copy",), [5, 5])):
+            source = REAL / (name + ".run")
+            report = self.root / "report"
+            report.write_bytes(run("mir", "analyze", source))
+            run("mir-check", "check", source, report)
+            doc = json.loads(report.read_bytes())
+            rows = {p["fn"]: p["analysis"] for p in doc["pairs"]}
+            for fn in functions:
+                a = rows[fn]
+                self.assertFalse(a["gaps"])
+                self.assertIn(stores, a["context"])
+                self.assertEqual(len(a["regions"]), 1)
+                port, = a["ports"]
+                self.assertEqual((port["consumers"], port["operand"]), (stores, 0))
+                for side, store in zip(("old", "new"), stores):
+                    self.assertIn([side, store, "effect-state-and-order"], a["obligations"])
+                    self.assertIn([store, 0, store, "G_STORE"], a[side]["events"])
+            a["obligations"].remove(["old", stores[0], "effect-state-and-order"])
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+            run("mir-check", "check", source, report, ok=False)
+
+    def test_return_choice(self):
+        source = REAL / "shift-chain.run"
+        report = self.root / "report"
+        report.write_bytes(run("mir", "analyze", source))
+        run("mir-check", "check", source, report)
+        doc = json.loads(report.read_bytes())
+        a = next(p["analysis"] for p in doc["pairs"] if p["fn"] == "ushlsat_i55")
+        self.assertFalse(a["gaps"])
+        self.assertIn([12, 10], a["context"])
+        for side, index in (("old", 12), ("new", 10)):
+            self.assertIn([side, index, "undef-return-address", 0, "SGPR30_SGPR31"], a["obligations"])
+            self.assertEqual([d[4] for d in a[side]["dependencies"] if d[0] == index],
+                             ["VGPR0", "VGPR1"])
+        a["obligations"].pop()
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+        run("mir-check", "check", source, report, ok=False)
+
+    def test_store_address(self):
+        def store(ptr, mode=""):
+            return fixture(f"""%1:_(p0) = COPY $x2
+%2:_(p0) = COPY $x3
+G_STORE %0, %{ptr} :: ({mode}store (s32))
+%5:_(i32) = COPY %0
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2, $x3")
+
+        a = self.compare(store(1), store(2))
+        port, = a["ports"]
+        self.assertEqual((port["consumers"], port["operand"]), ([3, 3], 1))
+        self.assertEqual((port["old"], port["new"]), ([1, 0], [2, 0]))
+        volatile = self.capture("volatile", store(1, "volatile "))
+        report = self.root / "report"
+        for left in (self.root / "before", volatile):
+            report.write_bytes(run("mir", "compare", left, volatile))
+            run("mir-check", "check-compare", left, volatile, report)
+            doc = json.loads(report.read_bytes())
+            a = doc["pairs"][0]["analysis"]
+            self.assertIn(["new", 3, "unpaired-event"], a["gaps"])
+            a["context"].append([3, 3])
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+            error = self.diagnostic("mir-check", "check-compare", left, volatile, report)
+            self.assertEqual(error["reason"], "context shape")
+
     def test_effect_reorder(self):
         lines = ["%1:_(p0) = COPY $x2", "G_STORE %0, %1 :: (store (s32))",
                  "%5:_(i32) = G_LOAD %1 :: (load (s32))", "%6:_(i32) = COPY %0"]

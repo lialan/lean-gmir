@@ -67,3 +67,6 @@ sample P2483 RISCV/GlobalISel/irtranslator-inline-asm.ll legalizer -mtriple=risc
 sample bundle AMDGPU/finalizebundle.mir finalizebundle-test -mtriple=amdgpu12.00 -passes=finalizebundle-test
 sample overflow AMDGPU/GlobalISel/legalize-uaddo.mir legalizer -mtriple=amdgpu8.03-mesa-mesa3d -run-pass=legalizer
 sample mul-overflow AMDGPU/GlobalISel/legalize-umulo.mir legalizer -mtriple=amdgpu8.03-mesa-mesa3d -O0 -run-pass=legalizer
+sample shifts AMDGPU/GlobalISel/combine-shifts.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner
+sample shift-chain AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner
+sample regbank-and AMDGPU/GlobalISel/regbankcombiner-redundant-and.mir amdgpu-regbank-combiner -mtriple=amdgpu10.10-amd-mesa3d -run-pass=amdgpu-regbank-combiner

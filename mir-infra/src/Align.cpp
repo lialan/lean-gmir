@@ -78,6 +78,11 @@ V analyze(const Pair &p, const SearchOptions &options) {
       right[b[j]].push_back(j);
     std::set<unsigned> used;
     std::vector<std::pair<unsigned, unsigned>> queue;
+    for (auto [I, J] : observationPairs(old, now)) {
+      context.emplace(I, J);
+      used.insert(J);
+      queue.emplace_back(I, J);
+    }
     auto pair = [&](unsigned i, unsigned j) {
       if (context.count(i) || used.count(j) ||
           !compatible(old.nodes[i], now.nodes[j]))

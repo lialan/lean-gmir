@@ -34,6 +34,9 @@ for f in *.run; do
       ;;
   esac
 done
+"$fc" combine-shifts.mir <shifts.on
+"$fc" combine-shift-imm-chain-illegal-types.mir <shift-chain.on
+"$fc" regbankcombiner-redundant-and.mir <regbank-and.on
 "$fc" legalize-uaddo.mir <overflow.on
 "$fc" legalize-umulo.mir --check-prefix=GFX8 <mul-overflow.on
 "$fc" finalizebundle.mir <bundle.on
