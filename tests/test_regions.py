@@ -531,6 +531,87 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(task))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_unused_tuple_input(self):
+        live = "liveins: $vgpr0, $vgpr2_vgpr3"
+        code = ["%0:_(i32) = COPY $vgpr0", "$vgpr1 = COPY %0(i32)"]
+        before = [live, "%1:_(i64) = COPY $vgpr2_vgpr3", *code]
+        after = [live, *code]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            old, new = root / "old.mir", root / "new.mir"
+            old.write_text(fx.module({"unused": before, "missing": before}))
+            new.write_text(fx.module({"unused": after, "missing": code}))
+            trial = gmir("diff", old, new, "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 0, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(rows["missing"]["status"], "UNSUPPORTED")
+            row = rows["unused"]
+            self.assertEqual(row["forwardStatus"], "PROVED", row)
+            self.assertEqual(row["reverse"]["status"], "PROVED")
+            self.assertEqual(row["scope"], "Function")
+            self.assertTrue(row["structural"]["gaps"])
+            task = json.loads((out / f"binding-{row['index']}.json").read_text())
+            self.assertEqual(task["entry"], [["VGPR0", 0], ["VGPR2_VGPR3", 1]])
+            self.assertEqual(task["dag"]["inputs"], [32, 64])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+
+    def test_vector_division_endings(self):
+        ty = "<2 x i32>"
+
+        def body(op, high, result=4):
+            return [f"%0:_({ty}) = COPY $vgpr0_vgpr1",
+                    "%1:_(i32) = G_CONSTANT i32 1", f"%2:_(i32) = G_CONSTANT i32 {high}",
+                    f"%3:_({ty}) = G_BUILD_VECTOR %1(i32), %2(i32)",
+                    f"%6:_({ty}) = {op} %0, %3",
+                    f"%4:_(i32), %5:_(i32) = G_UNMERGE_VALUES %6({ty})",
+                    f"$vgpr2 = COPY %{result}(i32)"]
+
+        pairs = {
+            "second_zero": (body("G_UDIV", 1), body("G_UDIV", 0)),
+            "second_overflow": (body("G_SREM", 1), body("G_SREM", -1)),
+            "second_poison": (body("G_UDIV", 2), body("exact G_UDIV", 2)),
+            "observe_high": (body("G_UDIV", 1, 5), body("G_UDIV", 2, 5)),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--strict-ci",
+                         "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(pairs))
+            for name, row in rows.items():
+                for side in (row, row["reverse"]):
+                    self.assertEqual(side["scope"], "Function")
+                    self.assertEqual(side["theorem"], "programVerified")
+                self.assertEqual(row["forwardStatus"], "PROVED" if name == "second_poison" else "REFUTED", row)
+                self.assertEqual(row["reverse"]["status"], "REFUTED" if name == "observe_high" else "PROVED", row)
+            for name in ("second_zero", "second_overflow"):
+                self.assertEqual(rows[name]["ends"], {"old": "returns", "new": "undefined"})
+            self.assertEqual(rows["second_overflow"]["witness"][0][1], 1 << 31)
+            high = rows["observe_high"]
+            self.assertEqual(high["ends"], {"old": "returns", "new": "returns"})
+            path = out / f"binding-{high['index']}.json"
+            binding = json.loads(path.read_text())
+            for side in binding["sourceMap"]:
+                split, = [record for record in side if len(record) == 5]
+                self.assertEqual(split[2][0], "unobserved")
+                self.assertEqual(split[4][0], "n")
+                self.assertEqual(split[4][2], 0)
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            split[4][2] = 1
+            path.write_text(json.dumps(binding, sort_keys=True, separators=(",", ":")) + "\n")
+            rejected = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn(f"mismatched {path.name}", rejected.stderr)
+
     def test_fixed_vector_lanes(self):
         reg = "$vgpr0_vgpr1"
         ty = "<2 x i32>"

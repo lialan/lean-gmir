@@ -89,6 +89,12 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       for (unsigned slot = 0; slot < 2; slot++) {
         unsigned dst = insts.size();
         reg.emplace(num(obj(ops[slot]), "vreg"), dst);
+        if (Shapes.at(src).Count == 2) {
+          insts.push_back(
+              A{i, width.at(src), dst, "COPY",
+                A{V(A{"read", width.at(src), reg.at(src) + slot})}});
+          continue;
+        }
         insts.push_back(A{i, width.at(num(obj(ops[slot]), "vreg")), dst,
                           "G_UNMERGE_VALUES",
                           A{V(A{"read", width.at(src), reg.at(src)})}, slot});

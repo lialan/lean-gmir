@@ -4,6 +4,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/IR/IntrinsicsAMDGPU.h"
+#include <array>
 #include <optional>
 namespace mir {
 // LLT is printed by LLVM in the capture. Preserve the view in both the
@@ -128,6 +129,7 @@ struct Scalar {
     return Roots;
   }
   std::map<std::string, unsigned> ports;
+  std::map<std::string, std::array<std::optional<unsigned>, 2>> EntryReads;
   std::string error;
   std::optional<unsigned> CurrentMI;
   bool fail(StringRef reason) {
@@ -169,24 +171,21 @@ struct Scalar {
       // Preserve the actual COPY read, and reject any inconsistent view.
       std::map<std::string, std::string> views;
       live.clear();
-      for (unsigned i = 0; i < g.nodes.size(); ++i) {
-        CurrentMI = i;
-        auto &ops = array(g.mi(i), "operands");
-        if (g.nodes[i].op != "COPY" || ops.size() != 2 ||
-            !obj(ops[1]).get("phys"))
-          continue;
-        auto name = str(obj(ops[1]), "phys");
-        auto pieces = units(name);
+      // Keep a tuple intact on both sides even when the last read is
+      // removed on one side. All units must still be declared live there.
+      for (const auto &[Name, Sites] : EntryReads) {
+        CurrentMI = Sites[old];
+        auto pieces = units(Name);
         if (pieces.empty())
           return fail("unmodeled GPU register");
         for (auto &part : pieces) {
           if (!lanes.count(part))
             return fail("unbound GPU register");
-          auto [it, ok] = views.emplace(part, name);
-          if (!ok && it->second != name)
+          auto [it, ok] = views.emplace(part, Name);
+          if (!ok && it->second != Name)
             return fail("overlapping GPU views");
         }
-        live.insert(name);
+        live.insert(Name);
       }
       CurrentMI.reset();
       for (auto &part : lanes)
@@ -234,8 +233,7 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || Wave || Group || choice || FinalStore ||
-            (memory && !Reads) || Division)
+        if (!gpu || Wave || Group || choice || FinalStore || (memory && !Reads))
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -673,6 +671,19 @@ struct Scalar {
                                     A{values.at(Index), Literal(32, K)});
           ref = appendScalar(nodes, "G_SELECT", A{w}, A{Match, Lanes[K], ref});
         }
+      } else if (split && a.size() == 3 && x.get("vreg") &&
+                 obj(a[2]).get("vreg") &&
+                 Shapes.at(num(obj(a[2]), "vreg")).Count == 2) {
+        // Vector unmerge exposes each lane directly, including its poison.
+        // Packing first would make either poison lane affect both results.
+        unsigned High = num(x, "vreg"), Src = num(obj(a[2]), "vreg");
+        if (Count != 1 || Shapes.at(High).Count != 1 || width[High] != w ||
+            width[Src] != w || High == d || values.count(High) ||
+            !values.count(Src))
+          return fail("vector unmerge shape");
+        const auto &Lanes = arr(arr(values.at(Src))[1]);
+        ref = Lanes[0];
+        values.emplace(High, Lanes[1]);
       } else if (split || merge) {
         if (a.size() != 3 || !x.get("vreg") || !obj(a[2]).get("vreg"))
           return fail("word operands");
@@ -803,11 +814,14 @@ struct Scalar {
           op = "G_ZEXT";
           args = A{std::move(Bit)};
         }
-        if (Div)
-          recordDivision(old, n.op, w, args);
         A Lanes;
-        for (auto &Args : Arguments)
+        for (auto &Args : Arguments) {
+          // One trapping lane invalidates the entire execution, even if
+          // its quotient is unused or only another lane is returned.
+          if (Div)
+            recordDivision(old, n.op, w, Args);
           Lanes.push_back(copy ? Args[0] : appendScalar(nodes, op, A{w}, Args));
+        }
         ref = Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
       }
       values.emplace(d, ref);
@@ -911,8 +925,15 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
         s.memory |= n.op == "G_STORE";
       }
   for (auto *G : {&old, &now})
-    for (auto &N : G->nodes)
+    for (unsigned I = 0; I < G->nodes.size(); ++I) {
+      const auto &N = G->nodes[I];
       s.Division |= isDivision(N.op);
+      if (gpu && N.op == "COPY") {
+        const auto &Ops = array(G->mi(I), "operands");
+        if (Ops.size() == 2 && obj(Ops[1]).get("phys"))
+          s.EntryReads[str(obj(Ops[1]), "phys")][G == &old] = I;
+      }
+    }
   auto EndsWithStore = [](const Graph &G) {
     return G.nodes.size() >= 2 && G.nodes[G.nodes.size() - 2].op == "G_STORE" &&
            (G.nodes.back().op == "SI_RETURN" ||
@@ -962,11 +983,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
         return gap("incomplete coverage");
       }
       auto &G = (*Item)[0] == "old" ? old : now;
-      auto &Op = G.nodes[integer((*Item)[1])].op;
+      unsigned Index = integer((*Item)[1]);
+      auto &Op = G.nodes[Index].op;
+      // An unused entry copy still participates in the complete program.
+      // Both sides must bind the same physical inputs, even if one no
+      // longer copies a live-in into a virtual register.
+      const auto &Ops = array(G.mi(Index), "operands");
+      bool EntryCopy = Op == "COPY" && Ops.size() == 2 &&
+                       obj(Ops[0]).get("vreg") && obj(Ops[1]).get("phys");
       if (!(((*Item)[2] == "unpaired-event" &&
              (isDivision(Op) || (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
-            ((*Item)[2] == "unresolved" && isAssertion(Op)))) {
-        Locate(G, integer((*Item)[1]));
+            ((*Item)[2] == "unresolved" && (isAssertion(Op) || EntryCopy)))) {
+        Locate(G, Index);
         Location["gap"] = (*Item)[2];
         Location["gaps"] = A(array(analysis, "gaps"));
         return gap("incomplete coverage");
@@ -1078,31 +1106,25 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     return budget("rule interface limit");
   if (referencedInputs(obj(dag)).size() > 4)
     return budget("poison case split limit");
-  for (auto &side : s.origins)
-    for (auto &record : *side.getAsArray()) {
-      auto &ref = (*record.getAsArray())[2];
-      if (ref.getAsArray() && arr(ref)[0] == "lanes") {
-        for (auto &Lane : *(*ref.getAsArray())[1].getAsArray()) {
-          if (arr(Lane)[0] != "n")
-            continue;
-          auto It = encoder.seen.find(integer(arr(Lane)[1]));
-          Lane = It == encoder.seen.end()
-                     ? V(A{"unobserved", arr(record)[0], 0})
-                     : V(A{"n", arr(It->second)[1], arr(Lane)[2]});
-        }
-      } else if (ref.getAsArray() && arr(ref)[0] == "n") {
-        auto id = integer(arr(ref)[1]);
-        if (!encoder.seen.count(id)) {
-          // A dead result can still trap. Keep the instruction in the
-          // program and its execution condition in the guarded rule.
-          ref = A{"unobserved", arr(record)[0], 0};
-          if (arr(record).size() == 5)
-            (*record.getAsArray())[4] = A{"unobserved", arr(record)[0], 1};
-          continue;
-        }
-        ref = A{"n", arr(encoder.seen.at(id))[1], arr(ref)[2]};
-        if (arr(record).size() == 5)
-          (*record.getAsArray())[4] = A{"n", arr(ref)[1], 1};
+  // Result slots can refer to unrelated nodes after a vector unmerge.
+  for (auto &Side : s.origins)
+    for (auto &Record : *Side.getAsArray()) {
+      auto &Row = *Record.getAsArray();
+      auto Remap = [&](V &Ref, unsigned Slot) {
+        if (!Ref.getAsArray() || arr(Ref)[0] != "n")
+          return;
+        auto It = encoder.seen.find(integer(arr(Ref)[1]));
+        Ref = It == encoder.seen.end()
+                  ? V(A{"unobserved", Row[0], Slot})
+                  : V(A{"n", arr(It->second)[1], arr(Ref)[2]});
+      };
+      if (Row[2].getAsArray() && arr(Row[2])[0] == "lanes") {
+        for (auto &Lane : *(*Row[2].getAsArray())[1].getAsArray())
+          Remap(Lane, 0);
+      } else {
+        Remap(Row[2], 0);
+        if (Row.size() == 5)
+          Remap(Row[4], 1);
       }
     }
   A programs{program(old, s.ports, left), program(now, s.ports, right)};

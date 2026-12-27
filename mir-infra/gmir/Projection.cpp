@@ -110,7 +110,8 @@ static A project(const Graph &old, const Graph &now, const O &plan,
       unsigned width =
           arr(src)[0] == "in"
               ? integer(arr(src)[2])
-              : integer(arr(arr(nodes[integer(arr(src)[1])])[1])[slot]);
+              : integer(arr(
+                    arr(nodes[integer(arr(src)[1])])[1])[integer(arr(src)[2])]);
       auto [it, fresh] = ports.emplace(Site{key, slot}, inputs.size());
       if (fresh)
         inputs.push_back(width);
