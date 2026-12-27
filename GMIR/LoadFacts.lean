@@ -209,6 +209,15 @@ theorem Fact.Bits.range {f : Fact} {src : Nat → Bool} {w : Nat} {b : BitVec w}
       rw [t] at p; cases p
     | one | src | any => rfl
 
+theorem Fact.Of.range {f : Fact} {s : Regs} {w : Nat} {x : BitVec w} (h : f.Of s (.val x)) :
+    f.low w ≤ x.toNat ∧ x.toNat ≤ f.high w := by
+  unfold Fact.Of at h
+  split at h
+  · cases h
+  · obtain ⟨_, e, bits⟩ := h
+    cases e
+    exact bits.range
+
 /-! ## Operations -/
 
 /-- The root of an operation on two values. A second root has no rule. -/
@@ -399,31 +408,13 @@ theorem rangePick_sound {w : Nat} {op : Op} {a b : BitVec w} {la ha lb hb : Nat}
     op.eval (.val a) (.val b) = .val (if r then a else b) := by
   obtain ⟨h1, h2⟩ := h
   obtain ⟨g1, g2⟩ := g
-  cases op <;> simp only [rangePick] at e <;> first
-    | (split at e
-       · cases e
-         simp only [Op.eval, strict, BitVec.ult, ite_true]
-         congr 1
-         split
-         · rename_i c
-           have c := of_decide_eq_true c
-           first | rfl | exact BitVec.eq_of_toNat_eq (by omega)
-         · rename_i c
-           have c := of_decide_eq_false (Bool.eq_false_iff.2 c)
-           first | rfl | exact BitVec.eq_of_toNat_eq (by omega)
-       · split at e
-         · cases e
-           simp only [Op.eval, strict, BitVec.ult, Bool.false_eq_true, ite_false]
-           congr 1
-           split
-           · rename_i c
-             have c := of_decide_eq_true c
-             first | rfl | exact BitVec.eq_of_toNat_eq (by omega)
-           · rename_i c
-             have c := of_decide_eq_false (Bool.eq_false_iff.2 c)
-             first | rfl | exact BitVec.eq_of_toNat_eq (by omega)
-         · cases e)
-    | cases e
+  cases op <;> simp only [rangePick] at e <;> try cases e
+  all_goals
+    split at e <;> (try split at e) <;> cases e
+  all_goals
+    simp [Op.eval, strict, BitVec.ult]
+    intro _
+    exact BitVec.eq_of_toNat_eq (by omega)
 
 /-- The fact of an operation. `look` gives the facts of the registers. `none` says that no rule applies. -/
 def Expr.fact (look : Nat → Nat → Option Fact) : {w : Nat} → Expr w → Option Fact
@@ -537,16 +528,6 @@ theorem Expr.fact_sound {look : Nat → Nat → Option Fact} {s t : Regs}
             | true => exact hx i hi
             | false => exact hy i hi)
         -- The ranges hold for the values of this execution, or one value is poison.
-        have low : ∀ {q : Fact} {x : BitVec w}, q.Of s (.val x) → q.low w ≤ x.toNat ∧ x.toNat ≤ q.high w := by
-          intro q x hq
-          unfold Fact.Of at hq
-          cases c : q.source s with
-          | none => rw [c] at hq; cases hq
-          | some src =>
-            rw [c] at hq
-            obtain ⟨y, e, hy⟩ := hq
-            cases e
-            exact hy.range
         cases xa : a.eval t.env with
         | poison => rw [xa] at z; cases op <;> exact z
         | val x =>
@@ -555,7 +536,7 @@ theorem Expr.fact_sound {look : Nat → Nat → Option Fact} {s t : Regs}
           | val y =>
             rw [xa] at ha z
             rw [xb] at hb z
-            rw [rangePick_sound (low ha) (low hb) pick]
+            rw [rangePick_sound ha.range hb.range pick]
             exact z
     · cases h
   | _, .cmp (n := v) p a b, f, h => by
@@ -573,16 +554,6 @@ theorem Expr.fact_sound {look : Nat → Nat → Option Fact} {s t : Regs}
           have : i = 0 := by omega
           subst this
           cases ans <;> simp [Bit.Is])
-      have low : ∀ {q : Fact} {x : BitVec v}, q.Of s (.val x) → q.low v ≤ x.toNat ∧ x.toNat ≤ q.high v := by
-        intro q x hq
-        unfold Fact.Of at hq
-        cases c : q.source s with
-        | none => rw [c] at hq; cases hq
-        | some src =>
-          rw [c] at hq
-          obtain ⟨y, e, hy⟩ := hq
-          cases e
-          exact hy.range
       simp only [Expr.eval]
       cases xa : a.eval t.env with
       | poison => rw [xa] at z; exact z
@@ -592,7 +563,7 @@ theorem Expr.fact_sound {look : Nat → Nat → Option Fact} {s t : Regs}
         | val y =>
           rw [xa] at ha z
           rw [xb] at hb z
-          rw [rangeAnswer_sound (low ha) (low hb) eq]
+          rw [rangeAnswer_sound ha.range hb.range eq]
           exact z
     · cases h
   | w, .shl (m := v) a b, f, h => by

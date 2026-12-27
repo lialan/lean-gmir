@@ -107,36 +107,26 @@ theorem refines_val_poison (a : BitVec w) : Refines (.val a) .poison = False := 
 /-- D14: an extraction of an inserted field gives the field. -/
 theorem extract_insert (i : Nat) (x : Value w) (y : Value v) (h : i + v ≤ w) :
     Refines (extractBits (v := v) i (insertBits i x y)) y := by
-  cases x with
-  | poison => simp [insertBits_left, extractBits_poison, Refines]
-  | val a =>
-    cases y with
-    | poison => simp [insertBits_right, extractBits_poison, Refines]
-    | val b =>
-      simp only [insertBits_val, extractBits_val, Refines]
-      apply BitVec.eq_of_getLsbD_eq
-      intro k hk
-      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, getLsbD_insertWord]
-      have h1 : i ≤ i + k ∧ i + k < i + v := by omega
-      have h2 : i + k < w := by omega
-      simp [hk, h1, h2]
+  cases x <;> cases y <;> simp only [insertBits_left, insertBits_right, extractBits_poison,
+    refines_poison, insertBits_val, extractBits_val, refines_val]
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, getLsbD_insertWord]
+  have h1 : i ≤ i + k ∧ i + k < i + v := by omega
+  have h2 : i + k < w := by omega
+  simp [hk, h1, h2]
 
 /-- D15: an extraction of bits outside the inserted field reads the old value. -/
 theorem extract_insert_outside (i j : Nat) (x : Value w) (y : Value v)
     (h : j + u ≤ i ∨ i + v ≤ j) :
     Refines (extractBits (v := u) j (insertBits i x y)) (extractBits (v := u) j x) := by
-  cases x with
-  | poison => simp [insertBits_left, extractBits_poison, Refines]
-  | val a =>
-    cases y with
-    | poison => simp [insertBits_right, extractBits_poison, Refines]
-    | val b =>
-      simp only [insertBits_val, extractBits_val, Refines]
-      apply BitVec.eq_of_getLsbD_eq
-      intro k hk
-      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, getLsbD_insertWord]
-      have h1 : ¬ (i ≤ j + k ∧ j + k < i + v) := by omega
-      simp [h1]
+  cases x <;> cases y <;> simp only [insertBits_left, insertBits_right, extractBits_poison,
+    refines_poison, insertBits_val, extractBits_val, refines_val]
+  apply BitVec.eq_of_getLsbD_eq
+  intro k hk
+  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, getLsbD_insertWord]
+  have h1 : ¬ (i ≤ j + k ∧ j + k < i + v) := by omega
+  simp [h1]
 
 /-- D11: the parts of an unmerge, merged again, give the value. -/
 theorem merge_parts (a : Expr (2 * w)) (e : Env) :
