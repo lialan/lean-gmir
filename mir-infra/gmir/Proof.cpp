@@ -11,6 +11,7 @@ static constexpr StringLiteral ScalarProof =
 static bool wordProof(raw_ostream &s, const O &dag) {
   std::set<std::pair<unsigned, std::string>> masks;
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
+  bool UnsignedMin = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -27,6 +28,7 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   };
   for (auto &node : array(dag, "nodes")) {
     auto &n = arr(node);
+    UnsignedMin |= n[0] == "G_UMIN";
     Bitwise |= n[0] == "G_AND" || n[0] == "G_OR" || n[0] == "G_XOR";
     ShiftLeft |= n[0] == "G_SHL";
     merge |= n[0] == "G_MERGE_VALUES";
@@ -42,6 +44,22 @@ static bool wordProof(raw_ostream &s, const O &dag) {
       return false;
     // Preserve the scalar proofs before splitting a remaining mask equality.
     s << "  all_goals try\n    " << ScalarProof << "\n    done\n";
+  }
+  if (UnsignedMin && Bitwise) {
+    // A low mask is reduction modulo a power of two. Keep both orders
+    // of the unsigned comparison so Lean can check the boundary case.
+    s << R"(  all_goals try
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_and, apply_ite BitVec.toNat, BitVec.ult, BitVec.reduceToNat]
+    simp only [decide_eq_true_eq, Nat.and_two_pow_sub_one_eq_mod)";
+    std::set<uint64_t> Seen;
+    for (auto &[Width, Bits] : masks) {
+      APInt Mask(Width, Bits, 16);
+      if (Mask.isMask() && Seen.insert(Mask.getZExtValue()).second)
+        s << ", show " << Mask.getZExtValue() << " = 2^" << Mask.popcount()
+          << " - 1 by decide";
+    }
+    s << "]\n    split <;> (try split) <;> omega\n    done\n";
   }
   if (extract)
     s << "  all_goals simp [bitField]\n";
@@ -138,6 +156,21 @@ static void divisionProof(raw_ostream &S, const O &Dag) {
   }
   S << "  all_goals divisionFold\n";
 }
+// Keep every declared input in the entry relation and witness. Only inputs
+// reached from the canonical roots need a poison split in the value proof.
+std::set<unsigned> referencedInputs(const O &Dag) {
+  std::set<unsigned> IDs;
+  auto Collect = [&](const A &Refs) {
+    for (auto &Ref : Refs)
+      if (arr(Ref)[0] == "in")
+        IDs.insert(integer(arr(Ref)[1]));
+  };
+  for (auto &Node : array(Dag, "nodes"))
+    Collect(arr(arr(Node)[2]));
+  for (auto &Pair : array(Dag, "outputs"))
+    Collect(arr(Pair));
+  return IDs;
+}
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
   bool Saturating = false, Modular = false, Division = false;
@@ -175,7 +208,7 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (array(dag, "outputs").size() > 1)
     s << "  all_goals try exact Refines.refl _\n";
   s << "  all_goals ";
-  for (unsigned i = 0; i < inputs.size(); ++i)
+  for (unsigned i : referencedInputs(dag))
     s << "cases h" << i << " : e.read " << integer(inputs[i]) << " " << i
       << " <;> ";
   if (Division) {

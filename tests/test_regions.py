@@ -375,6 +375,28 @@ class NativeBatch(unittest.TestCase):
                 pairs["median_" + order + target] = fx.block(code, "%r", 1), fx.block(med, "%r", 1), status
         self.check_scalar_pairs(pairs)
 
+    def test_umin_masks_and_entry(self):
+        def body(bound, swap, masked):
+            args = f"#{bound}, %x" if swap else f"%x, #{bound}"
+            code = ["%ptr:_(p1) = COPY $vgpr0_vgpr1", "%x = COPY $vgpr2",
+                    f"%min = G_UMIN {args}"]
+            if masked:
+                code.append("%result = G_AND %min, #63")
+            code += ["$vgpr0 = COPY " + ("%result" if masked else "%min") + "(i32)",
+                     "SI_RETURN implicit $vgpr0"]
+            return ["bb.0:", "liveins: $vgpr3, $vgpr4, $vgpr5", *fx.number(code)]
+
+        pairs = {}
+        for bound, status in ((63, "PROVED"), (64, "REFUTED")):
+            for swap in (False, True):
+                pairs[f"umin_{bound}_{swap}"] = (body(bound, swap, True),
+                                                 body(bound, False, False), status)
+        rows = self.check_scalar_pairs(pairs)
+        for swap in (False, True):
+            inputs, outputs = rows[f"umin_64_{swap}"]["witness"]
+            self.assertEqual(len(inputs), 5)
+            self.assertEqual(outputs, [[0, 64]])
+
     def test_word_masks(self):
         pairs = {}
         for distance in (3, 17):

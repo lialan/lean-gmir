@@ -30,7 +30,8 @@ namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
-  bool gpu = false, epilog = false, choice = false, memory = false;
+  bool gpu = false, choice = false, memory = false;
+  StringRef ReturnOp;
   // A tuple is one atomic value only when no other view of any of
   // its lanes is read. The code never equates partial and whole aliases.
   static std::set<std::string> units(StringRef name) {
@@ -187,8 +188,9 @@ struct Scalar {
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
-      if (memory && l == "p1" && field(o, "class") == V(nullptr) &&
-          field(o, "bank") == V(nullptr)) {
+      if (gpu && !choice && l == "p1" &&
+          StringRef(str(f, "layout")).contains("-p1:64:") &&
+          field(o, "class") == V(nullptr) && field(o, "bank") == V(nullptr)) {
         auto r = num(o, "vreg");
         pointers.insert(r);
         Shapes[r] = {1, 64};
@@ -248,7 +250,7 @@ struct Scalar {
       auto &a = array(mi, "operands");
       bool split = n.op == "G_UNMERGE_VALUES", merge = n.op == "G_MERGE_VALUES";
       bool end = gpu && n.op == "S_ENDPGM";
-      bool last = (!gpu || end || epilog) && i + 1 == g.nodes.size();
+      bool last = (!ReturnOp.empty() || end) && i + 1 == g.nodes.size();
       auto op = scalarOp(g, i);
       bool pick = choice && n.op == "G_IMPLICIT_DEF";
       bool Site =
@@ -270,6 +272,12 @@ struct Scalar {
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
         if (o.get("def")) {
+          // A dead pointer COPY still reads the full physical input. No
+          // integer operation or return may consume that pointer as bits.
+          if (!memory && o.get("vreg") && pointers.count(num(o, "vreg")) &&
+              (j != 0 || n.op != "COPY" || a.size() != 2 ||
+               !obj(a[1]).get("phys") || !pairReg(str(obj(a[1]), "phys"))))
+            return fail("unsupported pointer use");
           if (flag(o, "def") !=
                   ((j == 0 || (split && j == 1)) && !last && !store) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
@@ -360,8 +368,7 @@ struct Scalar {
         continue;
       }
       if (last) {
-        if (n.op != (epilog ? "SI_RETURN_TO_EPILOG" : "RET_ReallyLR") ||
-            a.size() != writes.size() || writes.empty())
+        if (n.op != ReturnOp || a.size() != writes.size() || writes.empty())
           return fail("exit arity");
         for (unsigned j = 0; j < a.size(); j++)
           if (!obj(a[j]).get("phys") || field(obj(a[j]), "phys") != writes[j])
@@ -662,9 +669,6 @@ V bindGMIR(const Pair &p, const O &analysis) {
   bool gpu = (StringRef(str(f, "triple")).starts_with("amdgcn-") ||
               StringRef(str(f, "triple")).starts_with("amdgpu")) &&
              StringRef(str(f, "cpu")).starts_with("gfx");
-  bool epilog =
-      gpu && !array(f, "mi").empty() &&
-      str(obj(array(f, "mi").back()), "mnemonic") == "SI_RETURN_TO_EPILOG";
   if ((!gpu && !StringRef(str(f, "triple")).starts_with("aarch64")) ||
       props(f) != props(h))
     return gap("profile");
@@ -713,7 +717,17 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return gap("incomplete coverage");
     }
   s.gpu = gpu;
-  s.epilog = epilog;
+  if (!gpu)
+    s.ReturnOp = "RET_ReallyLR";
+  else if (!old.nodes.empty() &&
+           (old.nodes.back().op == "SI_RETURN_TO_EPILOG" ||
+            old.nodes.back().op == "SI_RETURN"))
+    s.ReturnOp = old.nodes.back().op;
+  if (gpu && !old.nodes.empty() && !now.nodes.empty() &&
+      (flag(old.mi(old.nodes.size() - 1), "return") ||
+       flag(now.mi(now.nodes.size() - 1), "return")) &&
+      old.nodes.back().op != now.nodes.back().op)
+    return gap("different return instruction");
   A x, y;
   std::string left, right;
   if (!s.project(old, true, x, left) || !s.project(now, false, y, right))
@@ -762,9 +776,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
   if (s.Division && (array(obj(dag), "nodes").size() > 64 ||
                      array(obj(Reverse), "nodes").size() > 64))
     return budget("division DAG limit");
-  if (inputs.size() > 4)
-    return budget(inputs.size() > 16 ? "rule input limit"
-                                     : "poison case split limit");
+  if (inputs.size() > 16 || roots.size() > 64)
+    return budget("rule interface limit");
+  if (referencedInputs(obj(dag)).size() > 4)
+    return budget("poison case split limit");
   for (auto &side : s.origins)
     for (auto &record : *side.getAsArray()) {
       auto &ref = (*record.getAsArray())[2];
@@ -816,9 +831,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
   }
   O Result{{"kind", "Rule"},
            {"profile", s.Vector ? "amdgpu-fixed-vector/v1"
-                       : epilog ? "amdgpu-scalar-epilog/v2"
-                       : gpu    ? "amdgpu-scalar/v2"
-                                : "aarch64-scalar-ssa/v1"},
+                       : s.ReturnOp == "SI_RETURN_TO_EPILOG"
+                           ? "amdgpu-scalar-epilog/v2"
+                       : gpu ? "amdgpu-scalar/v2"
+                             : "aarch64-scalar-ssa/v1"},
            {"direction", "new_refines_old"},
            {"entry", std::move(inputs)},
            {"exit", left},
