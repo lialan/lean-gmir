@@ -651,6 +651,19 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(len(inputs), 5)
             self.assertEqual(outputs, [[0, 64]])
 
+    def test_signed_word_shift(self):
+        start = ["%0:_(i64) = COPY $vgpr0_vgpr1"]
+        end = ["%7:_(i64) = G_SEXT_INREG %6, 32", "$vgpr2_vgpr3 = COPY %7(i64)"]
+        wide = [*start, "%1:_(i32) = G_CONSTANT i32 45", "%6:_(i64) = G_ASHR %0, %1(i32)", *end]
+
+        def split(amount):
+            return [*start, "%1:_(i32), %2:_(i32) = G_UNMERGE_VALUES %0(i64)",
+                    f"%3:_(i32) = G_CONSTANT i32 {amount}", "%4:_(i32) = G_ASHR %2, %3(i32)",
+                    "%5:_(i32) = G_CONSTANT i32 0", "%6:_(i64) = G_MERGE_VALUES %4(i32), %5(i32)", *end]
+
+        self.check_scalar_pairs({"upper_word": (wide, split(13), "PROVED"),
+                                 "wrong_distance": (wide, split(14), "REFUTED")})
+
     def test_word_masks(self):
         pairs = {}
         for distance in (3, 17):

@@ -11,7 +11,7 @@ static constexpr StringLiteral ScalarProof =
 static bool wordProof(raw_ostream &s, const O &dag) {
   std::set<std::pair<unsigned, std::string>> masks;
   bool merge = false, extract = false, Bitwise = false, ShiftLeft = false;
-  bool UnsignedMin = false;
+  bool UnsignedMin = false, ArithmeticShift = false;
   auto collect = [&](const A &args) {
     for (auto &arg : args) {
       auto &a = arr(arg);
@@ -30,6 +30,7 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     auto &n = arr(node);
     UnsignedMin |= n[0] == "G_UMIN";
     Bitwise |= n[0] == "G_AND" || n[0] == "G_OR" || n[0] == "G_XOR";
+    ArithmeticShift |= n[0] == "G_ASHR";
     ShiftLeft |= n[0] == "G_SHL";
     merge |= n[0] == "G_MERGE_VALUES";
     extract |= n[0] == "G_UBFX" || n[0] == "G_SBFX";
@@ -83,7 +84,7 @@ static bool wordProof(raw_ostream &s, const O &dag) {
       s << "BitVec.allOnes " << end;
     s << ").setWidth " << w << " by decide,\n      ";
   }
-  if (extract)
+  if (extract || ArithmeticShift)
     s << "BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend, "
          "BitVec.msb_eq_getLsbD_last, ";
   s << R"(BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
@@ -95,7 +96,7 @@ static bool wordProof(raw_ostream &s, const O &dag) {
     s << "    grind\n";
     return true;
   }
-  if (ShiftLeft)
+  if (ShiftLeft || ArithmeticShift)
     s << "    try grind\n  all_goals\n";
   s << R"(    by_cases low : i < 32
     · simp [hi, low, show ¬32 ≤ i by omega, show 32+i < 64 by omega, show ¬32+i < 32 by omega)";
