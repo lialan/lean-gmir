@@ -1,5 +1,6 @@
 #include "Infra.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SHA256.h"
@@ -97,9 +98,32 @@ static V side(const O &o) {
   const auto &Facts = object(s, "facts");
   auto Version = str(Facts, "format");
   require(str(s, "format") == "Side/v1" && (Version == "MachineSnapshot/v1" ||
-                                            Version == "MachineSnapshot/v2"),
+                                            Version == "MachineSnapshot/v2" ||
+                                            Version == "MachineSnapshot/v3"),
           "snapshot version");
-  if (Version == "MachineSnapshot/v2")
+  if (Version == "MachineSnapshot/v3") {
+    const auto &Target = field(Facts, "amdgpu");
+    if (Target != V(nullptr)) {
+      const auto &GPU = obj(Target);
+      num(GPU, "waveSize");
+      num(GPU, "ldsSize");
+      num(GPU, "ldsLimit");
+      str(GPU, "dynamicAlign");
+      for (const auto *Key : {"localGlobals", "ldsAttribute", "immediateSize"})
+        flag(GPU, Key);
+    }
+    for (const auto &MI : array(Facts, "mi"))
+      for (const auto &Arg : array(obj(MI), "operands")) {
+        const auto &Op = obj(Arg);
+        if (num(Op, "kind") == MachineOperand::MO_IntrinsicID)
+          require(num(Op, "intrinsicID") && !str(Op, "intrinsic").empty(),
+                  "intrinsic identity");
+        else
+          require(!Op.get("intrinsicID") && !Op.get("intrinsic"),
+                  "unexpected intrinsic identity");
+      }
+  }
+  if (Version != "MachineSnapshot/v1")
     for (auto &MI : array(Facts, "mi"))
       for (auto &Mem : array(obj(MI), "memory")) {
         const auto &Type = field(obj(Mem), "llt");

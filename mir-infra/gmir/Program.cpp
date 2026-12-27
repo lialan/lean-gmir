@@ -175,6 +175,25 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       }
       continue;
     }
+    if (g.nodes[i].op == "G_INTRINSIC") {
+      require(obj(ops[1]).getString("intrinsic") ==
+                  "llvm.amdgcn.groupstaticsize",
+              "unbound context read");
+      auto Bytes = num(object(g.facts, "amdgpu"), "ldsSize");
+      auto Temp = insts.size();
+      insts.push_back(
+          A{i, 32, Temp, "G_CONSTANT", A{V(A{"lit", 32, utohexstr(Bytes)})}});
+      reg.emplace(Reg, Temp + 1);
+      insts.push_back(A{i, 32, Temp + 1, "COPY", A{V(A{"read", 32, Temp})}});
+      continue;
+    }
+    if (g.nodes[i].op == "G_INTRINSIC_CONVERGENT") {
+      auto Src = num(obj(ops[2]), "vreg");
+      reg.emplace(Reg, insts.size());
+      insts.push_back(A{i, 32, insts.size(), str(obj(ops[1]), "intrinsic"),
+                        A{V(A{"read", 32, reg.at(Src)})}});
+      continue;
+    }
     unsigned dst = 0, w = 0;
     if (d.get("vreg")) {
       unsigned v = num(d, "vreg");
@@ -251,6 +270,12 @@ void emitInstruction(raw_ostream &s, const A &mi) {
   unsigned w = integer(mi[1]), dst = integer(mi[2]);
   auto [op, flags] = mi[3].getAsString()->split('!');
   s << "⟨" << w << "," << dst << ",";
+  // Inside the selected source program the read extracts its operand.
+  // WaveRead.observe selects the entry from the complete input wave.
+  if (op == "llvm.amdgcn.readfirstlane" || op == "llvm.amdgcn.readlane") {
+    s << ".input " << arr(arr(mi[4])[0])[2] << "⟩";
+    return;
+  }
   if (op == "G_AMDGPU_SMED3" || op == "G_AMDGPU_UMED3") {
     auto &Args = arr(mi[4]);
     StringRef Order = op == "G_AMDGPU_SMED3" ? "s" : "u";
@@ -405,8 +430,41 @@ void emitReturn(raw_ostream &s, const O &p) {
     s << "(" << num(p, "width") << "," << num(p, "location") << ")";
   s << "]⟩], by decide⟩\n";
 }
+static void emitWaveClaim(raw_ostream &S, const O &Wave, bool Choice,
+                          bool Negative) {
+  const auto &Selector = array(Wave, "selectors").front();
+  S << "def selector : Option Nat := ";
+  if (Selector == V(nullptr))
+    S << "none";
+  else
+    S << "some " << 1048576 + integer(Selector);
+  StringRef Machine = Choice ? ".machine" : ".machine.nondet";
+  S << "\ntheorem programVerified : " << (Negative ? "¬" : "")
+    << "AMDGPU.WaveRead.Refines " << num(Wave, "width") << " selector beforeP"
+    << Machine << " afterP" << Machine
+    << " Program.init Program.init ObsRefines :=";
+}
+void emitWaveProof(raw_ostream &S, const O &Wave, bool Choice) {
+  emitWaveClaim(S, Wave, Choice, /*Negative=*/false);
+  S << "\n  AMDGPU.WaveRead.lift _ _ sourceVerified\n";
+}
+void emitBadReturn(raw_ostream &S, const O *Wave, StringRef Returns) {
+  S << "def zbad : Regs := fun w i => witness.env.read w (i - 1048576)\n";
+  if (Wave) {
+    emitWaveClaim(S, *Wave, /*Choice=*/false, /*Negative=*/true);
+    S << R"( by
+  intro h
+  have hr := AMDGPU.WaveRead.onSplat h (by decide) zbad (by decide +kernel)
+  obtain ⟨x,hx,rel⟩ := (refines_nondet_iff.mp hr).1 _ ()";
+  } else {
+    S << R"(theorem programVerified : ¬beforeP.Refines afterP := by
+  intro h
+  obtain ⟨x,hx,rel⟩ := h.returns zbad trivial _ ()";
+  }
+  S << Returns << " zbad)\n";
+}
 void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
-                 const O *plan, bool Division) {
+                 const O *plan, bool Division, const O *Wave) {
   auto &a = obj(pair[0]), &b = obj(pair[1]);
   for (auto key : {"width", "location", "terminal"})
     require(field(a, key) == field(b, key), "incompatible observation");
@@ -555,14 +613,17 @@ theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
 theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
 )";
-    s << R"(theorem programVerified : beforeP.Refines afterP :=
+    s << "theorem " << (Wave ? "sourceVerified" : "programVerified")
+      << R"( : beforeP.Refines afterP :=
   Program.refines_of_blocks (fun _ => pre) (by decide)
     (.cons (.mk bodySim (by decide +kernel)) (.nil 1))
 )";
+    if (Wave)
+      emitWaveProof(s, *Wave, false);
     return;
   }
   if (a.getArray("observations"))
-    return refuteTuple(s, a);
+    return refuteTuple(s, a, Wave);
   s << "def observation (x : Value " << w << ") : Obs := ⟨\""
     << str(a, "terminal") << "\", [⟨" << w << "," << num(a, "location")
     << ",x⟩]⟩\n"
@@ -577,11 +638,8 @@ theorem rightReturns (z : Regs) :
     afterP.machine.Returns (Program.init z) (observation (rhs z)) :=
   Machine.Returns.of_step (M := afterP.machine) rfl
 )";
-  s << R"(def zbad : Regs := fun w i => witness.env.read w (i - 1048576)
-theorem programVerified : ¬beforeP.Refines afterP := by
-  intro h
-  obtain ⟨x,hx,rel⟩ := h.returns zbad trivial _ (leftReturns zbad)
-  cases Machine.Returns.unique hx (rightReturns zbad)
+  emitBadReturn(s, Wave, "leftReturns");
+  s << R"(  cases Machine.Returns.unique hx (rightReturns zbad)
   obtain ⟨_, ⟨_, ⟨_, hval⟩⟩, _⟩ := rel
   change Refines (lhs zbad) (rhs zbad) at hval
   have bad : ((lhs zbad) != .poison && (lhs zbad) != (rhs zbad)) = true := by decide

@@ -1,4 +1,5 @@
 #pragma once
+#include "AMDGPUFacts.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -10,6 +11,7 @@
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Target/TargetMachine.h"
 #include <map>
@@ -152,6 +154,9 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
             op["predicate"] = O.getPredicate();
             if (CmpInst::isIntPredicate(pred))
               op["integerPredicate"] = CmpInst::getPredicateName(pred);
+          } else if (O.isIntrinsicID()) {
+            op["intrinsic"] = Intrinsic::getBaseName(O.getIntrinsicID());
+            op["intrinsicID"] = unsigned(O.getIntrinsicID());
           } else if (O.isImm())
             op["imm"] = std::to_string(O.getImm());
           else if (O.isCImm() || O.isFPImm()) {
@@ -233,7 +238,8 @@ llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
                      {"frameAddress", frame.isFrameAddressTaken()},
                      {"returnAddress", frame.isReturnAddressTaken()},
                      {"winCFI", MF.hasWinCFI()}};
-  return json::Object{{"format", "MachineSnapshot/v2"},
+  return json::Object{{"format", "MachineSnapshot/v3"},
+                      {"amdgpu", mircapture::amdgpuFacts(MF)},
                       {"frame", std::move(state)},
                       {"properties", Props},
                       {"cpu", MF.getSubtarget().getCPU()},

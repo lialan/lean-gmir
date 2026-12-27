@@ -88,11 +88,13 @@ proof boundary.
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8
   JSON frames. A trailer commits the preceding bytes. The events carry
   sequence, parent, invocation, occurrence, PM, function and selector. Each
-  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v2`
+  `Side/v1` retains the printed module and MIR and a `MachineSnapshot/v3`
   with ordered instruction, register, memory and CFG facts. Memory operands
-  include LLVM's LLT or null for an invalid type. Structural tools still read
-  v1 snapshots. Strict replay requires the original adapter. Unsupported
-  operands refer to the raw MIR and block ordinary value matching.
+  include LLVM's LLT or null for an invalid type. The snapshot also records
+  intrinsic IDs and base names, and AMDGPU wave size and LDS context.
+  Structural tools still read v1 and v2 snapshots. Strict replay requires
+  the original adapter. Unsupported operands refer to the raw MIR and
+  block ordinary value matching.
 * `MachineReport/v1` binds each complete side by digest. Its
   `MachineDiff/v1` edits the facts field. The explicit `mir diff` command can
   edit complete side documents, including raw text. Apply checks the source,
@@ -190,6 +192,15 @@ Integer lowering preserves modeled overflow and comparison flags through
 explicit poison guards. An aligned single-use G_IMPLICIT_DEF can use
 ChoiceProgram with a deterministic prefix, a fresh choice and a common
 suffix. The value is never treated as a shared deterministic constant.
+
+For converged AMDGPU readlane and readfirstlane, the wave model observes
+the selected lane and the complete returned tuple. All reads must use the
+same selector. The continuation may use broadcast values and constants.
+An inactive, absent or nonuniform selection is unavailable on both sides.
+A refutation must exhibit an available selection. Static LDS reads require
+matching subtarget and machine function context with an immediate size
+and no unresolved local allocation.
+
 For plain AMDGPU global loads from p1 entry pointers, the memory proof
 checks an identical ordered prefix of accesses on both sides. Each access
 keeps its alignment and size. Vector loads check the whole range and keep

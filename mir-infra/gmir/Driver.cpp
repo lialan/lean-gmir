@@ -320,6 +320,9 @@ struct Session {
             reverse["dag"] = O(*Back);
             reverse["reverseDag"] = O(dag);
           }
+          for (const auto *Key : {"wave", "ldsSize"})
+            if (const auto *Context = b.get(Key))
+              reverse[Key] = *Context;
           auto &programs = array(b, "programs");
           reverse["programs"] = A{programs[1], programs[0]};
           if (auto *cut = b.getObject("slice")) {
@@ -362,6 +365,15 @@ struct Session {
         }
       } else
         row["reason"] = str(obj(binding), "reason");
+      if (const auto *Size = obj(binding).get("ldsSize"))
+        row["ldsSize"] = *Size;
+      if (const auto *Wave = obj(binding).getObject("wave")) {
+        row["wave"] = O(*Wave);
+        if (status == "REFUTED")
+          (*row.getObject("wave"))["witnessEntry"] =
+              "all active, replicated inputs";
+        row["semanticKey"] = sha(bytes(binding));
+      }
       if (!o.diffOnly && obj(binding).getArray("regions")) {
         auto &b = obj(binding);
         auto forward = row.getString("forwardStatus").value_or(status);

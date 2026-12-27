@@ -3,6 +3,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/IR/IntrinsicsAMDGPU.h"
 #include <optional>
 namespace mir {
 // LLT is printed by LLVM in the capture. Preserve the view in both the
@@ -33,6 +34,8 @@ namespace {
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool Reads = false, FinalStore = false;
+  bool Wave = false, Group = false;
+  A Selectors;
   A LoadedWidths;
   StringRef ReturnOp;
   // A tuple is one atomic value only when no other view of any of
@@ -132,7 +135,7 @@ struct Scalar {
   bool project(const Graph &g, bool old, A &results, std::string &ret) {
     auto &f = g.facts;
     if (!flag(f, "ssa") || array(f, "blocks").size() != 1 ||
-        (!g.gaps.empty() && !choice && !memory && !Division))
+        (!g.gaps.empty() && !choice && !memory && !Division && !Wave))
       return fail("requires single-block effect-free SSA");
     auto &block = obj(array(f, "blocks")[0]);
     if (flag(block, "eh") || !array(block, "succ").empty() ||
@@ -227,7 +230,8 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || choice || FinalStore || (memory && !Reads) || Division)
+        if (!gpu || Wave || Group || choice || FinalStore ||
+            (memory && !Reads) || Division)
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -264,7 +268,9 @@ struct Scalar {
     }
     if (ports.size() != InputCount)
       return fail("input arity");
-    A source, writes;
+    A source, writes, ReadsFrom;
+    std::map<unsigned, std::string> ScalarInputs;
+    std::set<unsigned> Broadcast, Constants;
     unsigned Loaded = 0;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
@@ -282,15 +288,17 @@ struct Scalar {
       bool Store = memory && n.op == "G_STORE";
       bool Load = Reads && isPlainLoad(n.op);
       bool Div = isDivision(n.op);
-      if ((Site || Store || Load || Div) &&
+      bool Lane = Wave && n.op == "G_INTRINSIC_CONVERGENT";
+      bool Size = Group && n.op == "G_INTRINSIC";
+      if ((Site || Store || Load || Div || Lane || Size) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
            flag(mi, "debug") || flag(mi, "load") != Load ||
            flag(mi, "store") != Store || flag(mi, "call") ||
-           flag(mi, "sideEffects") || flag(mi, "convergent") ||
+           flag(mi, "sideEffects") || flag(mi, "convergent") != Lane ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !Site && !Store && !Load && !Div) || op.empty() ||
-          num(mi, "mmoCount") != unsigned(Store || Load) ||
+      if ((n.uncertain && !Site && !Store && !Load && !Div && !Lane) ||
+          op.empty() || num(mi, "mmoCount") != unsigned(Store || Load) ||
           flag(mi, "branch") || flag(mi, "return") != last ||
           flag(mi, "terminator") != last || flag(mi, "barrier") != last)
         return fail("effects or flags");
@@ -316,13 +324,16 @@ struct Scalar {
         } else if ((n.op == "G_SEXT_INREG" || isAssertion(n.op)) && j == 2 &&
                    o.getString("imm") && !num(o, "targetFlags")) {
           continue;
+        } else if ((Size || Lane) && j == 1 && o.getString("intrinsic") &&
+                   o.getInteger("intrinsicID") && !num(o, "targetFlags")) {
+          continue;
         } else if (num(o, "targetFlags") ||
                    (n.op != "G_CONSTANT" && n.op != "G_ICMP") || j != 1)
           return fail("non-register");
       }
       if (Site) {
-        if (a.size() != (pick ? 1 : 2) || !obj(a[0]).get("vreg") ||
-            !writes.empty())
+        if (!ReadsFrom.empty() || a.size() != (pick ? 1 : 2) ||
+            !obj(a[0]).get("vreg") || !writes.empty())
           return fail("choice role");
         unsigned d = num(obj(a[0]), "vreg");
         if (!width[d] || values.count(d))
@@ -438,7 +449,8 @@ struct Scalar {
           // Observations are indexed by slot, independent of local vreg IDs.
           for (unsigned j = 1; j < a.size(); j++) {
             auto id = obj(a[j]).getInteger("vreg");
-            if (!id || !values.count(*id) || Shapes.at(*id).Count != 1)
+            if (!id || !values.count(*id) || Shapes.at(*id).Count != 1 ||
+                (Wave && !Broadcast.count(*id)))
               return fail("virtual observation");
             if (j > 1)
               ret += ",";
@@ -473,6 +485,8 @@ struct Scalar {
           return fail("physical write");
         auto r = num(x, "vreg");
         auto reg = str(dst, "phys");
+        if (Wave && !Broadcast.count(r))
+          return fail("lane-local exit");
         unsigned slot = writes.size();
         if (gpu) {
           auto ids = units(reg);
@@ -498,7 +512,7 @@ struct Scalar {
         source.push_back(A{i, "output", Value});
         continue;
       }
-      if (!writes.empty())
+      if (!writes.empty() && !Lane)
         return fail("nonterminal physical write");
       unsigned d = num(dst, "vreg"), w = width[d];
       if (!w || values.count(d))
@@ -520,8 +534,59 @@ struct Scalar {
       }
       unsigned Count = Shapes.at(d).Count;
       V ref(nullptr);
-      if (n.op == "G_BUILD_VECTOR" || n.op == "G_BUILD_VECTOR_TRUNC" ||
-          n.op == "G_SPLAT_VECTOR") {
+      if (Wave && n.op == "COPY" && x.get("phys") &&
+          StringRef(str(x, "phys")).starts_with("SGPR") && w == 32)
+        ScalarInputs.emplace(d, str(x, "phys"));
+      if (Wave && n.constant)
+        Constants.insert(d);
+      // All post-read arithmetic must commute with broadcasting the
+      // selected lane. Never substitute the consumer's local VGPR.
+      if (Wave && !ReadsFrom.empty() && !Lane) {
+        if ((n.op != "G_AND" && n.op != "G_OR" && n.op != "G_XOR") ||
+            a.size() != 3)
+          return fail("unsupported wave continuation");
+        for (unsigned K : {1u, 2u}) {
+          auto R = obj(a[K]).getInteger("vreg");
+          if (!R || (!Broadcast.count(*R) && !Constants.count(*R)))
+            return fail("lane-local continuation");
+        }
+        Broadcast.insert(d);
+      }
+      if (Size) {
+        if (Count != 1 || w != 32 || a.size() != 2 ||
+            x.getString("intrinsic") != "llvm.amdgcn.groupstaticsize" ||
+            x.getInteger("intrinsicID") != Intrinsic::amdgcn_groupstaticsize)
+          return fail("unsupported context intrinsic");
+        auto Bits = utohexstr(num(object(f, "amdgpu"), "ldsSize"), true);
+        ref = A{"lit", 32, std::string(8 - Bits.size(), '0') + Bits};
+      } else if (Lane) {
+        bool First =
+            x.getString("intrinsic") == "llvm.amdgcn.readfirstlane" &&
+            x.getInteger("intrinsicID") == Intrinsic::amdgcn_readfirstlane;
+        bool Indexed =
+            x.getString("intrinsic") == "llvm.amdgcn.readlane" &&
+            x.getInteger("intrinsicID") == Intrinsic::amdgcn_readlane;
+        if ((!First && !Indexed) || w != 32 || Count != 1 ||
+            a.size() != (First ? 3 : 4))
+          return fail("unsupported convergent intrinsic");
+        auto Src = obj(a[2]).getInteger("vreg");
+        if (!Src || !values.count(*Src) || width.at(*Src) != 32 ||
+            Broadcast.count(*Src))
+          return fail("wave source");
+        V Selector(nullptr);
+        if (Indexed) {
+          auto Index = obj(a[3]).getInteger("vreg");
+          if (!Index || !ScalarInputs.count(*Index))
+            return fail("missing uniform wave selector");
+          Selector = ports.at(ScalarInputs.at(*Index));
+        }
+        if (!ReadsFrom.empty() && ReadsFrom.front() != Selector)
+          return fail("mixed wave selectors");
+        ReadsFrom.push_back(Selector);
+        Broadcast.insert(d);
+        ref = values.at(*Src);
+      } else if (n.op == "G_BUILD_VECTOR" || n.op == "G_BUILD_VECTOR_TRUNC" ||
+                 n.op == "G_SPLAT_VECTOR") {
         bool Splat = n.op == "G_SPLAT_VECTOR";
         if (Count == 1 || a.size() != (Splat ? 2 : Count + 1))
           return fail("vector construction arity");
@@ -725,6 +790,11 @@ struct Scalar {
       else
         source.push_back(A{i, d, ref});
     }
+    if (Wave) {
+      if (ReadsFrom.empty() || (!old && Selectors != ReadsFrom))
+        return fail("different convergent reads");
+      Selectors = std::move(ReadsFrom);
+    }
     if (Loaded != LoadedWidths.size())
       return fail("different load count");
     origins.push_back(std::move(source));
@@ -800,6 +870,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
       for (auto &n : g->nodes) {
         s.choice |= (wave32 && n.op == "G_IMPLICIT_DEF") ||
                     n.op == "G_ANYEXT" || n.op == "G_FREEZE";
+        s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
+        s.Group |= n.op == "G_INTRINSIC";
         s.Reads |= isPlainLoad(n.op);
         s.memory |= n.op == "G_STORE";
       }
@@ -819,6 +891,20 @@ V bindGMIR(const Pair &p, const O &analysis) {
   s.memory |= s.Reads;
   if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
+  if (s.Wave || s.Group) {
+    const auto *GPU = f.getObject("amdgpu");
+    if (!GPU || !h.getObject("amdgpu") || *GPU != object(h, "amdgpu") ||
+        s.memory || s.Division || (s.Group && (s.Wave || s.choice)))
+      return gap("missing or different intrinsic context");
+    if (s.Group &&
+        (!flag(*GPU, "immediateSize") || flag(*GPU, "localGlobals") ||
+         flag(*GPU, "ldsAttribute") || str(*GPU, "dynamicAlign") != "1" ||
+         num(*GPU, "ldsSize") > num(*GPU, "ldsLimit") ||
+         num(*GPU, "ldsSize") > 327680))
+      return gap("unresolved static LDS size");
+    if (s.Wave && num(*GPU, "waveSize") != 32 && num(*GPU, "waveSize") != 64)
+      return gap("unsupported wave width");
+  }
   if (!s.choice && !s.memory)
     for (auto &Gap : array(analysis, "gaps")) {
       // Keep structural gaps visible. The full program checks unused
@@ -828,7 +914,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
         return gap("incomplete coverage");
       auto &G = (*Item)[0] == "old" ? old : now;
       auto &Op = G.nodes[integer((*Item)[1])].op;
-      if (!(((*Item)[2] == "unpaired-event" && isDivision(Op)) ||
+      if (!(((*Item)[2] == "unpaired-event" &&
+             (isDivision(Op) || (s.Wave && Op == "G_INTRINSIC_CONVERGENT"))) ||
             ((*Item)[2] == "unresolved" && isAssertion(Op))))
         return gap("incomplete coverage");
     }
@@ -850,6 +937,13 @@ V bindGMIR(const Pair &p, const O &analysis) {
     return gap(s.error);
   if (left != right || x.size() != y.size())
     return gap("return register");
+  auto AttachWave = [&](O &Binding) {
+    Binding["wave"] =
+        O{{"width", num(object(f, "amdgpu"), "waveSize")},
+          {"selectors", A(s.Selectors)},
+          {"unavailable", "inactive, absent or nonuniform source"}};
+    Binding["regions"] = A{};
+  };
   A inputs;
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
@@ -863,6 +957,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
                                  s.nodes, left);
     if (!binding.getAsObject())
       return gap("unresolved effect");
+    if (s.Wave) {
+      AttachWave(*binding.getAsObject());
+      return binding;
+    }
     if (s.Reads || s.FinalStore) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
@@ -903,8 +1001,10 @@ V bindGMIR(const Pair &p, const O &analysis) {
       roots.push_back(A{x[i], y[i]});
   }
   auto dag = encoder.dag(s.inputs, roots);
-  auto locals = projectRegions(old, now, analysis, s.origins, s.nodes,
-                               array(obj(dag), "nodes").size() <= 64);
+  auto locals = s.Wave || s.Group
+                    ? A{}
+                    : projectRegions(old, now, analysis, s.origins, s.nodes,
+                                     array(obj(dag), "nodes").size() <= 64);
   auto budget = [&](StringRef why) -> V {
     return O{{"kind", "UNKNOWN"},  {"reason", why.str()},
              {"entry", A(inputs)}, {"exit", left},
@@ -950,8 +1050,8 @@ V bindGMIR(const Pair &p, const O &analysis) {
       return budget("program register limit");
   V slice = nullptr;
   if (array(obj(dag), "nodes").size() > 64) {
-    if (s.Vector)
-      return budget("vector DAG limit");
+    if (s.Vector || s.Wave || s.Group)
+      return budget("vector or intrinsic DAG limit");
     if (x.size() > 1)
       return gap("multi-output composition limit");
     for (auto *g : {&old, &now})
@@ -981,6 +1081,14 @@ V bindGMIR(const Pair &p, const O &analysis) {
            {"coverage", sha(bytes(V(O(analysis))))},
            {"dag", std::move(dag)},
            {"regions", std::move(locals)}};
+  if (s.Wave) {
+    Result["profile"] = "amdgpu-converged-read/v1";
+    AttachWave(Result);
+  }
+  if (s.Group) {
+    Result["profile"] = "amdgpu-static-lds/v1";
+    Result["ldsSize"] = num(object(f, "amdgpu"), "ldsSize");
+  }
   if (s.Division)
     Result["reverseDag"] = std::move(Reverse);
   return Result;

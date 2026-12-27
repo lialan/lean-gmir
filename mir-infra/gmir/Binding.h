@@ -21,8 +21,11 @@ std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
 V program(const Graph &, const std::map<std::string, unsigned> &, StringRef);
 V splicePlan(A &, const O &, const A &);
-void refuteTuple(raw_ostream &, const O &);
-void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool);
+void refuteTuple(raw_ostream &, const O &, const O *);
+void emitBadReturn(raw_ostream &, const O *, StringRef);
+void linkProgram(raw_ostream &, const A &, const A &, bool, const O *, bool,
+                 const O *);
+void emitWaveProof(raw_ostream &, const O &, bool);
 V bindGMIR(const Pair &p, const O &analysis);
 std::string leanSource(const O &binding, bool refute);
 } // namespace mir

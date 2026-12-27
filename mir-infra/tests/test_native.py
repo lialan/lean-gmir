@@ -152,7 +152,12 @@ class Native(unittest.TestCase):
         path = self.capture("loads", text)
         events = list(unpack(path))
         facts = next(e["side"]["facts"] for e in events if "side" in e)
-        self.assertEqual(facts["format"], "MachineSnapshot/v2")
+        self.assertEqual(facts["format"], "MachineSnapshot/v3")
+        self.assertIsNone(facts["amdgpu"])
+        facts["format"] = "MachineSnapshot/v2"
+        del facts["amdgpu"]
+        reseal(path, events)
+        run("mir", "info", path)
         memory = [m for mi in facts["mi"] for m in mi["memory"]]
         self.assertEqual([(m["bytes"], m["llt"]) for m in memory],
                          [("2", "<2 x i8>"), ("2", "i16")])
@@ -163,6 +168,18 @@ class Native(unittest.TestCase):
         facts["format"] = "MachineSnapshot/v1"
         reseal(path, events)
         run("mir", "info", path)
+
+    def test_intrinsic_identity(self):
+        path = self.capture("intrinsic", fixture("""%5:_(i32) = G_INTRINSIC intrinsic(@llvm.bitreverse), %0(i32)
+%6:_(i32) = COPY %0"""))
+        events = list(unpack(path))
+        facts = next(e["side"]["facts"] for e in events if "side" in e)
+        arg = facts["mi"][1]["operands"][1]
+        self.assertEqual(arg["intrinsic"], "llvm.bitreverse")
+        self.assertGreater(arg["intrinsicID"], 0)
+        del arg["intrinsic"]
+        reseal(path, events)
+        run("mir", "info", path, ok=False)
 
     def test_effect_reorder(self):
         lines = ["%1:_(p0) = COPY $x2", "G_STORE %0, %1 :: (store (s32))",

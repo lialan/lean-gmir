@@ -324,8 +324,32 @@ def witness := sample nativeWitnessInputs
   auto *programs = binding.getArray("programs");
   if (programs)
     linkProgram(s, *programs, inputs, refute, plan,
-                binding.getObject("reverseDag"));
+                binding.getObject("reverseDag"), binding.getObject("wave"));
+  unsigned Expansions = 0;
+  if (programs && binding.get("ldsSize")) {
+    auto Bytes = num(binding, "ldsSize");
+    for (const auto &P : *programs) {
+      const auto &Code = array(obj(P), "insts");
+      for (unsigned I = 1; I < Code.size(); ++I) {
+        const auto &Prev = arr(Code[I - 1]), &Inst = arr(Code[I]);
+        if (Prev[0] != Inst[0] || Inst[3] != "COPY")
+          continue;
+        s << "theorem expansion" << Expansions++
+          << " : PureExpansion \"llvm.amdgcn.groupstaticsize\" 32 " << Inst[2]
+          << " [" << Prev[2] << "] (fun _ => AMDGPUGMIR.groupStaticSize "
+          << Bytes << ") [";
+        emitInstruction(s, Prev);
+        s << ",";
+        emitInstruction(s, Inst);
+        s << "] := AMDGPUGMIR.group_steps " << Bytes << " " << Prev[2] << " "
+          << Inst[2] << " (by decide)\n";
+      }
+    }
+    require(Expansions, "missing group size expansion");
+  }
   s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
+  for (unsigned I = 0; I < Expansions; ++I)
+    s << ", ``expansion" << I;
   if (programs)
     s << ", ``programVerified";
   s << R"(] do

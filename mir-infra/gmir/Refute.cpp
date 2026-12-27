@@ -2,7 +2,7 @@
 namespace mir {
 // The first bad slot can be anywhere in the ordered return list. Evaluate
 // both complete programs and contradict refinement of that observation.
-void refuteTuple(raw_ostream &s, const O &p) {
+void refuteTuple(raw_ostream &s, const O &p, const O *Wave) {
   auto &obs = array(p, "observations");
   s << R"(def argsOf (z : Regs) : Env := Regs.env (fun w i => z w (1048576+i))
 def violation {w : Nat} (a b : Value w) := a != .poison && a != b
@@ -29,11 +29,8 @@ theorem noViolation {w : Nat} {a b : Value w} (h : Refines a b) :
       << ".machine.Returns (Program.init z) (" << name << "Obs z) :=\n"
       << "  Machine.Returns.of_step (M := " << program << ".machine) rfl\n";
   }
-  s << R"(def zbad : Regs := fun w i => witness.env.read w (i - 1048576)
-theorem programVerified : ¬beforeP.Refines afterP := by
-  intro h
-  obtain ⟨x,hx,rel⟩ := h.returns zbad trivial _ (lhsReturns zbad)
-  cases Machine.Returns.unique hx (rhsReturns zbad)
+  emitBadReturn(s, Wave, "lhsReturns");
+  s << R"(  cases Machine.Returns.unique hx (rhsReturns zbad)
   obtain ⟨_,rest0⟩ := rel
 )";
   for (unsigned i = 0; i < obs.size(); i++) {

@@ -360,6 +360,74 @@ class NativeBatch(unittest.TestCase):
             binding.write_text(json.dumps(task))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_intrinsic_context(self):
+        def lane(selector=None, mask=True, local=False):
+            code = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $sgpr0",
+                    "%2:_(i32) = COPY $sgpr1", "%3:_(i32) = G_CONSTANT i32 255",
+                    "%4:_(i32) = G_AND %0, %3"]
+            op = "readfirstlane" if selector is None else "readlane"
+            index = "" if selector is None else f", %{selector}(i32)"
+            code.append(f"%5:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.{op}), %4(i32){index}")
+            if mask:
+                code.append("%6:_(i32) = G_AND %5, " + ("%0" if local else "%3"))
+            return code + ["$sgpr3 = COPY " + ("%6" if mask else "%5") + "(i32)"]
+
+        group = ["%0:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.groupstaticsize)",
+                 "%1:_(i32) = G_CONSTANT i32 131071", "%2:_(i32) = G_AND %0, %1",
+                 "$vgpr1 = COPY %2(i32)"]
+        single = [group[0], "$vgpr1 = COPY %0(i32)"]
+        pairs = {
+            "group": (group, single),
+            "wrong_size": (single, ["%0:_(i32) = G_CONSTANT i32 1", single[-1]]),
+            "first": (lane(), lane(mask=False)),
+            "indexed": (lane(1), lane(1, False)),
+            "wrong_lane_value": (lane(1), [s.replace("G_CONSTANT i32 255", "G_CONSTANT i32 0")
+                                           for s in lane(1, False)]),
+            "local_virtual": (lane()[:-1] + ["S_ENDPGM 0, implicit %6(i32)"],
+                              lane(mask=False)[:-1] + ["S_ENDPGM 0, implicit %0(i32)"]),
+            "different_index": (lane(1), lane(2, False)),
+            "different_read": (lane(), lane(1, False)),
+            "divergent": (lane(0), lane(0, False)),
+            "local_use": (lane(local=True), lane(mask=False)),
+            "local_write": (lane(), lane(mask=False)[:-1] + ["$sgpr3 = COPY %0(i32)"]),
+            "removed_read": (lane(), lane(mask=False)[:-2] + ["$sgpr3 = COPY %4(i32)"]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stdout + trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            for name in ("group", "first", "indexed"):
+                row = rows[name]
+                self.assertEqual(row["status"], "PROVED", row)
+                self.assertEqual(row["reverse"]["status"], "PROVED")
+                self.assertEqual(row["theorem"], "programVerified")
+            self.assertEqual(rows["first"]["wave"]["width"], 32)
+            self.assertEqual(rows["first"]["wave"]["selectors"], [None])
+            self.assertEqual(rows["indexed"]["wave"]["selectors"], [0])
+            self.assertEqual(rows["wrong_size"]["status"], "REFUTED")
+            self.assertEqual(rows["wrong_size"]["witness"][1], [[0, 1]])
+            self.assertEqual(rows["group"]["ldsSize"], 0)
+            bad = rows["wrong_lane_value"]
+            self.assertEqual(bad["status"], "REFUTED", bad)
+            self.assertEqual(bad["wave"]["witnessEntry"], "all active, replicated inputs")
+            self.assertEqual(bad["witness"][1], [[1, 0]])
+            for name in list(pairs)[5:]:
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{rows['indexed']['index']}.json"
+            task = json.loads(binding.read_text())
+            task["wave"]["selectors"] = [None]
+            binding.write_text(json.dumps(task, sort_keys=True, separators=(",", ":")) + "\n")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertNotEqual(replay.returncode, 0)
+
     def test_terminal_stores(self):
         def flat(address, value, volatile=False):
             return ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1",

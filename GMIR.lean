@@ -11,6 +11,7 @@ import GMIR.BitTest
 import GMIR.AMDGPUState
 import GMIR.AMDGPUGMIR
 import GMIR.AMDGPUIntrinsics
+import GMIR.WaveRead
 import GMIR.AMDGPUMed3
 import GMIR.AMDGPUScan
 import GMIR.AMDGPUUByte

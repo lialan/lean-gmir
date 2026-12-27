@@ -152,7 +152,9 @@ void choiceProof(raw_ostream &s, const O &b) {
 theorem front : InstsSim pre before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
 theorem tailSim : InstsSim post suffixCode suffixCode post := InstsSim.same (by decide +kernel)
-theorem programVerified : beforeP.Refines afterP :=
+theorem )"
+    << (b.getObject("wave") ? "sourceVerified" : "programVerified")
+    << R"( : beforeP.Refines afterP :=
   ChoiceProgram.refines_of_blocks (fun _ => pre) (by decide)
     (.cons (.mk ((ChoicesSim.det front).append ((ChoicesSim.)"
     << Site << " (D':=post) " << (Pick ? "" : "(by decide +kernel) ")
@@ -527,8 +529,11 @@ std::string effectSource(const O &b, bool negative) {
       emitStorePrograms(s, b);
     if (negative)
       emitStoreWitness(s, b);
-  } else
+  } else {
     choiceProof(s, b);
+    if (const auto *Wave = b.getObject("wave"))
+      emitWaveProof(s, *Wave, true);
+  }
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
     << (negative ? "``returnsNormally" : "``verified") << R"(] do
     for ax in (← collectAxioms theoremName) do
