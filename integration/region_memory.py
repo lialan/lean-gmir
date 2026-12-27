@@ -63,7 +63,6 @@ permits more. So a proof needs that the old side never reads such a byte (`unini
 needs that the new side never reads one (`MemoryProgram.readsDefined`).
 """
 import copy
-import json
 import math
 import re
 
@@ -82,8 +81,8 @@ from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
 from region_core.storage import clashing
 from region_float import floating, is_fp
-from region_program import (AXIOMS, PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
-                            check_entry, first_outputs, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
+from region_program import (PLACES, SEQUENTIAL, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
+                            first_outputs, kernel_report, lean_entry, lean_list, lean_term, location, run_lean, target, triples, width)
 from target import COPY_ABI, byte_order
 
 ACCESS = re.compile(
@@ -1779,24 +1778,19 @@ def checked(rendered, message, timeout, request=None):
     run, elapsed = run_lean(text, timeout)
     if run.returncode:
         raise Rejected(message + brief(run.stdout))
-    lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
-    check_entry(lines, request)
-    echo = [x for x in lines if x.keys() == {"old", "new", "contract", "stated"}]
-    audit = [x for x in lines if x.keys() == {"composed"}]
-    if len(echo) != 1 or len(audit) != 1:
-        raise Rejected("missing kernel report")
+    result, echo, lines = kernel_report(run.stdout, text, sides, theorem, elapsed, request, memory=True)
     for s in ("old", "new"):
-        if canonical(echo[0][s]) != canonical(sides[s].echo()):
-            raise Rejected(f"Lean read a different {s} program")
-        if canonical(echo[0]["stated"][s]) != canonical([[echo_effect(e) for e, _ in rows] for rows in sides[s].stated()]):
+        stated = [[echo_effect(e) for e, _ in rows] for rows in sides[s].stated()]
+        if canonical(echo["stated"][s]) != canonical(stated):
             raise Rejected(f"Lean read different accesses of the {s} program")
-    if canonical(echo[0]["contract"]) != canonical(echo_contract(memory)):
+    if canonical(echo["contract"]) != canonical(echo_contract(memory)):
         raise Rejected("Lean read a different memory contract")
-    if not set(audit[0]["composed"]) <= set(AXIOMS):
-        raise Rejected("unexpected axiom")
-    more = {k: v for x in lines if x.keys() == {"summary"} for k, v in x.items()}
-    return dict(theorem=theorem, axioms=sorted(audit[0]["composed"]), lean=digest(text), leanMs=elapsed,
-                programs={s: digest(sides[s].echo()) for s in ("old", "new")}, **more)
+    summaries = [x["summary"] for x in lines if x.keys() == {"summary"}]
+    if len(summaries) > 1:
+        raise Rejected("duplicate memory summary")
+    if summaries:
+        result["summary"] = summaries[0]
+    return result
 
 
 def check(doc, graphs, request, certificates=None, *, timeout=LEAN_LIMIT):

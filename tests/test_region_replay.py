@@ -14,6 +14,8 @@ from unittest import mock
 import region_fixtures as fx
 import dependencies
 import proof
+import region_memory
+import region_program
 import region_replay
 from region_core import evidence, instances, proofplan, schema
 from region_core.canon import RegionError, canonical, digest, loads, local_id, sha256
@@ -486,6 +488,51 @@ class Replay(unittest.TestCase):
         data["body"]["rewrite"] += "\n"
         (path / x["certificate"]).write_text(json.dumps(data))
         self.rejected(path, "instances[].certificateSha256")
+
+
+class KernelReport(unittest.TestCase):
+    def setUp(self):
+        self.echo = {"old": [0], "new": [1]}
+        self.sides = {s: mock.Mock() for s in self.echo}
+        for s, side in self.sides.items():
+            side.echo.return_value = self.echo[s]
+            side.stated.return_value = []
+        self.audit = {"composed": ["propext"]}
+
+    def accept(self, *rows):
+        output = "\n".join(map(json.dumps, rows))
+        return region_program.accepted(output, "source", self.sides, "claim", 7)
+
+    def test_program_digests_use_the_checked_echo(self):
+        result = self.accept(self.echo, self.audit)
+        self.assertEqual(result, dict(theorem="claim", axioms=["propext"], lean=digest("source"), leanMs=7,
+                                      programs={s: digest(v) for s, v in self.echo.items()}))
+        for side in self.sides.values():
+            side.echo.assert_called_once_with()
+
+    def test_kernel_report_rejections(self):
+        for rows in ((self.echo,), (self.audit,), (self.echo, self.echo, self.audit),
+                     (self.echo, self.audit, self.audit), (self.echo, {"compiled": []}),
+                     (self.echo, {"composed": ["sorryAx"]}), (self.echo, {"composed": {}}),
+                     (dict(self.echo, new=[True]), self.audit)):
+            with self.subTest(report=rows), self.assertRaises(region_program.Rejected):
+                self.accept(*rows)
+
+    def test_memory_evidence_is_required(self):
+        echo = dict(self.echo, contract=[], stated={"old": [], "new": []})
+        summary = {"summary": [3]}
+
+        def check(*rows):
+            run = mock.Mock(returncode=0, stdout="\n".join(map(json.dumps, (*rows, self.audit))))
+            with mock.patch.object(region_memory, "run_lean", return_value=(run, 7)):
+                return region_memory.checked(("source", self.sides, {"frames": []}, "claim"), "failure", 60)
+
+        self.assertEqual(check(echo, summary)["summary"], [3])
+        self.assertNotIn("summary", check(echo))  # Refutations have no summary.
+        for rows in ((self.echo,), (dict(echo, contract=[False]),),
+                     (dict(echo, stated={"old": [], "new": [[]]}),), (echo, summary, summary)):
+            with self.subTest(report=rows), self.assertRaises(region_program.Rejected):
+                check(*rows)
 
 
 class Dependencies(unittest.TestCase):

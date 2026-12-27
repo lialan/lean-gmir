@@ -35,7 +35,7 @@ from families import vectors
 from family import PARTS, Flagged, atom_width
 from mir import FLAGS
 from region_instructions import is_site, site_fields as site_fields, target
-from region_core.canon import RegionError as RegionError, canonical, digest, require
+from region_core.canon import RegionError as RegionError, canonical, digest, require, sha256
 from region_core.contract import REFINES as CONCLUSION, TOTAL
 from region_core.storage import overlapping, view
 from statement_nodes import NodeTable
@@ -1372,14 +1372,19 @@ def check(doc, graphs, certificates, *, timeout=600, contract=None):
     return audited(source, sides, timeout, theorem, "Lean rejected the composition: ", contract)
 
 
+def report_lines(output, contract):
+    lines = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
+    check_entry(lines, contract)
+    return lines
+
+
 def check_compiled(doc, graphs, certificates, *, timeout=600, contract=None):
     """Development mode. The answer is a screening result with compiled code in its trusted base."""
     source, sides, _ = render(doc, graphs, certificates, compiled=True, contract=contract)
     run, elapsed = run_lean(source, timeout)
     if run.returncode:
         raise Rejected("the compiled checker rejected the composition: " + brief(run.stdout))
-    lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
-    check_entry(lines, contract)
+    lines = report_lines(run.stdout, contract)
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     axioms = [x for x in lines if x.keys() == {"compiled"}]
     if len(echo) != 1 or len(axioms) != 1 or any(
@@ -1403,16 +1408,26 @@ def audited(source, sides, timeout, theorem, message, contract=None):
 
 def accepted(output, source, sides, theorem, elapsed, contract=None):
     """Compare the program echo and the axiom report of a Lean run. Return the checked facts."""
-    lines = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
-    check_entry(lines, contract)
-    echo = [x for x in lines if x.keys() == {"old", "new"}]
-    audit = [x for x in lines if x.keys() == {"composed"}]
-    if len(echo) != 1 or len(audit) != 1:
+    result, _, _ = kernel_report(output, source, sides, theorem, elapsed, contract)
+    return result
+
+
+def kernel_report(output, source, sides, theorem, elapsed, contract, *, memory=False):
+    """Check the common kernel evidence. Memory callers also verify accesses and the contract."""
+    lines = report_lines(output, contract)
+    fields = {"old", "new", "contract", "stated"} if memory else {"old", "new"}
+    echoes = [x for x in lines if x.keys() == fields]
+    audits = [x["composed"] for x in lines if x.keys() == {"composed"}]
+    if len(echoes) != 1 or len(audits) != 1:
         raise Rejected("missing kernel report")
+    echo, axioms = echoes[0], audits[0]
+    programs = {}
     for side in ("old", "new"):
-        if canonical(echo[0][side]) != canonical(sides[side].echo()):
+        expected = canonical(sides[side].echo())
+        if canonical(echo[side]) != expected:
             raise Rejected(f"Lean read a different {side} program")
-    if not set(audit[0]["composed"]) <= set(AXIOMS):
+        programs[side] = sha256(expected)
+    if not isinstance(axioms, list) or any(a not in AXIOMS for a in axioms):
         raise Rejected("unexpected axiom")
-    return dict(theorem=theorem, axioms=sorted(audit[0]["composed"]), lean=digest(source), leanMs=elapsed,
-                programs={s: digest(sides[s].echo()) for s in ("old", "new")})
+    result = dict(theorem=theorem, axioms=sorted(axioms), lean=digest(source), leanMs=elapsed, programs=programs)
+    return result, echo, lines
