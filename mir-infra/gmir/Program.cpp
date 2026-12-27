@@ -119,8 +119,10 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                             A{V(A{"read", W, Base})}, K});
       continue;
     }
-    if (g.nodes[i].op == "G_EXTRACT_VECTOR_ELT") {
-      unsigned Src = num(obj(ops[1]), "vreg"), Index = num(obj(ops[2]), "vreg");
+    if (g.nodes[i].op == "G_EXTRACT_VECTOR_ELT" ||
+        g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
+      unsigned Src = num(obj(ops[1]), "vreg"),
+               Index = num(obj(ops.back()), "vreg");
       unsigned W = Shape.Width;
       auto Emit = [&](unsigned Bits, StringRef Op, A Args) -> V {
         unsigned Loc = insts.size();
@@ -133,6 +135,24 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       auto Zero = Lit(W, 0);
       auto Amount = Lit(32, W);
       auto Value = Emit(W, "G_SHL", A{Zero, Amount});
+      if (g.nodes[i].op == "G_INSERT_VECTOR_ELT") {
+        unsigned Elt = num(obj(ops[2]), "vreg");
+        V Idx = A{"read", 32, reg.at(Index)};
+        auto Valid = Emit(1, "G_ICMP:ult", A{Idx, Lit(32, Shape.Count)});
+        A Results;
+        for (unsigned K = 0; K < Shape.Count; ++K) {
+          auto Test = Emit(1, "G_ICMP:eq", A{Idx, Lit(32, K)});
+          auto Updated = Emit(W, "G_SELECT",
+                              A{Test, A{"read", W, reg.at(Elt)},
+                                A{"read", W, reg.at(Src) + K}});
+          Results.push_back(Emit(W, "G_SELECT", A{Valid, Updated, Value}));
+        }
+        // Keep the same consecutive layout as other vector definitions.
+        reg.emplace(Reg, insts.size());
+        for (auto &Lane : Results)
+          Emit(W, "COPY", A{Lane});
+        continue;
+      }
       for (unsigned K = Shapes.at(Src).Count; K--;) {
         auto Lane = Lit(32, K);
         auto Test = Emit(1, "G_ICMP:eq", A{A{"read", 32, reg.at(Index)}, Lane});

@@ -167,6 +167,44 @@ class NativeBatch(unittest.TestCase):
         rows = self.check_scalar_pairs(pairs)
         self.assertEqual(rows["masked_AND"]["witness"], [[1 << 28], [[0, 0xfffffff0]]])
 
+    def test_introduced_choices(self):
+        def shifted(n):
+            return ["%0:_(s64) = COPY $vgpr0_vgpr1", f"%1:_(s32) = G_CONSTANT i32 {n}",
+                    "%2:_(s64) = G_SHL %0, %1(s32)", "$vgpr0_vgpr1 = COPY %2(s64)"]
+
+        arbitrary = ["liveins: $vgpr0_vgpr1", "%0:_(s64) = G_IMPLICIT_DEF",
+                     "$vgpr0_vgpr1 = COPY %0(s64)"]
+        rows = self.check_scalar_pairs({
+            "over": (shifted(65), arbitrary, "PROVED"),
+            "width": (shifted(64), arbitrary, "PROVED"),
+            "defined": (shifted(63), arbitrary, "REFUTED"),
+        })
+        self.assertEqual([end[2] for end in rows["defined"]["witness"][1]], [[0], [1]])
+
+    def test_vector_insert(self):
+        ty = "<2 x s32>"
+        live = [f"%0:_({ty}) = COPY $vgpr0_vgpr1", "%1:_(s32) = COPY $vgpr2"]
+        output = f"$vgpr3_vgpr4 = COPY %4({ty})"
+
+        def insert(n):
+            return [*live, f"%2:_(s32) = G_CONSTANT i32 {n}",
+                    f"%4:_({ty}) = G_INSERT_VECTOR_ELT %0, %1(s32), %2(s32)", output]
+
+        build = [*live, "%2:_(s32), %3:_(s32) = G_UNMERGE_VALUES %0",
+                 f"%4:_({ty}) = G_BUILD_VECTOR %2(s32), %1(s32)", output]
+        undef = [f"%0:_({ty}) = G_IMPLICIT_DEF", "%1:_(s32) = G_CONSTANT i32 7",
+                 "%2:_(s32) = G_CONSTANT i32 0", "%3:_(s32) = G_CONSTANT i32 1",
+                 f"%5:_({ty}) = G_INSERT_VECTOR_ELT %0, %1(s32), %2(s32)",
+                 f"%4:_({ty}) = G_INSERT_VECTOR_ELT %5, %1(s32), %3(s32)", output]
+        splat = [undef[1], f"%4:_({ty}) = G_SPLAT_VECTOR %1(s32)", output]
+        self.check_scalar_pairs({
+            "preserve_low": (insert(1), build, "PROVED"),
+            "different_lane": (insert(0), build, "REFUTED"),
+            "past_end": (insert(2), build, "PROVED"),
+            "new_poison": (build, insert(2), "REFUTED"),
+            "fill_both": (undef, splat, "PROVED"),
+        })
+
     def test_resolved_extensions(self):
         source = ["%0:_(s32) = COPY $vgpr0", "%1:_(s64) = G_ANYEXT %0",
                   "%2:_(s32), %3:_(s32) = G_UNMERGE_VALUES %1",

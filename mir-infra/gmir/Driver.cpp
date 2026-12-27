@@ -316,8 +316,9 @@ struct Session {
           if (status == "REFUTED")
             row["ends"] = O{{"old", "returns"}, {"new", "returns"}};
         } else {
-          row["composition"] =
-              b.get("fixExtensions") ? "choice-extension" : "choice-lockstep";
+          row["composition"] = b.get("fixExtensions") ? "choice-extension"
+                               : b.get("fixChoices")  ? "choice-value"
+                                                      : "choice-lockstep";
           row["coverage"] = "partial";
           row["gaps"] = A{O{{"name", "nondeterministic-value"}}};
         }

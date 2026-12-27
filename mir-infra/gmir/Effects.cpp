@@ -259,15 +259,16 @@ theorem tailSim : InstsSim {} before after post :=
 )";
 }
 // Only the source can be specialized to a particular choice. In the
-// opposite direction, check a concrete target run against every source run.
-static bool emitExtensionProof(raw_ostream &S, const O &Binding,
-                               bool Negative) {
+// opposite direction prove refinement for arbitrary target choices, or
+// refute it with a concrete run checked against every source run.
+static bool emitFixedProof(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
   const auto &Old = obj(Streams[0]);
   const auto &Before = array(Old, "insts");
-  bool SourceChoice =
-      llvm::any_of(Before, [](const V &I) { return arr(I)[3] == "G_ANYEXT"; });
-  if (SourceChoice == Negative)
+  bool SourceChoice = llvm::any_of(Before, [](const V &I) {
+    return arr(I)[3] == "G_ANYEXT" || arr(I)[3] == "G_IMPLICIT_DEF";
+  });
+  if (SourceChoice && Negative)
     return false;
   emitObservations(S, Old);
   unsigned Kill = 0;
@@ -275,7 +276,7 @@ static bool emitExtensionProof(raw_ostream &S, const O &Binding,
     const auto &P = obj(Streams[Side]);
     const auto &Code = array(P, "insts");
     Kill = std::max<unsigned>(Kill, Code.size());
-    bool HasSites = Side == unsigned(Negative);
+    bool HasSites = Side == unsigned(!SourceChoice);
     StringRef Name = Side ? "after" : "before";
     S << "def " << Name
       << (HasSites ? "Sites : List ChoiceInst" : " : List Inst") << " := [";
@@ -284,7 +285,9 @@ static bool emitExtensionProof(raw_ostream &S, const O &Binding,
       const auto &MI = arr(Item);
       if (I++)
         S << ",\n";
-      if (MI[3] == "G_ANYEXT") {
+      if (MI[3] == "G_IMPLICIT_DEF") {
+        S << ".pick " << MI[1] << " " << MI[2];
+      } else if (MI[3] == "G_ANYEXT") {
         const auto &Src = arr(arr(MI[4])[0]);
         S << ".anyext " << Src[1] << " " << MI[1] << " " << MI[2] << " "
           << Src[2];
@@ -309,6 +312,7 @@ static bool emitExtensionProof(raw_ostream &S, const O &Binding,
     }
     S << R"(]
 def coins := [afterSites.map fun i => match i with
+  | .pick .. => 1
   | .anyext v _ _ _ => 2^v
   | _ => 0]
 def input := entryRegs regs
@@ -321,7 +325,32 @@ theorem programVerified : ¬beforeP.Refines afterP :=
 )";
     return true;
   }
+  if (!SourceChoice) {
+    // An old poison result allows every target value. Keep the target
+    // coins universally quantified and check every output in the frame.
+    S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
+      << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
+theorem verified : ChoiceValid (before.map ChoiceInst.det) afterSites [] outs := by
+  apply ChoiceValid.of_coins
+  intro so sn _ _ _ ns
+  refine ⟨[], ?_⟩
+  simp only [before, afterSites, List.map, runWith, ChoiceInst.run, Inst.exec, Expr.traps,
+    Bool.false_eq_true, ↓reduceIte]
+  refine ⟨_, rfl, ?_⟩
+  simp [outs, obs, Regs.set, Regs.env, Expr.eval]
+  all_goals )";
+    unsigned Index = 0;
+    for (const auto &Width : array(Binding, "widths"))
+      S << "cases so " << Width << " " << first + Index++ << " <;> ";
+    S << R"(simp [shift, Refines]
+theorem programVerified : beforeP.Refines afterP :=
+  ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide +kernel)
+    (.cons (.mk (ChoicesSim.region (D':=post) verified (by decide +kernel)) (by decide +kernel)) (.nil 1))
+)";
+    return true;
+  }
   S << R"(def fixes := beforeSites.map fun i => match i with
+  | .pick .. => Fix.lit 0
   | .anyext .. => Fix.extend false
   | _ => Fix.keep
 def before := (fixAll beforeSites fixes).get (by decide +kernel)
@@ -546,7 +575,7 @@ def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
 }
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                 const A &Origins, const A &Nodes, StringRef Exit,
-                bool FixExtensions) {
+                bool FixChoices) {
   auto &l = obj(streams[0]), &r = obj(streams[1]);
   unsigned Space = 1;
   bool Volatile = false;
@@ -591,8 +620,13 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       {"entry", A(inputs)},
       {"widths", A(widths)},
       {"exit", Exit.str()}};
-  if (FixExtensions) {
-    b["fixExtensions"] = "zero";
+  if (FixChoices) {
+    auto HasPick = [](const O &P) {
+      return llvm::any_of(array(P, "insts"), [](const V &I) {
+        return arr(I)[3] == "G_IMPLICIT_DEF";
+      });
+    };
+    b[HasPick(l) || HasPick(r) ? "fixChoices" : "fixExtensions"] = "zero";
   } else if (choice) {
     if (!cutChoice(b, streams, widths, Origins, Nodes))
       return nullptr;
@@ -611,7 +645,7 @@ std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
   bool FinalStore = memory && str(b, "exit") == "memory";
   bool Reads = memory && !FinalStore && b.getObject("dag");
-  bool Fixed = b.get("fixExtensions");
+  bool Fixed = b.get("fixExtensions") || b.get("fixChoices");
   if (!Fixed && !Reads && !FinalStore && negative != memory)
     return {};
   std::string source;
@@ -620,7 +654,7 @@ std::string effectSource(const O &b, bool negative) {
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
   if (Fixed) {
-    if (!emitExtensionProof(s, b, negative))
+    if (!emitFixedProof(s, b, negative))
       return {};
   } else if (Reads) {
     emitReadProof(s, b, negative);

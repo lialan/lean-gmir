@@ -34,7 +34,7 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
-  bool FixExtensions = false;
+  bool FixChoices = false;
   bool Reads = false, FinalStore = false;
   bool Wave = false, Group = false;
   A Selectors;
@@ -233,7 +233,8 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || Wave || Group || choice || FinalStore || (memory && !Reads))
+        if (!gpu || Wave || Group || (choice && !FixChoices) || FinalStore ||
+            (memory && !Reads))
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -366,16 +367,29 @@ struct Scalar {
         } else {
           auto Src = obj(a[1]).getInteger("vreg");
           if (!Src || !values.count(*Src) ||
+              Shapes.at(*Src).Count != Shapes.at(d).Count ||
               (n.op == "G_ANYEXT" ? width[*Src] >= width[d]
                                   : width[*Src] != width[d]))
             return fail("choice source");
         }
-        // A candidate source witness only. The independent program keeps
-        // every ANYEXT and Lean checks the simultaneous choice with fixAll.
-        if (FixExtensions)
-          values.emplace(d, appendScalar(nodes, "G_ZEXT", A{width[d]},
-                                         A{values.at(num(obj(a[1]), "vreg"))}));
-        else
+        // These are candidate source witnesses. The independent program
+        // retains each lane's choice and Lean checks all fixes together.
+        if (FixChoices) {
+          unsigned Count = Shapes.at(d).Count;
+          A Lanes;
+          for (unsigned K = 0; K < Count; ++K) {
+            if (pick) {
+              Lanes.push_back(
+                  A{"lit", width[d], std::string((width[d] + 3) / 4, '0')});
+              continue;
+            }
+            auto &Input = values.at(num(obj(a[1]), "vreg"));
+            auto &Arg = Count == 1 ? Input : arr(arr(Input)[1])[K];
+            Lanes.push_back(appendScalar(nodes, "G_ZEXT", A{width[d]}, A{Arg}));
+          }
+          values.emplace(d, Count == 1 ? Lanes[0]
+                                       : V(A{"lanes", std::move(Lanes)}));
+        } else
           values.emplace(d, A{"pick", i, width[d]});
         source.push_back(A{i, d, values.at(d)});
         continue;
@@ -647,17 +661,19 @@ struct Scalar {
           ref = A{"lanes", A{A{"n", Id, 0}, A{"n", Id, 1}}};
         } else
           return fail("unsupported bitcast shape");
-      } else if (n.op == "G_EXTRACT_VECTOR_ELT") {
-        if (a.size() != 3 || Count != 1 || !x.get("vreg") ||
-            !obj(a[2]).get("vreg"))
-          return fail("extract operands");
-        unsigned Src = num(x, "vreg"), Index = num(obj(a[2]), "vreg");
+      } else if (n.op == "G_EXTRACT_VECTOR_ELT" ||
+                 n.op == "G_INSERT_VECTOR_ELT") {
+        bool Insert = n.op == "G_INSERT_VECTOR_ELT";
+        if (a.size() != (Insert ? 4 : 3) || !x.get("vreg") ||
+            !obj(a[2]).get("vreg") || !obj(a.back()).get("vreg"))
+          return fail("vector element operands");
+        unsigned Src = num(x, "vreg"), Index = num(obj(a.back()), "vreg");
         auto Input = Shapes.at(Src);
         if (!values.count(Src) || !values.count(Index) || Input.Count < 2 ||
             Input.Width != w || Shapes.at(Index).Count != 1 ||
-            width[Index] != 32)
-          return fail("extract shape or index");
-        // VectorOp.extractSteps starts with poison for an invalid index.
+            width[Index] != 32 || Count != (Insert ? Input.Count : 1))
+          return fail("vector element shape or index");
+        // As in VectorOp.lower, an invalid index poisons the whole result.
         auto Literal = [](unsigned Width, unsigned Value) -> V {
           auto Bits = utohexstr(Value, true);
           return A{"lit", Width,
@@ -666,10 +682,30 @@ struct Scalar {
         ref = appendScalar(nodes, "G_SHL", A{w},
                            A{Literal(w, 0), Literal(32, w)});
         auto &Lanes = arr(arr(values.at(Src))[1]);
-        for (unsigned K = Input.Count; K--;) {
-          auto Match = appendScalar(nodes, "G_ICMP:eq", A{1},
-                                    A{values.at(Index), Literal(32, K)});
-          ref = appendScalar(nodes, "G_SELECT", A{w}, A{Match, Lanes[K], ref});
+        if (Insert) {
+          unsigned Elt = num(obj(a[2]), "vreg");
+          if (!values.count(Elt) || Shapes.at(Elt).Count != 1 ||
+              width[Elt] != w)
+            return fail("inserted element shape");
+          auto Valid = appendScalar(nodes, "G_ICMP:ult", A{1},
+                                    A{values.at(Index), Literal(32, Count)});
+          A Result;
+          for (unsigned K = 0; K < Count; ++K) {
+            auto Match = appendScalar(nodes, "G_ICMP:eq", A{1},
+                                      A{values.at(Index), Literal(32, K)});
+            auto Lane = appendScalar(nodes, "G_SELECT", A{w},
+                                     A{Match, values.at(Elt), Lanes[K]});
+            Result.push_back(
+                appendScalar(nodes, "G_SELECT", A{w}, A{Valid, Lane, ref}));
+          }
+          ref = A{"lanes", std::move(Result)};
+        } else {
+          for (unsigned K = Input.Count; K--;) {
+            auto Match = appendScalar(nodes, "G_ICMP:eq", A{1},
+                                      A{values.at(Index), Literal(32, K)});
+            ref =
+                appendScalar(nodes, "G_SELECT", A{w}, A{Match, Lanes[K], ref});
+          }
         }
       } else if (split && a.size() == 3 && x.get("vreg") &&
                  obj(a[2]).get("vreg") &&
@@ -917,8 +953,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   if (gpu)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
-        s.choice |= (wave32 && n.op == "G_IMPLICIT_DEF") ||
-                    n.op == "G_ANYEXT" || n.op == "G_FREEZE";
+        s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_ANYEXT" ||
+                    n.op == "G_FREEZE";
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
         s.Group |= n.op == "G_INTRINSIC";
         s.Reads |= isPlainLoad(n.op);
@@ -962,16 +998,16 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       return gap("unsupported wave width");
   }
   if (s.choice && !s.Wave) {
-    auto HasExtension = [](const Graph &G) {
-      return llvm::any_of(G.nodes,
-                          [](const auto &N) { return N.op == "G_ANYEXT"; });
+    auto HasSite = [](const Graph &G) {
+      return llvm::any_of(G.nodes, [](const auto &N) {
+        return N.op == "G_ANYEXT" || N.op == "G_IMPLICIT_DEF";
+      });
     };
-    s.FixExtensions = HasExtension(old) != HasExtension(now);
+    s.FixChoices = HasSite(old) != HasSite(now);
     for (auto *G : {&old, &now})
       for (const auto &N : G->nodes)
-        if (N.op == "G_IMPLICIT_DEF" || N.op == "G_FREEZE" ||
-            N.op == "S_SETPC_B64_return")
-          s.FixExtensions = false;
+        if (N.op == "G_FREEZE" || N.op == "S_SETPC_B64_return")
+          s.FixChoices = false;
   }
   if (!s.choice && !s.memory)
     for (auto &Gap : array(analysis, "gaps")) {
@@ -1042,14 +1078,14 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       return gap("effect profile");
     A streams{program(old, s.ports, left), program(now, s.ports, right)};
     auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
-                                 s.nodes, left, s.FixExtensions);
+                                 s.nodes, left, s.FixChoices);
     if (!binding.getAsObject())
       return gap("unresolved effect");
     if (s.Wave) {
       AttachWave(*binding.getAsObject());
       return binding;
     }
-    if (s.Reads || s.FinalStore || s.FixExtensions) {
+    if (s.Reads || s.FinalStore || s.FixChoices) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)
         Widths.push_back(W);
@@ -1062,10 +1098,9 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       if (Widths.size() > 16 || x.size() > 64 ||
           array(obj(Dag), "nodes").size() > 64 ||
           referencedInputs(obj(Dag)).size() > Limit)
-        return gap(s.FixExtensions ? "choice rule budget"
-                                   : "memory rule budget");
+        return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
-      if (s.FinalStore || s.Vector || s.FixExtensions) {
+      if (s.FinalStore || s.Vector || s.FixChoices) {
         (*binding.getAsObject())["regions"] = A{};
         return binding;
       }
