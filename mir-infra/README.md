@@ -136,8 +136,12 @@ legality. Use the LLVM import path above for instruction diagnostics.
 Errors exit with status 2 and include a `mir-diagnostic:` JSON record on
 stderr. Look for `command`, `stage`, `code`, `file`, `side` and `reason`.
 Unknown source locations, functions and fields are null. Source locations
-use zero-based byte offsets and one-based lines and byte columns. Edit
-failures include the zero-based edit index and the operation and path
+use zero-based byte offsets and one-based lines and byte columns. For a
+YAML error inside a field, `fieldOffset` and `fieldLine` locate its key
+and `path` identifies the field when the function is known. For example,
+an unclosed register list can trigger an error at the next key, `liveins`.
+The record retains that token's location and points back to `registers`.
+Edit failures include the zero-based edit index and the operation and path
 when available. Digest failures report both digests. A mismatch against
 the independent file reports the first differing byte on each side,
 with `null` for EOF. For a line in an llc machine function field, `path`

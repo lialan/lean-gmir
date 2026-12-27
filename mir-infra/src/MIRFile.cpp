@@ -10,6 +10,7 @@
 #include "Infra.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
@@ -39,6 +40,15 @@ static void diagnoseMIR(const SMDiagnostic &Error, void *Data) {
         Error.getLoc().getPointer() - Buffer->getBufferStart();
     Context.Fields["line"] = Error.getLineNo();
     Context.Fields["column"] = Error.getColumnNo() + 1;
+    // A flow collection may stay open until the scanner reaches a later
+    // field. Keep both the reported token and the key that owns the value.
+    if (auto Offset = Context.Fields.getInteger("fieldOffset")) {
+      auto Loc = SMLoc::getFromPointer(Buffer->getBufferStart() + *Offset);
+      Context.Fields["fieldLine"] = Sources->FindLineNumber(Loc);
+      if (auto Name = Context.Fields.getString("function"))
+        Context.Fields["path"] =
+            A{"functions", Name->str(), str(Context.Fields, "field")};
+    }
     // Before YAML decoding or during byte comparison only the raw lines
     // are available. Keep the parser's own field names when present.
     if (!Context.Fields.get("document"))
@@ -112,18 +122,21 @@ V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
       SmallString<64> Storage;
       std::string Field = Key->getValue(Storage).str();
       Check(json::isUTF8(Field), Loc, "invalid UTF-8 in MIR field name");
+      Context.Fields["fieldOffset"] = Start;
       Context.Fields["field"] = Field;
+      // A missing colon can turn the next indented key or block label
+      // into part of a folded plain scalar. llc prints keys on one line.
+      StringRef RawKey = Key->getRawValue();
+      auto Tail = Text.drop_front(Start + RawKey.size());
+      if (RawKey.contains('\n') || !Tail.ltrim(" \t").starts_with(":")) {
+        if (!RawKey.starts_with("'") && !RawKey.starts_with("\""))
+          Context.Fields["field"] = RawKey.take_until(llvm::isSpace).str();
+        Check(false, Loc, "missing ':' after MIR field name");
+      }
       Check(!Fields.get(Field), Loc, "duplicate MIR field");
       Keys.push_back(Field);
       Fields[Field] = nullptr;
       auto *Value = Entry.getValue();
-      // YAML allows a key alone to denote an implicit null. A truncated
-      // llc field must not silently become such a key.
-      if (isa_and_nonnull<yaml::NullNode>(Value)) {
-        auto Tail = Text.drop_front(Start + Key->getRawValue().size());
-        Check(Tail.ltrim(" \t").starts_with(":"), Loc,
-              "missing ':' after MIR field name");
-      }
       if (Field == "name") {
         auto *Scalar = dyn_cast_or_null<yaml::ScalarNode>(Value);
         Check(Scalar, Loc, "expected a scalar function name");
@@ -139,6 +152,7 @@ V readMIRFile(StringRef Text, StringRef File, StringRef Side) {
               Loc, "expected a scalar MIR body");
     }
     Context.Fields.erase("field");
+    Context.Fields.erase("fieldOffset");
     Check(Fields.get("name"), StartLoc, "missing machine function name");
     Order.push_back(A{Name, std::move(Keys)});
     Functions[Name] = std::move(Fields);

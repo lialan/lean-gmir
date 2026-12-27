@@ -1834,6 +1834,7 @@ body: |
                 (b"---\nname: f\n...\n---\nname: f\n", 5, 1, "duplicate machine function"),
                 (b"---\nbody: |\n  x\n", 2, 1, "missing machine function name"),
                 (b'---\nname: "\\uD800"\n', 2, 1, "invalid UTF-8 in function name"),
+                (b"---\nname   f\nbody: |\n  bb.0:\n", 2, 1, "missing ':'"),
                 (b"---\nname: f\nregisters\n", 3, 1, "missing ':'"),
                 (b"---\nname: f\nbody: []\n", 3, 1, "expected a scalar MIR body"),
                 (b"---\nname: f\nregisters: [\n", 3, 13, "closing ]"),

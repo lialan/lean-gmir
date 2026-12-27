@@ -67,7 +67,11 @@ check_pair() {
     check_output
     case "$file" in
       ARM/2009-08-31-LSDA-Name) check_location 1 '"\u0001-[MyFunction Name:]"' ;;
-      AArch64/cgdata-no-merge-unnamed) check_location 2 '"#1"' ;;
+      AArch64/cgdata-no-merge-unnamed)
+        check_location 2 '"#1"'
+        check_field body 's/://'
+        check_field frameInfo 's/://'
+        check_field registers 's/:/: [/' ;;
     esac
     if test -n "$prefix"; then
       "$llvm/out/bin/FileCheck" "$tests/$file.ll" --check-prefix="$prefix" <rebuilt.mir
@@ -78,6 +82,16 @@ check_pair() {
   if [ $((count % 25)) = 0 ]; then finish_batch; fi
 }
 
+expect_diagnostic() {
+  status=0
+  PATH=/missing "$@" >out 2>error || status=$?
+  cat error
+  test "$status" = 2
+  test ! -s out
+  sed -n 's/^mir-diagnostic: //p' error >location
+  test "$(wc -l <location)" -eq 1
+}
+
 # Corrupt a single instruction in the independent file. The diagnostic
 # must name the same function and line as the original edit, even for
 # escaped symbols and the second of two anonymous functions.
@@ -85,16 +99,31 @@ check_location() {
   awk -v target="$1" '/^name:/ { ++fn }
       fn == target && sub(/G_CONSTANT/, "G_INVALID") { target = -1 }
       { print }' after.mir >wrong.mir
-  status=0
-  PATH=/missing "$bin/mir-check" check-mir before.mir delta.json wrong.mir 2>error || status=$?
-  test "$status" = 2
-  sed -n 's/^mir-diagnostic: //p' error >location
+  expect_diagnostic "$bin/mir-check" check-mir before.mir delta.json wrong.mir
   jq -e --argjson key "$2" --slurpfile diag location '
     $diag[0] as $d | $d.code == "MIR_ENDPOINT_MISMATCH" and
     $d.function == $key and ($d.sourceLine | contains("G_INVALID")) and
     any(.edits[]; .path == $d.path and .path[1] == $d.function and
         .path[2] == "body" and .new == (($d.sourceLine | sub("G_INVALID"; "G_CONSTANT")) + "\n"))
   ' delta.json >/dev/null
+}
+
+# Corrupt only the first header. LLVM reports the unterminated register
+# list at liveins, but the field path must still point back to registers.
+check_field() {
+  line=$(awk -v key="$1:" '$1 == key {print NR; exit}' after.mir)
+  test -n "$line"
+  sed "${line}$2" after.mir >wrong.mir
+  expect_diagnostic "$bin/mir" diff-mir before.mir wrong.mir
+  jq -e --arg field "$1" --argjson start "$line" '
+    .code == "INVALID_MIR_FILE" and .side == "new" and
+    .path == ["functions","#0",$field] and .fieldLine == $start and
+    (if $field == "registers" then
+       .line > $start and .sourceLine == "liveins:" and .offset > .fieldOffset
+     else
+       .line == $start and .offset == .fieldOffset and (.reason | startswith("missing"))
+     end)
+  ' location >/dev/null
 }
 
 check_output() {

@@ -123,6 +123,9 @@ void Diagnostic::emit(StringRef Reason) const {
     Out << " MI #" << *Index;
   if (auto Field = Record.getString("field"))
     Out << " field " << yaml::escape(*Field, /*EscapePrintable=*/false);
+  if (auto Start = Record.getInteger("fieldLine"))
+    if (Start != Record.getInteger("line"))
+      Out << " starting at line " << *Start;
   if (auto Index = Record.getInteger("edit"))
     Out << " edit #" << *Index;
   if (auto *Location = Record.get("path"))
