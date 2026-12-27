@@ -19,6 +19,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     width.emplace(num(o, "vreg"), Shape.Width);
   }
   A insts, observations;
+  A Loads;
+  unsigned NextLoad = first + 512;
+  std::map<unsigned, unsigned> Addresses;
   std::string names;
   for (unsigned i = 0; i < g.nodes.size(); i++) {
     auto &mi = g.mi(i);
@@ -41,6 +44,28 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
+    // Only direct entry pointers are admitted. Read them before the pure
+    // SSA computation, preserving every access in order. Physical writes
+    // are terminal and the intervening instructions cannot trap.
+    if (g.nodes[i].op == "COPY" && d.get("vreg") && obj(ops[1]).get("phys") &&
+        Shapes.at(num(d, "vreg")).Count == 1)
+      Addresses.emplace(num(d, "vreg"),
+                        first + entry.at(str(obj(ops[1]), "phys")));
+    if (isPlainLoad(g.nodes[i].op)) {
+      unsigned Dst = num(d, "vreg"), Ptr = num(obj(ops[1]), "vreg");
+      const auto &Mem = obj(array(mi, "memory")[0]);
+      auto Type = integerShape(str(Mem, "llt"));
+      Loads.push_back(A{i, Addresses.at(Ptr), NextLoad, Type.Width, Type.Count,
+                        str(Mem, "align")});
+      reg.emplace(Dst, insts.size());
+      const auto *Op = g.nodes[i].op == "G_LOAD"       ? "COPY"
+                       : g.nodes[i].op == "G_SEXTLOAD" ? "G_SEXT"
+                                                       : "G_ZEXT";
+      for (unsigned K = 0; K < Type.Count; ++K)
+        insts.push_back(A{i, width.at(Dst), insts.size(), Op,
+                          A{V(A{"read", Type.Width, NextLoad++})}});
+      continue;
+    }
     if (g.nodes[i].op == "G_STORE") {
       unsigned v = num(d, "vreg"), p = num(obj(ops[1]), "vreg");
       insts.push_back(A{i, width.at(v), reg.at(v), "G_STORE", reg.at(p),
@@ -187,6 +212,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
            {"terminal", flag(g.mi(g.nodes.size() - 1), "return")
                             ? g.nodes.back().op
                             : "fallthrough"}};
+  if (!Loads.empty())
+    result["loads"] = std::move(Loads);
   if (observations.size() > 1)
     result["observations"] = std::move(observations);
   return result;

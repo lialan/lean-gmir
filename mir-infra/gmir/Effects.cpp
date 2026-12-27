@@ -160,6 +160,115 @@ theorem programVerified : beforeP.Refines afterP :=
        (ChoicesSim.det tailSim))) (by decide +kernel)) (.nil 1))
 )";
 }
+// Both streams have exactly the same raw loads, including the address
+// register and alignment. Each extension remains in its own pure program.
+static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
+  const auto &Streams = array(Binding, "effects");
+  const auto &Old = obj(Streams[0]);
+  const auto &Dag = object(Binding, "dag");
+  const auto &Widths = array(Binding, "widths");
+  S << "def contract : MemoryContract := ⟨[]⟩\n";
+  S << "def obs : List (Nat × Nat) := [";
+  if (auto *Obs = Old.getArray("observations")) {
+    unsigned I = 0;
+    for (auto &Slot : *Obs) {
+      if (I++)
+        S << ",";
+      S << "(" << arr(Slot)[0] << "," << arr(Slot)[1] << ")";
+    }
+  } else
+    S << "(" << num(Old, "width") << "," << num(Old, "location") << ")";
+  S << "]\n";
+  unsigned Temp = first + 1024;
+  S << "def reads : List MemoryInst := ";
+  for (auto &Item : array(Old, "loads")) {
+    const auto &Load = arr(Item);
+    unsigned W = integer(Load[3]), Count = integer(Load[4]);
+    S << "let e : MemoryEffect := {kind := .load, place := .space 1, "
+         "aw := 64, addr := "
+      << Load[1] << ", size := " << W * Count / 8
+      << ", align := " << *Load[5].getAsString() << ", w := " << W * Count
+      << ", lanes := " << Count << ", reg := " << Load[2]
+      << ", origin := " << Load[0] << "}\n  ";
+    if (Count == 1) {
+      S << "[.access e]";
+    } else {
+      // The range check prevents a vector from wrapping at the address
+      // boundary. Separate lane loads preserve per-lane poison.
+      S << "(e.vector " << W / 8 << " [";
+      for (unsigned K = 0; K < Count; ++K) {
+        if (K)
+          S << ",";
+        S << "(" << Temp++ << "," << integer(Load[2]) + K << ")";
+      }
+      S << "] (some " << Temp++ << ")).get (by decide +kernel)";
+    }
+    S << " ++ (";
+  }
+  S << "[]" << std::string(array(Old, "loads").size(), ')') << "\n";
+  unsigned Kill = 0;
+  for (unsigned K : {0u, 1u}) {
+    const auto &P = obj(Streams[K]);
+    const auto *Name = K ? "after" : "before";
+    S << "def " << Name << " : List Inst := [";
+    unsigned I = 0;
+    for (auto &MI : array(P, "insts")) {
+      if (I++)
+        S << ",\n";
+      emitInstruction(S, arr(MI));
+    }
+    Kill = std::max(Kill, I);
+    S << "]\ndef " << Name << "P : MemoryProgram := ⟨[⟨reads ++ (" << Name
+      << ".map ChoiceInst.det).map MemoryInst.pure, .ret \""
+      << str(P, "terminal")
+      << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  if (Negative) {
+    S << "def witness : MemoryWitness := ⟨[";
+    unsigned I = 0;
+    for (auto &W : Widths) {
+      if (I)
+        S << ",";
+      S << "(" << W << "," << first + I << ",4096)";
+      ++I;
+    }
+    S << R"(],[(0,4096,256,1)],[(0,4096,128),(0,4097,255)],1,[[]],[]⟩
+theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
+theorem programVerified : ¬beforeP.Refines contract afterP :=
+  MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
+def observed (p : MemoryProgram) : List (Option Nat) :=
+  match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
+  | .done o => o.seen.values.map fun v => match v.value with
+    | .val bits => some bits.toNat
+    | .poison => none
+  | _ => []
+#eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells),
+  (observed beforeP, observed afterP))).compress)
+)";
+    return;
+  }
+  S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
+  emitValid(S, Dag);
+  S << "def ins : List (Nat × Nat × Nat) := [";
+  unsigned I = 0;
+  for (auto &W : array(Dag, "inputs")) {
+    if (I)
+      S << ",";
+    unsigned Loc = first + (I < Widths.size() ? I : 512 + I - Widths.size());
+    S << "(" << W << "," << Loc << "," << Loc << ")";
+    ++I;
+  }
+  S << "]\ndef post : Rel := {kill := 2^" << Kill << " - 1}\n"
+    << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
+theorem link : regionRule before after ins [] [] outs = rewrite := rfl
+theorem tailSim : InstsSim {} before after post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
+      (MemorySim.pure (J':={}) (.det tailSim) (by decide +kernel))) (by decide +kernel)) (.nil 1))
+)";
+}
 void memoryProof(raw_ostream &s, const O &b) {
   auto &streams = array(b, "effects");
   for (unsigned k : {0u, 1u}) {
@@ -220,6 +329,10 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     if (!l.get("observations") || !r.get("observations") ||
         field(l, "observations") != field(r, "observations"))
       return nullptr;
+  if ((l.get("loads") || r.get("loads")) &&
+      (!l.get("loads") || !r.get("loads") ||
+       field(l, "loads") != field(r, "loads")))
+    return nullptr;
   O b{{"kind", choice ? "Choice" : "Memory"},
       {"direction", "new_refines_old"},
       {"entry", A(inputs)},
@@ -239,19 +352,22 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
 }
 std::string effectSource(const O &b, bool negative) {
   bool memory = str(b, "kind") == "Memory";
-  if (negative != memory)
+  bool Reads = memory && b.getObject("dag");
+  if (!Reads && negative != memory)
     return {};
   std::string source;
   raw_string_ostream s(source);
   s << "import GMIR\nopen GMIR RegionCore\nset_option maxRecDepth "
        "4096\nset_option maxHeartbeats 2000000\nset_option "
        "linter.unusedSimpArgs false\n";
-  if (memory)
+  if (Reads)
+    emitReadProof(s, b, negative);
+  else if (memory)
     memoryProof(s, b);
   else
     choiceProof(s, b);
   s << "open Lean\nrun_cmd do\n  for theoremName in [``programVerified, "
-    << (memory ? "``returnsNormally" : "``verified") << R"(] do
+    << (negative ? "``returnsNormally" : "``verified") << R"(] do
     for ax in (← collectAxioms theoremName) do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "unexpected axiom {ax}"

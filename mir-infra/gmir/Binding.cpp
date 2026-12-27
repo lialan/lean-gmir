@@ -31,6 +31,8 @@ namespace {
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
   bool gpu = false, choice = false, memory = false;
+  bool Reads = false;
+  A LoadedWidths;
   StringRef ReturnOp;
   // A tuple is one atomic value only when no other view of any of
   // its lanes is read. The code never equates partial and whole aliases.
@@ -204,7 +206,7 @@ struct Scalar {
              (o.getString("bank") == "SGPR" || o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || choice || memory || Division)
+        if (!gpu || choice || (memory && !Reads) || Division)
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -242,6 +244,7 @@ struct Scalar {
     if (ports.size() != InputCount)
       return fail("input arity");
     A source, writes;
+    unsigned Loaded = 0;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
@@ -255,19 +258,20 @@ struct Scalar {
       bool pick = choice && n.op == "G_IMPLICIT_DEF";
       bool Site =
           pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
-      bool store = memory && n.op == "G_STORE";
+      bool Store = memory && !Reads && n.op == "G_STORE";
+      bool Load = Reads && isPlainLoad(n.op);
       bool Div = isDivision(n.op);
-      if ((Site || store || Div) &&
+      if ((Site || Store || Load || Div) &&
           (flag(mi, "bundlePred") || flag(mi, "bundleSucc") ||
-           flag(mi, "debug") || flag(mi, "load") ||
-           flag(mi, "store") != store || flag(mi, "call") ||
+           flag(mi, "debug") || flag(mi, "load") != Load ||
+           flag(mi, "store") != Store || flag(mi, "call") ||
            flag(mi, "sideEffects") || flag(mi, "convergent") ||
            flag(mi, "mayRaiseFPException")))
         return fail("unexpected effect");
-      if ((n.uncertain && !Site && !store && !Div) || op.empty() ||
-          num(mi, "mmoCount") != unsigned(store) || flag(mi, "branch") ||
-          flag(mi, "return") != last || flag(mi, "terminator") != last ||
-          flag(mi, "barrier") != last)
+      if ((n.uncertain && !Site && !Store && !Load && !Div) || op.empty() ||
+          num(mi, "mmoCount") != unsigned(Store || Load) ||
+          flag(mi, "branch") || flag(mi, "return") != last ||
+          flag(mi, "terminator") != last || flag(mi, "barrier") != last)
         return fail("effects or flags");
       for (unsigned j = 0; j < a.size(); ++j) {
         auto &o = obj(a[j]);
@@ -279,7 +283,7 @@ struct Scalar {
                !obj(a[1]).get("phys") || !pairReg(str(obj(a[1]), "phys"))))
             return fail("unsupported pointer use");
           if (flag(o, "def") !=
-                  ((j == 0 || (split && j == 1)) && !last && !store) ||
+                  ((j == 0 || (split && j == 1)) && !last && !Store) ||
               flag(o, "debug") || flag(o, "implicit") != last ||
               flag(o, "undef") || flag(o, "readsReg") == flag(o, "def") ||
               flag(o, "internal") || flag(o, "earlyClobber") || num(o, "sub") ||
@@ -321,7 +325,49 @@ struct Scalar {
         source.push_back(A{i, d, values.at(d)});
         continue;
       }
-      if (store) {
+      if (Load) {
+        if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
+            !writes.empty() || array(mi, "memory").size() != 1 ||
+            !StringRef(str(f, "layout")).starts_with("e-"))
+          return fail("load role or endianness");
+        unsigned Dst = num(obj(a[0]), "vreg"), Ptr = num(obj(a[1]), "vreg");
+        const auto &Mem = obj(array(mi, "memory")[0]);
+        auto Type = integerShape(Mem.getString("llt").value_or(""));
+        auto Result = Shapes.at(Dst);
+        unsigned Align;
+        if (!values.count(Ptr) || !pointers.count(Ptr) || pointers.count(Dst) ||
+            values.count(Dst) || !Type.Width || Type.Width % 8 ||
+            Type.Count != Result.Count ||
+            (n.op == "G_LOAD" ? Type.Width != Result.Width
+                              : Type.Width >= Result.Width) ||
+            num(Mem, "addressSpace") != 1 || num(Mem, "flags") != 1 ||
+            num(Mem, "success") || num(Mem, "failure") ||
+            !flag(Mem, "precise") || flag(Mem, "scalable") ||
+            field(Mem, "object") != V(nullptr) || str(Mem, "offset") != "0" ||
+            str(Mem, "bytes") != std::to_string(Type.Width * Type.Count / 8) ||
+            StringRef(str(Mem, "align")).getAsInteger(10, Align) ||
+            !isPowerOf2_32(Align))
+          return fail("unsupported load");
+        A Lanes;
+        for (unsigned K = 0; K < Type.Count; ++K, ++Loaded) {
+          if (old)
+            LoadedWidths.push_back(Type.Width);
+          else if (Loaded >= LoadedWidths.size() ||
+                   LoadedWidths[Loaded] != Type.Width)
+            return fail("different load widths");
+          V Raw = A{"in", inputs.size() + Loaded, Type.Width};
+          if (n.op != "G_LOAD")
+            Raw =
+                appendScalar(nodes, n.op == "G_SEXTLOAD" ? "G_SEXT" : "G_ZEXT",
+                             A{Result.Width}, A{V(Raw)});
+          Lanes.push_back(std::move(Raw));
+        }
+        V Ref = Type.Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
+        values.emplace(Dst, Ref);
+        source.push_back(A{i, Dst, Ref});
+        continue;
+      }
+      if (Store) {
         if (a.size() != 2 || !obj(a[0]).get("vreg") || !obj(a[1]).get("vreg") ||
             !writes.empty() || array(mi, "memory").size() != 1)
           return fail("store role");
@@ -623,6 +669,8 @@ struct Scalar {
       else
         source.push_back(A{i, d, ref});
     }
+    if (Loaded != LoadedWidths.size())
+      return fail("different load count");
     origins.push_back(std::move(source));
     return !ret.empty();
   }
@@ -696,11 +744,15 @@ V bindGMIR(const Pair &p, const O &analysis) {
       for (auto &n : g->nodes) {
         s.choice |= (wave32 && n.op == "G_IMPLICIT_DEF") ||
                     n.op == "G_ANYEXT" || n.op == "G_FREEZE";
+        s.Reads |= isPlainLoad(n.op);
         s.memory |= wave32 && n.op == "G_STORE";
       }
   for (auto *G : {&old, &now})
     for (auto &N : G->nodes)
       s.Division |= isDivision(N.op);
+  if (s.Reads && s.memory)
+    return gap("mixed reads and writes");
+  s.memory |= s.Reads;
   if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
   if (!s.choice && !s.memory)
@@ -738,14 +790,29 @@ V bindGMIR(const Pair &p, const O &analysis) {
   for (auto &[reg, id] : s.ports)
     inputs.push_back(A{reg, id});
   if (s.choice || s.memory) {
-    if ((s.memory && (x.size() != 1 || left != "VGPR0")) || inputs.size() > 4 ||
-        old.nodes.size() > 128 || now.nodes.size() > 128)
+    if ((s.memory && !s.Reads && (x.size() != 1 || left != "VGPR0")) ||
+        inputs.size() > 4 || old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("effect profile");
     A streams{program(old, s.ports, left), program(now, s.ports, right)};
     auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
                                  s.nodes, left);
     if (!binding.getAsObject())
       return gap("unresolved effect");
+    if (s.Reads) {
+      A Widths(s.inputs), Roots;
+      for (auto &W : s.LoadedWidths)
+        Widths.push_back(W);
+      for (unsigned Slot = 0; Slot < x.size(); ++Slot)
+        Roots.push_back(A{x[Slot], y[Slot]});
+      auto Dag = Canonical{s.nodes}.dag(Widths, Roots);
+      if (Widths.size() > 16 || x.size() > 64 ||
+          array(obj(Dag), "nodes").size() > 64 ||
+          referencedInputs(obj(Dag)).size() > 4)
+        return gap("load rule budget");
+      (*binding.getAsObject())["dag"] = std::move(Dag);
+      (*binding.getAsObject())["regions"] = A{};
+      return binding;
+    }
     auto records = projectRegions(old, now, analysis, s.origins, s.nodes, true);
     A slices;
     for (auto &v : records)

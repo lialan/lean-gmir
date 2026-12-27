@@ -249,6 +249,8 @@ struct Session {
             if (kind == "Choice") {
               auto &c = *reverse.getArray("cuts");
               std::swap(c[0], c[1]);
+            }
+            if (b.getObject("dag")) {
               auto &d = object(b, "dag");
               A roots;
               for (auto &pair : array(d, "outputs"))

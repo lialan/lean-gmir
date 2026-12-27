@@ -190,6 +190,12 @@ Integer lowering preserves modeled overflow and comparison flags through
 explicit poison guards. An aligned single-use G_IMPLICIT_DEF can use
 ChoiceProgram with a deterministic prefix, a fresh choice and a common
 suffix. The value is never treated as a shared deterministic constant.
+For plain AMDGPU global loads from p1 entry pointers, the memory proof
+checks an identical ordered prefix of accesses on both sides. Each access
+keeps its alignment and size. Vector loads check the whole range and keep
+poison separate for each lane. The remaining pure code includes any sign
+or zero extension and every exit slot. Volatile, atomic and mixed read/write
+streams are outside this profile.
 For a plain, aligned gfx1250 global store using a p1 register pair, the
 driver can refute refinement with MemoryProgram. It uses sequential memory
 with no interference and observes the returned registers and memory. The

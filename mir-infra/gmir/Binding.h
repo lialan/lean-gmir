@@ -6,6 +6,9 @@ struct IntegerShape {
   std::string location(StringRef Reg, unsigned Lane) const;
 };
 IntegerShape integerShape(StringRef Type);
+inline bool isPlainLoad(StringRef Op) {
+  return Op == "G_LOAD" || Op == "G_SEXTLOAD" || Op == "G_ZEXTLOAD";
+}
 inline bool isDivision(StringRef Op) {
   return Op == "G_UDIV" || Op == "G_UREM" || Op == "G_SDIV" || Op == "G_SREM";
 }

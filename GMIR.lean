@@ -130,6 +130,7 @@ import GMIR.MemoryEffect
 import GMIR.MemoryProgram
 import GMIR.MemoryProjection
 import GMIR.MemorySim
+import GMIR.MemoryReads
 import GMIR.MemoryAlias
 import GMIR.MemoryMerge
 import GMIR.MemoryFlow

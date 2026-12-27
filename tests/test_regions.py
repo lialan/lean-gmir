@@ -277,6 +277,63 @@ class NativeBatch(unittest.TestCase):
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
 
+    def test_ordered_loads(self):
+        ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
+
+        def scalar(op, mem="load (i8)", extra=False):
+            code = [ptr, f"%1:_(i32) = {op} %0(p1) :: ({mem}, addrspace 1)"]
+            if extra:
+                code.append("%2:_(i32) = G_SEXT_INREG %1, 8")
+            return code + ["$vgpr2 = COPY " + ("%2" if extra else "%1") + "(i32)"]
+
+        def vector(extra):
+            code = [ptr, "%1:_(<2 x i8>) = G_LOAD %0(p1) :: (load (<2 x i8>), addrspace 1)",
+                    "%2:_(<2 x i32>) = G_SEXT %1(<2 x i8>)"]
+            if extra:
+                code.append("%3:_(<2 x i32>) = G_SEXT_INREG %2, 8")
+            return code + ["$vgpr2_vgpr3 = COPY " + ("%3" if extra else "%2") + "(<2 x i32>)"]
+
+        signed = scalar("G_SEXTLOAD")
+        pairs = {
+            "redundant": (scalar("G_SEXTLOAD", extra=True), signed),
+            "wrong_extension": (signed, scalar("G_ZEXTLOAD")),
+            "two_lanes": (vector(True), vector(False)),
+            "volatile_read": (signed, scalar("G_SEXTLOAD", "volatile load (i8)")),
+            "wider_read": (signed, scalar("G_SEXTLOAD", "load (i16)")),
+            "more_aligned": (signed, scalar("G_SEXTLOAD", "load (i8), align 4")),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(fx.module({n: pair[k] for n, pair in pairs.items()}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            for name in ("redundant", "two_lanes"):
+                row = rows[name]
+                self.assertEqual(row["status"], "PROVED", row)
+                self.assertEqual(row["reverse"]["status"], "PROVED")
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["memory"]["model"], "sequential")
+            bad = rows["wrong_extension"]
+            self.assertEqual(bad["status"], "REFUTED", bad)
+            self.assertEqual(bad["ends"], {"old": "returns", "new": "returns"})
+            self.assertEqual(bad["witness"][1], [[4294967168], [128]])
+            self.assertEqual(bad["reverse"]["witness"][1], [[128], [4294967168]])
+            for name in ("volatile_read", "wider_read", "more_aligned"):
+                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{rows['two_lanes']['index']}.json"
+            task = json.loads(binding.read_text())
+            for stream in task["effects"]:
+                stream["loads"][0][4] = 1
+            binding.write_text(json.dumps(task))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_fixed_vector_lanes(self):
         reg = "$vgpr0_vgpr1"
         ty = "<2 x i32>"
