@@ -454,12 +454,13 @@ def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 256) : Result Guard 
   | 0, _ => throw "too many guards"
   | _, _ => decodeAtom ws g
 
-def decodeWith (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
+def decodeBounded (maxInputs maxNodes : Nat)
+    (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
     (j : Json) : Result Rule := do
   let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
   let nodes ← (← j.getObjVal? "nodes").getArr?
   let outputs ← (← j.getObjVal? "outputs").getArr?
-  if ws.size > 16 || nodes.size > 64 || outputs.isEmpty || outputs.size > 64 then throw "size"
+  if ws.size > maxInputs || nodes.size > maxNodes || outputs.isEmpty || outputs.size > 64 then throw "size"
   let g ← decodeGuard ws (← j.getObjVal? "guard")
   let mut ns := #[]
   for n in nodes do
@@ -486,6 +487,7 @@ def decodeWith (decodeNode : Guard → String → List Nat → List Term → Res
   if r.json != j then throw "noncanonical DAG"
   return r
 
+def decodeWith := decodeBounded 16 64
 def decode := decodeWith instruction
 
 end GMIR

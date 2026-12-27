@@ -474,7 +474,7 @@ struct Session {
               item["claim"] = field(row, "claim");
               item["witness"] = field(row, "witness");
             } else if (kind != "UNKNOWN" &&
-                       array(obj(*d), "nodes").size() <= 64) {
+                       array(obj(*d), "nodes").size() <= 128) {
               auto [it, fresh] = localClaims.try_emplace(statement);
               if (fresh) {
                 auto &answer = it->second;

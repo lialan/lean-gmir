@@ -180,7 +180,11 @@ correspondences, then recompute ports and components. The structural cuts
 stay visible in machine.json. The binding records the resulting proof cuts,
 their members and exits.
 
-Local statements carry at most four inputs and four outputs. Identical
+Local statements carry up to four outputs and normally up to four inputs.
+A single modular sum can use up to 32 inputs. Lean checks reassociation
+and commutation on values including poison. Native single cuts can have
+up to 128 nodes, subject to the same expression expansion budgets. The
+generic worker retains its 16-input and 64-node limits. Identical
 statements in one job reuse a checked claim by full canonical comparison.
 A local counterexample is reported separately. The function verdict
 requires an independent program theorem, including for a refutation.

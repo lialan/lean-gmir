@@ -1187,9 +1187,10 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   if (s.Division && (array(obj(dag), "nodes").size() > 64 ||
                      array(obj(Reverse), "nodes").size() > 64))
     return budget("division DAG limit");
-  if (inputs.size() > 16 || roots.size() > 64)
+  bool Sum = roots.size() == 1 && isModularSum(array(obj(dag), "nodes"));
+  if (inputs.size() > (Sum ? 32 : 16) || roots.size() > 64)
     return budget("rule interface limit");
-  if (referencedInputs(obj(dag)).size() > 4) {
+  if (!Sum && referencedInputs(obj(dag)).size() > 4) {
     // Each output is a separate refinement goal. Bound its dependencies
     // without dropping any entry, output or cross-lane use from the rule.
     if (s.Division || roots.size() == 1 || array(obj(dag), "nodes").size() > 64)
@@ -1240,7 +1241,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
       return budget("large DAG without closed cuts");
     auto &plan = obj(slice);
     if (auto *local = plan.getObject("dag"))
-      if (array(*local, "nodes").size() > 64)
+      if (array(*local, "nodes").size() > 128)
         return budget("local DAG limit");
   }
   O Result{{"kind", "Rule"},

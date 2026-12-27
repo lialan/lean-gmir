@@ -171,7 +171,9 @@ static A project(const Graph &old, const Graph &now, const O &plan,
              {"exits", std::move(exits)},
              {"members", v},
              {"interface", std::move(interface)}};
-    if (ok && inputs.size() <= 4 && !outputs.empty() && outputs.size() <= 4)
+    if (ok && !outputs.empty() && outputs.size() <= 4 &&
+        (inputs.size() <= 4 ||
+         (outputs.size() == 1 && inputs.size() <= 32 && isModularSum(local))))
       record["dag"] = Canonical{local}.dag(inputs, outputs);
     else
       record["gap"] = "unsupported local interface";

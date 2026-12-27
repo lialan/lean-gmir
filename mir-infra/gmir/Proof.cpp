@@ -157,6 +157,11 @@ static void divisionProof(raw_ostream &S, const O &Dag) {
   }
   S << "  all_goals divisionFold\n";
 }
+bool isModularSum(const A &Nodes) {
+  return !Nodes.empty() && llvm::all_of(Nodes, [](const V &Node) {
+    return arr(Node)[0] == "G_ADD";
+  });
+}
 // Keep every declared input in the entry relation and witness. Only inputs
 // reached from the canonical roots need a poison split in the value proof.
 std::set<unsigned> referencedInputs(const O &Dag) {
@@ -171,6 +176,12 @@ std::set<unsigned> referencedInputs(const O &Dag) {
   for (auto &Pair : array(Dag, "outputs"))
     Collect(arr(Pair));
   return IDs;
+}
+void emitRewrite(raw_ostream &S, const O &Dag) {
+  bool Large =
+      array(Dag, "inputs").size() > 16 || array(Dag, "nodes").size() > 64;
+  S << "def rewrite : Rule := " << (Large ? "gmirProgram%" : "gmir%")
+    << " r#\"" << V(O(Dag)) << "\"#\n";
 }
 void emitValid(raw_ostream &s, const O &dag) {
   auto &inputs = array(dag, "inputs");
@@ -209,6 +220,12 @@ void emitValid(raw_ostream &s, const O &dag) {
   if (array(dag, "outputs").size() > 1)
     s << "  all_goals try exact Refines.refl _\n";
   auto Used = referencedInputs(dag);
+  if (Used.size() > 4 && array(dag, "outputs").size() == 1 &&
+      isModularSum(array(dag, "nodes"))) {
+    s << "  all_goals apply refineEq\n"
+         "  all_goals simp only [addAssoc, addLeftComm, addComm]\n";
+    return;
+  }
   if (Used.size() > 4 && !Division) {
     // After splitting on output membership, case-split only reads still
     // present in that goal. A missing pattern leaves the goal untouched.
@@ -286,8 +303,8 @@ open GMIR
 set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
 set_option linter.unusedSimpArgs false
-def rewrite : Rule := gmir% r#")"
-    << V(O(dag)) << "\"#\n";
+)";
+  emitRewrite(s, dag);
   if (!refute) {
     emitValid(s, dag);
   } else {

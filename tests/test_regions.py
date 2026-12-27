@@ -79,16 +79,15 @@ class NativeBatch(unittest.TestCase):
     def test_native_composition(self):
         corpus = cases()
         proved = """and_zero_forward chain_i16 chain_n10 chain_n100 chain_n10_i32 chain_n10_permuted
-                    chain_n10_s32 chain_n10_shift20000 changed_48 count_mask diamond distinct_32 drop_nuw
-                    drop_samesign dup_input nondeterministic_value reorder_first reorder_second same_256 suffix_mask swapped_outputs_same
+                    chain_n10_s32 chain_n10_shift20000 changed_48 changed_70 count_mask diamond distinct_32 drop_nuw
+                    drop_samesign dup_input nondeterministic_value reorder_first reorder_second same_256 seventeen_live_ins suffix_mask swapped_outputs_same
                     two_adjacent two_consumers_ok two_independent two_sequential virtual_output volatile_same""".split()
         refuted = """add_nuw add_samesign and_zero_exchanged chain_n100_mask14 count_mask_bad_backedge
                      diamond_swapped extra_store multi_result_wrong_slot same_name_different_source swapped_outputs_crossed
                      two_consumers_wrong""".split()
         gaps = "irreducible_loop no_observation unknown_implicit_write volatile_op".split()
-        limits = ["changed_70", "seventeen_live_ins"]
         expected = {name: status for status, group in (("PROVED", proved), ("REFUTED", refuted),
-                    ("UNSUPPORTED", gaps), ("UNKNOWN", limits)) for name in group}
+                    ("UNSUPPORTED", gaps)) for name in group}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             out = d / "out"
@@ -125,11 +124,9 @@ class NativeBatch(unittest.TestCase):
                 self.assertTrue(rows[name]["regions"], name)
                 for r in rows[name]["regions"]:
                     self.assertEqual(r["status"], "REGION_PROVED", (name, r))
-            for name in limits:
-                limit, = rows[name]["regions"]
-                self.assertEqual(limit["status"], "UNKNOWN")
             for name, count, distinct in (("same_256", 256, 1), ("distinct_32", 32, 32),
-                                           ("changed_48", 1, 1), ("swapped_outputs_crossed", 1, 1)):
+                                           ("changed_48", 1, 1), ("changed_70", 1, 1),
+                                           ("seventeen_live_ins", 1, 1), ("swapped_outputs_crossed", 1, 1)):
                 regions = rows[name]["regions"]
                 self.assertEqual(len(regions), count)
                 self.assertEqual(len({r["statementKey"] for r in regions}), distinct)
@@ -140,6 +137,23 @@ class NativeBatch(unittest.TestCase):
             checked = json.loads(replay.stdout)
             self.assertEqual(checked["status"], "ACCEPTED")
             self.assertEqual(checked["summary"], report["summary"])
+
+    def test_large_sum_counterexamples(self):
+        pairs = fx.pairs()
+        long, folded = pairs["changed_70"]
+        total, reverse = pairs["seventeen_live_ins"]
+        wrong = [s.replace("G_CONSTANT i32 70", "G_CONSTANT i32 69") for s in folded]
+        repeated = [s.replace("G_ADD %31, %0", "G_ADD %31, %1") for s in reverse]
+        rows = self.check_scalar_pairs({
+            "wrong_sum": (long, wrong, "REFUTED"),
+            "repeated_input": (total, repeated, "REFUTED"),
+        })
+        for row in rows.values():
+            region, = row["regions"]
+            self.assertEqual(region["status"], "REGION_REFUTED")
+        inputs, outputs = rows["repeated_input"]["witness"]
+        self.assertEqual(len(inputs), 17)
+        self.assertEqual(outputs, [[sum(inputs) % 2**32, (sum(inputs) - inputs[0] + inputs[1]) % 2**32]])
 
     def test_independent_outputs(self):
         ty = "<2 x i32>"

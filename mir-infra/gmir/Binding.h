@@ -16,6 +16,7 @@ inline bool isAssertion(StringRef Op) {
   return Op == "G_ASSERT_SEXT" || Op == "G_ASSERT_ZEXT" ||
          Op == "G_ASSERT_ALIGN";
 }
+bool isModularSum(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);

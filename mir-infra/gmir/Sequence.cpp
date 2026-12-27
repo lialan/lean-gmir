@@ -90,8 +90,8 @@ theorem Piece.sim (p : Piece) (d e : Rel) {r : Rule} (v : r.Valid)
     auto [pos, fresh] = proofs.emplace(bytes(field(cut, "dag")), proofs.size());
     auto q = pos->second;
     if (fresh) {
-      s << "namespace Q" << q << "\ndef rewrite : Rule := gmir% r#\""
-        << pos->first << "\"#\n";
+      s << "namespace Q" << q << "\n";
+      emitRewrite(s, dag);
       emitValid(s, dag);
       s << "end Q" << q << "\n";
     }
