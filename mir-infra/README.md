@@ -88,6 +88,9 @@ the two files in different directories with the same basename to avoid
 an artificial change to LLVM's default module ID and source filename. A direct comparison records
 supplied provenance. For a single pair, `--joint=OLD_MI:NEW_MI` forces a
 checked interface. MI indices start at zero and refer to one side only.
+A joint pairs all explicit virtual results by definition ordinal. Each result
+must have a consumer on both sides. Replay checks individual uses and rejects
+cyclic dependencies across the combined old and new regions.
 `--budget=N` admits structural matching when the total number of nodes
 and resolved reads fits. Exhaustion leaves an explicit gap. Use
 `mir explain RUN PAIR_INDEX old|new MI_INDEX` to follow downstream users,

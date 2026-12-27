@@ -204,6 +204,35 @@ class Native(unittest.TestCase):
         result = self.diagnostic("mir-check", "check-compare", old, new, report)
         self.assertEqual(result["reason"], "cyclic joint dependencies")
 
+    def test_joint_result_slots(self):
+        left = fixture("""%1:_(i32) = G_CONSTANT i32 3
+%2:_(i32), %3:_(i1) = G_UADDO %0, %1
+%4:_(i32) = G_ZEXT %3(i1)
+%5:_(i32) = G_ADD %2, %2
+%6:_(i32) = G_OR %4, %1""")
+        right = left.replace("G_UADDO", "G_USUBO").replace("G_ADD", "G_SUB").replace("G_OR", "G_XOR")
+        a = self.compare(left, right, "--joint=2:2")
+        self.assertFalse(a["gaps"])
+        self.assertEqual(a["regions"][0], {"old": [2], "new": [2], "ports": [2, 3]})
+        self.assertEqual([(p["old"], p["new"]) for p in a["ports"] if p.get("kind") == "joint"],
+                         [([2, 0], [2, 0]), ([2, 1], [2, 1])])
+        for side in ("old", "new"):
+            self.assertCountEqual(a[side]["interfaces"], [["node", 4, 2], ["node", 4, 2],
+                                                           ["node", 3, 3]])
+        old, new, report = (self.root / name for name in ("before", "after", "report"))
+        doc = json.loads(report.read_bytes())
+        doc["pairs"][0]["analysis"]["ports"][3]["old"][1] = 0
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+        run("mir-check", "check-compare", old, new, report, ok=False)
+        analysis = doc["pairs"][0]["analysis"]
+        analysis["ports"][3]["old"][1] = 1
+        analysis["new"]["interfaces"].remove(["node", 4, 2])
+        report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+        run("mir-check", "check-compare", old, new, report, ok=False)
+        dead = self.capture("dead", right.replace("G_SUB %2, %2", "G_SUB %0, %1"))
+        result = self.diagnostic("mir", "compare", old, dead, "--joint=2:2")
+        self.assertEqual(result["reason"], "unused joint")
+
     def test_reorder(self):
         lines = OLD.splitlines()
         lines[-2:] = reversed(lines[-2:])

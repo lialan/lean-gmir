@@ -2,6 +2,22 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/IntEqClasses.h"
 namespace mir {
+// Result indices must agree with LLVM definition ordinals. Physical writes
+// and partial definitions need a state interface of their own.
+static bool canCut(const Graph &G, unsigned I) {
+  const auto &N = G.nodes[I];
+  if (N.results.empty() || N.phi || N.constant || N.uncertain || N.event)
+    return false;
+  for (const auto &Arg : array(G.mi(I), "operands")) {
+    const auto &Op = obj(Arg);
+    if (Op.get("def") && flag(Op, "def") &&
+        (!Op.get("vreg") || num(Op, "sub") || flag(Op, "implicit") ||
+         Op.get("tiedTo")))
+      return false;
+  }
+  return true;
+}
+
 Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
   if (!pairs.empty() || !joints.empty()) {
     require(flag(g.facts, "ssa") && flag(h.facts, "ssa"), "non SSA context");
@@ -37,11 +53,11 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
                 rhs.insert(j).second && !p.pairs.count(i) && !taken.count(j),
             "conflicting joint");
     auto &x = g.nodes[i], &y = h.nodes[j];
-    require(x.results.size() == 1 && x.results == y.results && !x.phi &&
-                !y.phi && !x.constant && !y.constant && !x.uncertain &&
-                !y.uncertain,
+    require(canCut(g, i) && canCut(h, j) && x.results == y.results,
             "invalid joint interface");
-    p.ports.push_back({{0, i, 0, ""}, {0, j, 0, ""}, UINT32_MAX, UINT32_MAX});
+    for (unsigned Slot = 0; Slot < x.results.size(); ++Slot)
+      p.ports.push_back(
+          {{0, i, Slot, ""}, {0, j, Slot, ""}, UINT32_MAX, UINT32_MAX});
   }
   return p;
 }
@@ -238,8 +254,8 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
   }
   for (auto &q : p.ports) {
     if (q.user == UINT32_MAX) {
-      ports.push_back(O{{"old", A{q.old.def, 0}},
-                        {"new", A{q.now.def, 0}},
+      ports.push_back(O{{"old", A{q.old.def, q.old.slot}},
+                        {"new", A{q.now.def, q.now.slot}},
                         {"kind", "joint"}});
       continue;
     }
@@ -254,37 +270,46 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
   Edges edges, JointUses;
   auto side = [&](const Graph &graph, unsigned base, bool before) {
     Ids work;
-    std::map<unsigned, unsigned> cuts;
-    for (unsigned k = 0; k < p.joints.size(); ++k)
-      cuts.emplace(integer(arr(p.joints[k])[before ? 0 : 1]),
-                   p.ports.size() - p.joints.size() + k);
+    std::map<std::pair<unsigned, unsigned>, unsigned> Cuts;
+    BitVector Used(p.ports.size());
+    for (unsigned K = 0; K < p.ports.size(); ++K) {
+      const auto &Q = p.ports[K];
+      if (Q.user == UINT32_MAX) {
+        const auto &R = before ? Q.old : Q.now;
+        Cuts.emplace(std::make_pair(R.def, R.slot), K);
+      }
+    }
     A interfaces, events, dependencies;
-    auto link = [&](unsigned a, unsigned d) {
-      if (auto it = cuts.find(d); it != cuts.end() && a != n + m + it->second) {
-        JointUses.emplace_back(n + m + it->second, a);
-        interfaces.push_back(A{a >= n + m ? "port" : "node",
-                               a >= n + m ? a - n - m : a - base, it->second});
+    auto Link = [&](unsigned User, const Read &R) {
+      unsigned Def = R.def;
+      if (auto It = Cuts.find({Def, R.slot});
+          It != Cuts.end() && User != n + m + It->second) {
+        Used.set(It->second);
+        JointUses.emplace_back(n + m + It->second, User);
+        interfaces.push_back(A{User >= n + m ? "port" : "node",
+                               User >= n + m ? User - n - m : User - base,
+                               It->second});
         return;
       }
-      auto &node = graph.nodes[d];
-      if (paired[base + d] || node.constant || node.phi)
+      auto &Producer = graph.nodes[Def];
+      if (paired[base + Def] || Producer.constant || Producer.phi)
         return;
-      edges.emplace_back(a, base + d);
-      if (!live[base + d]) {
-        live.set(base + d);
-        work.push_back(d);
+      edges.emplace_back(User, base + Def);
+      if (!live[base + Def]) {
+        live.set(base + Def);
+        work.push_back(Def);
       }
     };
     for (unsigned i = 0; i < p.ports.size(); i++) {
       live.set(n + m + i);
       const auto &q = p.ports[i];
-      link(n + m + i, before ? q.old.def : q.now.def);
+      Link(n + m + i, before ? q.old : q.now);
     }
     while (!work.empty()) {
-      auto d = work.back();
+      auto Def = work.back();
       work.pop_back();
-      for (auto &r : graph.nodes[d].inputs)
-        link(base + d, r.def);
+      for (auto &r : graph.nodes[Def].inputs)
+        Link(base + Def, r);
     }
     BitVector Unused = unusedValues(graph, base, paired, live);
     A owner;
@@ -313,11 +338,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
                          node.event ? "unpaired-event" : "unresolved"});
       }
     }
-    for (auto &cut : cuts)
-      require(llvm::any_of(
-                  interfaces,
-                  [&](const V &v) { return integer(arr(v)[2]) == cut.second; }),
-              "unused joint");
+    require(Used.count() == Cuts.size(), "unused joint");
     return O{{"owner", std::move(owner)},
              {"interfaces", std::move(interfaces)},
              {"events", std::move(events)},

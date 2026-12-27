@@ -35,6 +35,33 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
       outputs[i] = k;
     }
   }
+  // Each read of a cut result needs its own interface, even when the
+  // same instruction reads the same result twice.
+  std::map<std::pair<unsigned, unsigned>, unsigned> Results;
+  for (unsigned K = 0; K < ports.size(); ++K) {
+    const auto &P = obj(ports[K]);
+    if (P.get("consumers"))
+      continue;
+    const auto &Src = array(P, key);
+    unsigned D = integer(Src[0]), Slot = integer(Src[1]);
+    require(cuts.count(D) && Slot < g.nodes[D].results.size() &&
+                Results.emplace(std::make_pair(D, Slot), K).second,
+            "invalid joint result");
+  }
+  std::multiset<std::tuple<bool, unsigned, unsigned>> Interfaces;
+  for (const auto &Entry : array(object(a, key), "interfaces")) {
+    const auto &T = arr(Entry);
+    Interfaces.emplace(T[0] == "port", integer(T[1]), integer(T[2]));
+  }
+  BitVector Used(ports.size());
+  auto CheckRead = [&](bool IsPort, unsigned ID, unsigned D, unsigned Slot) {
+    auto It = Results.find({D, Slot});
+    require(It != Results.end(), "missing joint result");
+    auto Use = Interfaces.find({IsPort, ID, It->second});
+    require(Use != Interfaces.end(), "missing joint read");
+    Interfaces.erase(Use);
+    Used.set(It->second);
+  };
   using Site = std::tuple<unsigned, unsigned, unsigned, unsigned, std::string>;
   std::multiset<Site> consumed;
   for (unsigned k = 0; k < ports.size(); k++) {
@@ -45,8 +72,9 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
     if (auto *consumers = o.getArray("consumers")) {
       unsigned use = integer((*consumers)[side]);
       consumed.emplace(use, num(o, "operand"), d, slot, str(o, "location"));
-    } else
-      require(cuts.count(d), "unknown cut");
+      if (cuts.count(d))
+        CheckRead(true, k, d, slot);
+    }
     if (part[d] != UINT32_MAX && (!cuts.count(d) || !o.get("consumers")))
       require(part[d] == outputs[k], "unconnected output");
   }
@@ -65,9 +93,12 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
         require(it != consumed.end(), "uncertified live-out");
         consumed.erase(it);
       } else if (part[i] != UINT32_MAX && peer[r.def] == UINT32_MAX &&
-                 !g.nodes[r.def].constant && !g.nodes[r.def].phi &&
-                 !cuts.count(r.def))
-        require(part[i] == part[r.def], "edge across regions");
+                 !g.nodes[r.def].constant && !g.nodes[r.def].phi) {
+        if (cuts.count(r.def))
+          CheckRead(false, i, r.def, r.slot);
+        else
+          require(part[i] == part[r.def], "edge across regions");
+      }
     }
   }
   // Check closure independently of the producer worklist, including uses
@@ -80,6 +111,8 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
       require(owners[integer(arr(Use)[0])] == "unused",
               "live use of unused value");
   }
+  require(Interfaces.empty() && Used.count() == Results.size(),
+          "unconsumed joint interface");
   require(consumed.empty(), "unnecessary port");
 }
 void check(const Pair &p, const O &result) {
