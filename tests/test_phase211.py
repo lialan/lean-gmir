@@ -391,7 +391,16 @@ class Comparisons(unittest.TestCase):
         for name in BASES:
             with self.subTest(product=name), tempfile.TemporaryDirectory() as tmp:
                 pin = pins[name]
-                profile_baseline.restore(Path(tmp) / "product", pin)
+                product = Path(tmp) / "product"
+                profile_baseline.restore(product, pin)
+                for tree in ("integration", "region-core"):
+                    cache = product / tree / "__pycache__"
+                    cache.mkdir()
+                    (cache / "worker.cpython-313.pyc").write_bytes(b"stale")
+                profile_baseline.restore(product, pin)
+                (product / "integration" / "extra.py").touch()
+                with self.assertRaisesRegex(ValueError, ":integration expected"):
+                    profile_baseline.restore(product, pin)
                 # The public exports differ in a blob at phase start and also a tree at G.
                 path = "integration" if name == "before" else "GMIR.lean"
                 pin["product"][path] = "0" * 40

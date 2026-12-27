@@ -31,6 +31,20 @@ def object_id(path):
 
 def restore(root, identity):
     """Phase 2.11 has private objects. Use only public history and the recorded source delta."""
+    # The historical worker invokes python3 -E, ignoring PYTHONDONTWRITEBYTECODE.
+    # Remove its bytecode on a second run, keeping every source and tree check intact.
+    for name in ("integration", "region-core"):
+        source = root / name
+        if source.is_symlink():
+            raise ValueError(f"unexpected link in baseline: {source}")
+        for cache in source.rglob("__pycache__"):
+            if cache.is_symlink() or not cache.is_dir():
+                continue
+            for file in cache.glob("*.pyc"):
+                if file.is_file() and not file.is_symlink():
+                    file.unlink()
+            if not any(cache.iterdir()):
+                cache.rmdir()
     archive = subprocess.check_output(["git", "archive", "--format=tar", identity["public"], "--",
                                        *identity["product"]], cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
