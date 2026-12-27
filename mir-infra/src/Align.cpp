@@ -70,11 +70,7 @@ bool compatible(const Node &x, const Node &y) {
 V analyze(const Pair &p, const SearchOptions &options) {
   Graph old(p.old), now(p.now);
   Context context;
-  unsigned work = searchWork(old, now);
-  bool eligible = flag(old.facts, "ssa") && flag(now.facts, "ssa");
-  for (auto key : {"triple", "features", "layout", "cpu"})
-    eligible &= field(old.facts, key) == field(now.facts, key);
-  if (eligible && work <= options.budget) {
+  if (canAlign(old, now, options.budget)) {
     Classes table{options.collide, {}};
     auto a = table.number(old, "old"), b = table.number(now, "new");
     std::map<unsigned, Ids> left, right;
@@ -273,7 +269,8 @@ V analyze(const Pair &p, const SearchOptions &options) {
     }
     synchronize();
   }
-  auto plan = demands(old, now, std::move(context), options.joints);
+  auto plan =
+      demands(old, now, std::move(context), options.joints, options.budget);
   return summarize(old, now, plan, options.budget, false);
 }
 } // namespace mir

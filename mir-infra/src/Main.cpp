@@ -175,7 +175,7 @@ static int run(int argc, char **argv) {
     report["modules"] = std::move(Modules);
   }
   if (!r.pairs.empty())
-    report["format"] = "MachineReport/v3";
+    report["format"] = "MachineReport/v4";
   if (checking) {
     require(field(obj(submitted), "format") == field(report, "format"),
             "machine report version");

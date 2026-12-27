@@ -111,13 +111,13 @@ proof boundary.
   Structural tools still read v1 through v5 snapshots. Strict replay requires
   the original adapter. Unsupported operands refer to the raw MIR and
   block ordinary value matching.
-* Reports with function pairs use `MachineReport/v3`. Each pair's
+* Reports with function pairs use `MachineReport/v4`. Each pair's
   `diff` is a `MachineDiff/v1` over the complete `Side/v1`, including
   facts, printed MIR and module text. Pass that object and the old side
   to `mir-check apply` to recover the new side without the original run.
   Apply checks the source, each old field, target digest and canonical edit
   order. Replay compares the entire reconstruction with the independently
-  frozen target. Regenerate older facts-only reports and evidence before
+  frozen target. Regenerate older reports and evidence before
   replay with the new checker. Import-only inventories remain v1.
 * `src/Graph.cpp` checks MRI indices, dominance and PHI incoming edges.
   LLVM GraphTraits, dominators, postdominators, loops and SCCs operate on the
@@ -158,7 +158,14 @@ proof boundary.
   event sequences. A `memory-access` obligation retains both memory
   descriptors, address types and value types across register bank selection
   or repacking of the same bytes. Snapshot-local object IDs do not establish
-  aliasing or equality. Volatile, atomic and reordered accesses still need
+  aliasing or equality. A `memory-group` port roots a split or merged
+  access at all its events, including stores without results. Each member
+  retains its own descriptor, register constraints and ordering obligation.
+  The checker requires contiguous byte ranges, compatible alignment and
+  matching pointer displacements within the split side. Relating the two
+  base pointers and proving the values and memory states remain separate
+  obligations. Scalar projection cannot consume this port as a value.
+  Volatile, atomic and reordered accesses still need
   separate treatment. AMDGPU exits retain changes in bank or class in
   `exit-registers`. Returns with an undef SGPR address retain the address
   obligation on each side. The raw graph keeps its opaque nodes.

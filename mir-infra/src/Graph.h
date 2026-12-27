@@ -25,7 +25,12 @@ struct Graph {
   const O &mi(unsigned i) const { return obj(array(facts, "mi")[i]); }
 };
 using Context = std::map<unsigned, unsigned>;
-Context observationPairs(const Graph &G, const Graph &H);
+struct AccessGroup {
+  Ids Old, New;
+};
+bool canAlign(const Graph &G, const Graph &H, unsigned Budget);
+Context observationPairs(const Graph &G, const Graph &H,
+                         std::vector<AccessGroup> *Groups = nullptr);
 struct Port {
   Read old, now;
   unsigned user, mate;
@@ -34,9 +39,11 @@ struct Plan {
   Context pairs;
   std::vector<Port> ports;
   A joints;
+  std::vector<AccessGroup> Groups;
 };
 unsigned searchWork(const Graph &, const Graph &);
-Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints);
+Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints,
+             unsigned Budget);
 V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
             bool audit);
 } // namespace mir

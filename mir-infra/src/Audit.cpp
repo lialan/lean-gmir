@@ -40,7 +40,7 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
   std::map<std::pair<unsigned, unsigned>, unsigned> Results;
   for (unsigned K = 0; K < ports.size(); ++K) {
     const auto &P = obj(ports[K]);
-    if (P.get("consumers"))
+    if (P.get("consumers") || P.getString("kind") == "memory-group")
       continue;
     const auto &Src = array(P, key);
     unsigned D = integer(Src[0]), Slot = integer(Src[1]);
@@ -67,6 +67,16 @@ static void checkSide(const Graph &g, const Graph &other, const O &a,
   for (unsigned k = 0; k < ports.size(); k++) {
     auto &o = obj(ports[k]);
     auto &src = array(o, key);
+    if (o.getString("kind") == "memory-group") {
+      require(outputs[k] != UINT32_MAX && !src.empty(), "unowned effect");
+      for (const auto &Member : src) {
+        unsigned Index = num(obj(Member), "mi");
+        require(Index < part.size() && part[Index] == outputs[k] &&
+                    g.nodes[Index].event,
+                "unconnected effect");
+      }
+      continue;
+    }
     unsigned d = integer(src[0]), slot = integer(src[1]);
     require(d < part.size() && outputs[k] != UINT32_MAX, "unowned output");
     if (auto *consumers = o.getArray("consumers")) {
@@ -135,10 +145,10 @@ void check(const Pair &p, const O &result) {
                 context.emplace(integer(a[0]), integer(a[1])).second,
             "duplicate pair");
   }
-  auto plan = demands(old, now, std::move(context), array(result, "joints"));
-  require(bytes(summarize(old, now, plan,
-                          num(object(result, "search"), "budget"), true)) ==
-              bytes(V(O(result))),
+  unsigned Budget = num(object(result, "search"), "budget");
+  auto plan =
+      demands(old, now, std::move(context), array(result, "joints"), Budget);
+  require(bytes(summarize(old, now, plan, Budget, true)) == bytes(V(O(result))),
           "region or coverage mismatch");
   checkSide(old, now, result, true);
   checkSide(now, old, result, false);

@@ -1,9 +1,12 @@
 #include "Graph.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/IntEqClasses.h"
+#include "llvm/ADT/bit.h"
 #include "llvm/CodeGen/MachineMemOperand.h"
 #include "llvm/CodeGen/MachineOperand.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/Support/Alignment.h"
+#include "llvm/Support/MathExtras.h"
 namespace mir {
 // Observations are consumer anchors only. They never acquire a common value
 // number, and both effects or choices still need separate evidence.
@@ -236,7 +239,94 @@ static bool matchesSelectedBranch(const Graph &G, unsigned I, const Graph &H,
          G.nodes[I].inputs.size() == H.nodes[J].inputs.size();
 }
 
-Context observationPairs(const Graph &G, const Graph &H) {
+static O describeAccess(const Graph &Side, unsigned Index) {
+  const auto &MI = Side.mi(Index);
+  const auto &Args = array(MI, "operands");
+  return O{{"mi", Index},
+           {"opcode", Side.nodes[Index].op},
+           {"memory", array(MI, "memory").front()},
+           {"value", Side.RegisterAttrs.at(num(obj(Args[0]), "vreg"))},
+           {"address", Side.RegisterAttrs.at(num(obj(Args[1]), "vreg"))}};
+}
+
+// MMO offsets describe provenance. Check the actual address calculation
+// separately, including the base result slot and the signed displacement.
+static bool hasDisplacement(const Graph &G, const Read &Base, const Read &Ptr,
+                            uint64_t Offset) {
+  const auto &Add = G.nodes[Ptr.def];
+  if (Ptr.slot || num(G.mi(Ptr.def), "opcode") != TargetOpcode::G_PTR_ADD ||
+      Add.uncertain || Add.inputs.size() != 2 ||
+      Add.inputs[0].def != Base.def || Add.inputs[0].slot != Base.slot ||
+      Add.inputs[0].operand != 1 || Add.inputs[1].operand != 2 ||
+      Add.inputs[1].slot)
+    return false;
+  unsigned Def = Add.inputs[1].def;
+  const auto &Args = array(G.mi(Def), "operands");
+  if (num(G.mi(Def), "opcode") != TargetOpcode::G_CONSTANT ||
+      G.nodes[Def].uncertain || Args.size() != 2)
+    return false;
+  const auto &Imm = obj(Args[1]);
+  auto Bits = Imm.getString("bits");
+  uint64_t Value;
+  return Bits && !Bits->getAsInteger(16, Value) && Value == Offset &&
+         llvm::bit_width(Value) < num(Imm, "width");
+}
+
+static const O *getAccess(const Graph &G, unsigned I) {
+  if (!num(G.mi(I), "mmoCount") || !isObservation(G, I))
+    return nullptr;
+  return &obj(array(G.mi(I), "memory").front());
+}
+
+// Consume a complete, contiguous partition of a single ordinary access.
+// Do not skip intervening events or use equal byte counts as a value proof.
+static unsigned matchSplit(const Graph &G, unsigned I, const Graph &H,
+                           ArrayRef<unsigned> Parts) {
+  const O *Wide = getAccess(G, I);
+  if (!Wide || Parts.size() < 2)
+    return 0;
+  uint64_t Size, Alignment;
+  int64_t Start;
+  if (StringRef(str(*Wide, "bytes")).getAsInteger(10, Size) ||
+      StringRef(str(*Wide, "align")).getAsInteger(10, Alignment) ||
+      StringRef(str(*Wide, "offset")).getAsInteger(10, Start) ||
+      !isPowerOf2_64(Alignment) || Size > INT64_MAX ||
+      Start > INT64_MAX - int64_t(Size))
+    return 0;
+  auto PointerType = [](const Graph &Side, unsigned Index) -> const V & {
+    const auto &Arg = obj(array(Side.mi(Index), "operands")[1]);
+    return arr(Side.RegisterAttrs.at(num(Arg, "vreg"))).front();
+  };
+  const V &Type = PointerType(G, I);
+  uint64_t Offset = 0;
+  for (unsigned K = 0; K < Parts.size(); ++K) {
+    unsigned J = Parts[K];
+    const O *Piece = getAccess(H, J);
+    uint64_t Width;
+    if (!Piece || G.nodes[I].op != H.nodes[J].op || Type == nullptr ||
+        PointerType(H, J) != Type ||
+        StringRef(str(*Piece, "bytes")).getAsInteger(10, Width) || !Width ||
+        Width >= Size || Width > Size - Offset)
+      return 0;
+    O Expected = *Wide;
+    Expected["bytes"] = std::to_string(Width);
+    Expected["offset"] = std::to_string(Start + int64_t(Offset));
+    Expected["align"] =
+        std::to_string(commonAlignment(Align(Alignment), Offset).value());
+    Expected["llt"] = field(*Piece, "llt");
+    if (Expected != *Piece ||
+        (K && !hasDisplacement(H, H.nodes[Parts.front()].inputs.back(),
+                               H.nodes[J].inputs.back(), Offset)))
+      return 0;
+    Offset += Width;
+    if (Offset == Size)
+      return K + 1;
+  }
+  return 0;
+}
+
+Context observationPairs(const Graph &G, const Graph &H,
+                         std::vector<AccessGroup> *Groups) {
   auto Events = [](const Graph &Side) {
     // Branches observe the ordered terminators. Splitting a preceding
     // load preserves the route but still needs separate effect checks.
@@ -261,24 +351,37 @@ Context observationPairs(const Graph &G, const Graph &H) {
       Result.emplace(Left[1], Other[1]);
       continue;
     }
-    if (Left.size() != Other.size() ||
-        !std::equal(Left.begin(), Left.end(), Other.begin(),
-                    [&](unsigned I, unsigned J) {
-                      return G.nodes[I].shape == H.nodes[J].shape ||
-                             (!Terminators && matchesObservation(G, I, H, J)) ||
-                             (Terminators && SameBlocks &&
-                              (matchesGuard(G, I, H, J) ||
-                               matchesSelectedBranch(G, I, H, J)));
-                    }))
-      continue;
-    for (unsigned K = 0; K < Left.size(); ++K) {
-      unsigned I = Left[K], J = Other[K];
+    ArrayRef<unsigned> L = Left, R = Other;
+    Context Matched;
+    std::vector<AccessGroup> Splits;
+    while (!L.empty() && !R.empty()) {
+      unsigned I = L.front(), J = R.front();
+      if (G.nodes[I].shape != H.nodes[J].shape &&
+          !(!Terminators && matchesObservation(G, I, H, J)) &&
+          !(Terminators && SameBlocks &&
+            (matchesGuard(G, I, H, J) || matchesSelectedBranch(G, I, H, J)))) {
+        if (Terminators)
+          break;
+        unsigned NewCount = matchSplit(G, I, H, R);
+        unsigned OldCount = NewCount ? 1 : matchSplit(H, J, G, L);
+        if (!OldCount)
+          break;
+        if (!NewCount)
+          NewCount = 1;
+        Splits.push_back(
+            {L.take_front(OldCount).vec(), R.take_front(NewCount).vec()});
+        L = L.drop_front(OldCount);
+        R = R.drop_front(NewCount);
+        continue;
+      }
+      L = L.drop_front();
+      R = R.drop_front();
       bool Anchor = Terminators
                         ? flag(G.mi(I), "branch") && !G.nodes[I].uncertain &&
                               !H.nodes[J].uncertain
                         : isObservation(G, I) && isObservation(H, J);
       if (Terminators && SameBlocks && matchesSelectedBranch(G, I, H, J)) {
-        Result.emplace(I, J);
+        Matched.emplace(I, J);
         continue;
       }
       if (Anchor && G.nodes[I].inputs.size() == H.nodes[J].inputs.size() &&
@@ -287,8 +390,13 @@ Context observationPairs(const Graph &G, const Graph &H) {
               H.nodes[J].inputs.begin(), [](const Read &A, const Read &B) {
                 return A.operand == B.operand && A.location == B.location;
               }))
-        Result.emplace(I, J);
+        Matched.emplace(I, J);
     }
+    if (!L.empty() || !R.empty())
+      continue;
+    Result.insert(Matched.begin(), Matched.end());
+    if (Groups)
+      llvm::append_range(*Groups, std::move(Splits));
   }
   return Result;
 }
@@ -309,16 +417,27 @@ static bool canCut(const Graph &G, unsigned I) {
   return true;
 }
 
-Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
+bool canAlign(const Graph &G, const Graph &H, unsigned Budget) {
+  if (!flag(G.facts, "ssa") || !flag(H.facts, "ssa") ||
+      searchWork(G, H) > Budget)
+    return false;
+  for (const auto *Key : {"triple", "features", "layout", "cpu"})
+    if (field(G.facts, Key) != field(H.facts, Key))
+      return false;
+  return true;
+}
+
+Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints,
+             unsigned Budget) {
   if (!pairs.empty() || !joints.empty()) {
     require(flag(g.facts, "ssa") && flag(h.facts, "ssa"), "non SSA context");
     for (auto key : {"triple", "features", "layout", "cpu"})
       require(field(g.facts, key) == field(h.facts, key),
               "incompatible subtarget");
   }
-  Plan p{std::move(pairs), {}, A(joints)};
+  Plan p{std::move(pairs), {}, A(joints), {}};
   const auto Observations =
-      p.pairs.empty() ? Context() : observationPairs(g, h);
+      canAlign(g, h, Budget) ? observationPairs(g, h, &p.Groups) : Context();
   std::set<unsigned> taken;
   std::map<unsigned, unsigned> Reversed;
   for (auto [i, j] : p.pairs) {
@@ -534,8 +653,9 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
           {"required", work},
           {"exhausted", work > budget}};
   unsigned n = g.nodes.size(), m = h.nodes.size();
-  require(p.ports.size() < 10000000, "port budget");
-  BitVector paired(n + m), live(n + m + p.ports.size());
+  unsigned PortCount = p.ports.size() + p.Groups.size();
+  require(PortCount < 10000000, "port budget");
+  BitVector paired(n + m), live(n + m + PortCount);
   A pairs, ports, gaps, renames, placement;
   if (work > budget)
     gaps.push_back("search-budget");
@@ -572,18 +692,9 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
     // Object numbers are snapshot-local. Even identical descriptors
     // require a relation between addresses, memory states and values.
     if (num(g.mi(I), "mmoCount") && isObservation(g, I)) {
-      auto Access = [](const Graph &Side, unsigned Index) {
-        const auto &MI = Side.mi(Index);
-        const auto &Args = array(MI, "operands");
-        return O{{"mi", Index},
-                 {"opcode", Side.nodes[Index].op},
-                 {"memory", array(MI, "memory").front()},
-                 {"value", Side.RegisterAttrs.at(num(obj(Args[0]), "vreg"))},
-                 {"address", Side.RegisterAttrs.at(num(obj(Args[1]), "vreg"))}};
-      };
       obligations.push_back(O{{"class", "memory-access"},
-                              {"old", Access(g, I)},
-                              {"new", Access(h, J)}});
+                              {"old", describeAccess(g, I)},
+                              {"new", describeAccess(h, J)}});
     }
     if (g.nodes[I].op == "S_ENDPGM" && g.nodes[I].shape != h.nodes[J].shape) {
       auto Exit = [](const Graph &Side, unsigned Index) {
@@ -663,6 +774,17 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
     if (!q.old.location.empty() || !q.now.location.empty())
       gaps.push_back("physical-state");
   }
+  for (const auto &Group : p.Groups) {
+    auto Describe = [](const Graph &Side, const Ids &Members) {
+      A Accesses;
+      for (unsigned Index : Members)
+        Accesses.push_back(describeAccess(Side, Index));
+      return Accesses;
+    };
+    ports.push_back(O{{"kind", "memory-group"},
+                      {"old", Describe(g, Group.Old)},
+                      {"new", Describe(h, Group.New)}});
+  }
   Edges edges, JointUses;
   auto side = [&](const Graph &graph, unsigned base, bool before) {
     Ids work;
@@ -676,6 +798,17 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
       }
     }
     A interfaces, events, dependencies;
+    auto LinkNode = [&](unsigned User, unsigned Def) {
+      auto &Producer = graph.nodes[Def];
+      if (paired[base + Def] || Producer.constant ||
+          (Producer.phi && Producer.uncertain))
+        return;
+      edges.emplace_back(User, base + Def);
+      if (!live[base + Def]) {
+        live.set(base + Def);
+        work.push_back(Def);
+      }
+    };
     auto Link = [&](unsigned User, const Read &R) {
       unsigned Def = R.def;
       if (auto It = Cuts.find({Def, R.slot});
@@ -687,20 +820,21 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
                                It->second});
         return;
       }
-      auto &Producer = graph.nodes[Def];
-      if (paired[base + Def] || Producer.constant ||
-          (Producer.phi && Producer.uncertain))
-        return;
-      edges.emplace_back(User, base + Def);
-      if (!live[base + Def]) {
-        live.set(base + Def);
-        work.push_back(Def);
-      }
+      LinkNode(User, Def);
     };
     for (unsigned i = 0; i < p.ports.size(); i++) {
       live.set(n + m + i);
       const auto &q = p.ports[i];
       Link(n + m + i, before ? q.old : q.now);
+    }
+    // A store has no scalar result. Root the entire effect group at a
+    // dedicated port and follow every value and address read as usual.
+    unsigned Output = n + m + p.ports.size();
+    for (const auto &Group : p.Groups) {
+      live.set(Output);
+      for (unsigned Index : before ? Group.Old : Group.New)
+        LinkNode(Output, Index);
+      ++Output;
     }
     while (!work.empty()) {
       auto Def = work.back();

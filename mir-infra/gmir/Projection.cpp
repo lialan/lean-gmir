@@ -5,7 +5,8 @@ namespace mir {
 // all demands and connected components, including any other live-outs of
 // the released producer. This step provides no assumptions to Lean.
 static V widen(const Graph &l, const Graph &r, const O &plan) {
-  if (!array(plan, "joints").empty() || searchWork(l, r) > 2000000)
+  unsigned Work = searchWork(l, r);
+  if (!array(plan, "joints").empty() || Work > 2000000)
     return nullptr;
   Context pairs, reverse;
   for (auto &v : array(plan, "context")) {
@@ -63,8 +64,8 @@ static V widen(const Graph &l, const Graph &r, const O &plan) {
     return nullptr;
   for (auto i : release)
     pairs.erase(i);
-  auto result = summarize(l, r, demands(l, r, std::move(pairs), {}),
-                          searchWork(l, r), true);
+  auto result =
+      summarize(l, r, demands(l, r, std::move(pairs), {}, Work), Work, true);
   if (array(obj(result), "regions").empty())
     return nullptr;
   return result;
@@ -158,6 +159,10 @@ static A project(const Graph &old, const Graph &now, const O &plan,
     }
     for (auto &id : array(region, "ports")) {
       auto &port = obj(array(plan, "ports")[integer(id)]);
+      if (port.getString("kind") == "memory-group") {
+        ok = false;
+        continue;
+      }
       auto l = lookup(0, integer(array(port, "old")[0]),
                       integer(array(port, "old")[1]));
       auto r = lookup(1, integer(array(port, "new")[0]),

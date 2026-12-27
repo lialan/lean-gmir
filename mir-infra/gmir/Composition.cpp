@@ -6,6 +6,9 @@ V splicePlan(A &programs, const O &analysis, const A &regions) {
   auto &ports = array(analysis, "ports");
   if (regions.empty() || regions.size() != ports.size() || ports.size() > 512)
     return nullptr;
+  for (const auto &Port : ports)
+    if (obj(Port).getString("kind") == "memory-group")
+      return nullptr;
   auto &record = obj(regions[0]);
   if (!record.get("dag"))
     return nullptr;

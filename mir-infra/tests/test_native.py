@@ -756,6 +756,87 @@ body: |
             report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
             run("mir-check", "check", source, report, ok=False)
 
+    def test_partitioned_memory(self):
+        report = self.root / "report"
+        for name in ("P2444", "P2491"):
+            source = REAL / (name + ".run")
+            raw = run("mir", "analyze", source)
+            report.write_bytes(raw)
+            run("mir-check", "check", source, report)
+            doc = json.loads(raw)
+            cases = {p["fn"]: p["analysis"] for p in doc["pairs"]}
+            if name == "P2444":
+                self.assertEqual(len(doc["pairs"]), 80)
+                self.assertTrue(all(not p["analysis"]["gaps"] for p in doc["pairs"]))
+                a = cases["load_global_v16i32_non_uniform"]
+                group, = a["ports"]
+                self.assertEqual(group["kind"], "memory-group")
+                self.assertEqual(group["old"][0]["memory"]["bytes"], "64")
+                self.assertEqual([m["memory"]["offset"] for m in group["new"]],
+                                 ["0", "16", "32", "48"])
+                self.assertEqual(a["regions"], [
+                    {"old": [1], "new": [1, 3, 4, 6, 7, 9, 10], "ports": [0]}])
+                group["new"].reverse()
+            else:
+                a = cases["v3i16_arg"]
+                self.assertFalse(a["gaps"])
+                load, store = a["ports"]
+                self.assertEqual(a["regions"], [
+                    {"old": [6, 7], "new": [6, 8, 9, 11, 12, 13, 14, 15, 16, 17],
+                     "ports": [0, 1]}])
+                for port, opcode in ((load, "G_LOAD"), (store, "G_STORE")):
+                    self.assertEqual(port["kind"], "memory-group")
+                    self.assertEqual([m["opcode"] for m in port["new"]], [opcode] * 3)
+                    for side in ("old", "new"):
+                        for m in port[side]:
+                            self.assertIn([side, m["mi"], "effect-state-and-order"],
+                                          a["obligations"])
+                for user, producer in ((13, 6), (15, 9), (17, 12)):
+                    self.assertIn([user, 0, producer, 0, ""], a["new"]["dependencies"])
+                store["new"].pop()
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+            self.assertEqual(self.diagnostic("mir-check", "check", source, report)["reason"],
+                             "region or coverage mismatch")
+
+    def test_split_addresses(self):
+        def loads(body):
+            return fixture(f"""%1:_(p0) = COPY $x2
+%2:_(p0) = COPY $x3
+{body}
+%5:_(i32) = COPY %0
+%6:_(i32) = COPY %0""").replace("liveins: $w0", "liveins: $w0, $x2, $x3")
+
+        wide = loads("%3:_(i64) = G_LOAD %1 :: (load (i64), align 8)")
+        pieces = loads("""%3:_(i32) = G_LOAD %1 :: (load (i32), align 8)
+%7:_(i64) = G_CONSTANT i64 4
+%8:_(p0) = G_PTR_ADD %1, %7
+%4:_(i32) = G_LOAD %8 :: (load (i32) from unknown-address + 4, align 4)""")
+        a = self.compare(wide, pieces)
+        self.assertFalse(a["gaps"])
+        group, = a["ports"]
+        self.assertEqual(group["kind"], "memory-group")
+        left, right, report = (self.root / name for name in ("before", "after", "report"))
+        data = run("mir", "compare", right, left)
+        report.write_bytes(data)
+        run("mir-check", "check-compare", right, left, report)
+        reverse, = json.loads(data)["pairs"][0]["analysis"]["ports"]
+        self.assertEqual((reverse["new"], reverse["old"]), (group["old"], group["new"]))
+        for i, (before, after) in enumerate((
+                ("i64 4", "i64 5"), ("G_PTR_ADD %1", "G_PTR_ADD %2"),
+                ("+ 4", "+ 8"), ("align 4", "align 1"), ("load (i32) from", "volatile load (i32) from"),
+                ("load (i32) from", "load acquire (i32) from"),
+                ("%4:_(i32)", "G_STORE %0, %1 :: (store (i32))\n    %4:_(i32)"))):
+            with self.subTest(after=after):
+                other = self.capture(f"other{i}", pieces.replace(before, after))
+                data = run("mir", "compare", left, other)
+                report.write_bytes(data)
+                run("mir-check", "check-compare", left, other, report)
+                a = json.loads(data)["pairs"][0]["analysis"]
+                self.assertIn(["old", 3, "unpaired-event"], a["gaps"])
+                self.assertNotIn(group, a["ports"])
+        exhausted = json.loads(run("mir", "compare", left, right, "--budget=0"))
+        self.assertEqual(exhausted["pairs"][0]["analysis"]["ports"], [])
+
     def test_load_observations(self):
         def load(ptr, mmo="load (i32)"):
             return fixture(f"""%1:_(p0) = COPY $x2
@@ -1192,7 +1273,7 @@ body: |
         report.write_bytes(original)
         run("mir-check", "check", source, report)
         doc = json.loads(original)
-        self.assertEqual(doc["format"], "MachineReport/v3")
+        self.assertEqual(doc["format"], "MachineReport/v4")
         old, new, delta = (self.root / name for name in ("old", "new", "delta"))
         for i, row in enumerate(doc["pairs"]):
             old.write_bytes(run("mir", "side", source, str(i), "old"))
@@ -1205,7 +1286,7 @@ body: |
             doc = json.loads(original)
             row = doc["pairs"][1]
             if change == "version":
-                doc["format"] = "MachineReport/v1"
+                doc["format"] = "MachineReport/v3"
             elif change == "omit":
                 edits = row["diff"]["edits"]
                 edits.remove(next(e for e in edits if e["path"] == ["mir"]))
