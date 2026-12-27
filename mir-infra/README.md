@@ -178,6 +178,14 @@ It never executes code from the evidence directory. The local compiler,
 C++ projector, Lean installation and built libraries are trusted inputs.
 Hashes bind the evidence to those inputs and do not authenticate its author.
 
+`GMIR_LEAN_SECONDS` can lower the 90-second limit on each whole-function
+Lean attempt. A reduced limit is recorded in v3 capture and offline
+requests and applied again on strict replay. A timeout without a checked
+claim yields UNKNOWN with reason `verifier-timeout`. Independent local
+claims retain their own budget. Strict replay rejects a timed-out check
+of a recorded theorem. The bridge source is part of the model identity,
+so proof packages from before this bridge change require regeneration.
+
 The supported straight-line profiles include a scalar AArch64 W0/X0 return,
 gfx1250 fallthrough or S_ENDPGM with up to four consecutive VGPR outputs
 or ordered virtual observations, and gfx600 SGPR0_SGPR1 epilog. The C++ generator

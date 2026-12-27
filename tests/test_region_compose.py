@@ -480,6 +480,41 @@ pair),
 
     def test_past_the_budget_the_kernel_mode_reports_unknown(self):
         pair = [diamonds(40, new) for new in (False, True)]
+        if os.environ.get("GMIR_MIR_ENGINE") != "paired":
+            files = [self.root / name for name in ("budget-old.mir", "budget-new.mir")]
+            for path, body in zip(files, pair):
+                path.write_text(fx.module(dict(diamonds=body)))
+            out = self.root / "timeout"
+            run = gmir("diff", *files, "--forward", "--strict-ci", "--output", out,
+                       env={**os.environ, "GMIR_LEAN_SECONDS": "1"}, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 5, run.stderr)
+            self.assertIn('"code":"LEAN_TIMEOUT"', run.stderr)
+            row = json.loads(run.stdout)["runs"][0]["functions"]["diamonds"]
+            self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
+            self.assertEqual(len(row["regions"]), 40)
+            self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
+            self.assertNotIn("theorem", row)
+            self.assertFalse(list(out.glob("claim-*.lean")))
+            req = json.loads((out / "request.json").read_bytes())
+            self.assertEqual((req["format"], req["leanSeconds"]), ("CaptureRequest/v3", 1))
+
+            def replay():
+                return gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+
+            checked = replay()
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertEqual(json.loads(checked.stdout)["summary"]["verdict"], "UNKNOWN")
+            local = out / row["regions"][0]["claim"]
+            original = local.read_bytes()
+            local.write_bytes(b"theorem verified : True := trivial\n")
+            self.assertIn("claim rejected", replay().stderr)
+            local.write_bytes(original)
+            for limit in (0, 91):
+                edit(out, "request.json", lambda d: d.update(leanSeconds=limit))
+                rejected = replay()
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("invalid Lean budget", rejected.stderr)
+            return
         row, path = self.diff("diamonds", pair, env=dict(GMIR_LEAN_SECONDS="1"))
         self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-timeout"))
         self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
