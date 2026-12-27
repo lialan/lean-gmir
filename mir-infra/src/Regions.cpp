@@ -252,15 +252,25 @@ static BitVector unusedValues(const Graph &G, unsigned Base,
         N.uncertain || N.event || N.defs.empty() || num(MI, "mmoCount") ||
         flag(MI, "terminator") || !flag(MI, "wouldBeTriviallyDead"))
       continue;
-    if (llvm::any_of(array(MI, "operands"), [](const V &Arg) {
+    const auto &Args = array(MI, "operands");
+    bool Copy = num(MI, "opcode") == TargetOpcode::COPY && Args.size() == 2;
+    if (llvm::any_of(Args, [Copy](const V &Arg) {
           const auto &Op = obj(Arg);
-          return Op.get("def") && (!Op.get("vreg") || flag(Op, "implicit") ||
-                                   num(Op, "sub") || Op.get("tiedTo"));
+          if (!Op.get("def"))
+            return false;
+          if (flag(Op, "implicit") || num(Op, "sub") || Op.get("tiedTo"))
+            return true;
+          if (Op.get("vreg"))
+            return false;
+          return !Copy || num(Op, "operand") != 1 || !Op.get("phys") ||
+                 flag(Op, "def") || !flag(Op, "readsReg");
         }))
       continue;
     Unused.set(I);
+    // MRI counts virtual uses only. A physical source can reach a write
+    // that also defines virtual results. Keep their counts intact.
     for (const auto &Read : N.inputs)
-      if (Uses[Read.def] && !--Uses[Read.def])
+      if (Read.location.empty() && Uses[Read.def] && !--Uses[Read.def])
         Work.push_back(Read.def);
   }
   return Unused;

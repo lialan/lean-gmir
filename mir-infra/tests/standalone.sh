@@ -34,6 +34,8 @@ for f in *.run; do
       ;;
   esac
 done
+"$fc" combine-binop-s64-with-s32-mask.mir <mask64.on
+"$fc" combine-urem-pow-2.mir --check-prefix=GCN <urem.on
 "$fc" combine-shifts.mir <shifts.on
 "$fc" combine-shift-imm-chain-illegal-types.mir <shift-chain.on
 "$fc" regbankcombiner-redundant-and.mir <regbank-and.on

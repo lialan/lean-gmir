@@ -325,6 +325,31 @@ class Native(unittest.TestCase):
         legacy = json.loads(run("mir", "compare", path, self.root / "after"))
         self.assertEqual(legacy["pairs"][0]["analysis"]["old"]["owner"][4:7], ["gap"] * 3)
 
+    def test_unused_physical_source(self):
+        right = single_output().replace("liveins: $w0", "liveins: $w0, $w2")
+        left = right.replace("    %5:", """    %7:_(i32) = COPY $w2
+    %8:_(i32) = G_ADD %7, %1
+    $w3 = COPY %0(i32)
+    %9:_(i32) = COPY $w3
+    %5:""")
+        a = self.compare(left, right)
+        self.assertEqual(a["old"]["owner"][4:8], ["unused", "unused", "gap", "unused"])
+        self.assertEqual(a["gaps"], [["old", 6, "unresolved"]])
+        self.assertIn([7, 1, 6, 0, "W3"], a["old"]["dependencies"])
+
+    def test_unused_physical_tuple(self):
+        for name, functions in (("mask64", ("negative_and_test_incorrect_types",
+                                            "negative_or_test_incorrect_types")),
+                                ("urem", ("urem_v2s16_var_const4_build_vector_trunc",))):
+            source = REAL / (name + ".run")
+            path = self.root / "report"
+            path.write_bytes(run("mir", "analyze", source))
+            run("mir-check", "check", source, path)
+            rows = {p["fn"]: p["analysis"] for p in json.loads(path.read_bytes())["pairs"]}
+            self.assertFalse([gap for a in rows.values() for gap in a["gaps"]])
+            for fn in functions:
+                self.assertEqual(rows[fn]["old"]["owner"][1], "unused")
+
     def test_unused_effects(self):
         right = single_output()
         left = right.replace("    %5:", """    %7:_(i32), %8:_(i1) = G_UADDO %0, %1

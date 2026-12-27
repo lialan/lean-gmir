@@ -70,3 +70,5 @@ sample mul-overflow AMDGPU/GlobalISel/legalize-umulo.mir legalizer -mtriple=amdg
 sample shifts AMDGPU/GlobalISel/combine-shifts.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner
 sample shift-chain AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner
 sample regbank-and AMDGPU/GlobalISel/regbankcombiner-redundant-and.mir amdgpu-regbank-combiner -mtriple=amdgpu10.10-amd-mesa3d -run-pass=amdgpu-regbank-combiner
+sample mask64 AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner
+sample urem AMDGPU/GlobalISel/combine-urem-pow-2.mir amdgpu-prelegalizer-combiner -mtriple=amdgpu6.00-mesa-mesa3d -run-pass=amdgpu-prelegalizer-combiner

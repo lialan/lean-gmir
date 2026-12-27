@@ -140,8 +140,10 @@ proof boundary.
   an undef SGPR address can anchor consumer slots when the block's ordered
   event and terminator shapes agree. They keep separate effect or address
   obligations on each side. The raw graph retains its opaque nodes.
-  An `unused` owner requires a removable SSA instruction with only explicit
-  virtual register operands and no remaining non-debug users of any result.
+  An `unused` owner requires a removable SSA instruction with explicit
+  virtual results and no remaining non-debug users of any result.
+  An ordinary COPY may read a full physical register. Physical writes and
+  implicit register operands remain ineligible.
   The checker verifies this closure against MRI, including unresolved uses.
   Older snapshots lack the removal predicate and retain gaps for these nodes.
   Unresolved effects, unclassified nodes and non-SSA transitions stay
