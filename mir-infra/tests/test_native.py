@@ -1,4 +1,5 @@
 """Black-box tests. No imports from integration or region-core."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,23 @@ def run(tool, *args, ok=True, **env):
     if (p.returncode == 0) != ok:
         raise AssertionError((tool, args, p.returncode, p.stderr[:900]))
     return p.stdout
+
+
+def unpack(path):
+    with path.open("rb") as stream:
+        while size := stream.read(4):
+            yield json.loads(stream.read(int.from_bytes(size, "big")))
+
+
+def reseal(path, frames):
+    def frame(obj):
+        data = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
+        return len(data).to_bytes(4, "big") + data
+
+    content = b"".join(frame(item) for item in frames[:-1])
+    trailer = dict(frames[-1], digest=hashlib.sha256(content).hexdigest(),
+                   frames=len(frames) - 1, seq=len(frames))
+    path.write_bytes(content + frame(trailer))
 
 
 def fixture(body):
@@ -196,6 +214,60 @@ class Native(unittest.TestCase):
         run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer", "--diff-only",
             "--run", "llc -global-isel -o unwanted %s", ok=False)
         run("gmir-native", "pass", REAL / "legalize-i8.ll", "--capture", "paired", ok=False)
+
+    def test_resealed_events(self):
+        src = REAL / "i8.run"
+        out = self.root / "modified.run"
+        events = list(unpack(src))
+        reseal(out, events)
+        self.assertEqual(src.read_bytes(), out.read_bytes())
+        begin = next(i for i, e in enumerate(events) if "side" in e)
+        end = next(i for i, e in enumerate(events) if e["phase"] == "exit" and "side" in e)
+        for k, field, value in [(begin, "occurrence", 2), (begin, "parent", 99),
+                                (end, "fn", "other"), (end, "pm", "new"),
+                                (end, "invocation", 1), (end, "number", 999)]:
+            with self.subTest(field=field):
+                changed = events.copy()
+                changed[k] = dict(events[k], **{field: value})
+                reseal(out, changed)
+                run("mir", "info", out, ok=False)
+        for middle in ([], [events[begin]] * 2, [events[end], events[begin]]):
+            reseal(out, events[:begin] + middle + events[begin+1:])
+            run("mir", "info", out, ok=False)
+
+    def test_resealed_snapshot(self):
+        out = self.root / "evidence"
+        run("gmir-native", "pass", REAL / "legalize-i8.ll", "--pass", "legalizer", "--diff-only",
+            "--output", out)
+        path = out / "input.run"
+        events = list(unpack(path))
+        side = next(x["side"] for x in events if "side" in x)
+        side["facts"]["mi"][0]["flags"] ^= 1
+        reseal(path, events)
+        # Self-consistent structural analysis cannot attest the source.
+        report = out / "machine.json"
+        report.write_bytes(run("mir", "analyze", path))
+        run("mir-check", "check", path, report)
+        check = subprocess.run([BIN / "gmir-native", "replay", "--strict", "--evidence", out],
+                               capture_output=True, timeout=90)
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn(b"endpoint replay mismatch", check.stderr)
+
+    def test_import_identity(self):
+        left, right = self.root / "a.mir", self.root / "b.mir"
+        left.write_text(fixture(OLD))
+        right.write_text(left.read_text())
+        for k in range(2):
+            with self.subTest(explicit=k):
+                if k:
+                    right.write_text(left.read_text().replace('  target triple',
+                                     '  source_filename = "other.ll"\n  target triple'))
+                out = self.root / f"out{k}"
+                result = json.loads(run("gmir-native", "diff", left, right, "--diff-only",
+                                        "--output", out))
+                self.assertEqual(result["counts"],
+                                 {"GMIR_CHANGE" if k else "NO_GMIR_CHANGE": 1})
+                run("gmir-native", "replay", "--strict", "--evidence", out)
 
     def test_strict_evidence(self):
         out = self.root / "evidence"

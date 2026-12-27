@@ -207,12 +207,19 @@ Run capture(const Options &o, const O &req) {
     auto data = readFile(path.native());
     if (mode == "offline")
       require(sha(data) == hashes[i], "offline snapshot digest");
-    save(o.tmp / input, data);
+    // The parser derives ModuleID and an omitted source_filename from argv.
+    // Use identical basenames for both imports, without rewriting explicit
+    // metadata or conflating the two files in the evidence directory.
+    auto dir = i ? o.tmp / "right" : o.tmp;
+    if (i)
+      require(fs::create_directory(dir), "right import directory");
+    auto arg = i ? "input.mir" : input;
+    save(dir / arg, data);
     Strings args = {(o.bin / "mir-llc").string()};
     args.insert(args.end(), flags.begin(), flags.end());
-    args.insert(args.end(), {input, "-o", "-"});
+    args.insert(args.end(), {arg, "-o", "-"});
     auto cwd = fs::current_path();
-    fs::current_path(o.tmp);
+    fs::current_path(dir);
     require(!setenv("MIR_CAPTURE", name, 1) &&
                 !setenv("MIR_PASSES", pass.c_str(), 1),
             "capture environment");
@@ -221,7 +228,7 @@ Run capture(const Options &o, const O &req) {
     unsetenv("MIR_PASSES");
     fs::current_path(cwd);
     require(!status, "llc failed");
-    auto frozen = decode((o.tmp / name).native());
+    auto frozen = decode((dir / name).native());
     require(frozen.missing.empty(), "missing pass or occurrence");
     require(str(frozen.header, "inputHash") == sha(data) &&
                 str(frozen.header, "passes") == pass,
@@ -241,8 +248,8 @@ Run capture(const Options &o, const O &req) {
                 "endpoint replay mismatch");
       }
     } else {
-      fs::copy_file(o.tmp / input, o.out / input);
-      fs::copy_file(o.tmp / name, o.out / name);
+      fs::copy_file(dir / arg, o.out / input);
+      fs::copy_file(dir / name, o.out / name);
     }
   }
   auto left = (o.out / "input.run").string();
