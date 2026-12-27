@@ -31,9 +31,9 @@ EntryRegisters entryRegisters(const O &Binding, bool Total) {
 
 using Reachability = std::vector<BitVector>;
 
-// Control bindings are bounded to 16 blocks. The number of reachable blocks
-// decreases on every edge leaving an SCC. Inside an SCC, count reachability
-// again after cutting the edges which update the proposed counter.
+// The number of reachable blocks decreases on every edge leaving an SCC.
+// Inside an SCC, count reachability again after cutting the edges which
+// update the proposed counter.
 static void closePaths(Reachability &Paths) {
   for (unsigned I = 0; I < Paths.size(); ++I)
     for (auto &Row : Paths)

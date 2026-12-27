@@ -276,33 +276,50 @@ def ca : Edges := )";
   triples(s, array(binding, "oldConst"));
   s << "\ndef cb : Edges := ";
   triples(s, array(binding, "newConst"));
-  for (unsigned i = 0; i < blocks.size(); i++) {
-    auto &b = obj(blocks[i]);
-    auto &dag = object(b, "dag");
-    s << "\nnamespace B" << i << "\ndef rewrite : Rule := gmir% r#\""
-      << V(O(dag)) << "\"#\n";
-    emitValid(s, dag);
-    s << "def before : Block := ";
-    emitBlock(s, b, true);
-    s << "\ndef afterB : Block := ";
-    emitBlock(s, b, false, Order);
+  // Share the proof combinator and identical DAGs, but check the link to
+  // each actual pair of instruction lists and its frame independently.
+  s << R"(
+def invariant (xs : Edges) : Rel :=
+  {kill := 2^4096-1, pairs := xs, oldConst := ca, newConst := cb}
+def post (d : Rel) (outs : Edges) := invariant (d.pairs ++ outs)
+def rule (a b : Block) (d : Rel) (ins outs : Edges) :=
+  regionRule a.insts b.insts ins d.oldConst d.newConst outs
+theorem checked (a b : Block) (d : Rel) (ins outs : Edges) (r : Rule)
+    (link : rule a b d ins outs = r) (valid : r.Valid)
+    (ok : regionOK d a.insts b.insts ins d.oldConst d.newConst outs (post d outs) = true) :
+    InstsSim d a.insts b.insts (post d outs) := by
+  unfold rule at link
+  exact InstsSim.region (link ▸ valid) ok
+)";
+  std::map<std::string, unsigned> Rules;
+  for (unsigned I = 0; I < blocks.size(); ++I) {
+    const auto &B = obj(blocks[I]);
+    const auto &DAG = object(B, "dag");
+    s << "namespace B" << I << "\n";
+    auto [It, Inserted] = Rules.emplace(bytes(V(O(DAG))), I);
+    if (Inserted) {
+      emitRewrite(s, DAG);
+      emitValid(s, DAG);
+    }
+    auto Prefix = Inserted ? "" : "B" + std::to_string(It->second) + ".";
+    s << "def a : Block := ";
+    emitBlock(s, B, true);
+    s << "\ndef b : Block := ";
+    emitBlock(s, B, false, Order);
     s << "\ndef ins : Edges := ";
-    triples(s, array(b, "inputs"));
+    triples(s, array(B, "inputs"));
     s << "\ndef outs : Edges := ";
-    triples(s, array(b, "outputs"));
-    s << "\ndef carry : Edges := ";
-    triples(s, array(b, "carry"));
-    s << "\ndef pre : Rel := {kill := 2^256-1, pairs := carry";
-    if (i)
-      s << ", oldConst := ca, newConst := cb";
-    s << "}\ndef post : Rel := {kill := 2^256-1, pairs := carry ++ outs, "
-         "oldConst := ca, newConst := cb}\n"
-      << "theorem link : regionRule before.insts afterB.insts ins pre.oldConst "
-         "pre.newConst outs = rewrite := rfl\n"
-      << "theorem body : InstsSim pre before.insts afterB.insts post :=\n"
-      << "  InstsSim.region (ins:=ins) (ca:=pre.oldConst) (cb:=pre.newConst) "
-         "(outs:=outs) (link ▸ verified) (by decide +kernel)\n"
-      << "end B" << i << "\n";
+    triples(s, array(B, "outputs"));
+    if (I)
+      s << "\ndef pre := invariant ins";
+    else
+      s << "\ndef pre : Rel := {kill := 2^4096-1}";
+    s << "\ntheorem link : rule a b pre ins outs = " << Prefix
+      << "rewrite := rfl\n"
+      << "theorem body : InstsSim pre a.insts b.insts (post pre outs) :=\n"
+      << "  checked a b pre ins outs _ link " << Prefix
+      << "verified (by decide +kernel)\n"
+      << "end B" << I << "\n";
   }
   s << "def invariantAt : Nat → Rel\n";
   for (unsigned i = 0; i < blocks.size(); i++)
@@ -317,7 +334,7 @@ def ca : Edges := )";
     for (unsigned i = 0; i < blocks.size(); i++) {
       if (i)
         s << ",";
-      s << "B" << i << (old ? ".before" : ".afterB");
+      s << "B" << i << (old ? ".a" : ".b");
     }
     s << "],by decide +kernel⟩\n";
   }

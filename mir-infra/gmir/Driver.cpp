@@ -383,10 +383,10 @@ struct Session {
             std::swap(reverse["oldConst"], reverse["newConst"]);
             for (auto &v : *reverse.getArray("blocks")) {
               auto &block = *v.getAsObject();
-              for (auto key : {"inputs", "carry", "outputs"})
-                for (auto &rel : *block.getArray(key)) {
-                  auto &q = *rel.getAsArray();
-                  std::swap(q[1], q[2]);
+              for (const char *Key : {"inputs", "outputs"})
+                for (auto &Rel : *block.getArray(Key)) {
+                  auto &Pair = *Rel.getAsArray();
+                  std::swap(Pair[1], Pair[2]);
                 }
               for (auto suffix : {"", "Edges", "Condition"})
                 std::swap(block[std::string("old") + suffix],

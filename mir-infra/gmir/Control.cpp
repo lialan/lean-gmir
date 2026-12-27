@@ -27,8 +27,8 @@ struct Layout {
   }
   bool build() {
     auto &bbs = array(g.facts, "blocks");
-    if (!flag(g.facts, "ssa") || bbs.size() < 2 || bbs.size() > 16 ||
-        g.nodes.size() > 120 || !array(obj(bbs[0]), "pred").empty())
+    if (!flag(g.facts, "ssa") || bbs.size() < 2 || bbs.size() > 512 ||
+        g.nodes.size() > 4096 || !array(obj(bbs[0]), "pred").empty())
       return false;
     blocks.resize(bbs.size());
     for (unsigned b = 0; b < blocks.size(); b++) {
@@ -57,16 +57,11 @@ struct Layout {
       auto i = num(o, "uniqueMI");
       if (i >= g.nodes.size())
         return false;
-      auto &n = g.nodes[i];
-      unsigned dst = i;
-      if (n.phi) {
-        if (n.pos >= 8)
-          return false;
-        dst = 128 + n.bb * 8 + n.pos;
-      }
-      if (!width.emplace(dst, t->ends_with("1") ? 1 : 32).second)
+      // Each instruction defines at most one virtual register. Pair PHIs
+      // explicitly across snapshots, just like ordinary definitions.
+      if (!width.emplace(i, t->ends_with("1") ? 1 : 32).second)
         return false;
-      id.emplace(num(o, "vreg"), dst);
+      id.emplace(num(o, "vreg"), i);
     }
     width[phys] = width[phys + 1] = 32;
     for (unsigned i = 0; i < g.nodes.size(); i++) {
@@ -133,7 +128,8 @@ struct Layout {
       A args;
       std::string op = n.op;
       if (op == "G_PHI") {
-        if (!block.body.empty() || !(a.size() & 1) || w != 32)
+        if (!block.body.empty() || !(a.size() & 1) || w != 32 ||
+            block.phiDefs.size() >= 8)
           return false;
         // Register enumeration follows first use, which can change when an
         // exit precedes its header. Match definitions in edge transfer order.
@@ -141,7 +137,8 @@ struct Layout {
         std::set<unsigned> seen;
         for (unsigned k = 1; k < a.size(); k += 2) {
           unsigned src = reg(a[k]), pred = num(obj(a[k + 1]), "block");
-          if (width[src] != w || !seen.insert(pred).second)
+          if (pred >= blocks.size() || width[src] != w ||
+              !seen.insert(pred).second)
             return false;
           block.from[pred].push_back(
               A{i, w, d, "COPY", A{V(A{"read", w, src})}});
@@ -287,6 +284,110 @@ static bool matchBlocks(const Layout &Old, const Layout &New,
   return true;
 }
 
+namespace {
+struct BlockInterface {
+  A Inputs, Outputs;
+};
+} // namespace
+
+// For each virtual register collect the blocks that read it. A PHI reads
+// its operands at the end of the predecessor, before the parallel copies.
+using Readers = std::map<unsigned, std::set<unsigned>>;
+static Readers collectReaders(const Layout &Side) {
+  Readers Uses;
+  auto Collect = [&](unsigned I, const A &Body) {
+    for (const auto &Inst : Body)
+      for (const auto &Operand : arr(arr(Inst)[4])) {
+        const auto &Arg = arr(Operand);
+        if (Arg[0] == "read")
+          Uses[integer(Arg[2])].insert(I);
+      }
+  };
+  for (unsigned I = 0; I < Side.blocks.size(); ++I) {
+    const auto &Block = Side.blocks[I];
+    Collect(I, Block.body);
+    if (Block.cond != UINT32_MAX)
+      Uses[Block.cond].insert(I);
+    for (const auto &[Pred, Copies] : Block.from)
+      Collect(Pred, Copies);
+  }
+  return Uses;
+}
+
+// Entry constants and physical copies already have separate invariants.
+static Ids liveResults(const BlockData &Block, unsigned I, Readers &Uses) {
+  Ids Results;
+  for (const auto &Inst : Block.body) {
+    const auto &Op = arr(Inst);
+    unsigned Reg = integer(Op[2]);
+    if (Reg >= phys || (!I && (Op[3] == "COPY" || Op[3] == "G_CONSTANT")))
+      continue;
+    Uses[Reg].erase(I);
+    if (!Uses[Reg].empty())
+      Results.push_back(Reg);
+  }
+  return Results;
+}
+
+// Pair escaping definitions in producer order. The union of the two live
+// ranges determines where a pair is needed, including paths around loops.
+// This is a proposal only. Lean checks the assignment at the definition and
+// the frame condition on every edge to a block that requires the pair.
+static bool buildInterfaces(const Layout &Old, const Layout &New,
+                            const Ids &Positions,
+                            std::vector<BlockInterface> &Interfaces) {
+  auto Left = collectReaders(Old);
+  auto Right = collectReaders(New);
+  Ids Inverse(Positions.size());
+  for (unsigned I = 0; I < Positions.size(); ++I)
+    Inverse[Positions[I]] = I;
+  const auto &Blocks = array(Old.g.facts, "blocks");
+  for (unsigned I = 0; I < Positions.size(); ++I) {
+    unsigned J = Positions[I];
+    const auto &Before = Old.blocks[I];
+    const auto &After = New.blocks[J];
+    auto Carry = [&](unsigned L, unsigned R, bool PHI) {
+      unsigned Width = Old.width.at(L);
+      if (Width != New.width.at(R))
+        return false;
+      A Pair{Width, L, R};
+      if (PHI)
+        Interfaces[I].Inputs.push_back(A(Pair));
+      else
+        Interfaces[I].Outputs.push_back(A(Pair));
+      Ids Work(Left[L].begin(), Left[L].end());
+      for (unsigned B : Right[R])
+        Work.push_back(Inverse[B]);
+      std::set<unsigned> Seen{I};
+      while (!Work.empty()) {
+        unsigned B = Work.back();
+        Work.pop_back();
+        if (!Seen.insert(B).second)
+          continue;
+        if (!B || Interfaces[B].Inputs.size() >= 16)
+          return false;
+        Interfaces[B].Inputs.push_back(A(Pair));
+        for (const auto &Pred : array(obj(Blocks[B]), "pred"))
+          Work.push_back(integer(Pred));
+      }
+      return true;
+    };
+    if (Before.phiDefs.size() != After.phiDefs.size())
+      return false;
+    for (auto [L, R] : llvm::zip_equal(Before.phiDefs, After.phiDefs))
+      if (!Carry(integer(L), integer(R), true))
+        return false;
+    auto ADefs = liveResults(Before, I, Left);
+    auto BDefs = liveResults(After, J, Right);
+    if (ADefs.size() != BDefs.size())
+      return false;
+    for (auto [L, R] : llvm::zip_equal(ADefs, BDefs))
+      if (!Carry(L, R, false))
+        return false;
+  }
+  return true;
+}
+
 V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
   Layout x{g}, y{h};
   if (!x.build() || !y.build() || x.live != y.live ||
@@ -307,30 +408,25 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
     entry.push_back(A{32, l[1], r[1]});
     physical.push_back(A{32, l[0], r[0]});
   }
-  auto &topology = array(g.cfg, "topology");
+  std::vector<BlockInterface> Interfaces(Positions.size());
+  if (!buildInterfaces(x, y, Positions, Interfaces))
+    return nullptr;
   for (unsigned i = 0; i < x.blocks.size(); i++) {
     auto &OldBlock = x.blocks[i], &NewBlock = y.blocks[Positions[i]];
-    A ins = i ? entry : physical, outs, carry = i ? entry : A{};
+    A Inputs = i ? entry : physical, Outputs;
     if (!i)
-      outs = entry;
-    for (unsigned at = i; at;) {
-      const auto &Left = x.blocks[at].phiDefs;
-      const auto &Right = y.blocks[Positions[at]].phiDefs;
-      if (Left.size() != Right.size())
-        return nullptr;
-      for (auto [L, R] : llvm::zip_equal(Left, Right)) {
-        ins.push_back(A{32, L, R});
-        carry.push_back(A{32, L, R});
-      }
-      auto q = obj(topology[at]).getInteger("idom");
-      if (!q || *q < 0 || *q >= x.blocks.size())
-        return nullptr;
-      at = *q;
+      Outputs = entry;
+    for (const auto &Pair : Interfaces[i].Inputs)
+      Inputs.push_back(Pair);
+    for (const auto &Pair : Interfaces[i].Outputs)
+      Outputs.push_back(Pair);
+    if (OldBlock.cond != UINT32_MAX) {
+      A Condition{1, OldBlock.cond, NewBlock.cond};
+      if (!is_contained(Outputs, V(A(Condition))))
+        Outputs.push_back(std::move(Condition));
     }
-    if (OldBlock.cond != UINT32_MAX)
-      outs.push_back(A{1, OldBlock.cond, NewBlock.cond});
     if (OldBlock.targets.empty())
-      outs.push_back(A{32, phys, phys});
+      Outputs.push_back(A{32, phys, phys});
     for (auto Target : OldBlock.targets) {
       auto OldPHIs = reads(x.blocks[Target], i);
       auto NewPHIs = reads(y.blocks[Positions[Target]], Positions[i]);
@@ -341,20 +437,20 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
           return arr(arr(arr(Copies[K])[4])[0])[2];
         };
         A Claim{32, Source(OldPHIs), Source(NewPHIs)};
-        if (!is_contained(outs, V(A(Claim))))
-          outs.push_back(std::move(Claim));
+        if (!is_contained(Outputs, V(A(Claim))))
+          Outputs.push_back(std::move(Claim));
       }
     }
-    if (ins.size() > 4 || outs.empty() || outs.size() > 6)
+    if (Inputs.size() > 16 || Outputs.empty() || Outputs.size() > 6)
       return nullptr;
     A widths, raw, roots;
     Values before, after;
-    for (auto &v : ins) {
-      auto &p = arr(v);
-      V ref = A{"in", widths.size(), p[0]};
-      widths.push_back(p[0]);
-      before.emplace(integer(p[1]), ref);
-      after.emplace(integer(p[2]), ref);
+    for (const auto &Input : Inputs) {
+      const auto &Pair = arr(Input);
+      V Ref = A{"in", widths.size(), Pair[0]};
+      widths.push_back(Pair[0]);
+      before.emplace(integer(Pair[1]), Ref);
+      after.emplace(integer(Pair[2]), Ref);
     }
     if (i) {
       for (auto &v : a.literals)
@@ -364,18 +460,17 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
     }
     if (!lower(before, raw, OldBlock.body) || !lower(after, raw, NewBlock.body))
       return nullptr;
-    for (auto &v : outs) {
-      auto &p = arr(v);
-      auto old = integer(p[1]), now = integer(p[2]);
-      if (!before.count(old) || !after.count(now))
+    for (const auto &Output : Outputs) {
+      const auto &Pair = arr(Output);
+      auto L = integer(Pair[1]), R = integer(Pair[2]);
+      if (!before.count(L) || !after.count(R))
         return nullptr;
-      roots.push_back(A{before.at(old), after.at(now)});
+      roots.push_back(A{before.at(L), after.at(R)});
     }
     auto dag = Canonical{raw}.dag(widths, roots);
     steps.push_back(O{{"dag", std::move(dag)},
-                      {"inputs", std::move(ins)},
-                      {"carry", std::move(carry)},
-                      {"outputs", std::move(outs)},
+                      {"inputs", std::move(Inputs)},
+                      {"outputs", std::move(Outputs)},
                       {"old", A(OldBlock.body)},
                       {"new", A(NewBlock.body)},
                       {"oldEdges", emitEdges(x, i)},
@@ -384,14 +479,12 @@ V controlBinding(const Graph &g, const Graph &h, const O &analysis) {
                       {"newCondition", NewBlock.cond}});
   }
   O Binding{
-      {"kind", "Control"},          {"profile", "gfx1250-scalar-cfg/v1"},
+      {"kind", "Control"},          {"profile", "gfx1250-scalar-cfg/v3"},
       {"registerBank", x.bank},     {"direction", "new_refines_old"},
       {"blocks", std::move(steps)}, {"oldConst", A(a.literals)},
       {"newConst", A(b.literals)},  {"coverage", sha(bytes(V(O(analysis))))}};
-  if (!Order.empty()) {
-    Binding["profile"] = "gfx1250-scalar-cfg/v2";
+  if (!Order.empty())
     Binding["blockOrder"] = std::move(Order);
-  }
   return Binding;
 }
 } // namespace mir

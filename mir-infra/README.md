@@ -211,7 +211,14 @@ requires an independent program theorem, including for a refutation.
 A bounded gfx1250 SGPR or VGPR profile also handles explicit branches,
 parallel PHIs and backedges via `Program.refines_of_blocks`. Its block proofs
 cover all instructions and edges independently of candidate matching.
-For a layout change, the v2 control binding records the old block index
+The v3 control binding numbers virtual registers by defining instruction.
+A backwards walk from readers on both sides includes PHI uses on incoming
+edges. Each non-entry block carries its inputs through the body. The kernel
+checks all these relations and the link to each block, including when
+several blocks share a proof of the same local rewrite. The search accepts
+up to 512 blocks and 4096 instructions per side, subject to the existing
+transport and kernel budgets. Earlier control bindings need regeneration.
+For a layout change, the binding records the old block index
 at each new position. Lean checks the permutation, its inverse and the
 actual jump targets with `Program.Refines.relabel`. Refutations execute
 both programs in their original order.
