@@ -63,51 +63,10 @@ noncomputable def Expr.reads (ok : Nat → Nat → Bool) {w : Nat} (x : Expr w) 
   | more => rename_i a b; exact a && b
   | _ => exact false
 
-noncomputable def Pieces.reads (ok : Nat → Nat → Bool) {v : Nat} (xs : Pieces v) : Bool := by
-  induction xs using Pieces.rec (motive_1 := fun _ _ => Bool) with
-  | input i => rename_i w; exact ok w i
-  | lit _ => exact true
-  | bin => rename_i a b; exact a && b
-  | orc => rename_i a; exact a
-  | division => rename_i a b; exact a && b
-  | rotateBy => rename_i a b; exact a && b
-  | shlSat => rename_i a b; exact a && b
-  | cmp3 => rename_i a b; exact a && b
-  | shl => rename_i a b; exact a && b
-  | lshr => rename_i a b; exact a && b
-  | ashr => rename_i a b; exact a && b
-  | sextInReg => rename_i a; exact a
-  | resize => rename_i a; exact a
-  | truth => rename_i a; exact a
-  | cmp => rename_i a b; exact a && b
-  | abs => rename_i a; exact a
-  | select => rename_i a b c; exact a && b && c
-  | requireBit => rename_i a b; exact a && b
-  | truncSat => rename_i a; exact a
-  | bfx => rename_i a; exact a
-  | extract => rename_i a; exact a
-  | insert => rename_i a b; exact a && b
-  | part => rename_i a; exact a
-  | field => rename_i a b c; exact a && b && c
-  | fix => rename_i a b c; exact a && b && c
-  | fixRuns => rename_i a b c; exact a && b && c
-  | merge => rename_i a; exact a
-  | count => rename_i a; exact a
-  | reverse => rename_i a; exact a
-  | funnelShift => rename_i a b c; exact a && b && c
-  | fromFPSat => rename_i a; exact a
-  | fromFP => rename_i a; exact a
-  | toFP => rename_i a; exact a
-  | overflow => rename_i a b; exact a && b
-  | wrapped => rename_i a b; exact a && b
-  | carryLow => rename_i a b c; exact a && b && c
-  | carryOut => rename_i a b c; exact a && b && c
-  | copySign => rename_i a b; exact a && b
-  | fpClass => rename_i a; exact a
-  | fcmp => rename_i a b; exact a && b
-  | last => rename_i a; exact a
-  | more => rename_i a b; exact a && b
-  | _ => exact false
+/-- A merge reads exactly its pieces. This reduces to the same mutual recursor,
+    so there is just one case table to maintain when adding expressions. -/
+noncomputable def Pieces.reads (ok : Nat → Nat → Bool) {v : Nat} (xs : Pieces v) : Bool :=
+  (Expr.merge xs : Expr v).reads ok
 
 theorem Expr.monoOn_eq_reads (ok : Nat → Nat → Bool) {w : Nat} (x : Expr w) : x.monoOn ok = x.reads ok := by
   induction x using Expr.rec (motive_2 := fun _ xs => xs.monoOn ok = xs.reads ok) <;>

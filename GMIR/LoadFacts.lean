@@ -52,6 +52,46 @@ theorem bitAt_eq_getD {α : Type} (xs : List α) (i : Nat) (fallback : α) :
     | succ i ih => rw [Nat.repeat, ih, List.tail_drop]
   simp [bitAt, suffix, List.getD]
 
+/-- Single-root facts and multi-root weaves use the same bit positions for casts. -/
+def resizeBit {α : Type} (bit : Nat → α) (zero : α) (v : Nat) (signed : Bool) (i : Nat) : α :=
+  if i < v then bit i else if signed then bit (v - 1) else zero
+
+theorem resizeBit_sound {α : Type} (bit : Nat → α) (isBit : α → Bool → Prop)
+    {zero : α} (hz : isBit zero false) {v w : Nat} {signed : Bool} (pos : ¬ (signed ∧ v = 0))
+    (x : BitVec v) (hx : ∀ i, i < v → isBit (bit i) (x.getLsbD i)) (i : Nat) (hi : i < w) :
+    isBit (resizeBit bit zero v signed i) ((if signed then x.signExtend w else x.setWidth w).getLsbD i) := by
+  unfold resizeBit
+  cases signed with
+  | false =>
+    simp only [Bool.false_eq_true, ite_false, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]
+    split
+    · exact hx i (by assumption)
+    · rw [BitVec.getLsbD_of_ge _ _ (by omega)]
+      exact hz
+  | true =>
+    simp only [ite_true, BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
+    split
+    · exact hx i (by assumption)
+    · simp only [true_and] at pos
+      rw [BitVec.msb_eq_getLsbD_last]
+      exact hx (v - 1) (by omega)
+
+def sextBit {α : Type} (bit : Nat → α) (k i : Nat) : α :=
+  if i < k then bit i else bit (k - 1)
+
+theorem sextBit_sound {α : Type} (bit : Nat → α) (isBit : α → Bool → Prop)
+    {k w : Nat} (pos : 0 < k ∧ k ≤ w) (x : BitVec w)
+    (hx : ∀ i, i < w → isBit (bit i) (x.getLsbD i)) (i : Nat) (hi : i < w) :
+    isBit (sextBit bit k i) (((x.setWidth k).signExtend w).getLsbD i) := by
+  simp only [sextBit, BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
+  split
+  · rename_i low
+    simp only [BitVec.getLsbD_setWidth, low, decide_true, Bool.true_and]
+    exact hx i hi
+  · rw [BitVec.msb_eq_getLsbD_last]
+    simp only [BitVec.getLsbD_setWidth, show k - 1 < k by omega, decide_true, Bool.true_and]
+    exact hx (k - 1) (by omega)
+
 def Fact.bit (f : Fact) (i : Nat) : Bit := bitAt f.bits i .any
 
 def Fact.make (root : Option (Nat × Nat)) (w : Nat) (g : Nat → Bit) : Fact := ⟨root, (List.range w).map g⟩
@@ -391,9 +431,9 @@ def Expr.fact (look : Nat → Nat → Option Fact) : {w : Nat} → Expr w → Op
   | w, .lit c => some (.make none w fun i => if c.getLsbD i then .one else .zero)
   | w, .resize (m := v) signed a => (a.fact look).bind fun f =>
     if signed ∧ v = 0 then none else
-      some (.make f.root w fun i => if i < v then f.bit i else if signed then f.bit (v - 1) else .zero)
+      some (.make f.root w (resizeBit f.bit .zero v signed))
   | w, .sextInReg k a => (a.fact look).bind fun f =>
-    if 0 < k ∧ k ≤ w then some (.make f.root w fun i => if i < k then f.bit i else f.bit (k - 1)) else none
+    if 0 < k ∧ k ≤ w then some (.make f.root w (sextBit f.bit k)) else none
   | w, .bin op a b => (a.fact look).bind fun f => (b.fact look).bind fun g =>
     (joinRoot f.root g.root).bind fun r =>
       if f.fits w ∧ g.fits w then
@@ -455,23 +495,7 @@ theorem Expr.fact_sound {look : Nat → Nat → Option Fact} {s t : Regs}
       cases h
       have ih := Expr.fact_sound ok a g eg
       have r := ih.map (w := w) (op := fun x => if signed then x.signExtend w else x.setWidth w)
-        (g := fun i => if i < v then g.bit i else if signed then g.bit (v - 1) else .zero) (by
-          intro src x hx i hi
-          cases signed with
-          | false =>
-            simp only [Bool.false_eq_true, ite_false, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]
-            split
-            · exact hx i (by assumption)
-            · exact BitVec.getLsbD_of_ge _ _ (by omega)
-          | true =>
-            simp only [ite_true, BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
-            split
-            · exact hx i (by assumption)
-            · have p : 0 < v := by
-                simp only [true_and] at pos
-                omega
-              rw [BitVec.msb_eq_getLsbD_last]
-              exact hx (v - 1) (by omega))
+        (g := resizeBit g.bit .zero v signed) (fun src => resizeBit_sound g.bit (fun b x => b.Is x src) (zero := .zero) rfl pos)
       simp only [Expr.eval]
       cases x : a.eval t.env with
       | poison => rw [x] at r; exact r
@@ -484,16 +508,7 @@ theorem Expr.fact_sound {look : Nat → Nat → Option Fact} {s t : Regs}
       cases h
       have ih := Expr.fact_sound ok a g eg
       have r := ih.map (w := w) (op := fun x => (x.setWidth k).signExtend w)
-        (g := fun i => if i < k then g.bit i else g.bit (k - 1)) (by
-          intro src x hx i hi
-          simp only [BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
-          split
-          · rename_i low
-            simp only [BitVec.getLsbD_setWidth, low, decide_true, Bool.true_and]
-            exact hx i hi
-          · rw [BitVec.msb_eq_getLsbD_last]
-            simp only [BitVec.getLsbD_setWidth, show k - 1 < k by omega, decide_true, Bool.true_and]
-            exact hx (k - 1) (by omega))
+        (g := sextBit g.bit k) (fun src => sextBit_sound g.bit (fun b x => b.Is x src) pos)
       simp only [Expr.eval]
       cases x : a.eval t.env with
       | poison => rw [x] at r; exact r

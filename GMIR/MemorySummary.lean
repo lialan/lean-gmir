@@ -255,13 +255,14 @@ theorem MemoryEffect.spot_shows {e : MemoryEffect} {look : Nat → Nat → Optio
 
 /-! ## Soundness -/
 
-theorem scan_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
-    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs → Shown s (scan n E T A) t := by
+private theorem scan_sound {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
+    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs →
+      Shown s (scan n E T A) t ∧ Rooted (scanEnd n E T A).1 s z.regs := by
   induction h with
-  | nil x => intro _ _ _ _ _; exact .nil
+  | nil x => intro _ _ _ _ k; exact ⟨.nil, k⟩
   | @pure i B x z s' n' t e _ ih =>
     intro n E T s k
-    rw [scan]
+    rw [scan, scanEnd]
     refine ih ?_
     cases i with
     | det i =>
@@ -273,53 +274,10 @@ theorem scan_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect �
     | pick | freeze | anyext | use | call | call₂ | call₃ => cases e; exact k.push fun a ea => nomatch ea
   | @access e B x y z a t r c _ ih =>
     intro n E T s k
-    rw [scan]
-    refine .cons ⟨rfl, fun l el => ?_⟩ ?_
+    rw [scan, scanEnd]
+    refine And.imp (fun tail => .cons ⟨rfl, fun l el => ?_⟩ tail) id ?_
     · obtain ⟨⟨r', l'⟩, es, rfl⟩ := Option.map_eq_some_iff.1 el
       exact MemoryEffect.spot_shows k.root es c
-    · split
-      · rename_i kind
-        obtain ⟨_, _, _, _, hr⟩ := e.run_load kind r
-        refine ih ?_
-        rw [hr]
-        exact k.push fun _ e => nomatch e
-      · rename_i kind
-        refine ih ?_
-        have hr : y.regs = x.regs := by
-          cases k' : e.kind with
-          | load => exact absurd k' kind
-          | store => exact (e.run_store k' r).choose_spec.2.2.1
-          | copy | move | fill =>
-            unfold MemoryEffect.run at r
-            rw [c] at r
-            simp [k'] at r
-        rw [hr]
-        exact k
-
-/-- **Completeness and order.** A normal execution of a region does exactly the accesses of its summary, in the order of the
-    summary, and each one at its range. -/
-theorem accesses_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
-    Shown x.regs (accesses A) t := scan_shown h (.start _)
-
-theorem scanEnd_rooted {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
-    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs → Rooted (scanEnd n E T A).1 s z.regs := by
-  induction h with
-  | nil x => intro _ _ _ _ k; exact k
-  | @pure i B x z s' n' t e _ ih =>
-    intro n E T s k
-    rw [scanEnd]
-    refine ih ?_
-    cases i with
-    | det i =>
-      simp only [ChoiceInst.run, Inst.exec] at e
-      split at e
-      · cases e
-      · cases e
-        exact k.push fun a ea => Expr.root_value k.root ea
-    | pick | freeze | anyext | use | call | call₂ | call₃ => cases e; exact k.push fun a ea => nomatch ea
-  | @access e B x y z a t r c _ ih =>
-    intro n E T s k
-    rw [scanEnd]
     split
     · rename_i kind
       obtain ⟨_, _, _, _, hr⟩ := e.run_load kind r
@@ -338,6 +296,19 @@ theorem scanEnd_rooted {A : List MemoryInst} {x z : World} {t : List (MemoryEffe
           simp [k'] at r
       rw [hr]
       exact k
+
+theorem scan_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
+    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs → Shown s (scan n E T A) t :=
+  fun k => (scan_sound h k).1
+
+/-- **Completeness and order.** A normal execution of a region does exactly the accesses of its summary, in the order of the
+    summary, and each one at its range. -/
+theorem accesses_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
+    Shown x.regs (accesses A) t := scan_shown h (.start _)
+
+theorem scanEnd_rooted {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
+    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs → Rooted (scanEnd n E T A).1 s z.regs :=
+  fun k => (scan_sound h k).2
 
 /-- **Addresses of the next region.** The root of a register in the summary gives its value at the end of the region. So the
     range of an access in a later region has a form in the registers of this one. -/

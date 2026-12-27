@@ -410,9 +410,9 @@ def Expr.weave (look : Nat → Nat → Option Weave) : {w : Nat} → Expr w → 
   | w, .lit c => some (.make [] w fun i => if c.getLsbD i then .one else .zero)
   | w, .resize (m := v) signed a => (a.weave look).bind fun f =>
     if signed ∧ v = 0 then none else
-      some (.make f.roots w fun i => if i < v then f.bit i else if signed then f.bit (v - 1) else .zero)
+      some (.make f.roots w (resizeBit f.bit .zero v signed))
   | w, .sextInReg k a => (a.weave look).bind fun f =>
-    if 0 < k ∧ k ≤ w then some (.make f.roots w fun i => if i < k then f.bit i else f.bit (k - 1)) else none
+    if 0 < k ∧ k ≤ w then some (.make f.roots w (sextBit f.bit k)) else none
   | w, .bin op a b => (a.weave look).bind fun f => (b.weave look).bind fun g => match op.strand with
     | some k => some (.make (f.roots ++ g.roots) w fun i => k (f.bit i) (g.bit i))
     | none => if op = .mul ∧ f.splats g w = true then some (.make (f.roots ++ g.roots) w fun i => f.bit (i % 8)) else none
@@ -455,23 +455,7 @@ theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t 
     · rename_i pos
       cases h
       have r := (Expr.weave_sound ok a g eg).map (w := w) (op := fun x => if signed then x.signExtend w else x.setWidth w)
-        (g := fun i => if i < v then g.bit i else if signed then g.bit (v - 1) else .zero) (by
-          intro x hx i hi
-          cases signed with
-          | false =>
-            simp only [Bool.false_eq_true, ite_false, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]
-            split
-            · exact hx i (by assumption)
-            · exact BitVec.getLsbD_of_ge _ _ (by omega)
-          | true =>
-            simp only [ite_true, BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
-            split
-            · exact hx i (by assumption)
-            · have p : 0 < v := by
-                simp only [true_and] at pos
-                omega
-              rw [BitVec.msb_eq_getLsbD_last]
-              exact hx (v - 1) (by omega))
+        (g := resizeBit g.bit .zero v signed) (resizeBit_sound g.bit (fun b x => b.Is x s) (zero := .zero) rfl pos)
       simp only [Expr.eval]
       cases x : a.eval t.env with
       | poison => rw [x] at r; exact r
@@ -483,16 +467,7 @@ theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t 
     · rename_i pos
       cases h
       have r := (Expr.weave_sound ok a g eg).map (w := w) (op := fun x => (x.setWidth k).signExtend w)
-        (g := fun i => if i < k then g.bit i else g.bit (k - 1)) (by
-          intro x hx i hi
-          simp only [BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and]
-          split
-          · rename_i low
-            simp only [BitVec.getLsbD_setWidth, low, decide_true, Bool.true_and]
-            exact hx i hi
-          · rw [BitVec.msb_eq_getLsbD_last]
-            simp only [BitVec.getLsbD_setWidth, show k - 1 < k by omega, decide_true, Bool.true_and]
-            exact hx (k - 1) (by omega))
+        (g := sextBit g.bit k) (sextBit_sound g.bit (fun b x => b.Is x s) pos)
       simp only [Expr.eval]
       cases x : a.eval t.env with
       | poison => rw [x] at r; exact r
