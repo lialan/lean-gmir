@@ -636,7 +636,7 @@ def job(kind):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             return path
-        for name in ("tests/run_groups.py", "tests/slots.py", "docs/phase26/measure.py"):
+        for name in ("tests/run_groups.py", "tests/slots.py", "tests/command_time.py", "docs/phase26/measure.py"):
             put(name, (fx.ROOT / name).read_text())
         for name in ("running", "seen", "tmp"):
             (self.root / name).mkdir()

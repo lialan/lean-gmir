@@ -25,12 +25,8 @@ import sys
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[2] / "tests"))
+import command_time  # noqa: E402
 from slots import slot  # noqa: E402
-WRAP = ("import json, resource, subprocess, sys, time\n"
-        "start = time.monotonic()\ncode = subprocess.call(sys.argv[2:])\n"
-        "u = resource.getrusage(resource.RUSAGE_CHILDREN)\n"
-        "json.dump(dict(seconds=round(time.monotonic() - start, 2), cpu=round(u.ru_utime + u.ru_stime, 2), "
-        "peakKB=u.ru_maxrss, code=code), open(sys.argv[1], 'w'))\n")
 
 
 class Runs:
@@ -43,7 +39,7 @@ class Runs:
         """Run one command. `name` is also the name of its output directory."""
         usage, target = self.out / "usage" / (name + ".json"), self.out / name
         with slot(), (self.out / (name + ".log")).open("wb") as log:
-            subprocess.run([sys.executable, "-I", "-c", WRAP, usage, ".lake/build/bin/gmir", *map(str, args),
+            subprocess.run([*command_time.prefix(usage, "json"), ".lake/build/bin/gmir", *map(str, args),
                             *(["--output", str(target)] if output else [])], cwd=self.checkout, stdout=log,
                            stderr=subprocess.STDOUT, env={**os.environ, **(env or {})})
         row = json.loads(usage.read_text())

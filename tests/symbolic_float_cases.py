@@ -7,6 +7,7 @@ import resource
 import signal
 import time
 
+import command_time
 import region_fixtures as fx
 import region_program as rp
 import symbolic_float
@@ -88,8 +89,8 @@ def check(task):
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
     result["time"] = round(time.monotonic()-start, 3)
-    result["workerPeakKiB"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    result["childPeakKiB"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    result["workerPeakKiB"] = command_time.peak_kib(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    result["childPeakKiB"] = command_time.peak_kib(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
     return result
 
 

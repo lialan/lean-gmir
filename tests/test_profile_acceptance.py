@@ -268,6 +268,12 @@ class Comparisons(unittest.TestCase):
             elapsed, user, system, peak = output.read_text().split()
             self.assertGreaterEqual(min(map(float, (elapsed, user, system))), 0)
             self.assertGreater(int(peak), 0)
+            measured = subprocess.run([*command_time.prefix(output, "json"), sys.executable, "-IS", "-c",
+                                       "raise SystemExit(7)"])
+            row = load(output)
+            self.assertEqual((measured.returncode, row["code"]), (7, 7))
+            self.assertGreater(row["peakKB"], 0)
+            self.assertGreaterEqual(min(row["cpu"], row["seconds"]), 0)
 
     def test_loss_and_rejection(self):
         def record(**row):

@@ -1,4 +1,5 @@
-"""Time one benchmark command and keep the same numeric sidecar on macOS and Linux."""
+"""Time one benchmark command and keep the same sidecar formats on macOS and Linux."""
+import json
 from pathlib import Path
 import resource
 import subprocess
@@ -7,10 +8,19 @@ import time
 
 
 def prefix(output, fields):
-    if sys.platform == "darwin":
+    if fields == "json" or sys.platform == "darwin":
         # macOS /usr/bin/time has neither GNU format strings nor quiet mode.
         return [sys.executable, "-IS", str(Path(__file__).resolve()), str(output), fields]
     return ["/usr/bin/time", "-q", "-f", fields, "-o", str(output)]
+
+
+def peak_bytes(maxrss):
+    """Darwin reports ru_maxrss in bytes, Linux reports KiB."""
+    return maxrss if sys.platform == "darwin" else maxrss * 1024
+
+
+def peak_kib(maxrss):
+    return peak_bytes(maxrss) // 1024
 
 
 def measure(output, fields, argv):
@@ -20,9 +30,14 @@ def measure(output, fields, argv):
     result = subprocess.run(argv)
     elapsed = time.monotonic() - start
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    peak = usage.ru_maxrss // 1024 if sys.platform == "darwin" else usage.ru_maxrss
-    values = {"%e": f"{elapsed:.2f}", "%U": f"{usage.ru_utime:.2f}", "%S": f"{usage.ru_stime:.2f}", "%M": str(peak)}
-    Path(output).write_text(" ".join(values[key] for key in fields.split()) + "\n")
+    peak = peak_kib(usage.ru_maxrss)
+    if fields == "json":
+        data = json.dumps(dict(seconds=round(elapsed, 2), cpu=round(usage.ru_utime + usage.ru_stime, 2),
+                               peakKB=peak, code=result.returncode))
+    else:
+        values = {"%e": f"{elapsed:.2f}", "%U": f"{usage.ru_utime:.2f}", "%S": f"{usage.ru_stime:.2f}", "%M": str(peak)}
+        data = " ".join(values[key] for key in fields.split()) + "\n"
+    Path(output).write_text(data)
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
