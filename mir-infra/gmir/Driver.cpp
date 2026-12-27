@@ -1,13 +1,52 @@
-#include "Driver.h"
+#include "Projection.h"
+#include "Report.h"
 #include "llvm/Support/FileSystem.h"
-#include <iostream>
+#include <cstdlib>
 namespace mir {
 namespace {
+// The paths below are created by this process only. Never execute a source
+// file from the evidence directory, even following a successful comparison.
+fs::path scratch;
+void cleanup() {
+  std::error_code ec;
+  if (!scratch.empty())
+    fs::remove_all(scratch, ec);
+}
+V model(const Options &o) {
+  O files;
+  auto add = [&](const fs::path &file) {
+    files[file.lexically_relative(o.root).string()] =
+        sha(readFile(file.native()));
+  };
+  for (auto path : {"lean-toolchain", "lakefile.toml", "lake-manifest.json",
+                    "GMIR.lean", "region-core/lean/RegionCore.lean",
+                    "integration/lean_bridge.py", "tests/Trust.lean"})
+    add(o.root / path);
+  for (auto dir : {"GMIR", "region-core/lean/RegionCore"})
+    for (auto &e : fs::recursive_directory_iterator(o.root / dir))
+      if (e.path().extension() == ".lean")
+        add(e.path());
+  return O{{"format", "KernelModel/v1"}, {"sources", std::move(files)}};
+}
 V load(fs::path p) {
   auto s = readFile(p.native());
   return parse(StringRef(s).rtrim("\n"));
 }
+using Inventory = std::set<fs::path>;
+Inventory expected;
+Inventory inventory(const fs::path &root) {
+  Inventory files;
+  require(!fs::is_symlink(root), "evidence directory is a link");
+  for (auto &e : fs::recursive_directory_iterator(root)) {
+    require(!e.is_symlink() && (e.is_directory() || e.is_regular_file()),
+            "non-regular evidence");
+    require(files.size() < 100000, "evidence size");
+    files.insert(e.path());
+  }
+  return files;
+}
 void artifact(const Options &o, const std::string &name, StringRef content) {
+  expected.insert(o.out / name);
   if (o.replay)
     require(readFile((o.out / name).native()) == content, "mismatched " + name);
   else
@@ -16,6 +55,12 @@ void artifact(const Options &o, const std::string &name, StringRef content) {
 struct Session {
   Options opt;
   bool audited = false;
+  V identity = nullptr;
+  void bindModel() {
+    if (identity == V(nullptr))
+      identity = model(opt);
+    artifact(opt, "model.json", bytes(identity) + "\n");
+  }
   Strings bridge = {"python3", "-I", "-S",
                     (opt.root / "integration/lean_bridge.py").string()};
   bool kernel(const std::string &source, std::string &result) {
@@ -36,20 +81,33 @@ struct Session {
     args.push_back("library");
     require(execute(args, opt.tmp / "audit", {}, 1850) == 0,
             "library check failed");
+    args.back() = "trust";
+    require(execute(args, opt.tmp / "trust", {}, 150) == 0,
+            "model trust check failed");
     audited = true;
   }
-  std::string prove(const O &binding, O &row, unsigned i) {
+  std::string prove(const O &binding, O &row, unsigned i,
+                    bool reverse = false) {
+    auto name = std::string(reverse ? "reverse-" : "claim-") +
+                std::to_string(i) + ".lean";
+    bool recorded = opt.replay && fs::exists(opt.out / name);
+    auto expected =
+        recorded ? readFile((opt.out / name).native()) : std::string();
     for (bool negative : {false, true}) {
+      if (negative && binding.getObject("slice"))
+        break;
       auto claim = leanSource(binding, negative);
+      if (recorded && claim != expected)
+        continue;
       std::string response;
       if (!kernel(claim, response))
         continue;
       audit();
-      auto name = "claim-" + std::to_string(i) + ".lean";
       artifact(opt, name, claim);
       row["claim"] = name;
       row["digest"] = sha(claim);
       row["scope"] = "Function";
+      row["theorem"] = "programVerified";
       row["basis"] = negative ? "function-refutation" : "function-theorem";
       row["conclusion"] = negative ? "counterexample" : "behavioral_refinement";
       if (negative) {
@@ -61,15 +119,26 @@ struct Session {
       }
       return negative ? "REFUTED" : "PROVED";
     }
+    require(!recorded, "claim rejected");
     row["reason"] = "kernel did not discharge the complete claim";
     return "UNKNOWN";
   }
-  int run() {
+  V runOne() {
     auto &o = opt;
     V req = o.replay ? load(o.out / "request.json") : request(o);
     artifact(o, "request.json", bytes(req) + "\n");
     auto r = capture(o, obj(req));
     bool diff = str(obj(req), "mode") != "pass";
+    expected.insert(o.out /
+                    (flag(obj(req), "file") ? "input.mir" : "input.ll"));
+    expected.insert(o.out / "input.run");
+    expected.insert(o.out / "machine.json");
+    if (diff) {
+      expected.insert(o.out / "right.mir");
+      expected.insert(o.out / "right.run");
+    }
+    if (str(obj(req), "mode") == "offline")
+      expected.insert(o.out / "capture.json");
     o.diffOnly = flag(obj(req), "diffOnly");
     auto report = o.out / "machine.json";
     Strings args = {(o.bin / "mir").string(), diff ? "compare" : "analyze",
@@ -86,14 +155,18 @@ struct Session {
     auto &pairs = array(obj(doc), "pairs");
     require(pairs.size() == r.pairs.size(), "request cardinality");
     O functions, run, counts;
+    bool needsModel = false;
     A unchanged;
-    unsigned proven = 0, refuted = 0, unknown = 0;
+
     std::set<std::string> seen;
     for (unsigned i = 0; i < pairs.size(); i++) {
       auto &p = r.pairs[i];
       auto fn = str(p.identity, "fn");
-      require(seen.insert(fn).second,
-              "multiple occurrences: use mir analyze to inspect");
+      if (!seen.insert(fn).second) {
+        fn += "@" + str(p.identity, "id") + "#" +
+              std::to_string(num(p.identity, "occurrence"));
+        require(seen.insert(fn).second, "duplicate identity");
+      }
       auto binding = bindGMIR(p, object(obj(pairs[i]), "analysis"));
       auto kind = str(obj(binding), "kind");
       artifact(o, "binding-" + std::to_string(i) + ".json",
@@ -110,8 +183,11 @@ struct Session {
             {"binding", sha(bytes(binding))}};
       std::string status = kind;
       if (o.diffOnly)
-        status = "CHANGED";
+        status = "GMIR_CHANGE";
       else if (kind == "Rule") {
+        if (!needsModel)
+          bindModel();
+        needsModel = true;
         auto &b = obj(binding);
         status = prove(b, row, i);
         row["semanticKey"] = sha(
@@ -124,7 +200,8 @@ struct Session {
           if (auto *d = local.get("dag")) {
             auto key = sha(bytes(*d));
             item["statementKey"] = key;
-            if (*d == field(b, "dag") && status == "PROVED") {
+            if ((*d == field(b, "dag") || b.getObject("slice")) &&
+                status == "PROVED") {
               item["status"] = "REGION_PROVED";
               item["claim"] = field(row, "claim");
             } else if (status == "PROVED") {
@@ -143,14 +220,42 @@ struct Session {
           results.push_back(std::move(item));
         }
         row["regions"] = std::move(results);
+        if (!flag(obj(req), "forward")) {
+          auto &dag = object(b, "dag");
+          auto &pair = arr(array(dag, "outputs")[0]);
+          Canonical encoder{array(dag, "nodes")};
+          O reverse{{"dag", encoder.dag(array(dag, "inputs"),
+                                        A{A{pair[1], pair[0]}})}};
+          auto &programs = array(b, "programs");
+          reverse["programs"] = A{programs[1], programs[0]};
+          if (auto *cut = b.getObject("slice")) {
+            O swapped = *cut;
+            auto &sub = object(*cut, "dag");
+            auto &ends = arr(array(sub, "outputs")[0]);
+            swapped["dag"] = Canonical{array(sub, "nodes")}.dag(
+                array(sub, "inputs"), A{A{ends[1], ends[0]}});
+            reverse["slice"] = std::move(swapped);
+          }
+          O rev{{"direction", "old_refines_new"}};
+          auto back = prove(reverse, rev, i, true);
+          rev["status"] = back;
+          row["forwardStatus"] = status;
+          row["reverse"] = std::move(rev);
+          row["direction"] = "both";
+          row["comparison"] = "equivalence";
+          if (back == "REFUTED" || status == "REFUTED")
+            status = "REFUTED";
+          else if (back != "PROVED" || status != "PROVED")
+            status = "UNKNOWN";
+          row["conclusion"] = status == "PROVED"    ? "behavioral_equivalence"
+                              : status == "REFUTED" ? "counterexample"
+                                                    : "unresolved";
+          row["basis"] = status == "PROVED"    ? "two-function-theorems"
+                         : status == "REFUTED" ? "function-refutation"
+                                               : "incomplete";
+        }
       } else
         row["reason"] = str(obj(binding), "reason");
-      if (status == "PROVED")
-        ++proven;
-      else if (status == "REFUTED")
-        ++refuted;
-      else
-        ++unknown;
       row["status"] = status;
       functions[fn] = std::move(row);
       counts[status] = counts.getInteger(status).value_or(0) + 1;
@@ -172,14 +277,9 @@ struct Session {
     }
     run["functions"] = std::move(functions);
     run["unchangedFunctions"] = std::move(unchanged);
-    auto verdict = refuted   ? "REFUTED"
-                   : unknown ? "PARTIAL"
-                   : proven  ? "PROVED"
-                             : "EMPTY";
-    V summary = O{{"verdict", verdict},
-                  {"proven", proven},
-                  {"refuted", refuted},
-                  {"unknown", unknown}};
+    Verdict v;
+    v.add(counts);
+    auto summary = v.summary();
     V result = O{{"format", "NativeEvidence/v1"},
                  {"engine", "llvm-cpp"},
                  {"request", sha(bytes(req))},
@@ -189,21 +289,104 @@ struct Session {
                  {"runs", A{std::move(run)}},
                  {"libraryChecks", unsigned(audited)},
                  {"summary", summary}};
+    if (needsModel)
+      (*result.getAsObject())["model"] = sha(bytes(identity));
     if (str(obj(req), "mode") == "offline")
       (*result.getAsObject())["offlineManifest"] =
           sha(readFile((o.out / "capture.json").native()));
     artifact(o, "report.json", bytes(result) + "\n");
-    if (o.replay) {
+    return result;
+  }
+
+  int run() {
+    const Options base = opt;
+    if (base.replay)
+      inventory(base.out);
+    std::vector<Options> jobs;
+    if (base.replay) {
+      auto index = load(base.out / "request.json");
+      if (str(obj(index), "format") == "RequestList/v1") {
+        auto n = num(obj(index), "count");
+        require(n > 1 && n <= 256, "batch length");
+        jobs.resize(n, base);
+      } else
+        jobs.push_back(base);
+    } else if (base.command == "pass") {
+      for (auto &file : base.sources) {
+        auto src = fs::absolute(file);
+        auto specs = base.run.empty() ? commands(readFile(src.native()))
+                                      : Strings{base.run};
+        for (auto &cmd : specs) {
+          auto q = base;
+          q.source = src;
+          q.run = cmd;
+          jobs.push_back(std::move(q));
+          require(jobs.size() <= 256, "too many pass inputs");
+        }
+      }
+    } else
+      jobs.push_back(base);
+    V result(nullptr);
+    if (jobs.size() == 1) {
+      opt = jobs.front();
+      result = runOne();
+    } else {
+      V index = O{{"format", "RequestList/v1"}, {"count", jobs.size()}};
+      artifact(base, "request.json", bytes(index) + "\n");
+      O counts;
+      A runs, digests;
+      unsigned i = 0;
+      for (auto &job : jobs) {
+        opt = job;
+        std::string dir = "run-" + std::to_string(i++);
+        opt.out /= dir;
+        expected.insert(opt.out);
+        opt.tmp /= dir;
+        require(fs::create_directory(opt.tmp), "batch workspace");
+        if (!base.replay)
+          require(fs::create_directory(opt.out), "batch output");
+        else
+          require(!fs::is_symlink(opt.out) && fs::is_directory(opt.out),
+                  "batch entry");
+        auto sub = runOne();
+        auto &row = obj(sub);
+        auto &items = object(row, "counts");
+        for (auto &kv : items) {
+          auto name = StringRef(kv.first).str();
+          counts[name] =
+              counts.getInteger(name).value_or(0) + integer(kv.second);
+        }
+        auto r = obj(array(row, "runs")[0]);
+        r["directory"] = dir;
+        runs.push_back(std::move(r));
+        digests.push_back(sha(bytes(sub)));
+      }
+      Verdict v;
+      v.add(counts);
+      result = O{
+          {"format", "NativeBatch/v1"},        {"engine", "llvm-cpp"},
+          {"runs", std::move(runs)},           {"digests", std::move(digests)},
+          {"counts", std::move(counts)},       {"summary", v.summary()},
+          {"libraryChecks", unsigned(audited)}};
+      artifact(base, "report.json", bytes(result) + "\n");
+    }
+    require(inventory(base.out) == expected, "unexpected evidence entries");
+    if (audited)
+      require(identity == model(base), "model changed during proof");
+    if (base.replay) {
       outs() << V(O{{"status", "ACCEPTED"},
-                    {"summary", summary},
+                    {"summary", field(obj(result), "summary")},
                     {"libraryChecks", unsigned(audited)}})
              << "\n";
       return 0;
     }
     outs() << result << "\n";
-    return refuted ? 4 : !o.strict ? 0 : unknown ? 6 : proven ? 0 : 7;
+    Verdict v;
+    v.add(object(obj(result), "counts"));
+    return base.strict ? v.status() : v.refuted ? 4 : 0;
   }
 };
+
 int mainImpl(int argc, char **argv) {
   require(argc >= 3, "pass|diff|replay");
   Options o;
@@ -231,27 +414,36 @@ int mainImpl(int argc, char **argv) {
       o.pass = next();
     else if (arg == "--run")
       o.run = next();
-    else if (arg == "--llc")
-      require(fs::equivalent(next(), o.bin / "mir-llc"),
+    else if (arg == "--llc") {
+      auto given = next();
+      std::error_code ec;
+      require(fs::equivalent(given, o.bin / "mir-llc", ec) && !ec,
               "native --llc must be the local mir-llc");
-    else if (arg == "--capture")
+    } else if (arg == "--capture")
       require(next() == "native", "unsupported capture");
-    else if (arg == "--no-cache" || arg == "--forward" ||
-             arg == "--kernel-only")
+    else if (arg == "--forward")
+      o.forward = true;
+    else if (arg == "--semantic-profile")
+      require(next() == "auto", "only auto semantic profile is available");
+    else if (arg == "--no-cache" || arg == "--kernel-only")
       continue;
     else if (arg.starts_with("-"))
       require(false, "unsupported argument " + arg);
     else
       files.push_back(arg.str());
   }
-  require(files.size() == (o.replay              ? 0
-                           : o.command == "diff" ? 2
-                                                 : 1),
+  o.sources = files;
+  require((o.command == "pass" && !files.empty()) ||
+              files.size() == (o.replay              ? 0
+                               : o.command == "diff" ? 2
+                                                     : 1),
           "one local pass input or two MIR files");
   SmallString<256> path;
   require(!sys::fs::createUniqueDirectory("gmir-native", path),
           "temporary directory");
   o.tmp = path.str().str();
+  scratch = o.tmp;
+  std::atexit(cleanup);
   if (o.replay)
     require(o.strict && !o.out.empty() && fs::is_directory(o.out),
             "strict evidence required");
@@ -264,7 +456,8 @@ int mainImpl(int argc, char **argv) {
     require(fs::create_directory(o.out), "new output directory required");
   }
   int status = Session{o}.run();
-  fs::remove_all(o.tmp);
+  cleanup();
+  scratch.clear();
   return status;
 }
 } // namespace

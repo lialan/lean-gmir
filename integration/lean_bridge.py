@@ -19,6 +19,9 @@ def run():
             path.write_bytes(source)
             cmd = ["lake", "env", "lean", str(path)]
             limit = 90
+        elif sys.argv[1:] == ["trust"]:
+            cmd = ["lake", "env", "lean", "tests/Trust.lean"]
+            limit = 120
         elif sys.argv[1:] == ["library"]:
             cmd = ["lake", "env", "leanchecker", "GMIR", "RegionCore"]
             limit = 1800

@@ -1,0 +1,197 @@
+#include "Binding.h"
+namespace mir {
+// A second lowering retains all instruction boundaries and physical writes.
+// Do not read the expression DAG here. Lean checks that executing this code
+// returns the result of the DAG, via definitional equality on both sides.
+V program(const Graph &g, const std::map<std::string, unsigned> &entry,
+          StringRef exit) {
+  constexpr unsigned first = 1 << 20;
+  std::map<unsigned, unsigned> width, reg;
+  for (auto &v : array(g.facts, "vregs")) {
+    auto &o = obj(v);
+    unsigned w;
+    require(!StringRef(str(o, "llt")).drop_front().getAsInteger(10, w),
+            "register width");
+    width.emplace(num(o, "vreg"), w);
+  }
+  auto outID =
+      first + (entry.count(exit.str()) ? entry.at(exit.str()) : entry.size());
+  unsigned outWidth = 0;
+  A insts;
+  for (unsigned i = 0; i < g.nodes.size(); i++) {
+    auto &mi = g.mi(i);
+    if (flag(mi, "return"))
+      continue;
+    auto &ops = array(mi, "operands");
+    auto &d = obj(ops[0]);
+    unsigned dst = outID, w = 0;
+    if (d.get("vreg")) {
+      unsigned v = num(d, "vreg");
+      dst = i;
+      w = width.at(v);
+      reg.emplace(v, dst);
+    } else
+      w = outWidth = width.at(num(obj(ops[1]), "vreg"));
+    A args;
+    for (unsigned k = 1; k < ops.size(); k++) {
+      auto &o = obj(ops[k]);
+      if (o.get("phys"))
+        args.push_back(A{"read", w, first + entry.at(str(o, "phys"))});
+      else if (o.get("vreg")) {
+        unsigned v = num(o, "vreg");
+        args.push_back(A{"read", width.at(v), reg.at(v)});
+      } else
+        args.push_back(A{"lit", w, str(o, "bits")});
+    }
+    insts.push_back(A{i, w, dst, g.nodes[i].op, std::move(args)});
+  }
+  require(outWidth, "missing physical write");
+  return O{{"insts", std::move(insts)},
+           {"width", outWidth},
+           {"location", outID},
+           {"terminal", flag(g.mi(g.nodes.size() - 1), "return")
+                            ? g.nodes.back().op
+                            : "fallthrough"}};
+}
+namespace {
+void emitInstruction(raw_ostream &s, const A &mi) {
+  unsigned w = integer(mi[1]), dst = integer(mi[2]);
+  auto op = *mi[3].getAsString();
+  s << "⟨" << w << "," << dst << ",";
+  if (op == "G_TRUNC" || op == "G_SEXT" || op == "G_ZEXT")
+    s << ".resize " << (op == "G_SEXT" ? "true" : "false");
+  else if (op == "G_SHL" || op == "G_ASHR" || op == "G_LSHR")
+    s << "." << op.drop_front(2).lower();
+  else if (op != "COPY" && op != "G_CONSTANT")
+    s << ".bin ." << op.drop_front(2).lower();
+  for (auto &v : arr(mi[4])) {
+    auto &a = arr(v);
+    if (a[0] == "lit")
+      s << " (.lit 0x" << *a[2].getAsString() << ")";
+    else
+      s << " (.input (n:=" << integer(a[1]) << ") " << integer(a[2]) << ")";
+  }
+  s << "⟩";
+}
+void emitProgram(raw_ostream &s, StringRef name, const O &p) {
+  s << "def " << name << " : Program := ⟨[⟨[\n";
+  bool first = true;
+  for (auto &v : array(p, "insts")) {
+    if (!first)
+      s << ",\n";
+    first = false;
+    emitInstruction(s, arr(v));
+  }
+  s << "], .ret \"" << str(p, "terminal") << "\" [(" << num(p, "width") << ","
+    << num(p, "location") << ")]⟩], by decide⟩\n";
+}
+} // namespace
+void linkProgram(raw_ostream &s, const A &pair, const A &inputs, bool refute,
+                 const O *plan) {
+  auto &a = obj(pair[0]), &b = obj(pair[1]);
+  for (auto key : {"width", "location", "terminal"})
+    require(field(a, key) == field(b, key), "incompatible observation");
+  auto w = num(a, "width");
+  s << "\nopen RegionCore\n";
+  emitProgram(s, "beforeP", a);
+  emitProgram(s, "afterP", b);
+  if (plan) {
+    auto first = num(*plan, "prefix"), last = num(*plan, "suffix");
+    auto chunk = [&](StringRef name, const O &p, unsigned start, unsigned end) {
+      auto &insts = array(p, "insts");
+      s << "def " << name << " : List Inst := [\n";
+      for (unsigned i = start; i < end; i++) {
+        if (i > start)
+          s << ",\n";
+        emitInstruction(s, arr(insts[i]));
+      }
+      s << "]\n";
+    };
+    auto n = array(a, "insts").size(), m = array(b, "insts").size();
+    chunk("prefixCode", a, 0, first);
+    chunk("oldBody", a, first, n - last);
+    chunk("newBody", b, first, m - last);
+    chunk("suffixCode", a, n - last, n);
+    s << "def ins : List (Nat × Nat × Nat) := [";
+    unsigned k = 0;
+    for (auto &v : array(*plan, "inputs")) {
+      if (k++)
+        s << ",";
+      auto &t = arr(v);
+      s << "(" << t[0] << "," << t[1] << "," << t[2] << ")";
+    }
+    auto &out = array(*plan, "output");
+    s << "]\ndef outs : List (Nat × Nat × Nat) := [(" << out[0] << "," << out[1]
+      << "," << out[2] << ")]\n"
+      << "def pre : Rel := {}\ndef post : Rel := {kill := 0";
+    for (auto &i : array(*plan, "kill"))
+      s << " + 2^" << i;
+    s << R"(, pairs := outs}
+theorem link : regionRule oldBody newBody ins [] [] outs = rewrite := rfl
+theorem prefixSim : InstsSim pre prefixCode prefixCode pre :=
+  InstsSim.same (by decide +kernel)
+theorem bodySim : InstsSim pre oldBody newBody post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+theorem suffixSim : InstsSim post suffixCode suffixCode post :=
+  InstsSim.same (by decide +kernel)
+theorem programVerified : beforeP.Refines afterP :=
+  Program.refines_of_blocks (fun _ => pre) (by decide)
+    (.cons (.mk (prefixSim.append (bodySim.append suffixSim)) (by decide +kernel)) (.nil 1))
+)";
+    return;
+  }
+
+  if (!refute) {
+    // Use GMIR's proved symbolic execution and lockstep composition. One
+    // checked equality binds the complete instruction lists to the rule.
+    s << R"(def beforeInsts := (beforeP.blocks[0]'(by decide)).insts
+def afterInsts := (afterP.blocks[0]'(by decide)).insts
+def ins : List (Nat × Nat × Nat) := [)";
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+      if (i)
+        s << ",";
+      s << "(" << integer(inputs[i]) << "," << 1048576 + i << "," << 1048576 + i
+        << ")";
+    }
+    auto out = num(a, "location");
+    s << "]\ndef outs : List (Nat × Nat × Nat) := [(" << w << "," << out << ","
+      << out << ")]\n"
+      << "def pre : Rel := {}\ndef post : Rel := {kill := 2^"
+      << std::max(array(a, "insts").size(), array(b, "insts").size())
+      << "-1, pairs := outs}\n"
+      << R"(theorem link : regionRule beforeInsts afterInsts ins [] [] outs = rewrite := rfl
+theorem bodySim : InstsSim pre beforeInsts afterInsts post :=
+  InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
+theorem programVerified : beforeP.Refines afterP :=
+  Program.refines_of_blocks (fun _ => pre) (by decide)
+    (.cons (.mk bodySim (by decide +kernel)) (.nil 1))
+)";
+    return;
+  }
+  s << "def observation (x : Value " << w << ") : Obs := ⟨\""
+    << str(a, "terminal") << "\", [⟨" << w << "," << num(a, "location")
+    << ",x⟩]⟩\n"
+    << "def argsOf (z : Regs) : Env := Regs.env (fun w i => z w (1048576+i))\n"
+    << "def output := rewrite.outputs[0]'(by decide)\n"
+    << "def lhs (z : Regs) : Value " << w << " := output.src.eval (argsOf z)\n"
+    << "def rhs (z : Regs) : Value " << w << " := output.dst.eval (argsOf z)\n"
+    << R"(theorem leftReturns (z : Regs) :
+    beforeP.machine.Returns (Program.init z) (observation (lhs z)) :=
+  Machine.Returns.of_step (M := beforeP.machine) rfl
+theorem rightReturns (z : Regs) :
+    afterP.machine.Returns (Program.init z) (observation (rhs z)) :=
+  Machine.Returns.of_step (M := afterP.machine) rfl
+)";
+  s << R"(def zbad : Regs := fun w i => witness.env.read w (i - 1048576)
+theorem programVerified : ¬beforeP.Refines afterP := by
+  intro h
+  obtain ⟨x,hx,rel⟩ := h.returns zbad trivial _ (leftReturns zbad)
+  cases Machine.Returns.unique hx (rightReturns zbad)
+  obtain ⟨_, ⟨_, ⟨_, hval⟩⟩, _⟩ := rel
+  change Refines (lhs zbad) (rhs zbad) at hval
+  have bad : ((lhs zbad) != .poison && (lhs zbad) != (rhs zbad)) = true := by decide
+  generalize lhs zbad = a, rhs zbad = b at hval bad
+  cases a <;> cases b <;> simp_all [Refines]
+)";
+}
+} // namespace mir

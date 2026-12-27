@@ -1,0 +1,46 @@
+#!/bin/sh
+# Build a runtime tree with the public executable, models and *only* the
+# process bridge. No analysis Python, search on replay, or installed package.
+set -eu
+cd "$(dirname "$0")/../.."
+root=$PWD
+target=${1:?fresh test directory}
+mkdir "$target"
+target=$(cd "$target" && pwd)
+mkdir -p "$target"/.lake/build/bin "$target"/.build/mir "$target"/integration \
+         "$target"/tests "$target"/region-core
+cp lean-toolchain lakefile.toml lake-manifest.json GMIR.lean "$target/"
+cp -R GMIR "$target/"
+cp -R region-core/lean "$target/region-core/"
+cp tests/Trust.lean "$target/tests/"
+cp integration/lean_bridge.py "$target/integration/"
+ln -s "$root/.lake/build/lib" "$target/.lake/build/lib"
+cp .lake/build/bin/gmir "$target/.lake/build/bin/"
+for exe in mir mir-check gmir-native mir-llc; do
+  cp .build/mir/"$exe" "$target/.build/mir/"
+done
+cd "$target"
+unset GMIR_MIR_ENGINE PYTHONPATH GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+test ! -e region-core/python
+test ! -e integration/cli.py
+gmir=$target/.lake/build/bin/gmir
+fixture=$root/tests/gmir/fixtures/24.0.0git/chain-n100
+"$gmir" diff "$fixture/before.mir" "$fixture/after.mir" --strict-ci --output evidence >report
+grep -q '"PROVED":1' report
+grep -q '"basis":"two-function-theorems"' report
+grep -q '"prefix":102' evidence/binding-0.json
+grep -q 'theorem programVerified' evidence/reverse-0.lean
+mv .build/mir/mir disabled-search
+"$gmir" replay --strict --evidence evidence >replayed
+grep -q '"status":"ACCEPTED"' replayed
+mv evidence/request.json request
+if "$gmir" replay --strict --evidence evidence >lost.out 2>lost.err; then exit 1; fi
+grep -q 'cannot open .*request.json' lost.err
+mv request evidence/request.json
+mv evidence/claim-0.lean original
+printf 'theorem forged : False := by sorry\n' >evidence/claim-0.lean
+if "$gmir" replay --strict --evidence evidence >bad.out 2>bad.err; then exit 1; fi
+grep -q 'claim rejected' bad.err
+mv original evidence/claim-0.lean
+echo 'Native bidirectional long-chain proof and strict replay passed in isolation'
+

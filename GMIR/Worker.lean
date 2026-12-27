@@ -219,14 +219,14 @@ def mainWith (hw : Hardware) (args : List String) : IO UInt32 := do
   let native := root / ".build/mir/gmir-native"
   let engine ← IO.getEnv "GMIR_MIR_ENGINE"
   let cmd := args.headD ""
-  let evidence := ((args.dropWhile (· != "--evidence")).drop 1).headD ""
-  let replay ← if cmd == "replay" && evidence != "" then
-      (System.FilePath.mk evidence / "request.json").pathExists
-    else pure false
-  let installed ← native.pathExists
-  let selected := engine == some "native" || args.contains "--capture" ||
-    (installed && engine != some "paired")
-  if replay || (selected && (cmd == "pass" || cmd == "diff" || cmd == "offline")) then
+  if let some e := engine then
+    unless e == "native" || e == "paired" do
+      throw (IO.userError "GMIR_MIR_ENGINE must be native or paired")
+  let isRegion := ["pass", "diff", "offline"].contains cmd ||
+    (cmd == "replay" && args.contains "--evidence")
+  if isRegion && (engine != some "paired" || args.contains "--capture") then
+    unless ← native.pathExists do
+      throw (IO.userError "build the LLVM backend with sh mir-infra/bootstrap.sh")
     let child ← IO.Process.spawn { cmd := native.toString, args := args.toArray }
     return ← child.wait
   let child ← IO.Process.spawn {

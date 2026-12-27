@@ -6,7 +6,10 @@ namespace {
 // Whole-function binding. No hypothesis about a matched instruction is
 // introduced into the proof. Both sides are lowered from scratch.
 struct Scalar {
-  bool gpu = false;
+  bool gpu = false, epilog = false;
+  static unsigned regWidth(StringRef reg) {
+    return reg.starts_with("X") || reg == "SGPR0_SGPR1" ? 64 : 32;
+  }
   A inputs, nodes, origins;
   std::map<std::string, unsigned> ports;
   std::string error;
@@ -28,10 +31,11 @@ struct Scalar {
       auto reg = str(l, "reg");
       if (str(l, "lanes") != "18446744073709551615" ||
           !live.insert(reg).second ||
-          (gpu ? !(StringRef(reg).starts_with("VGPR") && reg.size() == 5 &&
-                   reg[4] >= '0' && reg[4] <= '7')
-               : (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
-                  reg[1] < '0' || reg[1] > '7')))
+          (epilog ? (reg != "SGPR0_SGPR1" && reg != "SGPR2")
+           : gpu  ? !(StringRef(reg).starts_with("VGPR") && reg.size() == 5 &&
+                     reg[4] >= '0' && reg[4] <= '7')
+                  : (reg.size() != 2 || (reg[0] != 'W' && reg[0] != 'X') ||
+                    reg[1] < '0' || reg[1] > '7')))
         return fail("unsupported live-in");
       for (auto &other : live)
         if (other != reg && other.back() == reg.back())
@@ -42,7 +46,7 @@ struct Scalar {
     for (auto &r : live) {
       if (old) {
         ports[r] = inputs.size();
-        inputs.push_back(r[0] == 'X' ? 64 : 32);
+        inputs.push_back(regWidth(r));
       } else if (!ports.count(r))
         return fail("input identity");
     }
@@ -61,7 +65,7 @@ struct Scalar {
       width[num(o, "vreg")] = w;
     }
     A source;
-    if (g.nodes.size() > 128 || g.nodes.size() < 2)
+    if (g.nodes.size() > 512 || g.nodes.size() < 2)
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
       auto &n = g.nodes[i];
@@ -84,8 +88,9 @@ struct Scalar {
           return fail("non-register");
       }
       if (last) {
-        if (n.op != "RET_ReallyLR" || a.size() != 1 || ret.empty() ||
-            !obj(a[0]).get("phys") || str(obj(a[0]), "phys") != ret)
+        if (n.op != (epilog ? "SI_RETURN_TO_EPILOG" : "RET_ReallyLR") ||
+            a.size() != 1 || ret.empty() || !obj(a[0]).get("phys") ||
+            str(obj(a[0]), "phys") != ret)
           return fail("exit observation");
         source.push_back(A{i, "exit", ret});
         continue;
@@ -99,8 +104,10 @@ struct Scalar {
           return fail("physical write");
         auto r = num(x, "vreg");
         ret = str(dst, "phys");
-        if ((gpu ? ret != "VGPR0" : (ret != "W0" && ret != "X0")) ||
-            width[r] != (ret == "X0" ? 64 : 32) || !values.count(r))
+        if ((epilog ? ret != "SGPR0_SGPR1"
+             : gpu  ? ret != "VGPR0"
+                    : (ret != "W0" && ret != "X0")) ||
+            width[r] != regWidth(ret) || !values.count(r))
           return fail("output type");
         result = values.at(r);
         source.push_back(A{i, "output", result});
@@ -194,22 +201,28 @@ V bindGMIR(const Pair &p, const O &analysis) {
   bool gpu = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
              str(f, "cpu") == "gfx1250" &&
              StringRef(str(f, "features")).contains("+wavefrontsize32");
-  if ((!gpu && !StringRef(str(f, "triple")).starts_with("aarch64")) ||
+  bool epilog = StringRef(str(f, "triple")).starts_with("amdgcn-") &&
+                str(f, "cpu") == "gfx600";
+  if ((!gpu && !epilog &&
+       !StringRef(str(f, "triple")).starts_with("aarch64")) ||
       props(f) != props(h))
     return gap("profile");
   if (!array(analysis, "gaps").empty())
     return gap("incomplete coverage");
-  for (auto *o : {&a, &b}) {
-    auto text = str(*o, "mir");
-    for (auto k :
-         {"stack:           []", "fixedStack:      []", "stackSize:       0\n",
-          "hasCalls:        false", "failedISel:      false"})
-      if (!StringRef(text).contains(k))
-        return gap("frame or function properties");
+  for (auto *facts : {&f, &h}) {
+    auto *frame = facts->getObject("frame");
+    if (!frame || num(*frame, "objects") || str(*frame, "stackSize") != "0" ||
+        StringRef(str(*facts, "properties")).contains("FailedISel"))
+      return gap("missing or nonempty frame");
+    for (auto role : {"variable", "calls", "tail", "opaqueSP", "stackMap",
+                      "patchPoint", "frameAddress", "returnAddress", "winCFI"})
+      if (flag(*frame, role))
+        return gap("unsupported frame state");
   }
   Graph old(p.old), now(p.now);
   Scalar s;
   s.gpu = gpu;
+  s.epilog = epilog;
   V x(nullptr), y(nullptr);
   std::string left, right;
   if (!s.project(old, true, x, left) || !s.project(now, false, y, right))
@@ -232,15 +245,25 @@ V bindGMIR(const Pair &p, const O &analysis) {
         ref = encoder.seen.at(id);
       }
     }
-  return O{
-      {"kind", "Rule"},
-      {"profile", gpu ? "gfx1250-scalar-vgpr0/v1" : "aarch64-scalar-ssa/v1"},
-      {"direction", "new_refines_old"},
-      {"entry", std::move(inputs)},
-      {"exit", left},
-      {"sourceMap", std::move(s.origins)},
-      {"coverage", sha(bytes(V(O(analysis))))},
-      {"dag", std::move(dag)},
-      {"regions", std::move(locals)}};
+  A programs{program(old, s.ports, left), program(now, s.ports, right)};
+  V slice = nullptr;
+  if (array(obj(dag), "nodes").size() > 64) {
+    slice = splicePlan(programs, analysis, locals);
+    if (!slice.getAsObject())
+      return gap("large DAG without a closed single rewrite");
+  }
+  return O{{"kind", "Rule"},
+           {"profile", epilog ? "gfx600-scalar-epilog/v1"
+                       : gpu  ? "gfx1250-scalar-vgpr0/v1"
+                              : "aarch64-scalar-ssa/v1"},
+           {"direction", "new_refines_old"},
+           {"entry", std::move(inputs)},
+           {"exit", left},
+           {"programs", std::move(programs)},
+           {"slice", std::move(slice)},
+           {"sourceMap", std::move(s.origins)},
+           {"coverage", sha(bytes(V(O(analysis))))},
+           {"dag", std::move(dag)},
+           {"regions", std::move(locals)}};
 }
 } // namespace mir

@@ -1,11 +1,14 @@
 #include "Binding.h"
 namespace mir {
 std::string leanSource(const O &binding, bool refute) {
-  auto &dag = object(binding, "dag");
+  auto *plan = binding.getObject("slice");
+  require(!refute || !plan, "local witnesses do not refute whole programs");
+  auto &dag = object(plan ? *plan : binding, "dag");
   auto &inputs = array(dag, "inputs");
   std::string source;
   raw_string_ostream s(source);
   s << R"(import GMIR
+import GMIR.Simulation
 open GMIR
 set_option maxRecDepth 4096
 set_option maxHeartbeats 2000000
@@ -63,11 +66,16 @@ theorem verified : ¬rewrite.Valid :=
 #eval IO.println ("WITNESS " ++ (Lean.toJson (nativeWitnessInputs, rewrite.observations witness)).compress)
 )";
   }
-  s << R"(open Lean
-run_cmd do
-  for ax in (← collectAxioms ``verified) do
-    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "unexpected axiom {ax}"
+  auto *programs = binding.getArray("programs");
+  if (programs)
+    linkProgram(s, *programs, inputs, refute, plan);
+  s << "open Lean\nrun_cmd do\n  for theoremName in [``verified";
+  if (programs)
+    s << ", ``programVerified";
+  s << R"(] do
+    for ax in (← collectAxioms theoremName) do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "unexpected axiom {ax}"
   IO.println "KERNEL_CHECKED"
 )";
   return source;

@@ -11,6 +11,12 @@ void save(fs::path p, StringRef text) {
   require(out.good(), "write error");
 }
 int execute(Strings args, fs::path output, fs::path input, unsigned timeout) {
+  // LLVM redirects through open(2) without O_TRUNC on Darwin. Reusing a
+  // longer failure log must not append stale diagnostics to a later proof.
+  if (!output.empty()) {
+    std::ofstream clean(output, std::ios::binary | std::ios::trunc);
+    require(clean.good(), "cannot truncate subprocess output");
+  }
   auto prog = sys::findProgramByName(args.front());
   require(bool(prog), "executable not found: " + args.front());
   SmallVector<StringRef> argv;
@@ -23,7 +29,8 @@ int execute(Strings args, fs::path output, fs::path input, unsigned timeout) {
   require(rc >= 0, "subprocess failed: " + err);
   return rc;
 }
-static std::string firstRun(StringRef text) {
+Strings commands(StringRef text) {
+  Strings result;
   std::string cmd;
   while (!text.empty()) {
     auto [line, next] = text.split('\n');
@@ -39,10 +46,14 @@ static std::string firstRun(StringRef text) {
       continue;
     bool more = line.consume_back("\\");
     cmd += " " + line.str();
-    if (!more)
-      return StringRef(cmd).trim().str();
+    if (!more) {
+      result.push_back(StringRef(cmd).trim().str());
+      cmd.clear();
+    }
   }
-  return "";
+  require(cmd.empty() && !result.empty(),
+          "missing or incomplete llc RUN: use --run");
+  return result;
 }
 // No shell expansion, file-producing switches, response files, plugins or
 // arguments supplied by an evidence package outside this restricted grammar.
@@ -52,6 +63,11 @@ static bool word(StringRef s) {
   });
 }
 static Strings arguments(StringRef cmd, StringRef pass, bool file) {
+  std::string normalized = cmd.str();
+  for (auto &c : normalized)
+    if (c == '\t')
+      c = ' ';
+  cmd = normalized;
   SmallVector<StringRef> parts;
   cmd.split('|').first.trim().split(parts, ' ', -1, false);
   require(!parts.empty() && parts.front() == "llc" && parts.size() < 64,
@@ -62,6 +78,13 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
     StringRef s = parts[i];
     if (s == "%s" || s == "<")
       continue;
+    if (s == "-run-pass" || s == "--run-pass" || s == "-passes") {
+      require(file && !run && ++i < parts.size() && parts[i] == pass,
+              "pass mismatch");
+      args.push_back(s.str() + "=" + pass.str());
+      run = true;
+      continue;
+    }
     if (s == "-o") {
       require(++i < parts.size() && parts[i] == "-", "only -o - supported");
       continue;
@@ -77,6 +100,9 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
     } else {
       static const std::set<std::string> allowed = {
           "-mtriple",
+          "-trap-unreachable",
+          "-amdgpu-global-isel-new-legality",
+          "-amdgpu-ir-lower-kernel-arguments",
           "-mcpu",
           "-mattr",
           "-enable-new-pm",
@@ -104,12 +130,10 @@ static Strings arguments(StringRef cmd, StringRef pass, bool file) {
 V request(const Options &o) {
   bool diff = o.command != "pass";
   bool file = diff || o.source.extension() == ".mir";
-  auto cmd = diff            ? "llc %s"
-             : o.run.empty() ? firstRun(readFile(o.source.native()))
-                             : o.run;
+  auto cmd = diff ? "llc %s" : o.run;
   std::string pass = diff ? "@import" : o.pass;
   if (file && pass.empty()) {
-    for (StringRef key : {"-run-pass=", "-passes="}) {
+    for (StringRef key : {"-run-pass=", "-passes=", "-run-pass ", "-passes "}) {
       auto val = StringRef(cmd).split(key).second.split(' ').first;
       if (!val.empty())
         pass = val.str();
@@ -121,12 +145,14 @@ V request(const Options &o) {
            {"file", file},
            {"run", cmd},
            {"pass", pass},
-           {"diffOnly", o.diffOnly}};
+           {"diffOnly", o.diffOnly},
+           {"forward", o.command != "diff" || o.forward}};
 }
 Run capture(const Options &o, const O &req) {
   auto mode = str(req, "mode"), pass = str(req, "pass");
   bool diff = mode == "diff" || mode == "offline", file = flag(req, "file");
-  require(str(req, "format") == "CaptureRequest/v1" && req.size() == 6 &&
+  require(str(req, "format") == "CaptureRequest/v1" && req.size() == 7 &&
+              (mode == "diff" || flag(req, "forward")) &&
               (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
                     : mode == "pass" && word(pass)),
           "invalid request");
@@ -180,6 +206,7 @@ Run capture(const Options &o, const O &req) {
     fs::current_path(cwd);
     require(!status, "llc failed");
     auto frozen = decode((o.tmp / name).native());
+    require(frozen.missing.empty(), "missing pass or occurrence");
     require(str(frozen.header, "inputHash") == sha(data) &&
                 str(frozen.header, "passes") == pass,
             "source binding");
@@ -188,6 +215,7 @@ Run capture(const Options &o, const O &req) {
       frozen.header.erase("cwd");
       saved.header.erase("cwd");
       require(frozen.header == saved.header && frozen.skips == saved.skips &&
+                  frozen.timeline == saved.timeline &&
                   frozen.imports == saved.imports &&
                   frozen.pairs.size() == saved.pairs.size(),
               "capture replay mismatch");
