@@ -1420,7 +1420,7 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
         argv = [*flags, "-print-before=" + stage, "-print-after=" + stage, "-stop-after=" + stage]
     else:
         passes, argv = printed(flags)
-    argv = [str(llc), *argv, "-o", "/dev/null", str(path)]
+    argv = [str(llc), *argv, "-print-regmask-num-regs=-1", "-o", "/dev/null", str(path)]
     log, sink = stem.with_suffix(".log"), stem.with_suffix(".out")
     code = region_capture.run_llc(argv, sink, log, cwd=path.parent)
     sink.unlink()

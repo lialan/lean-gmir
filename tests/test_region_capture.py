@@ -59,6 +59,38 @@ class Frames(unittest.TestCase):
                 self.assertNotEqual(row.get("coverage"), "complete")
                 self.assertTrue(row["gaps"])
 
+    def test_printer_witness(self):
+        yaml = fx.module({"f": ["%src:vgpr_32 = COPY $vgpr0",
+                                "%out:vgpr_32 = TARGET_OP %src.sub0, 5 /* e32 */", "S_ENDPGM 0"]})
+        dump = """# Machine code for function f: IsSSA, TracksLiveness
+0B	bb.0:
+  liveins: $vgpr0
+16B	  %src:vgpr_32 = COPY $vgpr0, debug-location !5; a:1:1
+  DBG_VALUE %src:vgpr_32, $noreg, !"1", !DIExpression(), debug-location !5
+32B	  %out:vgpr_32 = TARGET_OP %src.sub0:vgpr_32, 5
+48B	  S_ENDPGM 0
+# End machine code for function f.
+"""
+        self.assertTrue(rc.same_function(yaml, dump, "f"))
+        for old, new in (("sub0", "sub1"), ("sub0:vgpr_32", "sub0:sgpr_32"), ("32, 5", "32, 6"),
+                         ("DBG_VALUE", "G_STORE"), ("$vgpr0", "$vgpr1"), ("bb.0", "bb.1"),
+                         ("TARGET_OP", "TARGET_OP2"), ("5; a", "5, implicit $exec; a")):
+            with self.subTest(old=old):
+                self.assertFalse(rc.same_function(yaml, dump.replace(old, new, 1), "f"))
+
+    def test_mask_requires_complete_register_list(self):
+        yaml = fx.module({"f": ["KILL csr_64", "S_ENDPGM 0"]}, triple="x86_64-linux-gnu")
+        dump = """# Machine code for function f: IsSSA, TracksLiveness
+bb.0:
+  KILL <regmask $bh $bl $bp $bph $bpl $bx $ebp $ebx $hbp $hbx $rbp $rbx $r12 $r13 $r14 $r15 $r12b $r13b $r14b $r15b $r12bh $r13bh $r14bh $r15bh $r12d $r13d $r14d $r15d $r12w $r13w $r14w $r15w $r12wh $r13wh $r14wh $r15wh>
+  S_ENDPGM 0
+# End machine code for function f.
+"""
+        self.assertTrue(rc.same_function(yaml, dump, "f"))
+        for wrong in ("$rax", "and 1 more...", ""):
+            self.assertFalse(rc.same_function(yaml, dump.replace("$r15wh", wrong), "f"))
+        self.assertFalse(rc.same_function(yaml.replace("csr_64", "csr_32"), dump, "f"))
+
     def test_wrong_instances(self):
         # E27
         s = fx.saved("chain-n10")

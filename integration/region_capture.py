@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from analysis import MACHINE_END, MACHINE_HEADER
+from analysis import MACHINE_END, MACHINE_HEADER, REG, mask_strings
 from mir import Invalid, Unsupported
 from region_graph import build_graph, flags_of, read_functions, verification_flags
 from region_core import contract, schema
@@ -108,14 +108,107 @@ def program(function):
         return [blocks, [re.sub(r"\s*;.*", "", x) for x in instruction_lines(function)]]
 
 
+# The model llc, printing "KILL csr_NAME" with -print-regmask-num-regs=-1.
+# Match all registers in order. Truncated output is not an identity.
+MASKS = {
+    "csr_64": "6e8678a82620f9002c9f5681257393b0b268b6341840c0e875088a5230c4f93d",
+    "csr_32": "46073b2862bec808960cb99bb54254213e9934df54280b28164a076b63c8a9dd",
+    "csr_aarch64_aapcs": "e490495c1a8e079acfee3941835f4566e344da2b667640a477d014bfce2a7870",
+    "csr_darwin_aarch64_aapcs": "e490495c1a8e079acfee3941835f4566e344da2b667640a477d014bfce2a7870",
+    "csr_amdgpu": "3776843ed18a086a02f9f8f747485d1c4377b04fd2f15f37b20ddb2facc069c0",
+    "csr_amdgpu_gfx90ainsts": "e051ff09a9fd135d55bb2e54e91b711786e42e10aef73028ffa6e10ba390a8cf",
+    "csr_amdgpu_si_gfx_gfx90ainsts": "53063950d975643808f3b4bc9715df6c595c0bc76623efe7b80293d2491762bb",
+    "csr_amdgpu_si_gfx": "f2ea2d9c07f7befda8721b46f7fa78ccb312d0886d7292bb02141afd1cc2c6cf",
+    "csr_o32": "68fbbe2813219790eacf0d3f0f158ba0723885ea8b918ba95e2d6bfe308145a6",
+    "csr_n64": "99d59b651b4739bb0d3c2c698141d9ff1ce323a2fe9ee407bea4f1aba5a2b78e",
+    "csr_ilp32_lp64": "898645a781455c2425c2f60609ff159cd7821d96573a532a160140ee47abab64",
+    "csr_ilp32d_lp64d": "74f6ae692ec797c0756040c94250f50bc46057dfe7a7effbf7aeed15c69eb7d5",
+    "csr_aapcs": "325d142641620c4352cb2c034efb591901a224426399f673ba023ff3b3d33da8",
+}
+MASK_OPERAND = re.compile(r"(?<!\S)(csr_\w+|<regmask (?:\$\w+ )*\$\w+>)(?=,|$)")
+
+
+def printed_body(function):
+    """A second, textual witness for instructions outside the graph model.
+
+    Keep operands, labels, bundles, control flow and effects in order. Only
+    remove printer annotations here, never from the input to the checker.
+    """
+    body = function["body"]
+    if not function["blocks"]:
+        raise Invalid("missing machine blocks")
+    yaml = isinstance(function["properties"], dict)
+    classes = {}
+    if yaml:
+        for row in function["properties"].get("registers", ()):
+            if isinstance(row, dict) and "id" in row and "class" in row:
+                classes["%" + row["id"]] = row["class"]
+        for item in body:
+            for operand in item.get("operands", ()):
+                reg, cls = operand["register"], operand.get("classOrBank")
+                if reg.startswith("%") and cls and operand["definition"] and classes.setdefault(reg, cls) != cls:
+                    raise Invalid("conflicting register classes")
+    lines = []
+    for item in body[function["blocks"][0]["start"]:]:
+        line = item["text"]
+        if not yaml and "slotIndex" in item:
+            line = line.partition("\t")[2].lstrip()
+        if not yaml and line.startswith("predecessors:"):
+            # Derived comment in MachineFunction::print.
+            continue
+        masked = mask_strings(line)
+        end = masked.find(";")
+        if end >= 0:
+            line, masked = line[:end].rstrip(), masked[:end].rstrip()
+        if yaml and "/*" in line:
+            for comment in reversed(list(re.finditer(r" /\*[^*/]*\*/", masked))):
+                line = line[:comment.start()] + line[comment.end():]
+            masked = mask_strings(line)
+        if not yaml:
+            # Debugify attaches locations and synthetic debug uses inside
+            # the pass, then removes them before writing the YAML snapshot.
+            if re.fullmatch(r'DBG_VALUE (?:%\w+:\w+|\$\w+)(?:\([^()"]+\))?, \$noreg, !"\d+", '
+                            r'!DIExpression\(\), debug-location !\d+', line):
+                continue
+            if loc := re.search(r", debug-location !\d+$", masked):
+                line = line[:loc.start()]
+        if yaml and "opcode" in item:
+            # MIRPrinter omits the defining class on uses, even on named
+            # registers and subregister operands. Require the exact class.
+            for match in reversed(list(REG.finditer(masked))):
+                cls = classes.get(match[1].partition(".")[0])
+                if cls and not match[2]:
+                    pos = match.end(1)
+                    line = line[:pos] + ":" + cls + line[pos:]
+        masks = []
+        if item.get("registerMasks"):
+            for m in reversed(list(MASK_OPERAND.finditer(mask_strings(line)))):
+                token = m[1]
+                if yaml:
+                    digest = MASKS.get(token)
+                    if not digest:
+                        raise Invalid("unknown register mask")
+                else:
+                    digest = hashlib.sha256(token.encode()).hexdigest()
+                masks.append(digest)
+                line = line[:m.start()] + "<regmask>" + line[m.end():]
+        if line:
+            lines.append((line, tuple(masks)))
+    return lines
+
+
 def same_function(yaml_text, frame_text, name):
     try:
         left, right = read_functions(yaml_text).get(name), read_functions(frame_text).get(name)
+        if (not left or not right or flags_of(left) != flags_of(right)
+                or verification_flags(left) != verification_flags(right)):
+            return False
+        if program(left) == program(right):
+            return True
+        return (isinstance(left["properties"], dict) and isinstance(right["properties"], list)
+                and printed_body(left) == printed_body(right))
     except Invalid:
         return False
-    return (left is not None and right is not None and "later" not in left and "later" not in right
-            and flags_of(left) == flags_of(right)
-            and verification_flags(left) == verification_flags(right) and program(left) == program(right))
 
 
 def valid_pair_status(capture, comparison):
