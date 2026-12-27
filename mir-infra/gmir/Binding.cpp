@@ -189,12 +189,20 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::set<unsigned> pointers;
-    std::set<unsigned> Flat, ScalarBooleans;
+    std::set<unsigned> Flat, ScalarBooleans, EntryWords;
+    // IR object names describe provenance. They imply no disjointness or
+    // permissions in the sequential byte model. Keep frame objects excluded.
+    auto PlainObject = [](const O &Mem) {
+      const auto &Object = field(Mem, "object");
+      return Object == V(nullptr) ||
+             (Object.getAsObject() &&
+              Object.getAsObject()->getString("kind") == "ir");
+    };
     std::map<unsigned, V> values;
     for (auto &v : array(f, "vregs")) {
       auto &o = obj(v);
       auto l = o.getString("llt");
-      bool IsFlat = FinalStore && l == "p0";
+      bool IsFlat = FinalStore && !Reads && l == "p0";
       if (gpu && !choice && (l == "p1" || IsFlat) &&
           StringRef(str(f, "layout")).contains(IsFlat ? "-p:64:" : "-p1:64:") &&
           field(o, "class") == V(nullptr) &&
@@ -218,7 +226,7 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || choice || (memory && !Reads) || Division)
+        if (!gpu || choice || FinalStore || (memory && !Reads) || Division)
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -270,7 +278,7 @@ struct Scalar {
       bool pick = choice && n.op == "G_IMPLICIT_DEF";
       bool Site =
           pick || (choice && (n.op == "G_ANYEXT" || n.op == "G_FREEZE"));
-      bool Store = memory && !Reads && n.op == "G_STORE";
+      bool Store = memory && n.op == "G_STORE";
       bool Load = Reads && isPlainLoad(n.op);
       bool Div = isDivision(n.op);
       if ((Site || Store || Load || Div) &&
@@ -355,7 +363,7 @@ struct Scalar {
             num(Mem, "addressSpace") != 1 || num(Mem, "flags") != 1 ||
             num(Mem, "success") || num(Mem, "failure") ||
             !flag(Mem, "precise") || flag(Mem, "scalable") ||
-            field(Mem, "object") != V(nullptr) || str(Mem, "offset") != "0" ||
+            !PlainObject(Mem) || str(Mem, "offset") != "0" ||
             str(Mem, "bytes") != std::to_string(Type.Width * Type.Count / 8) ||
             StringRef(str(Mem, "align")).getAsInteger(10, Align) ||
             !isPowerOf2_32(Align))
@@ -395,8 +403,8 @@ struct Scalar {
             integerShape(m.getString("llt").value_or("")).Width != width[v] ||
             integerShape(m.getString("llt").value_or("")).Count != 1 ||
             num(m, "flags") != 2 || num(m, "success") || num(m, "failure") ||
-            !flag(m, "precise") || flag(m, "scalable") ||
-            field(m, "object") != V(nullptr) || str(m, "offset") != "0" ||
+            !flag(m, "precise") || flag(m, "scalable") || !PlainObject(m) ||
+            str(m, "offset") != "0" ||
             str(m, "bytes") != std::to_string(width[v] / 8) ||
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
@@ -491,7 +499,8 @@ struct Scalar {
       if (!w || values.count(d))
         return fail("bad definition");
       if (memory) {
-        if (split || merge != bool(Flat.count(d)) || end ||
+        if (split || (merge && !pointers.count(d)) ||
+            (Flat.count(d) && !merge) || end ||
             (ScalarBooleans.count(d) && n.op != "G_ICMP"))
           return fail("memory operands");
         if (!merge && pointers.count(d) &&
@@ -584,10 +593,14 @@ struct Scalar {
           if (w != 2 * width[lo] || width[hi] != width[lo] ||
               !values.count(lo) || !values.count(hi))
             return fail("merge shape");
+          if (Reads && (!EntryWords.count(lo) || !EntryWords.count(hi)))
+            return fail("load address requires two entry words");
           nodes.push_back(A{n.op, A{w}, A{values.at(lo), values.at(hi)}});
         }
       } else if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
         auto r = str(x, "phys");
+        if (Reads && Count == 1 && w == 32)
+          EntryWords.insert(d);
         A Lanes;
         for (unsigned K = 0; K < Count; ++K) {
           auto Name = Shapes.at(d).location(r, K);
@@ -796,7 +809,7 @@ V bindGMIR(const Pair &p, const O &analysis) {
   s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
   if (s.memory && !wave32 && !s.FinalStore)
     return gap("unsupported store profile");
-  if (s.Reads && s.memory)
+  if (s.Reads && s.memory && !s.FinalStore)
     return gap("mixed reads and writes");
   s.memory |= s.Reads;
   if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
@@ -852,9 +865,12 @@ V bindGMIR(const Pair &p, const O &analysis) {
       for (unsigned Slot = 0; Slot < x.size(); ++Slot)
         Roots.push_back(A{x[Slot], y[Slot]});
       auto Dag = Canonical{s.nodes}.dag(Widths, Roots);
+      // A read-modify-write can depend on both pairs of address words
+      // plus the loaded value. Keep the poison case split bounded.
+      unsigned Limit = s.Reads && s.FinalStore ? 5 : 4;
       if (Widths.size() > 16 || x.size() > 64 ||
           array(obj(Dag), "nodes").size() > 64 ||
-          referencedInputs(obj(Dag)).size() > 4)
+          referencedInputs(obj(Dag)).size() > Limit)
         return gap("memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
       (*binding.getAsObject())["regions"] = A{};

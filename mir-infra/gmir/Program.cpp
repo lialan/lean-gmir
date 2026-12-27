@@ -22,7 +22,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
   A insts, observations;
   A Loads;
   unsigned NextLoad = first + 512;
-  std::map<unsigned, unsigned> Addresses;
+  std::map<unsigned, V> Addresses;
   std::string names;
   for (unsigned i = 0; i < g.nodes.size(); i++) {
     auto &mi = g.mi(i);
@@ -45,13 +45,19 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
-    // Only direct entry pointers are admitted. Read them before the pure
-    // SSA computation, preserving every access in order. Physical writes
-    // are terminal and the intervening instructions cannot trap.
+    // Hoist only reads whose complete address comes from entry registers.
+    // Preserve read order. All stores and physical writes follow the reads,
+    // and the intervening pure instructions cannot trap.
     if (g.nodes[i].op == "COPY" && d.get("vreg") && obj(ops[1]).get("phys") &&
         Shapes.at(num(d, "vreg")).Count == 1)
       Addresses.emplace(num(d, "vreg"),
                         first + entry.at(str(obj(ops[1]), "phys")));
+    if (g.nodes[i].op == "G_MERGE_VALUES") {
+      unsigned Lo = num(obj(ops[1]), "vreg"), Hi = num(obj(ops[2]), "vreg");
+      if (Addresses.count(Lo) && Addresses.count(Hi))
+        Addresses.emplace(num(d, "vreg"),
+                          A{Addresses.at(Lo), Addresses.at(Hi)});
+    }
     if (isPlainLoad(g.nodes[i].op)) {
       unsigned Dst = num(d, "vreg"), Ptr = num(obj(ops[1]), "vreg");
       const auto &Mem = obj(array(mi, "memory")[0]);
@@ -217,9 +223,12 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     require(observations.empty() && !insts.empty() &&
                 arr(insts.back())[3] == "G_STORE",
             "missing terminal store");
-    return O{{"insts", std::move(insts)},
+    O Result{{"insts", std::move(insts)},
              {"terminal", g.nodes.back().op},
              {"observations", A{}}};
+    if (!Loads.empty())
+      Result["loads"] = std::move(Loads);
+    return Result;
   }
   require(!observations.empty() && names == exit, "physical write mismatch");
   O result{{"insts", std::move(insts)},

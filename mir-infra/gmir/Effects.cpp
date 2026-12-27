@@ -160,33 +160,29 @@ theorem programVerified : beforeP.Refines afterP :=
        (ChoicesSim.det tailSim))) (by decide +kernel)) (.nil 1))
 )";
 }
-// Both streams have exactly the same raw loads, including the address
-// register and alignment. Each extension remains in its own pure program.
-static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
-  const auto &Streams = array(Binding, "effects");
-  const auto &Old = obj(Streams[0]);
-  const auto &Dag = object(Binding, "dag");
-  const auto &Widths = array(Binding, "widths");
-  S << "def contract : MemoryContract := ⟨[]⟩\n";
-  S << "def obs : List (Nat × Nat) := [";
-  if (auto *Obs = Old.getArray("observations")) {
-    unsigned I = 0;
-    for (auto &Slot : *Obs) {
-      if (I++)
-        S << ",";
-      S << "(" << arr(Slot)[0] << "," << arr(Slot)[1] << ")";
-    }
-  } else
-    S << "(" << num(Old, "width") << "," << num(Old, "location") << ")";
-  S << "]\n";
+} // namespace
+static void emitReads(raw_ostream &S, const O &Old) {
+  if (!Old.get("loads")) {
+    S << "def reads : List MemoryInst := []\n";
+    return;
+  }
   unsigned Temp = first + 1024;
   S << "def reads : List MemoryInst := ";
   for (auto &Item : array(Old, "loads")) {
     const auto &Load = arr(Item);
     unsigned W = integer(Load[3]), Count = integer(Load[4]);
+    V Address = Load[1];
+    if (auto *Words = Load[1].getAsArray()) {
+      Address = Temp++;
+      S << "[.pure (.det ";
+      emitInstruction(
+          S, A{Load[0], 64, Address, "G_MERGE_VALUES",
+               A{A{"read", 32, (*Words)[0]}, A{"read", 32, (*Words)[1]}}});
+      S << ")] ++ ";
+    }
     S << "let e : MemoryEffect := {kind := .load, place := .space 1, "
          "aw := 64, addr := "
-      << Load[1] << ", size := " << W * Count / 8
+      << Address << ", size := " << W * Count / 8
       << ", align := " << *Load[5].getAsString() << ", w := " << W * Count
       << ", lanes := " << Count << ", reg := " << Load[2]
       << ", origin := " << Load[0] << "}\n  ";
@@ -206,6 +202,44 @@ static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     S << " ++ (";
   }
   S << "[]" << std::string(array(Old, "loads").size(), ')') << "\n";
+}
+// The pure computation receives raw loaded values immediately after
+// the physical inputs, in the same locations as the ordered reads.
+static void emitMemoryRule(raw_ostream &S, const O &Binding) {
+  const auto &Dag = object(Binding, "dag");
+  const auto &Widths = array(Binding, "widths");
+  S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
+  emitValid(S, Dag);
+  S << "def ins : List (Nat × Nat × Nat) := [";
+  unsigned I = 0;
+  for (auto &W : array(Dag, "inputs")) {
+    if (I)
+      S << ",";
+    unsigned Loc = first + (I < Widths.size() ? I : 512 + I - Widths.size());
+    S << "(" << W << "," << Loc << "," << Loc << ")";
+    ++I;
+  }
+  S << "]\n";
+}
+// Both streams have exactly the same raw loads, including the address
+// register and alignment. Each extension remains in its own pure program.
+static void emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
+  const auto &Streams = array(Binding, "effects");
+  const auto &Old = obj(Streams[0]);
+  const auto &Widths = array(Binding, "widths");
+  S << "def contract : MemoryContract := ⟨[]⟩\n";
+  S << "def obs : List (Nat × Nat) := [";
+  if (auto *Obs = Old.getArray("observations")) {
+    unsigned I = 0;
+    for (auto &Slot : *Obs) {
+      if (I++)
+        S << ",";
+      S << "(" << arr(Slot)[0] << "," << arr(Slot)[1] << ")";
+    }
+  } else
+    S << "(" << num(Old, "width") << "," << num(Old, "location") << ")";
+  S << "]\n";
+  emitReads(S, Old);
   unsigned Kill = 0;
   for (unsigned K : {0u, 1u}) {
     const auto &P = obj(Streams[K]);
@@ -247,18 +281,8 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
     return;
   }
-  S << "def rewrite : Rule := gmir% r#\"" << V(O(Dag)) << "\"#\n";
-  emitValid(S, Dag);
-  S << "def ins : List (Nat × Nat × Nat) := [";
-  unsigned I = 0;
-  for (auto &W : array(Dag, "inputs")) {
-    if (I)
-      S << ",";
-    unsigned Loc = first + (I < Widths.size() ? I : 512 + I - Widths.size());
-    S << "(" << W << "," << Loc << "," << Loc << ")";
-    ++I;
-  }
-  S << "]\ndef post : Rel := {kill := 2^" << Kill << " - 1}\n"
+  emitMemoryRule(S, Binding);
+  S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
     << R"(def outs := obs.map fun p => (p.1, p.2, p.2)
 theorem link : regionRule before after ins [] [] outs = rewrite := rfl
 theorem tailSim : InstsSim {} before after post :=
@@ -269,11 +293,11 @@ theorem programVerified : beforeP.Refines contract afterP :=
       (MemorySim.pure (J':={}) (.det tailSim) (by decide +kernel))) (by decide +kernel)) (.nil 1))
 )";
 }
-} // namespace
 // The pure prefix must refine both the address and the stored value.
 // The final store still executes, even when the exit has no register slots.
 static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
   const auto &Streams = array(Binding, "effects");
+  emitReads(S, obj(Streams[0]));
   unsigned Kill = 0;
   for (unsigned Side : {0u, 1u}) {
     const auto &P = obj(Streams[Side]);
@@ -293,26 +317,16 @@ static void emitFinalStore(raw_ostream &S, const O &Binding, bool Negative) {
       << ", size := " << integer(Store[1]) / 8
       << ", align := " << *Store[5].getAsString() << ", w := " << Store[1]
       << ", reg := " << Store[2] << ", origin := " << Store[0] << "}\ndef "
-      << Name << "P : MemoryProgram := ⟨[⟨(" << Name
+      << Name << "P : MemoryProgram := ⟨[⟨reads ++ ((" << Name
       << ".map ChoiceInst.det).map MemoryInst.pure ++ [.access " << Name
-      << "Store], .ret \"" << str(P, "terminal")
+      << "Store]), .ret \"" << str(P, "terminal")
       << "\" []⟩], by decide +kernel, by decide +kernel⟩\n";
   }
   if (Negative)
     return;
-  const auto &Dag = object(Binding, "dag");
-  S << "def contract : MemoryContract := ⟨[]⟩\ndef rewrite : Rule := gmir% r#\""
-    << V(O(Dag)) << "\"#\n";
-  emitValid(S, Dag);
-  S << "def ins : List (Nat × Nat × Nat) := [";
-  unsigned Slot = 0;
-  for (auto &W : array(Dag, "inputs")) {
-    if (Slot)
-      S << ",";
-    S << "(" << W << "," << first + Slot << "," << first + Slot << ")";
-    ++Slot;
-  }
-  S << "]\ndef outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
+  S << "def contract : MemoryContract := ⟨[]⟩\n";
+  emitMemoryRule(S, Binding);
+  S << "def outs : List (Nat × Nat × Nat) := [(64, beforeStore.addr, "
        "afterStore.addr),"
        "(beforeStore.w, beforeStore.reg, afterStore.reg)]\n"
     << "def post : Rel := {kill := 2^" << Kill << " - 1, pairs := outs}\n"
@@ -321,8 +335,9 @@ theorem front : InstsSim {} before after post :=
   InstsSim.region (ins:=ins) (ca:=[]) (cb:=[]) (outs:=outs) (link ▸ verified) (by decide +kernel)
 theorem programVerified : beforeP.Refines contract afterP :=
   MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
-    (.cons (.mk ((MemorySim.pure (J':={}) (.det front) (by decide +kernel)).append
-      (MemorySim.store (eo:=beforeStore) (en:=afterStore) (J':={}) (by decide +kernel)))
+    (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
+      ((MemorySim.pure (J':={}) (.det front) (by decide +kernel)).append
+      (MemorySim.store (eo:=beforeStore) (en:=afterStore) (J':={}) (by decide +kernel))))
       (by decide +kernel)) (.nil 1))
 )";
 }
@@ -353,18 +368,26 @@ static void emitStorePrograms(raw_ostream &S, const O &B) {
 static void emitStoreWitness(raw_ostream &S, const O &Binding) {
   // Flat pointers assembled from two input words need a zero high half.
   bool Flat = array(object(Binding, "memory"), "spaces")[0] == 0;
+  bool Reads = obj(array(Binding, "effects")[0]).get("loads");
   S << "def contract : MemoryContract := ⟨[]⟩\ndef witness : MemoryWitness := "
        "⟨[";
   unsigned Slot = 0;
   for (auto &W : array(Binding, "widths")) {
     if (Slot)
       S << ",";
-    unsigned Value =
-        Flat ? (Slot ? 0 : 4096) : (integer(W) == 64 ? 4096 : Slot + 1);
+    unsigned Value = integer(W) == 64 ? 4096 : Slot + 1;
+    if (Reads) {
+      // Try distinct word-aligned pointers. The kernel checks permissions,
+      // both normal exits and the difference in the resulting memory.
+      Value =
+          integer(W) == 64 ? 4096 + Slot * 4 : (Slot % 2 ? 0 : 4096 + Slot * 2);
+    } else if (Flat)
+      Value = Slot ? 0 : 4096;
     S << "(" << W << "," << first + Slot << "," << Value << ")";
     ++Slot;
   }
-  S << R"(],[(0,4096,8,2)],[],1,[[]],(List.range 8).map (fun i => (0,4096+i))⟩
+  S << "],[(0,4096,8,2)]," << (Reads ? "[(0,4096,128),(0,4100,128)]" : "[]")
+    << R"(,1,[[]],(List.range 8).map (fun i => (0,4096+i))⟩
 theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
@@ -375,7 +398,9 @@ def byteAt (p : MemoryProgram) (k : Nat × Nat) : Option Nat :=
     | .poison => none
   | _ => none
 def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
-#eval IO.println ("WITNESS " ++ (Lean.toJson (witness.regs, probed)).compress)
+#eval IO.println ("WITNESS " ++ (Lean.toJson ()"
+    << (Reads ? "(witness.regs, witness.rows, witness.cells)" : "witness.regs")
+    << R"(, probed)).compress)
 )";
 }
 V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
@@ -397,10 +422,19 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
     if (!l.get("observations") || !r.get("observations") ||
         field(l, "observations") != field(r, "observations"))
       return nullptr;
-  if ((l.get("loads") || r.get("loads")) &&
-      (!l.get("loads") || !r.get("loads") ||
-       field(l, "loads") != field(r, "loads")))
-    return nullptr;
+  if (l.get("loads") || r.get("loads")) {
+    if (!l.get("loads") || !r.get("loads"))
+      return nullptr;
+    const auto &Before = array(l, "loads"), &After = array(r, "loads");
+    if (Before.size() != After.size())
+      return nullptr;
+    // The MIR instruction index is provenance only. Retain both indices in
+    // the binding, and compare the complete ordered accesses modulo that index.
+    for (unsigned Index = 0; Index < Before.size(); ++Index)
+      if (ArrayRef<V>(arr(Before[Index])).drop_front() !=
+          ArrayRef<V>(arr(After[Index])).drop_front())
+        return nullptr;
+  }
   O b{{"kind", choice ? "Choice" : "Memory"},
       {"direction", "new_refines_old"},
       {"entry", A(inputs)},

@@ -254,5 +254,66 @@ class Compute(unittest.TestCase):
                         self.assertEqual(rows[name]["function"]["ends"], dict(old="returns", new="returns"))
 
 
+@fx.real_library_check
+@unittest.skipIf(os.environ.get("GMIR_MIR_ENGINE") == "paired", "native reports")
+class NativeCompute(unittest.TestCase):
+    def test_load_compute_store(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        fixture = Compute.FIXTURE
+        before = fixture / "before.mir"
+        after = (fixture / "after.mir").read_text()
+        saved = fx.offline(root / "in", dict(base=dict(before=before.read_text(), after=after,
+                           log=(fixture / "pass.log").read_text())), name="amdgpu-prelegalizer-combiner")
+        changes = {
+            "value": {"add_twice": (4096, 144, 145), "load_compute_store": (4096, 3, 5)},
+            "extension": {"load_compute_store": (4097, 8, 248)},
+            "address": {"add_twice": (4100, 128, 144), "load_compute_store": (4100, 128, 3)},
+        }
+
+        def check(case):
+            out = root / case
+            if case == "original":
+                args = ("offline", saved)
+            else:
+                right = root / f"{case}.mir"
+                right.write_text(changed_text(after, Compute.MUTANTS[case]))
+                args = ("diff", before, right, "--forward")
+            run = gmir(*args, "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 0 if case == "original" else 4, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report["engine"], "llvm-cpp")
+            rows = report["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(Compute.FUNCTIONS))
+            for name, row in rows.items():
+                change = changes.get(case, {}).get(name)
+                self.assertEqual(row["status"], "REFUTED" if change else "PROVED", row)
+                self.assertEqual(row["scope"], "Function")
+                self.assertEqual(row["memory"]["spaces"], [1])
+                if change:
+                    addr, old, new = change
+                    self.assertEqual(row["ends"], {"old": "returns", "new": "returns"})
+                    self.assertIn([[0, addr], [old, new]], row["witness"][1])
+                binding = out / f"binding-{row['index']}.json"
+                for stream in json.loads(binding.read_text())["effects"]:
+                    load, = stream["loads"]
+                    self.assertEqual(len(load[1]), 2)
+                    width = 8 if name == "load_compute_store" else 32
+                    self.assertEqual(load[3:], [width, 1, str(width // 8)])
+                    self.assertEqual(stream["insts"][-1][5:], ["4", 1])
+                    self.assertEqual(stream["insts"][-1][3], "G_STORE")
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            if case == "original":
+                task = json.loads(binding.read_text())
+                task["effects"][1]["loads"][0][1].reverse()
+                binding.write_text(json.dumps(task))
+                self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
+        each(check, ["original", *Compute.MUTANTS])
+
+
 if __name__ == "__main__":
     unittest.main()
