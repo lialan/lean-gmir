@@ -2,8 +2,8 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--all|--legalizer|--regbank|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--all|--legalizer|--regbank|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--legalizer|--regbank|--passes|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--legalizer|--regbank|--passes|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
@@ -25,6 +25,7 @@ prefix=
 jobs=
 errors=0
 suite=${1:-}
+coverage=
 
 # Keep each pair isolated, then report failures in input order. A bad
 # endpoint must not hide later diagnostics or leave stale files for reuse.
@@ -51,6 +52,9 @@ finish_batch() {
 
 check_pair() {
   count=$((count + 1))
+  if test "$suite" = --passes; then
+    printf '%s %s\n' "$2" "$coverage" >>cases
+  fi
   mkdir "$count"
   (
     cd "$count"
@@ -186,6 +190,10 @@ check_field() {
 check_output() {
   PATH=/missing "$bin/mir" diff-mir before.mir after.mir >delta.json
   if test -n "$expected_failed"; then
+    if grep -q '^failedISel: *true' before.mir; then
+      echo "unexpected failedISel before $stage in $file" >&2
+      exit 1
+    fi
     awk '/^name:/ {fn=$2} /^failedISel: +true/ {print fn}' after.mir >failedISel
     printf '%s\n' $expected_failed >expected
     diff -u expected failedISel
@@ -204,7 +212,14 @@ check_output() {
       all(.edits[]; .op == "replace" and (.old | endswith(" false\n")) and
                     (.new | endswith(" true\n")))
     ' delta.json >/dev/null
-  elif test "$suite" = --legalizer || test "$suite" = --regbank; then
+  elif test "$coverage" = flag; then
+    # Without virtual registers the only change is the bank selection flag.
+    jq -e --argjson functions "$(grep -c '^name:' before.mir)" '
+      (.edits | length) == $functions and $functions > 0 and
+      all(.edits[]; .path[2] == "regBankSelected" and .op == "replace" and
+                    (.old | endswith(" false\n")) and (.new | endswith(" true\n")))
+    ' delta.json >/dev/null
+  elif test -n "$coverage"; then
     # Simplified MIR omits false flags. Register bank selection must add
     # the field and change the class of a previously unassigned register.
     jq -e --arg stage "$stage" --argjson functions "$(grep -c '^name:' before.mir)" '
@@ -212,12 +227,17 @@ check_output() {
         if $stage == "legalizer" then
           .path[2] == "legalized" and .op == "replace" and
           (.old | endswith(" false\n")) and (.new | endswith(" true\n"))
+        elif $stage == "instruction-select" then
+          .path[2] == "selected" and .op == "insert" and
+          .new == ["selected:        true\n"]
         else
           .path[2] == "regBankSelected" and .op == "insert" and
           .new == ["regBankSelected: true\n"]
         end;
-      $functions > 0 and ([.edits[] | select(transition)] | length == $functions) and
-      ($stage == "legalizer" or any(.edits[];
+      $functions > 0 and
+      (($stage | endswith("-combiner")) or
+       ([.edits[] | select(transition)] | length == $functions)) and
+      ($stage != "reg-bank-select" or any(.edits[];
         .path[2] == "registers" and .op == "replace" and
         (.old | contains("class: _")) and (.new | contains("class: _") | not)))
     ' delta.json >/dev/null || {
@@ -225,10 +245,15 @@ check_output() {
       exit 1
     }
     inventory
-    test -s seen || {
+    if test "$coverage" = copy; then
+      test ! -s seen && grep -q ' = COPY ' changes || {
+        echo "expected COPY edits without generic instructions in $file" >&2
+        exit 1
+      }
+    elif ! test -s seen; then
       echo "missing generic instruction edit in $file" >&2
       exit 1
-    }
+    fi
   elif grep -q '^name:' after.mir; then
     if ! jq -e 'any(.edits[]; .path[0]=="functions" and .path[2]=="body")' delta.json >/dev/null; then
       echo "missing machine body edit in $file" >&2
@@ -249,7 +274,8 @@ check_output() {
   fi
 }
 
-if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ] || [ "$suite" = --regbank ]; then
+case "$suite" in
+--opcodes|--legalizer|--regbank|--passes)
   # Only count instructions carried by actual body edits. The embedded IR
   # and instructions common to both sides must not inflate coverage.
   inventory() {
@@ -257,16 +283,55 @@ if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ] || [ "$suite" = --regb
             | (.old,.new) | .. | strings' delta.json >changes
     sed -nE 's/^( +|.* = )([a-z][-a-z0-9]* )*(G_[A-Z0-9_]+)( .*)?$/\3/p' changes >>seen
   }
-  while read -r pass name flags; do
-    # The checked-in arguments are whitespace-separated, with no shell syntax.
-    check_pair "$pass" "$name" $flags
-  done <"$scripts/mir-${suite#--}.txt"
+  sets=${suite#--}
+  if test "$suite" = --passes; then sets="legalizer regbank"; fi
+  if test "$suite" != --opcodes; then coverage=generic; fi
+  for set_name in $sets; do
+    while read -r pass name flags; do
+      # The checked-in arguments are whitespace-separated, with no shell syntax.
+      check_pair "$pass" "$name" $flags
+    done <"$scripts/mir-$set_name.txt"
+  done
+  if test "$suite" = --passes; then
+    # Exercise each remaining translated Generic input at one later boundary.
+    triple=-mtriple=aarch64-linux-gnu
+    for name in 2010-11-04-BigByval expand-experimental-reductions; do
+      check_pair aarch64-prelegalizer-combiner Generic/"$name" "$triple" -simplify-mir
+    done
+    check_pair aarch64-O0-prelegalizer-combiner Generic/dag-combine-ossfuzz-crash "$triple" -O0 -simplify-mir
+    for name in trap multiple-return-values-cross-block-with-invoke; do
+      check_pair instruction-select Generic/"$name" "$triple" -O0 -simplify-mir
+    done
+    # Stop before fallback and verify every failed function by name.
+    expected_failed=test2
+    check_pair legalizer Generic/2009-04-28-i128-cmp-crash "$triple" -O0
+    expected_failed=test_frexp
+    check_pair legalizer Generic/fp128-math-libcalls "$triple" -O0
+    expected_failed=$(awk 'BEGIN {for (i=129; i<=248; ++i) print "i" i "_ls"}')
+    check_pair legalizer Generic/APIntLoadStore "$triple" -O0
+    expected_failed=
+    coverage=copy
+    for name in annotate denormal-fp-math-cl-opt; do
+      check_pair reg-bank-select Generic/"$name" "$triple" -O0 -simplify-mir
+    done
+    coverage=flag
+    for name in 2010-ZeroSizedArg asm-large-immediate assume donothing \
+                empty-insertvalue inline-asm-special-strings reloc-none; do
+      check_pair reg-bank-select Generic/"$name" "$triple"
+    done
+  fi
   finish_batch
   test "$errors" = 0
   if [ "$suite" != --opcodes ]; then
     case "$suite" in
       --legalizer) test "$count" = 126 ;;
-      --regbank) test "$count" = 30 ;;
+      --regbank) test "$count" = 39 ;;
+      --passes)
+        test "$count:$failed" = 182:3
+        test "$(cut -d' ' -f1 cases | sort -u | wc -l)" -eq "$count"
+        echo "Reconstructed $count distinct Generic inputs ($failed with failedISel)"
+        cut -d' ' -f2 cases | sort | uniq -c
+        exit 0 ;;
     esac
     echo "Reconstructed $count LLVM MIR pairs with generic instruction edits (${suite#--})"
     exit 0
@@ -298,8 +363,8 @@ if [ "$suite" = --opcodes ] || [ "$suite" = --legalizer ] || [ "$suite" = --regb
   comm -23 defined observed >missing
   test ! -s missing
   echo "All 283 generic opcodes in body edits including the MIR supplement"
-  exit 0
-fi
+  exit 0 ;;
+esac
 
 prep=none
 if [ "$suite" = --all ]; then

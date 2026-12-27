@@ -169,8 +169,9 @@ and gives both standalone tools an empty executable search path.
 ```sh
 sh mir-infra/tests/mir-files.sh             # 30 pairs across six targets
 sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
-sh mir-infra/tests/mir-files.sh --legalizer # Generic .ll instruction changes
-sh mir-infra/tests/mir-files.sh --regbank   # simplified register bank selection
+sh mir-infra/tests/mir-files.sh --passes    # combined post-translation suite
+sh mir-infra/tests/mir-files.sh --legalizer # just the Legalizer subset
+sh mir-infra/tests/mir-files.sh --regbank   # just the register bank subset
 sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
 ```
 
@@ -191,11 +192,20 @@ change at least one generic instruction in the body edits and switch
 `legalized` from false to true for every machine function. Inputs with
 only flag changes are excluded from this suite.
 
-The register bank suite covers 30 more Generic inputs on AArch64 and ARM.
+The register bank suite covers 39 more Generic inputs on AArch64 and ARM.
 With `-simplify-mir`, it checks that each function gains a
 `regBankSelected` field and each pair changes both a register class and
 a generic instruction. A reverse delta for `ret42.ll` checks field removal
 and the diagnostic for a damaged line in the removed field.
+
+Use `--passes` to run both subsets together with the other 17 inputs
+that produced machine functions without translation failures. It checks
+182 distinct Generic files at one later boundary each. Of these, 173
+pairs have generic instruction edits, two change COPY instructions
+without generic instruction edits and seven change only the register
+bank selection flag. Three of the 173 stop at a failed Legalizer.
+The suite checks all 122 affected function names and reports LLVM's
+missed legalization remarks before any fallback.
 
 The opcode suite counts 282 of the
 283 pinned generic opcodes in edits across 54 LLVM IR inputs. It checks
