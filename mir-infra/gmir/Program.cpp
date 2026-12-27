@@ -74,9 +74,15 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
         Load.push_back("volatile");
       Loads.push_back(std::move(Load));
+      // A full-width load already defined its result in the read prefix.
+      // An explicit extension and an extending load read the same raw slot.
+      if (Type.Width == width.at(Dst)) {
+        reg.emplace(Dst, NextLoad);
+        NextLoad += Type.Count;
+        continue;
+      }
       reg.emplace(Dst, insts.size());
-      const auto *Op = Type.Width == width.at(Dst)     ? "COPY"
-                       : g.nodes[i].op == "G_LOAD"     ? "G_ANYEXT"
+      const auto *Op = g.nodes[i].op == "G_LOAD"       ? "G_ANYEXT"
                        : g.nodes[i].op == "G_SEXTLOAD" ? "G_SEXT"
                                                        : "G_ZEXT";
       for (unsigned K = 0; K < Type.Count; ++K)

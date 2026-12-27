@@ -40,6 +40,24 @@ static bool wordProof(raw_ostream &s, const O &dag) {
   for (auto &pair : array(dag, "outputs"))
     if (!collect(arr(pair)))
       return false;
+  if (UnsignedMin && !Bitwise)
+    s << R"(  all_goals try
+    simp only [BitVec.ult, decide_eq_false_iff_not, BitVec.toNat_setWidth, BitVec.reduceToNat]
+    intro h
+    apply BitVec.eq_of_toNat_eq
+    simp only [BitVec.toNat_setWidth, BitVec.reduceToNat]
+    omega
+    done
+)";
+  if (ShiftLeft && ArithmeticShift && !merge && !extract && !Bitwise)
+    s << R"(  all_goals try
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_sshiftRight, BitVec.getLsbD_signExtend,
+      BitVec.msb_eq_getLsbD_last, BitVec.getLsbD_shiftLeft, hi]
+    grind
+    done
+)";
   if (!merge && !extract) {
     if (!Bitwise || masks.empty())
       return false;

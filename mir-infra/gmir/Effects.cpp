@@ -383,9 +383,20 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool TargetChoice = hasAnyExt(obj(Streams[1]));
   bool Choices = SourceChoice || TargetChoice;
   bool Separate = Binding.get("separateReads");
-  // A single run cannot rule out all source choices.
-  if (Negative && SourceChoice)
-    return false;
+  // MemoryProgram.refutes enumerates every source execution. Bound the
+  // search to eight free bits across the whole instruction stream.
+  if (Negative && SourceChoice) {
+    if (Volatile)
+      return false;
+    unsigned Bits = 0;
+    for (const auto &MI : array(Old, "insts")) {
+      const auto &Inst = arr(MI);
+      if (Inst[3] == "G_ANYEXT")
+        Bits += integer(Inst[1]) - integer(arr(arr(Inst[4])[0])[1]);
+      if (Bits > 8)
+        return false;
+    }
+  }
   unsigned Address = 4096;
   bool Trap = false;
   if (Separate) {
@@ -432,9 +443,10 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
     }
     Kill = std::max(Kill, I);
     S << "]\n";
-    if (Sites && !K && !TargetChoice)
-      S << R"(def fixes := beforeSites.map fun i => match i with
-  | .anyext .. => Fix.extend false
+    if (Sites && !K && !TargetChoice && !Negative)
+      S << "def fixes := beforeSites.map fun i => match i with\n"
+        << "  | .anyext .. => Fix.extend "
+        << (Binding.get("loadFix") ? "true" : "false") << R"(
   | _ => Fix.keep
 def before := (fixAll beforeSites fixes).get (by decide +kernel)
 )";
@@ -466,9 +478,10 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
   }
   if (Negative && TargetChoice) {
     // The sequential machine consumes a coin for each hoisted read too.
-    S << "def coins := [" << (Volatile ? "" : "reads.map (fun _ => 0) ++ ")
-      << R"((afterSites.map fun i => match i with
-  | .anyext v _ _ _ => 2^v
+    S << (Volatile ? "def coins := ["
+                   : "def coins (offset : Nat) := [reads.map (fun _ => 0) ++ ")
+      << "(afterSites.map fun i => match i with\n"
+      << "  | .anyext v _ _ _ => 2^" << (Volatile ? "v" : "(v + offset)") << R"(
   | _ => 0)]
 )";
   }
@@ -540,7 +553,8 @@ def observed (p : Program) : List (Option Nat) :=
     if (!Separate)
       S << "def readStores := (" << field(object(Binding, "memory"), "spaces")
         << " : List Nat).map (fun n => (Place.space n).store) |>.eraseDups\n";
-    S << "def witness : MemoryWitness := ⟨[";
+    S << (TargetChoice ? "def candidate (offset : Nat)" : "def witness")
+      << " : MemoryWitness := ⟨[";
     unsigned I = 0;
     for (auto &W : Widths) {
       if (I)
@@ -556,8 +570,13 @@ def observed (p : Program) : List (Option Nat) :=
       S << "],readStores.map (fun k => (k,4096,256,1)),"
            "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
     }
-    S << ",1," << (TargetChoice ? "coins" : "[[]]") << ",[]⟩\ntheorem "
-      << (Separate ? "targetEnding" : "returnsNormally")
+    S << ",1," << (TargetChoice ? "coins offset" : "[[]]") << ",[]⟩\n";
+    if (TargetChoice)
+      S << R"(def witness : MemoryWitness :=
+  candidate (((List.range 64).find? fun k =>
+    MemoryProgram.refutes contract beforeP afterP (candidate k)).getD 0)
+)";
+    S << "theorem " << (Separate ? "targetEnding" : "returnsNormally")
       << " : MemoryProgram.traps contract afterP witness = "
       << (Trap ? "true" : "false") << R"( := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
@@ -578,9 +597,18 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
 )";
     return true;
   }
-  if (TargetChoice) {
-    // Check the original streams for every target choice. The zero-filled
-    // DAG is only a proposed witness for the opposite direction.
+  const auto &Before = array(Old, "insts");
+  const auto &After = array(obj(Streams[1]), "insts");
+  if (SourceChoice && TargetChoice &&
+      llvm::equal(Before, After, [](const V &A, const V &B) {
+        return ArrayRef<V>(arr(A)).drop_front() ==
+               ArrayRef<V>(arr(B)).drop_front();
+      })) {
+    S << R"(theorem verified : ChoicesSim {} beforeSites afterSites {} :=
+  ChoicesSim.sameCode (xs:=beforeSites) (by decide +kernel)
+)";
+  } else if (TargetChoice) {
+    // Check the original streams for every target choice.
     S << "def post : Rel := {kill := 2^" << Kill << " - 1}\n"
       << "def outs := obs.map fun p => (p.1, p.2, p.2)\n"
       << "theorem verified : ChoicesSim {} "

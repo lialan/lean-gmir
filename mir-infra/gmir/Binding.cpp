@@ -36,7 +36,7 @@ struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false;
   bool Reads = false, FinalStore = false;
-  bool LoadChoice = false;
+  bool LoadChoice = false, SignWitness = false;
   bool Wave = false, Group = false, Workitem = false;
   std::string Preload;
   A Selectors;
@@ -427,7 +427,7 @@ struct Scalar {
             !isPowerOf2_32(Align))
           return fail("unsupported load");
         if (n.op == "G_LOAD" && Type.Width < Result.Width) {
-          // Zero extension is a candidate source witness only. Keep the
+          // The selected extension is a candidate source witness only. Keep the
           // choice in each program and never project it as a pure rewrite.
           if (FinalStore)
             return fail("unresolved load extension");
@@ -442,10 +442,12 @@ struct Scalar {
                     (FinalStore || LoadChoice || LoadedWidths.size() != 1)))
             return fail("different load widths");
           V Raw = A{"in", inputs.size() + Loaded, Type.Width};
-          if (Type.Width < Result.Width)
-            Raw =
-                appendScalar(nodes, n.op == "G_SEXTLOAD" ? "G_SEXT" : "G_ZEXT",
-                             A{Result.Width}, A{V(Raw)});
+          if (Type.Width < Result.Width) {
+            bool Signed = n.op == "G_SEXTLOAD" ||
+                          (old && SignWitness && n.op == "G_LOAD");
+            Raw = appendScalar(nodes, Signed ? "G_SEXT" : "G_ZEXT",
+                               A{Result.Width}, A{V(Raw)});
+          }
           Lanes.push_back(std::move(Raw));
         }
         V Ref = Type.Count == 1 ? Lanes[0] : V(A{"lanes", std::move(Lanes)});
@@ -799,8 +801,10 @@ struct Scalar {
             "G_UAVGCEIL", "G_SAVGFLOOR", "G_SAVGCEIL", "G_ABDS",
             "G_ABDU",     "G_CLMUL",     "G_CLMULH",   "G_CLMULR",
             "G_PEXT",     "G_PDEP"};
-        bool trunc = n.op == "G_TRUNC",
-             ext = n.op == "G_ZEXT" || n.op == "G_SEXT";
+        if (Reads && LoadChoice && n.op == "G_ANYEXT")
+          op = old && SignWitness ? "G_SEXT" : "G_ZEXT";
+        bool Truncate = n.op == "G_TRUNC",
+             Extend = op == "G_ZEXT" || op == "G_SEXT";
         bool compare = n.op == "G_ICMP", select = n.op == "G_SELECT",
              copy = n.op == "COPY";
         bool shift = shifts.count(n.op),
@@ -815,10 +819,11 @@ struct Scalar {
              (n.op == "G_ASSERT_ALIGN" ? Log2_64(bits) > w : bits >= w)))
           return fail("in-register width");
         if (!(compare || select || funnel || extract || shift || inreg ||
-              copy || trunc || ext || Median || Div || binary.count(n.op)) ||
+              copy || Truncate || Extend || Median || Div ||
+              binary.count(n.op)) ||
             a.size() != (compare || select || funnel || extract || Median ? 4
-                         : trunc || ext || copy                           ? 2
-                                                : 3) ||
+                         : Truncate || Extend || copy                     ? 2
+                                                      : 3) ||
             (compare && w != 1 &&
              (!ScalarBooleans.count(d) || num(mi, "flags"))))
           return fail("unsupported " + n.op);
@@ -842,8 +847,8 @@ struct Scalar {
           if (!firstWidth)
             firstWidth = width[r];
           if (!values.count(r) ||
-              !(trunc              ? width[r] > w
-                : ext              ? width[r] < w
+              !(Truncate           ? width[r] > w
+                : Extend           ? width[r] < w
                 : compare          ? width[r] == firstWidth
                 : select && k == 1 ? width[r] == 1
                 : extract && k > 1 ? width[r] > 0
@@ -974,11 +979,12 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     return binding;
   }
   Scalar s;
+  bool AnyExt = false;
   if (gpu)
     for (auto *g : {&old, &now})
       for (auto &n : g->nodes) {
-        s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_ANYEXT" ||
-                    n.op == "G_FREEZE";
+        AnyExt |= n.op == "G_ANYEXT";
+        s.choice |= n.op == "G_IMPLICIT_DEF" || n.op == "G_FREEZE";
         s.Wave |= n.op == "G_INTRINSIC_CONVERGENT";
         s.Reads |= isPlainLoad(n.op);
         s.memory |= n.op == "G_STORE";
@@ -1011,6 +1017,18 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     return gap("unsupported store profile");
   if (s.Reads && s.memory && !s.FinalStore)
     return gap("mixed reads and writes");
+  if (s.Reads && !s.memory) {
+    s.LoadChoice = AnyExt;
+    // Try the target's extension for a single read. Lean validates the
+    // candidate on the complete source stream, including all uses.
+    s.SignWitness =
+        llvm::count_if(now.nodes,
+                       [](const auto &N) { return isPlainLoad(N.op); }) == 1 &&
+        llvm::any_of(now.nodes,
+                     [](const auto &N) { return N.op == "G_SEXTLOAD"; });
+  } else {
+    s.choice |= AnyExt;
+  }
   s.memory |= s.Reads;
   if ((s.choice && s.memory) || (s.Division && (s.choice || s.memory)))
     return gap("mixed effects");
@@ -1139,6 +1157,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     }
     if (s.Workitem)
       AttachWorkitem(*binding.getAsObject());
+    if (s.LoadChoice && s.SignWitness)
+      (*binding.getAsObject())["loadFix"] = "sign";
     if (s.Reads || s.FinalStore || s.FixChoices) {
       A Widths(s.inputs), Roots;
       for (auto &W : s.LoadedWidths)

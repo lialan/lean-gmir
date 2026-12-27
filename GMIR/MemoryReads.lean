@@ -43,6 +43,27 @@ theorem InstsSim.oldBody {D : Rel} {A : List Inst} (ok : frameOK D (A.map Inst.d
   rw [execInsts_pure e]
   exact ⟨sn, rfl, hd.frame ok (pureExec_keep A so) (fun _ _ _ => rfl) (by simp) (by simp) (by simp)⟩
 
+/-- Match each choice with the same target choice after lowering both
+    continuations. The check includes deterministic instructions and traps. -/
+def sameChoicesOK : List ChoiceInst → Bool
+  | [] => true
+  | .det i :: xs => sameOK {} i {} && sameChoicesOK xs
+  | i :: xs => siteOK {} i i {} && sameChoicesOK xs
+
+theorem ChoicesSim.sameCode {xs : List ChoiceInst} (ok : sameChoicesOK xs = true) :
+    ChoicesSim {} xs xs {} := by
+  induction xs with
+  | nil => exact .nil _
+  | cons x xs ih =>
+    cases x with
+    | det i =>
+      obtain ⟨h, t⟩ := Bool.and_eq_true_iff.mp ok
+      have step : InstsSim {} [i] [i] {} := .step h
+      exact (ChoicesSim.det step).append (ih t)
+    | _ =>
+      obtain ⟨h, t⟩ := Bool.and_eq_true_iff.mp ok
+      exact (ChoicesSim.same h).append (ih t)
+
 /-- Compare only determined output bits. On the target, read the same root
     as the source result so that source poison needs no target assumption. -/
 def sameReadResult (A B : List ChoiceInst) (o : Nat × Nat × Nat) : Bool :=

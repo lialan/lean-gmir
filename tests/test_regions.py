@@ -433,6 +433,50 @@ class NativeBatch(unittest.TestCase):
                 request.write_text(json.dumps(changed))
                 self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
+    def test_load_choices(self):
+        import load_cases
+        import memory_cases
+
+        cases = load_cases.build()
+        names = ("fuse_any", "fuse_any_back", "range_min", "any_to_sign", "any_to_zero",
+                 "zero_to_any", "sign_to_any", "any_shifts", "any_shifts_back",
+                 "any_mask_more", "any_mask_more_back", "any_used_twice",
+                 "any_one_bit", "any_wrong_low")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(memory_cases.module({n: cases[n][k] for n in names}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir", "--forward",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(names))
+            for name in names:
+                row = rows[name]
+                self.assertEqual(row["status"], cases[name][2], row)
+                self.assertEqual(row["scope"], "Function")
+                claim = (out / row["claim"]).read_text()
+                if name.startswith("fuse_any"):
+                    self.assertIn("ChoicesSim.sameCode", claim)
+                if name == "any_to_sign":
+                    self.assertIn("Fix.extend true", claim)
+                if name == "any_wrong_low":
+                    self.assertIn("MemoryProgram.not_refines_of_refutes", claim)
+                    self.assertIn("beforeSites", claim)
+                    self.assertEqual(row["witness"][1], [[128], [129]])
+                if name == "any_one_bit":
+                    self.assertIn(1024, row["witness"][0][1][1][1][0])
+                    self.assertEqual(row["witness"][1], [[0], [1]])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            binding = out / f"binding-{rows['any_to_sign']['index']}.json"
+            changed = json.loads(binding.read_bytes())
+            self.assertEqual(changed.pop("loadFix"), "sign")
+            binding.write_text(json.dumps(changed))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
     def test_ordered_loads(self):
         ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"
 
