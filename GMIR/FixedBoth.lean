@@ -111,53 +111,14 @@ theorem unsignedZeroBoth (w : Nat) (x y : BitVec w) : Both false 0 x y :=
 theorem maskedBoth (w scale : Nat) (s : Bool) (m : BitVec w)
     (h : 0 < w ∧ 0 ≤ integer s m ∧ integer s m * 2 ^ scale < 2 ^ (w - (if s then 1 else 0))) (x y : BitVec w) :
     Both s scale (x &&& m) y := by
-  obtain ⟨hw, pos, top⟩ := h
-  have le : (x &&& m).toNat ≤ m.toNat := by
-    rw [BitVec.toNat_and]
-    exact Nat.and_le_right
+  have bound := masked_bound w scale s m h x
   cases s
-  · simp only [integer, Bool.false_eq_true, ite_false, Nat.sub_zero] at top
-    apply both_unsigned
-    refine Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ le) ?_
-    exact Int.ofNat_lt.mp (by simpa using top)
-  · simp only [integer, ite_true] at pos top
-    have bound : 2 * m.toNat < 2 ^ w := by
-      rw [BitVec.toInt_eq_toNat_cond] at pos
-      split at pos
-      · assumption
-      · have := m.isLt
-        omega
-    have small : m.toInt = (m.toNat : Int) := by
-      rw [BitVec.toInt_eq_toNat_cond, ite_eq_left bound]
-    have value : (x &&& m).toInt = ((x &&& m).toNat : Int) := by
-      rw [BitVec.toInt_eq_toNat_cond, ite_eq_left (by omega)]
-    have scaled : (x &&& m).toInt * 2 ^ scale ≤ m.toInt * 2 ^ scale := by
-      rw [value, small]
-      exact Int.mul_le_mul_of_nonneg_right (by omega) (Int.pow_nonneg (by decide))
-    have low : 0 ≤ (x &&& m).toInt * 2 ^ scale := by
-      rw [value]
-      exact Int.mul_nonneg (by omega) (Int.pow_nonneg (by decide))
-    apply both_signed
-    apply Int.ofNat_lt.mp
-    rw [Int.natCast_pow]
-    show (((x &&& m).toInt * 2 ^ scale).natAbs : Int) < 2 ^ (w - 1)
-    omega
+  · exact both_unsigned bound
+  · exact both_signed bound
 
 theorem signedExtendBoth (w narrow scale : Nat) (h : 1 < w ∧ 1 < narrow ∧ narrow + scale < w) (x y : BitVec w) :
-    Both true scale ((x.setWidth narrow).signExtend w) y := by
-  have pos : (0 : Int) < 2 ^ scale := Int.pow_pos (by decide)
-  have hl := Int.mul_le_mul_of_nonneg_right (BitVec.le_toInt (x.setWidth narrow)) (Int.le_of_lt pos)
-  have hu := Int.mul_lt_mul_of_pos_right (BitVec.toInt_lt (x := x.setWidth narrow)) pos
-  rw [Int.neg_mul, ← Int.pow_add] at hl
-  rw [← Int.pow_add] at hu
-  have strict := Int.pow_lt_pow_of_lt (by decide : (1:Int) < 2) (show narrow - 1 + scale < w - 1 by omega)
-  have e := BitVec.toInt_signExtend_of_le (x := x.setWidth narrow) (show narrow ≤ w by omega)
-  rw [← e] at hl hu
-  apply both_signed
-  apply Int.ofNat_lt.mp
-  rw [Int.natCast_pow]
-  show ((((x.setWidth narrow).signExtend w).toInt * 2 ^ scale).natAbs : Int) < 2 ^ (w - 1)
-  omega
+    Both true scale ((x.setWidth narrow).signExtend w) y :=
+  both_signed (signedExtend_bound w narrow scale h x)
 
 theorem signedConstantBoth (w scale : Nat) (b d : BitVec w)
     (h : 1 < w ∧ b.toInt = d.toInt * 2 ^ scale ∧ d.toInt ≠ -1) (x : BitVec w) : Both true scale x b := by

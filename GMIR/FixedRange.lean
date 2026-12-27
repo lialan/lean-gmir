@@ -53,21 +53,22 @@ theorem fits_unsigned {w scale : Nat} {x y : BitVec w} (h : x.toNat * 2^scale < 
 theorem unsignedZeroFits (w : Nat) (x y : BitVec w) : Fits false 0 x y :=
   fits_unsigned (by simpa using x.isLt)
 
-/-- The dividend has no bit outside the mask `m`, and the scaled mask fits. -/
-theorem maskedFits (w scale : Nat) (s : Bool) (m : BitVec w)
-    (h : 0 < w ∧ 0 ≤ integer s m ∧ integer s m * 2^scale < 2^(w - (if s then 1 else 0))) (x y : BitVec w) :
-    Fits s scale (x &&& m) y := by
+/-- Bounds on the scaled dividend, independent of the rounding direction. -/
+theorem masked_bound (w scale : Nat) (s : Bool) (m : BitVec w)
+    (h : 0 < w ∧ 0 ≤ integer s m ∧ integer s m * 2 ^ scale < 2 ^ (w - (if s then 1 else 0))) (x : BitVec w) :
+    if s then ((x &&& m).toInt * 2 ^ scale).natAbs < 2 ^ (w - 1)
+    else (x &&& m).toNat * 2 ^ scale < 2 ^ w := by
   obtain ⟨hw, pos, top⟩ := h
   have le : (x &&& m).toNat ≤ m.toNat := by
     rw [BitVec.toNat_and]
     exact Nat.and_le_right
   cases s
   · simp only [integer, Bool.false_eq_true, ite_false, Nat.sub_zero] at top
-    apply fits_unsigned
+    simp only [Bool.false_eq_true, ite_false]
     refine Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ le) ?_
     exact Int.ofNat_lt.mp (by simpa using top)
   · simp only [integer, ite_true] at pos top
-    have bound : 2 * m.toNat < 2^w := by
+    have bound : 2 * m.toNat < 2 ^ w := by
       rw [BitVec.toInt_eq_toNat_cond] at pos
       split at pos
       · assumption
@@ -77,29 +78,55 @@ theorem maskedFits (w scale : Nat) (s : Bool) (m : BitVec w)
       rw [BitVec.toInt_eq_toNat_cond, ite_eq_left bound]
     have value : (x &&& m).toInt = ((x &&& m).toNat : Int) := by
       rw [BitVec.toInt_eq_toNat_cond, ite_eq_left (by omega)]
-    have scaled : (x &&& m).toInt * 2^scale ≤ m.toInt * 2^scale := by
+    have scaled : (x &&& m).toInt * 2 ^ scale ≤ m.toInt * 2 ^ scale := by
       rw [value, small]
       exact Int.mul_le_mul_of_nonneg_right (by omega) (Int.pow_nonneg (by decide))
-    have low : 0 ≤ (x &&& m).toInt * 2^scale := by
+    have low : 0 ≤ (x &&& m).toInt * 2 ^ scale := by
       rw [value]
       exact Int.mul_nonneg (by omega) (Int.pow_nonneg (by decide))
-    have q := natAbs_fdiv_le ((x &&& m).toInt * 2^scale) y.toInt
-    exact fits_signed hw (by omega) (by omega)
+    simp only [ite_true]
+    apply Int.ofNat_lt.mp
+    rw [Int.natCast_pow]
+    show (((x &&& m).toInt * 2 ^ scale).natAbs : Int) < 2 ^ (w - 1)
+    omega
 
-/-- A sign-extended dividend with one more free bit than `signedExtend` needs. Without this bit, the smallest dividend
-    divided by -1 does not fit. -/
-theorem signedExtendFits (w narrow scale : Nat) (h : 1 < w ∧ 1 < narrow ∧ narrow + scale < w) (x y : BitVec w) :
-    Fits true scale ((x.setWidth narrow).signExtend w) y := by
-  have pos : (0 : Int) < 2^scale := Int.pow_pos (by decide)
+theorem signedExtend_bound (w narrow scale : Nat) (h : 1 < w ∧ 1 < narrow ∧ narrow + scale < w) (x : BitVec w) :
+    (((x.setWidth narrow).signExtend w).toInt * 2 ^ scale).natAbs < 2 ^ (w - 1) := by
+  have pos : (0 : Int) < 2 ^ scale := Int.pow_pos (by decide)
   have hl := Int.mul_le_mul_of_nonneg_right (BitVec.le_toInt (x.setWidth narrow)) (Int.le_of_lt pos)
   have hu := Int.mul_lt_mul_of_pos_right (BitVec.toInt_lt (x := x.setWidth narrow)) pos
   rw [Int.neg_mul, ← Int.pow_add] at hl
   rw [← Int.pow_add] at hu
   have strict := Int.pow_lt_pow_of_lt (by decide : (1:Int) < 2) (show narrow - 1 + scale < w - 1 by omega)
   have e := BitVec.toInt_signExtend_of_le (x := x.setWidth narrow) (show narrow ≤ w by omega)
-  have q := natAbs_fdiv_le (((x.setWidth narrow).signExtend w).toInt * 2^scale) y.toInt
   rw [← e] at hl hu
-  exact fits_signed (by omega) (by omega) (by omega)
+  apply Int.ofNat_lt.mp
+  rw [Int.natCast_pow]
+  show ((((x.setWidth narrow).signExtend w).toInt * 2 ^ scale).natAbs : Int) < 2 ^ (w - 1)
+  omega
+
+private theorem fits_signed_of_bound {w scale : Nat} {x y : BitVec w} (hw : 0 < w)
+    (h : (x.toInt * 2 ^ scale).natAbs < 2 ^ (w - 1)) : Fits true scale x y := by
+  have bound : ((x.toInt * 2 ^ scale).natAbs : Int) < 2 ^ (w - 1) := by
+    have := Int.ofNat_lt.mpr h
+    rwa [Int.natCast_pow] at this
+  have q := natAbs_fdiv_le (x.toInt * 2 ^ scale) y.toInt
+  exact fits_signed hw (by omega) (by omega)
+
+/-- The dividend has no bit outside the mask `m`, and the scaled mask fits. -/
+theorem maskedFits (w scale : Nat) (s : Bool) (m : BitVec w)
+    (h : 0 < w ∧ 0 ≤ integer s m ∧ integer s m * 2^scale < 2^(w - (if s then 1 else 0))) (x y : BitVec w) :
+    Fits s scale (x &&& m) y := by
+  have bound := masked_bound w scale s m h x
+  cases s
+  · exact fits_unsigned bound
+  · exact fits_signed_of_bound h.1 bound
+
+/-- A sign-extended dividend with one more free bit than `signedExtend` needs. Without this bit, the smallest dividend
+    divided by -1 does not fit. -/
+theorem signedExtendFits (w narrow scale : Nat) (h : 1 < w ∧ 1 < narrow ∧ narrow + scale < w) (x y : BitVec w) :
+    Fits true scale ((x.setWidth narrow).signExtend w) y :=
+  fits_signed_of_bound (by omega) (signedExtend_bound w narrow scale h x)
 
 /-- A constant divisor that is a multiple of the scale, but not -1. -/
 theorem signedConstantFits (w scale : Nat) (b d : BitVec w)
