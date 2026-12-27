@@ -127,6 +127,68 @@ theorem ChoicesSim.readResults {D' : Rel} {A B : List ChoiceInst} (outs : List (
       · rw [← p]; exact Fact.self_of so v r
     · contradiction
 
+/-- Removing an outer poison condition can only refine the source. The
+    target keeps all its conditions, including checks of undefined bits. -/
+def Expr.withoutGuard : {w : Nat} → Expr w → Expr w
+  | _, .requireBit _ x => x
+  | _, e => e
+
+private theorem guardEval {w : Nat} (x : Expr w) (e : Env) :
+    Refines (x.eval e) (x.withoutGuard.eval e) ∧ x.traps e = x.withoutGuard.traps e := by
+  cases x <;> try exact ⟨.refl _, rfl⟩
+  rename_i c a
+  refine ⟨?_, rfl⟩
+  simp only [Expr.withoutGuard, Expr.eval, requireBit, refines_iff]
+  cases c.eval e <;> simp [choose]
+  grind
+
+def Inst.withoutGuard (i : Inst) : Inst := {i with e := i.e.withoutGuard}
+
+private theorem relaxStep (i : Inst) (ok : sameOK {} i.withoutGuard {} = true) :
+    InstsSim {} [i] [i.withoutGuard] {} := by
+  simp only [sameOK, Inst.withoutGuard, Bool.and_eq_true] at ok
+  intro so sn hd to run
+  obtain ⟨he, ht⟩ := guardEval i.e so.env
+  simp only [Inst.withoutGuard, execInsts, Inst.exec, ht] at run ⊢
+  by_cases t : i.e.withoutGuard.traps so.env = true
+  · simp [t] at run
+  simp only [t] at run
+  have t' := Expr.traps_mono hd.env i.e.withoutGuard ok.1 (by simpa using t)
+  simp only [t', Bool.false_eq_true, ite_false]
+  cases run
+  refine ⟨_, rfl, ?_, by simp, by simp, by simp, by simp⟩
+  intro v r _
+  by_cases m : v = i.w ∧ r = i.dst
+  · obtain ⟨rfl, rfl⟩ := m
+    simp only [Regs.set_same]
+    exact he.trans (Expr.eval_mono hd.env i.e.withoutGuard ok.1)
+  · rw [Regs.set_other _ _ _ _ _ _ m, Regs.set_other _ _ _ _ _ _ m]
+    exact hd.free v r (by simp)
+
+private theorem relaxBody {A : List Inst} (ok : chunkOK {} (A.map Inst.withoutGuard) = true) :
+    InstsSim {} A (A.map Inst.withoutGuard) {} := by
+  induction A with
+  | nil => exact .nil _
+  | cons i A ih =>
+    simp only [chunkOK, List.map, List.all_cons, Bool.and_eq_true] at ok
+    exact (relaxStep i ok.1).append (ih ok.2)
+
+theorem ChoicesSim.guardedReads {A : List Inst} {B : List ChoiceInst} {k : Nat}
+    (ok : chunkOK {} (A.map Inst.withoutGuard) = true)
+    (sim : ChoicesSim {} ((A.map Inst.withoutGuard).map ChoiceInst.det) B {kill := k}) :
+    ChoicesSim {} (A.map ChoiceInst.det) B {kill := k} := by
+  intro so sn hd rn run
+  have front := ChoicesSim.det (relaxBody ok) so so (Rel.holds_entry rfl so)
+  rcases sim so sn hd rn run with fail | ⟨u, v, src, rfl, post⟩
+  · rcases front _ fail with h | ⟨_, _, _, h, _⟩
+    · exact .inl h
+    · cases h
+  · rcases front _ src with h | ⟨t, u', h, e, hu⟩
+    · exact .inl h
+    cases e
+    refine .inr ⟨t, v, h, rfl, ?_, by simp, by simp, by simp, by simp⟩
+    exact fun w r p => (hu.free w r (by simp)).trans (post.free w r p)
+
 /-- A single volatile read in global address space 1 followed by a pure
     continuation. The address is an incoming 64-bit register. A vector
     requests one transaction and receives one value per lane. -/

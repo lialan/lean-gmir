@@ -417,13 +417,11 @@ struct Scalar {
         const auto &Mem = obj(array(mi, "memory")[0]);
         auto Type = integerShape(Mem.getString("llt").value_or(""));
         auto Result = Shapes.at(Dst);
-        // For a scalar signed load the sign bit is in the logical MMO
-        // type. Read all storage bytes and discard padding before extending.
-        // Do not infer zero padding for the legalizer's G_ASSERT_ZEXT.
+        // LangRef models a non-byte load as a whole number of bytes
+        // followed by trunc nuw. Check the padding before any extension.
         unsigned Storage = alignTo(Type.Width, 8u);
         if (Storage != Type.Width &&
-            (n.op != "G_SEXTLOAD" || Type.Count != 1 ||
-             num(Mem, "flags") != MachineMemOperand::MOLoad))
+            (Type.Count != 1 || num(Mem, "flags") != MachineMemOperand::MOLoad))
           return fail("unsupported padded load");
         unsigned Align;
         if (!values.count(Ptr) || !pointers.count(Ptr) || pointers.count(Dst) ||
@@ -458,8 +456,12 @@ struct Scalar {
                     (FinalStore || LoadChoice || LoadedWidths.size() != 1)))
             return fail("different load widths");
           V Raw = A{"in", inputs.size() + Loaded, Storage};
-          if (Storage != Type.Width)
+          if (Storage != Type.Width) {
+            Raw = appendScalar(nodes,
+                               "G_ASSERT_ZEXT:" + std::to_string(Type.Width),
+                               A{Storage}, A{V(Raw)});
             Raw = appendScalar(nodes, "G_TRUNC", A{Type.Width}, A{V(Raw)});
+          }
           if (Type.Width < Result.Width) {
             bool Signed = n.op == "G_SEXTLOAD" ||
                           (old && SignWitness && n.op == "G_LOAD");

@@ -250,7 +250,11 @@ pointer width of each access. Flat, global and constant pointers use
 64 bits and share storage. Local and private pointers use 32 bits and
 have separate storage. Vector loads check the whole range and keep
 poison separate for each lane. The common read prefix preserves order,
-alignment and size. Single scalar reads can also use separate accesses
+alignment and size. Plain scalar loads of non-byte-sized integers read
+whole bytes and give poison for nonzero padding before extension, as
+specified by LangRef for `trunc nuw`. This check does not constrain the
+arbitrary high bits of a wider destination register.
+Single scalar reads can also use separate accesses
 to check narrowing or refute a stronger requirement. An extending G_LOAD
 keeps its arbitrary high bits in the program. A proof must account for
 all target choices and all outputs together. A single volatile global

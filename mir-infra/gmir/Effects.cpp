@@ -505,6 +505,23 @@ def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
 )";
 }
 
+// The check introduced by a padded load shares its instruction origin.
+// Use the sign bit or a padding bit as a candidate, never as a premise.
+static unsigned paddedWidth(const O &P) {
+  auto *Loads = P.getArray("loads");
+  if (!Loads || Loads->size() != 1)
+    return 0;
+  for (auto &MI : array(P, "insts")) {
+    auto &Inst = arr(MI);
+    unsigned Bits;
+    StringRef Op = *Inst[3].getAsString();
+    if (Inst[0] == arr((*Loads)[0])[0] && Op.consume_front("G_ASSERT_ZEXT:") &&
+        !Op.getAsInteger(10, Bits))
+      return Bits;
+  }
+  return 0;
+}
+
 // Common reads share a prefix. Keep distinct accesses in their respective
 // programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
@@ -523,7 +540,9 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
       Separate && !Removed && array(obj(Streams[1]), "loads").size() == 2;
   bool Repeated =
       Split || (Separate && !Added && array(Old, "loads").size() == 2);
-  bool Through = Split && Negative && SourceChoice;
+  unsigned OldBits = paddedWidth(Old), NewBits = paddedWidth(obj(Streams[1]));
+  bool FixedSource = Negative && SourceChoice && !Separate && NewBits;
+  bool Through = (Split && Negative && SourceChoice) || FixedSource;
   if (Added && !Negative)
     return false;
   // MemoryProgram.refutes enumerates every source execution. Bound the
@@ -664,8 +683,28 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
     emitRepeatedReadProof(S, Binding, Kill, Split);
     return true;
   }
-  if (Through)
+  if (FixedSource) {
+    // Discarding the source's free high bits is valid only if the
+    // continuation is independent of them for every possible choice.
+    S << R"(def fixes := beforeSites.map fun i => match i with
+  | .anyext .. => Fix.extend false
+  | _ => Fix.keep
+def fixed := (fixAll beforeSites fixes).get (by decide +kernel)
+def mid : MemoryProgram := ⟨[⟨reads ++ (fixed.map ChoiceInst.det).map MemoryInst.pure, .ret ")"
+      << str(Old, "terminal")
+      << R"(" obs⟩], by decide +kernel, by decide +kernel⟩
+def outs := obs.map fun p => (p.1, p.2, p.2)
+def post : Rel := {kill := 2^)"
+      << Kill << R"( - 1}
+theorem allows : mid.Refines contract beforeP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((MemorySim.sameReads (xs:=reads) (by decide +kernel)).append
+      (MemorySim.pure (J':={}) (ChoicesSim.readResults (D':=post) outs (by decide +kernel))
+        (by decide +kernel))) (by decide +kernel)) (.nil 1))
+)";
+  } else if (Through) {
     emitFixedReadSource(S, Old);
+  }
   if (Negative && TargetChoice && !Added) {
     // The sequential machine consumes a coin for each hoisted read too.
     if (Repeated)
@@ -800,6 +839,13 @@ def observed (p : Program) : List (Option Nat) :=
       S << "],[(beforeRead.place.store," << Address << ",beforeRead.size,1)],"
         << "(List.range beforeRead.size).map (fun i => (beforeRead.place.store,"
         << Address << "+i,255))";
+    } else if (OldBits || NewBits) {
+      unsigned Bit = OldBits ? OldBits - 1 : NewBits;
+      unsigned Bytes = integer(arr(array(Old, "loads")[0])[3]) / 8;
+      S << "],readStores.map (fun k => (k,4096," << Bytes << ",1)),"
+        << "readStores.flatMap (fun k => (List.range " << Bytes
+        << ").map (fun i => (k,4096+i,if i = " << Bit / 8 << " then "
+        << (1u << (Bit % 8)) << " else 0)))";
     } else {
       S << "],readStores.map (fun k => (k,4096,256,1)),"
            "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
@@ -863,8 +909,10 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
       << "def outs := obs.map fun p => (p.1, p.2, p.2)\n"
       << "theorem verified : ChoicesSim {} "
       << (SourceChoice ? "beforeSites" : "(before.map ChoiceInst.det)")
-      << " afterSites post := ChoicesSim.readResults outs (by decide "
-         "+kernel)\n";
+      << " afterSites post := ";
+    if (OldBits && !SourceChoice)
+      S << "ChoicesSim.guardedReads (by decide +kernel) <| ";
+    S << "ChoicesSim.readResults outs (by decide +kernel)\n";
   } else {
     emitBodySimulation(S, Binding, Kill);
     if (SourceChoice)

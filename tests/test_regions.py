@@ -619,20 +619,24 @@ class NativeBatch(unittest.TestCase):
             evidence.write_text(json.dumps(changed))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
-    def test_padded_signed_loads(self):
+    def test_padded_loads(self):
         def load(bits, promoted=False, opcode="G_SEXTLOAD"):
             width = (bits + 7) // 8 * 8 if promoted else bits
             op = "G_LOAD" if promoted else opcode
             body = ["%0:_(p1) = COPY $vgpr0_vgpr1",
                     f"%1:_(i32) = {op} %0(p1) :: (load (s{width}), addrspace 1)"]
             if promoted:
-                body.append(f"%2:_(i32) = G_SEXT_INREG %1, {bits}")
+                check = "G_SEXT_INREG" if opcode == "G_SEXTLOAD" else "G_ASSERT_ZEXT"
+                body.append(f"%2:_(i32) = {check} %1, {bits}")
             return body + ["$vgpr2 = COPY " + ("%2" if promoted else "%1") + "(i32)"]
 
         widths = (1, 7, 30, 31)
         pairs = {f"s{bits}": (load(bits), load(bits, True)) for bits in widths}
         pairs["wrong_sign"] = load(7), load(8)
-        pairs["padding_unknown"] = load(7, opcode="G_ZEXTLOAD"), load(8, opcode="G_ZEXTLOAD")
+        pairs["padded_zero"] = load(7, opcode="G_ZEXTLOAD"), load(8, opcode="G_ZEXTLOAD")
+        pairs["padded_plain"] = load(7, opcode="G_LOAD"), load(7, opcode="G_ZEXTLOAD")
+        for bits in (7, 30):
+            pairs[f"assert{bits}"] = load(bits, opcode="G_ZEXTLOAD"), load(bits, True, "G_ZEXTLOAD")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "out"
@@ -646,20 +650,38 @@ class NativeBatch(unittest.TestCase):
             for bits in widths:
                 row = rows[f"s{bits}"]
                 self.assertEqual(row["forwardStatus"], "PROVED", row)
-                self.assertEqual(row["reverse"]["status"], "PROVED", row)
+                reverse = row["reverse"]
+                self.assertEqual(reverse["status"], "REFUTED", row)
+                self.assertEqual(reverse["witness"][1], [[0], [None]])
+                cells = reverse["witness"][0][1][1]
+                self.assertEqual(cells[-1], [0, [4096 + bits // 8, 1 << (bits % 8)]])
                 self.assertEqual(row["scope"], "Function")
                 binding = json.loads((out / f"binding-{row['index']}.json").read_bytes())
                 src, dst = binding["effects"]
                 self.assertEqual(src["loads"], dst["loads"])
-                self.assertEqual(src["loads"][0][3], 8 if bits < 8 else 32)
-                self.assertEqual(src["insts"][1][1:4], [bits, 1, "G_TRUNC"])
+                storage = 8 if bits < 8 else 32
+                self.assertEqual(src["loads"][0][3], storage)
+                self.assertEqual(src["insts"][1][1:4], [storage, 1, f"G_ASSERT_ZEXT:{bits}"])
+                self.assertEqual(src["insts"][2][1:4], [bits, 2, "G_TRUNC"])
+                self.assertEqual(binding["dag"]["nodes"][2][0], "require")
             bad = rows["wrong_sign"]
             self.assertEqual(bad["forwardStatus"], "REFUTED", bad)
-            self.assertEqual(bad["witness"][1], [[0], [4294967168]])
-            self.assertEqual(rows["padding_unknown"]["status"], "UNSUPPORTED")
+            self.assertEqual(bad["witness"][1], [[4294967232], [64]])
+            for name, values in (("padded_zero", [[128], [None]]), ("padded_plain", [[64], [192]])):
+                self.assertEqual(rows[name]["forwardStatus"], "PROVED", rows[name])
+                self.assertEqual(rows[name]["reverse"]["witness"][1], values)
+            # A widened byte read can choose a nonzero high bit and poison the assertion.
+            self.assertEqual(rows["assert7"]["forwardStatus"], "REFUTED", rows["assert7"])
+            self.assertEqual(rows["assert7"]["witness"][1], [[64], [None]])
+            self.assertEqual(rows["assert30"]["status"], "PROVED", rows["assert30"])
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            evidence = out / f"binding-{rows['s7']['index']}.json"
+            changed = json.loads(evidence.read_bytes())
+            changed["effects"][0]["insts"][1][3] = "G_ASSERT_ZEXT:6"
+            evidence.write_text(json.dumps(changed))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
     def test_ordered_loads(self):
         ptr = "%0:_(p1) = COPY $vgpr0_vgpr1"

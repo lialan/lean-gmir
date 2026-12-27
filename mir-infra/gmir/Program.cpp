@@ -78,20 +78,20 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
       if (num(Mem, "flags") & MachineMemOperand::MOVolatile)
         Load.push_back("volatile");
       Loads.push_back(std::move(Load));
-      // A full-width load already defined its result in the read prefix.
-      // An explicit extension and an extending load read the same raw slot.
-      if (Type.Width == width.at(Dst)) {
-        reg.emplace(Dst, NextLoad);
-        NextLoad += Type.Count;
-        continue;
-      }
+      unsigned Raw = NextLoad;
+      NextLoad += Type.Count;
       if (LaneBits != Type.Width) {
-        unsigned Tmp = insts.size();
-        insts.push_back(A{i, Type.Width, Tmp, "G_TRUNC",
-                          A{V(A{"read", LaneBits, NextLoad++})}});
-        reg.emplace(Dst, insts.size());
-        insts.push_back(A{i, width.at(Dst), insts.size(), "G_SEXT",
-                          A{V(A{"read", Type.Width, Tmp})}});
+        // Preserve poison from nonzero padding even for an unextended load.
+        unsigned Check = insts.size();
+        insts.push_back(A{i, LaneBits, Check,
+                          "G_ASSERT_ZEXT:" + std::to_string(Type.Width),
+                          A{V(A{"read", LaneBits, Raw})}});
+        Raw = insts.size();
+        insts.push_back(
+            A{i, Type.Width, Raw, "G_TRUNC", A{V(A{"read", LaneBits, Check})}});
+      }
+      if (Type.Width == width.at(Dst)) {
+        reg.emplace(Dst, Raw);
         continue;
       }
       reg.emplace(Dst, insts.size());
@@ -100,7 +100,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
                                                        : "G_ZEXT";
       for (unsigned K = 0; K < Type.Count; ++K)
         insts.push_back(A{i, width.at(Dst), insts.size(), Op,
-                          A{V(A{"read", Type.Width, NextLoad++})}});
+                          A{V(A{"read", Type.Width, Raw + K})}});
       continue;
     }
     if (g.nodes[i].op == "G_STORE") {
