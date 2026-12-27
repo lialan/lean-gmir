@@ -49,6 +49,11 @@ class Removed(unittest.TestCase):
                                          for n in ast.walk(tree)))
 
 
+def byte_effect(space, aw, addr, reg, *, big=False):
+    """One byte has the same significance in either order, but every access declares its layout."""
+    return dict(place=("space", space), aw=aw, addr=addr, w=8, reg=reg, size=1, align=1, big=big)
+
+
 class Symbolic(unittest.TestCase):
     def test_bad_variable_order_has_a_work_limit(self):
         from region_choice import Exhausted
@@ -194,7 +199,7 @@ class Symbolic(unittest.TestCase):
             with self.subTest(op=op), self.assertRaisesRegex(Exhausted, reason):
                 solver.solve(p, p)
         inputs = [(name, 64), ("$vgpr2", 64)]
-        accesses = [("access", dict(kind="load", addr=r, aw=w, align=1, size=1, reg=2, w=8, place=("space", 1)))
+        accesses = [("access", dict(byte_effect(1, w, r, 2), kind="load"))
                     for w, r in Transfer(inputs).entry]
         p = SimpleNamespace(blocks=[(accesses, ("ret", "done", []))])
         world = World(inputs, [], [p])
@@ -233,13 +238,15 @@ class Symbolic(unittest.TestCase):
     def test_constant_store_is_undefined(self):
         from region_memory_search import World
 
-        world = World([], [], [])
-        regs = {(64, 0): world.lit(64, 4), (8, 1): world.lit(8, 0)}
-        effect = dict(place=("space", 4), aw=64, addr=0, w=8, reg=1, size=1, align=1)
-        _, safe, _ = world.access(dict(effect, kind="store"), regs, ())
-        self.assertEqual(safe, 0)
-        _, readable, _ = world.access(dict(effect, kind="load"), regs, ())
-        self.assertIsNotNone(world.model(readable))
+        for big in (False, True):
+            with self.subTest(big=big):
+                world = World([], [], [])
+                regs = {(64, 0): world.lit(64, 4), (8, 1): world.lit(8, 0)}
+                effect = byte_effect(4, 64, 0, 1, big=big)
+                _, safe, _ = world.access(dict(effect, kind="store"), regs, ())
+                self.assertEqual(safe, 0)
+                _, readable, _ = world.access(dict(effect, kind="load"), regs, ())
+                self.assertIsNotNone(world.model(readable))
 
     def test_memory_rejects_an_unplaceable_input(self):
         from region_memory_search import Failure, World
