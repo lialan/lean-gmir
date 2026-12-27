@@ -35,6 +35,8 @@ for f in *.run; do
   esac
 done
 "$fc" known-fpclass-phi.mir <known.on
+"$fc" select-phi.mir <select.on
+"$fc" inst-select-phi.mir -check-prefix=GCN <inst.on
 "$fc" prelegalizercombiner-prop-extends-phi.mir <prop.on
 "$fc" legalize-phi.mir <legal-phi.on
 "$fc" combine-binop-s64-with-s32-mask.mir <mask64.on

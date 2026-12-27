@@ -75,3 +75,5 @@ sample urem AMDGPU/GlobalISel/combine-urem-pow-2.mir amdgpu-prelegalizer-combine
 sample known AMDGPU/GlobalISel/known-fpclass-phi.mir legalizer -mtriple=amdgpu9.00-amd-amdhsa -run-pass=legalizer
 sample legal-phi AArch64/GlobalISel/legalize-phi.mir legalizer -O0 -mtriple=aarch64-unknown-unknown -global-isel-abort=0 -run-pass=legalizer
 sample prop AArch64/GlobalISel/prelegalizercombiner-prop-extends-phi.mir aarch64-prelegalizer-combiner -mtriple aarch64-apple-darwin -debugify-and-strip-all-safe -run-pass=aarch64-prelegalizer-combiner -global-isel -verify-machineinstrs
+sample select AArch64/GlobalISel/select-phi.mir instruction-select -mtriple=aarch64-unknown-unknown -run-pass=instruction-select -global-isel-abort=1
+sample inst AMDGPU/GlobalISel/inst-select-phi.mir instruction-select -mtriple=amdgpu6.00 -run-pass=instruction-select

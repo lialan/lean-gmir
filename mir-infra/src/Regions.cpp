@@ -149,6 +149,47 @@ static bool reversedExits(const Graph &G, const Ids &Left, const Graph &H,
   return true;
 }
 
+// A direct branch may change from a virtual predicate to a read of
+// condition flags during selection. Match the destination and the role
+// of the single read. The target opcode and immediate operands still
+// require a separate interpretation by the consumer.
+static bool matchesSelectedBranch(const Graph &G, unsigned I, const Graph &H,
+                                  unsigned J) {
+  auto IsGeneric = [](const O &MI) {
+    unsigned Code = num(MI, "opcode");
+    return Code == TargetOpcode::G_BRCOND || Code == TargetOpcode::G_BR;
+  };
+  if (!((IsGeneric(G.mi(I)) && H.mi(J).getString("domain") == "target") ||
+        (IsGeneric(H.mi(J)) && G.mi(I).getString("domain") == "target")))
+    return false;
+  auto Destination = [](const Graph &Side, unsigned Index) -> const V * {
+    const auto &N = Side.nodes[Index];
+    const auto &MI = Side.mi(Index);
+    if (N.uncertain || !flag(MI, "branch") || !flag(MI, "terminator") ||
+        flag(MI, "return") || num(MI, "mmoCount") || num(MI, "flags") ||
+        N.inputs.size() > 1 || flag(MI, "barrier") != N.inputs.empty())
+      return nullptr;
+    const V *Target = nullptr;
+    unsigned Reads = 0;
+    for (const auto &Arg : array(MI, "operands")) {
+      const auto &Op = obj(Arg);
+      if (Op.get("def")) {
+        if (flag(Op, "def") || !flag(Op, "readsReg") || flag(Op, "debug") ||
+            num(Op, "sub") || Op.get("tiedTo") || Op.get("noreg"))
+          return nullptr;
+        ++Reads;
+      } else if (Op.get("block") && !Target)
+        Target = Op.get("block");
+      else if (!Op.get("imm"))
+        return nullptr;
+    }
+    return Reads == N.inputs.size() ? Target : nullptr;
+  };
+  const V *Left = Destination(G, I), *Right = Destination(H, J);
+  return Left && Right && *Left == *Right &&
+         G.nodes[I].inputs.size() == H.nodes[J].inputs.size();
+}
+
 Context observationPairs(const Graph &G, const Graph &H) {
   auto Events = [](const Graph &Side) {
     // Branches observe the ordered terminators. Splitting a preceding
@@ -179,7 +220,8 @@ Context observationPairs(const Graph &G, const Graph &H) {
                     [&](unsigned I, unsigned J) {
                       return G.nodes[I].shape == H.nodes[J].shape ||
                              (Terminators && SameBlocks &&
-                              matchesGuard(G, I, H, J));
+                              (matchesGuard(G, I, H, J) ||
+                               matchesSelectedBranch(G, I, H, J)));
                     }))
       continue;
     for (unsigned K = 0; K < Left.size(); ++K) {
@@ -188,6 +230,10 @@ Context observationPairs(const Graph &G, const Graph &H) {
                         ? flag(G.mi(I), "branch") && !G.nodes[I].uncertain &&
                               !H.nodes[J].uncertain
                         : isObservation(G, I) && isObservation(H, J);
+      if (Terminators && SameBlocks && matchesSelectedBranch(G, I, H, J)) {
+        Result.emplace(I, J);
+        continue;
+      }
       if (Anchor && G.nodes[I].inputs.size() == H.nodes[J].inputs.size() &&
           std::equal(
               G.nodes[I].inputs.begin(), G.nodes[I].inputs.end(),
@@ -236,12 +282,12 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
                 ((a.shape == b.shape && !a.uncertain && !b.uncertain) ||
                  (Observations.count(i) && Observations.at(i) == j)),
             "context shape");
-    bool Swapped = false;
-    if (a.shape != b.shape && flag(g.mi(i), "branch")) {
+    bool ChangedBranch = a.shape != b.shape && flag(g.mi(i), "branch");
+    bool Selected = ChangedBranch && a.op != b.op;
+    if (ChangedBranch && !Selected) {
       const auto &Dest = obj(array(g.mi(i), "operands").back());
       const auto &Mate = obj(array(h.mi(j), "operands").back());
-      Swapped = num(Dest, "block") != num(Mate, "block");
-      if (Swapped)
+      if (num(Dest, "block") != num(Mate, "block"))
         ++Reversed[a.bb];
     }
     for (unsigned k = 0; k < a.inputs.size(); k++) {
@@ -252,13 +298,13 @@ Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
         require(num(obj(Left[x.operand + 1]), "block") ==
                     num(obj(Right[y.operand + 1]), "block"),
                 "PHI predecessor");
-      } else {
+      } else if (!Selected) {
         require(x.operand == y.operand && x.location == y.location,
                 "context read");
       }
-      if (auto It = p.pairs.find(x.def); !Swapped && It != p.pairs.end() &&
-                                         It->second == y.def &&
-                                         x.slot == y.slot)
+      if (auto It = p.pairs.find(x.def);
+          !ChangedBranch && It != p.pairs.end() && It->second == y.def &&
+          x.slot == y.slot)
         continue;
       p.ports.push_back({x, y, i, j});
     }
@@ -475,6 +521,13 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
     }
   }
   A obligations;
+  for (auto [I, J] : p.pairs) {
+    if (g.nodes[I].op != h.nodes[J].op && flag(g.mi(I), "branch"))
+      obligations.push_back(
+          O{{"class", "branch-route"},
+            {"old", A{I, g.nodes[I].op, field(g.mi(I), "operands")}},
+            {"new", A{J, h.nodes[J].op, field(h.mi(J), "operands")}}});
+  }
   if (field(g.facts, "blocks") != field(h.facts, "blocks"))
     obligations.push_back("control-or-live-in-contract");
   for (auto &v : placement) {
@@ -511,7 +564,11 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
                   {"port", ports.size()},
                   {"old", Guard(g, q.user, q.old)},
                   {"new", Guard(h, q.mate, q.now)}};
-      if (g.nodes[q.user].shape != h.nodes[q.mate].shape) {
+      if (g.nodes[q.user].op != h.nodes[q.mate].op) {
+        Output["newOperand"] = q.now.operand;
+        Output["newLocation"] = q.now.location;
+        Predicate["relation"] = "same-destination";
+      } else if (g.nodes[q.user].shape != h.nodes[q.mate].shape) {
         unsigned Old =
             num(obj(array(g.mi(q.user), "operands").back()), "block");
         unsigned New =
@@ -525,7 +582,7 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, unsigned budget,
       obligations.push_back(std::move(Predicate));
     }
     ports.push_back(std::move(Output));
-    if (!q.old.location.empty())
+    if (!q.old.location.empty() || !q.now.location.empty())
       gaps.push_back("physical-state");
   }
   Edges edges, JointUses;

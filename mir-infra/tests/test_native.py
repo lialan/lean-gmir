@@ -603,6 +603,71 @@ body: |
         self.assertIn(["old", 3, "unresolved"], a["gaps"])
         self.assertEqual(a["old"]["owner"][5], "debug")
 
+    def test_selected_branches(self):
+        report = self.root / "report"
+        for name, count in (("inst", 8), ("select", 2)):
+            source = REAL / (name + ".run")
+            data = run("mir", "analyze", source)
+            self.assertEqual(data, run("mir", "analyze", source, "--force-collisions"))
+            report.write_bytes(data)
+            run("mir-check", "check", source, report)
+            rows = json.loads(data)["pairs"]
+            self.assertEqual(len(rows), count)
+            for row in rows:
+                a = row["analysis"]
+                port = a["ports"][0]
+                route = a["obligations"][0]
+                self.assertEqual(route["class"], "branch-route")
+                self.assertEqual(route["old"][1], "G_BRCOND")
+                self.assertEqual(port["consumers"], [route["old"][0], route["new"][0]])
+                code, args = route["new"][1:]
+                target = next(arg["block"] for arg in args if "block" in arg)
+                self.assertEqual(target, route["old"][2][1]["block"])
+                guard, = [o for o in a["obligations"] if o["class"] == "branch-guard"]
+                self.assertEqual((guard["port"], guard["relation"]), (0, "same-destination"))
+                if code == "TBNZW":
+                    self.assertEqual(args[1]["imm"], "0")
+                    self.assertEqual(guard["new"], [None, "GPR32", None])
+                    self.assertEqual(port["newLocation"], "")
+                    continue
+                if name == "inst":
+                    self.assertEqual(code, "S_CBRANCH_SCC1")
+                    register, operand, result = "SCC", 1, [6, 0]
+                else:
+                    self.assertEqual((code, args[0]["imm"]), ("Bcc", "8"))
+                    register, operand, result = "NZCV", 2, [1, 1]
+                self.assertIn("physical-state", a["gaps"])
+                self.assertEqual(guard["new"], register)
+                self.assertTrue(args[operand]["implicit"])
+                self.assertEqual(port["new"], result)
+                self.assertEqual((port["newLocation"], port["newOperand"]), (register, operand))
+        for field in ("newLocation", "newOperand", "new", "condition"):
+            doc = json.loads(data)
+            a = doc["pairs"][0]["analysis"]
+            if field == "condition":
+                a["obligations"][0]["new"][2][0]["imm"] = "9"
+            else:
+                a["ports"][0][field] = {"newLocation": "", "newOperand": 0, "new": [1, 0]}[field]
+            report.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
+            failure = self.diagnostic("mir-check", "check", source, report)
+            self.assertEqual(failure["reason"], "region or coverage mismatch")
+
+    def test_unresolved_selected_branch(self):
+        for change in ("destination", "effect", "missing"):
+            frames = list(unpack(REAL / "select.run"))
+            mi = [f["side"]["facts"]["mi"] for f in frames if "side" in f][1]
+            if change == "destination":
+                mi[2]["operands"][1]["block"] = 2
+            elif change == "effect":
+                mi[2]["sideEffects"] = True
+            else:
+                mi[1]["operands"][4]["units"] = []
+            source = self.root / change
+            reseal(source, frames)
+            a = json.loads(run("mir", "analyze", source))["pairs"][0]["analysis"]
+            self.assertNotIn([5, 2], a["context"])
+            self.assertEqual(a["new"]["owner"][2], "gap")
+
     def test_phi_edge_order(self):
         left = (ROOT / "tests/gmir/fixtures/24.0.0git/diamond/before.mir").read_text()
         incoming = "%8(i32), %bb.1, %9(i32), %bb.2"

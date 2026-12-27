@@ -143,6 +143,10 @@ proof boundary.
   both register types when legalization changes a condition. A reversal of
   the explicit G_BRCOND and G_BR targets requires a complementary predicate.
   Its port keeps both destination orders even for an unchanged condition.
+  At instruction selection, a direct branch to the same block records both
+  opcodes and operand lists in a `branch-route` obligation. The guard port
+  carries the selected operand index and register location, including
+  implicit condition flags. A physical read still leaves a state gap.
   These obligations describe what a semantic consumer still needs to establish.
   An unbundled DBG_VALUE with only debug reads, literals and metadata
   has a separate `debug` owner. The opaque event and raw MIR are retained.
