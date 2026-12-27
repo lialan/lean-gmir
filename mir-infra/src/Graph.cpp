@@ -1,0 +1,275 @@
+#include "Graph.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/GraphTraits.h"
+#include "llvm/ADT/IntEqClasses.h"
+#include "llvm/ADT/SCCIterator.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/GenericDomTreeConstruction.h"
+#include "llvm/Support/GenericLoopInfoImpl.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
+#include <cstdlib>
+#include <fstream>
+#include <vector>
+using namespace llvm;
+
+struct CFG;
+struct Block {
+  CFG *Parent = nullptr;
+  unsigned ID = 0;
+  SmallVector<Block *, 2> Next, Prev;
+  CFG *getParent() const { return Parent; }
+};
+struct CFG {
+  std::vector<Block> Storage;
+  SmallVector<Block *, 8> Nodes;
+  Block &front() { return *Nodes.front(); }
+};
+namespace llvm {
+template <> struct GraphTraits<Block *> {
+  using NodeRef = Block *;
+  using ChildIteratorType = Block **;
+  static unsigned getNumber(NodeRef B) { return B->ID; }
+  static NodeRef getEntryNode(NodeRef B) { return B; }
+  static ChildIteratorType child_begin(NodeRef B) { return B->Next.begin(); }
+  static ChildIteratorType child_end(NodeRef B) { return B->Next.end(); }
+};
+template <> struct GraphTraits<const Block *> {
+  using NodeRef = const Block *;
+  static unsigned getNumber(NodeRef B) { return B->ID; }
+};
+template <> struct GraphTraits<Inverse<Block *>> : GraphTraits<Block *> {
+  static ChildIteratorType child_begin(NodeRef B) { return B->Prev.begin(); }
+  static ChildIteratorType child_end(NodeRef B) { return B->Prev.end(); }
+};
+template <> struct GraphTraits<CFG *> : GraphTraits<Block *> {
+  using nodes_iterator = Block **;
+  static nodes_iterator nodes_begin(CFG *F) { return F->Nodes.begin(); }
+  static nodes_iterator nodes_end(CFG *F) { return F->Nodes.end(); }
+  static NodeRef getEntryNode(CFG *F) { return &F->front(); }
+  static unsigned size(CFG *F) { return F->Nodes.size(); }
+  static unsigned getMaxNumber(CFG *F) { return size(F); }
+  static unsigned getNumberEpoch(CFG *) { return 0; }
+};
+} // namespace llvm
+namespace mir {
+struct NaturalLoop : LoopBase<Block, NaturalLoop> {
+  NaturalLoop() = default;
+};
+Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
+  CFG G;
+  auto &blocks = array(facts, "blocks"), &rows = array(facts, "mi");
+  require(!blocks.empty() && blocks.size() <= 1000000 && rows.size() <= 1000000,
+          "graph budget");
+  G.Storage.resize(blocks.size());
+  DenseMap<unsigned, Block *> index;
+  for (unsigned i = 0; i < blocks.size(); ++i) {
+    auto *b = &G.Storage[i];
+    b->Parent = &G;
+    b->ID = i;
+    require(index.try_emplace(num(obj(blocks[i]), "bb"), b).second,
+            "duplicate block");
+    G.Nodes.push_back(b);
+  }
+  auto block = [&](unsigned bb) {
+    auto *b = index.lookup(bb);
+    require(b, "missing block");
+    return b;
+  };
+  unsigned edges = 0, loops = 0, cycles = 0;
+  for (auto &x : blocks) {
+    auto &o = obj(x);
+    auto *b = block(num(o, "bb"));
+    for (auto &y : array(o, "succ")) {
+      auto *d = block(integer(y));
+      b->Next.push_back(d);
+      d->Prev.push_back(b);
+      ++edges;
+    }
+  }
+  for (auto &x : blocks) {
+    auto &o = obj(x);
+    auto *b = block(num(o, "bb"));
+    std::multiset<Block *> preds(b->Prev.begin(), b->Prev.end());
+    for (auto &y : array(o, "pred")) {
+      auto it = preds.find(block(integer(y)));
+      require(it != preds.end(), "unexpected predecessor");
+      preds.erase(it);
+    }
+    require(preds.empty(), "missing predecessor");
+  }
+  if (blocks.empty()) {
+    require(rows.empty(), "no blocks");
+    gaps.push_back("empty-cfg");
+    return;
+  }
+  DomTreeBase<Block> DT;
+  DT.recalculate(G);
+  PostDomTreeBase<Block> PDT;
+  PDT.recalculate(G);
+  LoopInfoBase<Block, NaturalLoop> LI;
+  LI.analyze(DT);
+  BitVector seen(blocks.size());
+  for (auto it = scc_begin(&G); !it.isAtEnd(); ++it) {
+    cycles += it.hasCycle();
+    for (auto *b : *it)
+      seen.set(b->ID);
+  }
+  for (auto *b : G.Nodes) {
+    loops += LI.isLoopHeader(b);
+    require((DT.getNode(b) != nullptr) == seen.test(b->ID) && PDT.getNode(b),
+            "CFG reachability");
+  }
+  cfg = O{{"blocks", blocks.size()},
+          {"edges", edges},
+          {"loops", loops},
+          {"cyclicSCCs", cycles},
+          {"reachable", seen.count()}};
+  bool ssa = flag(facts, "ssa");
+  if (!ssa)
+    gaps.push_back("non-ssa");
+  using Site = std::pair<unsigned, unsigned>;
+  std::map<unsigned, std::vector<Site>> defs, uses;
+  std::map<unsigned, V> attrs;
+  for (auto &v : array(facts, "vregs")) {
+    auto &o = obj(v);
+    require(attrs
+                .emplace(num(o, "vreg"), A{field(o, "llt"), field(o, "class"),
+                                           field(o, "bank")})
+                .second,
+            "duplicate register");
+  }
+  nodes.resize(rows.size());
+  std::map<unsigned, unsigned> position;
+  for (unsigned i = 0; i < rows.size(); ++i) {
+    auto &m = mi(i);
+    auto &n = nodes[i];
+    n.bb = num(m, "bb");
+    n.pos = num(m, "pos");
+    block(n.bb);
+    require(i == num(m, "i") && n.pos == position[n.bb]++, "MI position");
+    n.op = str(m, "mnemonic");
+    n.constant = n.op == "G_CONSTANT";
+    n.phi = flag(m, "phi");
+    n.event = flag(m, "load") || flag(m, "store") || flag(m, "sideEffects") ||
+              flag(m, "call");
+    n.uncertain = n.event || flag(m, "bundlePred") || flag(m, "bundleSucc") ||
+                  flag(m, "debug");
+    O shape = m;
+    for (auto k : {"bb", "pos", "i"})
+      shape.erase(k);
+    require(shape.getArray("operands"), "operand list");
+    auto &ops = *shape.getArray("operands");
+    unsigned ordinal = 0;
+    for (unsigned k = 0; k < ops.size(); ++k) {
+      require(ops[k].getAsObject(), "operand object");
+      auto &o = *ops[k].getAsObject();
+      require(k == num(o, "operand"), "operand position");
+      if (o.get("detail") || o.get("preserved") || o.get("liveOut"))
+        n.uncertain = true;
+      if (!o.get("def"))
+        continue;
+      if (flag(o, "def"))
+        require(num(o, "defOrdinal") == ordinal++, "definition ordinal");
+      if (flag(o, "undef") || flag(o, "internal") || flag(o, "earlyClobber"))
+        n.uncertain = true;
+      if (o.get("vreg")) {
+        unsigned r = num(o, "vreg");
+        require(attrs.count(r), "unknown vreg");
+        o.erase("vreg");
+        o["attrs"] = attrs.at(r);
+        if (flag(o, "def")) {
+          defs[r].emplace_back(i, k);
+          n.defs.push_back(r);
+        } else if (!flag(o, "debug"))
+          uses[r].emplace_back(i, k);
+      }
+    }
+    n.shape = bytes(V(std::move(shape)));
+  }
+  auto sites = [](const A &a) {
+    std::vector<Site> s;
+    for (auto &v : a) {
+      auto &x = arr(v);
+      require(x.size() == 2, "register index");
+      s.emplace_back(integer(x[0]), integer(x[1]));
+    }
+    std::sort(s.begin(), s.end());
+    return s;
+  };
+  for (auto &v : array(facts, "vregs")) {
+    auto &o = obj(v);
+    auto r = num(o, "vreg");
+    require(sites(array(o, "defs")) == defs[r] &&
+                sites(array(o, "usesNoDbg")) == uses[r],
+            "MRI index mismatch");
+    if (ssa)
+      require(defs[r].size() <= 1, "multiple definitions in SSA");
+    if (defs[r].size() == 1)
+      require(num(o, "uniqueMI") == defs[r][0].first, "MRI unique def");
+  }
+  std::map<unsigned, std::map<unsigned, Read>> state;
+  unsigned reads = 0, phis = 0;
+  for (unsigned i = 0; i < nodes.size(); ++i) {
+    auto &n = nodes[i];
+    auto &ops = array(mi(i), "operands");
+    auto &st = state[n.bb];
+    Block *use = block(n.bb);
+    for (unsigned j = 0; j < ops.size(); j++) {
+      auto &o = obj(ops[j]);
+      if (!o.get("def") || flag(o, "debug") || !flag(o, "readsReg"))
+        continue;
+      if (o.get("phys")) {
+        // Local unit reaching writes are diagnostic, not a proof of bit
+        // coverage.
+        std::set<Site> seenWrites;
+        for (auto &u : array(o, "units")) {
+          auto p = st.find(integer(u));
+          if (p != st.end() &&
+              seenWrites.insert({p->second.def, p->second.slot}).second) {
+            n.inputs.push_back(
+                {j, p->second.def, p->second.slot, str(o, "phys")});
+          }
+        }
+        continue;
+      }
+      if (!ssa || !o.get("vreg"))
+        continue;
+      auto &loc = defs[num(o, "vreg")];
+      if (loc.size() != 1 || flag(o, "def")) {
+        n.uncertain = true;
+        gaps.push_back("unresolved-use");
+        continue;
+      }
+      auto [d, k] = loc[0];
+      auto *src = block(nodes[d].bb), *at = use;
+      if (n.phi) {
+        require(j + 1 < ops.size(), "PHI slot");
+        at = block(num(obj(ops[j + 1]), "block"));
+        require(is_contained(at->Next, use), "PHI edge");
+        ++phis;
+      }
+      if (seen.test(at->ID))
+        require(DT.dominates(src, at) &&
+                    (src != at || n.phi || nodes[d].pos < n.pos),
+                "dominance");
+      n.inputs.push_back(
+          {j, d, num(obj(array(mi(d), "operands")[k]), "defOrdinal"), ""});
+      ++reads;
+    }
+    for (auto &x : ops) {
+      auto &o = obj(x);
+      if (o.get("preserved"))
+        st.clear();
+      if (o.get("phys") && flag(o, "def"))
+        for (auto &u : array(o, "units"))
+          st[integer(u)] = {0, i, num(o, "defOrdinal"), str(o, "phys")};
+    }
+    if (n.uncertain)
+      gaps.push_back(O{{"node", i}, {"kind", n.event ? "effect" : "opaque"}});
+  }
+  cfg["virtualReads"] = reads;
+  cfg["phiReads"] = phis;
+}
+} // namespace mir

@@ -1,0 +1,220 @@
+#include "Infra.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Endian.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SHA256.h"
+#include <cstdlib>
+namespace mir {
+void require(bool ok, const Twine &what) {
+  if (!ok) {
+    errs() << "mir: " << what << "\n";
+    std::exit(2);
+  }
+}
+std::string sha(StringRef b) {
+  SHA256 h;
+  h.update(b);
+  return toHex(h.final(), true);
+}
+std::string bytes(const V &v) {
+  std::string s;
+  raw_string_ostream out(s);
+  out << v;
+  return s;
+}
+std::string readFile(StringRef path) {
+  auto b = MemoryBuffer::getFile(path);
+  require(bool(b), Twine("cannot open ") + path);
+  require((*b)->getBufferSize() <= 512 * 1024 * 1024, "file too large");
+  return (*b)->getBuffer().str();
+}
+V parse(StringRef data) {
+  int depth = 0;
+  bool q = false, escape = false;
+  for (char c : data) {
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (q && c == '\\') {
+      escape = true;
+      continue;
+    }
+    if (c == '"')
+      q = !q;
+    if (q)
+      continue;
+    if (c == '{' || c == '[')
+      require(++depth <= 96, "nesting");
+    if (c == '}' || c == ']')
+      require(--depth >= 0, "nesting");
+  }
+  require(!depth && !q, "truncated record");
+  auto val = json::parse(data);
+  if (!val) {
+    errs() << toString(val.takeError()) << "\n";
+    std::exit(2);
+  }
+  // Capture and derived files have one canonical spelling. This rejects
+  // duplicate keys, alternate integer encodings and reordered documents.
+  require(bytes(*val) == data, "noncanonical record");
+  return std::move(*val);
+}
+const O &obj(const V &v) {
+  require(v.getAsObject(), "object");
+  return *v.getAsObject();
+}
+const A &arr(const V &v) {
+  require(v.getAsArray(), "array");
+  return *v.getAsArray();
+}
+const V &field(const O &o, StringRef k) {
+  auto *p = o.get(k);
+  require(p, Twine("missing ") + k);
+  return *p;
+}
+const O &object(const O &o, StringRef k) { return obj(field(o, k)); }
+const A &array(const O &o, StringRef k) { return arr(field(o, k)); }
+std::string str(const O &o, StringRef k) {
+  auto p = o.getString(k);
+  require(bool(p), k);
+  return p->str();
+}
+unsigned integer(const V &v) {
+  auto n = v.getAsInteger();
+  require(n && *n >= 0 && uint64_t(*n) <= UINT32_MAX, "expected u32");
+  return *n;
+}
+unsigned num(const O &o, StringRef k) { return integer(field(o, k)); }
+bool flag(const O &o, StringRef k) {
+  auto p = o.getBoolean(k);
+  require(bool(p), k);
+  return *p;
+}
+static V side(const O &o) {
+  const auto &v = field(o, "side");
+  const O &s = obj(v);
+  require(str(s, "format") == "Side/v1" &&
+              str(object(s, "facts"), "format") == "MachineSnapshot/v1",
+          "snapshot version");
+  require(!str(s, "module").empty() && !str(s, "mir").empty(), "raw material");
+  return v;
+}
+Run decode(StringRef file) {
+  auto data = readFile(file);
+  StringRef rest(data);
+  Run r;
+  r.digest = sha(data);
+  std::vector<V> stack;
+  std::map<std::string, unsigned> counts;
+  unsigned seq = 0;
+  bool end = false;
+  SmallVector<StringRef> passes;
+  std::string spec;
+  while (!rest.empty()) {
+    require(!end && rest.size() >= 4, "trailing bytes");
+    auto offset = data.size() - rest.size();
+    unsigned n = support::endian::read32be(rest.data());
+    rest = rest.drop_front(4);
+    require(n && n <= 64 * 1024 * 1024 && rest.size() >= n, "frame length");
+    auto val = parse(rest.take_front(n));
+    rest = rest.drop_front(n);
+    const auto &o = obj(val);
+    require(num(o, "seq") == ++seq, "sequence");
+    auto phase = str(o, "phase");
+    if (seq == 1) {
+      require(phase == "begin" && str(o, "format") == "NativeRun/v1", "header");
+      r.header = o;
+      spec = str(o, "passes");
+      StringRef(spec).split(passes, ',');
+      require(!spec.empty() && !array(o, "argv").empty(), "request");
+      for (auto k : {"compiler", "adapter", "inputHash"})
+        require(str(o, k).size() == 64, "identity");
+      require(str(o, "pin").size() == 40, "pin");
+      continue;
+    }
+    if (phase == "end") {
+      require(stack.empty() && num(o, "frames") == seq - 1 &&
+                  str(o, "digest") == sha(StringRef(data).take_front(offset)),
+              "trailer mismatch");
+      end = true;
+      continue;
+    }
+    auto pm = str(o, "pm"), fn = str(o, "fn"), id = str(o, "id"),
+         canon = str(o, "canon");
+    unsigned inv = num(o, "invocation"), occ = num(o, "occurrence"),
+             parent = num(o, "parent");
+    if (phase == "import") {
+      require(pm == "file" && spec == "@import" && inv == seq && !parent &&
+                  !occ && !id.size() && stack.empty(),
+              "import identity");
+      side(o);
+      r.imports.push_back(std::move(val));
+      continue;
+    }
+    require(pm == "legacy" || pm == "new", "pass manager");
+    bool take = !fn.empty() &&
+                ((id != "" && is_contained(passes, StringRef(id))) ||
+                 (canon != "" && is_contained(passes, StringRef(canon))));
+    require(bool(o.get("side")) ==
+                (take && (phase == "enter" || phase == "exit")),
+            "missing or extra side");
+    if (phase == "enter" || phase == "skip") {
+      require(inv == seq && parent == (stack.empty() ? 0
+                                                     : num(obj(stack.back()),
+                                                           "invocation")),
+              "nesting");
+      if (phase == "skip") {
+        require(!occ, "skip occurrence");
+        r.skips.push_back(std::move(val));
+        continue;
+      }
+      auto key = bytes(A{pm, num(o, "number"), fn, id});
+      require(occ == counts[key]++, "occurrence");
+      if (take)
+        side(o);
+      stack.push_back(std::move(val));
+      continue;
+    }
+    require((phase == "exit" || phase == "invalidated") && !stack.empty(),
+            "unexpected close");
+    auto &a = obj(stack.back());
+    for (auto k : {"pm", "fn", "number", "id", "canon", "invocation", "parent",
+                   "occurrence"})
+      require(field(a, k) == field(o, k), Twine("pair mismatch: ") + k);
+    if (phase == "invalidated")
+      r.skips.push_back(val);
+    else if (take) {
+      O identity = a;
+      identity.erase("side");
+      identity.erase("phase");
+      identity["exit"] = seq;
+      r.pairs.push_back({std::move(identity), side(a), side(o)});
+    }
+    stack.pop_back();
+  }
+  require(end, "missing end");
+  return r;
+}
+Run supplied(StringRef left, StringRef right) {
+  Run a = decode(left), b = decode(right), r;
+  require(!a.imports.empty() && !b.imports.empty(), "missing imported sides");
+  r.digest = sha(a.digest + b.digest);
+  r.header =
+      O{{"format", "ImportedPair/v1"}, {"left", a.digest}, {"right", b.digest}};
+  std::map<std::string, const V *> after;
+  for (auto &v : b.imports)
+    require(after.emplace(str(obj(v), "fn"), &v).second,
+            "duplicate new function");
+  for (auto &v : a.imports) {
+    auto name = str(obj(v), "fn");
+    auto it = after.find(name);
+    require(it != after.end(), "unpaired function " + name);
+    r.pairs.push_back({O{{"fn", name}, {"pm", "file"}}, side(obj(v)),
+                       side(obj(*it->second))});
+    after.erase(it);
+  }
+  require(after.empty(), "unexpected new function");
+  return r;
+}
+} // namespace mir

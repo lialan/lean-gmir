@@ -1,0 +1,181 @@
+#include "Driver.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/Program.h"
+#include <fstream>
+namespace mir {
+void save(fs::path p, StringRef text) {
+  require(!fs::exists(p), "refuse overwrite");
+  std::ofstream out(p, std::ios::binary);
+  out.write(text.data(), text.size());
+  out.close();
+  require(out.good(), "write error");
+}
+int execute(Strings args, fs::path output, fs::path input, unsigned timeout) {
+  auto prog = sys::findProgramByName(args.front());
+  require(bool(prog), "executable not found: " + args.front());
+  SmallVector<StringRef> argv;
+  for (auto &arg : args)
+    argv.push_back(arg);
+  std::optional<StringRef> io[3] = {input.native(), output.native(),
+                                    std::nullopt};
+  std::string err;
+  int rc = sys::ExecuteAndWait(*prog, argv, std::nullopt, io, timeout, 0, &err);
+  require(rc >= 0, "subprocess failed: " + err);
+  return rc;
+}
+static std::string firstRun(StringRef text) {
+  std::string cmd;
+  while (!text.empty()) {
+    auto [line, next] = text.split('\n');
+    text = next;
+    line = line.trim();
+    if (!(line.consume_front(";") || line.consume_front("#")))
+      continue;
+    line = line.trim();
+    if (!line.consume_front("RUN:"))
+      continue;
+    line = line.trim();
+    if (cmd.empty() && !line.starts_with("llc "))
+      continue;
+    bool more = line.consume_back("\\");
+    cmd += " " + line.str();
+    if (!more)
+      return StringRef(cmd).trim().str();
+  }
+  return "";
+}
+// No shell expansion, file-producing switches, response files, plugins or
+// arguments supplied by an evidence package outside this restricted grammar.
+static bool word(StringRef s) {
+  return !s.empty() && s.size() <= 512 && llvm::all_of(s, [](char c) {
+    return isAlnum(c) || StringRef("+-_=.,").contains(c);
+  });
+}
+static Strings arguments(StringRef cmd, StringRef pass, bool file) {
+  SmallVector<StringRef> parts;
+  cmd.split('|').first.trim().split(parts, ' ', -1, false);
+  require(!parts.empty() && parts.front() == "llc" && parts.size() < 64,
+          "expected llc RUN or --run");
+  Strings args;
+  bool run = false;
+  for (unsigned i = 1; i < parts.size(); ++i) {
+    StringRef s = parts[i];
+    if (s == "%s" || s == "<")
+      continue;
+    if (s == "-o") {
+      require(++i < parts.size() && parts[i] == "-", "only -o - supported");
+      continue;
+    }
+    if (s.consume_front("--"))
+      s = parts[i].drop_front();
+    require(word(s), "illegal token");
+    auto [k, value] = s.split('=');
+    if (k == "-passes" || k == "-run-pass") {
+      require(file && !run && value == pass,
+              "single matching machine pass required");
+      run = true;
+    } else {
+      static const std::set<std::string> allowed = {
+          "-mtriple",
+          "-mcpu",
+          "-mattr",
+          "-enable-new-pm",
+          "-global-isel",
+          "-global-isel-abort",
+          "-verify-machineinstrs",
+          "-O0",
+          "-O1",
+          "-O2",
+          "-O3",
+          "-stop-after",
+          "-stop-before",
+          "-aarch64-stress-ccmp",
+          "-aarch64-enable-sink-fold",
+          "-hoist-const-stores",
+          "-sink-insts-to-avoid-spills"};
+      require(allowed.count(k.str()), "unsupported RUN option " + k);
+    }
+    args.push_back(s.str());
+  }
+  if (file && !run)
+    args.push_back("-run-pass=" + pass.str());
+  return args;
+}
+V request(const Options &o) {
+  bool diff = o.command == "diff";
+  bool file = diff || o.source.extension() == ".mir";
+  auto cmd = diff            ? "llc %s"
+             : o.run.empty() ? firstRun(readFile(o.source.native()))
+                             : o.run;
+  std::string pass = diff ? "@import" : o.pass;
+  if (file && pass.empty()) {
+    for (StringRef key : {"-run-pass=", "-passes="}) {
+      auto val = StringRef(cmd).split(key).second.split(' ').first;
+      if (!val.empty())
+        pass = val.str();
+    }
+  }
+  require(diff || word(pass), "--pass required");
+  return O{{"format", "CaptureRequest/v1"},
+           {"mode", o.command},
+           {"file", file},
+           {"run", cmd},
+           {"pass", pass},
+           {"diffOnly", o.diffOnly}};
+}
+Run capture(const Options &o, const O &req) {
+  auto mode = str(req, "mode"), pass = str(req, "pass");
+  bool diff = mode == "diff", file = flag(req, "file");
+  require(str(req, "format") == "CaptureRequest/v1" && req.size() == 6 &&
+              (diff ? (file && pass == "@import" && str(req, "run") == "llc %s")
+                    : mode == "pass" && word(pass)),
+          "invalid request");
+  auto flags = arguments(str(req, "run"), diff ? "none" : pass, file);
+  for (unsigned i = 0; i < (diff ? 2 : 1); i++) {
+    auto input = i ? "right.mir" : file ? "input.mir" : "input.ll";
+    auto name = i ? "right.run" : "input.run";
+    auto data = readFile(
+        (o.replay ? o.out / input : (i ? o.other : o.source)).native());
+    save(o.tmp / input, data);
+    Strings args = {(o.bin / "mir-llc").string()};
+    args.insert(args.end(), flags.begin(), flags.end());
+    args.insert(args.end(), {input, "-o", "-"});
+    auto cwd = fs::current_path();
+    fs::current_path(o.tmp);
+    require(!setenv("MIR_CAPTURE", name, 1) &&
+                !setenv("MIR_PASSES", pass.c_str(), 1),
+            "capture environment");
+    int status = execute(args, {});
+    unsetenv("MIR_CAPTURE");
+    unsetenv("MIR_PASSES");
+    fs::current_path(cwd);
+    require(!status, "llc failed");
+    auto frozen = decode((o.tmp / name).native());
+    require(str(frozen.header, "inputHash") == sha(data) &&
+                str(frozen.header, "passes") == pass,
+            "source binding");
+    if (o.replay) {
+      auto saved = decode((o.out / name).native());
+      frozen.header.erase("cwd");
+      saved.header.erase("cwd");
+      require(frozen.header == saved.header && frozen.skips == saved.skips &&
+                  frozen.imports == saved.imports &&
+                  frozen.pairs.size() == saved.pairs.size(),
+              "capture replay mismatch");
+      for (unsigned j = 0; j < frozen.pairs.size(); ++j) {
+        auto &a = frozen.pairs[j], &b = saved.pairs[j];
+        require(a.identity == b.identity && a.old == b.old && a.now == b.now,
+                "endpoint replay mismatch");
+      }
+    } else {
+      fs::copy_file(o.tmp / input, o.out / input);
+      fs::copy_file(o.tmp / name, o.out / name);
+    }
+  }
+  auto left = (o.out / "input.run").string();
+  auto result =
+      diff ? supplied(left, (o.out / "right.run").string()) : decode(left);
+  require(!result.pairs.empty(), "no requested invocation");
+  return result;
+}
+} // namespace mir

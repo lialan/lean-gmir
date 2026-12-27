@@ -1,0 +1,204 @@
+#pragma once
+#include "llvm/CodeGen/MachineMemOperand.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterBank.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Target/TargetMachine.h"
+#include <map>
+namespace {
+llvm::json::Object machineFacts(const llvm::MachineFunction &MF) {
+  using namespace llvm;
+  const auto &MRI = MF.getRegInfo();
+  const auto &TRI = *MF.getSubtarget().getRegisterInfo();
+  const auto &TII = *MF.getSubtarget().getInstrInfo();
+  std::map<const MachineInstr *, unsigned> index;
+  std::map<unsigned, Register> virtuals;
+  unsigned i = 0;
+  for (const auto &B : MF)
+    for (const auto &I : B.instrs())
+      index[&I] = i++;
+  json::Array blocks, rows, regs;
+  for (const auto &B : MF) {
+    json::Array succ, pred, live;
+    for (auto *D : B.predecessors())
+      pred.push_back(D->getNumber());
+    for (const auto &V : B.liveins())
+      live.push_back(
+          json::Object{{"reg", TRI.getName(V.PhysReg)},
+                       {"lanes", std::to_string(V.LaneMask.getAsInteger())}});
+    for (auto *D : B.successors())
+      succ.push_back(D->getNumber());
+    blocks.push_back(json::Object{{"bb", B.getNumber()},
+                                  {"pred", std::move(pred)},
+                                  {"succ", std::move(succ)},
+                                  {"live", std::move(live)},
+                                  {"eh", B.isEHPad()}});
+    unsigned k = 0;
+    for (const auto &I : B.instrs()) {
+      unsigned code = I.getOpcode(), defIndex = 0;
+      json::Object mi{
+          {"i", index.at(&I)},
+          {"bb", B.getNumber()},
+          {"pos", k++},
+          {"opcode", code},
+          {"mnemonic", TII.getName(code)},
+          {"domain", isPreISelGenericOpcode(code)   ? "pre-isel-generic"
+                     : isTargetSpecificOpcode(code) ? "target"
+                                                    : "target-independent"},
+          {"flags", I.getFlags()},
+          {"phi", I.isPHI()},
+          {"call", I.isCall()},
+          {"load", I.mayLoad()},
+          {"store", I.mayStore()},
+          {"sideEffects", I.hasUnmodeledSideEffects()},
+          {"terminator", I.isTerminator()},
+          {"mmoCount", I.getNumMemOperands()}};
+      mi["debug"] = I.isDebugInstr();
+      mi["return"] = I.isReturn();
+      mi["branch"] = I.isBranch();
+      mi["barrier"] = I.isBarrier();
+      mi["pseudo"] = I.isPseudo();
+      mi["bundlePred"] = I.isBundledWithPred();
+      mi["bundleSucc"] = I.isBundledWithSucc();
+      mi["descriptorFlags"] = std::to_string(I.getDesc().getFlags());
+      mi["targetBits"] = std::to_string(I.getDesc().TSFlags);
+      json::Array memory;
+      for (const auto *M : I.memoperands()) {
+        auto S = M->getSize();
+        json::Object mem{{"flags", unsigned(M->getFlags())},
+                         {"addressSpace", M->getAddrSpace()},
+                         {"align", std::to_string(M->getAlign().value())},
+                         {"offset", std::to_string(M->getOffset())},
+                         {"sync", unsigned(M->getSyncScopeID())},
+                         {"success", unsigned(M->getSuccessOrdering())},
+                         {"failure", unsigned(M->getFailureOrdering())},
+                         {"precise", S.isPrecise()}};
+        if (S.hasValue()) {
+          mem["bytes"] = std::to_string(S.getValue().getKnownMinValue());
+          mem["scalable"] = S.getValue().isScalable();
+        }
+        mem["object"] = "see-mir";
+        memory.push_back(std::move(mem));
+      }
+      mi["memory"] = std::move(memory);
+      json::Array ops;
+      for (const MachineOperand &O : I.operands()) {
+        unsigned p = O.getOperandNo();
+        json::Object op{{"operand", p}, {"kind", unsigned(O.getType())}};
+        if (O.isReg()) {
+          auto R = O.getReg();
+          op["def"] = O.isDef();
+          op["readsReg"] = O.readsReg();
+          op["implicit"] = O.isImplicit();
+          op["sub"] = O.getSubReg();
+          op["undef"] = O.isUndef();
+          op["internal"] = O.isInternalRead();
+          op["kill"] = O.isKill();
+          op["dead"] = O.isDead();
+          op["debug"] = O.isDebug();
+          op["earlyClobber"] = O.isEarlyClobber();
+          if (O.isDef())
+            op["defOrdinal"] = defIndex++;
+          if (O.isTied())
+            op["tiedTo"] = I.findTiedOperandIdx(p);
+          if (R.isVirtual()) {
+            virtuals[R.id()] = R;
+            op["vreg"] = R.id();
+          } else if (R.isPhysical()) {
+            op["phys"] = TRI.getName(R.asMCReg());
+            json::Array units;
+            for (auto u : TRI.regunits(R.asMCReg()))
+              units.push_back(unsigned(u));
+            op["units"] = std::move(units);
+          } else
+            op["noreg"] = true;
+        } else {
+          op["targetFlags"] = O.getTargetFlags();
+          if (O.isMBB())
+            op["block"] = O.getMBB()->getNumber();
+          else if (O.isImm())
+            op["imm"] = std::to_string(O.getImm());
+          else if (O.isCImm() || O.isFPImm()) {
+            auto Bits = O.isCImm()
+                            ? O.getCImm()->getValue()
+                            : O.getFPImm()->getValueAPF().bitcastToAPInt();
+            SmallString<32> Text;
+            Bits.toString(Text, 16, false);
+            op["width"] = Bits.getBitWidth();
+            op["bits"] = Text.str().lower();
+          } else if (O.isRegMask() || O.isRegLiveOut()) {
+            auto *P = O.isRegMask() ? O.getRegMask() : O.getRegLiveOut();
+            json::Array Words;
+            op["regCount"] = TRI.getNumRegs();
+            for (unsigned K = 0;
+                 K < MachineOperand::getRegMaskSize(TRI.getNumRegs()); ++K)
+              Words.push_back(int64_t(P[K]));
+            op[O.isRegMask() ? "preserved" : "liveOut"] = std::move(Words);
+          } else if (O.isFI())
+            op["frameIndex"] = O.getIndex();
+          else
+            op["detail"] = "see-mir";
+        }
+        ops.push_back(std::move(op));
+      }
+      mi["operands"] = std::move(ops);
+      rows.push_back(std::move(mi));
+    }
+  }
+  auto site = [&](const MachineOperand &O) {
+    return json::Array{index.at(O.getParent()), O.getOperandNo()};
+  };
+  for (const auto &kv : virtuals) {
+    Register R = kv.second;
+    json::Object v{{"vreg", R.id()}};
+    const auto *RC = MRI.getRegClassOrNull(R);
+    const auto *RB = MRI.getRegBankOrNull(R);
+    if (RC)
+      v["class"] = TRI.getRegClassName(RC);
+    else
+      v["class"] = nullptr;
+    if (RB)
+      v["bank"] = RB->getName();
+    else
+      v["bank"] = nullptr;
+    auto T = MRI.getType(R);
+    if (T.isValid()) {
+      std::string S;
+      raw_string_ostream OS(S);
+      T.print(OS);
+      v["llt"] = S;
+    } else
+      v["llt"] = nullptr;
+    json::Array defs, uses;
+    for (const auto &O : MRI.def_operands(R))
+      defs.push_back(site(O));
+    for (const auto &O : MRI.use_nodbg_operands(R))
+      uses.push_back(site(O));
+    if (auto *D = MRI.getUniqueVRegDef(R))
+      v["uniqueMI"] = index.at(D);
+    else
+      v["uniqueMI"] = nullptr;
+    v["defs"] = std::move(defs);
+    v["usesNoDbg"] = std::move(uses);
+    regs.push_back(std::move(v));
+  }
+  std::string Props;
+  raw_string_ostream OS(Props);
+  MF.getProperties().print(OS);
+  return json::Object{{"format", "MachineSnapshot/v1"},
+                      {"properties", Props},
+                      {"cpu", MF.getSubtarget().getCPU()},
+                      {"features", MF.getSubtarget().getFeatureString()},
+                      {"layout", MF.getDataLayout().getStringRepresentation()},
+                      {"triple", MF.getTarget().getTargetTriple().str()},
+                      {"ssa", MRI.isSSA()},
+                      {"blocks", std::move(blocks)},
+                      {"mi", std::move(rows)},
+                      {"vregs", std::move(regs)}};
+}
+} // namespace

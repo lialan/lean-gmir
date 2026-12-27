@@ -1,0 +1,35 @@
+#pragma once
+#include "Infra.h"
+namespace mir {
+using Ids = std::vector<unsigned>;
+struct Read {
+  unsigned operand, def, slot;
+  std::string location;
+};
+struct Node {
+  unsigned bb = 0, pos = 0;
+  std::string op, shape;
+  std::vector<Read> inputs;
+  Ids defs;
+  bool event = false, constant = false, phi = false, uncertain = false;
+};
+struct Graph {
+  const O &facts;
+  std::vector<Node> nodes;
+  A gaps;
+  O cfg;
+  explicit Graph(const V &side);
+  const O &mi(unsigned i) const { return obj(array(facts, "mi")[i]); }
+};
+using Context = std::map<unsigned, unsigned>;
+struct Port {
+  Read old, now;
+  unsigned user, mate;
+};
+struct Plan {
+  Context pairs;
+  std::vector<Port> ports;
+};
+Plan demands(const Graph &g, const Graph &h, Context pairs);
+V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit);
+} // namespace mir

@@ -1,0 +1,44 @@
+#pragma once
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+namespace mir {
+using namespace llvm;
+using V = json::Value;
+using A = json::Array;
+using O = json::Object;
+void require(bool ok, const Twine &what);
+std::string sha(StringRef bytes);
+std::string bytes(const V &v);
+std::string readFile(StringRef path);
+V parse(StringRef data);
+const O &obj(const V &v);
+const A &arr(const V &v);
+const V &field(const O &o, StringRef key);
+const O &object(const O &o, StringRef key);
+const A &array(const O &o, StringRef key);
+std::string str(const O &o, StringRef key);
+unsigned integer(const V &v);
+unsigned num(const O &o, StringRef key);
+bool flag(const O &o, StringRef key);
+struct Pair {
+  O identity;
+  V old, now;
+};
+struct Run {
+  O header;
+  std::vector<Pair> pairs;
+  A skips, imports;
+  std::string digest;
+};
+Run decode(StringRef file);
+Run supplied(StringRef left, StringRef right);
+V delta(const V &a, const V &b);
+V applyDelta(const V &a, const V &d);
+V analyze(const Pair &p);
+void check(const Pair &p, const O &result);
+} // namespace mir
