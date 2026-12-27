@@ -136,7 +136,16 @@ check_output() {
     echo "unexpected failedISel in $file" >&2
     exit 1
   fi
-  if grep -q '^name:' after.mir; then
+  if test "$file" = AArch64/GlobalISel/fallback-nofastisel ||
+     test "$file" = AArch64/GlobalISel/no-neon-no-fp; then
+    # IRTranslator declines these functions before emitting any instructions.
+    jq -e --rawfile names failedISel '
+      ([.edits[].path] == ($names | split("\n") | map(select(length > 0)) |
+                           sort | map(["functions",.,"failedISel",0]))) and
+      all(.edits[]; .op == "replace" and (.old | endswith(" false\n")) and
+                    (.new | endswith(" true\n")))
+    ' delta.json >/dev/null
+  elif grep -q '^name:' after.mir; then
     if ! jq -e 'any(.edits[]; .path[0]=="functions" and .path[2]=="body")' delta.json >/dev/null; then
       echo "missing machine body edit in $file" >&2
       exit 1
@@ -210,6 +219,19 @@ for triple in aarch64-linux-gnu amdgpu6.00--mesa-mesa3d x86_64-linux-gnu; do
 done
 prefix=
 
+# Some LLVM tests intentionally produce no usable MIR. Verify their
+# diagnostics separately and never count them as reconstructed pairs.
+check_rejection() {
+  input=$tests/$1
+  check_prefix=$2
+  shift 2
+  echo "$input expected llc rejection"
+  status=0
+  "$llvm/out/bin/llc" "$@" "$input" -o /dev/null 2>error || status=$?
+  test "$status" = 1
+  "$llvm/out/bin/FileCheck" "$input" --check-prefix="$check_prefix" <error
+}
+
 if [ "$suite" = --generic ]; then
   find "$tests/Generic" -name '*.ll' | sort >inputs
   while read -r input; do
@@ -219,9 +241,7 @@ if [ "$suite" = --generic ]; then
     case "$name" in
       Generic/GlobalISel/irtranslator-byte-type.ll) continue ;;
       Generic/fast-math-flags.ll)
-        echo "$name expected invalid IR"
-        if "$llvm/out/bin/llc" "$input" -o /dev/null 2>error; then exit 1; fi
-        "$llvm/out/bin/FileCheck" "$input" <error
+        check_rejection "$name" CHECK
         continue ;;
       Generic/cfi-sections.ll) set -- -mtriple=arm-linux -mcpu=cortex-a7 -mattr=v7 ;;
       # Stop at IRTranslator and require the failedISel flag in the output.
@@ -269,7 +289,14 @@ check_pair legalizer RISCV/GlobalISel/phi -mtriple=riscv32
 check_pair legalizer RISCV/GlobalISel/atomic-cmpxchg -mtriple=riscv32
 check_pair legalizer X86/GlobalISel/GV -mtriple=x86_64-linux-gnu -verify-machineinstrs
 check_pair legalizer X86/GlobalISel/add-ext -mtriple=x86_64-unknown-unknown
+expected_failed=empty
+check_pair ir-translator AArch64/GlobalISel/fallback-nofastisel -mtriple=aarch64_be-- -O0
+expected_failed="foo bar"
+check_pair ir-translator AArch64/GlobalISel/no-neon-no-fp -verify-machineinstrs
 finish_batch
 test "$errors" = 0
-test "$count" = 28
-echo "Reconstructed $count LLVM MIR pairs"
+test "$count" = 30
+test "$failed" = 2
+check_rejection AMDGPU/GlobalISel/inline-asm-mismatched-size.ll ERR \
+  -global-isel -mtriple=amdgpu8.03 -filetype=null
+echo "Reconstructed $count LLVM MIR pairs ($failed changed only failedISel)"

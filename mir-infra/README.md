@@ -155,10 +155,15 @@ The script runs up to 25 pairs at a time, reports failures in input order
 and gives both standalone tools an empty executable search path.
 
 ```sh
-sh mir-infra/tests/mir-files.sh             # 28 pairs across six targets
+sh mir-infra/tests/mir-files.sh             # 30 pairs across six targets
 sh mir-infra/tests/mir-files.sh --generic   # all CodeGen/Generic .ll inputs
 sh mir-infra/tests/mir-files.sh --opcodes   # inventory actual body edits
 ```
+
+The default suite includes two AArch64 pairs where only `failedISel`
+changes. It checks the flag edits for all three affected functions and
+verifies the expected register constraint errors in AMDGPU's
+`inline-asm-mismatched-size.ll` separately with FileCheck.
 
 The Generic suite checks 195 output pairs from 193 files, including seven
 module-only pairs and four expected IRTranslator failures with `failedISel`
