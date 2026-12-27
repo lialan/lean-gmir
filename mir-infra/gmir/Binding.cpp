@@ -36,6 +36,7 @@ struct Scalar {
   bool gpu = false, choice = false, memory = false;
   bool FixChoices = false;
   bool Reads = false, FinalStore = false, OneSidedRead = false;
+  bool Mixed = false;
   bool LoadChoice = false, SignWitness = false, RepeatedRead = false;
   bool Wave = false, Group = false, Workitem = false;
   std::string Preload;
@@ -204,7 +205,7 @@ struct Scalar {
     std::map<unsigned, IntegerShape> Shapes;
     std::map<unsigned, StringRef> Banks;
     std::map<unsigned, unsigned> pointers;
-    std::set<unsigned> ScalarBooleans, EntryWords;
+    std::set<unsigned> ScalarBooleans, EntryCopies;
     // The MMO offset describes provenance, not an addition to the address
     // operand. LLVM already accounts for it in getAlign(). Do not infer
     // permissions or disjointness from IR objects. Exclude frame objects.
@@ -245,8 +246,8 @@ struct Scalar {
                           o.getString("bank") == "VGPR"))))
         return fail("requires integer LLT and modeled bank");
       if (Shape.Count > 1) {
-        if (!gpu || Wave || Group || Workitem || (choice && !FixChoices) ||
-            FinalStore || (memory && !Reads))
+        if (!gpu || Wave || Group || Workitem || Mixed ||
+            (choice && !FixChoices) || FinalStore || (memory && !Reads))
           return fail("unsupported vector profile");
         Vector = true;
       }
@@ -289,6 +290,7 @@ struct Scalar {
     std::map<unsigned, std::string> ScalarInputs;
     std::set<unsigned> Broadcast, Constants;
     unsigned Loaded = 0;
+    bool SawStore = false;
     if (g.nodes.size() > 16384 || g.nodes.size() < 2)
       return fail("size");
     for (unsigned i = 0; i < g.nodes.size(); i++) {
@@ -423,7 +425,7 @@ struct Scalar {
                               : Type.Width >= Result.Width) ||
             num(Mem, "addressSpace") != pointers.at(Ptr) ||
             (num(Mem, "flags") != MachineMemOperand::MOLoad &&
-             (FinalStore || pointers.at(Ptr) != 1 ||
+             (FinalStore || Mixed || pointers.at(Ptr) != 1 ||
               num(Mem, "flags") != (MachineMemOperand::MOLoad |
                                     MachineMemOperand::MOVolatile))) ||
             num(Mem, "success") || num(Mem, "failure") ||
@@ -436,7 +438,7 @@ struct Scalar {
         if (n.op == "G_LOAD" && Type.Width < Result.Width) {
           // The selected extension is a candidate source witness only. Keep the
           // choice in each program and never project it as a pure rewrite.
-          if (FinalStore)
+          if (FinalStore || Mixed)
             return fail("unresolved load extension");
           LoadChoice = true;
         }
@@ -483,6 +485,10 @@ struct Scalar {
             StringRef(str(m, "align")).getAsInteger(10, align) || !align ||
             (align & (align - 1)))
           return fail("unsupported store");
+        if (Mixed && (SawStore || pointers.at(ptr) == 4 ||
+                      !EntryCopies.count(v) || !EntryCopies.count(ptr)))
+          return fail("requires one store from entry registers");
+        SawStore = true;
         if (FinalStore) {
           results.push_back(values.at(ptr));
           results.push_back(values.at(v));
@@ -769,14 +775,14 @@ struct Scalar {
           if (w != 2 * width[lo] || width[hi] != width[lo] ||
               !values.count(lo) || !values.count(hi))
             return fail("merge shape");
-          if (Reads && (!EntryWords.count(lo) || !EntryWords.count(hi)))
+          if (Reads && (!EntryCopies.count(lo) || !EntryCopies.count(hi)))
             return fail("load address requires two entry words");
           nodes.push_back(A{n.op, A{w}, A{values.at(lo), values.at(hi)}});
         }
       } else if (n.op == "COPY" && a.size() == 2 && x.get("phys")) {
         auto r = str(x, "phys");
-        if (Reads && Count == 1 && w == 32)
-          EntryWords.insert(d);
+        if (Reads && Count == 1)
+          EntryCopies.insert(d);
         A Lanes;
         for (unsigned K = 0; K < Count; ++K) {
           auto Name = Shapes.at(d).location(r, K);
@@ -908,6 +914,8 @@ struct Scalar {
         return fail("different convergent reads");
       Selectors = std::move(ReadsFrom);
     }
+    if (Mixed && !SawStore)
+      return fail("missing corresponding store");
     if (!OneSidedRead && !RepeatedRead && Loaded != LoadedWidths.size())
       return fail("different load count");
     origins.push_back(std::move(source));
@@ -1024,9 +1032,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
   s.FinalStore = gpu && EndsWithStore(old) && EndsWithStore(now);
   if (s.memory && !wave32 && !s.FinalStore)
     return gap("unsupported store profile");
-  if (s.Reads && s.memory && !s.FinalStore)
-    return gap("mixed reads and writes");
-  if (s.Reads && !s.memory) {
+  s.Mixed = s.Reads && s.memory && !s.FinalStore;
+  if (s.Mixed && (!OldLoads || !NewLoads || OldLoads > 2 || NewLoads > 2 ||
+                  (OldLoads == 2 && NewLoads == 2) || AnyExt))
+    return gap("unsupported mixed memory profile");
+  if (s.Reads && !s.FinalStore) {
     s.OneSidedRead = !OldLoads || !NewLoads;
     // Separate programs bind their own raw load registers. Only the
     // ordered effects can establish that both reads use the same bytes.
@@ -1152,7 +1162,8 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
          (x.size() != 1 || left != "VGPR0")) ||
         inputs.size() > 4 || old.nodes.size() > 128 || now.nodes.size() > 128)
       return gap("effect profile");
-    A streams{program(old, s.ports, left), program(now, s.ports, right)};
+    A streams{program(old, s.ports, left, s.Mixed),
+              program(now, s.ports, right, s.Mixed)};
     auto binding = effectBinding(s.choice, streams, inputs, s.inputs, s.origins,
                                  s.nodes, left, s.FixChoices);
     if (!binding.getAsObject())
@@ -1164,7 +1175,11 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
     // Different access requirements need separate memory programs, even
     // when the loaded values have the same width.
     // For a removed read, also check the continuation against the DAG.
-    if (binding.getAsObject()->get("separateReads") && NewLoads) {
+    const auto &Effects = array(obj(binding), "effects");
+    bool SameWidth = s.Mixed && !s.RepeatedRead &&
+                     arr(array(obj(Effects[0]), "loads")[0])[3] ==
+                         arr(array(obj(Effects[1]), "loads")[0])[3];
+    if (binding.getAsObject()->get("separateReads") && NewLoads && !SameWidth) {
       (*binding.getAsObject())["regions"] = A{};
       return binding;
     }
@@ -1187,7 +1202,7 @@ V bindGMIR(const Pair &p, const O &analysis, O &Location) {
           referencedInputs(obj(Dag)).size() > Limit)
         return gap(s.FixChoices ? "choice rule budget" : "memory rule budget");
       (*binding.getAsObject())["dag"] = std::move(Dag);
-      if (s.FinalStore || s.Vector || s.FixChoices || s.LoadChoice ||
+      if (s.FinalStore || s.Mixed || s.Vector || s.FixChoices || s.LoadChoice ||
           s.OneSidedRead) {
         (*binding.getAsObject())["regions"] = A{};
         return binding;

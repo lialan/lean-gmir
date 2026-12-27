@@ -379,10 +379,21 @@ static void emitRepeatedReadProof(raw_ostream &S, const O &Binding,
                                   unsigned Kill, bool Split) {
   const auto &Streams = array(Binding, "effects");
   const auto &Old = obj(Streams[0]), &New = obj(Streams[1]);
-  S << R"(def loaded := ({} : MemRel).loaded beforeRead
+  if (Old.get("store")) {
+    // Retain the first read only if the store preserves its bytes.
+    S << R"(def loaded := ({} : MemRel).loaded beforeRead
+theorem front : MemorySim {} {} [.access beforeRead, .access beforeStore]
+    [.access afterRead, .access afterStore] {} loaded :=
+  (MemorySim.load (eo:=beforeRead) (en:=afterRead) (D':={}) (J':=loaded) (by decide +kernel)).append
+    (MemorySim.store (eo:=beforeStore) (en:=afterStore) (J':=loaded) (by decide +kernel))
+)";
+  } else {
+    S << R"(def loaded := ({} : MemRel).loaded beforeRead
 theorem front : MemorySim {} {} [.access beforeRead] [.access afterRead] {} loaded :=
   MemorySim.load (by decide +kernel)
-def shared : Rel := {kill := 2^extraRead.reg, pairs := [(extraRead.w, )"
+)";
+  }
+  S << R"(def shared : Rel := {kill := 2^extraRead.reg, pairs := [(extraRead.w, )"
     << (Split ? "beforeRead.reg, extraRead.reg"
               : "extraRead.reg, afterRead.reg")
     << ")]}\ntheorem duplicate : MemorySim {} loaded ";
@@ -483,6 +494,17 @@ theorem allows : mid.Refines contract beforeP :=
 )";
 }
 
+static void emitProbes(raw_ostream &S) {
+  S << R"(def byteAt (p : MemoryProgram) (k : Nat × Nat) : Option Nat :=
+  match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
+  | .done o => match o.mem.bytes k.1 k.2 with
+    | .val b => some b.toNat
+    | .poison => none
+  | _ => none
+def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
+)";
+}
+
 // Common reads share a prefix. Keep distinct accesses in their respective
 // programs so the kernel checks both permissions and returned values.
 static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
@@ -494,6 +516,7 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   bool TargetChoice = hasAnyExt(obj(Streams[1]));
   bool Choices = SourceChoice || TargetChoice;
   bool Separate = Binding.get("separateReads");
+  bool Mixed = Old.get("store");
   bool Added = !Old.get("loads");
   bool Removed = !obj(Streams[1]).get("loads");
   bool Split =
@@ -519,7 +542,7 @@ static bool emitReadProof(raw_ostream &S, const O &Binding, bool Negative) {
   }
   unsigned Address = 4096;
   bool Trap = Added;
-  if (Separate && !Removed && !Added) {
+  if (Separate && !Mixed && !Removed && !Added) {
     const auto &From = arr(array(Old, "loads")[0]);
     const auto &To = arr(array(obj(Streams[1]), "loads")[0]);
     unsigned Align, NewAlign;
@@ -582,6 +605,16 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
         << "\" obs⟩], by decide +kernel⟩\n";
       continue;
     }
+    const auto *Store = P.getArray("store");
+    if (Store) {
+      const auto &Write = *Store;
+      S << "def " << Name
+        << "Store : MemoryEffect := {kind := .store, place := .space "
+        << Write[6] << ", aw := " << Write[7] << ", addr := " << Write[1]
+        << ", size := " << integer(Write[3]) / 8
+        << ", align := " << *Write[5].getAsString() << ", w := " << Write[3]
+        << ", reg := " << Write[2] << ", origin := " << Write[0] << "}\n";
+    }
     if (Separate && P.get("loads")) {
       const auto &Read = arr(array(P, "loads")[0]);
       S << "def " << Name << "Read : MemoryEffect := ";
@@ -597,13 +630,35 @@ def before := (fixAll beforeSites fixes).get (by decide +kernel)
     if (!Separate)
       S << "reads ++ ";
     else if (P.get("loads")) {
-      S << ".access " << Name << "Read :: ";
-      if (array(P, "loads").size() == 2)
-        S << ".access extraRead :: ";
+      unsigned Count = array(P, "loads").size();
+      for (unsigned J = 0; J <= Count; ++J) {
+        if (Store && integer((*Store)[4]) == J)
+          S << ".access " << Name << "Store :: ";
+        if (J < Count)
+          S << ".access " << (J ? "extra" : Name) << "Read :: ";
+      }
     }
     S << "(";
     S << Code << ").map MemoryInst.pure, .ret \"" << str(P, "terminal")
       << "\" obs⟩], by decide +kernel, by decide +kernel⟩\n";
+  }
+  if (Mixed && !Negative) {
+    const auto &New = obj(Streams[1]);
+    // Only match a store after the first read. Other orderings still
+    // participate in refutation with their original access order.
+    if (array(Old, "store")[4] != 1 || array(New, "store")[4] != 1 ||
+        (!Repeated && !Binding.get("dag")))
+      return false;
+    if (!Repeated) {
+      emitBodySimulation(S, Binding, Kill);
+      S << R"(theorem programVerified : beforeP.Refines contract afterP :=
+  MemoryProgram.refines_of_blocks (fun _ => {}) (fun _ => {}) (by decide +kernel)
+    (.cons (.mk ((MemorySim.load (eo:=beforeRead) (en:=afterRead) (D':={}) (J':={}) (by decide +kernel)).append
+      ((MemorySim.store (eo:=beforeStore) (en:=afterStore) (J':={}) (by decide +kernel)).append
+       (MemorySim.pure (J':={}) (.det tailSim) (by decide +kernel)))) (by decide +kernel)) (.nil 1))
+)";
+      return true;
+    }
   }
   if (Repeated && !Negative) {
     emitRepeatedReadProof(S, Binding, Kill, Split);
@@ -712,7 +767,7 @@ def observed (p : Program) : List (Option Nat) :=
     return true;
   }
   if (Negative) {
-    if (!Separate)
+    if (!Separate || Mixed)
       S << "def readStores := (" << field(object(Binding, "memory"), "spaces")
         << " : List Nat).map (fun n => (Place.space n).store) |>.eraseDups\n";
     bool TryCoins = TargetChoice && !Added;
@@ -722,12 +777,25 @@ def observed (p : Program) : List (Option Nat) :=
     for (auto &W : Widths) {
       if (I)
         S << ",";
-      S << "(" << W << "," << first + I << "," << Address << ")";
+      unsigned Value = Address;
+      // Vary the payload if only the stored value differs. Keep common
+      // payloads unchanged so that pointers can still alias them.
+      if (Mixed &&
+          array(Old, "store")[2] != array(obj(Streams[1]), "store")[2] &&
+          integer(array(Old, "store")[2]) == first + I)
+        ++Value;
+      S << "(" << W << "," << first + I << "," << Value << ")";
       ++I;
     }
     if (Added) {
       // No permission is needed by the source. The target must fault.
       S << "],[],[]";
+    } else if (Mixed) {
+      // Alias all entry pointers and initialize every byte. A new read
+      // after a store can then observe the write, even for distinct vregs.
+      S << "],readStores.map (fun k => (k,4096,8,2)),"
+           "readStores.flatMap (fun k => (List.range 8).map (fun i => "
+           "(k,4096+i,255)))";
     } else if (Separate) {
       S << "],[(beforeRead.place.store," << Address << ",beforeRead.size,1)],"
         << "(List.range beforeRead.size).map (fun i => (beforeRead.place.store,"
@@ -736,7 +804,13 @@ def observed (p : Program) : List (Option Nat) :=
       S << "],readStores.map (fun k => (k,4096,256,1)),"
            "readStores.flatMap (fun k => [(k,4096,128),(k,4097,255)])";
     }
-    S << ",1," << (TryCoins ? "coins offset" : "[[]]") << ",[]⟩\n";
+    S << ",1," << (TryCoins ? "coins offset" : "[[]]") << ",";
+    if (Mixed)
+      S << "readStores.flatMap (fun k => (List.range 8).map (fun i => "
+           "(k,4096+i)))";
+    else
+      S << "[]";
+    S << "⟩\n";
     if (TryCoins && Repeated)
       S << "def witness := candidate 0\n";
     else if (TryCoins)
@@ -757,8 +831,14 @@ def observed (p : MemoryProgram) : List (Option Nat) :=
     | .val bits => some bits.toNat
     | .poison => none
   | _ => []
-#eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells)"
-      << (TryCoins ? ", witness.coins" : "") << R"(),
+)";
+    if (Mixed)
+      emitProbes(S);
+    S << R"(#eval IO.println ("WITNESS " ++ (Lean.toJson ((witness.regs, witness.rows, witness.cells)"
+      << (Mixed      ? ", probed"
+          : TryCoins ? ", witness.coins"
+                     : "")
+      << R"(),
   (observed beforeP, observed afterP))).compress)
 )";
     if (Separate)
@@ -920,14 +1000,9 @@ static void emitStoreWitness(raw_ostream &S, const O &Binding) {
 theorem returnsNormally : MemoryProgram.traps contract afterP witness = false := by decide +kernel
 theorem programVerified : ¬beforeP.Refines contract afterP :=
   MemoryProgram.not_refines_of_refutes (w:=witness) (by decide +kernel)
-def byteAt (p : MemoryProgram) (k : Nat × Nat) : Option Nat :=
-  match p.follow witness.coins (MemoryProgram.init (witness.entry contract)) with
-  | .done o => match o.mem.bytes k.1 k.2 with
-    | .val b => some b.toNat
-    | .poison => none
-  | _ => none
-def probed := witness.probes.map fun k => (k, byteAt beforeP k, byteAt afterP k)
-#eval IO.println ("WITNESS " ++ (Lean.toJson ()"
+)";
+  emitProbes(S);
+  S << R"(#eval IO.println ("WITNESS " ++ (Lean.toJson ()"
     << (Reads ? "(witness.regs, witness.rows, witness.cells)" : "witness.regs")
     << R"(, probed)).compress)
 )";
@@ -1001,6 +1076,14 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
       }
     }
   }
+  if (l.get("store")) {
+    for (const auto *P : {&l, &r}) {
+      if (arr(array(*P, "loads")[0])[1].getAsArray())
+        return nullptr;
+      Spaces.insert(integer(array(*P, "store")[6]));
+    }
+    Separate = true;
+  }
   O b{{"kind", choice ? "Choice" : "Memory"},
       {"direction", "new_refines_old"},
       {"entry", A(inputs)},
@@ -1032,7 +1115,7 @@ V effectBinding(bool choice, A &streams, const A &inputs, const A &widths,
                     {"spaces", std::move(OrderedSpaces)}};
   }
   if (l.get("loads") || r.get("loads"))
-    b["loadFormat"] = "OrderedLoads/v2";
+    b["loadFormat"] = l.get("store") ? "OrderedAccesses/v1" : "OrderedLoads/v2";
   if (Separate)
     b["separateReads"] = true;
   b["effects"] = std::move(streams);

@@ -6,7 +6,7 @@ namespace mir {
 // Do not read the expression DAG here. Lean checks that executing this code
 // returns the result of the DAG, via definitional equality on both sides.
 V program(const Graph &g, const std::map<std::string, unsigned> &entry,
-          StringRef exit) {
+          StringRef exit, bool Mixed) {
   constexpr unsigned first = 1 << 20;
   std::map<unsigned, unsigned> width, reg;
   std::map<unsigned, V> literals;
@@ -21,7 +21,7 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     width.emplace(num(o, "vreg"), Shape.Width);
   }
   A insts, observations;
-  A Loads;
+  A Loads, Store;
   unsigned NextLoad = first + 512;
   std::map<unsigned, V> Addresses;
   std::string names;
@@ -46,9 +46,9 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     auto &ops = array(mi, "operands");
     auto &d = obj(ops[0]);
-    // Hoist only reads whose complete address comes from entry registers.
-    // Preserve read order. All stores and physical writes follow the reads,
-    // and the intervening pure instructions cannot trap.
+    // Move accesses across nontrapping pure instructions only when all
+    // operands come from entry registers. Record the exact store position
+    // among the reads, even when their address registers differ.
     if (g.nodes[i].op == "COPY" && d.get("vreg") && obj(ops[1]).get("phys") &&
         Shapes.at(num(d, "vreg")).Count == 1)
       Addresses.emplace(num(d, "vreg"),
@@ -92,6 +92,18 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
     }
     if (g.nodes[i].op == "G_STORE") {
       unsigned v = num(d, "vreg"), p = num(obj(ops[1]), "vreg");
+      if (Mixed) {
+        const auto &Mem = obj(array(mi, "memory")[0]);
+        Store = A{i,
+                  Addresses.at(p),
+                  Addresses.at(v),
+                  width.at(v),
+                  Loads.size(),
+                  str(Mem, "align"),
+                  num(Mem, "addressSpace"),
+                  width.at(p)};
+        continue;
+      }
       insts.push_back(A{i, width.at(v), reg.at(v), "G_STORE", reg.at(p),
                         str(obj(array(mi, "memory")[0]), "align"),
                         num(obj(array(mi, "memory")[0]), "addressSpace")});
@@ -310,6 +322,8 @@ V program(const Graph &g, const std::map<std::string, unsigned> &entry,
            {"terminal", flag(g.mi(g.nodes.size() - 1), "return")
                             ? g.nodes.back().op
                             : "fallthrough"}};
+  if (Mixed)
+    result["store"] = std::move(Store);
   if (!Loads.empty())
     result["loads"] = std::move(Loads);
   if (g.nodes.back().op == "S_SETPC_B64_return") {

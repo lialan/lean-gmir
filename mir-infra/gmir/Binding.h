@@ -25,7 +25,8 @@ bool isModularSum(const A &Nodes);
 std::set<unsigned> referencedInputs(const O &Dag);
 std::string scalarOp(const Graph &, unsigned);
 V appendScalar(A &, StringRef, const A &, const A &);
-V program(const Graph &, const std::map<std::string, unsigned> &, StringRef);
+V program(const Graph &, const std::map<std::string, unsigned> &, StringRef,
+          bool Mixed = false);
 V splicePlan(A &, const O &, const A &);
 void refuteTuple(raw_ostream &, const O &, const O *);
 void emitBadReturn(raw_ostream &, const O *, StringRef);

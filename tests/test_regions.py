@@ -527,7 +527,7 @@ class NativeBatch(unittest.TestCase):
 
         cases = load_cases.build()
         names = ("repeat_zero", "repeat_mixed", "repeat_any", "repeat_any_split",
-                 "repeat_any_split_wide", "repeat_volatile", "repeat_store_other")
+                 "repeat_any_split_wide", "repeat_volatile")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out = root / "out"
@@ -553,8 +553,7 @@ class NativeBatch(unittest.TestCase):
                 self.assertEqual(split["ends"], {"old": "returns", "new": "returns"})
                 self.assertEqual(split["witness"][1], [[0], [256]])
                 self.assertIn("MemoryProgram.not_refines_through", (out / split["claim"]).read_text())
-            for name in ("repeat_volatile", "repeat_store_other"):
-                self.assertEqual(rows[name]["status"], "UNSUPPORTED", rows[name])
+            self.assertEqual(rows["repeat_volatile"]["status"], "UNSUPPORTED")
             replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
@@ -564,6 +563,60 @@ class NativeBatch(unittest.TestCase):
             self.assertNotEqual(loads[0][2], loads[1][2])
             loads[1][2] = loads[0][2]
             binding.write_text(json.dumps(changed))
+            self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
+
+    def test_intervening_stores(self):
+        import load_cases
+        import memory_cases
+
+        cases = load_cases.build()
+        names = ("narrow_read_store", "range_after_store", "range_other_load",
+                 "repeat_store_local", "repeat_store_other", "payload")
+        # The returned byte is identical. Only the write distinguishes the executions.
+        cases["payload"] = tuple(load_cases.lines(
+            f"%d = add i32 %x, %y\n%r = zload i32 s8 %p\nstore i32 %{reg}, %p")
+            for reg in ("x", "y")) + ("REFUTED",)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            for k, side in enumerate(("before.mir", "after.mir")):
+                (root / side).write_text(memory_cases.module({n: cases[n][k] for n in names}))
+            trial = gmir("diff", root / "before.mir", root / "after.mir",
+                         "--strict-ci", "--output", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(trial.returncode, 4, trial.stderr)
+            rows = json.loads(trial.stdout)["runs"][0]["functions"]
+            self.assertEqual(set(rows), set(names))
+            for name, row in rows.items():
+                self.assertEqual(row["forwardStatus"], cases[name][2], row)
+                self.assertEqual(row["reverse"]["status"], cases[name][2], row)
+                for direction in (row, row["reverse"]):
+                    self.assertEqual(direction["scope"], "Function")
+                    if direction["status"] == "PROVED":
+                        claim = (out / direction["claim"]).read_text()
+                        self.assertIn("MemorySim.store", claim)
+                    else:
+                        self.assertEqual(direction["ends"], {"old": "returns", "new": "returns"})
+                evidence = out / f"binding-{row['index']}.json"
+                binding = json.loads(evidence.read_bytes())
+                self.assertEqual(binding["loadFormat"], "OrderedAccesses/v1")
+                left, right = binding["effects"]
+                self.assertEqual(left["store"][4], 1)
+                self.assertEqual(right["store"][4], 0 if name == "narrow_read_store" else 1)
+            self.assertEqual(rows["repeat_store_local"]["memory"]["spaces"], [1, 3])
+            for name in ("narrow_read_store", "repeat_store_other", "range_other_load"):
+                values = [[0], [255]] if name == "range_other_load" else [[255], [0]]
+                self.assertEqual(rows[name]["witness"][1], values)
+                self.assertEqual(rows[name]["reverse"]["witness"][1], values[::-1])
+            for row in (rows["payload"], rows["payload"]["reverse"]):
+                self.assertEqual(row["witness"][1], [[255], [255]])
+                self.assertIn([[0, 4096], [1, 0]], row["witness"][0][1][1][1])
+            replay = gmir("replay", "--strict", "--evidence", out, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(replay.returncode, 0, replay.stderr)
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
+            evidence = out / f"binding-{rows['narrow_read_store']['index']}.json"
+            changed = json.loads(evidence.read_bytes())
+            changed["effects"][1]["store"][4] = 1
+            evidence.write_text(json.dumps(changed))
             self.assertNotEqual(gmir("replay", "--strict", "--evidence", out).returncode, 0)
 
     def test_ordered_loads(self):
