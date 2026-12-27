@@ -2,14 +2,16 @@
 # Exercise unmodified llc output with the standalone differ and checker.
 set -euf
 case ${1:-} in
-  ''|--generic|--opcodes) ;;
-  *) echo "usage: $0 [--generic|--opcodes]" >&2; exit 2 ;;
+  ''|--generic|--all|--opcodes) ;;
+  *) echo "usage: $0 [--generic|--all|--opcodes]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
 llvm=$(cd "${LLVM_ROOT:-../.build/llvm}" && pwd)
 tests=$llvm/src/llvm/test/CodeGen
-cases=$PWD/tests/mir-opcodes.txt
+scripts=$PWD/tests
+llc=$llvm/out/bin/llc
+extra=${MIR_EXTRA_LLC:-$llc}
 export LC_ALL=C
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -27,6 +29,7 @@ suite=${1:-}
 # Keep each pair isolated, then report failures in input order. A bad
 # endpoint must not hide later diagnostics or leave stale files for reuse.
 finish_batch() {
+  test -n "$jobs" || return 0
   for job in $jobs; do
     dir=${job%:*}
     if ! wait "${job#*:}"; then
@@ -54,15 +57,32 @@ check_pair() {
     stage=$1
     file=$2
     shift 2
+    input=$tests/$file.ll
+    if test "$suite" = --all; then
+      case "$file" in
+        BPF/*|M68k/*|PowerPC/*|SPIRV/*|WebAssembly/*) llc=$extra ;;
+      esac
+      case "$prep" in
+        split)
+          echo "split-file $input parts"
+          "$llvm/out/bin/split-file" "$input" parts
+          input=parts/ok.ll ;;
+        none) ;;
+        *)
+          echo "sed $prep $input >input.ll"
+          sed "$prep" "$input" >input.ll
+          input=input.ll ;;
+      esac
+    fi
     abort=1
     if test -n "$expected_failed"; then
       abort=2
       set -- "$@" -pass-remarks-missed=gisel
     fi
     for side in before after; do
-      echo "llc -global-isel -global-isel-abort=$abort $* -stop-$side=$stage $tests/$file.ll -o $side.mir"
-      "$llvm/out/bin/llc" -global-isel -global-isel-abort="$abort" "$@" \
-        "-stop-$side=$stage" "$tests/$file.ll" -o "$side.mir"
+      echo "$llc -global-isel -global-isel-abort=$abort $* -stop-$side=$stage $input -o $side.mir"
+      "$llc" -global-isel -global-isel-abort="$abort" "$@" \
+        "-stop-$side=$stage" "$input" -o "$side.mir"
     done
     check_output
     case "$file" in
@@ -137,7 +157,9 @@ check_output() {
     exit 1
   fi
   if test "$file" = AArch64/GlobalISel/fallback-nofastisel ||
-     test "$file" = AArch64/GlobalISel/no-neon-no-fp; then
+     test "$file" = AArch64/GlobalISel/no-neon-no-fp ||
+     test "$file" = AArch64/GlobalISel/optnone-sme ||
+     test "$file" = PowerPC/GlobalISel/fconstant-unsupported; then
     # IRTranslator declines these functions before emitting any instructions.
     jq -e --rawfile names failedISel '
       ([.edits[].path] == ($names | split("\n") | map(select(length > 0)) |
@@ -176,7 +198,7 @@ if [ "$suite" = --opcodes ]; then
   while read -r pass name flags; do
     # The checked-in arguments are whitespace-separated, with no shell syntax.
     check_pair "$pass" "$name" $flags
-  done <"$cases"
+  done <"$scripts/mir-opcodes.txt"
   finish_batch
   test "$errors" = 0
   sed -nE 's/^HANDLE_TARGET_OPCODE\((G_[A-Z0-9_]+)\)$/\1/p' \
@@ -209,6 +231,26 @@ if [ "$suite" = --opcodes ]; then
   exit 0
 fi
 
+prep=none
+if [ "$suite" = --all ]; then
+  "$extra" --version >targets
+  test -x "$llvm/out/bin/split-file" || {
+    echo "Build split-file in $llvm/out first." >&2
+    exit 1
+  }
+  grep -F -- "$(cat "$llvm/source-pin")" targets || {
+    echo "Wrong LLVM revision in $extra" >&2
+    exit 1
+  }
+  for target in bpf m68k ppc32 spirv wasm32; do
+    grep -qw "$target" targets || {
+      echo "Missing $target in $extra. Set MIR_EXTRA_LLC for the extra targets." >&2
+      exit 1
+    }
+  done
+  PYTHONPATH="$llvm/src/llvm/utils/lit" python3 -S "$scripts/global-isel-inputs.py" "$tests" >global
+fi
+
 for triple in aarch64-linux-gnu amdgpu6.00--mesa-mesa3d x86_64-linux-gnu; do
   case "$triple" in
     aarch64*) prefix=AARCH64 ;;
@@ -232,7 +274,7 @@ check_rejection() {
   "$llvm/out/bin/FileCheck" "$input" --check-prefix="$check_prefix" <error
 }
 
-if [ "$suite" = --generic ]; then
+if [ "$suite" = --generic ] || [ "$suite" = --all ]; then
   find "$tests/Generic" -name '*.ll' | sort >inputs
   while read -r input; do
     name=${input#"$tests/"}
@@ -257,46 +299,61 @@ if [ "$suite" = --generic ]; then
     esac
     check_pair ir-translator "${name%.ll}" "$@"
   done <inputs
-  finish_batch
-  test "$errors" = 0
-  echo "Reconstructed $count Generic MIR pairs ($failed failedISel, $empty module-only)"
-  test "$count" = 195 && test "$failed" = 4 && test "$empty" = 7
-  exit $?
+  expected_count=195
+  expected_failures=4
+  expected_empty=7
+  if [ "$suite" = --all ]; then
+    test "$count" = "$expected_count"
+    while IFS='|' read -r file prep expected_failed flags; do
+      check_pair ir-translator "$file" $flags
+    done <global
+    expected_count=1267
+    expected_failures=24
+  fi
+else
+  check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
+  check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
+  check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
+  check_pair ir-translator Generic/allow-check -mtriple=aarch64 -O3 -fast-isel=0
+  check_pair ir-translator AArch64/GlobalISel/arm64-irtranslator-switch -mtriple=aarch64 \
+    -aarch64-min-jump-table-entries=4 -O0 -aarch64-enable-atomic-cfg-tidy=0 -simplify-mir
+  check_pair ir-translator AArch64/GlobalISel/irtranslator-debug-instr-metadata -mtriple=aarch64 -simplify-mir
+  check_pair ir-translator AMDGPU/GlobalISel/irtranslator-invariant -mtriple=amdgpu6.00 -simplify-mir
+  check_pair ir-translator RISCV/GlobalISel/irtranslator/vec-alu -mtriple=riscv32 -mattr=+v -simplify-mir
+  check_pair ir-translator AArch64/GlobalISel/combine-ctls-debug -mtriple=aarch64
+  check_pair ir-translator AArch64/GlobalISel/arm64-callingconv-ios -O0
+  check_pair ir-translator AArch64/GlobalISel/sve-load-store -mtriple=aarch64 -mattr=+sve -aarch64-enable-gisel-sve=1
+  check_pair ir-translator MIR/AArch64/unnamed-stack -march=aarch64 -O0
+  check_pair ir-translator AMDGPU/GlobalISel/inline-asm -mtriple=amdgpu9.08-amd-amdhsa -O0
+  check_pair ir-translator ARM/GlobalISel/arm-irtranslator -mtriple=arm-unknown -mattr=+vfp2,+v4t
+  check_pair ir-translator Mips/GlobalISel/irtranslator/aggregate_struct_return -O0 -mtriple=mipsel-linux-gnu
+  check_pair ir-translator Mips/GlobalISel/irtranslator/big-endian -O0 -mtriple=mips-linux-gnu
+  check_pair ir-translator X86/GlobalISel/bitinsert-bitextract -mtriple=x86_64-unknown-linux-gnu
+  check_pair legalizer AArch64/GlobalISel/arm64-atomic-128 -mtriple=arm64-linux-gnu -verify-machineinstrs
+  check_pair legalizer AMDGPU/GlobalISel/add.v2i16 -mtriple=amdgpu7.01-amd-amdpal
+  check_pair legalizer AMDGPU/GlobalISel/atomic_load_flat -mtriple=amdgpu7.00-amd-amdhsa
+  check_pair legalizer ARM/GlobalISel/arm-isel-divmod -mtriple=arm-gnueabi -mattr=+v6t2,+hwdiv-arm
+  check_pair legalizer RISCV/GlobalISel/phi -mtriple=riscv32
+  check_pair legalizer RISCV/GlobalISel/atomic-cmpxchg -mtriple=riscv32
+  check_pair legalizer X86/GlobalISel/GV -mtriple=x86_64-linux-gnu -verify-machineinstrs
+  check_pair legalizer X86/GlobalISel/add-ext -mtriple=x86_64-unknown-unknown
+  expected_failed=empty
+  check_pair ir-translator AArch64/GlobalISel/fallback-nofastisel -mtriple=aarch64_be-- -O0
+  expected_failed="foo bar"
+  check_pair ir-translator AArch64/GlobalISel/no-neon-no-fp -verify-machineinstrs
+  expected_count=30
+  expected_failures=2
+  expected_empty=0
 fi
-check_pair ir-translator ARM/2009-08-31-LSDA-Name -mtriple=arm-apple-darwin9
-check_pair ir-translator AArch64/cgdata-no-merge-unnamed -mtriple=aarch64
-check_pair ir-translator Generic/DbgValueAggregate -mtriple=aarch64 -O0
-check_pair ir-translator Generic/allow-check -mtriple=aarch64 -O3 -fast-isel=0
-check_pair ir-translator AArch64/GlobalISel/arm64-irtranslator-switch -mtriple=aarch64 \
-  -aarch64-min-jump-table-entries=4 -O0 -aarch64-enable-atomic-cfg-tidy=0 -simplify-mir
-check_pair ir-translator AArch64/GlobalISel/irtranslator-debug-instr-metadata -mtriple=aarch64 -simplify-mir
-check_pair ir-translator AMDGPU/GlobalISel/irtranslator-invariant -mtriple=amdgpu6.00 -simplify-mir
-check_pair ir-translator RISCV/GlobalISel/irtranslator/vec-alu -mtriple=riscv32 -mattr=+v -simplify-mir
-check_pair ir-translator AArch64/GlobalISel/combine-ctls-debug -mtriple=aarch64
-check_pair ir-translator AArch64/GlobalISel/arm64-callingconv-ios -O0
-check_pair ir-translator AArch64/GlobalISel/sve-load-store -mtriple=aarch64 -mattr=+sve -aarch64-enable-gisel-sve=1
-check_pair ir-translator MIR/AArch64/unnamed-stack -march=aarch64 -O0
-check_pair ir-translator AMDGPU/GlobalISel/inline-asm -mtriple=amdgpu9.08-amd-amdhsa -O0
-check_pair ir-translator ARM/GlobalISel/arm-irtranslator -mtriple=arm-unknown -mattr=+vfp2,+v4t
-check_pair ir-translator Mips/GlobalISel/irtranslator/aggregate_struct_return -O0 -mtriple=mipsel-linux-gnu
-check_pair ir-translator Mips/GlobalISel/irtranslator/big-endian -O0 -mtriple=mips-linux-gnu
-check_pair ir-translator X86/GlobalISel/bitinsert-bitextract -mtriple=x86_64-unknown-linux-gnu
-check_pair legalizer AArch64/GlobalISel/arm64-atomic-128 -mtriple=arm64-linux-gnu -verify-machineinstrs
-check_pair legalizer AMDGPU/GlobalISel/add.v2i16 -mtriple=amdgpu7.01-amd-amdpal
-check_pair legalizer AMDGPU/GlobalISel/atomic_load_flat -mtriple=amdgpu7.00-amd-amdhsa
-check_pair legalizer ARM/GlobalISel/arm-isel-divmod -mtriple=arm-gnueabi -mattr=+v6t2,+hwdiv-arm
-check_pair legalizer RISCV/GlobalISel/phi -mtriple=riscv32
-check_pair legalizer RISCV/GlobalISel/atomic-cmpxchg -mtriple=riscv32
-check_pair legalizer X86/GlobalISel/GV -mtriple=x86_64-linux-gnu -verify-machineinstrs
-check_pair legalizer X86/GlobalISel/add-ext -mtriple=x86_64-unknown-unknown
-expected_failed=empty
-check_pair ir-translator AArch64/GlobalISel/fallback-nofastisel -mtriple=aarch64_be-- -O0
-expected_failed="foo bar"
-check_pair ir-translator AArch64/GlobalISel/no-neon-no-fp -verify-machineinstrs
 finish_batch
 test "$errors" = 0
-test "$count" = 30
-test "$failed" = 2
-check_rejection AMDGPU/GlobalISel/inline-asm-mismatched-size.ll ERR \
-  -global-isel -mtriple=amdgpu8.03 -filetype=null
-echo "Reconstructed $count LLVM MIR pairs ($failed changed only failedISel)"
+if [ "$count:$failed:$empty" != "$expected_count:$expected_failures:$expected_empty" ]; then
+  echo "Expected $expected_count pairs, $expected_failures failedISel, $expected_empty module-only" >&2
+  echo "Observed $count pairs, $failed failedISel, $empty module-only" >&2
+  exit 1
+fi
+if [ "$suite" != --generic ]; then
+  check_rejection AMDGPU/GlobalISel/inline-asm-mismatched-size.ll ERR \
+    -global-isel -mtriple=amdgpu8.03 -filetype=null
+fi
+echo "Reconstructed $count LLVM MIR pairs ($failed failedISel, $empty module-only)"

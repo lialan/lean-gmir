@@ -175,6 +175,43 @@ missed translation remarks. It checks the invalid IR diagnostic in
 LLVM's AArch64 `select-insert-extract.mir` and FileCheck. These counts
 measure file reconstruction coverage only.
 
+### All Generic and GlobalISel IR files
+
+The optional `--all` suite includes `--generic` and one IRTranslator
+configuration per additional `CodeGen/*/GlobalISel/**/*.ll` file. It uses
+the pinned LLVM lit Python package to read RUN directives for test setup.
+It selects target options from the first positive llc invocation (or the
+first llc invocation for negative tests), applies simple upstream
+substitutions and uses the `ok.ll` part of the split pointer authentication
+test. It does not execute arbitrary RUN commands or test every configuration.
+
+The bootstrap builds six targets. Build the five additional targets in a
+separate directory with the same compiler and pin, or set `MIR_EXTRA_LLC`
+to an existing matching llc containing them.
+
+```sh
+llvm=$PWD/.build/llvm
+pin=$(cat "$llvm/source-pin")
+ninja -C "$llvm/out" split-file
+cmake -G Ninja -S "$llvm/src/llvm" -B "$llvm/extra" \
+  -DCMAKE_BUILD_TYPE=Release '-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG' \
+  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
+  -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_ZLIB=OFF \
+  -DLLVM_TABLEGEN="$llvm/out/bin/llvm-tblgen" \
+  '-DLLVM_TARGETS_TO_BUILD=BPF;PowerPC;SPIRV;WebAssembly' \
+  -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=M68k \
+  -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION="$pin" -DLLVM_VERSION_SUFFIX="-gmir-$pin"
+ninja -C "$llvm/extra" -j "${JOBS:-2}" llc
+MIR_EXTRA_LLC="$llvm/extra/bin/llc" sh mir-infra/tests/mir-files.sh --all
+```
+
+The pinned corpus produces 1,267 reconstructed pairs across 11 targets,
+including seven module-only pairs and 24 pairs with expected translation
+failures. The harness checks the names of all 68 affected functions and
+requires exact flag edits in the four flag-only pairs. It stops at
+IRTranslator, before fallback selection. The two inputs rejected without
+usable MIR are checked separately with FileCheck.
+
 ## Format and checks
 
 * `NativeRun/v1` uses four-byte big-endian byte counts and canonical UTF-8

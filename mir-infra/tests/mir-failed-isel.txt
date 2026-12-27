@@ -1,0 +1,20 @@
+AArch64/GlobalISel/arm64-fallback scalable_arg scalable_ret scalable_call scalable_alloca asm_indirect_output asm_output_ls64 asm_input_ls64 gc_intr inline_asm_with_output_constraint inline_asm_multi_reg_input inline_asm_multi_reg_tied_input
+AArch64/GlobalISel/call-translator-musttail caller_weak
+AArch64/GlobalISel/fallback-nofastisel empty
+AArch64/GlobalISel/irtranslator-stack-protector-windows caller
+AArch64/GlobalISel/no-neon-no-fp foo bar
+AArch64/GlobalISel/optnone-sme foo
+AArch64/GlobalISel/pr57349 __init__
+ARM/GlobalISel/arm-unsupported test_int_vectors test_float_vectors test_i64 test_i64_arr test_i128 test_funny_ints test_ret_demotion test_large_struct_return test_mixed_struct test_bad_element_struct test_vararg_definition test_thumb test_byval_arg test_byval_param
+PowerPC/GlobalISel/fconstant-unsupported foo
+RISCV/GlobalISel/calllowering-zfinx-zhinx return_zero callee_float callee_half callee_fastcc_float callee_fastcc_half caller_float caller_half
+RISCV/GlobalISel/irtranslator/vec-args-bf16-err test_args_nxv1bf16
+RISCV/GlobalISel/irtranslator/vec-args-f16-err test_args_nxv1f16
+RISCV/GlobalISel/irtranslator/vec-ret-bf16-err test_ret_nxv1bf16
+RISCV/GlobalISel/irtranslator/vec-ret-f16-err test_ret_nxv1f16
+RISCV/GlobalISel/irtranslator/vec-vleff intrinsic_vleff_v_nxv1i64_nxv1i64
+RISCV/GlobalISel/riscv-unsupported test_byval_param inline_asm_multi_reg_input inline_asm_multi_reg_tied_input
+RISCV/GlobalISel/rvv/fallback-rv32 test_vlseg2_nxv1i8_triscv.vector.tuple_nxv1i8_2t test_vsseg2_nxv1i8_triscv.vector.tuple_nxv1i8_2t
+RISCV/GlobalISel/rvv/fallback-rv64 test_vlseg2_nxv1i8_triscv.vector.tuple_nxv1i8_2t test_vsseg2_nxv1i8_triscv.vector.tuple_nxv1i8_2t
+WebAssembly/GlobalISel/reference-types-fallback ret_externref ret_funcref call_take_externref call_produce_externref
+X86/GlobalISel/x86_64-fallback ScaleObjectOverwrite_2
