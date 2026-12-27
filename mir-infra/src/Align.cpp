@@ -1,40 +1,78 @@
 #include "Graph.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 namespace mir {
 namespace {
 struct Classes {
+  bool collide;
   StringMap<unsigned> keys;
-  unsigned get(StringRef key) {
-    return keys.try_emplace(key, keys.size() + 1).first->second;
+  unsigned get(StringRef k) {
+    unsigned next = keys.size() + 1;
+    return (collide ? keys.try_emplace_with_hash(k, 0, next)
+                    : keys.try_emplace(k, next))
+        .first->second;
   }
+  // Kahn traversal, independent of the order of blocks in the MIR file.
+  // PHI/backedges and independent choices cannot bootstrap a common class.
   Ids number(const Graph &g, StringRef side) {
-    Ids ids(g.nodes.size());
-    for (unsigned i = 0; i < ids.size(); ++i) {
-      auto &n = g.nodes[i];
-      if (n.uncertain || n.phi || n.op == "G_FREEZE" ||
-          n.op == "IMPLICIT_DEF" || n.op == "G_IMPLICIT_DEF") {
-        ids[i] = get((side + Twine(i)).str());
-        continue;
-      }
-      A args;
-      for (const auto &r : n.inputs) {
-        if (ids[r.def])
-          args.push_back(A{r.operand, ids[r.def], r.slot, r.location});
-        else
-          args.push_back(A{side.str(), r.def, r.slot});
-      }
-      ids[i] = get(bytes(A{n.shape, std::move(args)}));
+    unsigned n = g.nodes.size();
+    Ids ids(n), pending(n), queue;
+    std::vector<Ids> users(n);
+    for (unsigned i = 0; i < n; i++) {
+      auto &x = g.nodes[i];
+      if (!x.phi && !x.uncertain)
+        for (auto &r : x.inputs) {
+          users[r.def].push_back(i);
+          ++pending[i];
+        }
+      if (!pending[i])
+        queue.push_back(i);
     }
+    for (unsigned k = 0; k < queue.size(); ++k) {
+      auto i = queue[k];
+      auto &x = g.nodes[i];
+      if (x.phi || x.uncertain)
+        ids[i] = get((side + Twine(i)).str());
+      else {
+        A args;
+        for (auto &r : x.inputs)
+          args.push_back(A{r.operand, ids[r.def], r.slot, r.location});
+        ids[i] = get(bytes(A{x.shape, std::move(args)}));
+      }
+      for (auto u : users[i])
+        if (!--pending[u])
+          queue.push_back(u);
+    }
+    for (unsigned i = 0; i < n; i++)
+      if (!ids[i])
+        ids[i] = get((side + Twine(i)).str());
     return ids;
   }
 };
+bool compatible(const Node &x, const Node &y) {
+  if (x.uncertain || y.uncertain || x.shape != y.shape ||
+      x.inputs.size() != y.inputs.size() || x.results != y.results)
+    return false;
+  for (unsigned k = 0; k < x.inputs.size(); k++) {
+    auto &u = x.inputs[k], &v = y.inputs[k];
+    if (u.operand != v.operand || u.location != v.location)
+      return false;
+  }
+  return true;
+}
 } // namespace
-V analyze(const Pair &p) {
+V analyze(const Pair &p, const SearchOptions &options) {
   Graph old(p.old), now(p.now);
   Context context;
-  if (flag(old.facts, "ssa") && flag(now.facts, "ssa") &&
-      str(old.facts, "triple") == str(now.facts, "triple")) {
-    Classes table;
+  unsigned work = old.nodes.size() + now.nodes.size();
+  for (auto *g : {&old, &now})
+    for (auto &x : g->nodes)
+      work += x.inputs.size();
+  bool eligible = flag(old.facts, "ssa") && flag(now.facts, "ssa");
+  for (auto key : {"triple", "features", "layout", "cpu"})
+    eligible &= field(old.facts, key) == field(now.facts, key);
+  if (eligible && work <= options.budget) {
+    Classes table{options.collide, {}};
     auto a = table.number(old, "old"), b = table.number(now, "new");
     std::map<unsigned, Ids> left, right;
     for (unsigned i = 0; i < a.size(); ++i)
@@ -42,44 +80,80 @@ V analyze(const Pair &p) {
     for (unsigned j = 0; j < b.size(); ++j)
       right[b[j]].push_back(j);
     std::set<unsigned> used;
+    std::vector<std::pair<unsigned, unsigned>> queue;
     auto pair = [&](unsigned i, unsigned j) {
+      if (context.count(i) || used.count(j) ||
+          !compatible(old.nodes[i], now.nodes[j]))
+        return;
       context.emplace(i, j);
       used.insert(j);
+      queue.emplace_back(i, j);
     };
-    for (auto &[k, rows] : left) {
-      auto &rs = right[k];
-      if (rows.size() == 1 && rs.size() == 1)
-        pair(rows[0], rs[0]);
+    for (auto &[key, is] : left) {
+      auto &js = right[key];
+      if (is.size() == 1 && js.size() == 1)
+        pair(is[0], js[0]);
     }
-    // Match consumers with compatible read roles first. Every unresolved read
-    // becomes an explicit obligation, never an assumed identity.
+    // Consumer anchors. Same-shaped arithmetic on unrelated inputs is
+    // insufficient. Require a physical/terminal role, a mapped operand or PHI.
     std::map<std::string, Ids> l, r;
     for (unsigned i = 0; i < a.size(); ++i)
       if (!context.count(i))
         l[old.nodes[i].shape].push_back(i);
-    for (unsigned i = 0; i < b.size(); ++i)
-      if (!used.count(i))
-        r[now.nodes[i].shape].push_back(i);
-    for (auto &[shape, rows] : l) {
-      auto &rs = r[shape];
-      if (rows.size() != 1 || rs.size() != 1)
+    for (unsigned j = 0; j < b.size(); ++j)
+      if (!used.count(j))
+        r[now.nodes[j].shape].push_back(j);
+    for (auto &[shape, is] : l) {
+      auto &js = r[shape];
+      if (is.size() != 1 || js.size() != 1)
         continue;
-      auto i = rows[0], j = rs[0];
+      unsigned i = is[0], j = js[0];
       auto &x = old.nodes[i], &y = now.nodes[j];
-      if (x.inputs.size() != y.inputs.size() || x.uncertain || y.uncertain)
+      if (!compatible(x, y) || x.inputs.empty())
         continue;
-      if (x.inputs.empty() && !x.phi)
-        continue;
-      bool valid = true;
+      bool anchor = x.defs.empty() || x.phi;
       for (unsigned k = 0; k < x.inputs.size(); ++k) {
         auto &u = x.inputs[k], &v = y.inputs[k];
-        valid &= u.operand == v.operand && u.location == v.location;
+        auto it = context.find(u.def);
+        anchor |=
+            it != context.end() && it->second == v.def && u.slot == v.slot;
       }
-      if (valid)
+      if (anchor)
         pair(i, j);
     }
+    // Synchronize backwards from already aligned consumers. Propose all
+    // result slots together. Commit only mutually unique, conflict-free
+    // proposals. A repeated computation may remain unpaired (clone/CSE).
+    for (unsigned begin = 0; begin < queue.size();) {
+      unsigned end = queue.size();
+      std::map<unsigned, std::set<unsigned>> forward, reverse;
+      std::set<unsigned> conflict, reverseConflict;
+      for (; begin < end; ++begin) {
+        auto [i, j] = queue[begin];
+        auto &x = old.nodes[i], &y = now.nodes[j];
+        for (unsigned k = 0; k < x.inputs.size(); ++k) {
+          auto &u = x.inputs[k], &v = y.inputs[k];
+          if (u.slot != v.slot) {
+            conflict.insert(u.def);
+            reverseConflict.insert(v.def);
+            continue;
+          }
+          if (a[u.def] != b[v.def] &&
+              !compatible(old.nodes[u.def], now.nodes[v.def]))
+            continue;
+          forward[u.def].insert(v.def);
+          reverse[v.def].insert(u.def);
+        }
+      }
+      for (auto &[i, js] : forward)
+        if (js.size() == 1 && !conflict.count(i)) {
+          unsigned j = *js.begin();
+          if (reverse[j].size() == 1 && !reverseConflict.count(j))
+            pair(i, j);
+        }
+    }
   }
-  auto plan = demands(old, now, std::move(context));
+  auto plan = demands(old, now, std::move(context), options.joints);
   return summarize(old, now, plan, false);
 }
 } // namespace mir

@@ -2,7 +2,7 @@
 # Pinned LLVM inputs only. No RUN shell evaluation or Python.
 set -eu
 cd "$(dirname "$0")/.."
-bin=`pwd`/../.build/mir
+bin=$(cd "${MIR_BUILD:-../.build/mir}" && pwd)
 pin=37a1706d0eac1774701a0a44d9fb4fa542f56fde
 cache=${GMIR_CACHE:-$HOME/.cache/lean-gmir}
 dir=${1:?new output directory required}
@@ -22,8 +22,9 @@ sample(){
   cmp "$name.off.err" "$name.on.err"
   echo "$name"
 }
+if [ "${EXTRA_ONLY:-0}" != 1 ]; then
 sample i8 legalize-i8.ll legalizer -mtriple=aarch64 -global-isel -global-isel-abort=1
-sample binop X86/GlobalISel/binop.ll legalizer -mtriple=x86_64-linux-gnu -enable-new-pm -global-isel -stop-after=legalizer
+sample binop X86/GlobalISel/binop.ll legalizer -mtriple=x86_64-linux-gnu -enable-new-pm -global-isel -verify-machineinstrs
 sample fentry X86/fentry.mir fentry-insert -mtriple=x86_64-- -passes=fentry-insert
 sample cc AArch64/ccmp-look-through-copy.mir aarch64-ccmp -mtriple=aarch64 -passes=aarch64-ccmp -aarch64-stress-ccmp
 sample m3 AArch64/madd-combine.mir machine-combiner -mtriple=aarch64-apple-macosx -mcpu=apple-m3 -run-pass=machine-combiner
@@ -37,3 +38,18 @@ sample exit X86/twoaddr-mul2.mir two-address-instruction -mtriple=x86_64-unknown
 sample exec AMDGPU/machine-sink-lane-mask.mir machine-sink -mtriple=amdgpu10.31-amd-amdhsa -run-pass=machine-sink --sink-insts-to-avoid-spills=1
 sample file AArch64/madd-combine.mir @import -mtriple=aarch64-apple-macosx -mcpu=apple-m3 -run-pass=none
 
+fi
+sample P2587b X86/isel-traps.ll legalizer -global-isel -global-isel-abort=1 -mtriple=x86_64-linux-gnu
+sample P2563a X86/GlobalISel/fp-bitcast.ll legalizer -mtriple=x86_64-unknown-unknown -global-isel
+sample P2563b X86/GlobalISel/fp-bitcast.ll legalizer -mtriple=x86_64-unknown-unknown -global-isel -mattr=+avx
+sample P2400 AMDGPU/si-lower-control-flow.mir liveintervals,si-lower-control-flow,si-lower-control-flow -mtriple=amdgpu7.00-amd-amdhsa -run-pass=liveintervals,si-lower-control-flow,si-lower-control-flow
+sample P2444 AMDGPU/GlobalISel/regbankselect-load.mir amdgpu-reg-bank-select,amdgpu-reg-bank-legalize -amdgpu-global-isel-new-legality -mtriple=amdgpu12.00-amd-amdhsa -run-pass=amdgpu-reg-bank-select,amdgpu-reg-bank-legalize
+sample P2491 AMDGPU/GlobalISel/irtranslator-amdgpu_kernel.ll legalizer -global-isel -mtriple=amdgpu8.03-- -amdgpu-ir-lower-kernel-arguments=0 -stop-after=legalizer
+sample P2490 X86/GlobalISel/irtranslator-callingconv.ll ir-translator -O0 -mtriple=i386-linux-gnu -mattr=+sse2 -global-isel -stop-after=ir-translator
+sample P2143 AArch64/machine-outliner-create-lr-livein.mir machine-outliner -mtriple=aarch64-apple-darwin -run-pass=machine-outliner -verify-machineinstrs
+sample P2470 AArch64/GlobalISel/legalize-exceptions.ll legalizer -O0 -mtriple=aarch64-apple-ios -global-isel -stop-after=legalizer
+sample P2473 AArch64/GlobalISel/combine-ctls-debug.ll aarch64-prelegalizer-combiner -mtriple=aarch64 -global-isel -stop-after=aarch64-prelegalizer-combiner
+sample P2477 AArch64/GlobalISel/irtranslator-stack-protector-trap-unreachable.ll legalizer -mtriple=aarch64 -global-isel -stop-after=legalizer -trap-unreachable=false
+sample P2478 AArch64/GlobalISel/invoke-result-phi.ll legalizer -O0 -mtriple=aarch64 -global-isel=1 -global-isel-abort=1 -stop-after=legalizer
+sample P2479 AMDGPU/GlobalISel/load-legalize-range-metadata.ll legalizer -global-isel -mtriple=amdgpu7.01-amd-amdhsa -stop-after=legalizer
+sample P2483 RISCV/GlobalISel/irtranslator-inline-asm.ll legalizer -mtriple=riscv32 -O0 -global-isel -stop-after=legalizer

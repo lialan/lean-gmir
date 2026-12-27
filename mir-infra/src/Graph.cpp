@@ -60,8 +60,7 @@ struct NaturalLoop : LoopBase<Block, NaturalLoop> {
 Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
   CFG G;
   auto &blocks = array(facts, "blocks"), &rows = array(facts, "mi");
-  require(!blocks.empty() && blocks.size() <= 1000000 && rows.size() <= 1000000,
-          "graph budget");
+  require(blocks.size() <= 1000000 && rows.size() <= 1000000, "graph budget");
   G.Storage.resize(blocks.size());
   DenseMap<unsigned, Block *> index;
   for (unsigned i = 0; i < blocks.size(); ++i) {
@@ -100,7 +99,8 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     require(preds.empty(), "missing predecessor");
   }
   if (blocks.empty()) {
-    require(rows.empty(), "no blocks");
+    require(rows.empty() && array(facts, "vregs").empty(), "no blocks");
+    cfg["blocks"] = 0;
     gaps.push_back("empty-cfg");
     return;
   }
@@ -154,8 +154,9 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     n.phi = flag(m, "phi");
     n.event = flag(m, "load") || flag(m, "store") || flag(m, "sideEffects") ||
               flag(m, "call");
-    n.uncertain = n.event || flag(m, "bundlePred") || flag(m, "bundleSucc") ||
-                  flag(m, "debug");
+    n.uncertain = n.event || n.op == "G_FREEZE" || n.op == "IMPLICIT_DEF" ||
+                  n.op == "G_IMPLICIT_DEF" || flag(m, "bundlePred") ||
+                  flag(m, "bundleSucc") || flag(m, "debug");
     O shape = m;
     for (auto k : {"bb", "pos", "i"})
       shape.erase(k);
@@ -182,6 +183,7 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
         if (flag(o, "def")) {
           defs[r].emplace_back(i, k);
           n.defs.push_back(r);
+          n.results.push_back(bytes(attrs.at(r)));
         } else if (!flag(o, "debug"))
           uses[r].emplace_back(i, k);
       }
@@ -269,6 +271,25 @@ Graph::Graph(const V &side) : facts(object(obj(side), "facts")) {
     if (n.uncertain)
       gaps.push_back(O{{"node", i}, {"kind", n.event ? "effect" : "opaque"}});
   }
+  A topology;
+  for (auto &v : blocks) {
+    auto bb = num(obj(v), "bb");
+    Block *b = block(bb);
+    auto parent = [&](auto &tree) -> V {
+      auto *d = tree.getNode(b);
+      auto *idom = d ? d->getIDom() : nullptr;
+      return idom && idom->getBlock()
+                 ? V(num(obj(blocks[idom->getBlock()->ID]), "bb"))
+                 : V(nullptr);
+    };
+    topology.push_back(O{{"bb", bb},
+                         {"reachable", bool(seen.test(b->ID))},
+                         {"idom", parent(DT)},
+                         {"ipdom", parent(PDT)},
+                         {"depth", LI.getLoopDepth(b)},
+                         {"succ", field(obj(v), "succ")}});
+  }
+  cfg["topology"] = std::move(topology);
   cfg["virtualReads"] = reads;
   cfg["phiReads"] = phis;
 }

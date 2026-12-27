@@ -1,0 +1,133 @@
+#include "Graph.h"
+#include "llvm/ADT/BitVector.h"
+namespace mir {
+// Independent forward use census. Do not rely on which producer a reverse
+// traversal reached, or on a connected component number chosen during search.
+static void checkSide(const Graph &g, const Graph &other, const O &a,
+                      bool before) {
+  StringRef key = before ? "old" : "new";
+  unsigned side = before ? 0 : 1;
+  auto &owners = array(object(a, key), "owner");
+  auto &ports = array(a, "ports");
+  auto &groups = array(a, "regions");
+  require(owners.size() == g.nodes.size(), "owner count");
+  Ids peer(g.nodes.size(), UINT32_MAX), part(g.nodes.size(), UINT32_MAX),
+      outputs(ports.size(), UINT32_MAX);
+  std::set<unsigned> cuts;
+  for (auto &v : array(a, "context")) {
+    auto &t = arr(v);
+    peer[integer(t[side])] = integer(t[1 - side]);
+  }
+  for (auto &v : array(a, "joints"))
+    cuts.insert(integer(arr(v)[side]));
+  for (unsigned k = 0; k < groups.size(); k++) {
+    auto &o = obj(groups[k]);
+    for (auto &v : array(o, key)) {
+      unsigned i = integer(v);
+      require(i < part.size() && part[i] == UINT32_MAX && owners[i] == "region",
+              "overlapping ownership");
+      part[i] = k;
+    }
+    for (auto &v : array(o, "ports")) {
+      unsigned i = integer(v);
+      require(i < outputs.size() && outputs[i] == UINT32_MAX,
+              "overlapping outputs");
+      outputs[i] = k;
+    }
+  }
+  using Site = std::tuple<unsigned, unsigned, unsigned, unsigned, std::string>;
+  std::multiset<Site> consumed;
+  for (unsigned k = 0; k < ports.size(); k++) {
+    auto &o = obj(ports[k]);
+    auto &src = array(o, key);
+    unsigned d = integer(src[0]), slot = integer(src[1]);
+    require(d < part.size() && outputs[k] != UINT32_MAX, "unowned output");
+    if (auto *consumers = o.getArray("consumers")) {
+      unsigned use = integer((*consumers)[side]);
+      consumed.emplace(use, num(o, "operand"), d, slot, str(o, "location"));
+    } else
+      require(cuts.count(d), "unknown cut");
+    if (part[d] != UINT32_MAX && (!cuts.count(d) || !o.get("consumers")))
+      require(part[d] == outputs[k], "unconnected output");
+  }
+  for (unsigned i = 0; i < g.nodes.size(); i++) {
+    auto &user = g.nodes[i];
+    require((owners[i] == "region") == (part[i] != UINT32_MAX) &&
+                (owners[i] == "context") == (peer[i] != UINT32_MAX),
+            "coverage");
+    for (unsigned k = 0; k < user.inputs.size(); k++) {
+      auto &r = user.inputs[k];
+      if (peer[i] != UINT32_MAX) {
+        auto &mate = other.nodes[peer[i]].inputs[k];
+        if (peer[r.def] == mate.def && r.slot == mate.slot)
+          continue;
+        auto it = consumed.find({i, r.operand, r.def, r.slot, r.location});
+        require(it != consumed.end(), "uncertified live-out");
+        consumed.erase(it);
+      } else if (part[i] != UINT32_MAX && peer[r.def] == UINT32_MAX &&
+                 !g.nodes[r.def].constant && !g.nodes[r.def].phi &&
+                 !cuts.count(r.def))
+        require(part[i] == part[r.def], "edge across regions");
+    }
+  }
+  require(consumed.empty(), "unnecessary port");
+}
+void check(const Pair &p, const O &result) {
+  Graph old(p.old), now(p.now);
+  Context context;
+  for (auto &v : array(result, "context")) {
+    auto &a = arr(v);
+    require(a.size() == 2 &&
+                context.emplace(integer(a[0]), integer(a[1])).second,
+            "duplicate pair");
+  }
+  auto plan = demands(old, now, std::move(context), array(result, "joints"));
+  require(bytes(summarize(old, now, plan, true)) == bytes(V(O(result))),
+          "region or coverage mismatch");
+  checkSide(old, now, result, true);
+  checkSide(now, old, result, false);
+}
+
+V explain(const V &side, unsigned seed) {
+  Graph graph(side);
+  auto &nodes = graph.nodes;
+  require(seed < nodes.size(), "unknown seed");
+  std::vector<Ids> uses(nodes.size());
+  for (unsigned i = 0; i < nodes.size(); i++)
+    for (auto &r : nodes[i].inputs)
+      uses[r.def].push_back(i);
+  BitVector live(nodes.size()), affected(nodes.size());
+  Ids agenda{seed};
+  affected.set(seed);
+  for (unsigned k = 0; k < agenda.size(); k++)
+    for (auto j : uses[agenda[k]])
+      if (!affected[j]) {
+        affected.set(j);
+        agenda.push_back(j);
+      }
+  live = affected;
+  for (unsigned k = 0; k < agenda.size(); k++)
+    for (auto &r : nodes[agenda[k]].inputs)
+      if (!live[r.def]) {
+        live.set(r.def);
+        agenda.push_back(r.def);
+      }
+  A rows;
+  for (unsigned i : live.set_bits()) {
+    auto &n = nodes[i];
+    A in;
+    for (auto &r : n.inputs)
+      in.push_back(A{r.operand, r.def, r.slot, r.location});
+    rows.push_back(O{{"mi", i},
+                     {"op", n.op},
+                     {"relation", i == seed     ? "seed"
+                                  : affected[i] ? "downstream"
+                                                : "prerequisite"},
+                     {"effect", n.event},
+                     {"inputs", std::move(in)}});
+  }
+  return O{{"scope", "def-use-diagnostic"},
+           {"closure", std::move(rows)},
+           {"gaps", std::move(graph.gaps)}};
+}
+} // namespace mir

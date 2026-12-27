@@ -14,10 +14,45 @@ static int run(int argc, char **argv) {
     outs() << (cmd == "diff" ? delta(a, b) : applyDelta(a, b)) << "\n";
     return 0;
   }
+  SearchOptions options;
+  if (cmd == "compare" || cmd == "analyze") {
+    while (argc > 3) {
+      StringRef arg = argv[argc - 1];
+      if (arg.consume_front("--joint=")) {
+        auto [x, y] = arg.split(':');
+        unsigned i, j;
+        require(!x.getAsInteger(10, i) && !y.getAsInteger(10, j),
+                "--joint=OLD_MI:NEW_MI");
+        options.joints.push_back(A{i, j});
+      } else if (arg.consume_front("--budget=")) {
+        require(!arg.getAsInteger(10, options.budget) &&
+                    options.budget <= 2000000,
+                "budget");
+      } else if (arg == "--force-collisions")
+        options.collide = true;
+      else
+        break;
+      --argc;
+    }
+  }
   bool compare = cmd == "compare" || cmd == "check-compare";
   bool checking = cmd == "check" || cmd == "check-compare";
   require(!compare || argc >= 4, "missing second run");
   Run r = compare ? supplied(argv[2], argv[3]) : decode(argv[2]);
+  require(options.joints.empty() || r.pairs.size() == 1,
+          "joint requires one pair");
+  if (cmd == "explain") {
+    unsigned index, seed;
+    require(argc == 6 && !StringRef(argv[3]).getAsInteger(10, index) &&
+                index < r.pairs.size() &&
+                !StringRef(argv[5]).getAsInteger(10, seed),
+            "explain RUN INDEX old|new SEED");
+    auto &p = r.pairs[index];
+    StringRef side = argv[4];
+    require(side == "old" || side == "new", "side");
+    outs() << explain(side == "old" ? p.old : p.now, seed) << "\n";
+    return 0;
+  }
   if (cmd == "dump") {
     require(argc == 4 && !r.pairs.empty(), "dump RUN old|new");
     StringRef which = argv[3];
@@ -53,6 +88,7 @@ static int run(int argc, char **argv) {
   require((cmd == "info" || cmd == "analyze" || checking || compare) &&
               argc == 3 + int(checking) + int(compare),
           "command or arguments");
+  require(cmd == "info" || !r.pairs.empty(), "no captured pairs");
   O report{{"format", "MachineReport/v1"},
            {"run", r.digest},
            {"header", std::move(r.header)},
@@ -81,7 +117,7 @@ static int run(int argc, char **argv) {
 #ifdef MIR_CHECK_ONLY
         require(false, "checker does not perform search");
 #else
-        row["analysis"] = analyze(p);
+        row["analysis"] = analyze(p, options);
 #endif
       }
     }

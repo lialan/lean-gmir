@@ -39,6 +39,12 @@ Run decode(StringRef file);
 Run supplied(StringRef left, StringRef right);
 V delta(const V &a, const V &b);
 V applyDelta(const V &a, const V &d);
-V analyze(const Pair &p);
+struct SearchOptions {
+  unsigned budget = 200000;
+  bool collide = false;
+  A joints;
+};
+V analyze(const Pair &p, const SearchOptions &options);
+V explain(const V &side, unsigned seed);
 void check(const Pair &p, const O &result);
 } // namespace mir

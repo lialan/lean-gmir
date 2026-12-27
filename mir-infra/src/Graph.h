@@ -11,6 +11,7 @@ struct Node {
   std::string op, shape;
   std::vector<Read> inputs;
   Ids defs;
+  std::vector<std::string> results;
   bool event = false, constant = false, phi = false, uncertain = false;
 };
 struct Graph {
@@ -29,7 +30,8 @@ struct Port {
 struct Plan {
   Context pairs;
   std::vector<Port> ports;
+  A joints;
 };
-Plan demands(const Graph &g, const Graph &h, Context pairs);
+Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints);
 V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit);
 } // namespace mir

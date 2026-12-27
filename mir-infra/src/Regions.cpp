@@ -2,8 +2,14 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/IntEqClasses.h"
 namespace mir {
-Plan demands(const Graph &g, const Graph &h, Context pairs) {
-  Plan p{std::move(pairs), {}};
+Plan demands(const Graph &g, const Graph &h, Context pairs, const A &joints) {
+  if (!pairs.empty() || !joints.empty()) {
+    require(flag(g.facts, "ssa") && flag(h.facts, "ssa"), "non SSA context");
+    for (auto key : {"triple", "features", "layout", "cpu"})
+      require(field(g.facts, key) == field(h.facts, key),
+              "incompatible subtarget");
+  }
+  Plan p{std::move(pairs), {}, A(joints)};
   std::set<unsigned> taken;
   for (auto [i, j] : p.pairs) {
     require(i < g.nodes.size() && j < h.nodes.size() && taken.insert(j).second,
@@ -21,6 +27,21 @@ Plan demands(const Graph &g, const Graph &h, Context pairs) {
         continue;
       p.ports.push_back({x, y, i, j});
     }
+  }
+  std::set<unsigned> lhs, rhs;
+  for (auto &v : joints) {
+    auto &a = arr(v);
+    require(a.size() == 2, "joint pair");
+    auto i = integer(a[0]), j = integer(a[1]);
+    require(i < g.nodes.size() && j < h.nodes.size() && lhs.insert(i).second &&
+                rhs.insert(j).second && !p.pairs.count(i) && !taken.count(j),
+            "conflicting joint");
+    auto &x = g.nodes[i], &y = h.nodes[j];
+    require(x.results.size() == 1 && x.results == y.results && !x.phi &&
+                !y.phi && !x.constant && !y.constant && !x.uncertain &&
+                !y.uncertain,
+            "invalid joint interface");
+    p.ports.push_back({{0, i, 0, ""}, {0, j, 0, ""}, UINT32_MAX, UINT32_MAX});
   }
   return p;
 }
@@ -118,7 +139,22 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
       high = std::max(high, j);
     }
   }
+  A obligations;
+  if (field(g.facts, "blocks") != field(h.facts, "blocks"))
+    obligations.push_back("control-or-live-in-contract");
+  for (auto &v : placement) {
+    auto &a = arr(v);
+    if (a[2] != "drift")
+      obligations.push_back(
+          O{{"class", "execution-and-effect-order"}, {"pair", v}});
+  }
   for (auto &q : p.ports) {
+    if (q.user == UINT32_MAX) {
+      ports.push_back(O{{"old", A{q.old.def, 0}},
+                        {"new", A{q.now.def, 0}},
+                        {"kind", "joint"}});
+      continue;
+    }
     ports.push_back(O{{"old", A{q.old.def, q.old.slot}},
                       {"new", A{q.now.def, q.now.slot}},
                       {"consumers", A{q.user, q.mate}},
@@ -130,7 +166,17 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
   std::vector<std::pair<unsigned, unsigned>> edges;
   auto side = [&](const Graph &graph, unsigned base, bool before) {
     Ids work;
+    std::map<unsigned, unsigned> cuts;
+    for (unsigned k = 0; k < p.joints.size(); ++k)
+      cuts.emplace(integer(arr(p.joints[k])[before ? 0 : 1]),
+                   p.ports.size() - p.joints.size() + k);
+    A interfaces, events, dependencies;
     auto link = [&](unsigned a, unsigned d) {
+      if (auto it = cuts.find(d); it != cuts.end() && a != n + m + it->second) {
+        interfaces.push_back(A{a >= n + m ? "port" : "node",
+                               a >= n + m ? a - n - m : a - base, it->second});
+        return;
+      }
       auto &node = graph.nodes[d];
       if (paired[base + d] || node.constant || node.phi)
         return;
@@ -154,6 +200,15 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
     A owner;
     for (unsigned i = 0; i < graph.nodes.size(); ++i) {
       auto &node = graph.nodes[i];
+      for (auto &read : node.inputs)
+        dependencies.push_back(
+            A{i, read.operand, read.def, read.slot, read.location});
+      if (node.event || flag(graph.mi(i), "terminator") || node.uncertain) {
+        events.push_back(A{i, node.bb, node.pos, node.op});
+        if (node.event)
+          obligations.push_back(
+              A{before ? "old" : "new", i, "effect-state-and-order"});
+      }
       if (paired[base + i])
         owner.push_back("context");
       else if (live[base + i])
@@ -166,13 +221,23 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
                          node.event ? "unpaired-event" : "unresolved"});
       }
     }
+    for (auto &cut : cuts)
+      require(llvm::any_of(
+                  interfaces,
+                  [&](const V &v) { return integer(arr(v)[2]) == cut.second; }),
+              "unused joint");
     return O{{"owner", std::move(owner)},
+             {"interfaces", std::move(interfaces)},
+             {"events", std::move(events)},
+             {"dependencies", std::move(dependencies)},
              {"cfg", O(graph.cfg)},
              {"gaps", A(graph.gaps)}};
   };
   auto old = side(g, 0, true), now = side(h, n, false);
   auto regions = groups(n, m, edges, live, audit);
   return O{{"scope", "structural-candidates"},
+           {"joints", A(p.joints)},
+           {"obligations", std::move(obligations)},
            {"context", std::move(pairs)},
            {"ports", std::move(ports)},
            {"placement", std::move(placement)},
@@ -181,18 +246,5 @@ V summarize(const Graph &g, const Graph &h, const Plan &p, bool audit) {
            {"new", std::move(now)},
            {"regions", std::move(regions)},
            {"gaps", std::move(gaps)}};
-}
-void check(const Pair &p, const O &result) {
-  Graph old(p.old), now(p.now);
-  Context context;
-  for (auto &v : array(result, "context")) {
-    auto &a = arr(v);
-    require(a.size() == 2 &&
-                context.emplace(integer(a[0]), integer(a[1])).second,
-            "duplicate pair");
-  }
-  auto proof = demands(old, now, std::move(context));
-  require(bytes(summarize(old, now, proof, true)) == bytes(V(O(result))),
-          "region or coverage mismatch");
 }
 } // namespace mir
