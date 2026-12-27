@@ -7,10 +7,12 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 
+import command_time
 import legal_mir
 import region_fixtures as fx
 import profile_baseline
@@ -42,8 +44,7 @@ def capture(checkout, source, dest, cache, jobs, timed=False):
     dest.mkdir(parents=True)
     if timed:
         for name, command in commands.items():
-            command["argv"] = ["/usr/bin/time", "-q", "-f", "%e", "-o", str(dest / (name + ".seconds")),
-                               *command["argv"]]
+            command["argv"] = command_time.prefix(dest / (name + ".seconds"), "%e") + command["argv"]
     verdicts.capture_commands(checkout, commands, dest, 1 if timed else limit(), env)
 
 
@@ -257,6 +258,17 @@ class Ledger(unittest.TestCase):
 
 
 class Comparisons(unittest.TestCase):
+    def test_command_measurement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "command usage"
+            prefix = command_time.prefix(output, "%e %U %S %M")
+            result = subprocess.run([*prefix, sys.executable, "-IS", "-c", "print(42); raise SystemExit(7)"],
+                                    capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (7, "42\n", ""))
+            elapsed, user, system, peak = output.read_text().split()
+            self.assertGreaterEqual(min(map(float, (elapsed, user, system))), 0)
+            self.assertGreater(int(peak), 0)
+
     def test_loss_and_rejection(self):
         def record(**row):
             return {"history-pair": dict(code=0, answer=dict(functions=dict(f=row)))}
@@ -280,6 +292,12 @@ class Comparisons(unittest.TestCase):
             transitions(old, {"history-pair": dict(code=0, answer={})})
 
 
+def cpu_info():
+    if platform.system() == "Darwin":
+        return subprocess.check_output(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+    return Path("/proc/cpuinfo").read_text().split("\n\n")[0]
+
+
 def compare(root, make_inputs, timed=False):
     identity = load(DOCS / "baseline.json")
     past = profile_baseline.BASE
@@ -290,7 +308,7 @@ def compare(root, make_inputs, timed=False):
     jobs = make_inputs(source)
     save(source / "jobs.json", jobs)
     save(root / "environment.json", dict(identity, machine=platform.uname()._asdict(),
-                                         cpu=Path("/proc/cpuinfo").read_text().split("\n\n")[0],
+                                         cpu=cpu_info(),
                                          toolchain=(ROOT / "lean-toolchain").read_text(), llvm=PIN,
                                          current=os.getenv("GITHUB_SHA"), jobs=limit(), performanceJobs=1,
                                          threads=os.environ["LEAN_NUM_THREADS"], composers=1))

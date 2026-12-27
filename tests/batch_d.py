@@ -10,6 +10,7 @@ import statistics
 import sys
 
 import batch_results
+import command_time
 import form_evidence
 import form_index
 import form_probes
@@ -67,7 +68,7 @@ def prepare(root, corpus):
     save(folder / "jobs.json", jobs)
     commands = verdicts.plan(jobs, folder, True)
     for row in commands.values():
-        row["argv"] = ["/usr/bin/time", "-q", "-o", "{out}.usage", "-f", "%e %U %S %M", *row["argv"]]
+        row["argv"] = command_time.prefix("{out}.usage", "%e %U %S %M") + row["argv"]
     save(root / "commands.json", commands)
 
 

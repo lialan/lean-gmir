@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import command_time
 import region_fixtures as fx
 import profile_baseline
 import test_profile_acceptance as history
@@ -58,7 +59,7 @@ def capture(checkout, source, jobs, dest, cache):
     for key in ("GMIR_CACHE", "GMIR_CHUNK_CACHE"):
         env.pop(key, None)
     for name, cmd in commands.items():
-        prefix = ["/usr/bin/time", "-q", "-f", "%e %M", "-o", str(dest / (name + ".cost"))]
+        prefix = command_time.prefix(dest / (name + ".cost"), "%e %M")
         if "after" not in cmd:
             prefix.extend(["env", f"GMIR_CACHE={cache / name / 'proofs'}", f"GMIR_CHUNK_CACHE={cache / name / 'chunks'}"])
         cmd["argv"] = prefix + cmd["argv"]
@@ -360,7 +361,10 @@ class Comparisons(unittest.TestCase):
 
             source = saved / "inputs"
             jobs = load(source / "jobs.json")
-            out = build / "repeat"
+            alias = build / "alias"
+            (build / "results").mkdir()
+            alias.symlink_to("results", target_is_directory=True)
+            out = alias / "repeat"
             capture(fx.ROOT, source, jobs, out, build / "cache")
             result = read(source, jobs, out)
             self.assertEqual(result["errors"], {})

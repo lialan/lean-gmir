@@ -586,6 +586,10 @@ def commands(args):
 
 def capture_commands(checkout, found, out, jobs, env):
     """Run the commands of `plan`. Keep the output of each one, also if it fails."""
+    # gmir reports an absolute, resolved output path. Give replay the same
+    # spelling even when the caller uses a symlink or a relative directory.
+    out = out.resolve()
+
     def one(name):
         where = out / name
         where.mkdir()
